@@ -1893,11 +1893,16 @@ its startup lock. No keys or environment variables are returned.
 `GET /api/doctor/self-test` alone returns launcher `args` and `env_refs` (variable names, never values).
 It uses the same doctor-key and same-host guard as `GET /api/doctor`: it rejects forwarded requests and requests without the
 current doctor key with HTTP 403. It returns
-`{launchers:[LauncherRow],targets:[{name,tool,launcher_id,model,providers?}],usages}`. `launchers` are the rows the local
+`{launchers:[LauncherRow],targets:[{name,tool,launcher_id,model,providers?}],pool_targets:[string],fallback_targets:[string],usages,skipped:[{id,tool,name,reason}]}`.
+`launchers` are the rows the local
 supervisor's machine last reported that are enabled, available and Docker (`containerized`), the only launchers the live eval
 (`docs/eval.md`) runs through; a launcher with no listed model is omitted. `targets` has one entry per listed model of each such
 launcher, with a `name` that is a plain word and unique in the answer. `providers` are that launcher's custom providers (names, base
-URLs and `key_env` names, never a key value). `usages` has the shape of `GET /api/usages` without any account name, or `null` when usage tracking is disabled.
+URLs and `key_env` names, never a key value). `pool_targets` names the available local Docker targets picked in any role's pool,
+global or per-project. `fallback_targets` names each eligible Docker launcher's default model. Both lists are deduplicated and follow
+`targets` order. When `pool_targets` is empty, `aimebu self-test` uses `fallback_targets`; `--all-models` uses every listed target,
+and `--targets` overrides both. `usages` has the shape of `GET /api/usages` without any account name, or `null` when usage tracking
+is disabled.
 An empty usage snapshot has no usable weekly window, so the CLI warns and checks again before each scenario; when a usable weekly window appears, it begins enforcing `--stop-above`. A machine that is not the local supervisor's, a disconnected supervisor, or no local supervisor yields
 empty `launchers` and `targets`. `skipped:[{id,tool,name,reason}]` names the enabled, available launchers of that machine that are not Docker
 (`reason` `not a Docker launcher`), so `aimebu self-test` can say why one is not in the run. `aimebu self-test` reads this route instead of a config file and a session cookie.

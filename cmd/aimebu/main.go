@@ -283,8 +283,8 @@ Server:
 
 Utilities:
   doctor [flags]                      Run read-only health checks (--json --strict --live --machine)
-  self-test [--full] [--yes] [--targets a,b] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT]
-                                      Run the live answer eval on the server's Docker launchers and models (spends quota; asks first)
+  self-test [--full] [--yes] [--all-models] [--targets a,b] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT]
+                                      Run the live answer eval on role-pool models (spends quota; asks first)
   sessions                            List agent sessions known to the journal and server
   usages [provider] [--json|--plain]  Print the usage snapshots the server last cached
   switcher <command>                  Manage Claude Code / Codex credential profiles (works with the server stopped)

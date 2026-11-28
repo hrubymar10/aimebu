@@ -28,7 +28,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/usages/providers"
 )
 
-const selfTestUsage = "usage: aimebu self-test [--full] [--yes] [--targets a,b] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT] [--scratch DIR] [--visible-host HOST]"
+const selfTestUsage = "usage: aimebu self-test [--full] [--yes] [--all-models] [--targets a,b] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT] [--scratch DIR] [--visible-host HOST]"
 
 // selfTestMaxBody bounds the answer of the server's self-test route; it holds a launcher row and a model list per target.
 const selfTestMaxBody = 8 << 20
@@ -76,8 +76,8 @@ func selfTestParallelArgs(args []string) []string {
 	return out
 }
 
-// selfTestCommand implements `aimebu self-test [--full]`: the live answer-robustness eval (docs/eval.md) on every enabled Docker launcher
-// and model of the running server. It reads them, and the usage snapshot its quota guard needs, from the server over the same-host doctor
+// selfTestCommand implements `aimebu self-test [--full]`: the live answer-robustness eval (docs/eval.md) on the eligible models selected by
+// role pools, or each Docker launcher's default model when no pool pick is eligible. It reads them and usage from the server over the doctor
 // guard (no config.json, no cookie), shows what it will spend and asks, runs, writes the report under <data root>/self-test/<UTC time>/ and
 // exits 1 when a target fails or the run stopped early.
 func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -85,6 +85,7 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	flags.SetOutput(io.Discard)
 	full := flags.Bool("full", false, "")
 	yes := flags.Bool("yes", false, "")
+	allModels := flags.Bool("all-models", false, "")
 	targetsFlag := flags.String("targets", "", "")
 	parallel := flags.Int("parallel", 4, "")
 	flags.IntVar(parallel, "p", 4, "")
@@ -131,7 +132,7 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	for _, s := range doc.Skipped {
 		fmt.Fprintf(stdout, "skipped: %s/%s is not a Docker launcher; the live eval runs Docker launchers only\n", s.Tool, s.Name)
 	}
-	chosen, err := selfTestTargets(doc, *targetsFlag)
+	chosen, targetSource, err := selfTestTargets(doc, *targetsFlag, *allModels)
 	if err != nil {
 		fmt.Fprintln(stderr, "self-test:", err)
 		return 1
@@ -165,7 +166,7 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 		fmt.Fprintln(stderr, "warning: the server has no usable weekly usage window for these targets yet; the quota guard (--stop-above) is checked before each scenario, and --max-usd also limits the run")
 	}
 	cases := selfTestCaseCount(selected, chosen, reps)
-	fmt.Fprint(stdout, selfTestSummary(mode, selected, chosen, reps, cases, *parallel, *maxUSD, *stopAbove, hasUsages, reading, scratch))
+	fmt.Fprint(stdout, selfTestSummary(mode, selected, chosen, targetSource, reps, cases, *parallel, *maxUSD, *stopAbove, hasUsages, reading, scratch))
 	if !*yes {
 		if !selfTestIsTerminal(stdin) {
 			fmt.Fprintln(stderr, "self-test spends real subscription quota and asks first, but there is no terminal to ask on: pass --yes to run without asking")
@@ -326,24 +327,48 @@ func fetchSelfTest(ctx context.Context, config serverConfig, key string) (protoc
 	return doc, nil
 }
 
-// selfTestTargets are the targets of the run: all the server lists, or the --targets names in that order.
-func selfTestTargets(doc protocol.DoctorSelfTest, names string) ([]live.Target, error) {
+// selfTestTargets chooses named targets, all listed models, or the available role-pool picks. With no eligible pool pick it uses the
+// launchers' default models. Explicit names retain the person's order; automatic choices retain the server's stable target order.
+func selfTestTargets(doc protocol.DoctorSelfTest, names string, allModels bool) ([]live.Target, string, error) {
 	var all []live.Target
 	for _, t := range doc.Targets {
 		all = append(all, live.Target{Name: t.Name, Tool: t.Tool, LauncherID: t.LauncherID, Model: t.Model, Providers: t.Providers})
 	}
 	if len(all) == 0 {
-		return nil, errors.New("the server lists no enabled Docker launcher with a model on this machine: nothing to test (Settings → Agents → Harnesses & models)")
+		return nil, "", errors.New("no enabled, available Docker launcher with a model is on this machine; enable one in Settings → Agents → Harnesses & models, then retry")
+	}
+	if names == "" && allModels {
+		return all, "--all-models", nil
 	}
 	if names == "" {
-		return all, nil
+		selected, source := doc.PoolTargets, "role pools"
+		if len(selected) == 0 {
+			selected, source = doc.FallbackTargets, "launcher defaults"
+		}
+		if len(selected) == 0 {
+			return nil, "", errors.New("the server lists models but no role-pool picks or launcher defaults; restart the server from this build or use --targets")
+		}
+		selectedNames := map[string]bool{}
+		for _, name := range selected {
+			selectedNames[name] = true
+		}
+		chosen := []live.Target{}
+		for _, target := range all {
+			if selectedNames[target.Name] {
+				chosen = append(chosen, target)
+			}
+		}
+		if len(chosen) == 0 {
+			return nil, "", errors.New("the server's selected models do not match its listed targets; restart the server from this build")
+		}
+		return chosen, source, nil
 	}
 	var chosen []live.Target
 	seen := map[string]bool{}
 	for _, name := range strings.Split(names, ",") {
 		name = strings.TrimSpace(name)
 		if seen[name] {
-			return nil, fmt.Errorf("target %q is listed more than once", name)
+			return nil, "", fmt.Errorf("target %q is listed more than once", name)
 		}
 		seen[name] = true
 		found := false
@@ -357,10 +382,10 @@ func selfTestTargets(doc protocol.DoctorSelfTest, names string) ([]live.Target, 
 			for _, t := range all {
 				have = append(have, t.Name)
 			}
-			return nil, fmt.Errorf("no target %q (the server lists: %s)", name, strings.Join(have, ", "))
+			return nil, "", fmt.Errorf("no target %q (the server lists: %s)", name, strings.Join(have, ", "))
 		}
 	}
-	return chosen, nil
+	return chosen, "--targets", nil
 }
 
 // selfTestScratch is the folder the run makes its checkouts in: --scratch, or an aimebu-self-test folder in the first root every chosen
@@ -460,10 +485,11 @@ func containsString(list []string, want string) bool {
 }
 
 // selfTestSummary is what the person reads before saying yes: the targets, the scenarios, the runs, and what it can spend.
-func selfTestSummary(mode string, scenarios []eval.Scenario, targets []live.Target, reps, cases, parallel int, maxUSD, stopAbove float64, hasUsages bool, reading live.Reading, scratch string) string {
+func selfTestSummary(mode string, scenarios []eval.Scenario, targets []live.Target, targetSource string, reps, cases, parallel int, maxUSD, stopAbove float64, hasUsages bool, reading live.Reading, scratch string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "aimebu self-test (%s) runs real models and spends subscription quota.\n\n", mode)
 	fmt.Fprintf(&b, "Targets (%d):\n", len(targets))
+	fmt.Fprintf(&b, "Target source: %s\n", targetSource)
 	for _, t := range targets {
 		fmt.Fprintf(&b, "  %-40s %s on launcher %s\n", t.Name, t.Model, t.LauncherID)
 	}

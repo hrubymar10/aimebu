@@ -124,6 +124,46 @@ func (s *Store) RoleSpawnDefaults(ctx context.Context, projectID, roleKey string
 	return result, nil
 }
 
+// SelfTestPoolChoices lists every model selected by a live role's global or project pool, without project details.
+// The self-test route uses this list only to choose among Docker targets available on its own machine.
+func (s *Store) SelfTestPoolChoices(ctx context.Context) ([]SpawnDefaultChoice, error) {
+	roles, err := s.ListRoles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result := []SpawnDefaultChoice{}
+	seen := map[SpawnDefaultChoice]bool{}
+	add := func(choices []SpawnDefaultChoice) {
+		for _, choice := range choices {
+			if !seen[choice] {
+				seen[choice] = true
+				result = append(result, choice)
+			}
+		}
+	}
+	for _, role := range roles {
+		add(role.DefaultAgents)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT d.items_json FROM project_role_spawn_default d
+		JOIN role r ON r.id=d.role_id WHERE r.deleted_at IS NULL ORDER BY d.project_id,r.role_key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var choices []SpawnDefaultChoice
+		if err := json.Unmarshal([]byte(raw), &choices); err != nil {
+			return nil, err
+		}
+		add(choices)
+	}
+	return result, rows.Err()
+}
+
 func (s *Store) ProjectRoleSpawnDefaults(ctx context.Context, projectID, actorID string) ([]RoleSpawnDefaults, error) {
 	if err := s.ProjectAccess(ctx, actorID, projectID); err != nil {
 		return nil, err

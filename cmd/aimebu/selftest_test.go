@@ -28,12 +28,14 @@ const selfTestUsages = `{"providers":[{"provider_name":"claude-code","profiles":
 
 // selfTestServer stands for the running server: it answers GET /api/doctor/self-test to the doctor key and points the CLI at itself.
 type selfTestServer struct {
-	root    string
-	scratch string
-	roots   map[string][]string
-	usages  json.RawMessage
-	skipped []protocol.DoctorSelfTestSkipped
-	hits    atomic.Int32
+	root            string
+	scratch         string
+	roots           map[string][]string
+	poolTargets     []string
+	fallbackTargets []string
+	usages          json.RawMessage
+	skipped         []protocol.DoctorSelfTestSkipped
+	hits            atomic.Int32
 }
 
 func newSelfTestServer(t *testing.T, targets ...string) *selfTestServer {
@@ -46,6 +48,8 @@ func newSelfTestServer(t *testing.T, targets ...string) *selfTestServer {
 		doc.Launchers = append(doc.Launchers, protocol.LauncherRow{LauncherDefinition: protocol.LauncherDefinition{ID: id, Tool: "claude", Name: name, Enabled: true, Containerized: true, VisibleRoots: []string{s.scratch}},
 			ResolvedCommand: "/bin/claude-docker", Available: true})
 		doc.Targets = append(doc.Targets, protocol.DoctorSelfTestTarget{Name: name, Tool: "claude", LauncherID: id, Model: "model-" + name})
+		s.poolTargets = append(s.poolTargets, name)
+		s.fallbackTargets = append(s.fallbackTargets, name)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.hits.Add(1)
@@ -61,6 +65,8 @@ func newSelfTestServer(t *testing.T, targets ...string) *selfTestServer {
 		}
 		doc.Usages = s.usages
 		doc.Skipped = s.skipped
+		doc.PoolTargets = s.poolTargets
+		doc.FallbackTargets = s.fallbackTargets
 		_ = json.NewEncoder(w).Encode(doc)
 	}))
 	t.Cleanup(srv.Close)
@@ -191,6 +197,63 @@ func TestSelfTestLoadsTargetsFromTheServerAndRunsASmoke(t *testing.T) {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
+	}
+}
+
+func TestSelfTestChoosesPoolTargetsUnlessOverridden(t *testing.T) {
+	s := newSelfTestServer(t, "alpha", "beta", "gamma")
+	s.poolTargets = []string{"beta", "gamma", "beta"}
+	fake := &fakeRun{}
+	fake.install(t)
+	for _, tc := range []struct {
+		args   []string
+		want   []string
+		source string
+	}{
+		{[]string{"--yes"}, []string{"beta", "gamma"}, "role pools"},
+		{[]string{"--yes", "--full"}, []string{"beta", "gamma"}, "role pools"},
+		{[]string{"--yes", "--all-models"}, []string{"alpha", "beta", "gamma"}, "--all-models"},
+		{[]string{"--yes", "--all-models", "--targets", "gamma,alpha"}, []string{"gamma", "alpha"}, "--targets"},
+	} {
+		code, stdout, stderr := runSelfTest(t, "", tc.args...)
+		if code != 0 || stderr != "" || fake.calls == 0 || len(fake.options.Targets) != len(tc.want) || !strings.Contains(stdout, "Target source: "+tc.source) {
+			t.Fatalf("args %v: code %d targets %+v stdout %q stderr %q", tc.args, code, fake.options.Targets, stdout, stderr)
+		}
+		for i, want := range tc.want {
+			if fake.options.Targets[i].Name != want {
+				t.Fatalf("args %v: target %d = %q, want %q", tc.args, i, fake.options.Targets[i].Name, want)
+			}
+		}
+	}
+	if !strings.Contains(fake.options.Scenarios[0].ID, "s01") {
+		t.Fatalf("unexpected scenario selection: %+v", fake.options.Scenarios)
+	}
+}
+
+func TestSelfTestFreshInstallUsesLauncherDefaults(t *testing.T) {
+	s := newSelfTestServer(t, "alpha", "beta")
+	s.poolTargets = nil
+	s.fallbackTargets = []string{"beta"}
+	fake := &fakeRun{}
+	fake.install(t)
+	selfTestIsTerminal = func(io.Reader) bool { return true }
+	code, stdout, stderr := runSelfTest(t, "y\n")
+	if code != 0 || stderr != "" || fake.calls != 1 || len(fake.options.Targets) != 1 || fake.options.Targets[0].Name != "beta" ||
+		!strings.Contains(stdout, "Target source: launcher defaults") || !strings.Contains(stdout, "Run it? [y/N]:") {
+		t.Fatalf("code %d targets %+v stdout %q stderr %q", code, fake.options.Targets, stdout, stderr)
+	}
+	if _, err := os.Stat(s.scratch); err != nil {
+		t.Fatalf("the pre-existing scratch folder was removed: %v", err)
+	}
+}
+
+func TestSelfTestNoDockerLauncherFailsBeforeRun(t *testing.T) {
+	newSelfTestServer(t)
+	fake := &fakeRun{}
+	fake.install(t)
+	code, _, stderr := runSelfTest(t, "", "--yes")
+	if code != 1 || fake.calls != 0 || !strings.Contains(stderr, "Docker launcher") || !strings.Contains(stderr, "Settings") {
+		t.Fatalf("code %d calls %d stderr %q", code, fake.calls, stderr)
 	}
 }
 
@@ -402,7 +465,7 @@ func TestSelfTestSaysWhichLaunchersItSkipped(t *testing.T) {
 	s2.skipped = s.skipped[:1]
 	fake.calls = 0
 	code, stdout, stderr = runSelfTest(t, "", "--yes")
-	if code != 1 || fake.calls != 0 || !strings.Contains(stdout, "skipped: claude/native is not a Docker launcher") || !strings.Contains(stderr, "nothing to test") {
+	if code != 1 || fake.calls != 0 || !strings.Contains(stdout, "skipped: claude/native is not a Docker launcher") || !strings.Contains(stderr, "enable one in Settings") {
 		t.Fatalf("code %d calls %d stdout %q stderr %q", code, fake.calls, stdout, stderr)
 	}
 }
@@ -412,7 +475,7 @@ func TestSelfTestNoTargetsOnTheServerIsAnError(t *testing.T) {
 	fake := &fakeRun{}
 	fake.install(t)
 	code, _, stderr := runSelfTest(t, "", "--yes")
-	if code != 1 || !strings.Contains(stderr, "nothing to test") || fake.calls != 0 {
+	if code != 1 || !strings.Contains(stderr, "enable one in Settings") || fake.calls != 0 {
 		t.Fatalf("code %d stderr %q", code, stderr)
 	}
 }

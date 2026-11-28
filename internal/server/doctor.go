@@ -267,7 +267,8 @@ func (s *Server) doctorSelfTest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer := protocol.DoctorSelfTest{Launchers: []protocol.LauncherRow{}, Targets: []protocol.DoctorSelfTestTarget{}, Usages: rawUsages, Skipped: []protocol.DoctorSelfTestSkipped{}}
+	answer := protocol.DoctorSelfTest{Launchers: []protocol.LauncherRow{}, Targets: []protocol.DoctorSelfTestTarget{}, PoolTargets: []string{},
+		FallbackTargets: []string{}, Usages: rawUsages, Skipped: []protocol.DoctorSelfTestSkipped{}}
 	machineID := s.localSupervisorID()
 	conn, err := s.machineForID(machineID)
 	if machineID == "" || err != nil {
@@ -283,6 +284,15 @@ func (s *Server) doctorSelfTest(w http.ResponseWriter, r *http.Request) {
 	conn.harnessMu.Lock()
 	observed := append([]protocol.LauncherRow(nil), conn.launchers...)
 	conn.harnessMu.Unlock()
+	choices, err := s.Store.SelfTestPoolChoices(r.Context())
+	if err != nil {
+		fail(w, fmt.Errorf("self-test role pools: %w", err))
+		return
+	}
+	selected := map[store.SpawnDefaultChoice]bool{}
+	for _, choice := range choices {
+		selected[choice] = true
+	}
 	used := map[string]bool{}
 	for _, row := range observed {
 		if row.Enabled && row.Available && !row.Containerized {
@@ -314,6 +324,12 @@ func (s *Server) doctorSelfTest(w http.ResponseWriter, r *http.Request) {
 			}
 			used[name] = true
 			answer.Targets = append(answer.Targets, protocol.DoctorSelfTestTarget{Name: name, Tool: row.Tool, LauncherID: row.ID, Model: model.Slug, Providers: custom})
+			if selected[store.SpawnDefaultChoice{LauncherID: row.ID, Model: model.Slug}] {
+				answer.PoolTargets = append(answer.PoolTargets, name)
+			}
+			if model.Default {
+				answer.FallbackTargets = append(answer.FallbackTargets, name)
+			}
 		}
 	}
 	writeJSON(w, 200, answer)

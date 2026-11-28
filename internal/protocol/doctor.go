@@ -90,7 +90,11 @@ type DoctorLauncher struct {
 type DoctorSelfTest struct {
 	Launchers []LauncherRow          `json:"launchers"`
 	Targets   []DoctorSelfTestTarget `json:"targets"`
-	Usages    json.RawMessage        `json:"usages"`
+	// PoolTargets names the available local Docker targets picked in global or project role pools; FallbackTargets names each launcher's
+	// default model for a run whose pools have no eligible picks. Both follow Targets order and contain no duplicate names.
+	PoolTargets     []string        `json:"pool_targets"`
+	FallbackTargets []string        `json:"fallback_targets"`
+	Usages          json.RawMessage `json:"usages"`
 	// Skipped are the enabled, available launchers of that machine the eval cannot run through (not Docker), so a person is told why a launcher
 	// they have is not in the run.
 	Skipped []DoctorSelfTestSkipped `json:"skipped"`

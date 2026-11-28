@@ -232,18 +232,19 @@ make eval EVAL_ARGS="--config tmp/eval/config.json --full --reps 3"
 `aimebu self-test` runs the live layer from the installed binary, with no repository checkout, no `tmp/eval/config.json` and no session cookie. It
 needs the server running on this machine: it reads the doctor key from the data root (`server/doctor.key`, as `aimebu doctor --live` does) and asks
 `GET /api/doctor/self-test` (`docs/contract.md`, same-host guard) for the **enabled, available Docker launchers of the local supervisor, each model the
-owner lists for them** (the targets, named `<tool>-<launcher>-<model>`), and the usage snapshot the quota guard reads. With the server stopped it prints
+owner lists for them** (the targets, named `<tool>-<launcher>-<model>`), the role-pool picks, launcher defaults, and the usage snapshot the quota guard reads. By default it selects the union of models picked in all role pools, including worker and project pools, that have an enabled Docker launcher on this machine. With no eligible pool picks it selects each launcher's default model and says so. With the server stopped it prints
 that it needs a running server and exits 1. The 22 scenarios are embedded in the binary (`eval.LoadEmbedded`).
 
 ```sh
-aimebu self-test            # smoke: s01 and s15, every target, 1 repetition
-aimebu self-test --full     # every scenario, every target, 3 repetitions
+aimebu self-test            # smoke: s01 and s15, role-pool targets or launcher defaults, 1 repetition
+aimebu self-test --full     # every scenario, the same targets, 3 repetitions
+aimebu self-test --all-models # smoke on every listed model
 ```
 
 A launcher the person has that the eval cannot run through is named, one line each, before anything else: `skipped: claude/native is not a Docker launcher; the live
-eval runs Docker launchers only` (the route's `skipped`, `docs/contract.md`). A run with nothing left says so and exits 1.
+eval runs Docker launchers only` (the route's `skipped`, `docs/contract.md`). With no eligible Docker launcher, self-test explains where to enable one and exits 1 before a paid call.
 
-It spends subscription quota, so before it starts it prints the targets, the scenarios, the repetitions, the number of cases and turns (at most two per
+It spends subscription quota, so before it starts it prints the targets and their source (role pools, launcher defaults, all models, or `--targets`), the scenarios, the repetitions, the number of cases and turns (at most two per
 case), the cost cap and the hottest weekly window, then asks `Run it? [y/N]`. `--yes` skips the question. Without a terminal and without `--yes` it
 refuses (exit 1) and runs nothing. A server with no usage snapshot, or without a usable weekly window for the chosen providers, warns once;
 `self-test` checks for a weekly window before each scenario and begins enforcing `--stop-above` if one appears during the run. `--max-usd` also limits it.
@@ -258,6 +259,7 @@ checked between cases; turns already in progress can raise the final reported co
 | flag | meaning |
 |---|---|
 | `--full` | all scenarios, 3 repetitions |
+| `--all-models` | use every model on every eligible Docker launcher, including ones outside role pools |
 | `--yes` | do not ask |
 | `--targets a,b` | only these target names (an unknown name is an error that lists the names) |
 | `-p [N]`, `--parallel[=N]` | run at most N cases concurrently (default: 4; bare flag: ceil(NumCPU × 1.5); `1` runs them in sequence) |

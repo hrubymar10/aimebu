@@ -109,6 +109,29 @@ func TestDoctorSelfTestListsEnabledDockerLauncherModelsBehindTheDoctorGuard(t *t
 		answer.Targets[1].Name != "claude-st-a-claude-odd-model" || answer.Targets[1].LauncherID != "lch_a" || answer.Targets[1].Tool != "claude" {
 		t.Fatalf("targets: %+v", answer.Targets)
 	}
+	if len(answer.PoolTargets) != 0 || len(answer.FallbackTargets) != 1 || answer.FallbackTargets[0] != answer.Targets[0].Name {
+		t.Fatalf("no pool picks: pool %+v fallback %+v", answer.PoolTargets, answer.FallbackTargets)
+	}
+	for _, role := range []string{"worker", "leader"} {
+		if _, err := f.exec(`UPDATE role SET spawn_defaults_json='[{"launcher_id":"lch_a","model":"claude/odd:model"}]' WHERE role_key=?`, role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, answer = selfTestRequest(t, f, key)
+	if len(answer.PoolTargets) != 1 || answer.PoolTargets[0] != answer.Targets[1].Name {
+		t.Fatalf("worker and leader pool picks should deduplicate: %+v", answer.PoolTargets)
+	}
+	if _, err := f.exec(`UPDATE role SET spawn_defaults_json='[]' WHERE role_key IN ('worker','leader')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`INSERT INTO project_role_spawn_default(project_id,role_id,items_json,pick_mode)
+		VALUES (?, 'role_worker_default', '[{"launcher_id":"lch_a","model":"claude/odd:model"}]', 'in_turn')`, f.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, answer = selfTestRequest(t, f, key)
+	if len(answer.PoolTargets) != 1 || answer.PoolTargets[0] != answer.Targets[1].Name {
+		t.Fatalf("the project worker pool pick is included: %+v", answer.PoolTargets)
+	}
 	// A disconnected supervisor lists nothing.
 	close(machine.done)
 	if _, answer = selfTestRequest(t, f, key); len(answer.Targets) != 0 {
