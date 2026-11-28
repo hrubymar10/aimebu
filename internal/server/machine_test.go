@@ -612,6 +612,10 @@ func TestRevokedMachineSocketClosesAndDispatchStops(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// The revocation stops the machine's agents and bumps their desired revisions, so the agent here is a pending stop the moment the
+	// revoke commits. The connection's replay of pending stops may send that control before the heartbeat's revocation check closes the
+	// socket: telling the machine to stop the agent is the revocation working, not a frame to fail on, so it is tolerated like the
+	// heartbeat until the close.
 	for {
 		_, raw, err := conn.Read(ctx)
 		if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
@@ -621,8 +625,14 @@ func TestRevokedMachineSocketClosesAndDispatchStops(t *testing.T) {
 			t.Fatalf("revoked machine socket=%v", err)
 		}
 		var frame protocol.Frame
-		if err := json.Unmarshal(raw, &frame); err != nil || frame.Type != protocol.Ping {
-			t.Fatalf("unexpected frame before revoked machine closed: %+v, %v", frame, err)
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatalf("unparsable frame before revoked machine closed: %v", err)
+		}
+		if frame.Type == protocol.Control && frame.AgentID == agent.ID && frame.DesiredState == "stopped" {
+			continue
+		}
+		if frame.Type != protocol.Ping {
+			t.Fatalf("unexpected frame before revoked machine closed: %+v", frame)
 		}
 	}
 	dispatchCtx, dispatchCancel := context.WithTimeout(context.Background(), 2*time.Second)
