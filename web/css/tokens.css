@@ -51,4 +51,33 @@
    the next row, and the connector's horizontal arm sits at the height of the sender line. A level is --tree-step wide (narrower on a phone), and at most six are drawn; a deeper
    row says which message it answers instead (the parent's quote is left out: the tree says it). Own rows keep the gutter on the left too, so a line goes on through them. */
 :root { --tree-step: 18px; --tree-y: 11px; --tree-gap: 2px; --tree-line: color-mix(in srgb, var(--text-muted) 55%, transparent); }
+/* Design tokens beyond the palette: spacing, radius, type, motion and shadow. Components use these instead of literal values; a value that is on no step of a scale yet stays literal. */
+:root {
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-pill: 999px;
+  --radius-round: 50%;
+  --font-xs: 10px;
+  --font-sm: 11px;
+  --font-md: 12px;
+  --font-lg: 13px;
+  --font-xl: 14px;
+  --duration: 150ms;
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, .35);
+  --shadow-xl: 0 18px 56px rgba(0, 0, 0, 0.48);
+}
+/* The shadows that take the theme's shadow colour are defined on the root and on a tile that previews another theme, so each resolves --overlay-shadow for its own element. */
+:root, [data-theme] {
+  --shadow-sm: 0 2px 8px var(--overlay-shadow);
+  --shadow-lg: 0 16px 42px var(--overlay-shadow);
+  --shadow-panel: -12px 0 24px var(--overlay-shadow);
+}
 }

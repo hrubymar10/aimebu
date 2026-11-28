@@ -5,5 +5,5 @@
 .app{grid-template-rows:auto minmax(0,1fr)}
 .sidebar{grid-column:1;grid-row:2}
 .chat,.inbox-view{grid-column:2;grid-row:2;min-height:0}
-@media(max-width:700px){.app{height:100dvh}.sidebar,.chat,.inbox-view{height:calc(100dvh - 54px)}.inbox-view{display:flex}.inbox-list{padding:12px}.inbox-answer{display:block}.inbox-answer textarea{width:100%}.inbox-answer button{margin-top:6px}.inbox-view>header{padding:14px 16px}}
+@media(max-width:700px){.app{height:100dvh}.sidebar,.chat,.inbox-view{height:calc(100dvh - 54px)}.inbox-view{display:flex}.inbox-list{padding:var(--space-6)}.inbox-answer{display:block}.inbox-answer textarea{width:100%}.inbox-answer button{margin-top:var(--space-3)}.inbox-view>header{padding:14px var(--space-7)}}
 }
