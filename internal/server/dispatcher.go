@@ -129,7 +129,7 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 	if _, err := d.Server.Store.AdvanceSchedules(ctx, time.Now()); err != nil {
 		return 0, err
 	}
-	controls, failures, err := d.Server.Store.AdvanceRoomClosures(ctx, 30*time.Second)
+	controls, failures, err := d.Server.Store.AdvanceRoomClosures(ctx, store.RoomCloseGrace)
 	if err != nil {
 		return 0, err
 	}

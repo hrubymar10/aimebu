@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -216,5 +217,67 @@ func TestMessageListDoesNotFlagHandoffsOrInboxAnswers(t *testing.T) {
 	}
 	if got[plain.ID] != true || got[handoff.ID] != false || got[targeted.ID] != false {
 		t.Fatalf("expirable flags: plain=%v handoff=%v targeted=%v", got[plain.ID], got[handoff.ID], got[targeted.ID])
+	}
+}
+
+// A delete of a room whose closure is still in its grace period answers with
+// the seconds left, so the caller knows when to retry instead of polling.
+func TestDeleteWhileClosingSaysWhenToRetry(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	agent, _ := f.createToolAgentNamed(t, "role_worker_default", "worker")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if err := tx.AddMember(f.room.ID, "agent", agent.ID); err != nil {
+			return err
+		}
+		now := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+		if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_wait',?,0,'fresh_with_history',?)`, agent.ID, now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at) VALUES ('turn_wait',?,'ses_wait',0,?,1,'normal','running',?)`,
+			agent.ID, f.room.ID, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/rooms/" + f.room.ID
+	resp := f.request(http.MethodDelete, path, nil, true)
+	var body struct {
+		Error         string `json:"error"`
+		Message       string `json:"message"`
+		RetryAfterSec int    `json:"retry_after_sec"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || body.Error != "room_not_closed" {
+		t.Fatalf("delete while closing: %d %s", resp.StatusCode, body.Error)
+	}
+	if body.RetryAfterSec < 1 || body.RetryAfterSec > 30 {
+		t.Fatalf("retry_after_sec %d is not within the grace period", body.RetryAfterSec)
+	}
+	if got := resp.Header.Get("Retry-After"); got != strconv.Itoa(body.RetryAfterSec) {
+		t.Fatalf("Retry-After header %q, body says %d", got, body.RetryAfterSec)
+	}
+	if body.Message == "" {
+		t.Fatal("the 409 carries no message")
+	}
+	// Once the grace is over the same request closes and removes the room.
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE event SET created_at=? WHERE room_id=? AND kind='room_closing'`,
+			time.Now().UTC().Add(-31*time.Second).Format("2006-01-02T15:04:05.000000000Z"), f.room.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 30*time.Second); err != nil || len(failures) != 0 {
+		t.Fatal(err)
+	}
+	resp = f.request(http.MethodDelete, path, nil, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete after the grace: %d", resp.StatusCode)
 	}
 }

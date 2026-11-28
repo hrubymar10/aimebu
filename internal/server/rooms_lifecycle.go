@@ -3,8 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"time"
+	"strconv"
 
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
@@ -127,7 +128,7 @@ func (s *Server) archiveRoomForDeletion(ctx context.Context, room store.Room, ac
 		s.sendRoomControls(ctx, controls)
 	}
 	if room.Lifecycle == "closing" {
-		controls, _, err := s.Store.AdvanceRoomClosures(ctx, 30*time.Second)
+		controls, _, err := s.Store.AdvanceRoomClosures(ctx, store.RoomCloseGrace)
 		if err != nil {
 			return room, err
 		}
@@ -176,26 +177,37 @@ func (s *Server) removeRoom(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if room.Kind == "home" {
-		roomRemoveError(w, store.ErrHomeRoom)
+		s.roomRemoveError(w, r.Context(), room, store.ErrHomeRoom)
 		return
 	}
 	room, err = s.archiveRoomForDeletion(r.Context(), room, userID(r))
 	if err != nil {
-		roomRemoveError(w, err)
+		s.roomRemoveError(w, r.Context(), room, err)
 		return
 	}
 	if err := s.Store.RemoveRoom(r.Context(), room.ID); err != nil {
-		roomRemoveError(w, err)
+		s.roomRemoveError(w, r.Context(), room, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func roomRemoveError(w http.ResponseWriter, err error) {
+func (s *Server) roomRemoveError(w http.ResponseWriter, ctx context.Context, room store.Room, err error) {
 	switch {
 	case errors.Is(err, store.ErrHomeRoom):
 		apiError(w, 409, "home_room", "project home room cannot be removed")
 	case errors.Is(err, store.ErrRoomNotClosed):
+		// A closing room answers when its grace period ends, which is the
+		// earliest a repeated delete can find the room closed and remove it.
+		if room.Lifecycle == "closing" {
+			if seconds, retryErr := s.Store.RoomCloseRetryAfter(ctx, room.ID, store.RoomCloseGrace); retryErr == nil {
+				w.Header().Set("Retry-After", strconv.Itoa(seconds))
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "room_not_closed",
+					"message":         fmt.Sprintf("room archive is still in progress; retry in %d s", seconds),
+					"retry_after_sec": seconds})
+				return
+			}
+		}
 		apiError(w, 409, "room_not_closed", "room archive is still in progress; retry when it closes")
 	case errors.Is(err, store.ErrOpenChildren):
 		apiError(w, 409, "has_children", "remove the child rooms first")

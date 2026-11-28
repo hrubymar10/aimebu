@@ -330,7 +330,7 @@ func (s *Server) roomWorktree(w http.ResponseWriter, r *http.Request) {
 		}
 		room, err = s.archiveRoomForDeletion(r.Context(), room, userID(r))
 		if err != nil {
-			roomRemoveError(w, err)
+			s.roomRemoveError(w, r.Context(), room, err)
 			return
 		}
 	}

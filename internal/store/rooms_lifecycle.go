@@ -449,6 +449,31 @@ func (tx *Tx) roomHomeAgents(roomID string) ([]AgentCard, error) {
 	return cards, err
 }
 
+// RoomCloseGrace is how long a closing room keeps its running turns and its
+// resumable workers before the close advances: the period a repeated
+// close-driven delete has to wait out.
+const RoomCloseGrace = 30 * time.Second
+
+// RoomCloseRetryAfter reports the seconds left of a closing room's grace
+// period, measured from its latest close-start event: the earliest a repeated
+// close-driven delete may find the room closed. It answers at least 1, so a
+// caller whose grace is already over still leaves time for one advance.
+func (s *Store) RoomCloseRetryAfter(ctx context.Context, id string, grace time.Duration) (int, error) {
+	var started string
+	if err := s.db.QueryRowContext(ctx, `SELECT created_at FROM event WHERE room_id=? AND kind='room_closing' ORDER BY seq DESC LIMIT 1`, id).Scan(&started); err != nil {
+		return 0, err
+	}
+	begin, err := time.Parse(timestampLayout, started)
+	if err != nil {
+		return 0, err
+	}
+	seconds := int(time.Until(begin.Add(grace)).Seconds()) + 1
+	if seconds < 1 {
+		seconds = 1
+	}
+	return seconds, nil
+}
+
 // AdvanceRoomClosures is safe to repeat after a restart. The close-start event
 // supplies the grace-period clock, and the ordinary Stop transition handles
 // pending and running turns and their recovery state.
