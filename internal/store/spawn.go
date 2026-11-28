@@ -996,117 +996,17 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 		if lost > 0 {
 			return AgentCard{}, ErrInvalidTransition
 		}
-		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT t.id,t.mode,EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind='turn_dispatch_requested') FROM turn t WHERE t.agent_id=? AND t.exec='pending'`, id)
+		observed, err = tx.stopAgentLifecycle(id, actorID, switchState, false)
 		if err != nil {
 			return AgentCard{}, err
 		}
-		type pendingTurn struct {
-			id, mode   string
-			dispatched bool
-		}
-		pending := []pendingTurn{}
-		for rows.Next() {
-			var x pendingTurn
-			if err := rows.Scan(&x.id, &x.mode, &x.dispatched); err != nil {
-				rows.Close()
-				return AgentCard{}, err
-			}
-			pending = append(pending, x)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+	} else {
+		if _, err := tx.Exec(`UPDATE agent SET desired=?,desired_rev=desired_rev+1,observed=?,generation=?,stopped_at=NULL WHERE id=?`, desired, observed, generation, id); err != nil {
 			return AgentCard{}, err
 		}
-		for _, x := range pending {
-			if x.dispatched {
-				continue
-			}
-			if x.mode == "correction" || x.mode == "diagnostic" {
-				if err := tx.abandonSpecialTurn(x.id, "stop_before_dispatch"); err != nil {
-					return AgentCard{}, err
-				}
-				continue
-			}
-			var origin sql.NullString
-			var continuation bool
-			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT parent_turn_id,EXISTS(SELECT 1 FROM event WHERE turn_id=? AND kind='recovery_decision') FROM turn WHERE id=?`, x.id, x.id).
-				Scan(&origin, &continuation); err != nil {
-				return AgentCard{}, err
-			}
-			if continuation {
-				if _, err := tx.Exec(`UPDATE turn SET exec='killed',outcome='cancelled',settle='settled',ended_at=? WHERE id=?`, timestamp(), x.id); err != nil {
-					return AgentCard{}, err
-				}
-				if _, err := tx.Exec(`UPDATE note SET state='aborted' WHERE id IN(SELECT note_id FROM turn_note WHERE turn_id=?) AND state='queued'`, x.id); err != nil {
-					return AgentCard{}, err
-				}
-				if _, err := tx.AppendEvent(Event{Kind: "recovery_continuation_cancelled", ProjectID: projectID, AgentID: id, TurnID: x.id,
-					PayloadJSON: payloadJSON(map[string]string{"reason": "stop_before_dispatch"})}); err != nil {
-					return AgentCard{}, err
-				}
-				if origin.Valid {
-					if err := tx.resolveQuiescenceWaitingItems(origin.String, actorID, "stop", "stop_before_dispatch"); err != nil {
-						return AgentCard{}, err
-					}
-				}
-				continue
-			}
-			if _, err := tx.Exec(`UPDATE turn SET exec='killed',outcome='cancelled',settle='settled',ended_at=? WHERE id=?`, timestamp(), x.id); err != nil {
-				return AgentCard{}, err
-			}
-			if _, err := tx.Exec(`UPDATE note SET state='queued' WHERE id IN(SELECT note_id FROM turn_note WHERE turn_id=?) AND state='dispatched'`, x.id); err != nil {
-				return AgentCard{}, err
-			}
-			if _, err := tx.AppendEvent(Event{Kind: "turn_dispatch_cancelled", ProjectID: projectID, AgentID: id, TurnID: x.id, PayloadJSON: payloadJSON(map[string]string{"reason": "stop_before_dispatch"})}); err != nil {
-				return AgentCard{}, err
-			}
-		}
-		if err := tx.dropStoppedAgentNotes(id, switchState); err != nil {
-			return AgentCard{}, err
-		}
-		var running, pendingUncertain int
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM turn WHERE agent_id=? AND exec='running'`, id).Scan(&running); err != nil {
-			return AgentCard{}, err
-		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM turn WHERE agent_id=? AND exec='pending'`, id).Scan(&pendingUncertain); err != nil {
-			return AgentCard{}, err
-		}
-		if running > 0 {
-			observed = "interrupting"
-		} else if pendingUncertain == 0 {
-			observed = "stopped"
-		} else {
-			observed = "idle"
-		}
-		if _, err := tx.Exec(`UPDATE checkout SET writer_state='releasing' WHERE id=? AND writer_agent_id=?`, checkoutID, id); err != nil {
-			return AgentCard{}, err
-		}
-		if observed == "stopped" {
-			if _, err := tx.Exec(`UPDATE checkout SET writer_state='none',writer_agent_id=NULL WHERE id=? AND writer_agent_id=?`, checkoutID, id); err != nil {
-				return AgentCard{}, err
-			}
-		}
-	}
-	if _, err := tx.Exec(`UPDATE agent SET desired=?,desired_rev=desired_rev+1,observed=?,generation=?,
-		stopped_at=CASE WHEN ?='stopped' THEN COALESCE(stopped_at,?) ELSE NULL END WHERE id=?`, desired, observed, generation, desired, timestamp(), id); err != nil {
-		return AgentCard{}, err
 	}
 	if current == "stopped" && desired == "active" {
 		if err := tx.clearProviderLimit(id); err != nil {
-			return AgentCard{}, err
-		}
-	}
-	if desired == "stopped" {
-		// What waited on this agent in the Inbox cannot be acted on any more; settling it may be what confirms the stop, so the card reads it back.
-		if err := tx.settleAgentInbox(id); err != nil {
-			return AgentCard{}, err
-		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT observed FROM agent WHERE id=?`, id).Scan(&observed); err != nil {
-			return AgentCard{}, err
-		}
-		// The stopped agent can no longer be switched by the pool: if it was the last one the project's pool card listed, the card is withdrawn.
-		if err := tx.syncPoolChange(projectID); err != nil {
 			return AgentCard{}, err
 		}
 	}
@@ -1115,6 +1015,128 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 		return AgentCard{}, err
 	}
 	return AgentCard{ID: id, ProjectID: projectID, Desired: desired, DesiredRev: oldRev + 1, Observed: observed, Generation: generation}, nil
+}
+
+// stopAgentLifecycle runs, inside the caller's transaction, the cleanup stopping one agent does: it cancels the agent's undispatched
+// pending turns and settles their notes, drops its queued notes, releases the writer of its checkout, writes the agent's stopped row
+// (desired 'stopped', a bumped desired_rev, stopped_at when it was not already stopped), settles what the Inbox waited on it for,
+// withdraws the project's pool card if the agent was the last one it listed and archives its chats. It returns the observed value the
+// row carries afterwards: computed from the turns still running or pending (a supervisor still has to confirm the stop), or forced to
+// 'stopped' when confirmStopped is set, for a caller that stops an agent no supervisor will ever confirm again, such as a machine
+// revocation. The checks around the stop stay with the caller: a deliberate stop refuses a lost execution and an open boundary first.
+func (tx *Tx) stopAgentLifecycle(id, actorID, switchState string, confirmStopped bool) (string, error) {
+	var projectID, checkoutID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,COALESCE(checkout_id,'') FROM agent WHERE id=?`, id).Scan(&projectID, &checkoutID); err != nil {
+		return "", err
+	}
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT t.id,t.mode,EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind='turn_dispatch_requested') FROM turn t WHERE t.agent_id=? AND t.exec='pending'`, id)
+	if err != nil {
+		return "", err
+	}
+	type pendingTurn struct {
+		id, mode   string
+		dispatched bool
+	}
+	pending := []pendingTurn{}
+	for rows.Next() {
+		var x pendingTurn
+		if err := rows.Scan(&x.id, &x.mode, &x.dispatched); err != nil {
+			rows.Close()
+			return "", err
+		}
+		pending = append(pending, x)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return "", err
+	}
+	for _, x := range pending {
+		if x.dispatched {
+			continue
+		}
+		if x.mode == "correction" || x.mode == "diagnostic" {
+			if err := tx.abandonSpecialTurn(x.id, "stop_before_dispatch"); err != nil {
+				return "", err
+			}
+			continue
+		}
+		var origin sql.NullString
+		var continuation bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT parent_turn_id,EXISTS(SELECT 1 FROM event WHERE turn_id=? AND kind='recovery_decision') FROM turn WHERE id=?`, x.id, x.id).
+			Scan(&origin, &continuation); err != nil {
+			return "", err
+		}
+		if continuation {
+			if _, err := tx.Exec(`UPDATE turn SET exec='killed',outcome='cancelled',settle='settled',ended_at=? WHERE id=?`, timestamp(), x.id); err != nil {
+				return "", err
+			}
+			if _, err := tx.Exec(`UPDATE note SET state='aborted' WHERE id IN(SELECT note_id FROM turn_note WHERE turn_id=?) AND state='queued'`, x.id); err != nil {
+				return "", err
+			}
+			if _, err := tx.AppendEvent(Event{Kind: "recovery_continuation_cancelled", ProjectID: projectID, AgentID: id, TurnID: x.id,
+				PayloadJSON: payloadJSON(map[string]string{"reason": "stop_before_dispatch"})}); err != nil {
+				return "", err
+			}
+			if origin.Valid {
+				if err := tx.resolveQuiescenceWaitingItems(origin.String, actorID, "stop", "stop_before_dispatch"); err != nil {
+					return "", err
+				}
+			}
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE turn SET exec='killed',outcome='cancelled',settle='settled',ended_at=? WHERE id=?`, timestamp(), x.id); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(`UPDATE note SET state='queued' WHERE id IN(SELECT note_id FROM turn_note WHERE turn_id=?) AND state='dispatched'`, x.id); err != nil {
+			return "", err
+		}
+		if _, err := tx.AppendEvent(Event{Kind: "turn_dispatch_cancelled", ProjectID: projectID, AgentID: id, TurnID: x.id, PayloadJSON: payloadJSON(map[string]string{"reason": "stop_before_dispatch"})}); err != nil {
+			return "", err
+		}
+	}
+	if err := tx.dropStoppedAgentNotes(id, switchState); err != nil {
+		return "", err
+	}
+	var running, pendingUncertain int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM turn WHERE agent_id=? AND exec='running'`, id).Scan(&running); err != nil {
+		return "", err
+	}
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM turn WHERE agent_id=? AND exec='pending'`, id).Scan(&pendingUncertain); err != nil {
+		return "", err
+	}
+	observed := "idle"
+	if running > 0 {
+		observed = "interrupting"
+	} else if pendingUncertain == 0 {
+		observed = "stopped"
+	}
+	if confirmStopped {
+		observed = "stopped"
+	}
+	if _, err := tx.Exec(`UPDATE checkout SET writer_state='releasing' WHERE id=? AND writer_agent_id=?`, checkoutID, id); err != nil {
+		return "", err
+	}
+	if observed == "stopped" {
+		if _, err := tx.Exec(`UPDATE checkout SET writer_state='none',writer_agent_id=NULL WHERE id=? AND writer_agent_id=?`, checkoutID, id); err != nil {
+			return "", err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE agent SET desired='stopped',desired_rev=desired_rev+1,observed=?,stopped_at=COALESCE(stopped_at,?) WHERE id=?`, observed, timestamp(), id); err != nil {
+		return "", err
+	}
+	// What waited on this agent in the Inbox cannot be acted on any more; settling it may be what confirms the stop, so the row is read back.
+	if err := tx.settleAgentInbox(id); err != nil {
+		return "", err
+	}
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT observed FROM agent WHERE id=?`, id).Scan(&observed); err != nil {
+		return "", err
+	}
+	// The stopped agent can no longer be switched by the pool: if it was the last one the project's pool card listed, the card is withdrawn.
+	if err := tx.syncPoolChange(projectID); err != nil {
+		return "", err
+	}
+	return observed, nil
 }
 
 func (s *Store) ConfirmAgentProcessExit(ctx context.Context, id string) error {

@@ -631,8 +631,10 @@ func TestRevokedMachineSocketClosesAndDispatchStops(t *testing.T) {
 		t.Fatalf("revoked machine dispatch=%v", err)
 	}
 	state, err := f.db.DeliveryState(context.Background(), turn.ID)
-	if err != nil || state.Exec != "pending" || state.NoteState != "queued" {
-		t.Fatalf("revoked machine changed turn=%+v %v", state, err)
+	// The revocation runs the agent's undispatched pending turn through the stop lifecycle (store.RevokeMachine): the turn is
+	// cancelled and its queued note dropped, so a dispatch of it cannot start, whatever the socket does.
+	if err != nil || state.Exec != "killed" || state.Outcome != "cancelled" || state.Settle != "settled" || state.NoteState != "dropped" {
+		t.Fatalf("revoked machine left turn=%+v %v", state, err)
 	}
 }
 

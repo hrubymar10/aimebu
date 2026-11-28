@@ -425,7 +425,9 @@ func (s *Store) AgentToolIdentityByKeyHash(ctx context.Context, hash string) (Ag
 	var identity AgentToolIdentity
 	var roleKey, flowKey string
 	err := s.db.QueryRowContext(ctx, `SELECT a.id,a.slug,a.project_id,a.tool,a.provider,r.cap_is_lead,r.cap_can_spawn,a.desired,r.role_key,p.team_flow_key
-		FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id WHERE a.key_hash=? AND a.revoked_at IS NULL`, hash).
+		FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id
+		JOIN machine m ON m.id=a.machine_id AND m.approved=1 AND m.revoked_at IS NULL
+		WHERE a.key_hash=? AND a.revoked_at IS NULL`, hash).
 		Scan(&identity.ID, &identity.Slug, &identity.ProjectID, &identity.Tool, &identity.Provider, &identity.IsLead, &identity.CanSpawn, &identity.Desired, &roleKey, &flowKey)
 	identity.CanManage = flowManages(flowKey, roleKey, identity.IsLead, identity.CanSpawn)
 	return identity, err

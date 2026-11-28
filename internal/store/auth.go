@@ -422,7 +422,44 @@ func (s *Store) RevokeMachine(ctx context.Context, id string) error {
 		if count == 0 {
 			return sql.ErrNoRows
 		}
-		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT agent_id FROM boundary_pending WHERE machine_id=? AND state='open'`, id)
+		// Revocation must cut the machine's agents' keys in the same transaction: the key lookup joins an approved, unrevoked machine, so a
+		// machine that is gone cannot keep speaking for the agents it ran, even with an aak_ key it still holds in memory. The cut covers
+		// every agent the machine ran, stopped or not; the stop lifecycle below only the ones not stopped yet.
+		if _, err := tx.Exec(`UPDATE agent SET key_hash='' WHERE machine_id=? AND revoked_at IS NULL`, id); err != nil {
+			return err
+		}
+		// The machine's not-yet-stopped agents go through the same stop lifecycle a deliberate stop runs (internal/store/spawn.go), in this
+		// transaction: their undispatched pending turns and queued notes are settled, their checkout writer is released, stopped_at is set
+		// and their Inbox items are settled. No supervisor will ever confirm their stop, so they are marked observed 'stopped' right away.
+		// Agents already stopped are left alone, so their desired_rev is not bumped again.
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT a.id,COALESCE((SELECT state FROM agent_switch WHERE agent_id=a.id),'')
+			FROM agent a WHERE a.machine_id=? AND a.revoked_at IS NULL AND a.desired<>'stopped' ORDER BY a.id`, id)
+		if err != nil {
+			return err
+		}
+		type stopping struct {
+			id, switchState string
+		}
+		var targets []stopping
+		for rows.Next() {
+			var t stopping
+			if err := rows.Scan(&t.id, &t.switchState); err != nil {
+				rows.Close()
+				return err
+			}
+			targets = append(targets, t)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		for _, t := range targets {
+			if _, err := tx.stopAgentLifecycle(t.id, "system (machine revoked)", t.switchState, true); err != nil {
+				return err
+			}
+		}
+		rows, err = tx.tx.QueryContext(tx.ctx, `SELECT agent_id FROM boundary_pending WHERE machine_id=? AND state='open'`, id)
 		if err != nil {
 			return err
 		}
