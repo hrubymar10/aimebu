@@ -135,8 +135,10 @@ listener open and hands that very socket to the server. A script that starts a s
   `go test -race -json ./internal/server ./internal/store ./cmd/aimebu > /tmp/events.json; node scripts/shard-weights.cjs
   /tmp/events.json > scripts/shard-weights.json`.
 
-The separate `.github/workflows/e2e.yml` runs `make e2e` only on pushes to
-`master` and manual dispatch. The host driver discovers the container's peer
+The separate `.github/workflows/e2e.yml` currently runs `make e2e` only by
+manual dispatch while its Playwright package source awaits approval. The
+`master` push trigger will be added when the suite can run. The host driver
+discovers the container's peer
 address with a probe, admits only that address to its scratch server, and
 removes the server and fixture when done.
 When the checkout itself runs inside a container, set

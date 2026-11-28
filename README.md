@@ -119,7 +119,9 @@ as the `go` line in [`go.mod`](go.mod) (an older Go downloads the right one by
 itself). Docker is needed for harness-docker launchers, `make test-web`, and
 `make e2e`. The e2e target builds an isolated scratch server with Go on the
 host and drives Chromium, Firefox and WebKit inside a digest-pinned Playwright
-image. A separate workflow runs it on pushes to `master` and manual dispatch.
+image. A separate workflow can be started manually while the Playwright
+package source is being approved; its `master` push trigger will be added
+when the smoke suite can run.
 
 ```sh
 git clone https://github.com/hrubymar10/aimebu.git
