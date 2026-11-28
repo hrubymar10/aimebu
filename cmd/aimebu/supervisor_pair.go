@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -85,7 +87,28 @@ func pairSupervisorCommand(ctx context.Context, serverURL, token string, insecur
 		return 1
 	}
 	fmt.Fprintf(stderr, "Machine %s paired; waiting for owner approval.\n", answer.MachineID)
+	printPairingFingerprint(stderr, answer.MachineKey)
 	return supervisorCommand(ctx, insecure, stderr)
+}
+
+// printPairingFingerprint shows the key's fingerprint after a successful redeem: whoever redeemed a leaked token first sits pending under
+// the expected name, so the fingerprint the redeemer can quote is what lets the owner tell the real pairing from the hijacker before
+// approving; the server shows the same value on the approval dialog.
+func printPairingFingerprint(stderr io.Writer, key string) {
+	if key == "" {
+		return
+	}
+	fingerprint := machineKeyFingerprint(key)
+	if fingerprint != "" {
+		fmt.Fprintf(stderr, "Key fingerprint: %s — compare it with the approval dialog (Settings → Machines) before approving.\n", fingerprint)
+	}
+}
+
+// machineKeyFingerprint is the short public form of a machine key: the first 16 hex chars of its SHA-256, which the server shows on the
+// pending machine's approval dialog.
+func machineKeyFingerprint(key string) string {
+	digest := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(digest[:])[:16]
 }
 
 func writeRemoteMachineKey(path string, c hostMachineCredential) error {

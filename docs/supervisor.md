@@ -273,8 +273,14 @@ The remote supervisor redeems the token through the server allowlist and
 saves its machine ID, private key, and server URL in
 `supervisor/machine.key` under its local v2 config root (mode 0600). The
 server stores only a hash of the token and machine key. The machine stays
-pending until the owner approves it; the CLI waits and then connects.
-Later `aimebu supervisor` runs reuse this credential and URL. On the server
+pending until the owner approves it; the CLI waits and then connects. The
+redeem prints the key's fingerprint (the first 16 hex characters of its
+SHA-256) with a hint to compare it with the approval dialog before
+approving: whoever redeemed a leaked token first sits pending under the
+expected name, and the fingerprint is what the owner checks against the
+pending machine on the server, which shows the same value beside the
+address the redeem came from. Later `aimebu supervisor` runs reuse this
+credential and URL. On the server
 host, standalone mode still reads `server/host-machine.key` when no remote
 credential exists. Set `AIMEBU_URL` to override the saved origin if needed.
 The supervisor opens `supervisor/journal.sqlite` (or, when another instance of
