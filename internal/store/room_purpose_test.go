@@ -202,6 +202,55 @@ func TestRoomListCountsWorkingAgentsPerRoom(t *testing.T) {
 	}
 }
 
+// A running long command (run_command) counts as work: the room's working_agents counts the agent with a running command in it even when the agent
+// has no turn, a command that is queued or finished does not count, and an agent working by turn and command in one room is still one agent.
+func TestRoomListCountsRunningCommandsAsWorking(t *testing.T) {
+	s, room, ctx := notifyFixture(t)
+	statements := []string{`INSERT INTO machine(id,name,key_hash,approved) VALUES ('m1','host','hash',1)`,
+		`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('c1',?,'m1','/tmp/test')`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at,observed) VALUES ('a1','a1',?,'role_worker_default','fake','test','test','fake','m1','c1','hash','owner','now','idle')`,
+		`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('s_a1','a1',0,'fresh_with_history','now')`,
+		`INSERT INTO command_job(id,agent_id,generation,machine_id,project_id,room_id,cmd,cwd,timeout_seconds,state,created_at) VALUES ('j_run','a1',0,'m1',?,?,'go test ./...','.',3600,'running','now')`,
+		`INSERT INTO command_job(id,agent_id,generation,machine_id,project_id,room_id,cmd,cwd,timeout_seconds,state,created_at) VALUES ('j_queued','a1',0,'m1',?,?,'go vet ./...','.',3600,'queued','now')`,
+		`INSERT INTO command_job(id,agent_id,generation,machine_id,project_id,room_id,cmd,cwd,timeout_seconds,state,exit_code,created_at) VALUES ('j_done','a1',0,'m1',?,?,'make test','.',3600,'done',0,'now')`}
+	for _, statement := range statements {
+		args := []any{}
+		if strings.HasPrefix(statement, "INSERT INTO checkout(") || strings.HasPrefix(statement, "INSERT INTO agent(") {
+			args = append(args, room.ProjectID)
+		}
+		if strings.HasPrefix(statement, "INSERT INTO command_job(") {
+			args = append(args, room.ProjectID, room.ID)
+		}
+		if _, err := s.db.Exec(statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if view := notifyView(t, s, ctx, room, "one"); !view.Working || view.WorkingAgents != 1 {
+		t.Fatalf("a running command does not count as work: working=%v working_agents=%d", view.Working, view.WorkingAgents)
+	}
+	// The agent starts a turn too: turn and command are one agent's work, so the count stays one.
+	if _, err := s.db.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec) VALUES ('t_a1','a1','s_a1',0,?,1,'normal','running')`, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	if view := notifyView(t, s, ctx, room, "one"); view.WorkingAgents != 1 {
+		t.Fatalf("turn and command of one agent count %d, want 1", view.WorkingAgents)
+	}
+	// The command ends: the running turn keeps the room working.
+	if _, err := s.db.Exec(`UPDATE command_job SET state='done',exit_code=0 WHERE id='j_run'`); err != nil {
+		t.Fatal(err)
+	}
+	if view := notifyView(t, s, ctx, room, "one"); !view.Working || view.WorkingAgents != 1 {
+		t.Fatalf("a finished command must not keep the room working: working=%v working_agents=%d", view.Working, view.WorkingAgents)
+	}
+	// The turn ends too: with nothing pending or running the room is idle again.
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited' WHERE id='t_a1'`); err != nil {
+		t.Fatal(err)
+	}
+	if view := notifyView(t, s, ctx, room, "one"); view.Working {
+		t.Fatal("a room whose agent has neither a turn nor a running command is idle")
+	}
+}
+
 // An agent's room list carries each room's purpose too, not the column default.
 func TestRoomsForAgentReportsPurpose(t *testing.T) {
 	s, _ := testStore(t, Options{})

@@ -77,6 +77,25 @@ type CommandJob struct {
 	CheckoutPath string `json:"-"`
 }
 
+// RunningCommand is a long command (run_command) still running, as the room views show it to a person: enough to say what is
+// running and for how long, and how far behind the shared test lock it stands.
+type RunningCommand struct {
+	ID string `json:"id"`
+	// AgentID is empty on an agent card (the card's own agent runs it) and set on a room's or member list.
+	AgentID string `json:"agent_id,omitempty"`
+	Label   string `json:"label,omitempty"`
+	Cmd     string `json:"cmd,omitempty"`
+	// StartedAt is empty until the machine confirmed the start.
+	StartedAt string `json:"started_at,omitempty"`
+	// Queue is the position scripts/test-lock.sh reports while it waits (the server parses the tail of the command's log),
+	// zero when the command is not waiting on the lock or the server cannot read its log.
+	Queue int `json:"queue,omitempty"`
+	// MachineID and Host say where the command runs, for the server's log reader (the tail it parses for Queue): a command
+	// on the host can be read directly; a remote one needs a machine request. Not part of any answer.
+	MachineID string `json:"-"`
+	Host      bool   `json:"-"`
+}
+
 const commandColumns = `id,agent_id,generation,machine_id,project_id,room_id,label,cmd,cwd,timeout_seconds,
 	state,exit_code,log_path,visible_log_path,visible_cwd,log_bytes,tail_truncated,COALESCE(error,''),COALESCE(started_at,''),COALESCE(ended_at,''),created_at,COALESCE(journal_id,'')`
 
@@ -787,4 +806,31 @@ func (s *Store) FailUnconfirmedCommand(ctx context.Context, id string) (CommandJ
 		return err
 	})
 	return job, err
+}
+
+// RunningCommandsByRoom lists, for each room named that has any, the long commands (run_command) with state running in it, newest
+// first, with each command's agent's machine and whether that machine is the host (machine_id empty and host false when the agent
+// is unknown, which the server reads as "not the host", so it never reads such a command's log). The room list, the agent lists and
+// the member lists show a running command as work; the host flag is what lets the server read a log on the machine it runs on.
+func (s *Store) RunningCommandsByRoom(ctx context.Context, roomIDs []string) (map[string][]RunningCommand, error) {
+	out := map[string][]RunningCommand{}
+	if len(roomIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.readDB.QueryContext(ctx, `SELECT c.room_id,c.agent_id,c.id,COALESCE(c.label,''),c.cmd,COALESCE(c.started_at,''),COALESCE(a.machine_id,''),COALESCE(machine.is_host,0)
+		FROM command_job c JOIN agent a ON a.id=c.agent_id LEFT JOIN machine ON machine.id=a.machine_id
+		WHERE c.state='running' AND c.room_id IN (`+strings.Repeat("?,", len(roomIDs)-1)+`?) ORDER BY c.started_at DESC,c.id`, toAnySlice(roomIDs)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var command RunningCommand
+		var roomID string
+		if err := rows.Scan(&roomID, &command.AgentID, &command.ID, &command.Label, &command.Cmd, &command.StartedAt, &command.MachineID, &command.Host); err != nil {
+			return nil, err
+		}
+		out[roomID] = append(out[roomID], command)
+	}
+	return out, rows.Err()
 }

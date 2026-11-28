@@ -243,10 +243,12 @@ func (s *Store) roomsForUserProject(ctx context.Context, projectID, userID, room
 			AND (COALESCE(v.notify,'default')<>'mentions' OR EXISTS (SELECT 1 FROM json_each(um.targets_json) WHERE value=?))),
 		(SELECT COUNT(*) FROM message am WHERE am.room_id=r.id AND am.seq>COALESCE(c.last_read_seq,0)
 			AND EXISTS (SELECT 1 FROM json_each(am.targets_json) WHERE value=?)),
-		(SELECT COUNT(DISTINCT t.agent_id) FROM turn t WHERE t.room_id=r.id AND t.exec IN ('pending','running')),
+		(SELECT COUNT(DISTINCT w.agent_id) FROM (SELECT t.agent_id FROM turn t WHERE t.room_id=r.id AND t.exec IN ('pending','running')
+			UNION SELECT c.agent_id FROM command_job c WHERE c.room_id=r.id AND c.state='running') w),
 		EXISTS (SELECT 1 FROM message fm WHERE fm.room_id=r.id AND fm.author_kind='agent' AND fm.seq>COALESCE(c.last_read_seq,0)
 			AND `+messageForPersonSQL+`
-			AND NOT EXISTS (SELECT 1 FROM turn ft WHERE ft.agent_id=fm.author_id AND ft.exec IN ('pending','running')))
+			AND NOT EXISTS (SELECT 1 FROM turn ft WHERE ft.agent_id=fm.author_id AND ft.exec IN ('pending','running'))
+			AND NOT EXISTS (SELECT 1 FROM command_job fc WHERE fc.agent_id=fm.author_id AND fc.room_id=r.id AND fc.state='running'))
 		FROM room r LEFT JOIN room_view_preference v ON v.room_id=r.id AND v.user_id=?
 		LEFT JOIN room_read_cursor c ON c.room_id=r.id AND c.user_id=?
 		WHERE r.project_id=? AND (?='' OR r.id=?) AND (
@@ -294,6 +296,19 @@ func (s *Store) roomsForUserProject(ctx context.Context, projectID, userID, room
 	for i := range out {
 		out[i].AttentionCount = attention[out[i].ID]
 		out[i].AttentionOpen = open[out[i].ID]
+	}
+	// A running long command is work: the room list carries each room's running commands so the badge can name one while it runs
+	// (the server reads the log tails and sets the queue positions on a host machine).
+	ids := make([]string, 0, len(out))
+	for i := range out {
+		ids = append(ids, out[i].ID)
+	}
+	commands, err := s.RunningCommandsByRoom(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].RunningCommands = commands[out[i].ID]
 	}
 	if err := s.showPeerTitles(ctx, out, userID); err != nil {
 		return nil, err

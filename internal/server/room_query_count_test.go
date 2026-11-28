@@ -170,7 +170,8 @@ func roomRouteStatements(statements []string) []string {
 }
 
 // maxRoomListQueries is how many statements the room's agent and member lists may run, whatever the number of agents and people.
-const maxRoomListQueries = 3
+// +1: running commands, one batched query for all rooms.
+const maxRoomListQueries = 4
 
 // seedRoomAgents adds n agents to the fixture's room and gives them varied history: usage, a running turn, a provider limit, open
 // inbox items, switches, and boundary grants. It returns the agents' ids.

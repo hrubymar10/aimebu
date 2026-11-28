@@ -55,6 +55,24 @@ assert.equal(state({ finished_unseen: true, desired: 'not_accepting' }).name, 'p
 assert.equal(state({ finished_unseen: true, desired: 'stopped', observed: 'stopped' }).name, 'stopped');
 assert.equal(state({ finished_unseen: true, recovery_block: true }).name, 'needs decision', 'a decision to make outranks it');
 assert.equal(state({ finished_unseen: true, hold: { code: 'limit_guard', text: 'x', detail: 'y' } }).name, 'held: x');
+// A running long command (run_command) is work even on an agent the harness calls idle: the pill says "Running: <label>" and
+// counts from the command's start; the title names the command and its place in the shared test queue.
+const runAt = '2026-01-01T10:00:00Z';
+const commandOf = patch => ({ id: 'j1', cmd: 'go test ./...', started_at: runAt, ...patch });
+const running = state({ running_commands: [commandOf()] });
+assert.deepEqual([running.name, running.kind, running.since, running.observed], ['Running: go', 'working', runAt, 'Idle']);
+assert.match(running.title, /^go test /, 'the title names the command');
+assert.match(running.title, /running for /, 'and how long it has run');
+assert.equal(state({ running_commands: [commandOf({ label: 'red store test' })] }).name, 'Running: red store test', 'a labelled command is named by its label');
+assert.equal(state({ running_commands: [{ cmd: 'make test' }] }).since, at, 'a command with no confirmed start counts from the last activity');
+assert.match(state({ running_commands: [commandOf({ queue: 3 })] }).title, /Test queue #3$/);
+assert.equal(state({ running_commands: [commandOf()], observed: 'in_turn' }).name, 'Running: go', 'a turn and a command of one agent say the command');
+assert.equal(state({ running_commands: [commandOf()], desired: 'stopped', observed: 'stopped' }).name, 'stopped', 'a stopped agent stays stopped');
+assert.equal(state({ running_commands: [commandOf()], desired: 'not_accepting' }).name, 'paused', 'a paused agent stays paused');
+assert.equal(state({ running_commands: [commandOf()], observed: 'interrupting' }).name, 'stopping', 'a stopping agent stays stopping');
+assert.equal(state({ running_commands: [commandOf()], boundary_pending: true }).name, 'awaiting approval');
+assert.equal(state({ running_commands: [commandOf()], recovery_block: true }).name, 'needs decision', 'a decision to make outranks a running command');
+assert.equal(state({ running_commands: [commandOf()], finished_unseen: true }).name, 'Running: go', 'the server keeps finished down while a command runs, and the command wins regardless');
 const guardHold = { code: 'limit_guard', text: 'claude session 95%', detail: 'The limit guard is holding new claude turns.' };
 const guardHeld = state({ hold: guardHold });
 assert.deepEqual([guardHeld.name, guardHeld.kind, guardHeld.title, guardHeld.why], ['held: claude session 95%', 'attention', guardHold.detail, guardHold.detail]);

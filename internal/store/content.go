@@ -141,11 +141,14 @@ type Room struct {
 	ReadCursor       int64  `json:"read_cursor"`
 	UnreadCount      int    `json:"unread_count"`
 	// UnreadAddressed counts the unread messages that name this person or reply to them (the ones in UnreadCount that target them), and
-	// WorkingAgents counts the room's agents that are in a turn (distinct agents with a pending or running turn in the room), and
-	// Working is WorkingAgents > 0. All three are set only on a person's room list.
+	// WorkingAgents counts the room's agents that are working: distinct agents with a pending or running turn in the room, or a running
+	// long command (run_command) started in it. Working is WorkingAgents > 0. All three are set only on a person's room list.
 	UnreadAddressed int  `json:"unread_addressed"`
 	WorkingAgents   int  `json:"working_agents"`
 	Working         bool `json:"working"`
+	// RunningCommands lists the long commands (run_command) with state running in the room, newest first (only a person's room list
+	// fills it). The room's badge names one while it runs; a command counts as work.
+	RunningCommands []RunningCommand `json:"running_commands,omitempty"`
 	// FinishedUnseen is true while an agent that is not in a turn has written a message for this person (it names them, or asks for
 	// attention) after the person's read cursor: it finished and they have not seen it. Derived from the read cursor, never stored.
 	FinishedUnseen bool `json:"finished_unseen"`

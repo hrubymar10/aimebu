@@ -73,6 +73,9 @@ type AgentCard struct {
 	// FinishedUnseen is set on a room's agent list for the asking person while this agent is not in a turn and has written a message for them
 	// (see messageForPersonSQL) after their read cursor in the room. It clears when that person's cursor reaches the message.
 	FinishedUnseen bool `json:"finished_unseen,omitempty"`
+	// RunningCommands lists this agent's long commands (run_command) with state running in this room, newest first (only the
+	// room's agent list fills it). An agent with one is working even when the agent state says idle.
+	RunningCommands []RunningCommand `json:"running_commands,omitempty"`
 }
 
 // wokenBy is the wake reason of the turn that is running (or about to) for agentID, only when it is a reply from another agent.

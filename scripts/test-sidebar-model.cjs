@@ -7,10 +7,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'sidebar', 'model.js'), 'utf8');
-const context = {};
+const context = { Date, Number, Math, JSON, Object, Array, String };
 vm.createContext(context);
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { matchesRoom, treeOf, leafView, activityOrder, roomUnread, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu };', context);
-const { matchesRoom, treeOf, leafView, activityOrder, roomUnread, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu } = context.api;
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { matchesRoom, treeOf, leafView, activityOrder, roomUnread, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu, runningLabel, runningTitle };', context);
+const { matchesRoom, treeOf, leafView, activityOrder, roomUnread, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu, runningLabel, runningTitle } = context.api;
 
 // A general room by default: it counts every unread message, which is what the nesting and folding checks below are about. Task and research rooms
 // (told by their status, counting only what addresses the person) are checked further down.
@@ -183,6 +183,30 @@ assert.equal(statusOf({ finished_unseen: true, kind: 'dm' }), null, 'a direct me
 assert.equal(statusOf({ lifecycle: 'closed' }), null, 'an archived room shows no status');
 for (const extra of [{ purpose: 'general' }, { kind: 'home' }, { kind: 'dm' }, { kind: 'lobby' }]) assert.equal(statusOf(extra), null, `${JSON.stringify(extra)} shows no status`);
 assert.deepEqual([{}, { purpose: 'research' }, { purpose: 'general' }, { kind: 'home' }, { kind: 'dm' }].map(extra => tracksStatus({ kind: 'task', ...extra })), [true, true, false, false, false]);
+
+// A running long command is work: the room badge says "Running: <label>" and the hover title names the command, how long it
+// has run, and its place in the shared test queue while the command waits in one.
+const command = (queue = 0) => ({ id: 'j1', label: 'red store test', cmd: 'go test ./internal/store -run TestThing', started_at: '2026-01-01T10:00:00Z', queue });
+const now = Date.parse('2026-01-01T10:05:30Z');
+same(statusOf({ working: true, running_commands: [command()] }), ['working', 'Running: red store test']);
+same(statusOf({ working: true, running_commands: [{ cmd: 'make test' }] }), ['working', 'Running: make'], 'an unlabeled command is named by its first word');
+same(statusOf({ attention_open: 1, running_commands: [command()] }), ['waiting', 'Waiting'], 'a person being waited on outranks a running command');
+same(statusOf({ finished_unseen: true, running_commands: [command()] }), ['working', 'Running: red store test'], 'a running command outranks a finished agent (the server keeps finished down too)');
+assert.equal(roomStatus({ kind: 'task', lifecycle: 'open', working: true, running_commands: [command(3)] }).title, runningTitle(command(3)), 'the badge hover is what runningTitle computes');
+assert.equal(runningTitle(command(3), now), 'go test ./internal/store -run TestThing\nrunning for 5:30\nTest queue #3');
+assert.equal(runningTitle({ cmd: 'make test' }, now), 'make test', 'a command with no confirmed start says only what it is');
+assert.equal(runningLabel({ label: ' build ', cmd: 'make test' }), 'build', 'the label is trimmed');
+assert.equal(runningLabel({}), 'command');
+assert.equal(runningTitle(command(2), now), 'go test ./internal/store -run TestThing\nrunning for 5:30\nTest queue #2');
+assert.equal(runningTitle({ cmd: 'x', started_at: '' }, now), 'x');
+// The memo redraws a project row when a command's queue position moves.
+{
+  const memo = memoProjectStatusCounts();
+  const roomOf = queue => ({ id: 'r1', project_id: 'p1', kind: 'task', lifecycle: 'open', working: true, running_commands: [command(queue)] });
+  const first = memo('p1', [roomOf(1)]);
+  assert.equal(memo('p1', [roomOf(1)]), first, 'an unchanged queue reuses the counts');
+  assert.notEqual(memo('p1', [roomOf(2)]), first, 'a moved queue redraws');
+}
 
 // The unread badge: only a project's home room and a direct message carry one (their own count); every other room shows none.
 const unreadOf = (extra, active = '') => roomUnread({ id: 'r', kind: 'task', lifecycle: 'open', unread_count: 9, unread_addressed: 2, ...extra }, active);

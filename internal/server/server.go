@@ -41,6 +41,7 @@ import (
 type Server struct {
 	Store           *store.Store
 	commandLogPolls commandLogPoller
+	commandQueues   commandQueueSampler
 	socketMu        sync.Mutex
 	socketClosing   bool
 	socketCtx       context.Context
@@ -1483,6 +1484,9 @@ func (s *Server) rooms(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		for i := range rooms {
+			s.fillCommandQueues(r.Context(), rooms[i].RunningCommands)
+		}
 		writeJSON(w, 200, rooms)
 		return
 	}
@@ -1600,6 +1604,9 @@ func (s *Server) roomMembers(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	for i := range members.Agents {
+		s.fillCommandQueues(r.Context(), members.Agents[i].RunningCommands)
 	}
 	// Presence is the server's, not the store's: each person is online while one
 	// of their browser sessions showed real activity in the last ten minutes.

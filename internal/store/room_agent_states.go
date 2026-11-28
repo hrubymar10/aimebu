@@ -56,8 +56,10 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		EXISTS(SELECT 1 FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='delivery_failed'),
 		EXISTS(SELECT 1 FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='recovery'),
 		COALESCE(machine.is_host,0),l.id IS NOT NULL,COALESCE(l.containerized,0),
-		CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM membership pm WHERE pm.user_id=? AND pm.project_id=a.project_id),'viewer') END,
-		NOT EXISTS(SELECT 1 FROM turn ft WHERE ft.agent_id=a.id AND ft.exec IN ('pending','running')) AND EXISTS(SELECT 1 FROM message fm WHERE fm.room_id=m.room_id
+CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM membership pm WHERE pm.user_id=? AND pm.project_id=a.project_id),'viewer') END,
+		NOT EXISTS(SELECT 1 FROM turn ft WHERE ft.agent_id=a.id AND ft.exec IN ('pending','running'))
+			AND NOT EXISTS(SELECT 1 FROM command_job cj WHERE cj.agent_id=a.id AND cj.room_id=m.room_id AND cj.state='running')
+			AND EXISTS(SELECT 1 FROM message fm WHERE fm.room_id=m.room_id
 			AND fm.author_kind='agent' AND fm.author_id=a.id AND `+messageForPersonSQL+`
 			AND fm.seq>COALESCE((SELECT rc.last_read_seq FROM room_read_cursor rc WHERE rc.user_id=? AND rc.room_id=m.room_id),0))
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL
@@ -179,7 +181,23 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 			out.Agents[i].Card.BoundaryGrants = append(out.Agents[i].Card.BoundaryGrants, grant)
 		}
 	}
-	return out, grants.Err()
+	if err := grants.Err(); err != nil {
+		return RoomAgentStates{}, err
+	}
+	// A running long command is work even on an idle agent: the room's agent list carries each agent's running commands (the server
+	// reads the log tails and sets the queue positions on a host machine).
+	commands, err := s.RunningCommandsByRoom(ctx, []string{roomID})
+	if err != nil {
+		return RoomAgentStates{}, err
+	}
+	for _, command := range commands[roomID] {
+		if i, ok := index[command.AgentID]; ok {
+			card := command
+			card.AgentID = ""
+			out.Agents[i].Card.RunningCommands = append(out.Agents[i].Card.RunningCommands, card)
+		}
+	}
+	return out, nil
 }
 
 // GlobalSettingValues reads several free-form global settings in one statement; a key that is not saved is missing from the map.

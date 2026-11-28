@@ -100,16 +100,46 @@ export function roomType(room) {
 }
 
 // The small status a task or research room shows instead of a count; null for any other room (and an archived one). Closing comes first, then a person
-// being waited on (an open attention item, seen or not), then an agent working (a pending or running turn), then an agent that finished with a message for this person they have not seen (`finished_unseen`, from their read cursor). What is left is idle; a research room that
+// being waited on (an open attention item, seen or not), then an agent working (a pending or running turn, or a running long command), then an agent that
+// finished with a message for this person they have not seen (`finished_unseen`, from their read cursor). What is left is idle; a research room that
 // has been written in reads as done (the server has no separate report-delivered mark, so it is the quiet room after the work).
+// A room whose work is a running long command (`run_command`) says "Running: <label>" instead of the bare "Working"; the title names the command,
+// how long it has been running and its place in the shared test queue when it waits in one.
 export function roomStatus(room) {
   if (!tracksStatus(room) || room.lifecycle === 'closed') return null;
   if (room.lifecycle === 'closing') return { key: 'closing', label: 'Closing…', title: 'This room is closing' };
   if ((room.attention_open || 0) > 0) return { key: 'waiting', label: 'Waiting', title: 'Waiting for a person: an item needs an answer' };
+  const command = (room.running_commands || [])[0];
+  if (command) return { key: 'working', label: `Running: ${runningLabel(command)}`, title: runningTitle(command) };
   if (room.working) return { key: 'working', label: 'Working', title: 'An agent in this room is working' };
   if (room.finished_unseen) return { key: 'finished', label: 'Finished', title: 'An agent finished and left a message for you that you have not seen yet' };
   if (room.purpose === 'research' && (room.user_message_count || 0) > 0) return { key: 'done', label: 'Done', title: 'Quiet: no agent is working here' };
   return { key: 'idle', label: 'Idle', title: 'Nothing is running in this room' };
+}
+
+// The short word a running command is named by: its label, or the first word of the command line ("go test ./..." runs as "go").
+export function runningLabel(command) {
+  const label = String(command?.label || '').trim();
+  if (label) return label;
+  return (String(command?.cmd || '').trim().split(/\s+/)[0] || 'command');
+}
+
+// How long a command has been running, as the agent card spells an age: M:SS under an hour, whole hours, whole days.
+function commandAge(ms) {
+  const total = Math.max(0, Math.floor(Number(ms) / 1000) || 0);
+  if (total < 3600) return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+  if (total < 86400) return `${Math.floor(total / 3600)}h`;
+  return `${Math.floor(total / 86400)}d`;
+}
+
+// What a running command says on hover: the command, how long it has been running, and its place in the shared test queue
+// (`Test queue #N`) while scripts/test-lock.sh prints that it waits. A command with no confirmed start says only what it is.
+export function runningTitle(command, now = Date.now()) {
+  const lines = [String(command?.cmd || '').trim()];
+  const started = Date.parse(command?.started_at || '');
+  if (Number.isFinite(started)) lines.push(`running for ${commandAge(now - started)}`);
+  if ((command?.queue || 0) > 0) lines.push(`Test queue #${command.queue}`);
+  return lines.filter(Boolean).join('\n');
 }
 
 // The project indicator counts rooms, except that its working number counts agents (`working_agents` summed over the rooms, `workingAgents`). Keep the same
@@ -136,7 +166,7 @@ export function memoProjectStatusCounts() {
     if (pending) { cache.delete(projectID); return null; }
     const own = [];
     for (const room of rooms) if (room.project_id === projectID && tracksStatus(room)) own.push(room);
-    const signature = own.map(room => `${room.id}:${room.lifecycle}:${!!room.finished_unseen}:${(room.attention_open || 0) > 0}:${room.gate}:${!!room.working}:${room.working_agents || 0}:${room.title}`).join('|');
+    const signature = own.map(room => `${room.id}:${room.lifecycle}:${!!room.finished_unseen}:${(room.attention_open || 0) > 0}:${room.gate}:${!!room.working}:${room.working_agents || 0}:${room.running_commands?.map(c => `${c.id}:${c.queue || 0}`).join(',') || ''}:${room.title}`).join('|');
     const previous = cache.get(projectID);
     if (previous?.signature === signature) return previous.counts;
     const next = projectStatusCounts(projectID, own);

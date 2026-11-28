@@ -30,6 +30,7 @@ export function chipOf(agent, { formatClock } = {}) {
   if (agent?.desired === 'stopped' || agent?.observed === 'stopped') return { kind: 'stopped', label: 'Stopped' };
   if (agent?.recovery_block || agent?.observed === 'lost' || flags.has('recovery_waiting')) return { kind: 'recovery', label: 'Needs recovery' };
   if (agent?.observed === 'in_turn' || agent?.observed === 'interrupting') return { kind: 'working', label: 'Working' };
+  if ((agent?.running_commands || []).length) return { kind: 'working', label: 'Running' };
   if (agent?.warm?.state === 'sleeping') return { kind: 'sleeping', label: 'Sleeping' };
   if (agent?.warm?.state === 'warm') {
     const until = time(agent.warm.sleeps_at);
@@ -45,6 +46,8 @@ export function summaryOf(agent, now, options = {}) {
   const last = Math.max(time(agent?.last_activity_at), time(agent?.activity_at));
   const working = chip.kind === 'working' || (agent?.observed === 'in_turn');
   const started = working ? time(agent?.turn_started_at) : 0;
+  const command = (agent?.running_commands || [])[0];
+  const commandStarted = working && !started ? time(command?.started_at) : 0;
   const evidence = String(agent?.last_exit_evidence || '').trim();
   const flags = (agent?.health_flags || []).filter(flag => SUMMARY_FLAGS.includes(flag.code))
     .sort((a, b) => SUMMARY_FLAGS.indexOf(a.code) - SUMMARY_FLAGS.indexOf(b.code))
@@ -52,7 +55,7 @@ export function summaryOf(agent, now, options = {}) {
   return {
     chip,
     activity: last ? `Last activity ${span(now - last)} ago` : 'No activity recorded',
-    turn: started ? `Turn running for ${span(now - started)}` : working ? 'In a turn' : '',
+    turn: started ? `Turn running for ${span(now - started)}` : working && !command ? 'In a turn' : commandStarted ? `Command running for ${span(now - commandStarted)}` : working ? 'A command is running' : '',
     // The last event's words, only when the page has them (a turn queued, replied, a tool): the tool's name needs the later activity log.
     event: String(agent?.activity || '').trim(),
     exit: evidence ? evidence.split('\n')[0].slice(0, 200) : '',

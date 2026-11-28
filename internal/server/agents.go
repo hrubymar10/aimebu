@@ -778,6 +778,9 @@ func (s *Server) roomAgents(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		for i := range list.Agents {
+			s.fillCommandQueues(r.Context(), list.Agents[i].Card.RunningCommands)
+		}
 		settings, err := s.Store.GlobalSettingValues(r.Context(), append([]string{agentsDockerOnlyKey}, keepAliveSettingKeys...)...)
 		if err != nil {
 			fail(w, err)

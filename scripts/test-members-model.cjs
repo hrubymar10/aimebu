@@ -20,6 +20,10 @@ assert.equal(state({ observed: 'interrupting' }), 'Interrupt requested · Interr
 assert.equal(state({ observed: 'lost' }), 'Active · Lost');
 assert.equal(state({ revoked: true, desired: 'active' }), 'Revoked');
 assert.equal(state({ desired: undefined, observed: undefined }), 'Active · Idle');
+// A running long command is work even on an agent the harness calls idle: the member list says Running.
+assert.equal(state({ running_commands: [{ id: 'j1', cmd: 'go test' }] }), 'Active · Running');
+assert.equal(state({ observed: 'in_turn', running_commands: [{ id: 'j1', cmd: 'go test' }] }), 'Active · Working', 'a turn still says Working');
+assert.equal(state({ observed: 'stopped', running_commands: [{ id: 'j1', cmd: 'go test' }] }), 'Active · Stopped', 'a stopped agent stays stopped');
 
 assert.equal(holderText({ slug: 'zeno', in_this_room: true }), 'held by zeno');
 assert.equal(holderText({ slug: 'rex', in_this_room: false }), 'held by rex (another room)');

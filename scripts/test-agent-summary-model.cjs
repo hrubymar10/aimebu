@@ -23,6 +23,8 @@ assert.deepEqual([0, 45000, 192000, 600000, 2460000, 3600000, 5400000, 90000000,
 const chip = patch => plain(m.chipOf(card(patch), { formatClock }));
 assert.deepEqual(chip({}), { kind: 'idle', label: 'Idle' });
 assert.deepEqual(chip({ observed: 'in_turn' }), { kind: 'working', label: 'Working' });
+assert.deepEqual(chip({ running_commands: [{ id: 'j1', cmd: 'go test' }] }), { kind: 'working', label: 'Running' });
+assert.deepEqual(chip({ observed: 'in_turn', running_commands: [{ id: 'j1', cmd: 'go test' }] }), { kind: 'working', label: 'Working' });
 assert.deepEqual(chip({ observed: 'interrupting' }), { kind: 'working', label: 'Working' });
 assert.deepEqual(chip({ warm: { state: 'warm', sleeps_at: '2026-11-23T12:40:00Z' } }), { kind: 'idle', label: 'Idle, warm until 12:40' });
 assert.deepEqual(chip({ warm: { state: 'warm', sleeps_at: 'later' } }), { kind: 'idle', label: 'Idle, warm' });
@@ -45,6 +47,9 @@ assert.deepEqual([s.chip.label, s.activity, s.turn, s.event, s.exit, s.flags], [
 assert.equal(summary({ last_activity_at: ago(600000), activity_at: ago(5000) }).activity, 'Last activity 5s ago', 'the newer of the server\'s time and the last event');
 assert.equal(summary({}).activity, 'No activity recorded');
 assert.equal(summary({ observed: 'in_turn' }).turn, 'In a turn', 'a turn that started before the page opened has no length');
+assert.equal(summary({ running_commands: [{ id: 'j1', cmd: 'go test', started_at: ago(192000) }] }).turn, 'Command running for 3m 12s', 'a running command says what has been running for how long');
+assert.equal(summary({ running_commands: [{ id: 'j1', cmd: 'go test' }] }).turn, 'A command is running', 'a command with no confirmed start says only that it runs');
+assert.equal(summary({}).turn, '', 'an idle agent has no turn line');
 assert.equal(summary({ turn_started_at: ago(1000) }).turn, '', 'an idle agent has no turn line');
 s = summary({ observed: 'lost', last_exit_evidence: 'Process exited with code 17.\nCheckout is not mounted.' });
 assert.deepEqual([s.exit, s.exitFull], ['Process exited with code 17.', 'Process exited with code 17.\nCheckout is not mounted.']);

@@ -15,6 +15,24 @@ export function reconcile(previous, list) {
   return same ? previous : next;
 }
 
+// The short word a running command is named by (its label, or the first word of the command line) and what it says on hover:
+// the command, how long it has run, its place in the shared test queue when it waits in one.
+const commandLabel = command => {
+  const label = String(command?.label || '').trim();
+  return label || (String(command?.cmd || '').trim().split(/\s+/)[0] || 'command');
+};
+const commandTitle = (command, now = Date.now()) => {
+  const lines = [String(command?.cmd || '').trim()];
+  const started = Date.parse(command?.started_at || '');
+  if (Number.isFinite(started)) {
+    const total = Math.max(0, Math.floor((now - started) / 1000));
+    const age = total < 3600 ? `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}` : total < 86400 ? `${Math.floor(total / 3600)}h` : `${Math.floor(total / 86400)}d`;
+    lines.push(`running for ${age}`);
+  }
+  if ((command?.queue || 0) > 0) lines.push(`Test queue #${command.queue}`);
+  return lines.filter(Boolean).join('\n');
+};
+
 export function stateOf(agent) {
   const interrupted = agent.observed === 'interrupting' || (agent.desired === 'stopped' && agent.observed !== 'stopped');
   const observed = agent.observed === 'in_turn' ? 'Working' : agent.observed === 'lost' ? 'Lost' : agent.observed === 'stopped' ? 'Stopped' : agent.observed === 'interrupting' ? 'Interrupting' : 'Idle';
@@ -38,6 +56,14 @@ export function stateOf(agent) {
   }
   // An idle agent that finished a turn with a message for this person, which they have not read yet (the server derives it from their read cursor).
   // It stays an idle agent (same dot and badge); the word and the tooltip say there is something to read, and `unseen` lets the card mark it.
+  // A running long command (run_command) is work even on an agent the harness calls idle: the pill says "Running: <label>"
+  // and counts from the command's start; the title names the command and its place in the shared test queue. A hold (a
+  // person's answer is wanted) and a decision outrank it; the server keeps finished down while a command runs, and the
+  // command wins regardless, so "finished" never hides a running one.
+  const command = (agent.running_commands || [])[0];
+  if (command && !interrupted && !agent.boundary_pending && (name === 'idle' || name === 'working')) {
+    return { name: `Running: ${commandLabel(command)}`, kind: 'working', title: commandTitle(command), since: command.started_at || since, observed, command };
+  }
   if (free && agent.finished_unseen && !agent.hold) return { name: 'finished', kind, title: 'Finished: it left a message for you that you have not seen yet.', since, observed, unseen: true };
   if (free && agent.hold) return { name: `held: ${agent.hold.text}`, kind: 'attention', title: agent.hold.detail, since, observed, why: agent.hold.detail };
   return { name, kind, title, since, observed };

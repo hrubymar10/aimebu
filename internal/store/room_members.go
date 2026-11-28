@@ -29,6 +29,9 @@ type RoomMemberAgent struct {
 	Desired     string `json:"desired"`
 	Observed    string `json:"observed"`
 	Revoked     bool   `json:"revoked,omitempty"`
+	// RunningCommands lists this agent's long commands (run_command) with state running in the room, newest first (only the room's
+	// member list fills it). An agent with one is working even when its observed state says idle.
+	RunningCommands []RunningCommand `json:"running_commands,omitempty"`
 }
 
 // RoomSingletonHolder is the agent currently holding a singleton role. InThisRoom says whether it
@@ -116,6 +119,19 @@ func (s *Store) RoomMembersOf(ctx context.Context, room Room) (RoomMembers, erro
 	}
 	if err := rows.Close(); err != nil {
 		return RoomMembers{}, err
+	}
+	// A running long command is work even on an idle agent: the member list carries each agent's running commands (the server reads
+	// the log tails and sets the queue positions on a host machine).
+	if commands, err := s.RunningCommandsByRoom(ctx, []string{roomID}); err != nil {
+		return RoomMembers{}, err
+	} else if len(commands[roomID]) > 0 {
+		byAgent := map[string][]RunningCommand{}
+		for _, command := range commands[roomID] {
+			byAgent[command.AgentID] = append(byAgent[command.AgentID], command)
+		}
+		for i := range out.Agents {
+			out.Agents[i].RunningCommands = byAgent[out.Agents[i].ID]
+		}
 	}
 	if kind == "dm" {
 		return out, nil // a private chat has no roles to show
