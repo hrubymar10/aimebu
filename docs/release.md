@@ -67,6 +67,14 @@ The script uses a temporary `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and
 smoke test, and removes its worktrees and data on exit. The job fails if the
 seed, the upgrade, `doctor`, the schema at head or the event counts do not
 check out. It is a second job, so it adds no time to the `test` job.
+The job uses the runner's default Node: `scripts/upgrade-smoke.cjs` only needs
+the global `fetch` (lines 53 and 119), `AbortSignal.timeout` (line 119) and
+`node:` built-in modules (lines 5 to 10), all in Node 18 and later, and the
+release workflow already runs `scripts/test-standalone.cjs` the same way. The
+"Node 24" above is the version the web test image pins, not a floor for this
+job. The job upgrades from the latest tag by version, not the nearest ancestor
+of the commit, so a fix branch older than the newest tag is still tested
+against the newest release.
 
 It builds both refs in disposable worktrees and checks seeded projects, rooms,
 messages, agents and an attachment across the upgrade, including a turn and
