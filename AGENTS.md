@@ -38,9 +38,17 @@ body explaining the reason and tradeoffs. Do not add AI attribution or
 override the configured Git author.
 
 For concurrent agent work, use only your assigned worktree. Run test commands
-under the shared test lock for their full duration: `scripts/test-lock.sh <command>`, which queues first come first served and
-prints who holds the lock and your position while it waits (plain `flock /tmp/aimebu-test.lock <command>` still works, on the same lock, but it
-is not fair and shows nothing). Use an
+under the shared test lock for their full duration: `scripts/test-lock.sh
+<command>`, which lets up to three commands hold the lock at once
+(`AIMEBU_TEST_LOCK_SLOTS` overrides the count), queues first come first
+served across the slots, and prints who holds each slot and your position
+while it waits. Whole-machine runs — `make test-ui`, the `make gate` lanes,
+and anything that needs every core — take the lock exclusively:
+`scripts/test-lock.sh --exclusive <command>` waits until every slot is free.
+Plain `flock /tmp/aimebu-test.lock <command>` still works, on the same lock,
+and so does the test-lock script of an older checkout: both hold the lock
+file exclusively, so they exclude every slot and every exclusive run, and
+the other way round — but a plain flock is not fair and shows nothing. Use an
 isolated temporary `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and
 `AIMEBU_CONFIG_DIR` so tests cannot alter real credentials or bus state;
 preserve `GOPATH`, `GOCACHE`, and `GOMODCACHE` from the host environment.

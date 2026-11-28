@@ -1,4 +1,6 @@
-// scripts/test-lock.sh: the shared test lock is first come first served, shows who holds it, and is the same flock plain `flock` takes.
+// scripts/test-lock.sh: the shared test lock lets up to N commands hold it at once (N defaults to 3, AIMEBU_TEST_LOCK_SLOTS overrides it),
+// first come first served across the slots, shows who holds each slot, and has an --exclusive mode that waits for all N slots. Plain `flock`
+// and the script of an older checkout hold the lock file exclusively, so they exclude every slot and every exclusive run, in both directions.
 // Every case uses its own lock and queue under a temp directory, never the real /tmp/aimebu-test.lock.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,29 +11,39 @@ const { spawn, spawnSync } = require('node:child_process');
 const work = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'test-lock-test-'));
 const script = path.join(__dirname, 'test-lock.sh');
 const env = { PATH: process.env.PATH, HOME: work, AIMEBU_TEST_LOCK: path.join(work, 'lock'), AIMEBU_TEST_QUEUE: path.join(work, 'queue'),
-  AIMEBU_TEST_LOCK_POLL: '0.1', AIMEBU_TEST_LOCK_REPORT: '60' };
+  AIMEBU_TEST_LOCK_SLOTS: '1', AIMEBU_TEST_LOCK_POLL: '0.1', AIMEBU_TEST_LOCK_REPORT: '60' };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const lockRun = (cmd, args = []) => {
-  const child = spawn('sh', [script, cmd, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+const lockRun = (cmd, args = [], opts = {}) => {
+  const runEnv = opts.env || env;
+  const argv = opts.exclusive ? ['--exclusive', cmd, ...args] : [cmd, ...args];
+  const child = spawn('sh', [script, ...argv], { env: runEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   const run = { child, out: '', err: '' };
   child.stdout.on('data', d => { run.out += d; });
   child.stderr.on('data', d => { run.err += d; });
   run.done = new Promise(r => child.on('close', code => r(code)));
   return run;
 };
-const flockN = () => spawnSync('flock', ['-n', env.AIMEBU_TEST_LOCK, 'true'], { env }).status;
+const flockN = (lock = env.AIMEBU_TEST_LOCK) => spawnSync('flock', ['-n', lock, 'true'], { env }).status;
 const order = path.join(work, 'order');
 // A holder that runs until a release file appears, so no case depends on how fast the machine is.
 const until = file => `while [ ! -e ${file} ]; do sleep 0.1; done`;
+// Holder commands that may only count as started once all of them hold the lock: each appends its name, then waits until the file names every
+// holder, so the names can only all appear when the holders really run side by side.
+const together = (names, file) => names.map((name, i) =>
+  `echo ${name} >> ${file}; while [ $(( $(wc -l < ${file}) )) -lt ${names.length} ]; do sleep 0.05; done; ${until(file + '.rel' + i)}`);
 const waitFor = async (cond, what) => { for (let i = 0; i < 300 && !cond(); i++) await sleep(100); assert.ok(cond(), what); };
+const slotsDir = q => path.join(q, 'slots');
+const liveSlots = q => fs.readdirSync(slotsDir(q)).filter(f => f.endsWith('.slot') && !f.startsWith('.'));
+const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q).length < n; i++) await sleep(100); assert.equal(liveSlots(q).length, n, what); };
 
 (async () => {
-  // Three waiters behind one holder are served in the order they asked, and the waiting ones say who holds the lock and where they stand.
+  // One slot at a time (the old behavior, pinned here with AIMEBU_TEST_LOCK_SLOTS=1): three waiters behind one holder are served in the order
+  // they asked, and the waiting ones say who holds the slot and where they stand.
   const holder = lockRun('sh', ['-c', `echo holder-started; ${until(path.join(work, 'rel1'))}`]);
-  await waitFor(() => holder.out.includes('holder-started') && fs.existsSync(path.join(env.AIMEBU_TEST_QUEUE, 'holder')), 'the holder is running');
+  await waitFor(() => holder.out.includes('holder-started') && liveSlots(env.AIMEBU_TEST_QUEUE).length === 1, 'the holder is running');
   assert.equal(flockN(), 1, 'the script holds the lock while its command runs');
-  const meta = fs.readFileSync(path.join(env.AIMEBU_TEST_QUEUE, 'holder'), 'utf8');
-  assert.match(meta, /^cmd=sh -c echo holder-started; while /m, 'holder metadata has the command line');
+  const meta = fs.readFileSync(path.join(slotsDir(env.AIMEBU_TEST_QUEUE), liveSlots(env.AIMEBU_TEST_QUEUE)[0]), 'utf8');
+  assert.match(meta, /^cmd=sh -c echo holder-started; while /m, 'the slot token says who holds it');
   assert.match(meta, /^since=\d{4}-\d\d-\d\dT[\d:]+Z$/m);
   const waiters = [];
   for (const name of ['w1', 'w2', 'w3']) {
@@ -44,10 +56,10 @@ const waitFor = async (cond, what) => { for (let i = 0; i < 300 && !cond(); i++)
   assert.equal(holder.out, 'holder-started\n');
   assert.deepEqual(fs.readFileSync(order, 'utf8').split('\n').filter(Boolean), ['w1', 'w2', 'w3'], 'served in ticket order');
   waiters.forEach((w, i) => {
-    assert.match(w.err, new RegExp(`waiting for the test lock \\(position ${i + 1}, held by sh -c echo holder-started; while .* since \\d{4}-`), `waiter ${i + 1} reports its position and the holder`);
+    assert.match(w.err, new RegExp(`waiting for the test lock \\(position ${i + 1}, held by 1 of 1 slots: sh -c echo holder-started; while .* since \\d{4}-`), `waiter ${i + 1} reports its position and the holder`);
   });
   assert.equal(flockN(), 0, 'the lock is free again');
-  assert.equal(fs.existsSync(path.join(env.AIMEBU_TEST_QUEUE, 'holder')), false, 'the holder file is removed');
+  assert.equal(liveSlots(env.AIMEBU_TEST_QUEUE).length, 0, 'the slot tokens are gone');
   assert.deepEqual(fs.readdirSync(env.AIMEBU_TEST_QUEUE).filter(f => f.endsWith('.ticket')), [], 'no tickets are left');
 
   // A steady queue stays quiet; a changed position reports immediately even before the time limit.
@@ -58,13 +70,13 @@ const waitFor = async (cond, what) => { for (let i = 0; i < 300 && !cond(); i++)
   const second = lockRun('echo', ['second-ran']);
   await waitFor(() => second.err.includes('waiting for the test lock'), 'the second waiter reports on arrival');
   const waitLines = run => run.err.split('\n').filter(line => line.startsWith('waiting for the test lock'));
-  assert.match(second.err, /position 2, held by sh -c echo quiet-holder-started/);
+  assert.match(second.err, /position 2, held by 1 of 1 slots: sh -c echo quiet-holder-started/);
   await sleep(2200);
   const quietReports = waitLines(second).length;
   fs.writeFileSync(path.join(work, 'rel-quiet-holder'), '');
   await waitFor(() => first.out.includes('first-started'), 'the first waiter takes the lock');
   await sleep(500);
-  const changedReports = waitLines(second).filter(line => /position 1, held by sh -c echo first-started/.test(line));
+  const changedReports = waitLines(second).filter(line => /position 1, held by 1 of 1 slots: sh -c echo first-started/.test(line));
   fs.writeFileSync(path.join(work, 'rel-first'), '');
   assert.deepEqual(await Promise.all([quietHolder.done, first.done, second.done]), [0, 0, 0]);
   assert.equal(second.out, 'second-ran\n', 'the second waiter runs after the lock frees');
@@ -74,25 +86,17 @@ const waitFor = async (cond, what) => { for (let i = 0; i < 300 && !cond(); i++)
   // Priority lane: after the holder, a priority caller runs before normal waiters (never before the holder), priority callers keep their own
   // order, normal waiters keep theirs, and an unset variable changes nothing (the cases above). Private lock and queue, as everywhere here.
   const penv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'plock'), AIMEBU_TEST_QUEUE: path.join(work, 'pqueue') };
-  const pRun = (extra, name) => {
-    const child = spawn('sh', [script, 'sh', '-c', name === 'holder' ? `echo holder-started; ${until(path.join(work, 'rel-prio'))}` : `echo ${name} >> ${order}-prio; sleep 0.2`], { env: { ...penv, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
-    const run = { out: '', err: '' };
-    child.stdout.on('data', d => { run.out += d; });
-    child.stderr.on('data', d => { run.err += d; });
-    run.done = new Promise(r => child.on('close', code => r(code)));
-    return run;
-  };
-  const pHolder = pRun({}, 'holder');
+  const pHolder = lockRun('sh', ['-c', `echo holder-started; ${until(path.join(work, 'rel-prio'))}`], { env: penv });
   await waitFor(() => pHolder.out.includes('holder-started'), 'the priority-case holder is running');
   const pw = {};
   for (const [name, extra] of [['n1', {}], ['n2', {}], ['p1', { AIMEBU_TEST_LOCK_PRIORITY: '1' }], ['p2', { AIMEBU_TEST_LOCK_PRIORITY: '1' }]]) {
-    pw[name] = pRun(extra, name);
+    pw[name] = lockRun('sh', ['-c', `echo ${name} >> ${order}-prio; sleep 0.2`], { env: { ...penv, ...extra } });
     await waitFor(() => pw[name].err.includes('waiting for the test lock'), `${name} reports`);
   }
-  assert.match(pw.p1.err, /position 1, priority lane, held by sh -c echo holder-started/, 'a priority waiter jumps ahead of the normal ones and says so');
-  assert.match(pw.p2.err, /position 2, priority lane, /);
+  assert.match(pw.p1.err, /position 1, priority lane, held by 1 of 1 slots: sh -c echo holder-started/, 'a priority waiter jumps ahead of the normal ones and says so');
+  assert.match(pw.p2.err, /position 2, priority lane, held by 1 of 1 slots/);
   await sleep(300);
-  assert.match(pw.n1.err, /position 3, held by/, 'normal waiters are pushed back and do not claim the lane');
+  assert.match(pw.n1.err, /position 3, held by 1 of 1 slots:/, 'normal waiters are pushed back and do not claim the lane');
   assert.doesNotMatch(pw.n1.err, /priority lane/);
   assert.equal(fs.existsSync(`${order}-prio`), false, 'the priority waiter does not preempt the holder');
   fs.writeFileSync(path.join(work, 'rel-prio'), '');
@@ -141,8 +145,8 @@ const waitFor = async (cond, what) => { for (let i = 0; i < 300 && !cond(); i++)
     assert.equal(await behindNs.done, 0);
   } else console.log('test-lock: no PID namespace here, skipped the unshare case');
 
-  // Plain flock on the same lock excludes the script, and the script excludes plain flock.
-  // A holder file nobody holds a lock on is not believed: a plain flock holder is an unknown holder, whatever a stale file says.
+  // Plain flock on the same lock excludes the script, and the script excludes plain flock: a plain hold is exclusive, so it takes the whole
+  // machine. A holder file nobody holds a lock on is dropped, not believed: a plain flock holder is an unknown holder, whatever a stale file says.
   fs.writeFileSync(path.join(q, 'holder'), 'id=old\nsince=2000-01-01T00:00:00Z\ncmd=crashed run\n');
   const plain = spawn('flock', [env.AIMEBU_TEST_LOCK, 'sh', '-c', until(path.join(work, 'rel4'))], { env });
   await sleep(400);
@@ -157,5 +161,145 @@ const waitFor = async (cond, what) => { for (let i = 0; i < 300 && !cond(); i++)
   assert.equal(behind.out, 'after-plain\n');
   plain.kill();
   assert.equal(spawnSync('sh', [script], { env }).status, 2, 'no command is a usage error');
+  assert.equal(spawnSync('sh', [script, '--exclusive', 'true'], { env: { ...env, AIMEBU_TEST_LOCK_SLOTS: 'x' } }).status, 2, 'a bad slot count is a usage error');
+
+  // A slot holder must reject an exclusive child before it can queue behind its own lock.
+  const nestedEnv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'nested-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'nested-queue') };
+  const nested = spawnSync('sh', [script, 'sh', script, '--exclusive', 'true'], { env: nestedEnv, encoding: 'utf8', timeout: 3000 });
+  assert.equal(nested.error, undefined, 'the nested exclusive attempt ends without timing out');
+  assert.equal(nested.status, 2, 'a nested exclusive attempt is a usage error');
+  assert.match(nested.stderr, /nested test lock: this command takes the exclusive lock itself \(for example make gate\); run it without scripts\/test-lock\.sh/);
+
+  // Three slots are the default: three commands hold the lock at once, a fourth queues behind all of them and says so.
+  const denv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'dlock'), AIMEBU_TEST_QUEUE: path.join(work, 'dqueue') };
+  delete denv.AIMEBU_TEST_LOCK_SLOTS;
+  const dq = denv.AIMEBU_TEST_QUEUE;
+  const three = together(['h1', 'h2', 'h3'], path.join(work, 'started')).map(cmd => lockRun('sh', ['-c', cmd], { env: denv }));
+  await waitFor(() => fs.existsSync(path.join(work, 'started')) && fs.readFileSync(path.join(work, 'started'), 'utf8').split('\n').filter(Boolean).length === 3, 'three commands hold the lock at once');
+  assert.equal(liveSlots(dq).length, 3, 'three slot tokens are live');
+  assert.equal(flockN(denv.AIMEBU_TEST_LOCK), 1, 'a plain exclusive flock is shut out while the slots are held');
+  const fourth = lockRun('echo', ['fourth-ran'], { env: denv });
+  await waitFor(() => fourth.err.includes('waiting for the test lock'), 'the fourth reports');
+  assert.equal(fourth.out, '', 'the fourth waits');
+  assert.match(fourth.err, /position 1, held by 3 of 3 slots: sh -c echo h1 >> .*/);
+  for (let i = 0; i < 3; i++) fs.writeFileSync(path.join(work, 'started.rel' + i), '');
+  assert.deepEqual(await Promise.all([...three.map(t => t.done), fourth.done]), [0, 0, 0, 0]);
+  assert.equal(fourth.out, 'fourth-ran\n', 'the fourth runs once a slot frees');
+  assert.equal(liveSlots(dq).length, 0, 'no slot tokens are left');
+
+  // AIMEBU_TEST_LOCK_SLOTS=2 caps the holders at two.
+  const s2env = { ...env, AIMEBU_TEST_LOCK: path.join(work, 's2lock'), AIMEBU_TEST_QUEUE: path.join(work, 's2queue'), AIMEBU_TEST_LOCK_SLOTS: '2' };
+  const two = together(['a1', 'a2'], path.join(work, 'started2')).map(cmd => lockRun('sh', ['-c', cmd], { env: s2env }));
+  await waitFor(() => fs.existsSync(path.join(work, 'started2')) && fs.readFileSync(path.join(work, 'started2'), 'utf8').split('\n').filter(Boolean).length === 2, 'two commands hold the lock at once');
+  const third = lockRun('echo', ['third-ran'], { env: s2env });
+  await waitFor(() => third.err.includes('waiting for the test lock'), 'the third reports');
+  assert.equal(third.out, '', 'the third waits');
+  assert.match(third.err, /position 1, held by 2 of 2 slots: sh -c echo a[12] >> .*/);
+  for (let i = 0; i < 2; i++) fs.writeFileSync(path.join(work, 'started2.rel' + i), '');
+  assert.deepEqual(await Promise.all([...two.map(t => t.done), third.done]), [0, 0, 0]);
+  assert.equal(third.out, 'third-ran\n');
+
+  // The queue stays first come first served across the slots: with all three slots busy, five waiters queue up, and they run in ticket order
+  // as the slots free, one slot per ticket.
+  const senv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'slock'), AIMEBU_TEST_QUEUE: path.join(work, 'squeue'), AIMEBU_TEST_LOCK_SLOTS: '3' };
+  const sq = senv.AIMEBU_TEST_QUEUE;
+  const hs = ['h1', 'h2', 'h3'].map((_, i) => lockRun('sh', ['-c', until(path.join(work, 'relh' + i))], { env: senv }));
+  await waitSlots(sq, 3, 'the three holders are running');
+  const ws = [];
+  for (const name of ['w1', 'w2', 'w3', 'w4', 'w5']) {
+    ws.push(lockRun('sh', ['-c', `echo ${name} >> ${order}-slots; sleep 0.2`], { env: senv }));
+    await waitFor(() => ws[ws.length - 1].err.includes('waiting for the test lock'), `${name} reports`);
+  }
+  assert.match(ws[3].err, /position 4, held by 3 of 3 slots:/, 'the fourth waiter stands behind the three queued ones');
+  for (let i = 0; i < 3; i++) {
+    fs.writeFileSync(path.join(work, 'relh' + i), '');
+    await waitFor(() => (fs.existsSync(`${order}-slots`) && fs.readFileSync(`${order}-slots`, 'utf8').split('\n').filter(Boolean).length > i), `w${i + 1} takes the freed slot`);
+  }
+  assert.deepEqual(await Promise.all([...hs.map(h => h.done), ...ws.map(w => w.done)]), Array(8).fill(0));
+  assert.deepEqual(fs.readFileSync(`${order}-slots`, 'utf8').split('\n').filter(Boolean), ['w1', 'w2', 'w3', 'w4', 'w5'], 'served in ticket order across the slots');
+  assert.equal(liveSlots(sq).length, 0);
+
+  // --exclusive waits until it can hold every slot: it reports the slot holders while they run, runs only when the last one is done, keeps a
+  // slot waiter behind itself waiting, and while it runs it shuts out both a plain flock and the slot waiters.
+  const rels = ['rele1', 'rele2', 'rele3'].map(f => path.join(work, f));
+  const eh = rels.map((_, i) => lockRun('sh', ['-c', until(rels[i])], { env: senv }));
+  await waitSlots(sq, 3, 'the exclusive-case holders are running');
+  const ex = lockRun('sh', ['-c', `echo ex-ran; ${until(path.join(work, 'rel-ex'))}`], { env: senv, exclusive: true });
+  await waitFor(() => ex.err.includes('waiting for the test lock'), 'the exclusive run reports');
+  assert.match(ex.err, /position 1, exclusive, held by 3 of 3 slots:/, 'the exclusive run names the slot holders');
+  assert.equal(ex.out, '', 'the exclusive run waits for all three slots');
+  fs.writeFileSync(rels[0], '');
+  await waitFor(() => /held by 2 of 3 slots:/.test(ex.err), 'the exclusive run reports the freed slot');
+  fs.writeFileSync(rels[1], '');
+  await waitFor(() => /held by 1 of 3 slots:/.test(ex.err), 'and the next one');
+  const sw = lockRun('echo', ['sw-ran'], { env: senv });
+  await waitFor(() => sw.err.includes('waiting for the test lock'), 'the slot waiter behind the exclusive run reports');
+  fs.writeFileSync(rels[2], '');
+  await waitFor(() => ex.out.includes('ex-ran'), 'the exclusive run starts only when every slot is free');
+  assert.deepEqual(await Promise.all([...eh.map(h => h.done)]), [0, 0, 0]);
+  assert.equal(flockN(senv.AIMEBU_TEST_LOCK), 1, 'a plain exclusive flock is shut out while the exclusive run holds the lock');
+  assert.equal(sw.out, '', 'the slot waiter stays behind the exclusive run');
+  await waitFor(() => /held by sh -c echo ex-ran; while .* since /.test(sw.err), 'the slot waiter is told who holds the lock exclusively');
+  fs.writeFileSync(path.join(work, 'rel-ex'), '');
+  assert.equal(await ex.done, 0);
+  await waitFor(() => sw.out === 'sw-ran\n', 'the slot waiter runs after the exclusive run');
+  assert.equal(await sw.done, 0);
+
+  // A slot token nobody holds a flock on is stale and dropped, like a stale ticket: a holder that died frees its slot.
+  const q1env = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'q1lock'), AIMEBU_TEST_QUEUE: path.join(work, 'q1queue') };
+  fs.mkdirSync(slotsDir(q1env.AIMEBU_TEST_QUEUE), { recursive: true });
+  fs.writeFileSync(path.join(slotsDir(q1env.AIMEBU_TEST_QUEUE), '000000000001.slot'), 'id=ghost\nsince=2000-01-01T00:00:00Z\ncmd=ghost\n');
+  const afterStaleSlot = lockRun('echo', ['after-stale-slot'], { env: q1env });
+  assert.equal(await afterStaleSlot.done, 0);
+  assert.equal(afterStaleSlot.out, 'after-stale-slot\n');
+  assert.equal(fs.existsSync(path.join(slotsDir(q1env.AIMEBU_TEST_QUEUE), '000000000001.slot')), false, 'the unlocked slot token is dropped');
+
+  // A priority ticket that cuts ahead of a waiter which already holds the shared lock but no slot yet makes that waiter give the shared lock
+  // back, so the next free slot goes to the ticket the queue owes it to, not to whoever was holding the lock at the time.
+  const cutHolder = lockRun('sh', ['-c', `echo cut-holder-started; ${until(path.join(work, 'rel-cut'))}`]);
+  await waitFor(() => cutHolder.out.includes('cut-holder-started'), 'the cut-case holder is running');
+  const cutW = lockRun('sh', ['-c', `echo cutw >> ${order}-cut; sleep 0.2`]);
+  await waitFor(() => cutW.err.includes('waiting for the test lock'), 'the cut waiter reports');
+  const cutP = lockRun('sh', ['-c', `echo cutp >> ${order}-cut; sleep 0.2`], { env: { ...env, AIMEBU_TEST_LOCK_PRIORITY: '1' } });
+  await waitFor(() => cutP.err.includes('waiting for the test lock'), 'the priority cutter reports');
+  fs.writeFileSync(path.join(work, 'rel-cut'), '');
+  assert.deepEqual(await Promise.all([cutHolder.done, cutW.done, cutP.done]), [0, 0, 0]);
+  assert.deepEqual(fs.readFileSync(`${order}-cut`, 'utf8').split('\n').filter(Boolean), ['cutp', 'cutw'], 'the priority cutter is served first');
+
+  // The script of an older checkout holds the lock file exclusively, so it excludes every slot and is waited for like any exclusive holder.
+  // The old script is read out of the parent commit; where there is no git (the Docker web tests), the plain-flock cases above already cover
+  // the same hold, so the case is skipped there.
+  const oldShow = spawnSync('git', ['show', 'HEAD^:scripts/test-lock.sh'], { cwd: path.join(__dirname, '..') });
+  if (oldShow.status === 0 && !oldShow.stdout.toString().includes('--exclusive')) {
+    const oldScript = path.join(work, 'old-test-lock.sh');
+    fs.writeFileSync(oldScript, oldShow.stdout);
+    const oldHolder = spawn('sh', [oldScript, 'sh', '-c', until(path.join(work, 'rel-old'))], { env });
+    const oldHolderDone = new Promise(r => oldHolder.on('close', r));
+    await waitFor(() => fs.existsSync(path.join(q, 'holder')), 'the old script holds the lock and published its metadata');
+    const afterOld = lockRun('echo', ['after-old']);
+    await waitFor(() => afterOld.err.includes('waiting for the test lock'), 'the waiter reports');
+    await sleep(400);
+    assert.equal(afterOld.out, '', 'the script waits for the old script');
+    assert.match(afterOld.err, /held by sh -c while \[ ! -e .* since /, 'the old holder is named, not an unknown one');
+    assert.doesNotMatch(afterOld.err, /unknown holder/);
+    fs.writeFileSync(path.join(work, 'rel-old'), '');
+    assert.equal(await afterOld.done, 0);
+    assert.equal(afterOld.out, 'after-old\n');
+    assert.equal(await oldHolderDone, 0);
+    // And the other way round: a slot holder shuts the old script out until the slot frees.
+    const newHolder = lockRun('sh', ['-c', until(path.join(work, 'rel-new'))]);
+    await waitSlots(q, 1, 'the new holder is running');
+    let oldOut = '';
+    const oldWaiter = spawn('sh', [oldScript, 'echo', 'old-ran'], { env });
+    oldWaiter.stdout.on('data', d => { oldOut += d; });
+    const oldWaiterDone = new Promise(r => oldWaiter.on('close', r));
+    await sleep(600);
+    assert.equal(oldOut, '', 'the old script waits for a slot holder');
+    fs.writeFileSync(path.join(work, 'rel-new'), '');
+    await waitFor(() => oldOut === 'old-ran\n', 'the old script runs once the slot frees');
+    assert.equal(await oldWaiterDone, 0);
+    assert.equal(await newHolder.done, 0);
+  } else console.log('test-lock: no git here, skipped the old-script case');
+
   console.log('test-lock: ok');
-})().catch(e => { console.error(e); process.exitCode = 1; }).finally(() => fs.rmSync(work, { recursive: true, force: true }));
+})().catch(e => { console.error(e); process.exitCode = 1; }).finally(() => { fs.rmSync(work, { recursive: true, force: true }); if (process.exitCode) setTimeout(() => process.exit(1), 300); });

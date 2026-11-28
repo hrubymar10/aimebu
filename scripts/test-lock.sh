@@ -1,44 +1,72 @@
 #!/bin/sh
-# Runs a command under the shared test lock, first come first served. Plain `flock /tmp/aimebu-test.lock <cmd>` is not fair: waiters race for
-# the lock and one run can overtake a queued one, and nobody can see who holds it. This script queues instead:
+# Runs a command under the shared test lock. Up to N commands hold the lock at once (N defaults to 3; AIMEBU_TEST_LOCK_SLOTS overrides it),
+# first come first served across the slots, and `--exclusive` waits until it can hold all N slots at once — the whole machine. Plain
+# `flock /tmp/aimebu-test.lock <cmd>` and the script of an older checkout keep working beside it: they hold the lock file exclusively, and an
+# exclusive hold excludes every slot and every exclusive run, in both directions, so old and new callers exclude each other with no protocol
+# between them. This script queues instead of racing:
 #
 #   - each caller takes a ticket (a file in the queue directory, numbered by a counter that only grows), and only the caller whose ticket is
-#     the oldest tries the lock, so the runs go in the order the tickets were taken;
+#     the oldest tries to acquire, so the runs go in the order the tickets were taken, across the slots and around an exclusive run;
 #   - a waiter holds an exclusive flock on its own ticket for as long as it waits. A ticket is stale when that lock can be taken: the kernel
 #     frees it when the owner dies, in whatever PID namespace or container it ran (a pid check cannot see across them, and a pid can collide
 #     with a live local one). Whoever finds a stale ticket drops it;
+#   - a slot holder holds a SHARED flock on the lock file and one slot token — a flocked file in the slots directory — for as long as it runs.
+#     The tokens cap the concurrent holders at N and are also the per-holder metadata: the token's flock is the ownership, its content says
+#     who holds the slot. A shared flock coexists with the other slot holders' shared flocks but conflicts with an exclusive one, which is
+#     the whole compatibility story: the old exclusive callers need no new protocol, and this script's --exclusive needs none either;
+#   - `--exclusive` takes an exclusive flock on the lock file, which the kernel only grants when no shared holder and no other exclusive
+#     holder is left, that is, when every slot is free and no old-style caller holds the lock;
 #   - with AIMEBU_TEST_LOCK_PRIORITY=1 the ticket is named so that it sorts before every normal ticket: the caller queues ahead of the normal
-#     waiters (never ahead of the current holder, which it cannot preempt), and priority callers stay first come first served among
+#     waiters (never ahead of the current holders, which it cannot preempt), and priority callers stay first come first served among
 #     themselves. It is for release gates only, and the wait line says "priority lane";
-#   - while it waits it prints on arrival, when its position or the holder changes, and every AIMEBU_TEST_LOCK_REPORT seconds otherwise;
-#   - the holder writes a small metadata file (its command line and start time) next to the tickets and keeps a flock on it while it runs, so
-#     a metadata file nobody holds (a crashed holder, or a plain-flock holder after it) is not believed.
+#   - while it waits it prints on arrival, when its position or the holders change, and every AIMEBU_TEST_LOCK_REPORT seconds otherwise;
+#   - the exclusive holder writes a small metadata file (its command line and start time) next to the tickets and keeps a flock on it while it
+#     runs, so a metadata file nobody holds (a crashed holder, or a plain-flock holder after it) is not believed.
 #
-# The lock itself is a flock on the same file plain `flock` uses, held on a descriptor the command inherits, so `flock <lock> <cmd>` still
-# works and excludes this script (and the other way round); a plain-flock holder has no metadata and shows as "an unknown holder".
 # The queue directory is world-writable and sticky like /tmp, so callers running as different users can share it.
-# usage: scripts/test-lock.sh <command> [args...]
+# usage: scripts/test-lock.sh [--exclusive] <command> [args...]
+# make gate and make test-ui take the lock themselves; run them without this wrapper.
 # env:   AIMEBU_TEST_LOCK (default /tmp/aimebu-test.lock), AIMEBU_TEST_QUEUE (default /tmp/aimebu-test.queue),
-#        AIMEBU_TEST_LOCK_POLL (seconds between tries, default 1), AIMEBU_TEST_LOCK_REPORT (seconds between reports, default 60),
+#        AIMEBU_TEST_LOCK_SLOTS (how many commands hold the lock at once, default 3), AIMEBU_TEST_LOCK_POLL (seconds between tries, default 1),
+#        AIMEBU_TEST_LOCK_REPORT (seconds between reports, default 60),
 #        AIMEBU_TEST_LOCK_PRIORITY (1 = queue ahead of normal waiters; release gates only, default unset)
 set -u
-if [ $# -eq 0 ]; then
-	echo "usage: scripts/test-lock.sh <command> [args...]" >&2
+mode=slot
+if [ "${1:-}" = --exclusive ]; then mode=excl; shift; fi
+if [ "$mode" = excl ] && [ "${AIMEBU_TEST_LOCK_HELD:-}" = slot ]; then
+	echo "nested test lock: this command takes the exclusive lock itself (for example make gate); run it without scripts/test-lock.sh" >&2
 	exit 2
 fi
+if [ $# -eq 0 ]; then
+	echo "usage: scripts/test-lock.sh [--exclusive] <command> [args...]" >&2
+	exit 2
+fi
+SLOTS=${AIMEBU_TEST_LOCK_SLOTS:-3}
+case $SLOTS in ''|*[!0-9]*)
+	echo "test-lock: AIMEBU_TEST_LOCK_SLOTS must be a whole number, not '$SLOTS'" >&2
+	exit 2
+esac
+[ "$SLOTS" -ge 1 ] 2>/dev/null || {
+	echo "test-lock: AIMEBU_TEST_LOCK_SLOTS must be 1 or more, not '$SLOTS'" >&2
+	exit 2
+}
 LOCK=${AIMEBU_TEST_LOCK:-/tmp/aimebu-test.lock}
 QUEUE=${AIMEBU_TEST_QUEUE:-/tmp/aimebu-test.queue}
+SLOTDIR=$QUEUE/slots
 POLL=${AIMEBU_TEST_LOCK_POLL:-1}
 REPORT=${AIMEBU_TEST_LOCK_REPORT:-60}
-mkdir -p "$QUEUE" || exit 1
-chmod 1777 "$QUEUE" 2>/dev/null || true
+mkdir -p "$QUEUE" "$SLOTDIR" || exit 1
+chmod 1777 "$QUEUE" "$SLOTDIR" 2>/dev/null || true
 HOLDER=$QUEUE/holder
 ticket=
 holding=
+slotfile=
 id=
+cmdtxt=$(printf '%s' "$*" | tr '\n' ' ')
 
 cleanup() {
 	[ -n "$ticket" ] && rm -f "$ticket"
+	[ -n "$slotfile" ] && rm -f "$slotfile"
 	if [ -n "$holding" ] && [ "$(sed -n 's/^id=//p' "$HOLDER" 2>/dev/null)" = "$id" ]; then rm -f "$HOLDER"; fi
 }
 trap cleanup EXIT
@@ -60,7 +88,7 @@ n=$(( ${n:-0} + 1 ))
 printf '%s' "$n" >"$QUEUE/.seq"
 id=$n.$$.$(date +%s)
 tmp=$QUEUE/.new.$id
-printf 'id=%s\nsince=%s\ncmd=%s\n' "$id" "$(now)" "$(printf '%s' "$*" | tr '\n' ' ')" >"$tmp"
+printf 'id=%s\nsince=%s\nmode=%s\ncmd=%s\n' "$id" "$(now)" "$mode" "$cmdtxt" >"$tmp"
 chmod 644 "$tmp" 2>/dev/null
 exec 7>>"$tmp"
 flock 7
@@ -83,13 +111,43 @@ ticket_lane "$ticket"
 ml=$tl
 mn=$tn
 
+# slot_take grabs one of the N slot tokens. Under the counter's flock — the same short lock that hands out ticket numbers, so two callers
+# never count at once — it drops the stale tokens, counts the live ones, and, below N, locks a new token before it renames it into place, so
+# a token is never visible without its owner's lock.
+slot_take() {
+	exec 8>>"$QUEUE/.seq"
+	flock 8
+	live=0
+	for f in "$SLOTDIR"/*; do
+		[ -e "$f" ] || continue
+		if unowned "$f"; then rm -f "$f"; else live=$((live + 1)); fi
+	done
+	if [ "$live" -lt "$SLOTS" ]; then
+		tmp=$SLOTDIR/.new.$id
+		printf 'id=%s\nsince=%s\ncmd=%s\n' "$id" "$(now)" "$cmdtxt" >"$tmp"
+		chmod 644 "$tmp" 2>/dev/null
+		exec 5>>"$tmp"
+		if flock 5; then
+			mv "$tmp" "$SLOTDIR/$id.slot"
+			slotfile=$SLOTDIR/$id.slot
+			exec 8>&-
+			return 0
+		fi
+		exec 5>&-
+	fi
+	exec 8>&-
+	return 1
+}
+
 exec 9>>"$LOCK"
+locked=
 last_report=-1
 last_position=
-last_holder=
+last_holders=
 waited=0
 start=$(date +%s)
 while :; do
+	# The queue position: the live tickets ahead of mine, with the stale ones dropped on sight.
 	position=1
 	for t in "$QUEUE"/*.ticket; do
 		[ -e "$t" ] || continue
@@ -99,35 +157,77 @@ while :; do
 			if [ "$tl" -lt "$ml" ] || { [ "$tl" -eq "$ml" ] && [ "$tn" -lt "$mn" ]; }; then position=$((position + 1)); fi
 		fi
 	done
-	if [ "$position" -eq 1 ] && flock -n 9; then break; fi
-	if [ -e "$HOLDER" ] && ! unowned "$HOLDER"; then
-		holder_id=$(field id "$HOLDER")
-		by=$(field cmd "$HOLDER")
-		since=$(field since "$HOLDER")
-	else
-		holder_id=unknown
-		by="an unknown holder (a plain flock, or no command line recorded)"
-		since="an unknown time"
+	if [ -e "$HOLDER" ] && unowned "$HOLDER"; then rm -f "$HOLDER"; fi
+	if [ "$position" -eq 1 ]; then
+		if [ "$mode" = excl ]; then
+			# Exclusive means every slot: the kernel grants the exclusive flock only when the last shared holder is gone.
+			if flock -n 9; then break; fi
+		else
+			# A slot is taken only while the shared flock is already held, so a caller never sits on a token it cannot use, and the token count
+			# never lies about who is running.
+			if [ -z "$locked" ]; then
+				if flock -s -n 9; then locked=1; fi
+			fi
+			if [ -n "$locked" ]; then
+				if [ -z "$slotfile" ]; then slot_take; fi
+				if [ -n "$slotfile" ]; then break; fi
+			fi
+		fi
+	elif [ -n "$locked" ]; then
+		# A priority ticket has cut ahead while this waiter held the shared lock without a slot yet: give the shared lock back, or this waiter
+		# would take the next free slot itself and barge ahead of the ticket the queue owes that slot to. The descriptor stays open, unlocked.
+		flock -u 9
+		locked=
 	fi
-	if [ "$last_report" -lt 0 ] || [ "$position" != "$last_position" ] || [ "$holder_id" != "$last_holder" ] || [ $((waited - last_report)) -ge "$REPORT" ]; then
-		echo "waiting for the test lock (position $position, ${lane}held by $by since $since)" >&2
+	# Who holds what: the live slot tokens first (each is a flocked metadata file), then, when the lock file is held exclusively by a plain
+	# flock or an older script, that holder's metadata file — believed only while somebody holds a flock on it.
+	held=
+	sig=
+	count=0
+	for f in "$SLOTDIR"/*; do
+		[ -e "$f" ] || continue
+		if unowned "$f"; then rm -f "$f"; else
+			count=$((count + 1))
+			held="$held${held:+; }$(field cmd "$f") since $(field since "$f")"
+			sig="$sig ${f##*/}"
+		fi
+	done
+	if [ "$count" -gt 0 ]; then
+		by="$count of $SLOTS slots: $held"
+		holders=$sig
+	elif [ -e "$HOLDER" ] && ! unowned "$HOLDER"; then
+		by="$(field cmd "$HOLDER") since $(field since "$HOLDER")"
+		holders=$(field id "$HOLDER")
+	else
+		by="an unknown holder (a plain flock, or no command line recorded)"
+		holders=unknown
+	fi
+	if [ "$last_report" -lt 0 ] || [ "$position" != "$last_position" ] || [ "$holders" != "$last_holders" ] || [ $((waited - last_report)) -ge "$REPORT" ]; then
+		exclusive=
+		[ "$mode" = excl ] && exclusive="exclusive, "
+		echo "waiting for the test lock (position $position, ${exclusive}${lane}held by $by)" >&2
 		last_report=$waited
 		last_position=$position
-		last_holder=$holder_id
+		last_holders=$holders
 	fi
 	sleep "$POLL"
 	waited=$(($(date +%s) - start))
 done
 
-# The lock is ours: leave the queue, publish the metadata (locked before it is renamed into place), and run.
+# The lock is ours: leave the queue, and run. The slot token (fd 5) and the shared, or exclusive, flock on the lock file (fd 9) stay held on
+# descriptors the command inherits, so the hold lasts exactly as long as the command; an exclusive holder also publishes its metadata file
+# (locked before it is renamed into place).
 rm -f "$ticket"
 ticket=
 exec 7>&-
 holding=1
-printf 'id=%s\nsince=%s\ncmd=%s\n' "$id" "$(now)" "$(printf '%s' "$*" | tr '\n' ' ')" >"$HOLDER.$id"
-chmod 644 "$HOLDER.$id" 2>/dev/null
-exec 6>>"$HOLDER.$id"
-flock 6
-mv -f "$HOLDER.$id" "$HOLDER"
+if [ "$mode" = excl ]; then
+	printf 'id=%s\nsince=%s\ncmd=%s\n' "$id" "$(now)" "$cmdtxt" >"$HOLDER.$id"
+	chmod 644 "$HOLDER.$id" 2>/dev/null
+	exec 6>>"$HOLDER.$id"
+	flock 6
+	mv -f "$HOLDER.$id" "$HOLDER"
+fi
+if [ "$mode" = slot ]; then export AIMEBU_TEST_LOCK_HELD=slot; fi
 "$@"
 exit $?

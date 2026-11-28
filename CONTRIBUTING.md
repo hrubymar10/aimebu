@@ -194,9 +194,23 @@ on a busy runner; record latency separately when it matters.
 Run tests in the isolated environment above. When several people or agents
 share one machine, run the slow commands (`test-ui`, `test-full`) one at a
 time; the shared workspace gate is `scripts/test-lock.sh <command>`, a first-come-first-served queue on the lock
-`/tmp/aimebu-test.lock` (plain `flock /tmp/aimebu-test.lock <command>` takes the same lock but is not fair). Tickets are owned by a flock, not a pid, so the queue works across PID namespaces and containers on a shared `/tmp`. While it waits it prints "waiting for
-the test lock (position N, held by X since T)" on arrival, when the queue position or holder changes, and once every 60 seconds while neither changes. For a `run_command` those lines are in `command_log`.
-A release gate (the squashed-tip `make gate`) may set `AIMEBU_TEST_LOCK_PRIORITY=1`: it then queues ahead of every normal waiter, though never ahead of the run that already holds the lock, priority callers stay first come first served among themselves, and the wait line reads "(position N, priority lane, held by …)". Normal test runs must not set it; a priority lane everyone uses is no lane.
+`/tmp/aimebu-test.lock` that lets up to three commands hold it at once
+(`AIMEBU_TEST_LOCK_SLOTS` overrides the count) while keeping the order the
+callers asked in across the slots. While it waits it prints "waiting for
+the test lock (position N, held by K of M slots: …)" — who holds each slot,
+or, when the lock file is held exclusively, "held by X since T" — on
+arrival, when the queue position or the holders change, and once every 60
+seconds while neither changes. For a `run_command` those lines are in `command_log`.
+A run that needs the whole machine — `make test-ui`, the `make gate` lanes,
+and anything that needs every core — takes the lock exclusively:
+`scripts/test-lock.sh --exclusive <command>` waits until every slot is free,
+and while it waits every new queued caller waits behind it, so it cannot be
+starved by later slot holders. Plain `flock /tmp/aimebu-test.lock <command>`
+and the test-lock script of an older checkout still work: both hold the lock
+file exclusively, so they exclude every slot and every exclusive run, and
+the other way round; a plain flock just stays unfair and shows an unknown
+holder. Tickets are owned by a flock, not a pid, so the queue works across PID namespaces and containers on a shared `/tmp`.
+A release gate (the squashed-tip `make gate`) may set `AIMEBU_TEST_LOCK_PRIORITY=1`: it then queues ahead of every normal waiter, though never ahead of the holders that already run, priority callers stay first come first served among themselves, and the wait line reads "(position N, priority lane, held by …)". Normal test runs must not set it; a priority lane everyone uses is no lane.
 Redirect long output to a file and search that, rather than re-running.
 
 Every Go package with tests needs a `TestMain` that calls `testenv.Main(m)`;
