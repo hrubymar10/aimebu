@@ -1,7 +1,7 @@
 import { batch, signal } from '../../ui.js';
 import { request, rights } from '../../api.js';
 import { confirmDialog } from '../../dialogs.js';
-import { writeOffWarning } from './model.js';
+import { approveWarning, writeOffWarning } from './model.js';
 
 const COPIED_MS = 2000;
 
@@ -84,6 +84,7 @@ export class MachinesStore {
   }
 
   async writeOff(machine, instance) {
+    if (!this.alive) return;
     if (!await confirmDialog(writeOffWarning(machine, instance), { title: 'Mark instance as gone', confirm: 'Mark as gone', danger: true })) return;
     if (!this.alive) return;
     batch(() => { this.error.value = ''; this.note.value = ''; });
@@ -96,6 +97,8 @@ export class MachinesStore {
   }
 
   async change(machine, action) {
+    if (!this.alive) return;
+    if (action === 'approve' && !await confirmDialog(approveWarning(machine), { title: 'Approve machine', confirm: 'Approve' })) return;
     if (action === 'revoke' && !await confirmDialog(`Revoke ${machine.name}? Its supervisor will disconnect and cannot reconnect with this key.`, { title: 'Revoke machine', confirm: 'Revoke', danger: true })) return;
     if (!this.alive) return;
     this.error.value = '';
@@ -104,6 +107,7 @@ export class MachinesStore {
   }
 
   async stopAgents(machine) {
+    if (!this.alive) return;
     if (!await confirmDialog(`Stop every agent on ${machine.name}? Their current work will be stopped. Each agent can be started again from its card.`, { title: 'Stop all agents on this machine', confirm: 'Stop agents', danger: true })) return;
     if (!this.alive) return;
     batch(() => { this.error.value = ''; this.note.value = ''; });
@@ -119,6 +123,7 @@ export class MachinesStore {
   }
 
   async restartSupervisor(machine) {
+    if (!this.alive) return;
     if (!await confirmDialog('Restart the local supervisor now? Running turns will be interrupted and continued once.', { title: 'Restart supervisor', confirm: 'Restart now', danger: true })) return;
     if (!this.alive) return;
     this.error.value = '';

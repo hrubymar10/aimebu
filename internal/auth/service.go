@@ -351,7 +351,7 @@ func (service *Service) RedeemMachinePairing(ctx context.Context, token, remoteI
 	if err != nil {
 		return store.Machine{}, "", err
 	}
-	machine, err := service.Store.RedeemMachinePairing(ctx, hashToken(token), hashToken(key), now.Format(sessionTimeFormat))
+	machine, err := service.Store.RedeemMachinePairing(ctx, hashToken(token), hashToken(key), now.Format(sessionTimeFormat), remoteIP)
 	if errors.Is(err, sql.ErrNoRows) {
 		service.PairThrottle.fail(throttleName, remoteIP, service.Now().UTC())
 		return store.Machine{}, "", ErrInvalidCredentials

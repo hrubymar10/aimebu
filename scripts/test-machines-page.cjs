@@ -24,7 +24,7 @@ const server = http.createServer((req, res) => {
 });
 
 const host = { id: 'mch_host', name: 'This computer', is_host: true, approved: true, connected: true, supervisor_version: '1.2' };
-const pending = { id: 'mch_new', name: 'Laptop', approved: false };
+const pending = { id: 'mch_new', name: 'Laptop', approved: false, redeemed_from: '203.0.113.7:51515', key_fingerprint: 'a1b2c3d4e5f60718' };
 const away = { id: 'mch_away', name: 'Box', approved: true, connected: false, last_seen: '2026-02-03T04:05:06Z' };
 const old = { id: 'mch_old', name: 'Old', approved: true, revoked_at: '2026-01-01T00:00:00Z' };
 const MACHINES = 'GET /api/machines';
@@ -198,6 +198,11 @@ async function main() {
       const reads = async () => (await calls(page, 'GET')).length;
       let before = await reads();
       await page.$eval('[data-machine-id=mch_new] [aria-label=Approve]', el => el.click());
+      await page.waitForFunction(() => document.querySelector('#app-dialog')?.open);
+      const approveDialog = await page.$eval('#app-dialog', el => el.textContent);
+      assert.ok(approveDialog.includes('Approve Laptop?'), 'the approve dialog asks first');
+      assert.ok(approveDialog.includes('redeemed from 203.0.113.7:51515') && approveDialog.includes('a1b2c3d4e5f60718'), 'the approve dialog shows the redeem origin and the key fingerprint');
+      await confirmOk(page);
       await page.waitForFunction(() => window.__requests.some(request => request.path === '/api/machines/mch_new/approve'));
       await page.waitForFunction(before => window.__requests.filter(request => request.method === 'GET').length > before, {}, before);
       await page.$eval('[data-machine-id=mch_away] [aria-label=Revoke]', el => el.click());
@@ -217,6 +222,7 @@ async function main() {
       const refused = await mount({ auto: { [MACHINES]: { machines: [host, pending] }, 'POST /api/machines/mch_new/approve': { status: 403, body: { message: 'Only the owner' } } } });
       await cards(refused);
       await refused.$eval('[data-machine-id=mch_new] [aria-label=Approve]', el => el.click());
+      await confirmOk(refused);
       await refused.waitForFunction(() => document.querySelector('#machines-error').textContent === 'Only the owner');
       await refused.close();
     }
@@ -362,10 +368,13 @@ async function main() {
         store.pairing.value = { command: 'x', expires: '' };
         const sent = window.__requests.length;
         window.__page.destroy();
-        await store.createPairing(); await store.copyCommand(); await store.change({ id: 'mch_host', name: 'This computer' }, 'approve'); await store.load();
+        await store.createPairing(); await store.copyCommand(); await store.change({ id: 'mch_host', name: 'This computer' }, 'approve');
+        await store.stopAgents({ id: 'mch_host', name: 'This computer' }); await store.restartSupervisor({ id: 'mch_host', name: 'This computer' });
+        await store.writeOff({ id: 'mch_away', name: 'Box' }, { journal_id: 'journal-x', agents: [], turns: 0, commands: 0 });
+        await store.load();
         return { writes, extra: window.__requests.length - sent };
       });
-      assert.deepEqual(clipboard, { writes: 0, extra: 0 }, 'a destroyed store sends no pairing, approve or read and copies nothing');
+      assert.deepEqual(clipboard, { writes: 0, extra: 0 }, 'a destroyed store sends no pairing, approve, stop, restart, write-off or read and copies nothing');
       await gone.close();
     }
     assert.deepEqual(errors, [], 'no page errors');

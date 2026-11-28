@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'machines', 'model.js'), 'utf8');
 const context = vm.createContext({ Date });
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { cardView, instanceView, warmLine };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { cardView, instanceView, warmLine, approveWarning };', context);
 const view = (machine, owner = true) => JSON.parse(JSON.stringify(context.api.cardView(machine, owner)));
 
 const host = { name: 'This computer', is_host: true, approved: true, connected: true, supervisor_version: '1.2' };
@@ -36,3 +36,16 @@ assert.equal(warmView({ idle: 1, busy: 1, started: 3, reused: 4, rss_bytes: 480 
   'Supervisor 1.2 · Warm agents: 1, 1 working · 480 MB in warm processes · 3.0 GB container memory, all containers');
 assert.equal(warmView({ idle: 1, busy: 0, started: 1, reused: 0, rss_bytes: 0, container_wide_bytes: 0, unconfirmed_ping_ends: 2 }), 'Supervisor 1.2 · Warm agents: 1 · 2 unconfirmed ping ends');
 console.log('machines model: warm ok');
+
+// The approve warning names what a hijacked pairing hides: where the token was redeemed from and the key's fingerprint, which the
+// redeemer's supervisor prints too; only the fingerprint tells the real redeemer from whoever got the token first.
+assert.equal(context.api.approveWarning({ name: 'Box', redeemed_from: '203.0.113.7:51515', key_fingerprint: 'a1b2c3d4e5f60718' }),
+  'Approve Box? It was redeemed from 203.0.113.7:51515. Its key fingerprint is a1b2c3d4e5f60718. Approve only when the person who ran the pairing command quotes the same fingerprint.',
+  'the approve warning shows the redeem origin and the fingerprint');
+assert.equal(context.api.approveWarning({ name: 'Box' }),
+  'Approve Box? Approve only when the person who ran the pairing command quotes the same fingerprint.',
+  'a machine without a recorded origin still asks before approving');
+assert.equal(context.api.approveWarning({ name: 'Box', key_fingerprint: 'a1b2c3d4e5f60718' }),
+  'Approve Box? Its key fingerprint is a1b2c3d4e5f60718. Approve only when the person who ran the pairing command quotes the same fingerprint.',
+  'a fingerprint is shown even without a recorded redeem origin');
+console.log('machines model: approve warning ok');

@@ -43,6 +43,14 @@ export function cardView(machine, owner) {
 const shortJournal = id => (id.length > 12 ? `${id.slice(0, 12)}…` : id);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+// What the confirmation says before a pending machine is approved: where its pairing was redeemed from and its key's fingerprint, which the
+// redeemer's supervisor prints too. Whoever redeemed a leaked token first holds a pending machine with the expected name, so the fingerprint
+// the person who ran the pairing command quotes is the only thing that tells the real redeemer from the hijacker.
+export const approveWarning = machine => `Approve ${machine.name}?` +
+  (machine.redeemed_from ? ` It was redeemed from ${machine.redeemed_from}.` : '') +
+  (machine.key_fingerprint ? ` Its key fingerprint is ${machine.key_fingerprint}.` : '') +
+  ' Approve only when the person who ran the pairing command quotes the same fingerprint.';
+
 // One supervisor instance of a remote machine, as its row shows it. Only an instance that is neither connected nor gone can be written off.
 export function instanceView(instance, machine, now = Date.now()) {
   const gone = instance.state === 'gone';

@@ -2298,7 +2298,12 @@ WHERE default_body_fingerprint IS NULL AND body<>'' AND project_id IS NULL AND d
 -- repair note follows this, because the machine's last probed harness version says nothing about a launcher's harness. NULL is every
 -- turn answered before this, and every answer an older supervisor sent: the note then falls back to the probed version.
 ALTER TABLE turn ADD COLUMN answer_tool INTEGER CHECK (answer_tool IS NULL OR answer_tool IN (0,1));
-`}, {146, ""}, {147, ""}, {148, roleCloseoutMigration()}, {149, roleResumeMigration()}} // Attachment paths and machine scope are migrated in Go.
+`}, {146, ""}, {147, ""}, {148, roleCloseoutMigration()}, {149, roleResumeMigration()}, {150, `
+-- The address a machine's pairing was redeemed from, recorded at redeem and shown to the owner when the machine is approved: an
+-- approved pairing is a full machine key, so the owner should see who holds the pending one before approving it. NULL for the host
+-- and for machines paired before this record was kept.
+ALTER TABLE machine ADD COLUMN redeemed_from TEXT;
+`}} // Attachment paths and machine scope are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

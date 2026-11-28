@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"os"
 	"os/exec"
@@ -92,6 +94,62 @@ func TestMachinePairingApprovalRevocationAndProjectFolder(t *testing.T) {
 	resp.Body.Close()
 	if got := status(); got != 401 {
 		t.Fatalf("revoked key status: %d", got)
+	}
+}
+
+// A pending machine's row carries the address its pairing was redeemed from and its key's fingerprint, so the owner can check both in
+// the approve dialog: whoever redeemed a leaked token first holds a pending machine with the expected name, and only the fingerprint
+// the redeemer's supervisor prints tells the real one from the hijacker.
+func TestMachinePairingRedeemRecordsOrigin(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	resp := f.request("POST", "/api/machine-pairings", map[string]string{"name": "laptop"}, true)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create pairing: %d", resp.StatusCode)
+	}
+	var pairing struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&pairing); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	resp = f.request("POST", "/api/machine-pairings/redeem", map[string]string{"token": pairing.Token}, false)
+	if resp.StatusCode != 201 {
+		t.Fatalf("redeem: %d", resp.StatusCode)
+	}
+	var credential struct {
+		MachineID  string `json:"machine_id"`
+		MachineKey string `json:"machine_key"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&credential); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	resp = f.request("GET", "/api/machines", nil, false)
+	var list struct {
+		Machines []machineRow `json:"machines"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	var pending machineRow
+	for _, m := range list.Machines {
+		if m.ID == credential.MachineID {
+			pending = m
+		}
+	}
+	if pending.ID == "" || pending.RedeemedFrom == "" || pending.KeyFingerprint == "" {
+		t.Fatalf("pending machine row lacks redeem origin: %+v", pending)
+	}
+	digest := sha256.Sum256([]byte(credential.MachineKey))
+	if want := hex.EncodeToString(digest[:])[:16]; pending.KeyFingerprint != want {
+		t.Fatalf("key fingerprint=%q, want %q", pending.KeyFingerprint, want)
+	}
+	if !strings.Contains(pending.RedeemedFrom, "127.0.0.1") && !strings.Contains(pending.RedeemedFrom, "::1") {
+		t.Fatalf("redeemed_from=%q is not the redeemer's loopback address", pending.RedeemedFrom)
 	}
 }
 

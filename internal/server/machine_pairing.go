@@ -18,22 +18,27 @@ import (
 )
 
 type machineRow struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	IsHost            bool     `json:"is_host"`
-	ScopeMode         string   `json:"scope_mode"`
-	AllowedProjects   []string `json:"allowed_project_ids"`
-	Disabled          bool     `json:"disabled"`
-	Approved          bool     `json:"approved"`
-	RevokedAt         string   `json:"revoked_at,omitempty"`
-	LastSeen          string   `json:"last_seen,omitempty"`
-	SupervisorVersion string   `json:"supervisor_version,omitempty"`
-	ServerVersion     string   `json:"server_version,omitempty"`
-	OlderBuild        bool     `json:"older_build"`
-	Connected         bool     `json:"connected"`
-	RestartPending    bool     `json:"restart_pending,omitempty"`
-	UpgradeRequired   bool     `json:"upgrade_required,omitempty"`
-	ProjectAllowed    bool     `json:"project_allowed,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	IsHost          bool     `json:"is_host"`
+	ScopeMode       string   `json:"scope_mode"`
+	AllowedProjects []string `json:"allowed_project_ids"`
+	Disabled        bool     `json:"disabled"`
+	Approved        bool     `json:"approved"`
+	RevokedAt       string   `json:"revoked_at,omitempty"`
+	// RedeemedFrom and KeyFingerprint are shown on a pending machine's approve dialog: the address the pairing was redeemed from and a
+	// short public form of the key's hash, which the redeemer's supervisor can print from the plaintext key, so the owner can tell the
+	// real redeemer from whoever got the token first. Set only while the machine is pending.
+	RedeemedFrom      string `json:"redeemed_from,omitempty"`
+	KeyFingerprint    string `json:"key_fingerprint,omitempty"`
+	LastSeen          string `json:"last_seen,omitempty"`
+	SupervisorVersion string `json:"supervisor_version,omitempty"`
+	ServerVersion     string `json:"server_version,omitempty"`
+	OlderBuild        bool   `json:"older_build"`
+	Connected         bool   `json:"connected"`
+	RestartPending    bool   `json:"restart_pending,omitempty"`
+	UpgradeRequired   bool   `json:"upgrade_required,omitempty"`
+	ProjectAllowed    bool   `json:"project_allowed,omitempty"`
 	// ProjectWorktree says whether a task room can have a worktree in the project folder: the check the server makes when a worktree is
 	// requested, with the reason when it cannot. Only the host machine can be asked from here, and only when a project is named; absent
 	// means not known.
@@ -132,6 +137,16 @@ func (s *Server) adminMachine(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// machineKeyFingerprint is the short public form of a machine key's hash: the redeemer's supervisor prints the same value from the
+// plaintext key, so the owner can compare the two before approving. The full hash stays in the store; 16 hex chars cannot be reversed
+// and suffice to tell keys apart.
+func machineKeyFingerprint(keyHash string) string {
+	if len(keyHash) < 16 {
+		return ""
+	}
+	return keyHash[:16]
+}
+
 func (s *Server) machineRow(m store.Machine) machineRow {
 	s.machineMu.Lock()
 	conn, connected := s.machines[m.ID]
@@ -153,6 +168,10 @@ func (s *Server) machineRow(m store.Machine) machineRow {
 	row := machineRow{ID: m.ID, Name: m.Name, IsHost: m.IsHost, ScopeMode: m.ScopeMode, AllowedProjects: allowed, Disabled: m.Disabled, Approved: m.Approved, RevokedAt: m.RevokedAt.String,
 		LastSeen: m.LastSeen.String, SupervisorVersion: m.SupervisorVersion.String, ServerVersion: s.Version,
 		OlderBuild: buildversion.Older(m.SupervisorVersion.String, s.Version), Connected: connected}
+	if !m.Approved && !m.RevokedAt.Valid {
+		row.RedeemedFrom = m.RedeemedFrom.String
+		row.KeyFingerprint = machineKeyFingerprint(m.KeyHash)
+	}
 	if m.ID == s.localSupervisorID() {
 		row.RestartPending = s.localSupervisorPending.Load()
 		row.UpgradeRequired = s.localSupervisorUpgradeRequired.Load()

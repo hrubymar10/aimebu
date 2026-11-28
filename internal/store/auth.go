@@ -284,6 +284,7 @@ type Machine struct {
 	ScopeMode         string
 	AllowedProjects   []string
 	Disabled          bool
+	RedeemedFrom      sql.NullString
 }
 
 func (tx *Tx) CreateMachine(machine Machine) (Machine, error) {
@@ -292,8 +293,8 @@ func (tx *Tx) CreateMachine(machine Machine) (Machine, error) {
 	if err != nil {
 		return Machine{}, err
 	}
-	_, err = tx.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host) VALUES (?,?,?,?,?)`,
-		machine.ID, machine.Name, machine.KeyHash, machine.Approved, machine.IsHost)
+	_, err = tx.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,redeemed_from) VALUES (?,?,?,?,?,?)`,
+		machine.ID, machine.Name, machine.KeyHash, machine.Approved, machine.IsHost, machine.RedeemedFrom)
 	if err != nil {
 		return Machine{}, err
 	}
@@ -312,8 +313,8 @@ func (s *Store) MachineByID(ctx context.Context, id string) (Machine, error) {
 	var machine Machine
 	var scope string
 	err := s.db.QueryRowContext(ctx, `SELECT id,name,key_hash,approved,revoked_at,is_host,last_seen,supervisor_version,scope_mode,
-		(SELECT json_group_array(project_id) FROM machine_project_scope WHERE machine_id=machine.id),disabled FROM machine WHERE id=?`, id).
-		Scan(&machine.ID, &machine.Name, &machine.KeyHash, &machine.Approved, &machine.RevokedAt, &machine.IsHost, &machine.LastSeen, &machine.SupervisorVersion, &machine.ScopeMode, &scope, &machine.Disabled)
+		(SELECT json_group_array(project_id) FROM machine_project_scope WHERE machine_id=machine.id),disabled,redeemed_from FROM machine WHERE id=?`, id).
+		Scan(&machine.ID, &machine.Name, &machine.KeyHash, &machine.Approved, &machine.RevokedAt, &machine.IsHost, &machine.LastSeen, &machine.SupervisorVersion, &machine.ScopeMode, &scope, &machine.Disabled, &machine.RedeemedFrom)
 	if err == nil {
 		err = json.Unmarshal([]byte(scope), &machine.AllowedProjects)
 	}
@@ -327,8 +328,8 @@ func (s *Store) HostMachine(ctx context.Context) (Machine, error) {
 	var m Machine
 	var scope string
 	err := s.db.QueryRowContext(ctx, `SELECT id,name,key_hash,approved,revoked_at,is_host,last_seen,supervisor_version,scope_mode,
-		(SELECT json_group_array(project_id) FROM machine_project_scope WHERE machine_id=machine.id),disabled FROM machine WHERE is_host=1`).
-		Scan(&m.ID, &m.Name, &m.KeyHash, &m.Approved, &m.RevokedAt, &m.IsHost, &m.LastSeen, &m.SupervisorVersion, &m.ScopeMode, &scope, &m.Disabled)
+		(SELECT json_group_array(project_id) FROM machine_project_scope WHERE machine_id=machine.id),disabled,redeemed_from FROM machine WHERE is_host=1`).
+		Scan(&m.ID, &m.Name, &m.KeyHash, &m.Approved, &m.RevokedAt, &m.IsHost, &m.LastSeen, &m.SupervisorVersion, &m.ScopeMode, &scope, &m.Disabled, &m.RedeemedFrom)
 	if err == nil {
 		err = json.Unmarshal([]byte(scope), &m.AllowedProjects)
 	}
@@ -340,7 +341,7 @@ func (s *Store) Machines(ctx context.Context) ([]Machine, error) {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,name,key_hash,approved,revoked_at,is_host,last_seen,supervisor_version,scope_mode,
-		(SELECT json_group_array(project_id) FROM machine_project_scope WHERE machine_id=machine.id),disabled FROM machine ORDER BY is_host DESC,name,id`)
+		(SELECT json_group_array(project_id) FROM machine_project_scope WHERE machine_id=machine.id),disabled,redeemed_from FROM machine ORDER BY is_host DESC,name,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +350,7 @@ func (s *Store) Machines(ctx context.Context) ([]Machine, error) {
 	for rows.Next() {
 		var m Machine
 		var scope string
-		if err := rows.Scan(&m.ID, &m.Name, &m.KeyHash, &m.Approved, &m.RevokedAt, &m.IsHost, &m.LastSeen, &m.SupervisorVersion, &m.ScopeMode, &scope, &m.Disabled); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.KeyHash, &m.Approved, &m.RevokedAt, &m.IsHost, &m.LastSeen, &m.SupervisorVersion, &m.ScopeMode, &scope, &m.Disabled, &m.RedeemedFrom); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(scope), &m.AllowedProjects); err != nil {
@@ -395,8 +396,9 @@ func (s *Store) CreateMachinePairing(ctx context.Context, hash, name, userID, ex
 }
 
 // RedeemMachinePairing consumes the token and creates its pending machine in
-// one transaction. The caller retains the only plaintext machine key.
-func (s *Store) RedeemMachinePairing(ctx context.Context, tokenHash, keyHash, now string) (Machine, error) {
+// one transaction, recording the address the redeem came from. The caller
+// retains the only plaintext machine key.
+func (s *Store) RedeemMachinePairing(ctx context.Context, tokenHash, keyHash, now, remoteIP string) (Machine, error) {
 	var machine Machine
 	err := s.Tx(ctx, func(tx *Tx) error {
 		var name string
@@ -404,7 +406,7 @@ func (s *Store) RedeemMachinePairing(ctx context.Context, tokenHash, keyHash, no
 		if err != nil {
 			return err
 		}
-		machine, err = tx.CreateMachine(Machine{Name: name, KeyHash: keyHash})
+		machine, err = tx.CreateMachine(Machine{Name: name, KeyHash: keyHash, RedeemedFrom: sql.NullString{String: remoteIP, Valid: remoteIP != ""}})
 		if err != nil {
 			return err
 		}
