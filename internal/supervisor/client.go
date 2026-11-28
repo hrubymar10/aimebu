@@ -1663,11 +1663,12 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 					continue
 				}
 				stall = reason
-				// A limit kill is the watchdog doing its job, not a failure to triage: the local log keeps the whole error, and telemetry
-				// gets it as a warning (a degraded state the system recovers from by continuing the turn once on its own).
+				// A limit kill is the watchdog doing its job, not a failure to triage: the local log keeps the whole error. A kill by the
+				// turn limit (the wall clock) is normal operation — the server continues the turn once on its own — so it is expected and
+				// nothing goes to Sentry; an idle stall is still a degraded state and goes out as a warning.
 				if stall == turnStallMax {
 					reason := stall.describe(limits)
-					c.degraded(reason, fmt.Errorf("agent %s turn %s %s; killing harness", delivery.AgentID, delivery.TurnID, reason))
+					c.expected(fmt.Errorf("agent %s turn %s %s; killing harness", delivery.AgentID, delivery.TurnID, reason))
 				} else {
 					c.degraded("a turn stalled; killing harness", fmt.Errorf("agent %s turn %s stalled: %s; killing harness", delivery.AgentID, delivery.TurnID, stall.describe(limits)))
 				}
@@ -2203,6 +2204,17 @@ func (c *Client) degraded(cause string, err error) {
 	}
 	c.reportLocal(err)
 	telemetry.WarnCause(context.Background(), "supervisor", cause)
+}
+
+// expected is report for an outcome of normal operation, not a defect (a turn the watchdog ends at the turn limit, a delivery that waits out a
+// warm process's quarantine): the local log keeps it and nothing goes to Sentry. The outcome is one the system anticipates and recovers from
+// by design, so a report would only be noise to triage; a defect keeps going through report or degraded. The call, not a filter on text, is
+// what keeps it out of telemetry.
+func (c *Client) expected(err error) {
+	if err == nil {
+		return
+	}
+	c.reportLocal(err)
 }
 
 // reportLocal is for a failure that has its own, classified Sentry report (a warm-process refusal, an error frame from the server): the local log only.

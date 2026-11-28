@@ -2456,8 +2456,8 @@ func TestWarmQuarantineReleaseAfterAStopDuringATurnIsNotReported(t *testing.T) {
 	}
 }
 
-// An initial unknown end is local only; a delivery waiting on its quarantine
-// emits one warning. An alive process past quarantine remains an error.
+// An initial unknown end is local only; a delivery waiting on its quarantine is only logged too (the quarantine is the
+// designed recovery, so the wait is expected). An alive process past quarantine remains an error.
 func TestWarmUnconfirmedContainerEndReportsOnlyWhenDeliveryWaits(t *testing.T) {
 	telemetry.ResetCaptured()
 	transport := startReporting(t)
@@ -2482,8 +2482,8 @@ func TestWarmUnconfirmedContainerEndReportsOnlyWhenDeliveryWaits(t *testing.T) {
 	}
 	telemetry.Current().Flush(time.Second)
 	got = transport.sent()
-	if len(got) != 1 || got[0].Level != sentry.LevelWarning || got[0].Exception[0].Value != "a delivery waits for warm process quarantine" {
-		t.Fatalf("waiting delivery must be one warning: %+v", got)
+	if len(got) != 0 {
+		t.Fatalf("a delivery waiting on the quarantine is only logged, not reported: %+v", got)
 	}
 	h.f.sessions[0].lingers.Store(false)
 	eventually(t, "released", func() bool { return h.c.warmLive.Load() == 0 })

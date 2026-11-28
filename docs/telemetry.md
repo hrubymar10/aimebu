@@ -83,17 +83,24 @@ transport inside a test binary.
   e-mail addresses, hex digests, paths (Unix and Windows) and counts replaced (`telemetry.Classify`), its first line, bounded. Where an error can carry what has no
   recognisable shape (an account or profile name, a person's file, a harness's own output) only a **fixed phrase** is sent (`ReportCause` / `WarnCause`); the
   text stays in the local log. A cancelled context (a client that went away) is not a failure and is not reported. The local log lines are unchanged.
+  An outcome of **normal operation** is a call site's own decision, made in code and not by matching text: the site that produces it declares it
+  **expected** (`expected` in the supervisor) and it is only logged, never sent — an outcome the system anticipates and recovers from by design is
+  nothing to triage, and every report of one is noise.
   - `supervisor`: the supervisor's own failures (a harness that would not start, a failed journal write, a stalled turn, an error frame from the server that is
     not one of the classified refusals (a stale generation or desired revision, a conflict, a forbidden or invalid transition: those are the
     protocol working and are only logged; nor is an `unauthorized` for a late frame, an ack, of an agent the supervisor already stopped), a warm process not confirmed gone
-    (a warning when it is a containerized process whose host side ended and whose container end the launcher never confirmed, the known Docker path that the quarantine
-    releases by itself; an error when the process is still alive), keep-alive and detection problems,
+    (only logged when it is a containerized process whose host side ended and whose container end the launcher never confirmed — the known Docker path
+    that the quarantine releases by itself, and the same for a delivery that waits the quarantine out and for an interrupted turn whose end in its
+    container is not confirmed: the quarantine is the designed recovery, so these are normal operation and not sent; a warning when the quarantine ran
+    out and the end was never confirmed, an error when the process is still alive), keep-alive and detection problems,
     a server connection that failed five times in a row and stayed unreachable for ten minutes: a shorter outage, and what the journal or the next
     connection delivers again (a journaled turn frame, a turn's exit, the warm state, a warm process that could not be kept for lack of a server) is only logged; an activity frame, which
     nothing replays, is only logged while the connection is down and reported when a send on a live connection fails;
     a journal that cannot be read to replay after reconnecting is reported). Each call site names its cause with a **fixed phrase** and only that goes out; the error behind it (a
-    harness's own words, a path, a name) stays in the local log. Two of them are degraded states the supervisor recovers from by itself, so they go out as warnings: a turn killed by a turn
-    limit (`AIMEBU_TURN_IDLE` reports `a turn stalled; killing harness`; `AIMEBU_TURN_MAX` reports `turn exceeded the <duration> turn limit` under a separate fingerprint; the watchdog did its job, and the server continues the turn once on its own), and an idle warm process that ended by itself — the system recovers by starting a new one on the next turn. When the same agent's idle warm processes have ended by themselves three or more times within an hour (a harness that keeps falling over while idle is a failure to triage, not noise), the ends are reported as an error instead, under its own phrase `an idle warm process ended by itself repeatedly within an hour` (its own once-a-day report, like every cause); once an hour has passed without one, the ends are warnings again.
+    harness's own words, a path, a name) stays in the local log. Two of them are degraded states the supervisor recovers from by itself, so they go out as warnings: a turn that produced no output for its idle
+    limit (`AIMEBU_TURN_IDLE` reports `a turn stalled; killing harness`), and an idle warm process that ended by itself — the system recovers by starting a new one on the next turn. A turn killed by the
+    wall-clock turn limit (`AIMEBU_TURN_MAX`, `turn exceeded the <duration> turn limit`) is not one of them: the watchdog did its job and the server continues the turn once on its own, so it is
+    normal operation and only logged. When the same agent's idle warm processes have ended by themselves three or more times within an hour (a harness that keeps falling over while idle is a failure to triage, not noise), the ends are reported as an error instead, under its own phrase `an idle warm process ended by itself repeatedly within an hour` (its own once-a-day report, like every cause); once an hour has passed without one, the ends are warnings again.
   - `machine`, `event-stream`: a failure while a supervisor connects (machine state, reconciliation, harness and launcher state, agent keys), an agent frame
     that fails for a reason that is not a classified refusal, a refused frame (a warning, with its code; not one for an agent that is already stopped or removed on that machine, a late ack, or a stale generation from a retiring instance of the machine — its older frames are the swap racing itself), a write the server used to ignore (that the machine is
     alive, its harnesses, capabilities and last warm report), a failed event replay or poll. A normal restart closes WebSockets with 1001 before the database;

@@ -1195,7 +1195,7 @@ processes are never on one session.
   sandboxed launcher, so such a launcher needs its sandbox boundary trusted.
   Recovery after supervisor restart uses the same `ended` probe when the journal has its token
   and the server has supplied the launcher. Any other status, a kill, or no capability
-  is *unconfirmed*. The first uncertain end is logged locally with its exit code, TERM/KILL flags and elapsed time. A delivery that waits on the quarantine emits one warning. The supervisor retries the end periodically, backing off as the retries fail, twice as long
+  is *unconfirmed*. The first uncertain end is logged locally with its exit code, TERM/KILL flags and elapsed time. A delivery that waits on the quarantine is logged too, and nothing is sent to telemetry: the quarantine is the designed recovery, so the wait is normal operation (the release is reported when the process would not die on its own). The supervisor retries the end periodically, backing off as the retries fail, twice as long
   each time up to about five minutes; a stop or a delivery that finds the slot stuck wakes the retry at once (at most one such wake per stuck process every 30 seconds), so a process that has recovered is confirmed without waiting out the backoff; only the first failure logs the uncertainty (the release says so once more), so a slot
   nothing can settle neither spins nor fills the log. While the
   host wrapper is alive, no replacement starts on the session and stop ack and key drop wait. If the
@@ -1301,8 +1301,10 @@ deadlines apply to the local and remote supervisors alike and stop
 counting once the final answer has been received. A tool that never reports
 its end keeps the idle deadline suspended, so only `AIMEBU_TURN_MAX` bounds
 a hung tool. On expiry the supervisor logs `stalled` for an idle timeout or
-`turn exceeded the <duration> turn limit` for a wall-clock cap. Both are
-telemetry warnings with separate fingerprints. It kills the harness process
+`turn exceeded the <duration> turn limit` for a wall-clock cap. An idle
+timeout is a telemetry warning (`a turn stalled; killing harness`); a
+wall-clock kill is normal operation the supervisor recovers from by design,
+so it is only logged. It kills the harness process
 group, and reports the
 exit as a failure (not an owner cancel) whose evidence names the deadline.
 The exit also says what the killed turn left in its checkout:

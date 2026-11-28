@@ -244,8 +244,9 @@ lists every command and the `AIMEBU_*` environment variables.
 
 `AIMEBU_TURN_MAX` sets the wall-clock cap for a whole agent turn, including
 tool calls (default `90m`; `0` disables it). When it ends a turn, the
-supervisor and telemetry report `turn exceeded the <duration> turn limit`,
-and recovery evidence delivered to the lead carries the same reason.
+supervisor logs `turn exceeded the <duration> turn limit`, and recovery
+evidence delivered to the lead carries the same reason (the kill is the
+watchdog working, so it is only logged, not sent to telemetry).
 `AIMEBU_TURN_IDLE` separately bounds silence (default `30m`) and reports a
 stalled turn. Both accept Go durations. See [supervisor turn limits](supervisor.md).
 

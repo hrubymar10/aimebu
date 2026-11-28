@@ -458,9 +458,10 @@ func (c *Client) keepAlivePing(agentID string, gen int) {
 		if result.scoped {
 			if !result.confirmed {
 				// The process may still be alive in its container (a kill of the wrapper confirms nothing): the ping stays blocked, and the server
-				// keeps refusing the toolbox, until the quarantine is over. Neither is lifted on an unconfirmed end.
+				// keeps refusing the toolbox, until the quarantine is over. Neither is lifted on an unconfirmed end. The quarantine itself is the
+				// designed recovery for an unconfirmed container end, so it is normal operation and only logged here; a quarantine that runs out
+				// with the end never confirmed is the anomaly and is reported below.
 				log.Printf("keep-alive %s: the ping's end is not confirmed; the agent stays blocked for %v", spec.Agent.ID, c.quarantine())
-				telemetry.ReportWarning(ctx, "supervisor", errors.New("keep-alive: the ping's end is not confirmed; the agent stays blocked"))
 				c.keepAliveHoldScope(spec.Agent.ID, result.gen, c.quarantine())
 				c.kaUnconfirmed.Add(1)
 				log.Printf("WARNING keep-alive %s: the quarantine is over and the ping's end was never confirmed; going on as if the orphaned process is gone (%d unconfirmed ping ends so far)", spec.Agent.ID, c.kaUnconfirmed.Load())

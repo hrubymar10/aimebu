@@ -193,7 +193,9 @@ func (c *Client) settleTurnInterrupt(delivery protocol.Delivery, turn adapter.Tu
 		return true, ours
 	}
 	wait := c.quarantine()
-	c.degraded("an interrupted turn's end in its container was not confirmed", fmt.Errorf("agent %s turn %s: the end of the interrupted turn's process in its container is not confirmed; holding the agent for %s", delivery.AgentID, delivery.TurnID, wait))
+	// The quarantine is the designed recovery for a container end that was not confirmed, and the turn's end is settled when it
+	// releases: normal operation, so the hold is expected and only logged.
+	c.expected(fmt.Errorf("agent %s turn %s: the end of the interrupted turn's process in its container is not confirmed; holding the agent for %s", delivery.AgentID, delivery.TurnID, wait))
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {

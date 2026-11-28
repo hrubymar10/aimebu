@@ -1242,7 +1242,9 @@ func (c *Client) waitWarmStuck(ctx context.Context, agentID string) error {
 			logged = true
 			log.Printf("agent %s: its last warm process is not confirmed ended; the turn waits up to %v for its quarantine", agentID, limit)
 			if stuck != nil && stuck.waitReported.CompareAndSwap(false, true) {
-				c.degraded("a delivery waits for warm process quarantine", fmt.Errorf("agent %s: its last warm process is not confirmed ended; delivery waits up to %v", agentID, limit))
+				// The quarantine is the designed recovery for a container end the launcher did not confirm, and the delivery goes on
+				// when it releases: normal operation, so the wait is expected and only logged.
+				c.expected(fmt.Errorf("agent %s: its last warm process is not confirmed ended; delivery waits up to %v", agentID, limit))
 			}
 		}
 		select {
