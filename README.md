@@ -121,7 +121,8 @@ itself). Docker is needed for harness-docker launchers, `make test-web`, and
 host and drives Chromium, Firefox and WebKit inside a digest-pinned Playwright
 image. A local Docker layer installs the matching Playwright package inside
 that image and is cached by its Dockerfile content; no host `node_modules` are
-needed. The separate workflow runs on `master` pushes and by manual dispatch.
+needed. The separate workflow runs by manual dispatch until its first green
+run; then its `master` push trigger can be enabled.
 
 ```sh
 git clone https://github.com/hrubymar10/aimebu.git

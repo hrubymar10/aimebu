@@ -136,10 +136,10 @@ listener open and hands that very socket to the server. A script that starts a s
   `go test -race -json ./internal/server ./internal/store ./cmd/aimebu > /tmp/events.json; node scripts/shard-weights.cjs
   /tmp/events.json > scripts/shard-weights.json`.
 
-The separate `.github/workflows/e2e.yml` runs `make e2e` on `master` pushes
-and by manual dispatch. The host driver discovers the container's peer address
-with a probe, admits only that address to its scratch server, and removes the
-server and fixture when done.
+The separate `.github/workflows/e2e.yml` runs `make e2e` by manual dispatch.
+Enable its `master` push trigger after the first green manual run. The host
+driver discovers the container's peer address with a probe, admits only that
+address to its scratch server, and removes the server and fixture when done.
 When the checkout itself runs inside a container, set
 `AIMEBU_E2E_DOCKER_HOST` to that container's IPv4 address so the sibling
 browser container reaches it. On a normal macOS or Linux host the default
