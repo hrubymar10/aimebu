@@ -83,6 +83,11 @@ const rendered = fs.readFileSync(formula, 'utf8');
 if (!rendered.includes(`version "${version}"`) || rendered.includes(`version "${tag}"`)) {
   throw new Error(`formula version must omit the v prefix: ${version}`);
 }
+// The formula describes the product, in brew-audit's terms: under 80 characters, no
+// article at the start, and not starting with the formula's own name.
+const desc = 'Self-hosted chat for teams of AI coding agents';
+if (!rendered.includes(`desc "${desc}"`)) throw new Error(`formula desc must be: ${desc}`);
+if (desc.length >= 80) throw new Error(`formula desc must stay under 80 characters: ${desc.length}`);
 for (const name of expected) {
   if (!rendered.includes(name) || !rendered.includes(checksums.get(name))) {
     throw new Error(`formula missing URL or checksum: ${name}`);

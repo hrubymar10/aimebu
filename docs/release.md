@@ -365,7 +365,7 @@ service](#running-as-a-service)).
 
 ```ruby
 class Aimebu < Formula
-  desc "Rooms and agents for project work"
+  desc "Self-hosted chat for teams of AI coding agents"
   homepage "https://github.com/hrubymar10/aimebu"
   license "MIT"
   head "https://github.com/hrubymar10/aimebu.git", branch: "master"
