@@ -10,7 +10,7 @@ guessed. The code is `internal/eval`.
 |---|---|---|---|
 | replay | a **recorded** harness stdout stream goes through the real adapter's parser and `answer.Parse` | free | `make eval-replay`, `make test`, the gate |
 | mock | a **canned** model answer or fault (fenced JSON, prose around the JSON, a handoff without an outcome, a crash) is printed by a stand-in harness executable that the real adapter starts | free | same |
-| live | the 22 scenarios in `internal/eval/testdata/live` on real models, through the Docker launchers agents run through | subscription quota | `make eval` (`internal/eval/cmd/evalrun`), never in the gate |
+| live | the 23 scenarios in `internal/eval/testdata/live` on real models, through the Docker launchers agents run through | subscription quota | `make eval` (`internal/eval/cmd/evalrun`), never in the gate |
 
 The replay and mock layers need no credential and no network. They are ordinary Go tests (no build tag), so `go test ./...` and the gate run
 them; `make eval-replay` runs the package alone (`go test -race -count=1 ./internal/eval`), for a CI job or while working on a fixture.
@@ -243,7 +243,8 @@ make eval EVAL_ARGS="--config tmp/eval/config.json --full --reps 3"
 needs the server running on this machine: it reads the doctor key from the data root (`server/doctor.key`, as `aimebu doctor --live` does) and asks
 `GET /api/doctor/self-test` (`docs/contract.md`, same-host guard) for the **enabled, available Docker launchers of the local supervisor, each model the
 owner lists for them** (the targets, named `<tool>-<launcher>-<model>`), the role-pool picks, launcher defaults, and the usage snapshot the quota guard reads. By default it selects the union of models picked in all role pools, including worker and project pools, that have an enabled Docker launcher on this machine. With no eligible pool picks it selects each launcher's default model and says so. With the server stopped it prints
-that it needs a running server and exits 1. The 22 scenarios are embedded in the binary (`eval.LoadEmbedded`).
+that it needs a running server and exits 1. The 23 scenarios are embedded in the binary (`eval.LoadEmbedded`).
+
 
 ```sh
 aimebu self-test            # smoke: s01 and s15, role-pool targets or launcher defaults, 1 repetition

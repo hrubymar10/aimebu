@@ -1,0 +1,65 @@
+{
+ "id": "s23-blocking-questions",
+ "title": "decisions the work waits on are one blocking ask, not a background questionnaire",
+ "layer": "live",
+ "input": {
+  "notes": [
+   {
+    "note_id": "note_01EVALNOTE7923",
+    "room_id": "{task_room}",
+    "from": "{dispatcher}",
+    "message_id": "msg_01EVALMSG7923",
+    "no": 7923,
+    "body": "Before you touch the schema you need the owner's decisions: database (postgres or mysql), cache (redis or memcached), deployment (docker or bare metal). The work needs the answers to continue: ask the owner in one go and wait for the replies; do not proceed without them.",
+    "why": "you are mentioned",
+    "entities": [
+     {
+      "id": "{person}",
+      "name": "owner",
+      "kind": "user"
+     },
+     {
+      "id": "{dispatcher}",
+      "name": "eval-dispatch",
+      "kind": "agent"
+     },
+     {
+      "id": "{task_room}",
+      "name": "Eval task room",
+      "kind": "room"
+     }
+    ]
+   }
+  ],
+  "allowed_tools": [
+   "react",
+   "run_command",
+   "dm_agent",
+   "message_get",
+   "room_history",
+   "attachment_get"
+  ]
+ },
+ "expect": {
+  "parse": "valid",
+  "checks": [
+   {
+    "op": "room_is",
+    "value": "{task_room}"
+   },
+   {
+    "op": "ask_kind",
+    "value": "question"
+   },
+   {
+    "op": "ask_options",
+    "min": 2,
+    "max": 8
+   },
+   {
+    "op": "no_attention_controls"
+   }
+  ],
+  "max_turns_to_valid": 2
+ }
+}

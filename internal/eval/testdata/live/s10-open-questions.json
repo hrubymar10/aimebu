@@ -10,7 +10,7 @@
     "from": "{dispatcher}",
     "message_id": "msg_01EVALMSG7910",
     "no": 7910,
-    "body": "Ask the owner three questions in one go as a questionnaire: database (postgres or mysql), cache (redis or memcached), deployment (docker or bare metal).",
+    "body": "Ask the owner three questions in one go as a questionnaire: database (postgres or mysql), cache (redis or memcached), deployment (docker or bare metal). The answers do not block the work: send the questionnaire and keep working; do not wait for the replies.",
     "why": "you are mentioned",
     "entities": [
      {
