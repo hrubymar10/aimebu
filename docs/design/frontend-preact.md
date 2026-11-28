@@ -88,6 +88,24 @@ Rules:
 - The Preact page keeps the legacy page's ids, classes, roles and text, so the same CSS styles both and `test-ui` runs the
   same checks against both.
 
+### Styles
+
+The stylesheets are the ten files of `web/css/`, one cascade layer each, declared in order by `layers.css`:
+`reset`, `tokens`, `base`, `layout`, `components` (sub-layers `components.v1` for the stylesheet taken over from v1 and
+`components.app` for v2's own rules), `themes` and `utilities`. The layer decides what wins before specificity does, so
+a component never needs `:root:root` or an `!important` to beat the base, and a theme never needs to out-specify a
+component. `tokens.css` holds the palette and the scales (`--space-*`, `--radius-*`, `--font-*`, `--duration`,
+`--shadow-*`); `themes.css` overrides tokens only, and `scripts/test-css-layers.cjs` (in `make test-web`) fails on a rule
+outside a layer or a theme that sets anything else. Nothing is built: the files are served as written, versioned and
+gzipped by the server (`internal/server/static_assets.go`), and `<link>` order in `index.html` is the cascade order.
+
+A new component follows one scheme: a root class named for it (`.thing`), parts as `.thing__part`, variants and states as
+modifiers (`.thing--compact`, `[aria-pressed=true]`), the rules written once with native CSS nesting in a `.css` file
+beside the component (`web/js/components/` or its page folder, linked from `index.html`, in `@layer components.app`), and
+`@container` rather than `@media` where its layout depends on its parent instead of the window. Legacy classes keep
+their names and move when their page is migrated; the high-contrast `[data-theme]` restyles of buttons, menus and rows
+still sit in `components-app.css` and `components-extra.css` and become tokens a theme sets as their components move.
+
 ### State
 
 A page's shared state is signals the page owns: created once per page (for Harnesses in `pages/harnesses/use-harnesses.js`)

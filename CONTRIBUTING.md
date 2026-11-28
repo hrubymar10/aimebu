@@ -342,7 +342,7 @@ the switch.
   belongs to Preact or to hand-written code, never both. A Preact page keeps
   the ids, classes and text the page it replaced had, so `test-ui` and the
   stylesheet keep working.
-- Styles are the ten files of `web/css/`, linked by `web/index.html` in this
+- Styles are the ten files of `web/css/` (plus a component's own `.css` beside it under `web/js/`), linked by `web/index.html` in this
   order, each putting all of its rules in a named cascade layer (declared in
   `layers.css`, lowest first: `reset`, `tokens`, `base`, `layout`,
   `components`, `themes`, `utilities`). A layer beats the one before it
@@ -366,6 +366,31 @@ the switch.
   never had: floating message toolbar, the rich composer, and so on);
   `themes.css` is one `[data-theme]` block per named palette, overriding
   tokens only; `utilities.css` is single-purpose helpers.
+  Tokens: colour comes from the palette properties (`--bg-*`, `--text-*`,
+  `--accent*`, `--green*`, `--red*`, ...), and a new rule uses the scales in
+  `tokens.css` instead of a literal: `--space-1..8` (2 to 20px) for padding,
+  margin and gap, `--radius-xs/-sm/--radius/-lg/-xl/-pill/-round`,
+  `--font-xs..xl` (10 to 14px), `--duration` and `--shadow-*`. A value that is on
+  no step stays a literal until a second use makes it one. A theme in
+  `themes.css` sets custom properties and nothing else (the test checks it);
+  a component never names a theme, it reads a token, and a look that only one
+  theme needs becomes a token that theme sets (`--button-text` is the model).
+  The `[data-theme]` rules that still restyle components (the high-contrast
+  outlines and button fills in `components-app.css` and
+  `components-extra.css`) predate this rule and move to tokens when their
+  component is migrated; do not add new ones.
+  Naming, for a new component: one root class named for the component
+  (`.thing`), its parts `.thing__part`, and its states and variants as
+  modifiers on the root (`.thing--compact`, or an ARIA or `data-` attribute
+  where one exists: `[aria-pressed=true]`, `[data-state=open]`). Select by that
+  class, never by an id or a long chain of tags and ancestors. Write the
+  component's rules once, with native nesting (`.thing { & .thing__part { ... }
+  &:hover { ... } }`), and put them in a file beside the component in
+  `web/js/components/` or the page's folder; its `<link>` goes in `index.html`
+  and its rules in `@layer components.app`. Where a component's layout depends
+  on the room it sits in rather than on the window, declare it a container
+  (`container-type: inline-size`) and use `@container` instead of `@media`.
+  Existing classes keep their names until their page moves to Preact.
   The rule for a class v1 also has is v1's: name v2's markup the way v1 does
   (`docs/design/css-v1-class-map.md` lists every rename) rather than restyle
   it. Put a new style in `components-extra.css` when v1 has nothing like it,

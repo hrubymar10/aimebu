@@ -101,7 +101,8 @@ func unGzip(t *testing.T, data []byte) []byte {
 func TestPrepareWebAssetsPacksThePageAndTheLargeTextAssetsOnly(t *testing.T) {
 	t.Parallel()
 	files := fstest.MapFS{
-		"index.html":                          {Data: []byte(`<script type="importmap">{"imports":{}}</script><link rel="stylesheet" href="/css/layers.css"><script type="module" src="/js/app.js"></script>`)},
+		"index.html":                          {Data: []byte(`<script type="importmap">{"imports":{}}</script><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/js/components/thing.css"><script type="module" src="/js/app.js"></script>`)},
+		"js/components/thing.css":             {Data: []byte(strings.Repeat("c{}", 1000))},
 		"css/layers.css":                      {Data: []byte(strings.Repeat("a{}", 1000))},
 		"css/themes.css":                      {Data: []byte(strings.Repeat("b{}", 1000))},
 		"vendor/sentry/bundle.tracing.min.js": {Data: []byte(strings.Repeat("console.log(1);", 100))},
@@ -114,7 +115,7 @@ func TestPrepareWebAssetsPacksThePageAndTheLargeTextAssetsOnly(t *testing.T) {
 	if len(assets.indexGzip) == 0 || len(assets.indexGzip) >= len(assets.index) {
 		t.Fatalf("the page is not packed: %d gzipped for %d", len(assets.indexGzip), len(assets.index))
 	}
-	for _, name := range []string{"css/layers.css", "css/themes.css", "vendor/sentry/bundle.tracing.min.js"} {
+	for _, name := range []string{"css/layers.css", "css/themes.css", "js/components/thing.css", "vendor/sentry/bundle.tracing.min.js"} {
 		packed, ok := assets.packed[name]
 		if !ok || !bytes.Equal(unGzip(t, packed.gz), packed.raw) || len(packed.gz) >= len(packed.raw) {
 			t.Fatalf("%s: packed=%v", name, ok)

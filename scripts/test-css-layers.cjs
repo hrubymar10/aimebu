@@ -1,4 +1,4 @@
-// The stylesheet structure (CONTRIBUTING.md, UI conventions): every file under web/css is linked once by index.html, in the order that makes the cascade,
+// The stylesheet structure (CONTRIBUTING.md, UI conventions): every stylesheet under web/css and web/js is linked once by index.html, in the order that makes the cascade,
 // layers.css first; every rule of every other file sits inside a named @layer that layers.css declares; and the layers that only carry custom properties
 // (tokens, themes) hold nothing else.
 const assert = require('node:assert/strict');
@@ -28,11 +28,14 @@ function topLevel(text, file) {
 const inner = block => block.slice(block.indexOf('{') + 1, block.lastIndexOf('}'));
 
 const index = fs.readFileSync(path.join(web, 'index.html'), 'utf8');
-const linked = [...index.matchAll(/<link rel="stylesheet" href="\/css\/([\w.-]+\.css)">/g)].map(match => match[1]);
-const files = fs.readdirSync(dir).filter(name => name.endsWith('.css')).sort();
-assert.deepEqual(linked.slice().sort(), files, 'index.html links every file of web/css, once');
-assert.equal(new Set(linked).size, linked.length, 'no stylesheet is linked twice');
-assert.equal(linked[0], 'layers.css', 'layers.css loads first: it names the order of the layers');
+// A component's own stylesheet sits beside it under web/js/ and is linked like the files of web/css.
+const inJs = folder => fs.readdirSync(folder, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? inJs(path.join(folder, entry.name)) : entry.name.endsWith('.css') ? [path.relative(web, path.join(folder, entry.name))] : []);
+const linkedPaths = [...index.matchAll(/<link rel="stylesheet" href="\/((?:css|js)\/[\w./-]+\.css)">/g)].map(match => match[1]);
+const filePaths = [...fs.readdirSync(dir).filter(name => name.endsWith('.css')).map(name => `css/${name}`), ...inJs(path.join(web, 'js'))].sort();
+assert.deepEqual(linkedPaths.slice().sort(), filePaths, 'index.html links every stylesheet under web/css and web/js, once');
+assert.equal(new Set(linkedPaths).size, linkedPaths.length, 'no stylesheet is linked twice');
+assert.equal(linkedPaths[0], 'css/layers.css', 'layers.css loads first: it names the order of the layers');
+const files = filePaths;
 assert.ok(!/href="\/(v1|style|theme-v1|v2-only)\.css"/.test(index), 'the old stylesheets are gone');
 
 const declared = new Set();
@@ -46,8 +49,8 @@ for (const top of ['reset', 'tokens', 'base', 'layout', 'components', 'themes', 
 assert.deepEqual([...declared].filter(name => !name.includes('.')).slice(0, 7), ['reset', 'tokens', 'base', 'layout', 'components', 'themes', 'utilities'], 'the layers come in this order');
 
 const used = new Set();
-for (const file of files.filter(name => name !== 'layers.css')) {
-  const items = topLevel(fs.readFileSync(path.join(dir, file), 'utf8'), file);
+for (const file of files.filter(name => name !== 'css/layers.css')) {
+  const items = topLevel(fs.readFileSync(path.join(web, file), 'utf8'), file);
   assert.ok(items.length > 0, `${file}: has rules`);
   for (const item of items) {
     const match = /^@layer\s+([\w.-]+)\s*\{/.exec(item);
