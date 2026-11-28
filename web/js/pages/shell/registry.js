@@ -15,7 +15,7 @@ export const SECTIONS = [
 // subs: groups inside the category, each a jump to an anchor.
 export const CATEGORIES = [
   { id: 'appearance', section: 'personal', title: 'Appearance', icon: 'palette', page: 'general', blocks: ['settings-appearance'], description: 'Theme and the room list preview' },
-  { id: 'chat', section: 'personal', title: 'Chat', icon: 'message', page: 'general', blocks: ['chat-preferences'], description: 'System events and the debug inspector' },
+  { id: 'chat', section: 'personal', title: 'Chat', icon: 'message', page: 'general', blocks: ['chat-preferences'], description: 'System events, the debug inspector and quick reactions' },
   { id: 'notifications', section: 'personal', title: 'Notifications', icon: 'bell', page: 'notifications', description: 'Sound and browser notifications for the inbox and chat' },
   { id: 'users', section: 'server', title: 'Users & invites', icon: 'users', page: 'users', description: 'Who has access to a project and the invitations' },
   { id: 'usages', section: 'server', title: 'Accounts & usage', icon: 'chart', page: 'usages', description: 'Tool accounts, usage limits and automatic switching',
@@ -41,6 +41,7 @@ export const SETTINGS = [
   { anchor: 'sidebar-preview', category: 'appearance', group: 'Appearance', name: 'Show the last message under every room', description: 'A one-line preview of the newest message under each room.', keywords: ['preview', 'room list', 'sidebar'] },
   { anchor: 'pref-system-events', category: 'chat', group: 'Messages', name: 'Show system events', description: 'A bell in the top bar with a feed of joins, spawns, recoveries and quota limits.', keywords: ['bell', 'events', 'feed', 'joins'] },
   { anchor: 'pref-debug-inspector', category: 'chat', group: 'Messages', name: 'Message debug inspector', description: 'A debug button on each message with its raw record.', keywords: ['debug', 'raw', 'inspect', 'developer'] },
+  { anchor: 'pref-quick-reaction-1', category: 'chat', group: 'Messages', name: 'Quick reactions', description: 'The three emoji in the message toolbar, one click to react.', keywords: ['emoji', 'react', 'reaction', 'quick', 'toolbar', 'favourite'] },
   { anchor: 'notification-muted', category: 'notifications', group: 'Sound and alerts', name: 'Mute inbox sound', description: 'A chime for new inbox items and messages that address you.', keywords: ['sound', 'chime', 'audio', 'mute', 'silent'] },
   { anchor: 'notification-permission', category: 'notifications', group: 'Sound and alerts', name: 'Browser notifications', description: 'Operating-system notifications for new inbox items while the tab is in the background.', keywords: ['desktop', 'push', 'permission', 'os'] },
   { anchor: 'notification-text', category: 'notifications', group: 'Sound and alerts', name: 'Show message text in notifications', description: 'Put the start of a chat message in the notification.', keywords: ['privacy', 'lock screen', 'preview'] },

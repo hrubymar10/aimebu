@@ -2,6 +2,7 @@ import { html, h, render, useState, useLayoutEffect, useRef } from './ui.js';
 import { openEmojiPicker } from './emoji-picker-lazy.js';
 import { openContextMenu } from './components/context-menu.js';
 import { messageMenu } from './pages/chat/message-menu.js';
+import { quickReactions } from './quick-reactions.js';
 
 // What a message offers: one compact toolbar of icon buttons (react, reply, reply in a thread, and a last ⋮ with the less
 // common actions), chosen over two other looks in the A/B/C trial. Every control is a framed .btn-icon with a tooltip and an
@@ -83,7 +84,9 @@ function Toolbar({ chat, message, label, thread }) {
   const toggle = () => { if (open) { closePopup(); return; } closePopup(); setOpen(true); };
   const react = emoji => { closePopup(); chat.toggleReaction(message.id, emoji); };
   // Inside the panel a send answers the conversation's last message, so neither a reply nor a thread button is offered there (reply to an older message from the room).
-  return html`<${IconButton} name="react" label="Add reaction" className="message-react" aria-haspopup="true" aria-expanded=${String(open)} onClick=${toggle} buttonRef=${trigger} />
+  // The person's three quick reactions come first: one click adds the reaction, the next removes it (hidden on a phone, where the message's menu has them).
+  const quick = quickReactions.value.map(emoji => html`<button type="button" class="btn-icon message-action message-quick" key=${emoji} title=${`React ${emoji}`} aria-label=${`React ${emoji}`} data-emoji=${emoji} onClick=${() => react(emoji)}><span aria-hidden="true">${emoji}</span></button>`);
+  return html`${quick}<${IconButton} name="react" label="Add reaction" className="message-react" aria-haspopup="true" aria-expanded=${String(open)} onClick=${toggle} buttonRef=${trigger} />
     <${IconButton} name="find" label="Find another reaction" className="message-find" aria-haspopup="dialog" aria-expanded="false" onClick=${event => findReaction(chat, message, event.currentTarget)} />
     ${!thread && html`<${IconButton} name="reply" label=${`Reply to #${message.no}`} className="message-reply" onClick=${() => chat.setReply(message)} />
     <${IconButton} name="thread" label=${label ?? chat.threadLabel(message.id)} className="thread-action" onClick=${() => chat.openConversation(message)} />`}

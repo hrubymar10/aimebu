@@ -622,7 +622,10 @@ letters in the composer offers emoji by `:shortcode:` (Enter, Tab or a click
 inserts the glyph; a complete `:shrug:` converts in place; code spans, fenced
 blocks, URLs and times like `10:30` are left alone). The emoji button in the
 composer, and "Find another reaction" on a message, open the emoji picker:
-category tabs, search by name, alias or tag, keyboard navigation, a hover
+two sections before the categories, each with an SVG tab icon ("Frequently used":
+the person's own most used emoji, counted on the server from the reactions they
+add and the emoji in messages they send, at most 36, hidden while it is empty;
+and "Getting work done": a fixed set of 26), then category tabs, search by name, alias or tag, keyboard navigation, a hover
 preview, and a skin-tone selector remembered in `localStorage` (every person in
 a joined emoji such as 🧑‍🤝‍🧑 or 💏 gets the tone; a bottom sheet on a phone). It is one shared popover that opens beside its button (to the right of it, above it where there is room, inside the window) and draws only the rows in view of its virtual grid, about a hundred cells instead of the 1,900 of the database; between opens it is out of the page. The emoji data is the vendored gemoji database in
 `web/vendor/gemoji/` (see `web/vendor/README.md`). A reply is a message in the room like any other and shows its quote; the conversation it belongs to (the root and everything replying down the chain) opens in a side panel.
@@ -669,7 +672,7 @@ A chart icon beside an agent message's
 model, and its place among the turn's messages, such as "2 of 3"); these are the turn's figures, not
 per-message ones, and an unreported figure shows as a dash, never zero. The `#42` number is the message's own number, one sequence across every room (as in v1, where an imported message keeps its v1 number); it copies itself, a `#42` in text links to that message (opening its room when it is elsewhere), and an agent may name a message by it. Hovering or focusing a
 message shows its actions as one compact toolbar that overlays and reserves no space and covers no text: at the top-right corner of the message, over
-its top edge (it extends to the left when the bubble is narrower than the toolbar), for every message, ending with a ⋮ **More actions** button that opens the message's menu, anchored to the button and kept on the screen (flipped or shifted near an edge). Every sender line is at the left, clear of it.
+its top edge (it extends to the left when the bubble is narrower than the toolbar), for every message, starting with the person's three **quick reactions** (👍 🆗 ✅ until they choose others in Settings → Chat → Quick reactions, kept on the server so every device shows the same; one click adds the reaction and the next removes it; on a phone or a touch screen they lead the message's menu instead) and ending with a ⋮ **More actions** button that opens the message's menu, anchored to the button and kept on the screen (flipped or shifted near an edge). Every sender line is at the left, clear of it.
 On a phone a tap selects a message (its own or anyone's) and the toolbar floats at its top-right corner, overlapping its top edge, out of the flow, so the row never grows when it opens. A restricted room shows a lock beside its title in the
 chat header as well as in the sidebar. With the sidebar's last-message previews on, a room that holds only system notices says "Only system messages", and one whose newest message from a person has no text
 (only an attachment) says "📎 Attachment" (the room list carries `user_message_count` for this). On a touch screen a tap on a message shows it under the message: react (+, which opens a row of 👍 🆗 ✅ 👀 🙏 🎉), find another reaction (opens the emoji picker), reply (↩), reply in a thread, and a last ⋮ **More actions** button. The ⋮ opens the message's menu (the one a right-click opens, below) anchored to the button, so the less common actions — among them copy text and copy link, which are not separate toolbar buttons — stay one short bar: reactions, reply, thread, ⋮. The root of a conversation

@@ -10,6 +10,8 @@ export const CATEGORIES = [
   { key: 'symbols', label: 'Symbols', icon: '🔣', sources: ['Symbols'] },
   { key: 'flags', label: 'Flags', icon: '🏁', sources: ['Flags'] },
 ];
+// The picker's two sections before the categories ("Frequently used" is the person's own, from the server; this is the fixed "Getting work done" one).
+export const WORK_EMOJI = ['✅', '👀', '🙌', '🙏', '➕', '👏', '💡', '🎯', '👋', '👍', '🎉', '1️⃣', '2️⃣', '3️⃣', '📣', '⚪', '🔵', '🔴', '🆒', '🆗', '🆘', '🚨', '🚀', '🔥', '❤️', '💯'];
 export const SKIN_TONES = [
   { key: '', label: 'Default', swatch: '👋' }, { key: '\u{1F3FB}', label: 'Light', swatch: '👋🏻' }, { key: '\u{1F3FC}', label: 'Medium-light', swatch: '👋🏼' },
   { key: '\u{1F3FD}', label: 'Medium', swatch: '👋🏽' }, { key: '\u{1F3FE}', label: 'Medium-dark', swatch: '👋🏾' }, { key: '\u{1F3FF}', label: 'Dark', swatch: '👋🏿' },
@@ -55,7 +57,15 @@ export function buildDatabase(list) {
   const categoryOf = new Map(CATEGORIES.flatMap(category => category.sources.map(source => [source, category.key])));
   const entries = list.map(item => ({ ...item, group: categoryOf.get(item.category) || 'symbols', name: String(item.description || item.aliases[0] || '') }));
   for (const entry of entries) for (const alias of entry.aliases) if (!byAlias.has(alias)) byAlias.set(alias, entry);
-  return { entries, byAlias };
+  return { entries, byAlias, byEmoji: new Map(entries.map(entry => [entry.emoji, entry])) };
+}
+
+// The picker's entry for a glyph a section lists: the database's (with its name), or a bare one for a glyph the database does not know. `exact` keeps
+// the glyph as it is (a frequently used 👍🏽 is not toned again by the picker's skin tone).
+export function entryOf(db, glyph, group, exact = false) {
+  const known = db.byEmoji.get(glyph);
+  if (known) return exact ? { ...known, emoji: glyph, skin_tones: false, group } : { ...known, group };
+  return { emoji: glyph, name: glyph, aliases: [], tags: [], skin_tones: false, group };
 }
 
 const norm = text => String(text).toLowerCase().replace(/[_\s-]+/g, ' ').trim();

@@ -25,6 +25,7 @@ import { SystemEvents } from './system-events.js';
 import { retention } from './retention.js';
 import { agentIsolation } from './agent-isolation.js';
 import { loadPreferences } from './preferences.js';
+import { loadQuickReactions, resetQuickReactions } from './quick-reactions.js';
 import { RoomMenu } from './pages/room-menu/page.js';
 import { MessageDebug } from './message-debug.js';
 import { initMobileTabs } from './pages/mobile-tabs/page.js';
@@ -387,6 +388,7 @@ function cancelStartup() {
   importWizard.close();
 }
 function resetWorkspace() {
+  resetQuickReactions();
   delete appView.dataset.harnessOffer; // the next sign-in's offer is not yet decided
   endLazySession(); // calls queued for the session that ends (an Onboarding to show, a refresh) are dropped
   cancelStartup();
@@ -597,7 +599,7 @@ async function signedIn(session) {
   // before it could miss. (The first sign-in waits behind the welcome, which can take long, so it starts nothing early.)
   const cursor = session.first_run ? undefined : request('/api/events/cursor');
   cursor?.then(() => chat.prefetchLatest(roomInAddress() || rememberedRoom()), () => {});
-  setSession(session); void showBuildVersion(request, document.querySelector('#build-version'), info => void startTelemetry(info?.sentry)).then(version => { if (!pageBuild) pageBuild = version; }); void retention.load(); void agentIsolation.load(); presence.start(); const storedPreferences = await loadPreferences(session.id || session.user_id); harnessSkipStored = storedPreferences?.[HARNESS_SKIP_PREFERENCE] === '1'; settings.setUser(session.id || session.user_id); settings.setRights(rights); applyRights(); systemEvents.setUser(); chat.applyMarkdownMode(); notificationBanner.reset(storedPreferences?.[BANNER_DISMISSED_PREFERENCE] === '1'); void updateBanner.setAccount(rights); document.title = 'aimebu'; signin.hide();
+  setSession(session); void showBuildVersion(request, document.querySelector('#build-version'), info => void startTelemetry(info?.sentry)).then(version => { if (!pageBuild) pageBuild = version; }); void retention.load(); void agentIsolation.load(); presence.start(); const storedPreferences = await loadPreferences(session.id || session.user_id); if (!active()) return; void loadQuickReactions(); harnessSkipStored = storedPreferences?.[HARNESS_SKIP_PREFERENCE] === '1'; settings.setUser(session.id || session.user_id); settings.setRights(rights); applyRights(); systemEvents.setUser(); chat.applyMarkdownMode(); notificationBanner.reset(storedPreferences?.[BANNER_DISMISSED_PREFERENCE] === '1'); void updateBanner.setAccount(rights); document.title = 'aimebu'; signin.hide();
   // The owner's first sign-in on an install shows the welcome once; the app waits behind it.
   if (session.first_run) { try { await (await import('./pages/setup/welcome.js')).showWelcome(() => request('/api/welcome/seen', { method: 'POST', body: {} })); } catch (error) { reportChunkFailure(error, 'welcome'); /* the welcome is skipped, not the sign-in */ } if (!active()) return; }
   // The owner is asked about error reports once (after the welcome on a new install, or on the first sign-in after an update brought them).

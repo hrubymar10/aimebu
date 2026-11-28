@@ -2192,7 +2192,7 @@ async function main() {
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#messages .message-actions')).width), '1px', 'and an unmade toolbar is not drawn, only its hidden "Message actions" button is left');
     await hover(page, '#messages [data-message-id=rm_a_m120] .chat-msg-bubble');
     assert.deepEqual(await built(), ['rm_a_m120'], 'a hovered row makes its toolbar');
-    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-message-id=rm_a_m120] .message-actions > button').length), 5, 'with its five buttons (the copies live behind ⋮)');
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-message-id=rm_a_m120] .message-actions > button').length), 8, 'with its eight buttons (the three quick reactions, then the five others; the copies live behind ⋮)');
     for (const id of ['rm_a_m121', 'rm_a_m122', 'rm_a_m123', 'rm_a_m124']) await hover(page, `#messages [data-message-id=${id}] .chat-msg-bubble`);
     const live = await built();
     assert.equal(live.length <= 3 && live.includes('rm_a_m124') && !live.includes('rm_a_m120'), true, `only the last three rows reached keep a toolbar: ${live}`);

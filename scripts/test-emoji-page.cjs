@@ -41,7 +41,8 @@ async function main() {
     const cells = () => page.$$eval('.emoji-picker .emoji-cell', nodes => nodes.length);
     const buttons = () => page.$$eval('button', nodes => nodes.length);
     const nodes = () => page.evaluate(() => document.getElementsByTagName('*').length);
-    const total = await page.evaluate(async () => (await (await fetch('/vendor/gemoji/emoji.json')).json()).length);
+    // The grid also lists the 26 emoji of "Getting work done" before the categories (a second time), and no "Frequently used" while nothing was used.
+    const total = 26 + await page.evaluate(async () => (await (await fetch('/vendor/gemoji/emoji.json')).json()).length);
     const openPicker = async () => { await page.click('#emoji-button'); await page.waitForSelector('.emoji-picker .emoji-cell'); };
     const closePicker = async () => { await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('.emoji-picker')); };
 

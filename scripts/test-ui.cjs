@@ -1351,17 +1351,17 @@ async function main() {
       }
       return out;
     });
-    assert.deepEqual(messageActions.c.labels, ['Add reaction', 'Find another reaction', 'Reply to #801', 'Reply in thread', 'More actions'], 'one icon toolbar, with the less common actions behind ⋮');
+    assert.deepEqual(messageActions.c.labels, ['React 👍', 'React 🆗', 'React ✅', 'Add reaction', 'Find another reaction', 'Reply to #801', 'Reply in thread', 'More actions'], 'one icon toolbar (the three quick reactions first), with the less common actions behind ⋮');
     for (const variant of ['c']) {
       const result = messageActions[variant];
       assert.equal(result.role, 'toolbar'); assert.equal(result.title, true, `${variant}: every action is a framed icon button with a tooltip`);
-      assert.deepEqual(result.text.every(text => text === ''), true, `${variant}: the action buttons carry icons, not text`);
+      assert.deepEqual([result.text.slice(0, 3), result.text.slice(3).every(text => text === '')], [['👍', '🆗', '✅'], true], `${variant}: the quick reactions are emoji, the other action buttons carry icons, not text`);
       assert.deepEqual(result.emoji, ['👍', '🆗', '✅', '👀', '🙏', '🎉']);
       assert.deepEqual([result.rowOpen, result.rowClosed, result.escapeCloses], [true, true, true], `${variant}: the emoji row opens, closes on a pick and on Escape`);
       assert.deepEqual(result.reacted, [['a1', '👍']]);
       assert.deepEqual([result.oldTextButtons, result.debugText, result.debugInHeader, result.threadChipHidden], [0, '', true, true], `${variant}: no text Debug or inline emoji strip; the bug icon is in the header line`);
       assert.equal(result.arrowRight, true);
-      assert.deepEqual([result.arrowWrapLastLabel, result.endLabel, result.homeLabel, result.arrowWrap], ['More actions', 'More actions', 'Add reaction', true], 'with the emoji row closed, the arrow keys, End and Home move over the five toolbar buttons only');
+      assert.deepEqual([result.arrowWrapLastLabel, result.endLabel, result.homeLabel, result.arrowWrap], ['More actions', 'More actions', 'React 👍', true], 'with the emoji row closed, the arrow keys, End and Home move over the eight toolbar buttons only');
     }
     assert.deepEqual(messageActions.c.writes, ['**raw** body', '#801']);
     const prependedThreadOrder = await first.evaluate(async () => {
@@ -1980,7 +1980,7 @@ async function main() {
       return { atTopRight: Math.abs(bar.right - (bubble.right - 6)) < 2 && bar.top < bubble.top && bar.bottom > bubble.top,
         clearOfText: bar.right <= text.left || bar.left >= text.right || bar.bottom <= text.top || bar.top >= text.bottom,
         buttons: root.querySelectorAll('.message-actions > .message-action').length };
-    }), { atTopRight: true, clearOfText: true, buttons: 5 }, 'an own message has its actions at the top-right corner of the message without covering the text');
+    }), { atTopRight: true, clearOfText: true, buttons: 8 }, 'an own message has its actions at the top-right corner of the message without covering the text');
     // v1 parity of the message frame: the bubble sits right under the sender line, at v1's gap, for the viewer's own message too (the hover toolbar
     // reserves no space), and the sender's name is plain text until it is hovered or focused.
     assert.deepEqual(await first.evaluate(() => { const meta = document.querySelector('.chat-msg:first-child .chat-msg-header').getBoundingClientRect(), bubble = document.querySelector('.chat-msg:first-child .chat-msg-bubble').getBoundingClientRect(), author = document.querySelector('.chat-msg:first-child .chat-msg-from-name'); return { gap: Math.round(bubble.top - meta.bottom), own: document.querySelector('.chat-msg:first-child').classList.contains('self'), underline: getComputedStyle(author).textDecorationLine }; }), { gap: 2, own: true, underline: 'none' }, 'the bubble is 2px under the sender line (v1\'s gap) for the viewer\'s own message too, and the sender name has no permanent underline');
@@ -3610,7 +3610,7 @@ async function main() {
     }
     for (const audit of rowAudit) { assert.deepEqual(audit.unrowed, [], `${audit.id}: settings fields outside a settings row`); assert.deepEqual(audit.noDesc, [], `${audit.id}: settings rows without a description`); assert.deepEqual(audit.noLabel, [], `${audit.id}: settings rows whose label does not point at their control`); assert.equal(audit.grouped, true, `${audit.id}: rows must sit in a settings group`); }
     for (const id of ['settings-general', 'settings-usages', 'settings-notifications', 'settings-roles', 'settings-macros']) assert.equal(rowAudit.some(item => item.id === id && item.rows > 0), true, `${id} was not audited or has no settings rows`);
-    assert.deepEqual(rowAudit.filter(item => item.id === 'settings-general').flatMap(item => item.rowIds).sort(), ['theme-select', 'sidebar-preview', 'pref-system-events', 'pref-debug-inspector', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-codex-warm', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file'].sort(), 'General holds the theme, the room-preview switch, the two chat switches, the message-expiry window, the reviewer switch, the docker-only and warm-agent settings including the Codex opt-in, the prompt-cache keep-alive settings, and the settings backup, all as rows');
+    assert.deepEqual(rowAudit.filter(item => item.id === 'settings-general').flatMap(item => item.rowIds).sort(), ['theme-select', 'sidebar-preview', 'pref-system-events', 'pref-debug-inspector', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-codex-warm', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file'].sort(), 'General holds the theme, the room-preview switch, the two chat switches, the message-expiry window, the reviewer switch, the docker-only and warm-agent settings including the Codex opt-in, the prompt-cache keep-alive settings, and the settings backup, all as rows');
     // One spacing system on every settings page, at desktop and phone width: each section label, card and action row ends before
     // the next one starts with a gap between them (no overlap, no touching), text inside a card keeps its padding from the card
     // edge, and row actions such as move, remove and delete are icon buttons with a tooltip and an accessible name.
@@ -4230,7 +4230,7 @@ async function main() {
       await domClick(agentPage, 'article.chat-msg:last-of-type .message-find');
       await agentPage.waitForSelector('.emoji-picker .emoji-cell');
       assert.equal(await agentPage.evaluate(() => document.activeElement?.classList.contains('emoji-search')), true, 'the search box is focused on open');
-      assert.deepEqual(await agentPage.$$eval('.emoji-tab', tabs => tabs.map(tab => tab.getAttribute('aria-label'))), ['People', 'Nature', 'Food', 'Travel', 'Activities', 'Objects', 'Symbols', 'Flags']);
+      assert.deepEqual(await agentPage.$$eval('.emoji-tab', tabs => tabs.map(tab => tab.getAttribute('aria-label'))), ['Frequently used', 'Getting work done', 'People', 'Nature', 'Food', 'Travel', 'Activities', 'Objects', 'Symbols', 'Flags']);
       await agentPage.keyboard.type('rocket');
       await agentPage.waitForFunction(() => document.querySelector('.emoji-picker .emoji-cell')?.getAttribute('aria-label') === 'rocket');
       await agentPage.hover('.emoji-picker .emoji-cell');

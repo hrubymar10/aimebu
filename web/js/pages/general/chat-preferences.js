@@ -1,4 +1,6 @@
 import { html } from '../../ui.js';
+import { openEmojiPicker } from '../../emoji-picker-lazy.js';
+import { quickReactions, chooseQuickReaction } from '../../quick-reactions.js';
 import { SettingsGroup, SettingsRow } from '../../components/settings-row.js';
 import { chatPreferences, applyChatPreferences } from '../../chat-preferences.js';
 
@@ -13,6 +15,12 @@ export function ChatPreferences({ store }) {
     <${SettingsGroup} label="Chat">
       ${toggle('pref-system-events', 'Show system events', 'Adds a bell to the top bar with a feed of joins, spawns, recoveries, quota limits, and machine changes.', chat.systemEvents, value => { chatPreferences.showSystemEvents = value; })}
       ${toggle('pref-debug-inspector', 'Message debug inspector', 'Adds a debug button to each message that shows its raw record, who it addressed, and what happened to each agent it woke.', chat.debugInspector, value => { chatPreferences.debugInspector = value; })}
+    <//>
+    <${SettingsGroup} label="Quick reactions">
+      <${SettingsRow} label="Quick reactions" desc="The three emoji in the message toolbar (and in a message's menu on a phone), one click to react. Saved to your account, so they follow you to other devices." id="pref-quick-reaction-1">
+          ${quickReactions.value.map((emoji, index) => html`<button type="button" id=${`pref-quick-reaction-${index + 1}`} class="btn quick-reaction-slot" key=${index} data-slot=${index} title=${`Quick reaction ${index + 1}: ${emoji} (change)`} aria-label=${`Quick reaction ${index + 1}: ${emoji}, change`} aria-haspopup="dialog" aria-describedby=${index === 0 ? 'pref-quick-reaction-1-desc' : undefined}
+            onClick=${event => openEmojiPicker({ anchor: event.currentTarget, onPick: glyph => chooseQuickReaction(index, glyph) })}><span aria-hidden="true">${emoji}</span></button>`)}
+      <//>
     <//>
   `;
 }

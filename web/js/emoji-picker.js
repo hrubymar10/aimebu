@@ -1,4 +1,5 @@
-import { CATEGORIES, SKIN_TONES, loadEmoji, matchedAlias, saveTone, savedTone, searchEmoji, withTone } from './emoji-data.js';
+import { request } from './api.js';
+import { CATEGORIES, SKIN_TONES, WORK_EMOJI, entryOf, loadEmoji, matchedAlias, saveTone, savedTone, searchEmoji, withTone } from './emoji-data.js';
 // The Slack-style emoji picker: category tabs, a search box that is focused on open, a grid, a footer that previews the
 // hovered emoji and a skin-tone selector. One instance, made on the first open and kept for the next ones, anchored to the control
 // that opened it (a bottom sheet on a phone). `onPick(glyph, entry)` runs after the picker has closed.
@@ -17,8 +18,22 @@ function el(tag, className, text) { const node = document.createElement(tag); if
 // The entries of each category, once per database.
 const grouped = new WeakMap();
 function groupsOf(db) {
-  if (!grouped.has(db)) grouped.set(db, CATEGORIES.map(category => ({ key: category.key, label: category.label, entries: db.entries.filter(entry => entry.group === category.key) })));
+  if (!grouped.has(db)) grouped.set(db, [{ key: 'work', label: 'Getting work done', entries: WORK_EMOJI.map(glyph => entryOf(db, glyph, 'work')) },
+    ...CATEGORIES.map(category => ({ key: category.key, label: category.label, entries: db.entries.filter(entry => entry.group === category.key) }))]);
   return grouped.get(db);
+}
+
+// The tabs of the two sections before the categories carry an SVG icon (the categories' are emoji): a clock for the person's own most used, a
+// check mark for the fixed set of work emoji.
+const SECTION_TABS = [
+  { key: 'frequent', label: 'Frequently used', paths: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M12 7v5l3 2' }]] },
+  { key: 'work', label: 'Getting work done', paths: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M8 12.5l3 3 5-6' }]] },
+];
+function sectionIcon(paths) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [name, value] of Object.entries({ width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(name, String(value));
+  for (const [tag, attrs] of paths) { const node = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value)); svg.append(node); }
+  return svg;
 }
 
 export function emojiPickerOpen() { return !!current; }
@@ -36,15 +51,15 @@ export function openEmojiPicker({ anchor, onPick }) {
 
 class EmojiPicker {
   constructor() {
-    this.entries = []; this.rows = []; this.blocks = []; this.live = new Map(); this.db = null; this.focused = 0; this.query = ''; this.cols = 1; this.frame = 0;
+    this.entries = []; this.rows = []; this.blocks = []; this.live = new Map(); this.db = null; this.frequent = []; this.focused = 0; this.query = ''; this.cols = 1; this.frame = 0;
     this.scrim = el('div', 'emoji-picker-scrim'); this.scrim.onclick = () => this.close();
     const root = this.root = el('div', 'emoji-picker'); root.setAttribute('role', 'dialog'); root.setAttribute('aria-label', 'Emoji picker');
     this.search = el('input', 'emoji-search'); this.search.type = 'search'; this.search.placeholder = 'Search emoji'; this.search.setAttribute('aria-label', 'Search emoji'); this.search.autocomplete = 'off'; this.search.spellcheck = false;
     this.search.oninput = () => this.layout(true);
     this.tabs = el('div', 'emoji-tabs'); this.tabs.setAttribute('role', 'group'); this.tabs.setAttribute('aria-label', 'Emoji categories');
     this.tabButtons = new Map();
-    for (const category of CATEGORIES) {
-      const tab = el('button', 'row-btn emoji-tab', category.icon); tab.type = 'button'; tab.title = category.label; tab.setAttribute('aria-label', category.label);
+    for (const category of [...SECTION_TABS, ...CATEGORIES]) {
+      const tab = el('button', 'row-btn emoji-tab', category.paths ? null : category.icon); if (category.paths) tab.append(sectionIcon(category.paths)); tab.type = 'button'; tab.title = category.label; tab.setAttribute('aria-label', category.label);
       tab.onclick = () => this.jump(category.key); this.tabButtons.set(category.key, tab); this.tabs.append(tab);
     }
     this.grid = el('div', 'emoji-grid'); this.grid.setAttribute('role', 'grid'); this.grid.setAttribute('aria-label', 'Emoji');
@@ -69,17 +84,19 @@ class EmojiPicker {
   }
 
   open(anchor, onPick) {
-    current = this; this.anchor = anchor; this.onPick = onPick; this.tone = savedTone(); this.search.value = ''; this.query = ''; this.hovered = null;
+    current = this; this.anchor = anchor; this.onPick = onPick; this.tone = savedTone(); this.search.value = ''; this.query = ''; this.hovered = null; this.tabButtons.get('frequent').hidden = true;
     this.outside = event => { if (!this.root.contains(event.target) && !anchor.contains(event.target) && event.target !== this.scrim) this.close(false); };
     document.addEventListener('pointerdown', this.outside, true);
     this.reposition = () => { this.position(); if (this.db && this.rows.length && this.sizeKey() !== this.laidOut) this.layout(false); };
     window.addEventListener('resize', this.reposition);
-    document.body.append(this.scrim, this.root);
+    (anchor.closest('dialog[open]') || document.body).append(this.scrim, this.root); // inside a modal dialog (Settings) the rest of the page is inert, so the picker joins it
     anchor.setAttribute('aria-expanded', 'true');
     this.updateTones(); this.position();
     this.showMessage('Loading emoji…');
     this.search.focus();
-    loadEmoji().then(db => { if (current !== this) return; this.db = db; this.layout(true); }, () => { if (current === this) this.showMessage('Emoji could not be loaded.'); });
+    // The person's most used emoji come from the server; without them (an error, a server without the list) the picker simply has no such section.
+    const usage = request('/api/me/emoji-usage').then(body => (Array.isArray(body?.emoji) ? body.emoji.filter(glyph => typeof glyph === 'string').slice(0, 36) : []), () => []);
+    Promise.all([loadEmoji(), usage]).then(([db, used]) => { if (current !== this) return; this.db = db; this.frequent = used.map(glyph => entryOf(db, glyph, 'frequent', true)); this.layout(true); }, () => { if (current === this) this.showMessage('Emoji could not be loaded.'); });
   }
 
   showMessage(text) { this.clearRows(); this.canvas.style.height = ''; this.canvas.append(el('p', 'emoji-empty', text)); this.entries = []; this.rows = []; this.blocks = []; this.status.textContent = text; this.previewEntry(null); this.syncTabs(); }
@@ -116,13 +133,14 @@ class EmojiPicker {
   layout(reset, again = false) {
     const db = this.db; if (!db) return;
     this.query = this.search.value.trim();
+    this.tabButtons.get('frequent').hidden = !this.frequent.length; // the person's own section is not offered while it has nothing
     let blocks;
     if (this.query) {
       const results = searchEmoji(db, this.query, SEARCH_LIMIT);
       if (!results.length) { this.showMessage(`No emoji found for “${this.query}”`); return; }
       blocks = [{ key: '', label: 'Search results', entries: results }];
       this.status.textContent = `${results.length} emoji found`;
-    } else { blocks = groupsOf(db); this.status.textContent = ''; }
+    } else { blocks = [...(this.frequent.length ? [{ key: 'frequent', label: 'Frequently used', entries: this.frequent }] : []), ...groupsOf(db)]; this.status.textContent = ''; }
     const { cell, heading } = this.metrics(), cols = this.cols = this.columnsFor(); this.laidOut = this.sizeKey(); this.root.style.setProperty('--cols', String(cols));
     this.grid.setAttribute('aria-colcount', String(cols));
     const rows = [], entries = [], tops = []; let top = 0;
@@ -181,7 +199,7 @@ class EmojiPicker {
     this.previewName.classList.toggle('emoji-preview-idle', !entry); // the invitation to pick is a hint, not a name
     if (!entry) { this.previewGlyph.textContent = ''; this.previewName.textContent = 'Pick an emoji'; this.previewCode.textContent = ''; return; }
     this.previewGlyph.textContent = withTone(entry, this.tone); this.previewName.textContent = entry.name;
-    const alias = this.query ? matchedAlias(entry, this.query) : entry.aliases[0]; this.previewCode.textContent = `:${alias}:`;
+    const alias = this.query ? matchedAlias(entry, this.query) : entry.aliases[0]; this.previewCode.textContent = alias ? `:${alias}:` : '';
   }
   syncTabs() {
     let active = this.query || !this.blocks.length ? '' : this.blocks[0].key;
@@ -256,7 +274,7 @@ class EmojiPicker {
     document.removeEventListener('pointerdown', this.outside, true); window.removeEventListener('resize', this.reposition);
     if (this.frame) { cancelAnimationFrame(this.frame); this.frame = 0; }
     // Nothing of the grid is kept between opens: the picker is a few dozen nodes then, and out of the page.
-    this.clearRows(); this.entries = []; this.rows = []; this.blocks = [];
+    this.clearRows(); this.entries = []; this.rows = []; this.blocks = []; this.frequent = [];
     this.scrim.remove(); this.root.remove(); this.anchor.setAttribute('aria-expanded', 'false');
     if (restoreFocus && this.anchor.isConnected) this.anchor.focus();
   }
