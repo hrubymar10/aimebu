@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"os/signal"
@@ -156,13 +157,63 @@ func (l *commandLog) CloseTail() (tail string, written int64, truncated bool) {
 	return strings.ToValidUTF8(string(l.tail), "�"), l.written, l.truncated
 }
 
+// afterJobLogDirOpened runs once openJobLog has opened a directory on the way down and before it checks that directory; tests swap the
+// directory for a link here to prove the check and the open cannot be split.
+var afterJobLogDirOpened = func(dir string) {}
+
+// openJobLog opens one job log for reading, and only a job log: a regular file directly inside <checkout>/.aimebu/commands, where neither
+// that directory, its parent nor the file is a symlink. The path comes from a server frame (CommandLogRead) or the journal, so it is not
+// trusted to name a log: a link or a path elsewhere would otherwise make the supervisor read any file its user can, and send it back.
+//
+// It walks the checkout, .aimebu and commands with os.Root, so every open is relative to a descriptor and none can leave the checkout. A
+// link swapped in for a directory while this runs could still point inside the checkout, so each directory is checked after it is opened:
+// the name must be a real directory (Lstat on the parent's descriptor) and the same one that was opened.
+func openJobLog(path string) (*os.File, error) {
+	clean := filepath.Clean(path)
+	commands := filepath.Dir(clean)
+	aimebu := filepath.Dir(commands)
+	if filepath.Base(commands) != "commands" || filepath.Base(aimebu) != ".aimebu" {
+		return nil, errors.New("not a job log: it must live in the checkout's .aimebu/commands")
+	}
+	parent, err := os.OpenRoot(filepath.Dir(aimebu))
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	for _, name := range []string{".aimebu", "commands"} {
+		child, err := parent.OpenRoot(name)
+		if err != nil {
+			return nil, err
+		}
+		afterJobLogDirOpened(filepath.Join(parent.Name(), name))
+		named, lerr := parent.Lstat(name)
+		opened, serr := child.Stat(".")
+		if lerr != nil || serr != nil || !named.IsDir() || !os.SameFile(named, opened) {
+			_ = child.Close()
+			return nil, errors.New("not a job log: " + name + " is not a plain directory")
+		}
+		defer child.Close()
+		parent = child
+	}
+	file, err := parent.OpenFile(filepath.Base(clean), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, errors.New("not a job log: not a regular file")
+	}
+	return file, nil
+}
+
 // tailFile reads the end of one job's log, bounded: what a wake note shows for a job this supervisor found running after a restart, and
 // what a command_log read returns. It returns the text, the file's size, and whether the read was cut.
 func tailFile(path string, maxBytes int) (string, int64, bool, error) {
 	if maxBytes < 1 {
 		maxBytes = commandTailBytes
 	}
-	file, err := os.Open(path)
+	file, err := openJobLog(path)
 	if err != nil {
 		return "", 0, false, err
 	}
