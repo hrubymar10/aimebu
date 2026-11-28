@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium, firefox, webkit } = require('playwright');
+const { LimitGuardMock } = require('/mocks/limit-guard-mock.cjs');
+const { QuotaMock } = require('/mocks/quota-mock.cjs');
 
 const base = process.env.AIMEBU_E2E_BASE_URL;
 const folder = process.env.AIMEBU_E2E_PROJECT_FOLDER;
@@ -47,11 +49,27 @@ async function main() {
           await context.addCookies([{ name, value, url: base }]);
         }
         const page = await context.newPage();
+        const guard = new LimitGuardMock(), quota = new QuotaMock();
+        await page.route('**/api/limit-guard**', async route => {
+          const url = new URL(route.request().url());
+          const data = route.request().postDataJSON();
+          const answer = guard.handle(route.request().method(), url.pathname, data);
+          await route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+        });
+        await page.route('**/api/quota-switcher**', async route => {
+          const url = new URL(route.request().url());
+          const data = route.request().postDataJSON();
+          const answer = quota.handle(route.request().method(), url.pathname, data);
+          await route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+        });
+        await page.route('**/api/projects/*/team-flow/migration', route =>
+          route.fulfill({ status: 200, contentType: 'application/json', body: '{"migration":null}' }));
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
         page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+        page.on('response', response => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`); });
         try {
-          const url = spec.room ? `${base}/#${fixture[spec.room].id}` : base;
+          const url = `${base}/?mock_usages=1&mock_project_settings=1${spec.room ? `#${fixture[spec.room].id}` : ''}`;
           await page.goto(url, { waitUntil: 'domcontentloaded' });
           if (!spec.signedOut) {
             await page.waitForFunction(() => document.querySelector('#welcome-continue:not([inert])') || !document.querySelector('#app-view').hidden, null, { timeout: 45000 });
@@ -59,7 +77,7 @@ async function main() {
             if (await welcome.isVisible().catch(() => false)) await welcome.click();
             await page.locator('#app-view:not([hidden]):not([aria-busy])').waitFor({ timeout: 45000 });
             await page.waitForFunction(() => document.querySelector('#app-view')?.dataset.harnessOffer === 'settled', null, { timeout: 45000 });
-            await page.locator('#onboarding-view[hidden]').waitFor({ timeout: 15000 });
+            await page.locator('#onboarding-view').waitFor({ state: 'hidden', timeout: 15000 });
           }
           await spec.run({ page, base, fixture, assert });
           // Lazy work may log after the last visibility assertion.

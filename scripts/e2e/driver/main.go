@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
@@ -14,8 +15,6 @@ import (
 	"strings"
 	"time"
 )
-
-const image = "mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579"
 
 func main() {
 	if err := run(); err != nil {
@@ -56,7 +55,7 @@ func run() error {
 		return err
 	}
 	_, port, _ := net.SplitHostPort(address)
-	browserImage, err := browserImage()
+	browserImage, err := browserImage(root)
 	if err != nil {
 		return err
 	}
@@ -70,8 +69,9 @@ func run() error {
 		return err
 	}
 	start := time.Now()
-	args := []string{"run", "--rm", "--init", "--ipc=host", "--add-host=host.docker.internal:" + hostGateway,
+	args := []string{"run", "--rm", "--init", "--add-host=host.docker.internal:" + hostGateway,
 		"--mount", "type=bind,src=" + filepath.Join(root, "scripts", "e2e") + ",dst=/work,readonly", "-w", "/work",
+		"--mount", "type=bind,src=" + filepath.Join(root, "scripts") + ",dst=/mocks,readonly",
 		"-e", "AIMEBU_E2E_BASE_URL=http://host.docker.internal:" + port,
 		"-e", "AIMEBU_E2E_PROBE_URL=http://host.docker.internal:" + fmt.Sprint(probe.Addr().(*net.TCPAddr).Port),
 		"-e", "AIMEBU_E2E_PROJECT_FOLDER=" + project,
@@ -122,12 +122,36 @@ func run() error {
 	return nil
 }
 
-// The package acquisition choice is pending owner approval. Keep it here so
-// selecting a temporary install or a local image layer changes only this step.
-func browserImage() (string, error) { return image, nil }
+// A content tag keeps the approved package layer local and rebuilds it only
+// when its Dockerfile changes. Nothing is installed in the checkout or host.
+func browserImage(root string) (string, error) {
+	file := filepath.Join(root, "scripts", "e2e", "Dockerfile")
+	contents, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(contents)
+	tag := fmt.Sprintf("aimebu-e2e-playwright:%x", digest[:8])
+	check := exec.Command("docker", "images", "-q", tag)
+	output, err := check.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("inspect e2e image: %w: %s", err, output)
+	}
+	if strings.TrimSpace(string(output)) != "" {
+		fmt.Println("e2e: cached browser image", tag)
+		return tag, nil
+	}
+	fmt.Println("e2e: building browser image", tag)
+	build := exec.Command("docker", "build", "-f", file, "-t", tag, filepath.Dir(file))
+	build.Stdout, build.Stderr = os.Stdout, os.Stderr
+	if err := build.Run(); err != nil {
+		return "", fmt.Errorf("build e2e browser image: %w", err)
+	}
+	return tag, nil
+}
 
 func browserCommand() []string {
-	return []string{"sh", "-c", "node -e \"fetch(process.env.AIMEBU_E2E_PROBE_URL).then(r => { if (!r.ok) process.exit(1) }).catch(e => { console.error(e); process.exit(1) })\" || exit 1; echo 'Playwright package source not decided yet' >&2; exit 2"}
+	return []string{"sh", "-c", "node -e \"fetch(process.env.AIMEBU_E2E_PROBE_URL).then(r => { if (!r.ok) process.exit(1) }).catch(e => { console.error(e); process.exit(1) })\" && node run.cjs"}
 }
 
 func dockerHostGateway() (string, error) {

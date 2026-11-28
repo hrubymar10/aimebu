@@ -20,6 +20,7 @@ approved for `internal/telemetry` only (owner approval 2026-11-06), with the ven
 `github.com/evanw/esbuild` (MIT, v0.28.2) is approved for `internal/server/web_bundle.go`: the server bundles the web UI with it, as a library, when it starts
 (owner approval 2026-11-07).
 `mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579` (Apache-2.0) is approved for `make e2e` only.
+`playwright` npm 1.65.1 (Apache-2.0) is approved only inside the `make e2e` image (owner approval 2026-11-28).
 Ask before adding, removing, or updating any other dependency.
 
 For JSON, always import `github.com/goccy/go-json` (package `json`), never
@@ -46,6 +47,8 @@ served across the slots, and prints who holds each slot and your position
 while it waits. Whole-machine runs — `make test-ui`, `make gate`,
 and anything that needs every core — take the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free.
+Run `make gate` and `make test-ui` directly: they take the lock themselves and
+must not be wrapped in `scripts/test-lock.sh`.
 `make gate` takes one such hold around both of its lanes, which then run
 side by side inside it: the gate marks its children
 `AIMEBU_TEST_LOCK_HELD=exclusive` (only the gate sets it), and the

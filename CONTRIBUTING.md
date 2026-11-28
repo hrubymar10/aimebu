@@ -21,7 +21,8 @@ stops working, fix this file in the same commit as the change that broke it.
   node must be able to run `make test-full`, and `scripts/gotestprogress/makefile_test.go` checks that with a
   PATH that has no node.
   `make e2e` builds a scratch server with the host Go toolchain and runs the
-  browser checks in a pinned Playwright image; it needs no host Node or browser.
+  browser checks in a pinned Playwright image with `playwright@1.65.1` installed
+  into a local Docker layer; it needs no host Node, browser or `node_modules`.
 - **Chromium and `puppeteer-core`**, for `make test-ui`, the audit scripts,
   and icon builds. Install `puppeteer-core` globally
   (`npm install -g puppeteer-core`);
@@ -135,12 +136,10 @@ listener open and hands that very socket to the server. A script that starts a s
   `go test -race -json ./internal/server ./internal/store ./cmd/aimebu > /tmp/events.json; node scripts/shard-weights.cjs
   /tmp/events.json > scripts/shard-weights.json`.
 
-The separate `.github/workflows/e2e.yml` currently runs `make e2e` only by
-manual dispatch while its Playwright package source awaits approval. The
-`master` push trigger will be added when the suite can run. The host driver
-discovers the container's peer
-address with a probe, admits only that address to its scratch server, and
-removes the server and fixture when done.
+The separate `.github/workflows/e2e.yml` runs `make e2e` on `master` pushes
+and by manual dispatch. The host driver discovers the container's peer address
+with a probe, admits only that address to its scratch server, and removes the
+server and fixture when done.
 When the checkout itself runs inside a container, set
 `AIMEBU_E2E_DOCKER_HOST` to that container's IPv4 address so the sibling
 browser container reaches it. On a normal macOS or Linux host the default
@@ -223,7 +222,9 @@ and anything that needs every core — takes the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free,
 and while it waits every new queued caller waits behind it, so it cannot be
 starved by later slot holders. `make gate` takes one such hold around both
-of its lanes, which then run side by side inside it: the gate marks its
+of its lanes. Run `make gate` and `make test-ui` directly; they take the lock
+themselves and must not be wrapped in `scripts/test-lock.sh`. The gate's
+two lanes run side by side inside that hold: the gate marks its
 children `AIMEBU_TEST_LOCK_HELD=exclusive` (only the gate sets it), and the
 `test-ui` recipe skips its own lock when the marker is set, so a standalone
 `make test-ui` still locks. Plain `flock /tmp/aimebu-test.lock <command>`
