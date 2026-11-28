@@ -20,6 +20,8 @@
 #     waiters (never ahead of the current holders, which it cannot preempt), and priority callers stay first come first served among
 #     themselves. It is for release gates only, and the wait line says "priority lane";
 #   - while it waits it prints on arrival, when its position or the holders change, and every AIMEBU_TEST_LOCK_REPORT seconds otherwise;
+#   - a waiter that has waited AIMEBU_TEST_LOCK_WARN seconds (default 600) is told once, on stderr, to take long waits through the aimebu
+#     run_command tool, which wakes the agent when the command ends, instead of waiting inside a turn;
 #   - the exclusive holder writes a small metadata file (its command line and start time) next to the tickets and keeps a flock on it while it
 #     runs, so a metadata file nobody holds (a crashed holder, or a plain-flock holder after it) is not believed.
 #
@@ -29,6 +31,7 @@
 # env:   AIMEBU_TEST_LOCK (default /tmp/aimebu-test.lock), AIMEBU_TEST_QUEUE (default /tmp/aimebu-test.queue),
 #        AIMEBU_TEST_LOCK_SLOTS (how many commands hold the lock at once, default 3), AIMEBU_TEST_LOCK_POLL (seconds between tries, default 1),
 #        AIMEBU_TEST_LOCK_REPORT (seconds between reports, default 60),
+#        AIMEBU_TEST_LOCK_WARN (seconds of waiting before the one-line run_command warning, default 600),
 #        AIMEBU_TEST_LOCK_PRIORITY (1 = queue ahead of normal waiters; release gates only, default unset)
 set -u
 mode=slot
@@ -55,6 +58,7 @@ QUEUE=${AIMEBU_TEST_QUEUE:-/tmp/aimebu-test.queue}
 SLOTDIR=$QUEUE/slots
 POLL=${AIMEBU_TEST_LOCK_POLL:-1}
 REPORT=${AIMEBU_TEST_LOCK_REPORT:-60}
+WARN=${AIMEBU_TEST_LOCK_WARN:-600}
 mkdir -p "$QUEUE" "$SLOTDIR" || exit 1
 chmod 1777 "$QUEUE" "$SLOTDIR" 2>/dev/null || true
 HOLDER=$QUEUE/holder
@@ -144,6 +148,7 @@ locked=
 last_report=-1
 last_position=
 last_holders=
+warned=
 waited=0
 start=$(date +%s)
 while :; do
@@ -209,6 +214,10 @@ while :; do
 		last_report=$waited
 		last_position=$position
 		last_holders=$holders
+	fi
+	if [ -z "$warned" ] && [ "$waited" -ge "$WARN" ]; then
+		warned=1
+		echo "still waiting for the test lock after $WARN s: run a long wait through the aimebu run_command tool, which wakes you when the command ends, instead of waiting inside a turn" >&2
 	fi
 	sleep "$POLL"
 	waited=$(($(date +%s) - start))

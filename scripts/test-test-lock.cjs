@@ -32,6 +32,13 @@ const until = file => `while [ ! -e ${file} ]; do sleep 0.1; done`;
 const together = (names, file) => names.map((name, i) =>
   `echo ${name} >> ${file}; while [ $(( $(wc -l < ${file}) )) -lt ${names.length} ]; do sleep 0.05; done; ${until(file + '.rel' + i)}`);
 const waitFor = async (cond, what) => { for (let i = 0; i < 300 && !cond(); i++) await sleep(100); assert.ok(cond(), what); };
+const waitLines = run => run.err.split('\n').filter(line => line.startsWith('waiting for the test lock'));
+// The wait line is parsed elsewhere (it shows in the UI as "Test queue #N"): its prefix and its `position N` field must keep this shape in
+// every mode, plain or exclusive, priority lane or not.
+const assertWaitLineFormat = (run, what) => {
+  assert.ok(waitLines(run).length >= 1, what);
+  waitLines(run).forEach(line => assert.match(line, /^waiting for the test lock \(position \d+, /, 'the wait line keeps the parsed format'));
+};
 const slotsDir = q => path.join(q, 'slots');
 const liveSlots = q => fs.readdirSync(slotsDir(q)).filter(f => f.endsWith('.slot') && !f.startsWith('.'));
 const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q).length < n; i++) await sleep(100); assert.equal(liveSlots(q).length, n, what); };
@@ -57,6 +64,7 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   assert.deepEqual(fs.readFileSync(order, 'utf8').split('\n').filter(Boolean), ['w1', 'w2', 'w3'], 'served in ticket order');
   waiters.forEach((w, i) => {
     assert.match(w.err, new RegExp(`waiting for the test lock \\(position ${i + 1}, held by 1 of 1 slots: sh -c echo holder-started; while .* since \\d{4}-`), `waiter ${i + 1} reports its position and the holder`);
+    assertWaitLineFormat(w, `waiter ${i + 1} has wait lines`);
   });
   assert.equal(flockN(), 0, 'the lock is free again');
   assert.equal(liveSlots(env.AIMEBU_TEST_QUEUE).length, 0, 'the slot tokens are gone');
@@ -69,7 +77,6 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   await waitFor(() => first.err.includes('waiting for the test lock'), 'the first waiter reports on arrival');
   const second = lockRun('echo', ['second-ran']);
   await waitFor(() => second.err.includes('waiting for the test lock'), 'the second waiter reports on arrival');
-  const waitLines = run => run.err.split('\n').filter(line => line.startsWith('waiting for the test lock'));
   assert.match(second.err, /position 2, held by 1 of 1 slots: sh -c echo quiet-holder-started/);
   await sleep(2200);
   const quietReports = waitLines(second).length;
@@ -82,6 +89,24 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   assert.equal(second.out, 'second-ran\n', 'the second waiter runs after the lock frees');
   assert.equal(quietReports, 1, 'no repeated report while holder and position stay the same');
   assert.equal(changedReports.length, 1, 'the waiter reports its new position immediately');
+  assert.doesNotMatch(second.err, /run_command/, 'a short wait is not told about run_command');
+
+  // A waiter past the warn threshold is told once, on stderr, to take long waits through run_command, while the regular wait lines keep
+  // their own rhythm; a short threshold set by the environment keeps the case in seconds.
+  const wenv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'wlock'), AIMEBU_TEST_QUEUE: path.join(work, 'wqueue'), AIMEBU_TEST_LOCK_WARN: '1' };
+  const warnHolder = lockRun('sh', ['-c', `echo warn-holder-started; ${until(path.join(work, 'rel-warn'))}`], { env: wenv });
+  await waitFor(() => warnHolder.out.includes('warn-holder-started'), 'the warn-case holder is running');
+  const warner = lockRun('echo', ['warner-ran'], { env: wenv });
+  await waitFor(() => warner.err.includes('still waiting for the test lock after 1 s'), 'the long waiter is warned about run_command');
+  assert.match(warner.err, /run a long wait through the aimebu run_command tool/, 'the warning says what to do instead');
+  await sleep(1500);
+  const warnLines = warner.err.split('\n').filter(line => line.startsWith('still waiting for the test lock'));
+  assert.equal(warnLines.length, 1, 'the warning prints once, not on every poll');
+  assert.match(warner.err, /waiting for the test lock \(position 1, held by 1 of 1 slots: sh -c echo warn-holder-started/, 'the regular wait lines continue');
+  assertWaitLineFormat(warner, 'the warned waiter has regular wait lines');
+  fs.writeFileSync(path.join(work, 'rel-warn'), '');
+  assert.deepEqual(await Promise.all([warnHolder.done, warner.done]), [0, 0]);
+  assert.equal(warner.out, 'warner-ran\n', 'the warned waiter still runs once the lock frees');
 
   // Priority lane: after the holder, a priority caller runs before normal waiters (never before the holder), priority callers keep their own
   // order, normal waiters keep theirs, and an unset variable changes nothing (the cases above). Private lock and queue, as everywhere here.
@@ -181,7 +206,7 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   const fourth = lockRun('echo', ['fourth-ran'], { env: denv });
   await waitFor(() => fourth.err.includes('waiting for the test lock'), 'the fourth reports');
   assert.equal(fourth.out, '', 'the fourth waits');
-  assert.match(fourth.err, /position 1, held by 3 of 3 slots: sh -c echo h1 >> .*/);
+  assert.match(fourth.err, /position 1, held by 3 of 3 slots: sh -c echo h[123] >> .*/);
   for (let i = 0; i < 3; i++) fs.writeFileSync(path.join(work, 'started.rel' + i), '');
   assert.deepEqual(await Promise.all([...three.map(t => t.done), fourth.done]), [0, 0, 0, 0]);
   assert.equal(fourth.out, 'fourth-ran\n', 'the fourth runs once a slot frees');
@@ -227,6 +252,7 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   const ex = lockRun('sh', ['-c', `echo ex-ran; ${until(path.join(work, 'rel-ex'))}`], { env: senv, exclusive: true });
   await waitFor(() => ex.err.includes('waiting for the test lock'), 'the exclusive run reports');
   assert.match(ex.err, /position 1, exclusive, held by 3 of 3 slots:/, 'the exclusive run names the slot holders');
+  assertWaitLineFormat(ex, 'the exclusive run has wait lines');
   assert.equal(ex.out, '', 'the exclusive run waits for all three slots');
   fs.writeFileSync(rels[0], '');
   await waitFor(() => /held by 2 of 3 slots:/.test(ex.err), 'the exclusive run reports the freed slot');

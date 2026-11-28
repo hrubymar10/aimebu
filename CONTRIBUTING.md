@@ -200,7 +200,10 @@ callers asked in across the slots. While it waits it prints "waiting for
 the test lock (position N, held by K of M slots: …)" — who holds each slot,
 or, when the lock file is held exclusively, "held by X since T" — on
 arrival, when the queue position or the holders change, and once every 60
-seconds while neither changes. For a `run_command` those lines are in `command_log`.
+seconds while neither changes. After ten minutes of waiting
+(`AIMEBU_TEST_LOCK_WARN`, default 600) it warns once, on stderr, that a
+long wait belongs in `run_command`, which wakes the agent when the command
+ends, instead of waiting inside a turn. For a `run_command` those lines are in `command_log`.
 A run that needs the whole machine — `make test-ui`, the `make gate` lanes,
 and anything that needs every core — takes the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free,
