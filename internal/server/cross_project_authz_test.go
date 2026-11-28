@@ -216,6 +216,9 @@ func newCrossWorld(t *testing.T) *crossWorld {
 		t.Fatal(err)
 	}
 	w.p2["user"] = p2person.ID
+	if _, err := f.db.ManageGlobalKnowledge(t.Context(), "user_profile", p2person.ID, w.p2["project"], "user", owner.ID, "", 0, p2Mark+" private profile", false); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,'owner')`, w.p1["project"], p1person.ID); err != nil {
 			return err
@@ -325,6 +328,9 @@ func (w *crossWorld) valueFor(pattern, name string, mixed bool) (string, bool) {
 	case "emoji":
 		return "👍", true
 	case "scope":
+		if pattern == "GET /api/global-memory/{scope}" {
+			return "user_profile", true
+		}
 		return "agent_shared_notes", true
 	case "tool":
 		return "claude", true
@@ -430,7 +436,7 @@ var crossProjectStatusExceptions = map[string]struct {
 	reason   string
 }{
 	"GET /api/agent/message-numbers/{no}": {200, `"available":false`, "a message number the agent may not read answers like a number nothing carries (store.AgentMessageByNo), so the lookup does not tell that it exists"},
-	"GET /api/global-memory/{scope}":      {200, `"records"`, "the instance-wide notes (user profiles, shared agent notes) are read by every signed-in person; they belong to no project"},
+	"GET /api/global-memory/{scope}":      {200, `"records"`, "profiles are filtered to shared project members and shared notes to active records"},
 	"GET /api/machines/{id}/pair-status":  {401, "machine credential required", "the pairing probe of a machine, authorized by the machine's own credential and not by a session"},
 }
 
@@ -668,6 +674,38 @@ func TestCrossProjectListsCarryNothingOfP2(t *testing.T) {
 		}
 	}
 	t.Logf("read %d id-less GET routes", called)
+}
+
+func TestGlobalProfilesAreFilteredForProjectViewer(t *testing.T) {
+	t.Parallel()
+	w := newCrossWorld(t)
+	owner, err := w.f.db.UserByLogin(t.Context(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := w.f.db.UserByLogin(t.Context(), "p1person")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE membership SET role='viewer' WHERE project_id=? AND user_id=?`, w.p1["project"], p1.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct{ key, body string }{{p1.ID, "visible profile"}, {w.p2["user"], p2Mark + " private profile"}} {
+		if _, err := w.f.db.ManageGlobalKnowledge(t.Context(), "user_profile", item.key, w.p1["project"], "user", owner.ID, "", 0, item.body, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, body := w.call(false, "GET", "/api/global-memory/user_profile", nil)
+	if code != 200 || !strings.Contains(body, "visible profile") || strings.Contains(body, p2Mark) {
+		t.Fatalf("viewer profiles: %d %s", code, body)
+	}
+	code, body = w.call(false, "GET", "/api/global-memory/agent_shared_notes", nil)
+	if code != 200 {
+		t.Fatalf("viewer shared notes: %d %s", code, body)
+	}
 }
 
 // The agent MCP tools that take an id answer a P1 agent that names a P2 object with an error that carries nothing of P2. A tool that is

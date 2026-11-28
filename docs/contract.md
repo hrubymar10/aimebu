@@ -481,7 +481,9 @@ Content
   "Deactivate"). An agent edits or deletes only the profile notes or shared notes it wrote
   (waiting for approval or approved; an edit sends an approved one back to waiting), never the owner's or another
   agent's, and approving a note keeps its author. Active shared notes
-  are visible to all project members and enter agent context and recall in every
+  are visible to all project members. A person reads active profiles only for
+  people with whom they share a current project; the owner and admins can read
+  every profile. Shared notes enter agent context and recall in every
   memory-enabled project, which is deliberate: that is the cross-project
   knowledge the notes are for, now behind that approval. Imported records are
   ordinary and active on arrival; the owner's or an admin's own notes are active at

@@ -226,14 +226,20 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 }
 
 func (s *Store) ListAllGlobalKnowledge(ctx context.Context, scope string) ([]KnowledgeRecord, error) {
-	return s.listGlobalKnowledge(ctx, scope, false)
+	return s.listGlobalKnowledge(ctx, scope, false, "")
 }
 
 func (s *Store) ListActiveGlobalKnowledge(ctx context.Context, scope string) ([]KnowledgeRecord, error) {
-	return s.listGlobalKnowledge(ctx, scope, true)
+	return s.listGlobalKnowledge(ctx, scope, true, "")
 }
 
-func (s *Store) listGlobalKnowledge(ctx context.Context, scope string, activeOnly bool) ([]KnowledgeRecord, error) {
+// ListVisibleGlobalKnowledge returns active shared notes and profiles of people
+// with whom the reader shares a current project.
+func (s *Store) ListVisibleGlobalKnowledge(ctx context.Context, scope, userID string) ([]KnowledgeRecord, error) {
+	return s.listGlobalKnowledge(ctx, scope, true, userID)
+}
+
+func (s *Store) listGlobalKnowledge(ctx context.Context, scope string, activeOnly bool, userID string) ([]KnowledgeRecord, error) {
 	if _, err := globalKnowledgeCap(scope); err != nil {
 		return nil, err
 	}
@@ -241,7 +247,15 @@ func (s *Store) listGlobalKnowledge(ctx context.Context, scope string, activeOnl
 	if activeOnly {
 		activeClause = " AND g.active=1"
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT g.id,g.scope_key,g.body,g.rev,g.author_kind,g.author_id,g.created_at,g.updated_at,g.source_message_id,COALESCE(u.login,''),g.active,"+authorNameSQL("g")+" FROM global_memory g LEFT JOIN user u ON u.id=g.scope_key AND g.scope='user_profile' WHERE g.scope=?"+activeClause+" ORDER BY g.scope_key,g.created_at,g.id", scope)
+	args := []any{scope}
+	if userID != "" {
+		activeClause += ` AND (g.scope='agent_shared_notes' OR EXISTS (
+			SELECT 1 FROM membership mine JOIN membership theirs ON theirs.project_id=mine.project_id
+			JOIN user target ON target.id=theirs.user_id AND target.disabled_at IS NULL
+			WHERE mine.user_id=? AND theirs.user_id=g.scope_key))`
+		args = append(args, userID)
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT g.id,g.scope_key,g.body,g.rev,g.author_kind,g.author_id,g.created_at,g.updated_at,g.source_message_id,COALESCE(u.login,''),g.active,"+authorNameSQL("g")+" FROM global_memory g LEFT JOIN user u ON u.id=g.scope_key AND g.scope='user_profile' WHERE g.scope=?"+activeClause+" ORDER BY g.scope_key,g.created_at,g.id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -260,13 +274,16 @@ func (s *Store) listGlobalKnowledge(ctx context.Context, scope string, activeOnl
 }
 
 func (s *Store) GlobalKnowledgeAccess(ctx context.Context, userID string) (string, error) {
+	admin, err := s.IsGlobalAdmin(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	if admin {
+		return "", nil
+	}
 	var projectID string
-	err := s.db.QueryRowContext(ctx, "SELECT project_id FROM membership WHERE user_id=? ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END,project_id LIMIT 1", userID).Scan(&projectID)
+	err = s.db.QueryRowContext(ctx, "SELECT project_id FROM membership WHERE user_id=? ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END,project_id LIMIT 1", userID).Scan(&projectID)
 	if errors.Is(err, sql.ErrNoRows) {
-		// The owner and the admins manage global memory without belonging to a project; the project is only provenance for agents.
-		if admin, adminErr := s.IsGlobalAdmin(ctx, userID); adminErr == nil && admin {
-			return "", nil
-		}
 		return "", ErrForbidden
 	}
 	if err != nil {

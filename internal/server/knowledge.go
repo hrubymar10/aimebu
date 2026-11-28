@@ -153,7 +153,12 @@ func (s *Server) globalMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		items, err := s.Store.ListAllGlobalKnowledge(r.Context(), scope)
+		var items []store.KnowledgeRecord
+		if owner {
+			items, err = s.Store.ListAllGlobalKnowledge(r.Context(), scope)
+		} else {
+			items, err = s.Store.ListVisibleGlobalKnowledge(r.Context(), scope, userID(r))
+		}
 		if err != nil {
 			knowledgeError(w, err)
 			return
