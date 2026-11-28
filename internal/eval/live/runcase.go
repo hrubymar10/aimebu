@@ -44,7 +44,7 @@ func (o *Options) runCase(ctx context.Context, impl adapter.Adapter, target Targ
 	for attempt := 0; attempt < scenario.Expect.MaxTurnsToValid; attempt++ {
 		o.turnCounter++
 		turnID := fmt.Sprintf("turn_eval_%s_%04d", o.RunID, o.turnCounter)
-		a, handle, usage := o.runTurn(ctx, impl, target, row, checkout, scenario, turnID, notes, turnContext, session, started)
+		a, handle, usage := o.runTurn(ctx, impl, target, row, checkout, scenario, turnID, notes, turnContext, session, started, nil)
 		settleUsage(&a, usage, previous)
 		previous = usage.raw
 		o.addCost(a.CostUSD)
@@ -56,7 +56,7 @@ func (o *Options) runCase(ctx context.Context, impl adapter.Adapter, target Targ
 		if done := scenario.Expect.CommandDone; done != nil && !completed && a.Valid && !a.Correct && a.Class != eval.ClassHarness && session != "" && contains(a.Tools, "run_command") && waitingForCommand(scenario, usage) {
 			completed = true
 			o.turnCounter++
-			second, handle2, usage2 := o.runTurn(ctx, impl, target, row, checkout, scenario, fmt.Sprintf("turn_eval_%s_%04d", o.RunID, o.turnCounter), completionNote(8800+attempt, usage.commands, *done), turnContext, session, true)
+			second, handle2, usage2 := o.runTurn(ctx, impl, target, row, checkout, scenario, fmt.Sprintf("turn_eval_%s_%04d", o.RunID, o.turnCounter), completionNote(8800+attempt, usage.commands, *done), turnContext, session, true, completionNote(8800+attempt, usage.commands, *done))
 			settleUsage(&second, usage2, previous)
 			previous = usage2.raw
 			o.addCost(second.CostUSD)
@@ -94,6 +94,23 @@ func waitingForCommand(scenario eval.Scenario, usage turnUsage) bool {
 		}
 	}
 	return false
+}
+
+// withDeliveredNotes is the scenario as the graded turn saw it: its input notes plus the notes the run delivered to it after the input (the
+// completion note of a command), so the universal check accepts a reply_to naming one (internal/eval/check.go universal). The scenario is
+// copied; the shared one is not changed.
+func withDeliveredNotes(scenario eval.Scenario, delivered json.RawMessage) eval.Scenario {
+	if len(delivered) == 0 || scenario.Input == nil {
+		return scenario
+	}
+	var base, extra []json.RawMessage
+	if json.Unmarshal(scenario.Input.Notes, &base) != nil || json.Unmarshal(delivered, &extra) != nil {
+		return scenario
+	}
+	in := *scenario.Input
+	in.Notes, _ = json.Marshal(append(base, extra...))
+	scenario.Input = &in
+	return scenario
 }
 
 // settleUsage puts a turn's time on its attempt and, for a harness that reports session running totals, takes the previous turn's total off its
@@ -173,7 +190,7 @@ func nonNegativeF(v float64) float64 {
 }
 
 // runTurn runs one turn through the launcher and scores its answer.
-func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Target, row protocol.LauncherRow, checkout string, scenario eval.Scenario, turnID string, notes, turnContext json.RawMessage, session string, started bool) (eval.Attempt, string, turnUsage) {
+func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Target, row protocol.LauncherRow, checkout string, scenario eval.Scenario, turnID string, notes, turnContext json.RawMessage, session string, started bool, delivered json.RawMessage) (eval.Attempt, string, turnUsage) {
 	var used turnUsage
 	fail := func(format string, args ...any) (eval.Attempt, string, turnUsage) {
 		return eval.Attempt{Class: eval.ClassHarness, Err: fmt.Sprintf(format, args...)}, "", used
@@ -253,7 +270,7 @@ func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Targ
 		a.Class, a.Err = eval.ClassHarness, harnessFailure(exit, err)
 		return a, newSession, used
 	}
-	r := eval.Score(answer, scenario, tools)
+	r := eval.Score(answer, withDeliveredNotes(scenario, delivered), tools)
 	used.messages = len(r.Candidate.Messages)
 	for _, m := range r.Candidate.Messages {
 		used.handoff = used.handoff || m.Handoff

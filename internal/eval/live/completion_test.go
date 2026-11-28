@@ -189,3 +189,29 @@ func TestSecondTurnOnlyForAStillRunningCommandAndNoRealAnswer(t *testing.T) {
 		})
 	}
 }
+
+// The graded second turn may reply to the completion note it was woken with: the universal check knows that note's no and message id.
+func TestTheGradedSecondTurnMayReplyToTheCompletionNote(t *testing.T) {
+	for _, ref := range []string{"8800", "msg_01EVALDONE8800"} {
+		t.Run(ref, func(t *testing.T) {
+			answer := `{"messages":[{"room":"` + eval.TaskRoom + `","body":"It scores answers.","reply_to":"` + ref + `"}]}`
+			st := &stub{}
+			st.reply = func(spec adapter.TurnSpec, n int) []adapter.Event {
+				if n == 1 {
+					callTool(t, spec, "run_command", `{"cmd":"ls","request_key":"k"}`)
+					return []adapter.Event{answerEvent(`{"messages":[]}`)}
+				}
+				return []adapter.Event{answerEvent(answer)}
+			}
+			o := newOptions(t, st, "s01-plain-reply")
+			o.Scenarios[0].Expect.CommandDone = &eval.CommandDone{ExitCode: 0, Tail: "ok"}
+			cases, err := o.Run(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a := cases[0].Attempts[0]; !a.Valid || a.Turns != 2 || strings.Contains(a.Err, "universal") {
+				t.Fatalf("a reply to the completion note is a delivered note: %+v", a)
+			}
+		})
+	}
+}
