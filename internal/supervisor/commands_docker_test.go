@@ -449,7 +449,7 @@ func runSilentDockerTurn(t *testing.T, features string) (probeLog string, stderr
 	t.Cleanup(func() { _ = turn.Cancel(); _, _ = turn.Wait() })
 
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

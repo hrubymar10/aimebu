@@ -156,7 +156,7 @@ func (s *sweepCountingAdapter) SweepKeys() { s.sweeps++ }
 func TestSweepLegacyKeysSkippedWhileAnotherInstanceHoldsItsLock(t *testing.T) {
 	dir := t.TempDir()
 	open := func(parts ...string) *Journal {
-		j, err := OpenJournal(context.Background(), filepath.Join(append([]string{dir}, parts...)...))
+		j, err := openJournalForTest(context.Background(), filepath.Join(append([]string{dir}, parts...)...))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -216,7 +216,7 @@ func writeFrame(ctx context.Context, conn *websocket.Conn, frame protocol.Frame)
 
 // The server grants the key of an agent a retiring instance held once it is handed over, in an agent_keys frame after hello_ack.
 func TestAgentKeysFrameGrantsAKeyAfterHello(t *testing.T) {
-	journal, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestAgentKeysFrameGrantsAKeyAfterHello(t *testing.T) {
 // A retire request keeps the connection (it carries the acknowledgements) while a job runs, even a native one a replacement could adopt; when the
 // job ends and nothing is owed the instance leaves, and its journal can be removed.
 func TestRetireAtIdleWaitsForJobsThenLeaves(t *testing.T) {
-	journal, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

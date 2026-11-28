@@ -174,7 +174,7 @@ func TestStartFailureIsJournaledAndKeepsMachineConnection(t *testing.T) {
 			defer cancel()
 			const agentID = "agt_start"
 			peer := newMachinePeer(t, activeAck(agentID))
-			j, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+			j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -242,7 +242,7 @@ func TestJournalFailureKillsAndWaitsForHarness(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			j, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+			j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 			if err != nil {
 				t.Fatal(err)
 			}

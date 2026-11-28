@@ -380,7 +380,7 @@ type fakeTimer struct {
 
 func newWarmHarness(t *testing.T) *warmHarness {
 	t.Helper()
-	j, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1920,7 +1920,7 @@ func TestWarmRetireByTool(t *testing.T) {
 
 // A supervisor with a warm adapter says so in hello; one without does not.
 func TestWarmCapabilityIsAdvertisedOnlyForAWarmAdapter(t *testing.T) {
-	j, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1928,7 +1928,7 @@ func TestWarmCapabilityIsAdvertisedOnlyForAWarmAdapter(t *testing.T) {
 	if !NewClient("m", "k", "http://127.0.0.1:9897", j, &warmFake{}).warmCapable() {
 		t.Fatal("a warm adapter must be advertised")
 	}
-	j2, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal2.sqlite"))
+	j2, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal2.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

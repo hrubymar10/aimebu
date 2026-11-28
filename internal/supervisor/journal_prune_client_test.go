@@ -31,7 +31,7 @@ func TestRedeliveryOfAPrunedTurnStartsNoProcessAndOtherGenerationConflicts(t *te
 	defer cancel()
 	const agentID, turnID = "agt_pruned", "turn-pruned"
 	peer := newMachinePeer(t, activeAck(agentID))
-	j, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

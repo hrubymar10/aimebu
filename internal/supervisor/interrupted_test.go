@@ -15,7 +15,7 @@ import (
 func runScripted(t *testing.T, steps ...adapter.Step) *Journal {
 	t.Helper()
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

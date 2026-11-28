@@ -43,7 +43,7 @@ func TestSupervisorTakesTelemetrySettingsFromHelloAckAndFrames(t *testing.T) {
 			}
 			<-ctx.Done()
 		}))
-		j, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+		j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +88,7 @@ func TestSupervisorTakesTelemetrySettingsFromHelloAckAndFrames(t *testing.T) {
 // The telemetry variables reach the agent-tools bridge through the environment of its MCP config entry, never its arguments, in a config written
 // now and in the ones that exist (the agent's key stays), and an empty set takes them out again.
 func TestTelemetryEnvReachesTheBridgeThroughItsEnvironment(t *testing.T) {
-	j, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,7 +29,7 @@ func TestDockerSpawnRejectsUnreachableCheckoutBeforeWritingKey(t *testing.T) {
 	if err := os.Mkdir(checkout, 0700); err != nil {
 		t.Fatal(err)
 	}
-	j, err := OpenJournal(t.Context(), filepath.Join(root, "journal.sqlite"))
+	j, err := openJournalForTest(t.Context(), filepath.Join(root, "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestSpawnWriteFailureKeepsMachineConnection(t *testing.T) {
 		responses <- seen
 	}))
 	defer httpServer.Close()
-	j, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestSpawnWriteFailureKeepsMachineConnection(t *testing.T) {
 }
 
 func TestSpawnConfigFailureIsAgentScopedAndStaleSpawnCannotReplaceKey(t *testing.T) {
-	j, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestSpawnConfigFailureIsAgentScopedAndStaleSpawnCannotReplaceKey(t *testing
 }
 
 func TestSpawnRejectsMissingCheckoutBeforeWritingAgentKey(t *testing.T) {
-	j, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestSpawnRejectsMissingCheckoutBeforeWritingAgentKey(t *testing.T) {
 }
 
 func TestSpawnRejectsUnavailableLauncherForRestartAndReplay(t *testing.T) {
-	j, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestSlowPathProbeDoesNotBlockMachineFrames(t *testing.T) {
 		frames <- seen
 	}))
 	defer server.Close()
-	j, err := OpenJournal(ctx, filepath.Join(root, "journal.sqlite"))
+	j, err := openJournalForTest(ctx, filepath.Join(root, "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestPathProbeDoesNotReportAfterConnectionEnds(t *testing.T) {
 		close(neverStarted)
 	}))
 	defer server.Close()
-	j, err := OpenJournal(ctx, filepath.Join(root, "journal.sqlite"))
+	j, err := openJournalForTest(ctx, filepath.Join(root, "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +344,7 @@ func TestSpawnRejectsCheckoutAliasBeforeWritingAgentKey(t *testing.T) {
 	if err := os.Symlink(real, alias); err != nil {
 		t.Fatal(err)
 	}
-	j, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestAgentKeyIsInMemoryOnlyAndInNoFile(t *testing.T) {
 	t.Setenv("AIMEBU_INSECURE_SKIP_VERIFY", "1")
 	root := t.TempDir()
 	path := filepath.Join(root, "journal.sqlite")
-	j, err := OpenJournal(context.Background(), path)
+	j, err := openJournalForTest(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func assertNoFileHolds(t *testing.T, root string, secrets ...string) {
 // A start removes what an older supervisor left: the agent-tools folder, each config in it holding a key.
 func TestStartRemovesTheAgentToolsFolderAnOlderSupervisorLeft(t *testing.T) {
 	root := t.TempDir()
-	j, err := OpenJournal(context.Background(), filepath.Join(root, "journal.sqlite"))
+	j, err := openJournalForTest(context.Background(), filepath.Join(root, "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +498,7 @@ func TestSessionScanListsAndFindsSessionsOfTheMachineClaudeHome(t *testing.T) {
 		results <- out
 	}))
 	defer server.Close()
-	j, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -628,7 +628,7 @@ func TestSessionScanAttributionReturnsOnlyIds(t *testing.T) {
 // The agent tools config holds the agent's key, so a stopped agent leaves none behind: it goes when the agent is stopped with no turn running,
 // and when the turn it was stopped during has ended. A start writes it again (with a new key, as the server issues one each time).
 func TestStoppingAnAgentDropsItsKey(t *testing.T) {
-	j, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

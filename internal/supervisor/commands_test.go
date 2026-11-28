@@ -19,7 +19,7 @@ import (
 func commandTestClient(t *testing.T) (*Client, *Journal, string) {
 	t.Helper()
 	dir := t.TempDir()
-	j, err := OpenJournal(t.Context(), filepath.Join(dir, "journal.sqlite"))
+	j, err := openJournalForTest(t.Context(), filepath.Join(dir, "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +506,7 @@ func TestReplacedSupervisorLeavesAnAdoptedCommandRunning(t *testing.T) {
 // `command-log`), as the aimebu binary does for a real supervisor.
 func detachableClient(t *testing.T, journalPath string) (*Client, *Journal, chan protocol.CommandExit) {
 	t.Helper()
-	j, err := OpenJournal(t.Context(), journalPath)
+	j, err := openJournalForTest(t.Context(), journalPath)
 	if err != nil {
 		t.Fatal(err)
 	}

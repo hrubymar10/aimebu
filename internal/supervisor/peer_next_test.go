@@ -17,7 +17,7 @@ func TestMachinePeerNextStopsWhenRunOnceReturns(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	peer := newMachinePeer(t, activeAck("agent"))
-	j, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -32,7 +32,7 @@ func TestWarmOrphanSessionEndProbe(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			root := t.TempDir()
-			journal, err := OpenJournal(ctx, filepath.Join(root, "journal.sqlite"))
+			journal, err := openJournalForTest(ctx, filepath.Join(root, "journal.sqlite"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,7 +77,7 @@ func TestWarmOrphanSessionEndProbe(t *testing.T) {
 
 func TestWarmOrphanMissingContainerNeedsPriorSight(t *testing.T) {
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestWarmOrphanMissingContainerNeedsPriorSight(t *testing.T) {
 
 func TestWarmOrphanMissingContainerOnDifferentDaemonStays(t *testing.T) {
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestWarmOrphanPIDReuseKeepsBothIdentities(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestWarmOrphanPIDReuseKeepsBothIdentities(t *testing.T) {
 
 func TestWarmOrphanTokenlessReportReleasesAndLogsOnce(t *testing.T) {
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestWarmOrphanTokenlessReportReleasesAndLogsOnce(t *testing.T) {
 
 func TestWarmOrphanLegacyRowStillForgets(t *testing.T) {
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestWarmOrphanLegacyRowStillForgets(t *testing.T) {
 
 func TestWarmJournalRecordsReportOff(t *testing.T) {
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestWarmOrphanJournalMigration(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	journal, err := OpenJournal(ctx, path)
+	journal, err := openJournalForTest(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestWarmOrphanJournalMigration(t *testing.T) {
 func TestWarmOrphanOverdueLogsOnce(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "journal.sqlite")
-	journal, err := OpenJournal(ctx, path)
+	journal, err := openJournalForTest(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}

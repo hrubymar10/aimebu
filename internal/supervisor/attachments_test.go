@@ -18,7 +18,7 @@ func TestAttachmentBaseURLAndPrivateTurnSpec(t *testing.T) {
 	if err != nil || native != "http://127.0.0.1:9897/api/agent/turns/turn_1/attachments/" {
 		t.Fatalf("native URL = %q, %v", native, err)
 	}
-	journal, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

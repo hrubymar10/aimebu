@@ -200,7 +200,7 @@ func TestUnsentJournaledFramesAreOnlyLogged(t *testing.T) {
 
 // A server that stays unreachable is reported once, and only after the outage has lasted reconnectOutage; a short outage is only logged.
 func TestReconnectOutageIsReportedOnlyWhenLong(t *testing.T) {
-	journal, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

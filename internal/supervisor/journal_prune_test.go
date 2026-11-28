@@ -16,7 +16,7 @@ import (
 func pruneJournal(t *testing.T) (*Journal, context.Context) {
 	t.Helper()
 	ctx := context.Background()
-	j, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

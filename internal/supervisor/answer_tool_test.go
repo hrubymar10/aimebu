@@ -32,7 +32,7 @@ func TestAnswerFrameCarriesTheTurnsAnswerTool(t *testing.T) {
 			t.Setenv("PATH", t.TempDir())
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			j, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+			j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,7 +94,7 @@ func TestAnswerFrameCarriesTheTurnsAnswerTool(t *testing.T) {
 // receipted the answer still tells it what the turn had. A row an older supervisor wrote carries no report.
 func TestPendingAnswerCarriesTheAnswerToolFact(t *testing.T) {
 	ctx := context.Background()
-	j, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

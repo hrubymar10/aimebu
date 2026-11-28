@@ -14,7 +14,7 @@ import (
 // When the instance runs agents only in docker, a supervisor refuses an agent on a native launcher itself: a spawn is an error that says why and
 // keeps no key, and a delivery is refused before anything starts. A Docker launcher and the test agent are not refused by it.
 func TestSupervisorRefusesNativeLaunchersWhenDockerOnly(t *testing.T) {
-	j, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	j, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -92,7 +92,7 @@ func TestDockerSpawnRefreshesVersionAndCapabilitiesAfterFolderMapping(t *testing
 		got <- frames
 	}))
 	defer server.Close()
-	journal, err := OpenJournal(ctx, filepath.Join(root, "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(root, "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

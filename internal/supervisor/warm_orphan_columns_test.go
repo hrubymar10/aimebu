@@ -8,7 +8,7 @@ import (
 
 // This uses only the pre-migration Journal API so it can run on the base tag.
 func TestWarmOrphanJournalColumns(t *testing.T) {
-	journal, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

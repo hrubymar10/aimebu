@@ -69,7 +69,7 @@ func helperStarted(pid int, start string) bool { return processStart(pid) == sta
 // openTestJournal opens a journal under the test's own temp dir; no real journal is ever opened.
 func openTestJournal(t *testing.T) *Journal {
 	t.Helper()
-	journal, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func runClient(t *testing.T, c *Client, once bool) {
 func TestRunSettlesDeadPredecessorTurnBeforeHello(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "journal.sqlite")
-	previous, err := OpenJournal(ctx, path)
+	previous, err := openJournalForTest(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestRunSettlesDeadPredecessorTurnBeforeHello(t *testing.T) {
 	if err := previous.Close(); err != nil {
 		t.Fatal(err)
 	}
-	journal, err := OpenJournal(ctx, path)
+	journal, err := openJournalForTest(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestJournalMigratesTurnProcessColumns(t *testing.T) {
 	if err := legacy.Close(); err != nil {
 		t.Fatal(err)
 	}
-	journal, err := OpenJournal(ctx, path)
+	journal, err := openJournalForTest(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}

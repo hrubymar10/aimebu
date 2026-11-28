@@ -110,7 +110,7 @@ const stallWindDownBudget = 60 * time.Second
 func stalledTurn(t *testing.T, tool string, limits TurnLimitOverrides, steps ...adapter.Step) (*Journal, *Client, string) {
 	t.Helper()
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func (t *streamingTurn) Wait() (adapter.ExitInfo, error) {
 
 func TestRunTurnRawOutputCountsAsIdleLiveness(t *testing.T) {
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func (t *probedTurn) ToolProcessSince(time.Time) bool {
 func runProbedTurn(t *testing.T, running bool) (*probedTurn, *Journal, <-chan struct{}) {
 	t.Helper()
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

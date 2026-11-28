@@ -12,7 +12,7 @@ import (
 )
 
 func TestStopAcceptingAndDrainTimeoutSettlesRunningTurns(t *testing.T) {
-	journal, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

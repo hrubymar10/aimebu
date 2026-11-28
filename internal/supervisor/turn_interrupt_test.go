@@ -22,7 +22,7 @@ const interruptTurnID = "turn-int"
 func interruptClient(t *testing.T, turn adapter.Turn, info activeTurn) (*Client, *Journal, chan struct{}) {
 	t.Helper()
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestCleanContainerEndIsNotHeld(t *testing.T) {
 
 // A turn whose harness never started has nothing to cut: the interrupt asked for it meanwhile is forgotten with it.
 func TestStartFailureForgetsTheTurnInterrupt(t *testing.T) {
-	journal, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

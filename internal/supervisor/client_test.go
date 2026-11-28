@@ -22,7 +22,7 @@ import (
 )
 
 func TestRunOnceCancellationDoesNotWaitForCloseHandshake(t *testing.T) {
-	journal, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestRunOnceCancellationDoesNotWaitForCloseHandshake(t *testing.T) {
 }
 
 func TestMatchingReconnectClearsRetireState(t *testing.T) {
-	journal, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestMatchingReconnectClearsRetireState(t *testing.T) {
 const waitGuard = 30 * time.Second
 
 func TestLongConnectionDoesNotCountTowardIdleDisconnect(t *testing.T) {
-	journal, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestLongConnectionDoesNotCountTowardIdleDisconnect(t *testing.T) {
 }
 
 func TestReconnectKeepsPausedWarmRefusal(t *testing.T) {
-	journal, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestReconnectKeepsPausedWarmRefusal(t *testing.T) {
 
 func TestReconnectDoesNotReplaySettledNativeSessionForRemovedAgent(t *testing.T) {
 	ctx := t.Context()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestOwnerRestartJournalsOneTimeContinuation(t *testing.T) {
 
 func testStopAcceptingAndDrainJournalsTurn(t *testing.T, restart bool) {
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestReplayedStopAfterDesiredSnapshotRunsControlCancellation(t *testing.T) {
 }
 
 func TestStopControlAckWaitsForProcessExit(t *testing.T) {
-	journal, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +500,7 @@ func TestStopControlAckWaitsForProcessExit(t *testing.T) {
 }
 
 func TestFailedExitJournalClearsDeferredStopAck(t *testing.T) {
-	journal, err := OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +558,7 @@ func TestExitWriteIsRetriedBeforeTheExitIsHeld(t *testing.T) {
 		exitWriteAttempts, exitWriteBackoff, unrecordedRetryEvery = previousAttempts, previousBackoff, previousRetry
 	})
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +607,7 @@ func TestUnrecordedExitIsHeldReportedAndRetried(t *testing.T) {
 		exitWriteAttempts, exitWriteBackoff, unrecordedRetryEvery = previousAttempts, previousBackoff, previousRetry
 	})
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestUnrecordedExitIsHeldReportedAndRetried(t *testing.T) {
 }
 
 func TestRetireOwesCountsUnrecordedExits(t *testing.T) {
-	journal, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -687,7 +687,7 @@ func TestRetireOwesCountsUnrecordedExits(t *testing.T) {
 // dead-turn settle, a refused-exit settle, a drain timeout), so it is written once, held nowhere, reported nowhere, and the instance can retire.
 func TestExitWriteErrNoRowsMeansAlreadySettled(t *testing.T) {
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -739,7 +739,7 @@ func TestHeldExitStopsWhenItsRowIsSettledByAnotherPath(t *testing.T) {
 	previousRetry := unrecordedRetryEvery
 	unrecordedRetryEvery = 5 * time.Millisecond
 	t.Cleanup(func() { unrecordedRetryEvery = previousRetry })
-	journal, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -773,7 +773,7 @@ func TestHeldExitStopsWhenItsRowIsSettledByAnotherPath(t *testing.T) {
 }
 
 func TestStopAcceptingAndDrainTimesOutWithTurnID(t *testing.T) {
-	journal, err := OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

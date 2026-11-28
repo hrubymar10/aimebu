@@ -26,7 +26,7 @@ func TestAgentConversationIsCapturedAndServedOverTheMachineSocket(t *testing.T) 
 	const agentID = "agt_conv"
 	peer := newMachinePeer(t, activeAck(agentID))
 	dir := t.TempDir()
-	j, err := OpenJournal(ctx, filepath.Join(dir, "journal.sqlite"))
+	j, err := openJournalForTest(ctx, filepath.Join(dir, "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

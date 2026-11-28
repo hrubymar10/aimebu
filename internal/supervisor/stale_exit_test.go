@@ -44,7 +44,7 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 func staleExitJournal(t *testing.T) *Journal {
 	t.Helper()
 	ctx := context.Background()
-	journal, err := OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
