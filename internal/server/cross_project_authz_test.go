@@ -137,8 +137,20 @@ func routePatterns(t *testing.T) []string {
 			return true
 		})
 	}
+	// This route is dispatched before ServeMux because its shape overlaps message debug.
+	patterns = append(patterns, "GET /api/messages/referenced/{no}")
 	sort.Strings(patterns)
 	return patterns
+}
+
+func TestCrossProjectRouteTableIncludesReferencedMessage(t *testing.T) {
+	t.Parallel()
+	for _, pattern := range routePatterns(t) {
+		if pattern == "GET /api/messages/referenced/{no}" {
+			return
+		}
+	}
+	t.Fatal("pre-mux referenced-message route is missing from the authorization table")
 }
 
 func splitPattern(pattern string) (method, path string) {
@@ -266,6 +278,11 @@ func newCrossWorld(t *testing.T) *crossWorld {
 		t.Fatal(err)
 	}
 	w.p2["message"], w.p2["no"] = message.ID, strconv.Itoa(int(message.No))
+	source, err := f.db.InsertMessage(t.Context(), store.Message{RoomID: w.p1["room"], AuthorKind: "user", AuthorID: owner.ID, Body: "source"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.p1["message"] = source.ID
 	attachment, err := f.db.SaveAttachment(t.Context(), w.p2["room"], owner.ID, "p2mark.txt", strings.NewReader(p2Mark+" attachment"))
 	if err != nil {
 		t.Fatal(err)
@@ -436,6 +453,7 @@ var crossProjectStatusExceptions = map[string]struct {
 	reason   string
 }{
 	"GET /api/agent/message-numbers/{no}": {200, `"available":false`, "a message number the agent may not read answers like a number nothing carries (store.AgentMessageByNo), so the lookup does not tell that it exists"},
+	"GET /api/messages/referenced/{no}":   {200, `"available":false`, "a citation across projects is unavailable to the reader"},
 	"GET /api/global-memory/{scope}":      {200, `"records"`, "profiles are filtered to shared project members and shared notes to active records"},
 	"GET /api/machines/{id}/pair-status":  {401, "machine credential required", "the pairing probe of a machine, authorized by the machine's own credential and not by a session"},
 }
@@ -478,6 +496,8 @@ func (w *crossWorld) bodyFor(pattern string) any {
 // agent's memory routes the scope of the record.
 func (w *crossWorld) queryFor(pattern, method string) string {
 	switch pattern {
+	case "GET /api/messages/referenced/{no}":
+		return "?source_message_id=" + w.p1["message"]
 	case "PUT /api/agent/memory/{id}", "DELETE /api/agent/memory/{id}":
 		return "?scope=task&room_id=" + w.p2["room"] + "&rev=1"
 	}
@@ -705,6 +725,25 @@ func TestGlobalProfilesAreFilteredForProjectViewer(t *testing.T) {
 	code, body = w.call(false, "GET", "/api/global-memory/agent_shared_notes", nil)
 	if code != 200 {
 		t.Fatalf("viewer shared notes: %d %s", code, body)
+	}
+}
+
+func TestReferencedMessageRouteRefusesCrossProjectCitationForViewer(t *testing.T) {
+	t.Parallel()
+	w := newCrossWorld(t)
+	p1, err := w.f.db.UserByLogin(t.Context(), "p1person")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE membership SET role='viewer' WHERE project_id=? AND user_id=?`, w.p1["project"], p1.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, body := w.call(false, "GET", "/api/messages/referenced/"+w.p2["no"]+"?source_message_id="+w.p1["message"], nil)
+	if code != 200 || !strings.Contains(body, `"available":false`) || strings.Contains(body, p2Mark) {
+		t.Fatalf("viewer citation of another project: %d %s", code, body)
 	}
 }
 
