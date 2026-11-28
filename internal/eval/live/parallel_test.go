@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/eval"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
@@ -118,5 +119,64 @@ func TestParallelQuotaStopDoesNotStopOtherTarget(t *testing.T) {
 	cases, err := o.Run(context.Background())
 	if !errors.Is(err, ErrStopped) || !strings.Contains(err.Error(), "claude-x") || len(cases) != 1 || cases[0].Model != "codex-y" {
 		t.Fatalf("cases %+v err %v", cases, err)
+	}
+}
+
+func TestParallelCasesRoundRobinAcrossTargets(t *testing.T) {
+	started := make(chan string, 8)
+	release := make(chan struct{})
+	st := &stub{reply: func(spec adapter.TurnSpec, _ int) []adapter.Event {
+		started <- spec.Agent.Tool
+		<-release
+		return []adapter.Event{answerEvent(`{"messages":[]}`)}
+	}}
+	o := parallelOptions(t, st)
+	o.Scenarios = scenarios(t, "s18-fyi-silence", "s01-plain-reply")
+	o.Reps = 2
+	o.Parallel = 3
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	type result struct {
+		cases []eval.Case
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() { cases, err := o.Run(ctx); done <- result{cases, err} }()
+	counts := map[string]int{}
+	for i := 0; i < 3; i++ {
+		select {
+		case name := <-started:
+			counts[name]++
+		case <-ctx.Done():
+			close(release)
+			t.Fatalf("only %d cases started: %v", i, counts)
+		}
+	}
+	if counts["claude"] != 2 || counts["codex"] != 1 {
+		close(release)
+		t.Fatalf("first round of dispatch was not fair: %v", counts)
+	}
+	close(release)
+	r := <-done
+	if r.err != nil || len(r.cases) != 8 {
+		t.Fatalf("cases %+v err %v", r.cases, r.err)
+	}
+	for i, want := range []string{"claude-x", "claude-x", "claude-x", "claude-x", "codex-y", "codex-y", "codex-y", "codex-y"} {
+		if r.cases[i].Model != want {
+			t.Fatalf("case %d model %q, want %q", i, r.cases[i].Model, want)
+		}
+		if r.cases[i].Rep != i%2 {
+			t.Fatalf("case %d repetition %d, want %d", i, r.cases[i].Rep, i%2)
+		}
+	}
+	if len(st.specs) != 8 {
+		t.Fatalf("turns %d, want 8", len(st.specs))
+	}
+	seen := map[string]bool{}
+	for _, spec := range st.specs {
+		if seen[spec.CheckoutPath] {
+			t.Fatalf("checkout reused by concurrent cases: %s", spec.CheckoutPath)
+		}
+		seen[spec.CheckoutPath] = true
 	}
 }

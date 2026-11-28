@@ -43,7 +43,7 @@ type Options struct {
 	Launchers []protocol.LauncherRow
 	Scenarios []eval.Scenario
 	Reps      int
-	// Parallel runs up to this many targets at once. Zero keeps the sequential eval behaviour.
+	// Parallel runs up to this many cases at once. Zero keeps the sequential eval behaviour.
 	Parallel int
 	// MaxUSD stops the run once the cost the harnesses report (an estimate for a subscription) passes it; 0 means no cap.
 	MaxUSD float64
@@ -61,6 +61,7 @@ type Options struct {
 	QuotaAfter    Usage
 	spentUSD      float64
 	turnCounter   int
+	repOffset     int
 	preflightDone map[string]bool
 	sharedSpend   *spendState
 }
@@ -95,28 +96,66 @@ func (o *Options) Run(ctx context.Context) ([]eval.Case, error) {
 	return cases, err
 }
 
-// runParallel gives each target its own run state. The result slots preserve target order
-// while each target keeps its scenarios and repetitions in sequence.
+// runParallel dispatches individual cases in target round-robin order. Each case
+// gets its own checkout and run state, then results are assembled in target order.
 func (o *Options) runParallel(ctx context.Context) ([]eval.Case, error) {
-	if len(o.Targets) == 0 {
-		return nil, errors.New("a run needs targets")
+	if o.Reps < 1 || len(o.Targets) == 0 || len(o.Scenarios) == 0 || o.MCP == nil || o.NewAdapter == nil {
+		return o.run(ctx)
+	}
+	type job struct {
+		targetIndex int
+		caseIndex   int
+		rep         int
+		scenario    eval.Scenario
 	}
 	type result struct {
+		job    job
 		cases  []eval.Case
 		err    error
 		spent  float64
 		before Usage
 	}
-	results := make([]result, len(o.Targets))
-	limit := o.Parallel
-	if limit > len(o.Targets) {
-		limit = len(o.Targets)
+	queues := make([][]job, len(o.Targets))
+	for i, target := range o.Targets {
+		for _, scenario := range o.Scenarios {
+			if len(scenario.OnlyKinds) > 0 && !contains(scenario.OnlyKinds, target.Tool) {
+				continue
+			}
+			for rep := 0; rep < o.Reps; rep++ {
+				queues[i] = append(queues[i], job{targetIndex: i, caseIndex: len(queues[i]), rep: rep, scenario: scenario})
+			}
+		}
 	}
-	sem := make(chan struct{}, limit)
-	var wg sync.WaitGroup
+	var jobs []job
+	for round := 0; ; round++ {
+		added := false
+		for _, queue := range queues {
+			if round < len(queue) {
+				jobs = append(jobs, queue[round])
+				added = true
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	if len(jobs) == 0 {
+		return o.run(ctx)
+	}
+	results := make([][]result, len(queues))
+	for i := range queues {
+		results[i] = make([]result, len(queues[i]))
+	}
+	limit := o.Parallel
+	if limit > len(jobs) {
+		limit = len(jobs)
+	}
+	done := make(chan result, limit)
 	var logMu sync.Mutex
 	var quotaMu sync.Mutex
 	spend := &spendState{}
+	preflightOnce := make([]sync.Once, len(o.Targets))
+	preflightErr := make([]error, len(o.Targets))
 	var quota *QuotaSource
 	if o.Quota != nil {
 		quota = &QuotaSource{ReadFn: func(ctx context.Context) (Reading, error) {
@@ -125,38 +164,69 @@ func (o *Options) runParallel(ctx context.Context) ([]eval.Case, error) {
 			return o.Quota.Read(ctx)
 		}}
 	}
-	for i, target := range o.Targets {
-		sem <- struct{}{}
-		wg.Add(1)
-		go func(i int, target Target) {
-			defer wg.Done()
-			defer func() { <-sem }()
+	start := func(j job) {
+		go func() {
 			child := *o
-			child.Targets = []Target{target}
+			child.RunID = fmt.Sprintf("%s-%d-%d", o.RunID, j.targetIndex+1, j.caseIndex+1)
+			child.Targets = []Target{o.Targets[j.targetIndex]}
+			child.Scenarios = []eval.Scenario{j.scenario}
+			child.Reps = 1
+			child.repOffset = j.rep
 			child.Parallel = 0
 			child.spentUSD = 0
-			child.turnCounter = (i + 1) * 1000000
+			child.turnCounter = 0
 			child.sharedSpend = spend
 			child.QuotaBefore, child.QuotaAfter = nil, nil
 			child.Quota = quota
+			if o.Preflight != nil {
+				child.Preflight = func(tool, checkout, launcher string) error {
+					preflightOnce[j.targetIndex].Do(func() {
+						preflightErr[j.targetIndex] = o.Preflight(tool, checkout, launcher)
+					})
+					return preflightErr[j.targetIndex]
+				}
+			}
 			if o.Log != nil {
 				child.Log = lockedWriter{mu: &logMu, w: o.Log}
 			}
 			cases, err := child.run(ctx)
-			results[i] = result{cases: cases, err: err, spent: child.spentUSD, before: child.QuotaBefore}
-		}(i, target)
+			done <- result{job: j, cases: cases, err: err, spent: child.spentUSD, before: child.QuotaBefore}
+		}()
 	}
-	wg.Wait()
+	stopped := make([]bool, len(o.Targets))
+	next, active := 0, 0
+	for next < len(jobs) || active > 0 {
+		for active < limit && next < len(jobs) {
+			j := jobs[next]
+			next++
+			if stopped[j.targetIndex] {
+				continue
+			}
+			start(j)
+			active++
+		}
+		if active == 0 {
+			break
+		}
+		r := <-done
+		active--
+		results[r.job.targetIndex][r.job.caseIndex] = r
+		if r.err != nil {
+			stopped[r.job.targetIndex] = true
+		}
+	}
 	var cases []eval.Case
 	var errs []error
-	for i, r := range results {
-		cases = append(cases, r.cases...)
-		o.spentUSD += r.spent
-		if i == 0 {
-			o.QuotaBefore = r.before
-		}
-		if r.err != nil {
-			errs = append(errs, fmt.Errorf("target %s: %w", o.Targets[i].Name, r.err))
+	for i, targetResults := range results {
+		for _, r := range targetResults {
+			cases = append(cases, r.cases...)
+			o.spentUSD += r.spent
+			if o.QuotaBefore == nil && r.before != nil {
+				o.QuotaBefore = r.before
+			}
+			if r.err != nil {
+				errs = append(errs, fmt.Errorf("target %s scenario %s rep %d: %w", o.Targets[i].Name, r.job.scenario.ID, r.job.rep, r.err))
+			}
 		}
 	}
 	return cases, errors.Join(errs...)
@@ -248,10 +318,11 @@ func (o *Options) run(ctx context.Context) ([]eval.Case, error) {
 						return cases, fmt.Errorf("%w: %s", ErrStopped, over)
 					}
 				}
-				c := o.runCase(ctx, impl, target, row, checkout, scenario, rep)
+				caseRep := rep + o.repOffset
+				c := o.runCase(ctx, impl, target, row, checkout, scenario, caseRep)
 				cases = append(cases, c)
 				count++
-				fmt.Fprintf(o.log(), "%s %s rep %d: %s\n", target.Name, scenario.ID, rep, summary(c))
+				fmt.Fprintf(o.log(), "%s %s rep %d: %s\n", target.Name, scenario.ID, caseRep, summary(c))
 			}
 		}
 	}

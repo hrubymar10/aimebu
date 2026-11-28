@@ -283,7 +283,7 @@ Server:
 
 Utilities:
   doctor [flags]                      Run read-only health checks (--json --strict --live --machine)
-  self-test [--full] [--yes] [--targets a,b] [--parallel N] [--max-usd N] [--stop-above PCT]
+  self-test [--full] [--yes] [--targets a,b] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT]
                                       Run the live answer eval on the server's Docker launchers and models (spends quota; asks first)
   sessions                            List agent sessions known to the journal and server
   usages [provider] [--json|--plain]  Print the usage snapshots the server last cached

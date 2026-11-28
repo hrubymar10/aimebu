@@ -248,17 +248,19 @@ case), the cost cap and the hottest weekly window, then asks `Run it? [y/N]`. `-
 refuses (exit 1) and runs nothing. A server with no usage snapshot, or without a usable weekly window for the chosen providers, warns once;
 `self-test` checks for a weekly window before each scenario and begins enforcing `--stop-above` if one appears during the run. `--max-usd` also limits it.
 
-Targets run concurrently by default, one runner per target. Within each target, scenarios and repetitions remain sequential. `--parallel N`
-limits concurrent targets, with `--parallel 1` running them in sequence. The quota guard applies to each target's provider; a stopped target
-does not stop other targets. The cost cap covers the whole run. Progress lines begin with the target name, while the report lists results in
-the selected target order. The cap is checked between cases; turns already in progress can raise the final reported cost above it.
+Self-test runs up to four cases at once by default. A case is one scenario repetition on one target. `-p N` or `--parallel N` sets the total
+concurrency, and `-p 1` runs cases sequentially. Bare `-p` or `--parallel` uses 1.5 times the machine's CPU count, rounded up. Cases are
+dispatched round-robin across selected targets; when the limit exceeds the target count, scenarios on the same target can overlap. Each case
+gets its own checkout. The quota guard applies to each target's provider; a stopped target does not stop other targets. The cost cap covers
+the whole run. Progress lines begin with the target name, while the report lists results in selected-target and scenario order. The cap is
+checked between cases; turns already in progress can raise the final reported cost above it.
 
 | flag | meaning |
 |---|---|
 | `--full` | all scenarios, 3 repetitions |
 | `--yes` | do not ask |
 | `--targets a,b` | only these target names (an unknown name is an error that lists the names) |
-| `--parallel N` | run at most N targets concurrently (default: all selected targets; `1` runs them in sequence) |
+| `-p [N]`, `--parallel[=N]` | run at most N cases concurrently (default: 4; bare flag: ceil(NumCPU × 1.5); `1` runs them in sequence) |
 | `--max-usd N` | stop when the cost the harnesses report passes N (default 30; 0 is no cap) |
 | `--stop-above PCT` | stop when a weekly window of an active profile of a target's provider passes PCT (default 90) |
 | `--scratch DIR` | the folder for the run's checkouts; default: `aimebu-self-test` in a visible root every chosen launcher mounts, including nested roots |

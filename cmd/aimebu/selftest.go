@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,7 +28,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/usages/providers"
 )
 
-const selfTestUsage = "usage: aimebu self-test [--full] [--yes] [--targets a,b] [--parallel N] [--max-usd N] [--stop-above PCT] [--scratch DIR] [--visible-host HOST]"
+const selfTestUsage = "usage: aimebu self-test [--full] [--yes] [--targets a,b] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT] [--scratch DIR] [--visible-host HOST]"
 
 // selfTestMaxBody bounds the answer of the server's self-test route; it holds a launcher row and a model list per target.
 const selfTestMaxBody = 8 << 20
@@ -46,8 +47,34 @@ var (
 		info, err := f.Stat()
 		return err == nil && info.Mode()&fs.ModeCharDevice != 0
 	}
-	selfTestNow = time.Now
+	selfTestNow    = time.Now
+	selfTestNumCPU = runtime.NumCPU
 )
+
+// selfTestParallelArgs gives a bare -p or --parallel the CPU-derived value
+// before flag.Parse, which otherwise requires a value for every integer flag.
+func selfTestParallelArgs(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i, arg := range out {
+		if arg != "-p" && arg != "--parallel" {
+			continue
+		}
+		bare := i+1 == len(out)
+		if !bare && strings.HasPrefix(out[i+1], "-") {
+			_, err := strconv.Atoi(out[i+1])
+			bare = err != nil
+		}
+		if bare {
+			cpu := selfTestNumCPU()
+			if cpu < 1 {
+				cpu = 1
+			}
+			out[i] = arg + "=" + strconv.Itoa(cpu+cpu/2+cpu%2)
+		}
+	}
+	return out
+}
 
 // selfTestCommand implements `aimebu self-test [--full]`: the live answer-robustness eval (docs/eval.md) on every enabled Docker launcher
 // and model of the running server. It reads them, and the usage snapshot its quota guard needs, from the server over the same-host doctor
@@ -59,23 +86,22 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	full := flags.Bool("full", false, "")
 	yes := flags.Bool("yes", false, "")
 	targetsFlag := flags.String("targets", "", "")
-	parallel := flags.Int("parallel", -1, "")
+	parallel := flags.Int("parallel", 4, "")
+	flags.IntVar(parallel, "p", 4, "")
 	maxUSD := flags.Float64("max-usd", 30, "")
 	stopAbove := flags.Float64("stop-above", 90, "")
 	scratchFlag := flags.String("scratch", "", "")
 	visibleHost := flags.String("visible-host", "", "")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+	if err := flags.Parse(selfTestParallelArgs(args)); err != nil || flags.NArg() != 0 {
 		fmt.Fprintln(stderr, selfTestUsage)
 		return 2
 	}
-	parallelGiven := false
-	flags.Visit(func(f *flag.Flag) { parallelGiven = parallelGiven || f.Name == "parallel" })
 	if *maxUSD < 0 || *stopAbove <= 0 || *stopAbove > 100 {
 		fmt.Fprintln(stderr, "--max-usd must not be negative and --stop-above must be in (0, 100]")
 		return 2
 	}
-	if parallelGiven && *parallel < 1 {
-		fmt.Fprintln(stderr, "--parallel must be a positive number of targets")
+	if *parallel < 1 {
+		fmt.Fprintln(stderr, "-p/--parallel must be a positive number of concurrent runs")
 		return 2
 	}
 	config, err := resolveServerConfig()
@@ -109,12 +135,6 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	if err != nil {
 		fmt.Fprintln(stderr, "self-test:", err)
 		return 1
-	}
-	if !parallelGiven {
-		*parallel = len(chosen)
-	}
-	if *parallel > len(chosen) {
-		*parallel = len(chosen)
 	}
 	selected, reps := live.PickScenarios(all, *full, ""), 1
 	mode := "smoke"
@@ -453,7 +473,7 @@ func selfTestSummary(mode string, scenarios []eval.Scenario, targets []live.Targ
 	}
 	fmt.Fprintf(&b, "\nScenarios (%d): %s\n", len(scenarios), strings.Join(ids, ", "))
 	fmt.Fprintf(&b, "Repetitions: %d\n", reps)
-	fmt.Fprintf(&b, "Parallel targets: %d\n", parallel)
+	fmt.Fprintf(&b, "Parallel runs: %d\n", parallel)
 	fmt.Fprintf(&b, "Cases: %d, each up to 2 turns (a reply the parser rejects is sent back once), so at most %d turns.\n", cases, 2*cases)
 	if maxUSD > 0 {
 		fmt.Fprintf(&b, "Cost cap: $%.2f as the harnesses report it (an equivalent for a subscription, not a charge); the run stops when it is passed.\n", maxUSD)
