@@ -31,7 +31,10 @@ func refuseV1RootWriteWith(root string, lockHeld bool) error {
 			return err
 		}
 		if mixed {
-			return fmt.Errorf("refusing to write %s: %w; stop the v1 server, then restore the backup into a new folder (docs/migrating-from-v1.md, Roll back)", root, errMixedV1RootWrite)
+			if _, err := os.Lstat(filepath.Join(root, v1BackupName)); err == nil {
+				return fmt.Errorf("refusing to write %s: %w; stop the v1 server, then restore the backup into a new folder (docs/migrating-from-v1.md, Roll back)", root, errMixedV1RootWrite)
+			}
+			return fmt.Errorf("refusing to write %s: %w; the database holds both v1 and v2 schemas and no %s backup exists to restore (docs/migrating-from-v1.md)", root, errMixedV1RootWrite, v1BackupName)
 		}
 	}
 	if pending {

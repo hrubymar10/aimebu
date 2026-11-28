@@ -836,3 +836,19 @@ func TestV1ProbeHeldLockUsesPlainOpenerForRootLayout(t *testing.T) {
 		t.Fatalf("root layout with the lock held: plain=%d locked=%d, want 1 and 0", plain, locked)
 	}
 }
+
+// A v2 database that also holds v1's schema_meta is mixed with or without the backup in place: without it the root must
+// not pass for a v1 root awaiting cutover, whose next start would move the v2 database away with the rest.
+func TestMixedRootWithoutTheBackupIsNotAV1Root(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "server", "aimebu.sqlite")
+	createFixtureDatabase(t, path)
+	addV1SchemaMeta(t, path)
+	v1, mixed, err := classifyV1RootWith(root, false)
+	if err != nil || v1 || !mixed {
+		t.Fatalf("classifyV1RootWith = v1=%v mixed=%v err=%v", v1, mixed, err)
+	}
+	if pending, err := v1MovePending(root); err != nil || pending {
+		t.Fatalf("v1MovePending = %v, %v: a mixed root is not awaiting cutover", pending, err)
+	}
+}

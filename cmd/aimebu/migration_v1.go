@@ -51,13 +51,14 @@ func checkV1CutoverPort(root string, boundPort, legacyPort int, stderr io.Writer
 	if boundPort == legacyPort {
 		return nil
 	}
-	v1, err := isV1Root(root)
+	v1, mixed, err := classifyV1RootWith(root, false)
 	if err != nil {
 		return err
 	}
 	_, completeErr := os.Lstat(filepath.Join(root, v1BackupName))
 	_, partialErr := os.Lstat(filepath.Join(root, v1BackupName+".partial"))
-	if !v1 && os.IsNotExist(completeErr) && os.IsNotExist(partialErr) {
+	// A mixed root is probed too: the v1 server that made it may still be live.
+	if !v1 && !mixed && os.IsNotExist(completeErr) && os.IsNotExist(partialErr) {
 		return nil
 	}
 	if completeErr != nil && !os.IsNotExist(completeErr) {
@@ -184,9 +185,9 @@ func aimebuName(name string) bool { return name == "aimebu" || strings.HasPrefix
 
 // v1MovePending reports whether this start is about to move a v1 root into .old-v1-bkp, or to finish a move that a
 // crash interrupted: the root holds a v1 database and no backup exists yet, or a partial backup (whose manifest says
-// what is left to move) exists without a complete one. A finished backup, or a root that is already v2, moves nothing.
-// The interrupted case counts because it still moves v1's files, so it needs the same preflight and, if the start fails
-// afterwards, the same notice about where the files went.
+// what is left to move) exists without a complete one. A finished backup, a root that is already v2, or a mixed
+// database holding both schemas moves nothing. The interrupted case counts because it still moves v1's files, so it
+// needs the same preflight and, if the start fails afterwards, the same notice about where the files went.
 func v1MovePending(root string) (bool, error) { return v1MovePendingWith(root, false) }
 
 // v1MovePendingWith is v1MovePending for a caller that says whether it already holds server/.writer.lock (lockHeld): a second
@@ -569,13 +570,13 @@ func classifyV1RootWith(root string, lockHeld bool) (v1, mixed bool, err error) 
 	if version != 1 {
 		return false, false, fmt.Errorf("unsupported v1 schema %d", version)
 	}
-	// A v2 database that also holds v1's schema_meta, with the backup already in place, is the mixed database a v1 server started on a
-	// moved root leaves behind. It is not a root awaiting cutover; doctor classifies it as the mixed failure.
-	if _, err := os.Lstat(filepath.Join(root, v1BackupName)); err == nil {
-		var v2 int
-		if e := query("SELECT COALESCE(MAX(version),0) FROM schema_version", &v2); e == nil && v2 > 0 {
-			return false, true, nil
-		}
+	// A v2 database that also holds v1's schema_meta is the mixed database a
+	// v1 server started on a moved root leaves behind, with or without the
+	// backup still in place. It is not a root awaiting cutover; doctor
+	// classifies it as the mixed failure.
+	var v2 int
+	if e := query("SELECT COALESCE(MAX(version),0) FROM schema_version", &v2); e == nil && v2 > 0 {
+		return false, true, nil
 	}
 	return true, false, nil
 }

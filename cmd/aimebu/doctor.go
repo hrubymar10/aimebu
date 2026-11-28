@@ -316,7 +316,7 @@ func checkServerDatabase(data protocol.DoctorDatabase) doctorCheck {
 }
 
 func mixedV1DatabaseDescription() string {
-	return "integrity ok, but this v2 database also holds v1's tables (schema_meta): a v1 server was started on this folder after v2 moved v1's files into " + v1BackupName + ". Stop it, then restore the backup into a new folder (docs/migrating-from-v1.md, Roll back)"
+	return "integrity ok, but this v2 database also holds v1's tables (schema_meta): a v1 server was started on this folder after v2 moved v1's files into " + v1BackupName + ". Stop it, then restore the backup into a new folder (docs/migrating-from-v1.md, Roll back); if that backup no longer exists, the database holds both schemas and writes stay refused"
 }
 
 // doctorHTTPClient is the client doctor uses to talk to the server it was pointed at (the health probe and --live). It never goes through

@@ -238,3 +238,30 @@ func TestDoctorStoppedV2WritesNothing(t *testing.T) {
 	}
 	requireTreeUnchanged(t, root, before)
 }
+
+// The same mixed database without .old-v1-bkp must be refused as mixed, not mistaken for a v1 root whose remedy would
+// be "start the v2 server to finish cutover" — the v2 schema is already live here.
+func TestPruneMixedDatabaseWithoutBackupRefusesAsMixed(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "server", "aimebu.sqlite")
+	createFixtureDatabase(t, path)
+	addV1SchemaMeta(t, path)
+	if err := os.WriteFile(filepath.Join(root, "server", ".writer.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stoppedEnv(t, root)
+	before := treeSnapshot(t, root)
+	var out, errOut bytes.Buffer
+	if code := pruneCommand(context.Background(), []string{"-a", "-y"}, strings.NewReader(""), &out, &errOut); code != 1 {
+		t.Fatalf("prune exit=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+	}
+	if msg := errOut.String(); !strings.Contains(msg, "mixed v1/v2 database") || strings.Contains(msg, "finish cutover") {
+		t.Fatalf("prune stderr=%q", errOut.String())
+	}
+	requireTreeUnchanged(t, root, before)
+	check := doctorDatabaseCheck(t)
+	requireTreeUnchanged(t, root, before)
+	if check.Status != statusFail || !strings.Contains(check.Description, "schema_meta") {
+		t.Fatalf("doctor finding = %+v", check)
+	}
+}
