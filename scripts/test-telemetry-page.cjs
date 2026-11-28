@@ -91,10 +91,13 @@ async function on() {
     assert.deepEqual(await page.evaluate(() => window.__csp), [], 'the policy blocked nothing the page did');
     assert.ok(!received.some(item => item.body.includes('sentry.javascript.browser') && item.body.includes('"type":"span"')), 'no spans are sent on their own (stream lifecycle skips the scrubber)');
     const host = new URL(server.origin).host;
+    const remoteIP = new URL(server.origin).hostname;
+    const userAgent = await page.evaluate(() => navigator.userAgent);
     for (const received_item of received) {
       // The Go server names the unspecified address on purpose (it stops Sentry placing the event by the server's IP); any other address is a leak.
-      const item = { ...received_item, body: received_item.body.replaceAll('"ip_address":"0.0.0.0"', '') };
-      for (const leak of ['hunter2', '/Users/alice', 'Authorization', 'Cookie', 'cookie:', '?token', 'X-CSRF', 'SECRET-QUERY-VALUE', 'SECRET-FRAGMENT', host, 'HeadlessChrome', 'User-Agent', 'user_agent', '"ip_address":"', 'server.address', '/api/buildinfo?'])
+      // The local collector's DSN names 127.0.0.1; it is not the client's remote address.
+      const item = { ...received_item, body: received_item.body.replaceAll(dsn, '').replaceAll('"ip_address":"0.0.0.0"', '') };
+      for (const leak of ['hunter2', '/Users/alice', 'Authorization', 'Cookie', 'cookie:', '?token', 'X-CSRF', 'SECRET-QUERY-VALUE', 'SECRET-FRAGMENT', host, remoteIP, userAgent, 'HeadlessChrome', 'User-Agent', '"ip_address":"', 'server.address', '/api/buildinfo?'])
         assert.ok(!item.body.includes(leak), `${leak} must not be sent: ...${item.body.slice(Math.max(0, item.body.indexOf(leak) - 160), item.body.indexOf(leak) + 120)}...`);
       for (const infer of item.body.match(/"infer_ip":"[a-z]+"/g) || []) assert.equal(infer, '"infer_ip":"never"', 'the IP address is never inferred');
     }

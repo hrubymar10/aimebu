@@ -2315,7 +2315,7 @@ CREATE TABLE IF NOT EXISTS user_emoji_usage (
   last_used_at TEXT NOT NULL,
   PRIMARY KEY (user_id, emoji)
 );
-`}, {153, ""}} // Attachment paths and machine scope are migrated in Go.
+`}, {153, ""}, {154, ""}} // Attachment paths and machine scope are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2502,6 +2502,27 @@ func ensureMachineRedeemedFrom(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// ensureAuthSessionClientColumns adds the columns Settings → Sessions lists unless a database already has them: the browser's User-Agent and the
+// address the sign-in came from (recorded when the session is made), and the last time the session authenticated a request. Sessions made
+// before this have empty text and no last-seen time.
+func ensureAuthSessionClientColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, column := range []struct{ name, definition string }{
+		{"user_agent", "TEXT NOT NULL DEFAULT ''"}, {"remote_ip", "TEXT NOT NULL DEFAULT ''"}, {"last_seen_at", "TEXT"},
+	} {
+		var present int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('auth_session') WHERE name=?`, column.name).Scan(&present); err != nil {
+			return err
+		}
+		if present > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE auth_session ADD COLUMN `+column.name+` `+column.definition); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func ensureMachineScopeSchema(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(machine)`)
 	if err != nil {
@@ -2599,6 +2620,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 150 {
 			err = ensureMachineRedeemedFrom(ctx, tx)
+		}
+		if err == nil && m.version == 154 {
+			err = ensureAuthSessionClientColumns(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -195,6 +196,11 @@ type AuthSession struct {
 	RevokedAt sql.NullString
 	// CreatedAt is when the session was made; its absolute lifetime counts from it, however often the expiry has slid.
 	CreatedAt string
+	// UserAgent and RemoteIP are what the sign-in request said about the browser and where it came from; LastSeenAt is the last time the
+	// session authenticated a request, empty until it has (and for sessions that predate the column).
+	UserAgent  string
+	RemoteIP   string
+	LastSeenAt string
 }
 
 func (s *Store) CreateAuthSession(ctx context.Context, session AuthSession) (AuthSession, error) {
@@ -210,8 +216,8 @@ func (s *Store) CreateAuthSession(ctx context.Context, session AuthSession) (Aut
 			return err
 		}
 		_, err = tx.Exec(`INSERT INTO auth_session
-			(id,user_id,csrf_token,expires_at,token_hash,created_at) VALUES (?,?,?,?,?,?)`,
-			session.ID, session.UserID, session.CSRFToken, session.ExpiresAt, session.TokenHash, created)
+			(id,user_id,csrf_token,expires_at,token_hash,created_at,user_agent,remote_ip) VALUES (?,?,?,?,?,?,?,?)`,
+			session.ID, session.UserID, session.CSRFToken, session.ExpiresAt, session.TokenHash, created, session.UserAgent, session.RemoteIP)
 		if err != nil {
 			return err
 		}
@@ -227,10 +233,119 @@ func (s *Store) SessionByTokenHash(ctx context.Context, tokenHash string) (AuthS
 		return AuthSession{}, err
 	}
 	var session AuthSession
-	err := s.db.QueryRowContext(ctx, `SELECT s.id,s.user_id,s.token_hash,s.csrf_token,s.expires_at,s.revoked_at,s.created_at
+	var lastSeen sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT s.id,s.user_id,s.token_hash,s.csrf_token,s.expires_at,s.revoked_at,s.created_at,s.user_agent,s.remote_ip,s.last_seen_at
 		FROM auth_session s JOIN user u ON u.id=s.user_id WHERE s.token_hash=? AND u.disabled_at IS NULL`, tokenHash).Scan(&session.ID, &session.UserID,
-		&session.TokenHash, &session.CSRFToken, &session.ExpiresAt, &session.RevokedAt, &session.CreatedAt)
+		&session.TokenHash, &session.CSRFToken, &session.ExpiresAt, &session.RevokedAt, &session.CreatedAt, &session.UserAgent, &session.RemoteIP, &lastSeen)
+	session.LastSeenAt = lastSeen.String
 	return session, err
+}
+
+// TouchAuthSession records that the session authenticated a request at the given time. It writes no event: it runs on ordinary reads.
+func (s *Store) TouchAuthSession(ctx context.Context, sessionID, seenAt string) error {
+	return s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.Exec(`UPDATE auth_session SET last_seen_at=? WHERE id=? AND revoked_at IS NULL`, seenAt, sessionID)
+		return err
+	})
+}
+
+// ListAuthSessions returns the user's sessions that are neither revoked nor expired at now, newest first. The id is the row id, which is
+// unrelated to the bearer token; the token and its hash never leave this package's callers' reach (the hash is left empty).
+func (s *Store) ListAuthSessions(ctx context.Context, userID, now string) ([]AuthSession, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,expires_at,created_at,user_agent,remote_ip,last_seen_at FROM auth_session
+		WHERE user_id=? AND revoked_at IS NULL AND expires_at>? ORDER BY created_at DESC,id DESC`, userID, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuthSession{}
+	for rows.Next() {
+		var session AuthSession
+		var lastSeen sql.NullString
+		if err := rows.Scan(&session.ID, &session.UserID, &session.ExpiresAt, &session.CreatedAt, &session.UserAgent, &session.RemoteIP, &lastSeen); err != nil {
+			return nil, err
+		}
+		session.LastSeenAt = lastSeen.String
+		out = append(out, session)
+	}
+	return out, rows.Err()
+}
+
+// RevokeUserSession revokes one of the user's own sessions. A session of another user, one already revoked and one that does not exist are
+// the same sql.ErrNoRows, so the caller cannot tell them apart.
+func (s *Store) RevokeUserSession(ctx context.Context, userID, sessionID string) error {
+	return s.Tx(ctx, func(tx *Tx) error {
+		result, err := tx.Exec(`UPDATE auth_session SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at IS NULL`, timestamp(), sessionID, userID)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return sql.ErrNoRows
+		}
+		_, err = tx.AppendEvent(Event{Kind: "auth_session_revoked",
+			PayloadJSON: payloadJSON(map[string]string{"session_id": sessionID})})
+		return err
+	})
+}
+
+// RevokeOtherAuthSessions revokes every session of the user but keepID and returns how many it revoked.
+func (s *Store) RevokeOtherAuthSessions(ctx context.Context, userID, keepID string) (int, error) {
+	var revoked int
+	err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		revoked, err = tx.revokeOtherSessions(userID, keepID)
+		return err
+	})
+	return revoked, err
+}
+
+func (tx *Tx) revokeOtherSessions(userID, keepID string) (int, error) {
+	// Expired sessions are revoked as little as the session list shows them: ListAuthSessions hides a session whose expires_at has
+	// passed (internal/store/auth.go, ListAuthSessions), so counting one here would report a revocation the person cannot see.
+	result, err := tx.Exec(`UPDATE auth_session SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL AND expires_at>?`, timestamp(), userID, keepID, timestamp())
+	if err != nil {
+		return 0, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil || count == 0 {
+		return 0, err
+	}
+	_, err = tx.AppendEvent(Event{Kind: "auth_sessions_revoked",
+		PayloadJSON: payloadJSON(map[string]string{"user_id": userID, "count": strconv.Itoa(int(count))})})
+	return int(count), err
+}
+
+// ChangeUserPassword stores a new password hash for an active user and, in the same transaction, revokes every session of theirs but keepID
+// (the one the change was made from), so a stolen session does not outlive the password. It returns how many it revoked.
+func (s *Store) ChangeUserPassword(ctx context.Context, userID, keepID, hash, params string) (int, error) {
+	var revoked int
+	err := s.Tx(ctx, func(tx *Tx) error {
+		result, err := tx.Exec(`UPDATE user SET pw_hash=?,pw_params=? WHERE id=? AND disabled_at IS NULL`, hash, params, userID)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return sql.ErrNoRows
+		}
+		if revoked, err = tx.revokeOtherSessions(userID, keepID); err != nil {
+			return err
+		}
+		_, err = tx.AppendEvent(Event{Kind: "user_password_changed",
+			PayloadJSON: payloadJSON(map[string]string{"user_id": userID})})
+		return err
+	})
+	return revoked, err
 }
 
 func (s *Store) ExtendAuthSession(ctx context.Context, sessionID string, now, expiry time.Time) error {

@@ -483,12 +483,13 @@ func (s *Store) EventBounds(ctx context.Context) (min, max int64, err error) {
 // inbox changes). An event with no project (user, machine, session, and agent
 // key changes) is visible only to the instance owner, the first user, except
 // that the update-status notice is also visible to every active admin, and except
-// the per-login session and password-rehash bookkeeping, which nobody streams.
+// the per-login session and password bookkeeping (the per-login session events, the bulk revocation behind a password change and the
+// password change itself), which nobody streams.
 //
 // A person-scoped event (read_cursor_moved: that person's own read cursor
 // moved) is also limited to the person its payload names, whoever else could
 // see the room; the seventh (last) user-ID argument is for that.
-const eventVisible = `(((m.user_id IS NOT NULL AND (r.kind IS NULL OR (r.kind!='dm' AND (r.restricted=0 OR m.role IN ('owner','operator'))) OR EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) OR (m.role IN ('owner','operator') AND e.kind IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND EXISTS (SELECT 1 FROM inbox_item i WHERE i.id=json_extract(e.payload_json,'$.inbox_item_id') AND i.kind='recovery')))) OR (COALESCE(e.project_id,'')='' AND e.kind NOT IN ('auth_session_created','auth_session_revoked','user_password_rehashed') AND EXISTS (SELECT 1 FROM user viewer WHERE viewer.id=? AND (viewer.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1) OR (e.kind='update_status' AND viewer.admin=1 AND viewer.disabled_at IS NULL))))
+const eventVisible = `(((m.user_id IS NOT NULL AND (r.kind IS NULL OR (r.kind!='dm' AND (r.restricted=0 OR m.role IN ('owner','operator'))) OR EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) OR (m.role IN ('owner','operator') AND e.kind IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND EXISTS (SELECT 1 FROM inbox_item i WHERE i.id=json_extract(e.payload_json,'$.inbox_item_id') AND i.kind='recovery')))) OR (COALESCE(e.project_id,'')='' AND e.kind NOT IN ('auth_session_created','auth_session_revoked','user_password_rehashed','auth_sessions_revoked','user_password_changed') AND EXISTS (SELECT 1 FROM user viewer WHERE viewer.id=? AND (viewer.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1) OR (e.kind='update_status' AND viewer.admin=1 AND viewer.disabled_at IS NULL))))
 	OR (e.kind='project_removed' AND e.project_id IS NULL AND EXISTS (SELECT 1 FROM json_each(e.payload_json,'$.user_ids') WHERE value=?))
 	OR (e.kind='room_removed' AND e.project_id=` + agentDMProjectSQL + ` AND EXISTS (SELECT 1 FROM json_each(e.payload_json,'$.user_ids') WHERE value=?))
 	OR (r.project_id=` + agentDMProjectSQL + ` AND EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND ` + agentDMEligibleSQL + `)
