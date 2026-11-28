@@ -2298,7 +2298,24 @@ WHERE default_body_fingerprint IS NULL AND body<>'' AND project_id IS NULL AND d
 -- repair note follows this, because the machine's last probed harness version says nothing about a launcher's harness. NULL is every
 -- turn answered before this, and every answer an older supervisor sent: the note then falls back to the probed version.
 ALTER TABLE turn ADD COLUMN answer_tool INTEGER CHECK (answer_tool IS NULL OR answer_tool IN (0,1));
-`}, {146, ""}, {147, ""}, {148, roleCloseoutMigration()}, {149, roleResumeMigration()}, {150, ""}, {151, roleDispatcherPoolMigration()}} // Attachment paths and machine scope are migrated in Go.
+`}, {146, ""}, {147, ""}, {148, roleCloseoutMigration()}, {149, roleResumeMigration()}, {150, ""}, {151, roleDispatcherPoolMigration()}, {152, `
+-- A person's three quick reactions (the emoji in their message toolbar, chosen in Settings -> Personal) and how often they use each emoji
+-- (reactions they add and emoji in messages they send), which orders the picker's "Frequently used". Self-contained: no row exists until
+-- the person saves a choice or uses an emoji, so the quick reactions fall back to the defaults and the usage starts empty.
+CREATE TABLE IF NOT EXISTS user_quick_reaction (
+  user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+  slot INTEGER NOT NULL CHECK (slot BETWEEN 0 AND 2),
+  emoji TEXT NOT NULL,
+  PRIMARY KEY (user_id, slot)
+);
+CREATE TABLE IF NOT EXISTS user_emoji_usage (
+  user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+  emoji TEXT NOT NULL,
+  uses INTEGER NOT NULL CHECK (uses > 0),
+  last_used_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, emoji)
+);
+`}} // Attachment paths and machine scope are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

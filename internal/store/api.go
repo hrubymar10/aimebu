@@ -420,6 +420,13 @@ func (tx *Tx) SetReaction(messageID, kind, memberID, emoji string, active bool) 
 		if inserted == 0 {
 			return nil
 		}
+		// A reaction a person adds counts toward their frequently used emoji; removing it does not take the use back.
+		if kind == "user" {
+			if _, err := tx.Exec(`INSERT INTO user_emoji_usage(user_id,emoji,uses,last_used_at) VALUES (?,?,1,?)
+				ON CONFLICT(user_id,emoji) DO UPDATE SET uses=uses+1, last_used_at=excluded.last_used_at`, memberID, emoji, timestamp()); err != nil {
+				return err
+			}
+		}
 	} else {
 		result, err := tx.Exec(`DELETE FROM reaction WHERE message_id=? AND member_kind=? AND member_id=? AND emoji=?`, messageID, kind, memberID, emoji)
 		if err != nil {

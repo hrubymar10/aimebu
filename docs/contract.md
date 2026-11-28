@@ -1086,6 +1086,18 @@ Inbox, usage, events, settings
 - **user_preference**(user_id, key, value, updated_at) — a person's interface
   preferences (theme, notification sound, sidebar project order), following
   them across devices (migration 57).
+- **user_quick_reaction**(user_id, slot 0..2, emoji) — a person's three quick
+  reactions (the emoji in their message toolbar). No row exists until they save
+  a choice; the defaults 👍 🆗 ✅ apply then. `user_id` references `user(id)`
+  with `ON DELETE CASCADE`, so deleting a user removes their rows (migration
+  152).
+- **user_emoji_usage**(user_id, emoji, uses, last_used_at) — how often a person
+  uses each emoji: a reaction they add counts once when it is stored (removing
+  it does not take the use back) and each emoji in a message they post counts
+  once per occurrence, at most 20 per message. Agents have no user and are
+  never counted. It orders the picker's "Frequently used" and starts empty.
+  `user_id` references `user(id)` with `ON DELETE CASCADE` (migration 152,
+  replayable: `CREATE TABLE IF NOT EXISTS`).
 - **macro**(key, body) and **macro_default_seen**(key) — the editable quick
   commands and the shipped defaults already offered (migrations 37 and 40).
 - **sound**(id, name, ext[mp3|wav], size, created_by, created_at) — uploaded

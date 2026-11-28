@@ -232,6 +232,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/buildinfo", s.Auth.RequireUser(http.HandlerFunc(s.buildInfo)))
 	mux.Handle("GET /api/me/preferences", s.Auth.RequireUser(http.HandlerFunc(s.preferencesGet)))
 	mux.Handle("PUT /api/me/preferences", s.Auth.RequireUser(http.HandlerFunc(s.preferencesPut)))
+	mux.Handle("GET /api/me/quick-reactions", s.Auth.RequireUser(http.HandlerFunc(s.quickReactionsGet)))
+	mux.Handle("PUT /api/me/quick-reactions", s.Auth.RequireUser(http.HandlerFunc(s.quickReactionsPut)))
+	mux.Handle("GET /api/me/emoji-usage", s.Auth.RequireUser(http.HandlerFunc(s.emojiUsageGet)))
 	mux.Handle("GET /api/disk", s.Auth.RequireUser(http.HandlerFunc(s.diskReport)))
 	mux.Handle("GET /api/update-status", s.Auth.RequireUser(http.HandlerFunc(s.updateStatusHandler)))
 	mux.Handle("POST /api/update-status/skip", s.Auth.RequireUser(s.updateStatusAckHandler("skip")))
@@ -1851,6 +1854,10 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		}
 		fail(w, err)
 		return
+	}
+	// The message is saved: a failed tally must not fail the post (a retry would post it twice).
+	if err := s.Store.CountEmojiUse(r.Context(), userID(r), emojiIn(m.Body)); err != nil {
+		log.Printf("emoji usage for saved message %s: %v", m.ID, err)
 	}
 	if m.AuthorKind == "user" {
 		if author, err := s.Store.UserByID(r.Context(), m.AuthorID); err == nil {
