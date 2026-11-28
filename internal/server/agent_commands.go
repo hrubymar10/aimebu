@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
@@ -249,7 +250,7 @@ func (s *Server) agentToolCommandLog(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 502, "command_log_unavailable", result.Message)
 		return
 	}
-	response := map[string]any{"job_id": job.ID, "state": job.State, "log": result.Log,
+	response := map[string]any{"job_id": job.ID, "state": job.State, "log": adapter.RedactSecrets(result.Log),
 		"truncated": result.LogTruncated, "log_bytes": job.LogBytes}
 	turnID, err := s.Store.RunningTurnID(r.Context(), caller.ID)
 	if err == nil {
@@ -375,7 +376,7 @@ func (s *Server) handleCommandEnd(ctx context.Context, conn *machineConn, frame 
 		state = "cancelled"
 	}
 	if _, err := s.Store.FinishCommand(ctx, exit.JobID, store.CommandResult{State: state, ExitCode: exit.ExitCode, Error: message,
-		StartedAt: exit.StartedAt, EndedAt: exit.EndedAt, Reported: true, LogBytes: exit.LogBytes, TailTruncated: exit.TailTruncated, Tail: exit.Tail}); err != nil &&
+		StartedAt: exit.StartedAt, EndedAt: exit.EndedAt, Reported: true, LogBytes: exit.LogBytes, TailTruncated: exit.TailTruncated, Tail: adapter.RedactSecrets(exit.Tail)}); err != nil &&
 		!errors.Is(err, sql.ErrNoRows) {
 		return err
 	}

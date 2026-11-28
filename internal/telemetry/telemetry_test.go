@@ -198,6 +198,18 @@ func TestScrubText(t *testing.T) {
 	}
 }
 
+// The prefixes the adapter's redaction knows (internal/secretpattern is the one list) are scrubbed from an error text as well, and so are the
+// names that say a value is a key or a secret.
+func TestScrubTextCoversEveryIssuedPrefixAndKeyNames(t *testing.T) {
+	s := Scrubber{}
+	got := s.Text(`amp_0123456789abcdefABCD aui_0123456789abcdefABCD setup_0123456789abcdefABCD csrf_0123456789abcdefABCD ghs_0123456789abcdefghijABCDEF AKIAABCDEFGHIJKLMNOP STRIPE_KEY=stripe-live-value-1`)
+	for _, leak := range []string{"amp_0123", "aui_0123", "setup_0123", "csrf_0123", "ghs_0123", "AKIAABCD", "stripe-live-value-1"} {
+		if strings.Contains(got, leak) {
+			t.Errorf("%q leaked in %q", leak, got)
+		}
+	}
+}
+
 func TestScrubEvent(t *testing.T) {
 	s := Scrubber{Home: "/Users/alice"}
 	event := &sentry.Event{

@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/getsentry/sentry-go"
+
+	"github.com/hrubymar10/aimebu/v2/internal/secretpattern"
 )
 
 // maxText bounds any free text that is sent (an error message, a span description): an error that quotes a message body stays short.
@@ -18,11 +20,11 @@ const maxText = 300
 var (
 	bearerText = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
 	// The bare tokens aimebu and its providers issue (agent keys, machine keys, sessions, API keys) wherever they appear in a text.
-	bareToken = regexp.MustCompile(`\b(?:aak_|amk_|as_|sk-ant-|sk-)[A-Za-z0-9_-]{8,}`)
+	bareToken = regexp.MustCompile(`\b(?:` + secretpattern.Alternation(8) + `)`)
 	// A home directory of whoever built or runs the binary, in any spelling: it does not have to be this process's HOME (a build machine's
 	// checkout, a test's temporary HOME, a service user).
 	homeLike   = regexp.MustCompile(`(?:/Users|/home)/[^/\s:"']+|[A-Za-z]:\\Users\\[^\\\s:"']+`)
-	secretText = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|cookie|authorization|api[_-]?key|dsn)[A-Za-z0-9_-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)`)
+	secretText = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|cookie|authorization|api[_-]?key|dsn|_key)[A-Za-z0-9_-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)`)
 )
 
 // Scrubber removes from an event everything that must not leave the machine. Its method set is what both Sentry hooks call.

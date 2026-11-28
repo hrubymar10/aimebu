@@ -568,6 +568,45 @@ func TestCommandEndedBySupervisorReplacementWakesTheAgent(t *testing.T) {
 	}
 }
 
+// The tail of a command's end is redacted again here: a supervisor older than this server (or one with a shorter list) may have let a
+// secret through, and the tail is stored and shown in the agent's wake note.
+func TestCommandEndTailIsRedactedAgainOnTheServer(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_worker_default")
+	conn := f.dialCommandMachine(t, nil, nil)
+	answer, run := f.startCommandCall(t, conn, key, "tail-redaction")
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != 201 {
+		t.Fatalf("run_command %d %s", call.status, call.body)
+	}
+	frame := commandEndedFrame(run, run.Generation, 0)
+	frame.CommandExit.Tail = "deployed with amp_0123456789abcdefABCD and STRIPE_KEY=stripe-live-value-1"
+	writeCommandFrame(t, conn, frame)
+	waitCommandAck(t, conn, run.JobID)
+	job, err := f.db.CommandJobByAnyAgent(t.Context(), run.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := f.db.ListMessagesLatest(t.Context(), job.RoomID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, message := range messages {
+		if strings.Contains(message.Body, "deployed with") {
+			seen = true
+			if strings.Contains(message.Body, "amp_0123") || strings.Contains(message.Body, "stripe-live-value-1") {
+				t.Fatalf("the wake note carries a secret: %s", message.Body)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("no wake note carried the tail")
+	}
+}
+
 // A command whose process the supervisor that took over found gone without an exit marker is recorded lost, with exit code -1 and the
 // lost_in_swap reason, and wakes its agent.
 func TestCommandLostInASwapWakesTheAgent(t *testing.T) {

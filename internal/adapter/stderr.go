@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/hrubymar10/aimebu/v2/internal/secretpattern"
 )
 
 const stderrLimit = 4096
@@ -14,7 +16,7 @@ const stderrLimit = 4096
 // ghp_..., github_pat_..., Slack xox..., AWS AKIA...). The short prefixes (as_, sk-, ghp_) need a run of key characters after them, and a
 // non-word character (or the start) before, so an identifier such as has_value or task-list-item-for-the-test is not one.
 var agentKeyPattern = regexp.MustCompile(`aak_[A-Za-z0-9_-]+|amk_[A-Za-z0-9_-]+`)
-var prefixedKeyPattern = regexp.MustCompile(`(^|[^A-Za-z0-9])(as_[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})`)
+var prefixedKeyPattern = regexp.MustCompile(`(^|[^A-Za-z0-9])(` + secretpattern.Alternation(0) + `)`)
 var bearerPattern = regexp.MustCompile(`(?i)Bearer[[:space:]]+[^[:space:]"']+`)
 
 // An Authorization header with the Basic scheme (a base64 user:password) keeps its scheme word and loses the credential.
@@ -25,7 +27,7 @@ var basicPattern = regexp.MustCompile(`(?i)(authorization["']?[[:space:]]*[:=][[
 // client_secret; a bare token) followed by : or = (in JSON too). The name stays so the output still says what was there; the value, to the end
 // of the line for a cookie (it holds several pairs) and to the next space or quote otherwise, goes.
 var cookieHeaderPattern = regexp.MustCompile(`(?i)\b((?:set-)?cookie)[[:space:]]*[:=][[:space:]]*[^\r\n]+`)
-var secretValuePattern = regexp.MustCompile(`(?i)(x-api-key|[a-z0-9_-]*api[_-]?key|[a-z0-9_-]*token|[a-z0-9_-]*secret|[a-z0-9_-]*passw(?:or)?d)(["']?[[:space:]]*[:=][[:space:]]*)["']?[^[:space:]"',;]+`)
+var secretValuePattern = regexp.MustCompile(`(?i)(x-api-key|[a-z0-9_-]*api[_-]?key|[a-z0-9_-]*_key|[a-z0-9_-]*token|[a-z0-9_-]*secret[a-z0-9_-]*|[a-z0-9_-]*passw(?:or)?d)(["']?[[:space:]]*[:=][[:space:]]*)["']?[^[:space:]"',;]+`)
 
 // A private key in PEM armour (RSA, EC, OpenSSH, PKCS#8, a PGP private key block): from its BEGIN line through the matching END line,
 // across the lines between them, whether those are real line breaks or the \n of a JSON string. One whose END is not in the text (the

@@ -105,3 +105,26 @@ func TestOpenJobLogRefusesADirectorySwappedForALinkWhileOpening(t *testing.T) {
 		})
 	}
 }
+
+// A line whose only secret is a token of one of aimebu's own prefixes (amp_, aui_, setup_, csrf_) is redacted in the file and in the tail:
+// the redaction scan must run for every prefix internal/secretpattern lists, not for a second copy of the list.
+func TestCommandLogRedactsALineWhoseOnlySecretIsAnAimebuPrefix(t *testing.T) {
+	for _, token := range []string{"amp_0123456789abcdefABCD", "aui_0123456789abcdefABCD", "setup_0123456789abcdefABCD", "csrf_0123456789abcdefABCD"} {
+		file, err := os.Create(filepath.Join(t.TempDir(), "cmd_a.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := &commandLog{file: file}
+		if _, err := log.Write([]byte("value " + token + " end\n")); err != nil {
+			t.Fatal(err)
+		}
+		tail, _, _ := log.CloseTail()
+		onDisk, err := os.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(onDisk), token) || strings.Contains(tail, token) {
+			t.Errorf("%s survived: file %q tail %q", token, onDisk, tail)
+		}
+	}
+}

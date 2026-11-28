@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/secretpattern"
 )
 
 // commandLog is one job's output log: what the command printed, redacted line by line before it is written, capped, with the end kept for
@@ -134,9 +135,10 @@ func (l *commandLog) keepTail(line string) {
 	}
 }
 
-// redactionMarkers are what every pattern RedactSecrets applies needs somewhere in the text: a name that says what the value is, a scheme
-// word, or a key prefix. A line with none of them cannot hold a recognised secret, and is written as it came (the scan is not free).
-var redactionMarkers = []string{"bearer", "basic", "cookie", "key", "token", "secret", "passw", "aak", "amk", "as_", "sk-", "ghp", "gho", "ghu", "ghs", "ghr", "github_pat", "xox", "akia"}
+// redactionMarkers are what every pattern RedactSecrets applies needs somewhere in the text: a name that says what the value is or a scheme
+// word (the first list), or a key prefix (taken from internal/secretpattern, so a prefix added there is covered here). A line with none of
+// them cannot hold a recognised secret, and is written as it came (the scan is not free).
+var redactionMarkers = append([]string{"bearer", "basic", "cookie", "key", "token", "secret", "passw"}, secretpattern.Prefixes()...)
 
 func needsRedaction(text string) bool {
 	lower := strings.ToLower(text)

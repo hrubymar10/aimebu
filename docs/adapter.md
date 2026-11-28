@@ -121,10 +121,10 @@ as wake delivery. Mentions only in visual blocks or appendix pages do not
 affect roster order.
 On an exit without a final answer, both native and Docker adapters attach the
 last 4 KiB of launcher stderr to the exit evidence. Agent, machine and session
-keys (`aak_`, `amk_`, `as_`), provider and host API keys (`sk-ant-…`, `sk-…`, `ghp_…`, `gho_…`, `github_pat_…`, `xox?-…`, `AKIA…`), PEM private keys, bearer tokens,
-`x-api-key` values, cookie and set-cookie headers and `api_key`/`token`/`secret`
+keys and tokens (`aak_`, `amk_`, `as_`, `amp_`, `aui_`, `setup_`, `csrf_`), provider and host API keys (`sk-ant-…`, `sk-…`, `ghp_…`, `gho_…`, `ghs_…`, `github_pat_…`, `xox?-…`, `AKIA…`; the one list is `internal/secretpattern`, which the telemetry scrubber uses too), PEM private keys, bearer tokens,
+`x-api-key` values, cookie and set-cookie headers and `api_key`/`*_key`/`token`/`*secret*`
 assignments are redacted before the tail enters the supervisor journal, server
-events, recovery inbox, or agent-card tooltip (and before the per-agent output log is written). Every adapter also tees the
+events, recovery inbox, or agent-card tooltip (and a command's stored tail and log reads are redacted again on the server; and before the per-agent output log is written). Every adapter also tees the
 whole of the harness's stderr into `TurnSpec.StderrSink` when the supervisor
 sets one (the per-agent output log, see
 [the supervisor](supervisor.md#agent-output)); a sink that fails never stops
