@@ -216,6 +216,7 @@ says; taking the flag away ends it at once.
 | | owner | admin | project owner | operator / viewer |
 | --- | --- | --- | --- | --- |
 | create projects, change a project's folder | yes | yes | no | no |
+| set a project's folder on a paired machine | yes | yes | no | no |
 | rename a project | yes | yes | their own project | no |
 | list every account; invites into any project at any role; change anyone's project role | yes | yes (not the owner's or another admin's role) | their own project | no |
 | password-reset link, deactivate | any account but the owner can be deactivated | ordinary accounts only | no | no |

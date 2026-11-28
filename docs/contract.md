@@ -744,7 +744,8 @@ Machines and workspace
   `redeemed_at IS NULL` with a rows-affected check. Minting a new token for
   the same name expires the name's earlier unredeemed tokens at once.
 - **project_machine_folder**(project_id, machine_id, folder) — the remote
-  machine's path for a project. The host uses `project.folder` directly.
+  machine's path for a project. The host uses `project.folder` directly. Only
+  the instance owner or an admin can set a remote mapping.
 - **project_machine_allowed**(project_id, machine_id, approved_by,
   approved_at) — owner admission of a remote machine for one project; the
   host is implicitly allowed. Migration backfills machines already hosting

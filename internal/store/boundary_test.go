@@ -328,7 +328,7 @@ func TestRemapWithdrawsOldBoundaryApproval(t *testing.T) {
 	t.Parallel()
 	s, project, room, _, _ := wakeFixture(t)
 	ctx := context.Background()
-	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_remap','owner','hash','{}','now')`); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at,admin) VALUES ('usr_remap','owner','hash','{}','now',1)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_remap','owner')`, project.ID); err != nil {

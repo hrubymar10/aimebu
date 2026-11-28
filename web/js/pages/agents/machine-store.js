@@ -28,6 +28,7 @@ export class MachineStore {
     return !!machine && !machine.is_host && machine.approved && !machine.revoked_at && !machine.project_allowed && !!this.folders.get(machine.id) && !!this.mayAdmit();
   }
   get folderShown() { const machine = this.machine; return !!machine && !machine.is_host; }
+  get canSaveFolder() { return rights.owner || rights.admin; }
 
   // The dialog that was loading is gone: no read of the load goes on, and a save in flight neither speaks nor holds the button.
   cancel() { this.loadID++; this.endSave(); }
@@ -56,7 +57,7 @@ export class MachineStore {
     const machine = this.machine, shown = this.folderShown, folder = machine ? this.folders.get(machine.id) || '' : '';
     batch(() => {
       this.folder.value = folder;
-      this.status.value = shown && !folder ? 'Map this project folder before spawning or switching here.' : shown && !machine.project_allowed ? 'The project owner will approve the first agent on this machine in Inbox.' : '';
+      this.status.value = shown && !folder ? (this.canSaveFolder ? 'Map this project folder before spawning or switching here.' : 'An instance owner or admin must map this project folder before spawning or switching here.') : shown && !machine.project_allowed ? 'The project owner will approve the first agent on this machine in Inbox.' : '';
     });
   }
 
@@ -85,7 +86,7 @@ export class MachineStore {
   edit(text) { batch(() => { this.folder.value = text; this.status.value = 'Save this folder to use it.'; }); this.onFolderEdit?.(); }
 
   async saveFolder() {
-    if (!this.machine || this.machine.is_host) return;
+    if (!this.canSaveFolder || !this.machine || this.machine.is_host) return;
     const folder = this.folder.peek().trim();
     if (!folder.startsWith('/') || folder.includes('/../') || folder.endsWith('/..') || folder.includes('/./') || folder.endsWith('/.')) { this.status.value = 'Enter a clean absolute folder path.'; return; }
     // Only the newest save of this opening for the machine on show speaks: an older one, or one of a closed opening or another machine, says nothing.

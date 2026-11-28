@@ -659,6 +659,10 @@ async function main() {
     await page.evaluate(role => { window.__panel.projectRole = () => role; }, role);
     await open(page); await ready(page);
     await select(page, 'machine', 'm2');
+    if (!admin) {
+      assert.equal(await page.$eval('#spawn-save-folder', node => node.hidden), true, 'a non-admin cannot save a machine folder');
+      assert.equal(await page.$eval('#spawn-machine-folder label', node => node.hidden), true, 'a non-admin sees no folder prompt');
+    }
     assert.equal(await page.$eval('#spawn-admit-machine', node => !node.hidden && getComputedStyle(node).display !== 'none'), shown, `${who}: the admit button is ${shown ? 'shown' : 'hidden'}`);
     if (shown && admin) {
       await page.$eval('#spawn-admit-machine', node => node.click());

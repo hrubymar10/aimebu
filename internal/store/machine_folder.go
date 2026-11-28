@@ -118,13 +118,12 @@ func (s *Store) FirstMachineFolder(ctx context.Context, machineID string) (strin
 func (s *Store) SetProjectMachineFolder(ctx context.Context, projectID, machineID, userID, folder string) (MachineFolder, error) {
 	var result MachineFolder
 	err := s.Tx(ctx, func(tx *Tx) error {
-		var role string
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT role FROM membership WHERE project_id=? AND user_id=?`, projectID, userID).Scan(&role)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && role != "owner" && role != "operator" {
-			return ErrForbidden
-		}
+		level, err := tx.privilege(userID)
 		if err != nil {
 			return err
+		}
+		if level < privAdmin {
+			return ErrForbidden
 		}
 		if err := tx.checkMachineProject(projectID, machineID); err != nil {
 			return err

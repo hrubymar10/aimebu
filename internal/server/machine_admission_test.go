@@ -44,6 +44,22 @@ func (f *fixture) remoteMachine(t *testing.T, admitted bool) string {
 	return remote.ID
 }
 
+func TestOnlyInstanceAdminMaySetProjectMachineFolder(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	remote := f.remoteMachine(t, false)
+	cookie, csrf := f.projectMember(t, "folder-project-owner", f.project.ID, "owner")
+	resp := f.requestAs(t, cookie, csrf, http.MethodPut, "/api/projects/"+f.project.ID+"/machine-folders/"+remote, map[string]string{"folder": "/remote/new"})
+	defer resp.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusForbidden || body["message"] != "instance owner or admin required" {
+		t.Fatalf("project owner changing remote folder: %d %v", resp.StatusCode, body)
+	}
+}
+
 // What lists a project's Claude sessions or makes a worktree in its folder on another machine waits for the owner to admit that machine for the project: an
 // operator of the project is not enough, and nothing is sent to the machine in the meantime. The owner may look, and the host is always admitted.
 func TestAnotherMachineIsNotReadOrWrittenBeforeItIsAdmitted(t *testing.T) {

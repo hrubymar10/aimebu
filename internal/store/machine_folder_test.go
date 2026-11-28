@@ -40,6 +40,35 @@ func TestMachineScopeRefusalDoesNotDiscloseToNonMember(t *testing.T) {
 	}
 }
 
+func TestRemoteFolderMappingRequiresInstanceAdmin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := testStore(t, Options{})
+	project, _, _ := fixture(t, s)
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at,admin) VALUES
+		('usr_instance_owner','instanceowner','hash','{}','a',0),
+		('usr_project_owner','projectowner','hash','{}','b',0),
+		('usr_instance_admin','instanceadmin','hash','{}','c',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_project_owner','owner')`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	var machine Machine
+	if err := s.Tx(ctx, func(tx *Tx) (err error) {
+		machine, err = tx.CreateMachine(Machine{Name: "remote", KeyHash: "remote-key", Approved: true})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetProjectMachineFolder(ctx, project.ID, machine.ID, "usr_project_owner", "/private"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("project owner mapping: %v, want forbidden", err)
+	}
+	if _, err := s.SetProjectMachineFolder(ctx, project.ID, machine.ID, "usr_instance_admin", "/remote/project"); err != nil {
+		t.Fatalf("instance admin mapping: %v", err)
+	}
+}
+
 func TestFirstMachineFolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -82,7 +111,7 @@ func TestChangingRemoteProjectFolderRequiresNewAdmission(t *testing.T) {
 	ctx := context.Background()
 	s, _ := testStore(t, Options{})
 	project, _, _ := fixture(t, s)
-	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_folder_owner','owner','hash','{}','now')`); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at,admin) VALUES ('usr_folder_owner','owner','hash','{}','now',1)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_folder_owner','owner')`, project.ID); err != nil {

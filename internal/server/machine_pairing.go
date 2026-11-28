@@ -531,7 +531,7 @@ func (s *Server) machineFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, store.ErrForbidden) {
-		apiError(w, 403, "forbidden", "project owner or operator required")
+		apiError(w, 403, "forbidden", "instance owner or admin required")
 		return
 	}
 	if errors.Is(err, store.ErrInvalidTransition) {
