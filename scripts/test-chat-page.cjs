@@ -3283,10 +3283,13 @@ async function main() {
     const picker = await page.evaluate(() => {
       const list = window.__chat.roomRefAutocomplete;
       const open = list.popup.hidden === false;
-      const items = open ? [...list.popup.querySelectorAll('.quick-command')].map(node => node.textContent.trim()) : [];
+      const items = open ? [...list.popup.querySelectorAll('.quick-command')].map(node => ({
+        key: node.querySelector('strong')?.textContent.trim(), hint: node.querySelector('span')?.textContent.trim(),
+      })) : [];
       return { open, items };
     });
     assert.equal(picker.open, true, 'typing a `#` title opens the room picker');
+    assert.deepEqual(picker.items, [{ key: '#General', hint: 'room_g1' }], 'the room row shows the title as the reference and the id as the hint');
     await page.evaluate(() => window.__chat.roomRefAutocomplete.pick(0)); await settle(page);
     assert.equal(await page.evaluate(() => document.querySelector('#composer textarea[name=body]').value), 'ask in #room_g1 ', 'picking a room inserts its id');
     await page.close();

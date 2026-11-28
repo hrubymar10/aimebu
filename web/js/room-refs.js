@@ -44,10 +44,11 @@ export class RoomRefIndex {
       return id ? `${lead}#${id}` : whole;
     });
   }
-  // The picker's candidates: the visible rooms whose title starts with what was typed.
+  // The picker's candidates: the visible rooms whose title starts with what was typed. The row shows `#<title>`
+  // as the key and the room's id as the hint, while the insert stays the canonical `#room_<id>` reference.
   candidates(prefix) {
     const match = room => !prefix || String(room.title).toLowerCase().startsWith(prefix);
-    return this.rooms.filter(match).map(room => ({ insertText: `#${room.id}`, preview: `room · ${room.title}` }));
+    return this.rooms.filter(match).map(room => ({ insertText: `#${room.id}`, label: `#${room.title}`, hint: room.id }));
   }
 }
 

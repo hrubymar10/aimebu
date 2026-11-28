@@ -191,7 +191,8 @@ export class MentionAutocomplete {
     this.items = match ? this.index.candidates(match.prefix) : [];
     if (!this.items.length) { this.close(); return; }
     // A member is listed by its slug alone; only when another member shares it is the full form (`@slug@project`) shown, as that is what gets inserted.
-    this.list.show(this.items.map(item => ({ key: item.insertText, preview: item.preview })));
+    // An item may carry its own row label (label) and hint, as the room picker does: `#<title>` left, the room id right; the insert stays the key.
+    this.list.show(this.items.map(item => ({ key: item.label ?? item.insertText, preview: item.hint ?? item.preview })));
   }
   keydown(event) { this.list.keydown(event); }
   pick(index) {
