@@ -280,6 +280,63 @@ func (tx *Tx) noActionMode(raw string) bool {
 	return json.Unmarshal([]byte(raw), &policy) == nil && policy.Capabilities.NoActionMode
 }
 
+var personDMRedirectDetailNoReference = "Replies in a private chat with a person must stay in that chat unless the person names the room with #room in their message."
+var personDMRedirectDetailNotMember = "The person who woke this turn is not a member of that room."
+
+// personDMRedirectAllowed says whether one message of a turn woken in a private chat with a person may also target targetRoom beside the
+// chat: some waking message of the turn, written by a person, must name targetRoom with a live #room_<id> reference (the token the
+// mention system already recognises, code spans excluded), and that person must still have a footing in it — a seat in the room, a
+// membership row in the room's project and an enabled account, the footing UserRoomAccess reads a project room's access from. The
+// agent's own membership of the room stays with the ordinary target rule checked after this one, so a missing seat there keeps its own
+// refusal text. detail is the refusal text when allowed is false: without a live reference the reply stays in the chat, and the text
+// says how to redirect it.
+func (tx *Tx) personDMRedirectAllowed(turnID, targetRoom string) (allowed bool, detail string, err error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.author_id,m.body FROM turn_note tn
+		JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
+		WHERE tn.turn_id=? AND m.author_kind='user'`, turnID)
+	if err != nil {
+		return false, personDMRedirectDetailNoReference, err
+	}
+	defer rows.Close()
+	referenced := false
+	for rows.Next() {
+		var author, body string
+		if err := rows.Scan(&author, &body); err != nil {
+			return false, personDMRedirectDetailNoReference, err
+		}
+		named := false
+		for _, span := range proseRoomRefSpans(body) {
+			if strings.EqualFold(span.Token, targetRoom) {
+				named = true
+				break
+			}
+		}
+		if !named {
+			continue
+		}
+		referenced = true
+		var member int
+		// The seat alone is not the footing: a member removed from the room's project mid-turn, or a deactivated account, has no footing
+		// left, the way UserRoomAccess reads a project room's access (internal/store/dm.go), so the redirect is refused.
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room_member rm
+			WHERE rm.room_id=? AND rm.member_kind='user' AND rm.member_id=? AND rm.left_at IS NULL
+			AND EXISTS(SELECT 1 FROM membership p WHERE p.project_id=(SELECT project_id FROM room WHERE id=rm.room_id) AND p.user_id=rm.member_id)
+			AND EXISTS(SELECT 1 FROM user u WHERE u.id=rm.member_id AND u.disabled_at IS NULL)`, targetRoom, author).Scan(&member); err != nil {
+			return false, personDMRedirectDetailNotMember, err
+		}
+		if member == 1 {
+			return true, "", nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, personDMRedirectDetailNoReference, err
+	}
+	if referenced {
+		return false, personDMRedirectDetailNotMember, nil
+	}
+	return false, personDMRedirectDetailNoReference, nil
+}
+
 func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome bool, warnings *[]string, dropped *[]droppedMessage) (reason, detail string, dbErr error) {
 	if input.ParseError != "" || input.Parsed == nil {
 		return "invalid_answer", input.ParseError, nil
@@ -301,8 +358,16 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 			return "invalid_answer", fmt.Sprintf("message %d is a handoff without an outcome; set outcome to %s", i, answer.OutcomeChoices), nil
 		}
 		if turnRoomKind == "dm" && item.Room != turn.roomID && !agentChat {
-			*dropped = append(*dropped, droppedMessage{i, "not_member", "Replies in a private chat with a person must stay in that chat."})
-			continue
+			// A turn woken in a person's chat may also post into a room that person's waking message names with a live #room_<id>
+			// reference, when the person is a member of it; without such a reference the reply stays in the chat.
+			allowed, redirectDetail, err := tx.personDMRedirectAllowed(turn.id, item.Room)
+			if err != nil {
+				return "", "", err
+			}
+			if !allowed {
+				*dropped = append(*dropped, droppedMessage{i, "not_member", redirectDetail})
+				continue
+			}
 		}
 		var projectID, lifecycle, itemKind string
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,lifecycle,kind FROM room WHERE id=?`, item.Room).Scan(&projectID, &lifecycle, &itemKind)
