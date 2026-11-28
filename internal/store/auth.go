@@ -380,6 +380,11 @@ func (s *Store) ApproveMachine(ctx context.Context, id string) error {
 
 func (s *Store) CreateMachinePairing(ctx context.Context, hash, name, userID, expires string) error {
 	return s.Tx(ctx, func(tx *Tx) error {
+		// A replacement token for the same name invalidates the earlier unredeemed one at once: a token pasted into the wrong place should
+		// not stay redeemable for the rest of its life once the owner mints another for the same machine.
+		if _, err := tx.Exec(`UPDATE machine_pairing SET expires_at=? WHERE name=? AND redeemed_at IS NULL`, timestamp(), name); err != nil {
+			return err
+		}
 		_, err := tx.Exec(`INSERT INTO machine_pairing(token_hash,name,created_by,expires_at) VALUES (?,?,?,?)`, hash, name, userID, expires)
 		if err != nil {
 			return err
@@ -403,7 +408,20 @@ func (s *Store) RedeemMachinePairing(ctx context.Context, tokenHash, keyHash, no
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE machine_pairing SET redeemed_at=?,machine_id=? WHERE token_hash=?`, now, machine.ID, tokenHash)
+		// The redeemed_at guard with its rows-affected check keeps a second redeem whose lookup ran before the first's update from taking
+		// the pairing again; the single write connection serializes transactions today, so this is a guard for that changing, not a fix
+		// for a live race.
+		result, err := tx.Exec(`UPDATE machine_pairing SET redeemed_at=?,machine_id=? WHERE token_hash=? AND redeemed_at IS NULL`, now, machine.ID, tokenHash)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return sql.ErrNoRows
+		}
 		return err
 	})
 	return machine, err

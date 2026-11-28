@@ -208,6 +208,79 @@ func TestPairingFailuresDoNotThrottleAnotherTokenAndIP(t *testing.T) {
 	}
 }
 
+// Minting a new pairing token for a name invalidates the name's earlier unredeemed token: a token pasted into the wrong place cannot
+// linger for its whole ten-minute life once the owner mints a replacement.
+func TestRemintingPairingInvalidatesUnredeemedToken(t *testing.T) {
+	service, _, _ := testService(t)
+	ctx := context.Background()
+	owner, err := service.Store.UserByLogin(ctx, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := service.CreateMachinePairing(ctx, "laptop", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := service.CreateMachinePairing(ctx, "laptop", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.RedeemMachinePairing(ctx, first, "192.0.2.1"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("superseded token still redeemable: %v", err)
+	}
+	if _, key, err := service.RedeemMachinePairing(ctx, second, "192.0.2.1"); err != nil || key == "" {
+		t.Fatalf("replacement token refused: %v", err)
+	}
+}
+
+// The redeem update is guarded by redeemed_at IS NULL with a rows-affected check, so concurrent redeems of one token cannot each
+// create a machine and both take the pairing.
+func TestPairingRedeemIsSingleUseUnderConcurrency(t *testing.T) {
+	service, _, _ := testService(t)
+	ctx := context.Background()
+	owner, err := service.Store.UserByLogin(ctx, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := service.CreateMachinePairing(ctx, "laptop", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const attempts = 16
+	results := make(chan error, attempts)
+	start := make(chan struct{})
+	for range attempts {
+		go func() {
+			<-start
+			_, _, err := service.RedeemMachinePairing(ctx, token, "192.0.2.1")
+			results <- err
+		}()
+	}
+	close(start)
+	won := 0
+	for range attempts {
+		if err := <-results; err == nil {
+			won++
+		}
+	}
+	if won != 1 {
+		t.Fatalf("concurrent redeems won=%d, want 1", won)
+	}
+	machines, err := service.Store.Machines(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := 0
+	for _, m := range machines {
+		if m.Name == "laptop" {
+			created++
+		}
+	}
+	if created != 1 {
+		t.Fatalf("machines created by concurrent redeems=%d, want 1", created)
+	}
+}
+
 func TestBootstrapKeyWriteFailureRollsBack(t *testing.T) {
 	ctx := context.Background()
 	db := openTestStore(t, filepath.Join(t.TempDir(), "bootstrap.sqlite"))
