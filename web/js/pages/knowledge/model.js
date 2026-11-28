@@ -43,8 +43,8 @@ export const offNotice = projectName => `Memory is off for ${projectName}: agent
 
 export const emptyText = mode => (mode === 'all' ? 'No visible memory saved.' : mode === 'project' ? 'No project facts saved.' : mode === 'task' ? 'No notes saved for this task.' : 'No global memory saved.');
 
-// A shared note an agent wrote and nobody approved yet: not the same as one the owner switched off, and the owner needs to be able to tell.
-export const awaitsApproval = (item, scope) => scope === 'agent_shared_notes' && !item.active && item.author_kind === 'agent';
+// An agent's inactive global record waits for approval; a person's inactive record was switched off.
+export const awaitsApproval = (item, scope) => GLOBAL_SCOPES.includes(scope) && !item.active && item.author_kind === 'agent';
 
 // The name of who wrote a record: the server sends it (a person's login, an agent's slug); an imported v1 author's id is already a name; an id with no name is not shown.
 export function authorLabel(item) {

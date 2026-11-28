@@ -9,7 +9,7 @@ import (
 	"github.com/goccy/go-json"
 )
 
-// A shared agent note that waits for approval has an inbox item for the people who can approve it (the owner and the admins who are owners of the
+// An agent's global note that waits for approval has an inbox item for the people who can approve it (the owner and the admins who are owners of the
 // agent's project). It is an ordinary "approval" item with a system requester named "note:<note id>", so it needs no new kind (the kinds are fixed by
 // a CHECK constraint) and the inbox, its count and its events carry it like any other. Approving the note or declining it is the item's two choices;
 // changing the note elsewhere (the memory viewer, the agent taking it back) closes the item.
@@ -17,20 +17,23 @@ const noteApprovalPrefix = "note:"
 
 // noteApprovalText is what the card says: who wrote what, short. The author is its stored @agt_<id> token (names are
 // reusable); the human view translates it.
-func noteApprovalText(agent, body string) string {
+func noteApprovalText(agent, scope, body string) string {
 	body = strings.Join(strings.Fields(body), " ")
 	if r := []rune(body); len(r) > 240 {
 		body = string(r[:240]) + "…"
 	}
+	if scope == "user_profile" {
+		return agent + " wrote a profile note, which needs approval before agents can read it: “" + body + "”"
+	}
 	return agent + " wrote a note for the shared agent notes, which every project's agents would read once approved: “" + body + "”"
 }
 
-// syncNoteApproval makes the open inbox item for a shared note match the note: none when it is not waiting for approval, one with its current words
+// syncNoteApproval makes the open inbox item for a global note match the note: none when it is not waiting for approval, one with its current words
 // when it is. It runs inside the write that changed the note.
 func (tx *Tx) syncNoteApproval(noteID string) error {
-	var body, authorKind, authorID string
+	var scope, body, authorKind, authorID string
 	var active bool
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT body,author_kind,author_id,active FROM global_memory WHERE id=? AND scope='agent_shared_notes'`, noteID).Scan(&body, &authorKind, &authorID, &active)
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT scope,body,author_kind,author_id,active FROM global_memory WHERE id=? AND scope IN ('user_profile','agent_shared_notes')`, noteID).Scan(&scope, &body, &authorKind, &authorID, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return tx.closeNoteApprovals(noteID, "withdrawn", "")
 	}
@@ -63,7 +66,7 @@ func (tx *Tx) syncNoteApproval(noteID string) error {
 	if err != nil {
 		return err
 	}
-	options, err := json.Marshal(inboxAsk{Text: noteApprovalText("@"+authorID, body), Options: []string{"Approve", "Decline"}})
+	options, err := json.Marshal(inboxAsk{Text: noteApprovalText("@"+authorID, scope, body), Options: []string{"Approve", "Decline"}})
 	if err != nil {
 		return err
 	}
@@ -109,7 +112,7 @@ func (tx *Tx) closeNoteApprovals(noteID, state, by string) error {
 	return nil
 }
 
-// NoteApprovalID is the id of the shared note an inbox item asks about, or "" when the item is not a note approval.
+// NoteApprovalID is the id of the global note an inbox item asks about, or "" when the item is not a note approval.
 func (s *Store) NoteApprovalID(ctx context.Context, itemID string) (string, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return "", err
@@ -157,15 +160,16 @@ func (s *Store) DecideNoteApproval(ctx context.Context, itemID, userID, choice s
 		return ErrStaleInboxRev
 	}
 	var noteRev int64
-	if err := s.db.QueryRowContext(ctx, `SELECT rev FROM global_memory WHERE id=? AND scope='agent_shared_notes'`, noteID).Scan(&noteRev); errors.Is(err, sql.ErrNoRows) {
+	var scope, key string
+	if err := s.db.QueryRowContext(ctx, `SELECT scope,scope_key,rev FROM global_memory WHERE id=? AND scope IN ('user_profile','agent_shared_notes')`, noteID).Scan(&scope, &key, &noteRev); errors.Is(err, sql.ErrNoRows) {
 		return ErrAlreadyWithdrawn
 	} else if err != nil {
 		return err
 	}
 	if choice == "approve" {
-		_, err = s.SetGlobalKnowledgeActive(ctx, "agent_shared_notes", "global", userID, noteID, noteRev, true)
+		_, err = s.SetGlobalKnowledgeActive(ctx, scope, key, userID, noteID, noteRev, true)
 		return err
 	}
-	_, err = s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", "", "user", userID, noteID, noteRev, "", true)
+	_, err = s.ManageGlobalKnowledge(ctx, scope, key, "", "user", userID, noteID, noteRev, "", true)
 	return err
 }

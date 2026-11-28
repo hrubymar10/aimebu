@@ -83,6 +83,52 @@ func TestGlobalKnowledgeAccessCapsAndDelivery(t *testing.T) {
 	}
 }
 
+func TestAgentProfileNotesWaitForApprovalAndKeepTheirAuthor(t *testing.T) {
+	t.Parallel()
+	s, project, _, agent := knowledgeFixture(t)
+	ctx := context.Background()
+	if _, err := s.SetProjectMemoryEnabled(ctx, project.ID, "usr_owner", true); err != nil {
+		t.Fatal(err)
+	}
+	person, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "user", "usr_owner", "", 0, "person's words", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", agent.ID, person.ID, person.Rev, "rewritten", false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("agent rewrote person's note: %v", err)
+	}
+	if _, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", agent.ID, person.ID, person.Rev, "", true); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("agent deleted person's note: %v", err)
+	}
+	note, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", agent.ID, "", 0, "agent words", false)
+	if err != nil || note.Active {
+		t.Fatalf("new agent profile note should wait: %+v %v", note, err)
+	}
+	entries, err := s.InboxForUser(ctx, "usr_owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var approval *InboxEntry
+	for i := range entries {
+		if entries[i].NoteID == note.ID {
+			approval = &entries[i]
+		}
+	}
+	if approval == nil {
+		t.Fatal("profile note has no approval card")
+	}
+	if err := s.DecideNoteApproval(ctx, approval.ID, "usr_owner", "approve", approval.Rev); err != nil {
+		t.Fatal(err)
+	}
+	active, err := s.ListActiveGlobalKnowledge(ctx, "user_profile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 2 || active[1].AuthorKind != "agent" || active[1].AuthorID != agent.ID {
+		t.Fatalf("approved profile note author changed: %+v", active)
+	}
+}
+
 // What an agent writes to the notes every project's agents read waits for the owner, a change to an approved note waits again, and an agent cannot edit a
 // note that is waiting.
 func TestAgentSharedNotesWaitForApprovalAndStaySilentUntilThen(t *testing.T) {

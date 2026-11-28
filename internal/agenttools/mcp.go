@@ -126,7 +126,7 @@ var catalog = []tool{
 		"section": map[string]any{"type": "string", "enum": []string{"current_state", "open_backlog", "conventions", "gotchas", "timeline"}},
 		"content": map[string]string{"type": "string"}, "patch": map[string]string{"type": "string"}, "rev": map[string]string{"type": "integer"},
 	}, "required": []string{"section", "rev"}}},
-	{"memory_add", "Add a curated project fact, the profile of a member of your project, or a shared agent note when project memory is enabled, or a note to a joined task room. A shared note waits for the owner's approval before other agents see it.", map[string]any{"type": "object", "properties": map[string]any{
+	{"memory_add", "Add a curated project fact, the profile of a member of your project, or a shared agent note when project memory is enabled, or a note to a joined task room. An agent-written profile or shared note waits for the owner's approval before other agents see it.", map[string]any{"type": "object", "properties": map[string]any{
 		"scope":             map[string]any{"type": "string", "enum": []string{"project", "task", "user_profile", "agent_shared_notes"}},
 		"room_id":           map[string]string{"type": "string", "description": "Required for task notes"},
 		"scope_key":         map[string]string{"type": "string", "description": "User ID for user_profile; global for agent_shared_notes"},

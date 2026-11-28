@@ -33,7 +33,11 @@ const agentNote = { scope: 'agent_shared_notes', scope_id: 'global', active: fal
 assert.equal(m.awaitsApproval(agentNote, 'agent_shared_notes'), true);
 assert.equal(m.awaitsApproval({ ...agentNote, active: true }, 'agent_shared_notes'), false);
 assert.equal(m.awaitsApproval({ ...agentNote, author_kind: 'user' }, 'agent_shared_notes'), false, 'switched off by a person: inactive');
-assert.equal(m.awaitsApproval(agentNote, 'user_profile'), false);
+const agentProfile = { ...agentNote, scope: 'user_profile', scope_id: 'u1' };
+assert.equal(m.awaitsApproval(agentProfile, 'user_profile'), true);
+assert.equal(m.awaitsApproval({ ...agentProfile, active: true }, 'user_profile'), false);
+assert.equal(m.awaitsApproval({ ...agentProfile, author_kind: 'user' }, 'user_profile'), false);
+assert.ok(m.recordMeta(agentProfile, { mode: 'user_profile', when: 'now' }).includes('Waiting for approval · '));
 assert.ok(m.recordMeta(agentNote, { mode: 'agent_shared_notes', when: 'now' }).includes('Waiting for approval · '));
 assert.ok(m.recordMeta({ ...agentNote, author_kind: 'user' }, { mode: 'agent_shared_notes', when: 'now' }).includes('Inactive · '));
 const touches = (event, view) => m.eventTouches(event, view);

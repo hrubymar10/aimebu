@@ -121,13 +121,8 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			}
 			item.SourceMessageID = source.String
 			if actorKind == "agent" {
-				if scope == "agent_shared_notes" {
-					// The notes every project's agents read belong to whoever wrote them: an agent edits or deletes its own (waiting for approval or not), never
-					// the owner's, never another agent's, so no project can vandalise what the owner approved.
-					if item.AuthorKind != "agent" || item.AuthorID != actorID {
-						return ErrForbidden
-					}
-				} else if !item.Active {
+				// An agent may change only a note it wrote, whether it is waiting or approved.
+				if item.AuthorKind != "agent" || item.AuthorID != actorID {
 					return ErrForbidden
 				}
 			}
@@ -135,7 +130,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 				return ErrStaleRev
 			}
 			// What a note held counted against a cap only if it was live: a note waiting for approval is counted apart (below).
-			oldPending := actorKind == "agent" && scope == "agent_shared_notes" && !item.Active
+			oldPending := actorKind == "agent" && !item.Active
 			if !oldPending {
 				oldBytes = len(item.Body)
 			}
@@ -144,8 +139,8 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			}
 		}
 		if !remove {
-			if actorKind == "agent" && scope == "agent_shared_notes" {
-				// What an agent writes waits for approval, so it is not in the shared cap yet. Each agent's waiting notes have a cap of their own, the same
+			if actorKind == "agent" {
+				// What an agent writes waits for approval, so it is not in the active cap yet. Each agent's waiting notes have a cap of their own, the same
 				// size, so one agent can neither fill the cap with notes nobody has read nor store without limit.
 				var pending int
 				if err := tx.tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM global_memory WHERE scope=? AND scope_key=? AND active=0 AND author_kind='agent' AND author_id=?", scope, key, actorID).Scan(&pending); err != nil {
@@ -171,9 +166,9 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			if err != nil {
 				return err
 			}
-			// What an agent adds to the notes every project's agents read waits for the owner or an admin to switch it on: nobody has read it yet, and it would
-			// otherwise reach every other project's agents at once.
-			active := !(actorKind == "agent" && scope == "agent_shared_notes")
+			// An agent's global note waits for the owner or an admin to switch it on
+			// before it reaches any agent's context.
+			active := actorKind != "agent"
 			_, err = tx.Exec("INSERT INTO global_memory(id,scope,scope_key,body,rev,author_kind,author_id,created_at,updated_at,source_message_id,active) VALUES (?,?,?,?,1,?,?,?,?,?,?)", id, scope, key, body, actorKind, actorID, now, now, nullable(sourceID), active)
 			item = KnowledgeRecord{ID: id, Scope: scope, ScopeID: key, Body: body, Rev: 1, AuthorKind: actorKind, AuthorID: actorID, CreatedAt: now, UpdatedAt: now, Active: active, SourceMessageID: sourceID}
 			action = "created"
@@ -184,7 +179,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			action = "deleted"
 		} else {
 			// A note an agent changes waits for approval again, whoever approved the old words.
-			pending := actorKind == "agent" && scope == "agent_shared_notes"
+			pending := actorKind == "agent"
 			_, err = tx.Exec("UPDATE global_memory SET body=?,rev=rev+1,author_kind=?,author_id=?,updated_at=?,active=CASE WHEN ? THEN 0 ELSE active END WHERE id=? AND scope=? AND scope_key=? AND rev=?", body, actorKind, actorID, now, pending, id, scope, key, rev)
 			item.Body, item.Rev = body, rev+1
 			if pending {
@@ -196,10 +191,8 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			return err
 		}
 		// A note that waits for approval has an inbox item for the people who can approve it; any other state of the note closes it.
-		if scope == "agent_shared_notes" {
-			if err := tx.syncNoteApproval(item.ID); err != nil {
-				return err
-			}
+		if err := tx.syncNoteApproval(item.ID); err != nil {
+			return err
 		}
 		// Every project's stream can refresh the global knowledge viewer. The
 		// event contains no record body or profile key.
@@ -329,10 +322,8 @@ func (s *Store) SetGlobalKnowledgeActive(ctx context.Context, scope, key, actorI
 		}
 		// The author stays who wrote the note (the event below names who approved it): an agent keeps the right to change, or take back, what it wrote.
 		item.Active, item.Rev, item.UpdatedAt = active, rev+1, now
-		if scope == "agent_shared_notes" {
-			if err := tx.closeNoteApprovals(id, "resolved", actorID); err != nil {
-				return err
-			}
+		if err := tx.closeNoteApprovals(id, "resolved", actorID); err != nil {
+			return err
 		}
 		rows, err := tx.tx.QueryContext(ctx, "SELECT id FROM project WHERE system=0")
 		if err != nil {
