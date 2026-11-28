@@ -1,4 +1,4 @@
-.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-ui test-web gate dev
+.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-ui test-web e2e gate dev
 
 # A bare `make` runs the Go tests, as it did before the progress runner.
 .DEFAULT_GOAL := test
@@ -111,6 +111,9 @@ test-ui: ## Run Chromium smoke against a scratch server, then the Preact page te
 	else \
 		scripts/test-lock.sh --exclusive node scripts/run-jobs.cjs -j $(UI_JOBS) --keep-going --label ui --report tmp/ui-report-%p.json scripts/ui-tests.list; \
 	fi
+
+e2e: ## Smoke-test the scratch app in Chromium, Firefox and WebKit inside Docker
+	go run ./scripts/e2e/driver
 
 gate: ## The full gate: test-full and test-ui (GATE_UI_RUNS times, default 2) as two lanes side by side
 	@sh scripts/gate.sh

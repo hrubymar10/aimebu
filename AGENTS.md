@@ -19,6 +19,7 @@ only (GPL-3.0; it is never imported or linked into aimebu).
 approved for `internal/telemetry` only (owner approval 2026-11-06), with the vendored Sentry browser bundle in `web/vendor/sentry/`.
 `github.com/evanw/esbuild` (MIT, v0.28.2) is approved for `internal/server/web_bundle.go`: the server bundles the web UI with it, as a library, when it starts
 (owner approval 2026-11-07).
+`mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579` (Apache-2.0) is approved for `make e2e` only.
 Ask before adding, removing, or updating any other dependency.
 
 For JSON, always import `github.com/goccy/go-json` (package `json`), never

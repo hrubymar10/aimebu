@@ -116,8 +116,10 @@ separately. See [Homebrew release details](docs/release.md#homebrew-releases).
 
 To build from source instead, install `git` and a Go toolchain at least as new
 as the `go` line in [`go.mod`](go.mod) (an older Go downloads the right one by
-itself). Docker is needed only for harness-docker launchers and for
-`make test-web`.
+itself). Docker is needed for harness-docker launchers, `make test-web`, and
+`make e2e`. The e2e target builds an isolated scratch server with Go on the
+host and drives Chromium, Firefox and WebKit inside a digest-pinned Playwright
+image. A separate workflow runs it on pushes to `master` and manual dispatch.
 
 ```sh
 git clone https://github.com/hrubymar10/aimebu.git

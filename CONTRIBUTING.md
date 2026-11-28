@@ -12,7 +12,7 @@ stops working, fix this file in the same commit as the change that broke it.
   standard library plus the ones `AGENTS.md` approves (go-json, the websocket
   and sqlite libraries, go-toml, esbuild and the telemetry set; `air` is a
   `make dev` tool only); ask before adding, removing or updating any other.
-- **Docker**, for `make test-web` and so `make test-full`: the web unit tests run in a pinned `node`
+- **Docker**, for `make test-web`, `make test-full` and `make e2e`: the web unit tests run in a pinned `node`
   image (see "The web tests in Docker" below), so a machine needs no node of its own for them.
   `WEB_TEST_RUNNER=local` runs them with a local **Node.js** instead (a current release; the tests are
   plain `node` scripts with no `npm install` step and no `package.json`, verified on Node 24). The
@@ -20,6 +20,8 @@ stops working, fix this file in the same commit as the change that broke it.
   starts may need node (not even to count CPUs, which is `getconf`, then `sysctl`, then 1): a machine without
   node must be able to run `make test-full`, and `scripts/gotestprogress/makefile_test.go` checks that with a
   PATH that has no node.
+  `make e2e` builds a scratch server with the host Go toolchain and runs the
+  browser checks in a pinned Playwright image; it needs no host Node or browser.
 - **Chromium and `puppeteer-core`**, for `make test-ui`, the audit scripts,
   and icon builds. Install `puppeteer-core` globally
   (`npm install -g puppeteer-core`);
@@ -90,6 +92,7 @@ For UI work without agents, the web app has mock switches such as
 | `make test` | `go test ./...`, with progress output | while iterating on Go code |
 | `make test-web` | the browser-free web unit tests (`scripts/test-*.cjs`, run in Node's `vm` over the module source), in Docker (`WEB_TEST_RUNNER=local` for the local node) | while iterating on `web/js`; fast, no browser |
 | `make test-ui` | the scripts listed in `scripts/ui-tests.list`, a few at a time (`UI_JOBS=n`): the v1 CSS check, the smoke that builds the server, starts a scratch one and drives Chromium through the UI, and a page test for each Preact page | after any visible UI change; needs Chromium and `puppeteer-core` |
+| `make e2e` | one short smoke per page in Chromium, Firefox and WebKit, against an isolated scratch server | before a browser-facing change ships; needs Go and Docker |
 | `make test-race` | `go test -race ./...`, with progress output | after touching concurrency, the store, WebSocket or supervisor code |
 | `make test-full` | `fmt-check`, `vet`, `test-race`, `test-web` | before every commit; it is also what CI runs |
 | `make gate` | `test-full` and `test-ui` as two lanes side by side (`GATE_UI_RUNS=2` runs of `test-ui` in its lane), a log for each under `tmp/` | on the tip that is about to be pushed |
@@ -131,6 +134,15 @@ listener open and hands that very socket to the server. A script that starts a s
   does not list counts as the package's average, so a stale file only balances worse. Regenerate it from any run:
   `go test -race -json ./internal/server ./internal/store ./cmd/aimebu > /tmp/events.json; node scripts/shard-weights.cjs
   /tmp/events.json > scripts/shard-weights.json`.
+
+The separate `.github/workflows/e2e.yml` runs `make e2e` only on pushes to
+`master` and manual dispatch. The host driver discovers the container's peer
+address with a probe, admits only that address to its scratch server, and
+removes the server and fixture when done.
+When the checkout itself runs inside a container, set
+`AIMEBU_E2E_DOCKER_HOST` to that container's IPv4 address so the sibling
+browser container reaches it. On a normal macOS or Linux host the default
+Docker host gateway needs no override.
 
 `test-ui` is not part of `test-full`, so run it yourself for UI changes. Two
 more scripts check the UI without a server and exit non-zero on findings:
