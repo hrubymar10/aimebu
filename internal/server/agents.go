@@ -773,7 +773,7 @@ func (s *Server) roomAgents(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		// Two statements read every agent of the room (cards, usage, health, grants) and one the settings they depend on, so the cost of
 		// the list does not grow with the number of agents.
-		list, err := s.Store.AgentRoomStates(r.Context(), room.ID, room.ProjectID, userID(r), time.Now(), stuckAfter())
+		list, err := s.Store.AgentRoomStates(r.Context(), room.ID, userID(r), time.Now(), stuckAfter())
 		if err != nil {
 			fail(w, err)
 			return
@@ -787,13 +787,10 @@ func (s *Server) roomAgents(w http.ResponseWriter, r *http.Request) {
 		byID := make(map[string]store.AgentRoomState, len(list.Agents))
 		for i, state := range list.Agents {
 			cards[i] = state.Card
-			byID[state.Card.ID] = state
-		}
-		// A viewer is shown what the agents are doing, not where on the machine's disk they work: the absolute paths on a card are blanked.
-		if list.ViewerRole == "viewer" {
-			for i := range cards {
+			if state.ViewerRole == "viewer" {
 				cards[i] = cardWithoutPaths(cards[i])
 			}
+			byID[state.Card.ID] = state
 		}
 		withUsage := make([]agentCardWithUsage, 0, len(cards))
 		holds := s.holdsFor(r.Context(), cards, settings[agentsDockerOnlyKey] == "1",
@@ -812,7 +809,7 @@ func (s *Server) roomAgents(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			warm := s.agentWarmState(card)
-			if warm != nil && warm.Reason != "" && list.ViewerRole == "viewer" {
+			if warm != nil && warm.Reason != "" && state.ViewerRole == "viewer" {
 				warm.Reason = "Warm mode is unavailable for this agent's configuration"
 			}
 			withUsage = append(withUsage, agentCardWithUsage{card, state.Usage, flags, holds[card.ID], warm, s.agentKeepAliveState(card, state.Usage, keepConfig)})

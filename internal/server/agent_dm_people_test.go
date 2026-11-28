@@ -130,6 +130,45 @@ func TestPeopleJoinAndWriteInAChatBetweenAgents(t *testing.T) {
 	}
 }
 
+func TestAgentChatViewerCannotReadAgentBoundaryPaths(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, _ := f.createToolAgent(t, "role_leader_default")
+	_, peer := f.otherProjectAgent(t)
+	var chat store.Room
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) (err error) {
+		chat, _, err = tx.OpenAgentDM(lead.ID, peer.ID, lead.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	viewerCookie, viewerCSRF := f.projectMember(t, "agentcardviewer", f.project.ID, "viewer")
+	resp := f.requestAs(t, viewerCookie, viewerCSRF, "POST", "/api/rooms/"+chat.ID+"/join", nil)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("viewer join: %d", resp.StatusCode)
+	}
+	if _, err := f.exec(`INSERT INTO agent_boundary_grant(agent_id,machine_id,canonical_path,approved_by,approved_at) SELECT ?,?,?,id,? FROM user WHERE login='owner'`, peer.ID, f.machineID, "/srv/private/peer", "now"); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.requestAs(t, viewerCookie, viewerCSRF, "GET", "/api/rooms/"+chat.ID+"/agents", nil)
+	defer resp.Body.Close()
+	var cards []store.AgentCard
+	if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&cards) != nil {
+		t.Fatalf("viewer cards: %d", resp.StatusCode)
+	}
+	for _, card := range cards {
+		if card.ID == peer.ID {
+			if len(card.BoundaryGrants) != 1 || card.BoundaryGrants[0].Path != "" {
+				t.Fatalf("peer boundary path reached viewer: %+v", card.BoundaryGrants)
+			}
+			return
+		}
+	}
+	t.Fatal("peer card missing")
+}
+
 // Every route that names the reserved project answers as for a project that does not exist, even for the owner.
 func TestReservedProjectIsNotReachableByAnyRoute(t *testing.T) {
 	t.Parallel()

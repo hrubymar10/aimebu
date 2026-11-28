@@ -15,23 +15,23 @@ type AgentRoomState struct {
 	Card  AgentCard
 	Usage *AgentUsage
 	Flags []HealthFlag
+	// ViewerRole is the person's role in this agent's project.
+	ViewerRole string
 	// MachineIsHost says whether the agent's machine is the host machine.
 	MachineIsHost bool
 	// LauncherKnown says whether the agent's launcher is a row of its machine; LauncherContainerized is that row's flag.
 	LauncherKnown, LauncherContainerized bool
 }
 
-// RoomAgentStates is the agent list of a room: the states in the order of the cards, and the asking person's role in the room's project
-// (empty when they have none).
+// RoomAgentStates is the agent list of a room, in card order.
 type RoomAgentStates struct {
-	Agents     []AgentRoomState
-	ViewerRole string
+	Agents []AgentRoomState
 }
 
 // AgentRoomStates reads, in two statements however many agents the room has, what AgentCardsForRoom, AgentUsage and AgentHealth read one
 // agent at a time: the cards with their switch, usage, health evidence and machine (one statement) and the boundary grants of all of them
 // (the other). userID is the person asking, whose project role comes back with the cards.
-func (s *Store) AgentRoomStates(ctx context.Context, roomID, projectID, userID string, now time.Time, stuckAfter time.Duration) (RoomAgentStates, error) {
+func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now time.Time, stuckAfter time.Duration) (RoomAgentStates, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return RoomAgentStates{}, err
 	}
@@ -56,7 +56,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, projectID, userID s
 		EXISTS(SELECT 1 FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='delivery_failed'),
 		EXISTS(SELECT 1 FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='recovery'),
 		COALESCE(machine.is_host,0),l.id IS NOT NULL,COALESCE(l.containerized,0),
-		COALESCE((SELECT pm.role FROM membership pm WHERE pm.user_id=? AND pm.project_id=?),''),
+		CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM membership pm WHERE pm.user_id=? AND pm.project_id=a.project_id),'viewer') END,
 		NOT EXISTS(SELECT 1 FROM turn ft WHERE ft.agent_id=a.id AND ft.exec IN ('pending','running')) AND EXISTS(SELECT 1 FROM message fm WHERE fm.room_id=m.room_id
 			AND fm.author_kind='agent' AND fm.author_id=a.id AND `+messageForPersonSQL+`
 			AND fm.seq>COALESCE((SELECT rc.last_read_seq FROM room_read_cursor rc WHERE rc.user_id=? AND rc.room_id=m.room_id),0))
@@ -69,7 +69,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, projectID, userID s
 			WHERE u2.agent_id=a.id AND u2.partial=0 AND ut.generation=a.generation ORDER BY u2.created_at DESC,u2.rowid DESC LIMIT 1)
 		LEFT JOIN turn rt ON rt.id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1)
 		LEFT JOIN provider_limit pl ON pl.agent_id=a.id AND pl.tool=a.tool
-		WHERE m.room_id=? ORDER BY a.created_at,a.id`, userID, projectID, userID, userID, roomID)
+		WHERE m.room_id=? ORDER BY a.created_at,a.id`, userID, userID, userID, userID, roomID)
 	if err != nil {
 		return RoomAgentStates{}, err
 	}
@@ -93,7 +93,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, projectID, userID s
 			&hasHandoff, &handoffStatus, &handoffSource, &handoffBody, &handoffDeadline, &overallDeadline, &turnOpen, &c.WokenBy,
 			&hasUsage, &input, &output, &used, &window, &cost, &estimated,
 			&hasRunning, &started, &lastEvent, &hasLimit, &reset, &detected, &held, &recovery,
-			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &out.ViewerRole, &c.FinishedUnseen); err != nil {
+			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &st.ViewerRole, &c.FinishedUnseen); err != nil {
 			return RoomAgentStates{}, err
 		}
 		if hasSwitch {

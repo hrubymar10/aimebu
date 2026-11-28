@@ -25,7 +25,7 @@ func TestFinishedUnseenFollowsThePersonsReadCursor(t *testing.T) {
 	}
 	unseen := func(user string) (bool, bool) {
 		t.Helper()
-		states, err := s.AgentRoomStates(ctx, room.ID, room.ProjectID, user, time.Now(), time.Hour)
+		states, err := s.AgentRoomStates(ctx, room.ID, user, time.Now(), time.Hour)
 		if err != nil || len(states.Agents) != 1 {
 			t.Fatalf("agent states for %s: %+v, %v", user, states, err)
 		}
