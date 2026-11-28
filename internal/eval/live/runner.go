@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/goccy/go-json"
@@ -42,6 +43,8 @@ type Options struct {
 	Launchers []protocol.LauncherRow
 	Scenarios []eval.Scenario
 	Reps      int
+	// Parallel runs up to this many targets at once. Zero keeps the sequential eval behaviour.
+	Parallel int
 	// MaxUSD stops the run once the cost the harnesses report (an estimate for a subscription) passes it; 0 means no cap.
 	MaxUSD float64
 	// Quota is read before the run, every QuotaEvery cases and after it. A weekly window above StopAbovePct stops the run.
@@ -59,14 +62,104 @@ type Options struct {
 	spentUSD      float64
 	turnCounter   int
 	preflightDone map[string]bool
+	sharedSpend   *spendState
+}
+
+type spendState struct {
+	mu   sync.Mutex
+	used float64
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (w lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.w.Write(p)
 }
 
 // Run runs every scenario of every target Reps times, with repairs, and returns the cases it finished. When the run is stopped on purpose it
 // returns the cases so far and an error wrapping ErrStopped.
 func (o *Options) Run(ctx context.Context) ([]eval.Case, error) {
-	cases, err := o.run(ctx)
+	var cases []eval.Case
+	var err error
+	if o.Parallel > 0 {
+		cases, err = o.runParallel(ctx)
+	} else {
+		cases, err = o.run(ctx)
+	}
 	o.finalQuota()
 	return cases, err
+}
+
+// runParallel gives each target its own run state. The result slots preserve target order
+// while each target keeps its scenarios and repetitions in sequence.
+func (o *Options) runParallel(ctx context.Context) ([]eval.Case, error) {
+	if len(o.Targets) == 0 {
+		return nil, errors.New("a run needs targets")
+	}
+	type result struct {
+		cases  []eval.Case
+		err    error
+		spent  float64
+		before Usage
+	}
+	results := make([]result, len(o.Targets))
+	limit := o.Parallel
+	if limit > len(o.Targets) {
+		limit = len(o.Targets)
+	}
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	var logMu sync.Mutex
+	var quotaMu sync.Mutex
+	spend := &spendState{}
+	var quota *QuotaSource
+	if o.Quota != nil {
+		quota = &QuotaSource{ReadFn: func(ctx context.Context) (Reading, error) {
+			quotaMu.Lock()
+			defer quotaMu.Unlock()
+			return o.Quota.Read(ctx)
+		}}
+	}
+	for i, target := range o.Targets {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(i int, target Target) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			child := *o
+			child.Targets = []Target{target}
+			child.Parallel = 0
+			child.spentUSD = 0
+			child.turnCounter = (i + 1) * 1000000
+			child.sharedSpend = spend
+			child.QuotaBefore, child.QuotaAfter = nil, nil
+			child.Quota = quota
+			if o.Log != nil {
+				child.Log = lockedWriter{mu: &logMu, w: o.Log}
+			}
+			cases, err := child.run(ctx)
+			results[i] = result{cases: cases, err: err, spent: child.spentUSD, before: child.QuotaBefore}
+		}(i, target)
+	}
+	wg.Wait()
+	var cases []eval.Case
+	var errs []error
+	for i, r := range results {
+		cases = append(cases, r.cases...)
+		o.spentUSD += r.spent
+		if i == 0 {
+			o.QuotaBefore = r.before
+		}
+		if r.err != nil {
+			errs = append(errs, fmt.Errorf("target %s: %w", o.Targets[i].Name, r.err))
+		}
+	}
+	return cases, errors.Join(errs...)
 }
 
 // finalQuota is the reading the report's after column shows, taken on every way out of a run: after a clean run and after one that was
@@ -141,7 +234,7 @@ func (o *Options) run(ctx context.Context) ([]eval.Case, error) {
 				if err := ctx.Err(); err != nil {
 					return cases, fmt.Errorf("%w: %v", ErrStopped, err)
 				}
-				if o.MaxUSD > 0 && o.spentUSD >= o.MaxUSD {
+				if o.costReached() {
 					return cases, fmt.Errorf("%w: the reported cost passed the cap of $%.2f", ErrStopped, o.MaxUSD)
 				}
 				if o.Quota != nil && count > 0 && count%o.QuotaEvery == 0 {
@@ -179,6 +272,27 @@ func (o *Options) targetTools() map[string]bool {
 
 // Spent is the cost the harnesses reported so far, in dollars.
 func (o *Options) Spent() float64 { return o.spentUSD }
+
+func (o *Options) costReached() bool {
+	if o.MaxUSD <= 0 {
+		return false
+	}
+	if o.sharedSpend == nil {
+		return o.spentUSD >= o.MaxUSD
+	}
+	o.sharedSpend.mu.Lock()
+	defer o.sharedSpend.mu.Unlock()
+	return o.sharedSpend.used >= o.MaxUSD
+}
+
+func (o *Options) addCost(cost float64) {
+	o.spentUSD += cost
+	if o.sharedSpend != nil {
+		o.sharedSpend.mu.Lock()
+		o.sharedSpend.used += cost
+		o.sharedSpend.mu.Unlock()
+	}
+}
 
 func (o *Options) log() io.Writer {
 	if o.Log == nil {

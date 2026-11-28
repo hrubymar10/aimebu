@@ -179,7 +179,7 @@ func TestSelfTestLoadsTargetsFromTheServerAndRunsASmoke(t *testing.T) {
 	if len(o.Targets) != 2 || o.Targets[0].Name != "alpha" || o.Targets[1].Model != "model-beta" || len(o.Launchers) != 2 || o.Launchers[0].ResolvedCommand != "/bin/claude-docker" {
 		t.Fatalf("targets %+v launchers %+v", o.Targets, o.Launchers)
 	}
-	if len(o.Scenarios) != 2 || o.Scenarios[0].ID != "s01-plain-reply" || o.Scenarios[1].ID != "s15-waiting-on-command" || o.Reps != 1 || o.MaxUSD != 30 || o.StopAbovePct != 90 {
+	if len(o.Scenarios) != 2 || o.Scenarios[0].ID != "s01-plain-reply" || o.Scenarios[1].ID != "s15-waiting-on-command" || o.Reps != 1 || o.Parallel != 2 || o.MaxUSD != 30 || o.StopAbovePct != 90 {
 		t.Fatalf("smoke options: %d scenarios, reps %d, cap %v, stop %v", len(o.Scenarios), o.Reps, o.MaxUSD, o.StopAbovePct)
 	}
 	// The quota guard reads the server's snapshot through the doctor route, not a cookie.
@@ -190,6 +190,22 @@ func TestSelfTestLoadsTargetsFromTheServerAndRunsASmoke(t *testing.T) {
 	for _, want := range []string{"alpha", "beta", "model-alpha", "Repetitions: 1", "at most 8 turns", "Cost cap: $30.00", "stop", "weekly window is claude-code/main/weekly at 41%", "PASS alpha", "PASS beta", "Report: "} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestSelfTestParallelFlag(t *testing.T) {
+	s := newSelfTestServer(t, "alpha", "beta")
+	fake := &fakeRun{}
+	fake.install(t)
+	code, stdout, stderr := runSelfTest(t, "", "--yes", "--scratch", s.scratch, "--parallel", "1")
+	if code != 0 || stderr != "" || fake.calls != 1 || fake.options.Parallel != 1 || !strings.Contains(stdout, "Parallel targets: 1") {
+		t.Fatalf("code %d calls %d stdout %q stderr %q", code, fake.calls, stdout, stderr)
+	}
+	for _, flag := range []string{"0", "-1", "-2"} {
+		code, _, stderr = runSelfTest(t, "", "--yes", "--parallel", flag)
+		if code != 2 || !strings.Contains(stderr, "--parallel must be a positive number") || fake.calls != 1 {
+			t.Fatalf("flag %s: code %d calls %d stderr %q", flag, code, fake.calls, stderr)
 		}
 	}
 }

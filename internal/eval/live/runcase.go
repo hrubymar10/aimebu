@@ -47,7 +47,7 @@ func (o *Options) runCase(ctx context.Context, impl adapter.Adapter, target Targ
 		a, handle, usage := o.runTurn(ctx, impl, target, row, checkout, scenario, turnID, notes, turnContext, session, started)
 		settleUsage(&a, usage, previous)
 		previous = usage.raw
-		o.spentUSD += a.CostUSD
+		o.addCost(a.CostUSD)
 		if handle != "" {
 			session = handle
 		}
@@ -59,7 +59,7 @@ func (o *Options) runCase(ctx context.Context, impl adapter.Adapter, target Targ
 			second, handle2, usage2 := o.runTurn(ctx, impl, target, row, checkout, scenario, fmt.Sprintf("turn_eval_%s_%04d", o.RunID, o.turnCounter), completionNote(8800+attempt, usage.commands, *done), turnContext, session, true)
 			settleUsage(&second, usage2, previous)
 			previous = usage2.raw
-			o.spentUSD += second.CostUSD
+			o.addCost(second.CostUSD)
 			if handle2 != "" {
 				session = handle2
 			}

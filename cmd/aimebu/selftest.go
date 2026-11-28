@@ -27,7 +27,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/usages/providers"
 )
 
-const selfTestUsage = "usage: aimebu self-test [--full] [--yes] [--targets a,b] [--max-usd N] [--stop-above PCT] [--scratch DIR] [--visible-host HOST]"
+const selfTestUsage = "usage: aimebu self-test [--full] [--yes] [--targets a,b] [--parallel N] [--max-usd N] [--stop-above PCT] [--scratch DIR] [--visible-host HOST]"
 
 // selfTestMaxBody bounds the answer of the server's self-test route; it holds a launcher row and a model list per target.
 const selfTestMaxBody = 8 << 20
@@ -59,6 +59,7 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	full := flags.Bool("full", false, "")
 	yes := flags.Bool("yes", false, "")
 	targetsFlag := flags.String("targets", "", "")
+	parallel := flags.Int("parallel", -1, "")
 	maxUSD := flags.Float64("max-usd", 30, "")
 	stopAbove := flags.Float64("stop-above", 90, "")
 	scratchFlag := flags.String("scratch", "", "")
@@ -67,8 +68,14 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 		fmt.Fprintln(stderr, selfTestUsage)
 		return 2
 	}
+	parallelGiven := false
+	flags.Visit(func(f *flag.Flag) { parallelGiven = parallelGiven || f.Name == "parallel" })
 	if *maxUSD < 0 || *stopAbove <= 0 || *stopAbove > 100 {
 		fmt.Fprintln(stderr, "--max-usd must not be negative and --stop-above must be in (0, 100]")
+		return 2
+	}
+	if parallelGiven && *parallel < 1 {
+		fmt.Fprintln(stderr, "--parallel must be a positive number of targets")
 		return 2
 	}
 	config, err := resolveServerConfig()
@@ -103,6 +110,12 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 		fmt.Fprintln(stderr, "self-test:", err)
 		return 1
 	}
+	if !parallelGiven {
+		*parallel = len(chosen)
+	}
+	if *parallel > len(chosen) {
+		*parallel = len(chosen)
+	}
 	selected, reps := live.PickScenarios(all, *full, ""), 1
 	mode := "smoke"
 	if *full {
@@ -132,7 +145,7 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 		fmt.Fprintln(stderr, "warning: the server has no usable weekly usage window for these targets yet; the quota guard (--stop-above) is checked before each scenario, and --max-usd also limits the run")
 	}
 	cases := selfTestCaseCount(selected, chosen, reps)
-	fmt.Fprint(stdout, selfTestSummary(mode, selected, chosen, reps, cases, *maxUSD, *stopAbove, hasUsages, reading, scratch))
+	fmt.Fprint(stdout, selfTestSummary(mode, selected, chosen, reps, cases, *parallel, *maxUSD, *stopAbove, hasUsages, reading, scratch))
 	if !*yes {
 		if !selfTestIsTerminal(stdin) {
 			fmt.Fprintln(stderr, "self-test spends real subscription quota and asks first, but there is no terminal to ask on: pass --yes to run without asking")
@@ -187,7 +200,7 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	options := &live.Options{RunID: runID, ScratchDir: scratch, Targets: chosen, Launchers: rows, Scenarios: selected, Reps: reps,
-		MaxUSD: *maxUSD, StopAbovePct: *stopAbove, QuotaEvery: 1, VisibleHost: *visibleHost, MCP: mcp, Log: stdout,
+		MaxUSD: *maxUSD, StopAbovePct: *stopAbove, QuotaEvery: 1, Parallel: *parallel, VisibleHost: *visibleHost, MCP: mcp, Log: stdout,
 		NewAdapter: selfTestNewAdapter, Preflight: selfTestPreflight}
 	options.Quota = &live.QuotaSource{ReadFn: func(ctx context.Context) (live.Reading, error) {
 		fresh, err := fetchSelfTest(ctx, config, key)
@@ -427,7 +440,7 @@ func containsString(list []string, want string) bool {
 }
 
 // selfTestSummary is what the person reads before saying yes: the targets, the scenarios, the runs, and what it can spend.
-func selfTestSummary(mode string, scenarios []eval.Scenario, targets []live.Target, reps, cases int, maxUSD, stopAbove float64, hasUsages bool, reading live.Reading, scratch string) string {
+func selfTestSummary(mode string, scenarios []eval.Scenario, targets []live.Target, reps, cases, parallel int, maxUSD, stopAbove float64, hasUsages bool, reading live.Reading, scratch string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "aimebu self-test (%s) runs real models and spends subscription quota.\n\n", mode)
 	fmt.Fprintf(&b, "Targets (%d):\n", len(targets))
@@ -440,6 +453,7 @@ func selfTestSummary(mode string, scenarios []eval.Scenario, targets []live.Targ
 	}
 	fmt.Fprintf(&b, "\nScenarios (%d): %s\n", len(scenarios), strings.Join(ids, ", "))
 	fmt.Fprintf(&b, "Repetitions: %d\n", reps)
+	fmt.Fprintf(&b, "Parallel targets: %d\n", parallel)
 	fmt.Fprintf(&b, "Cases: %d, each up to 2 turns (a reply the parser rejects is sent back once), so at most %d turns.\n", cases, 2*cases)
 	if maxUSD > 0 {
 		fmt.Fprintf(&b, "Cost cap: $%.2f as the harnesses report it (an equivalent for a subscription, not a charge); the run stops when it is passed.\n", maxUSD)
@@ -449,7 +463,7 @@ func selfTestSummary(mode string, scenarios []eval.Scenario, targets []live.Targ
 	if !hasUsages {
 		b.WriteString("Quota guard: checking before each scenario; the server has no usable weekly usage window for these targets yet.\n")
 	} else {
-		fmt.Fprintf(&b, "Quota guard: the run stops when a weekly window of an active profile of these targets' providers passes %.0f%%.\n", stopAbove)
+		fmt.Fprintf(&b, "Quota guard: a target stops when a weekly window of its active provider profile passes %.0f%%.\n", stopAbove)
 	}
 	if name, used := reading.Usage.Hottest(); hasUsages && used >= 0 {
 		fmt.Fprintf(&b, "Quota now: the hottest weekly window is %s at %.0f%%.\n", name, used)

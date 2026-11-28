@@ -248,11 +248,17 @@ case), the cost cap and the hottest weekly window, then asks `Run it? [y/N]`. `-
 refuses (exit 1) and runs nothing. A server with no usage snapshot, or without a usable weekly window for the chosen providers, warns once;
 `self-test` checks for a weekly window before each scenario and begins enforcing `--stop-above` if one appears during the run. `--max-usd` also limits it.
 
+Targets run concurrently by default, one runner per target. Within each target, scenarios and repetitions remain sequential. `--parallel N`
+limits concurrent targets, with `--parallel 1` running them in sequence. The quota guard applies to each target's provider; a stopped target
+does not stop other targets. The cost cap covers the whole run. Progress lines begin with the target name, while the report lists results in
+the selected target order. The cap is checked between cases; turns already in progress can raise the final reported cost above it.
+
 | flag | meaning |
 |---|---|
 | `--full` | all scenarios, 3 repetitions |
 | `--yes` | do not ask |
 | `--targets a,b` | only these target names (an unknown name is an error that lists the names) |
+| `--parallel N` | run at most N targets concurrently (default: all selected targets; `1` runs them in sequence) |
 | `--max-usd N` | stop when the cost the harnesses report passes N (default 30; 0 is no cap) |
 | `--stop-above PCT` | stop when a weekly window of an active profile of a target's provider passes PCT (default 90) |
 | `--scratch DIR` | the folder for the run's checkouts; default: `aimebu-self-test` in a visible root every chosen launcher mounts, including nested roots |
