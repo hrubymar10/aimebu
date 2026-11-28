@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -610,5 +611,125 @@ func TestCommandSurvivesTheSwapAndIsAdoptedByTheReplacement(t *testing.T) {
 			default:
 			}
 		})
+	}
+}
+
+// A component swapped for a symlink after the final check cannot carry the
+// command out either: the child starts from the pinned descriptor, not from
+// the pathname, so it lands in the directory that was checked.
+func TestCommandCwdSwapAfterVerifyRunsInside(t *testing.T) {
+	if !fdCwdUsable() {
+		t.Skip("fd directory cannot serve as a cwd here")
+	}
+	c, _, _ := commandTestClient(t)
+	checkout, outside := t.TempDir(), t.TempDir()
+	work := filepath.Join(checkout, "work")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.commandAfterVerify = func() {
+		if err := os.Rename(work, filepath.Join(checkout, "held")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, work); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_swap_late", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout, Cmd: "pwd -P > escape", Cwd: "work", TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("the pinned start was refused: %+v", result)
+	}
+	exit := waitCommandExit(t, sink)
+	if exit.ExitCode == nil || *exit.ExitCode != 0 {
+		t.Fatalf("exit %+v", exit)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "escape")); !os.IsNotExist(err) {
+		t.Fatalf("the command ran outside: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(filepath.Join(checkout, "held"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(checkout, "held", "escape"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != want {
+		t.Fatalf("the command ran in %q, want the pinned %q", got, want)
+	}
+}
+
+func TestOpenCommandDirReportsMissingCwd(t *testing.T) {
+	_, _, err := openCommandDir(t.TempDir(), "missing")
+	if err == nil || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), `cwd "missing" cannot be opened`) {
+		t.Fatalf("missing cwd: %v", err)
+	}
+}
+
+// On a platform whose fd directory cannot serve as a cwd (macOS refuses to
+// chdir into it) the child starts from the pathname instead. The fallback is
+// forced here so Linux CI exercises it too: a plain start still runs inside
+// the checked directory, and a component swapped for a symlink after the
+// final check is refused by the pathname re-check immediately before the
+// start.
+func TestCommandCwdPathnameFallback(t *testing.T) {
+	usable := fdCwdUsable
+	fdCwdUsable = func() bool { return false }
+	t.Cleanup(func() { fdCwdUsable = usable })
+
+	checkout, outside := t.TempDir(), t.TempDir()
+	work := filepath.Join(checkout, "work")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sink := make(chan protocol.CommandExit, 2)
+
+	// A plain start runs inside the checked directory.
+	c, _, _ := commandTestClient(t)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_fallback_plain", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout, Cmd: "pwd -P > where", Cwd: "work", TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("the pathname fallback was refused: %+v", result)
+	}
+	exit := waitCommandExit(t, sink)
+	if exit.ExitCode == nil || *exit.ExitCode != 0 {
+		t.Fatalf("exit %+v", exit)
+	}
+	want, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(work, "where"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != want {
+		t.Fatalf("the command ran in %q, want %q", got, want)
+	}
+
+	// A component swapped for a symlink between the final check and the start
+	// is refused: the pathname is re-resolved and checked against the pinned
+	// descriptor right before the child starts.
+	c2, _, _ := commandTestClient(t)
+	c2.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	c2.commandAfterVerify = func() {
+		if err := os.Rename(work, filepath.Join(checkout, "held")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, work); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result = c2.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_fallback_swap", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout, Cmd: "pwd -P > escape", Cwd: "work", TimeoutSeconds: 60})
+	if result.Result != "error" || !strings.Contains(result.Message, "cwd") {
+		t.Fatalf("the swapped cwd was accepted: %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "escape")); !os.IsNotExist(err) {
+		t.Fatalf("the command ran outside: %v", err)
 	}
 }

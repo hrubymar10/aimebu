@@ -1432,13 +1432,22 @@ one in a session of its own (a container one in its own process group), in
 the agent's own checkout (`cwd` may not leave it: it is
 cleaned first, so `..`, `./..` or `a/../..` is refused on the server and again
 on the machine; a native
-command is also checked on the resolved path: the checkout and the cwd are
-resolved through every symlink, a cwd whose real directory lies outside the
-checkout is refused. The supervisor retains an open descriptor for the checked
-directory and verifies its device, inode and containment immediately before
-starting the process. A directory swapped for a symlink before that final
-check is refused. Go's portable process API still starts from a pathname, so
-a narrow race remains between the final check and `Start`. A container
+command is also checked with an fd-relative walk (`openat`-based containment):
+the checkout and the cwd are resolved through a descriptor of the checkout
+itself, a cwd whose real directory lies outside the checkout is refused, and
+an absolute symlink component is refused with it. The supervisor retains an
+open descriptor for the checked directory and verifies its device, inode and
+containment immediately before starting the process. A directory swapped for
+a symlink before that final check is refused, and where a path under the fd
+directory can serve as a working directory (probed once by a real chdir in a
+child; `/proc/self/fd` on Linux) the child then starts from the pinned
+descriptor itself, so no pathname is followed again between the final check
+and the start. On macOS and any other platform where such a path cannot be a
+working directory, the child starts from the pathname instead, re-resolved
+through every symlink and checked against the pinned descriptor immediately
+before the start, so the window between that check and the start is the
+narrow race that remains there. A
+container
 command is not resolved on the host: the launcher is given the cwd relative to
 the checkout, and a symlink in it resolves inside the container, against the
 container's own filesystem, so it can reach nothing the agent's own container

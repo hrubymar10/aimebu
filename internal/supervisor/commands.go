@@ -7,7 +7,9 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -366,19 +368,28 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	if c.runner().has(spec.JobID) {
 		return fail(errors.New("that command is already running here"))
 	}
-	// Resolve the native cwd and retain the directory descriptor until after Start.
-	// The final identity check below narrows, but cannot eliminate, the race
-	// between checking a path and os/exec changing the child's directory.
+	// Resolve the native cwd with an fd-relative walk and retain the directory
+	// descriptor until after Start: where the platform allows it, the child is
+	// started from the descriptor itself, so nothing is followed between the
+	// final check and the start; where it does not, the pathname is re-checked
+	// in the pre-start block below.
 	workDir := ""
 	var workFile *os.File
+	var workRoot *os.Root
+	pinnedStart := false
 	if docker == nil {
-		if workDir, err = resolveCommandDir(spec.CheckoutPath, spec.Cwd); err != nil {
+		workRoot, workFile, err = openCommandDir(spec.CheckoutPath, spec.Cwd)
+		if err != nil {
 			return fail(err)
 		}
-		if workFile, err = os.Open(workDir); err != nil {
-			return fail(fmt.Errorf("cwd could not be opened: %w", err))
-		}
+		defer workRoot.Close()
 		defer workFile.Close()
+		if fdCwdUsable() {
+			pinnedStart = true
+			workDir = commandDirPath(workFile)
+		} else {
+			workDir = filepath.Join(spec.CheckoutPath, filepath.Clean(spec.Cwd))
+		}
 	}
 	logger := ""
 	if docker == nil && c.CommandLogger != nil {
@@ -435,11 +446,28 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		if c.commandBeforeStart != nil {
 			c.commandBeforeStart()
 		}
-		if err := verifyCommandDir(spec.CheckoutPath, workDir, workFile); err != nil {
+		if err := verifyCommandDir(workRoot, spec.Cwd, workFile); err != nil {
 			if log != nil {
 				log.CloseTail()
 			}
 			return fail(err)
+		}
+		if c.commandAfterVerify != nil {
+			c.commandAfterVerify()
+		}
+		if !pinnedStart {
+			// The child cannot start from the pinned descriptor on this platform:
+			// resolve the pathname once more and check it against the descriptor
+			// immediately before Start. A swap in the window after this check
+			// still reaches the child (docs/supervisor.md).
+			real, err := commandDirRealPath(spec.CheckoutPath, workDir, workFile)
+			if err != nil {
+				if log != nil {
+					log.CloseTail()
+				}
+				return fail(err)
+			}
+			cmd.Dir = real
 		}
 	}
 	if err := cmd.Start(); err != nil {
@@ -816,41 +844,113 @@ func commandProcessAlive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// resolveCommandDir checks the native cwd under the checkout with symlinks
-// resolved. Its returned pathname is checked again immediately before Start.
-func resolveCommandDir(checkout, cwd string) (string, error) {
-	root, err := filepath.EvalSymlinks(checkout)
+// openCommandDir pins the native cwd with an fd-relative walk (os.Root, an
+// openat walk under the hood): every component is resolved against the
+// checkout's own descriptor, so a symlink can only resolve inside the checkout
+// and the returned descriptor is the directory the command runs in. The root
+// stays open until after the pre-start recheck.
+func openCommandDir(checkout, cwd string) (*os.Root, *os.File, error) {
+	root, err := os.OpenRoot(checkout)
 	if err != nil {
-		return "", fmt.Errorf("the agent's checkout cannot be resolved: %w", err)
+		return nil, nil, fmt.Errorf("the agent's checkout cannot be opened: %w", err)
 	}
-	dir, err := filepath.EvalSymlinks(filepath.Join(checkout, cwd))
+	dir, err := root.Open(filepath.Clean(cwd))
 	if err != nil {
-		return "", fmt.Errorf("cwd %q cannot be resolved: %w", cwd, err)
+		root.Close()
+		if os.IsNotExist(err) || os.IsPermission(err) {
+			return nil, nil, fmt.Errorf("cwd %q cannot be opened: %w", cwd, err)
+		}
+		return nil, nil, fmt.Errorf("cwd must stay inside the agent's checkout (%v)", err)
 	}
-	if !withinDir(root, dir) {
-		return "", errors.New("cwd must stay inside the agent's checkout (it resolves outside through a symlink)")
+	info, err := dir.Stat()
+	if err != nil || !info.IsDir() {
+		dir.Close()
+		root.Close()
+		return nil, nil, errors.New("cwd must be a directory inside the agent's checkout")
 	}
-	return dir, nil
+	return root, dir, nil
 }
 
-func verifyCommandDir(checkout, dir string, opened *os.File) error {
-	root, err := filepath.EvalSymlinks(checkout)
+// verifyCommandDir reopens the cwd through the same root and compares it with
+// the descriptor held since the first walk: a component swapped for a symlink
+// or another directory after the walk is refused.
+func verifyCommandDir(root *os.Root, cwd string, opened *os.File) error {
+	fresh, err := root.Open(filepath.Clean(cwd))
 	if err != nil {
-		return fmt.Errorf("checkout cannot be resolved before command start: %w", err)
-	}
-	current, err := filepath.EvalSymlinks(dir)
-	if err != nil || !withinDir(root, current) {
 		return errors.New("cwd changed or left the agent's checkout before command start")
 	}
-	openedInfo, err := opened.Stat()
-	if err != nil {
-		return fmt.Errorf("cwd descriptor cannot be checked: %w", err)
+	defer fresh.Close()
+	info, err := fresh.Stat()
+	if err != nil || !info.IsDir() {
+		return errors.New("cwd changed before command start")
 	}
-	currentInfo, err := os.Stat(current)
-	if err != nil || !os.SameFile(openedInfo, currentInfo) {
+	openedInfo, err := opened.Stat()
+	if err != nil || !os.SameFile(openedInfo, info) {
 		return errors.New("cwd changed before command start")
 	}
 	return nil
+}
+
+// fdCwdUsable reports once, by a real chdir in a child, whether a path under
+// the fd directory can serve as a working directory: Linux resolves
+// /proc/self/fd, while macOS refuses /dev/fd with ENOTDIR and needs the
+// pathname fallback. Tests replace the variable to exercise the fallback on
+// every platform.
+var fdCwdUsable = sync.OnceValue(func() bool {
+	dir, err := os.MkdirTemp("", "aimebu-fdcwd")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(dir)
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	probe := exec.Command("sh", "-c", ":")
+	probe.Dir = path.Join(fdDirRoot(), strconv.Itoa(int(f.Fd())))
+	return probe.Run() == nil
+})
+
+// commandDirPath starts the child from the pinned descriptor instead of a
+// pathname: the kernel resolves /proc/self/fd (Linux) or /dev/fd (the other
+// Unix releases) to the directory the descriptor holds, so no path component
+// is followed again between the final check and the child's chdir.
+func commandDirPath(dir *os.File) string {
+	return path.Join(fdDirRoot(), strconv.Itoa(int(dir.Fd())))
+}
+
+func fdDirRoot() string {
+	if runtime.GOOS == "linux" {
+		return "/proc/self/fd"
+	}
+	return "/dev/fd"
+}
+
+// commandDirRealPath resolves the fallback pathname once more, immediately
+// before Start, and checks it against the descriptor pinned at the first walk:
+// a component swapped for a symlink or another directory after the walk is
+// refused. The window between this check and the child's chdir stays open on
+// platforms where the descriptor itself cannot serve as the cwd; the pinned
+// start closes it where that works.
+func commandDirRealPath(checkout, dir string, pinned *os.File) (string, error) {
+	root, err := filepath.EvalSymlinks(checkout)
+	if err != nil {
+		return "", fmt.Errorf("the agent's checkout cannot be resolved before command start: %w", err)
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil || !withinDir(root, real) {
+		return "", errors.New("cwd changed or left the agent's checkout before command start")
+	}
+	info, err := os.Stat(real)
+	if err != nil || !info.IsDir() {
+		return "", errors.New("cwd changed before command start")
+	}
+	pinnedInfo, err := pinned.Stat()
+	if err != nil || !os.SameFile(pinnedInfo, info) {
+		return "", errors.New("cwd changed before command start")
+	}
+	return real, nil
 }
 
 func withinDir(dir, path string) bool {

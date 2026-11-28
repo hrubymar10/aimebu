@@ -59,6 +59,8 @@ var (
 type Client struct {
 	// commandBeforeStart is a test seam between cwd selection and the final check.
 	commandBeforeStart func()
+	// commandAfterVerify is a test seam between the final check and Start.
+	commandAfterVerify func()
 	MachineID          string
 	MachineKey         string
 	ServerURL          string
