@@ -922,7 +922,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	digest := hex.EncodeToString(digestBytes[:])
 	prior, found, err := s.Store.SpawnRequestResult(r.Context(), actorKind, actorID, key, digest)
 	if err != nil {
-		spawnError(w, err)
+		spawnErrorFor(w, err, actorKind)
 		return
 	}
 	if found {
@@ -938,7 +938,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		return
 	}
 	if err := s.Store.Tx(r.Context(), func(tx *store.Tx) error { return tx.AuthorizeSpawn(room.ID, actorKind, actorID) }); err != nil {
-		spawnError(w, err)
+		spawnErrorFor(w, err, actorKind)
 		return
 	}
 	// The cursor is checked in the successful spawn transaction. Slow checkout
@@ -985,14 +985,14 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		return
 	}
 	if err := s.Store.Tx(r.Context(), func(tx *store.Tx) error { return tx.AuthorizeSpawn(room.ID, actorKind, actorID) }); err != nil {
-		spawnError(w, err)
+		spawnErrorFor(w, err, actorKind)
 		return
 	}
 	// Before anything is prepared for the agent (a worktree, a folder check): a name that is already in use is the commonest refusal.
 	// The check in the spawn transaction stays the arbiter when two requests race for the same name.
 	if req.Name != "" {
 		if err := s.Store.SlugInUse(r.Context(), room.ProjectID, req.Name); err != nil {
-			spawnError(w, err)
+			spawnErrorFor(w, err, actorKind)
 			return
 		}
 	}
@@ -1282,7 +1282,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	// A replay of an earlier request with the same key stored that request's result: the worktree made for this one is not recorded.
 	spawned = err == nil && !reused
 	if err != nil {
-		spawnError(w, err)
+		spawnErrorFor(w, err, actorKind)
 		return
 	}
 	if err = json.Unmarshal([]byte(result), &card); err != nil {
@@ -1428,6 +1428,20 @@ func (s *Server) enqueuePendingSpawns(ctx context.Context, machine *machineConn)
 		}
 	}
 	return nil
+}
+
+// spawnErrorFor maps a spawn-family error for one caller kind: "agent" (the agent toolbox, whose caller cannot see a holder outside its
+// project, so a name clash names the name alone, never the holder) or anything else (a person, who gets the detail). spawnError is the
+// person form the room route and the other callers use.
+func spawnErrorFor(w http.ResponseWriter, err error, actorKind string) {
+	if actorKind == "agent" {
+		var inUse *store.NameInUseError
+		if errors.As(err, &inUse) {
+			apiError(w, 409, "name_in_use", "this project already has an agent, person or role with that name, or a person has that login")
+			return
+		}
+	}
+	spawnError(w, err)
 }
 
 func spawnError(w http.ResponseWriter, err error) {

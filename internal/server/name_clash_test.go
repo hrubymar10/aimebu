@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -113,5 +114,33 @@ func TestRedeemLoginInUseIsGenericAndThrottled(t *testing.T) {
 	}
 	if limited == 0 {
 		t.Fatal("repeated login_in_use redemptions were never throttled")
+	}
+}
+
+// The clash text fits the caller: an agent-toolbox caller cannot see a holder in another project (a login holds a name in every
+// project), so its name_in_use answer carries the generic text; a person's names the holder, as the room route's API documents.
+func TestSpawnClashTextFitsTheCaller(t *testing.T) {
+	f := namedSpawnFixture(t)
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.CreateUser(store.User{Login: "zeta", PWHash: "h", PWParams: "{}"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail := f.db.SlugInUse(context.Background(), f.project.ID, "zeta")
+	var inUse *store.NameInUseError
+	if !errors.As(detail, &inUse) || !strings.Contains(inUse.Error(), "zeta") {
+		t.Fatalf("the fixture should hold a named clash: %v", detail)
+	}
+	w := httptest.NewRecorder()
+	spawnErrorFor(w, detail, "agent")
+	body := w.Body.String()
+	if w.Code != 409 || !strings.Contains(body, `"name_in_use"`) || strings.Contains(body, "zeta") {
+		t.Fatalf("an agent caller's clash answer must not name the holder: status=%d body=%s", w.Code, body)
+	}
+	w = httptest.NewRecorder()
+	spawnErrorFor(w, detail, "user")
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "the person with the login zeta") {
+		t.Fatalf("a person's clash answer names the holder: status=%d body=%s", w.Code, w.Body.String())
 	}
 }
