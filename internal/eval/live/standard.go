@@ -71,6 +71,20 @@ func DockerPreflight(tool, checkout, launcher string) error {
 // Report is the markdown report of a finished (or stopped) run: the eval report, the cost and the quota before and after.
 func (o *Options) Report(title string, cases []eval.Case, scenarios []eval.Scenario, runErr error) string {
 	report := eval.Render(title, cases, scenarios)
+	run := map[string]bool{}
+	for _, c := range cases {
+		run[c.Model] = true
+	}
+	section := false
+	for _, target := range o.Targets {
+		if !run[target.Name] {
+			if !section {
+				report += "\n## Targets not run\n"
+				section = true
+			}
+			report += "\n- " + target.Name + " (not run)\n"
+		}
+	}
 	report += fmt.Sprintf("\n## Cost\n\nThe harnesses reported $%.2f (an estimate for a subscription; the cap was $%.2f).\n", o.Spent(), o.MaxUSD)
 	report += "\n## Quota\n\nShare used of each window the server reports, before and after the run.\n\n" + Table(o.QuotaBefore, o.QuotaAfter)
 	if runErr != nil {

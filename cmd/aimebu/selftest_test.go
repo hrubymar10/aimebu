@@ -257,6 +257,20 @@ func TestSelfTestNoDockerLauncherFailsBeforeRun(t *testing.T) {
 	}
 }
 
+func TestSelfTestSummaryMarksUnstartedTargetWithoutExtraFailure(t *testing.T) {
+	caseOK := eval.Case{Model: "alpha", Scenario: "s01", Attempts: []eval.Attempt{{Correct: true}}}
+	targets := []live.Target{{Name: "alpha"}, {Name: "beta"}}
+	var out bytes.Buffer
+	passed := selfTestPrint(&out, targets, []eval.Case{caseOK}, nil)
+	if !passed || !strings.Contains(out.String(), "PASS alpha") || !strings.Contains(out.String(), "not run beta") || strings.Contains(out.String(), "FAIL beta") {
+		t.Fatalf("passed %v summary %q", passed, out.String())
+	}
+	report := (&live.Options{Targets: targets}).Report("Stopped", []eval.Case{caseOK}, nil, nil)
+	if !strings.Contains(report, "beta (not run)") {
+		t.Fatalf("report omitted unstarted target: %q", report)
+	}
+}
+
 func TestSelfTestParallelFlag(t *testing.T) {
 	s := newSelfTestServer(t, "alpha", "beta")
 	fake := &fakeRun{}

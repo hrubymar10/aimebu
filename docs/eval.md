@@ -272,7 +272,7 @@ Before asking to run or spending quota, self-test finds an existing local visibl
 qualifies. If none is shared, it exits 1 and lists each selected launcher with its visible roots. Pass `--scratch <folder>` for a folder all selected
 launchers can see, or use `--targets` to select fewer targets. A pre-existing `--scratch` folder is kept after the run.
 
-The terminal gets one block per target: PASS or FAIL (PASS when every case is correct after its repair, no harness failure), the correct rate on the
+The terminal gets one block per target: PASS or FAIL (PASS when every case is correct after its repair, no harness failure), or `not run` when a target never started because the run stopped early. The saved report lists unstarted targets too. An unstarted target adds no separate exit failure. The correct rate on the
 first try and after repairs, and the three most common errors. The full report, `report.md` and `results.json`, is in
 `<data root>/self-test/<UTC time>/` (the directory mode 0700, the files 0600), and the command ends with its path. The exit code is 0 when every target
 passed and 1 when one failed, the run stopped early, or the command could not start. The scratch checkouts are removed at the end; Claude's session

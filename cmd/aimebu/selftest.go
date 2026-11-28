@@ -529,6 +529,10 @@ func selfTestPrint(w io.Writer, targets []live.Target, cases []eval.Case, scenar
 	all := true
 	for _, t := range targets {
 		cs := byTarget[t.Name]
+		if len(cs) == 0 {
+			fmt.Fprintf(w, "  not run %s\n", t.Name)
+			continue
+		}
 		firstOK, lastOK := 0, 0
 		counts := map[string]int{}
 		for _, c := range cs {
@@ -547,7 +551,7 @@ func selfTestPrint(w io.Writer, targets []live.Target, cases []eval.Case, scenar
 				}
 			}
 		}
-		pass := len(cs) > 0 && lastOK == len(cs)
+		pass := lastOK == len(cs)
 		all = all && pass
 		verdict := "PASS"
 		if !pass {
@@ -560,9 +564,6 @@ func selfTestPrint(w io.Writer, targets []live.Target, cases []eval.Case, scenar
 			return 100 * float64(k) / float64(len(cs))
 		}
 		fmt.Fprintf(w, "  %s %s: correct on the first try %.0f%% (%d/%d), after repairs %.0f%% (%d/%d)\n", verdict, t.Name, rate(firstOK), firstOK, len(cs), rate(lastOK), lastOK, len(cs))
-		if len(cs) == 0 {
-			fmt.Fprintln(w, "      no case ran")
-		}
 		for _, e := range topErrors(counts, 3) {
 			fmt.Fprintf(w, "      %dx %s\n", e.count, e.text)
 		}
