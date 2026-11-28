@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/hrubymar10/aimebu/v2/internal/secretpattern"
 )
 
 // TestEnvironmentHelpMatchesSourceAndDocs keeps three things in step: the
@@ -98,4 +100,21 @@ func TestEnvironmentHelpMatchesSourceAndDocs(t *testing.T) {
 	if len(problems) > 0 {
 		t.Fatalf("environment variable drift:\n  %s", strings.Join(problems, "\n  "))
 	}
+}
+
+// The help for AIMEBU_COMMAND_ENV_PASS names every pattern the supervisor refuses, not a shorter list.
+func TestCommandEnvPassHelpListsEveryRefusedNamePattern(t *testing.T) {
+	for _, entry := range environment {
+		if len(entry.names) != 1 || entry.names[0] != "AIMEBU_COMMAND_ENV_PASS" {
+			continue
+		}
+		help := strings.Join(entry.help, " ")
+		for _, pattern := range secretpattern.SecretNamePatterns() {
+			if !strings.Contains(help, pattern) {
+				t.Errorf("help %q lacks the refused pattern %s", help, pattern)
+			}
+		}
+		return
+	}
+	t.Fatal("AIMEBU_COMMAND_ENV_PASS is not in the environment help")
 }

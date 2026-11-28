@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/hrubymar10/aimebu/v2/internal/secretpattern"
 )
 
 // envVar documents environment variables for `aimebu help`. Every variable the
@@ -88,6 +90,9 @@ var environment = []envVar{
 	{[]string{"AIMEBU_BASE_DRIFT_MIN"}, []string{
 		"Commits a room worktree must be behind its base ref before the turn context says so",
 		"(default 5, 0 turns it off)"}},
+	{[]string{"AIMEBU_COMMAND_ENV_PASS"}, []string{
+		"Supervisor: comma-separated names of extra environment variables a native run_command may inherit (it gets a",
+		"fixed allowlist otherwise); a name that says it holds a secret (" + strings.Join(secretpattern.SecretNamePatterns(), ", ") + ") is refused"}},
 	{[]string{"AIMEBU_TURN_IDLE", "AIMEBU_TURN_MAX"}, []string{
 		"Supervisor stall deadlines per turn: silence with no tool running (default",
 		"30m) and the wall-clock cap (default 90m) (Go durations, 0 disables)"}},
