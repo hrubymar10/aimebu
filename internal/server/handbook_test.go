@@ -209,8 +209,13 @@ func TestHandbookLineLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !view.HasMore || view.NextOffset == nil || *view.NextOffset != 2 || !strings.Contains(view.Continue, "exceeds the answer cap") {
+	if resp.StatusCode != 200 || !view.HasMore || view.NextOffset == nil || *view.NextOffset != 2 {
 		t.Fatalf("legacy line: status=%d view=%+v", resp.StatusCode, view)
+	}
+	for _, want := range []string{"exceeds the answer cap", "Line 1 of section timeline", "16384 bytes", "user API", "replacing the section"} {
+		if !strings.Contains(view.Continue, want) {
+			t.Fatalf("legacy line notice lacks %q: %q", want, view.Continue)
+		}
 	}
 }
 

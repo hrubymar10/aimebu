@@ -151,7 +151,12 @@ func handbookReadView(doc store.Handbook, limited bool, query url.Values) (handb
 				if index || (grep == "" && section != "") {
 					continuation = "Call handbook_get with section=" + line.Section + " and offset=" + strconv.Itoa(next) + " to continue."
 				}
-				out.Continue = "One line exceeds the answer cap; continue after it. " + continuation
+				// A legacy line the 8 KiB update limit would refuse today can
+				// still sit in a stored section. Name it and point at the two
+				// ways to deal with it: a person reads the section whole
+				// through the user API, or the lead replaces it.
+				out.Continue = "Line " + strconv.Itoa(line.Line) + " of section " + line.Section + " (" + strconv.Itoa(len(line.Text)) +
+					" bytes) exceeds the answer cap and is skipped; a person can read the full section through the user API, or the lead can clear it by replacing the section with shorter lines. " + continuation
 			} else {
 				out.Continue = continuation
 			}
