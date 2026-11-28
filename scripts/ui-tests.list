@@ -14,6 +14,7 @@ node scripts/test-macros-page.cjs
 node scripts/test-roles-page.cjs
 node scripts/test-general-page.cjs
 node scripts/test-notifications-page.cjs
+node scripts/test-account-page.cjs
 node scripts/test-usages-page.cjs
 node scripts/test-usages-view-page.cjs
 node scripts/test-usages-extras-page.cjs

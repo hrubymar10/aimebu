@@ -17,6 +17,8 @@ export const CATEGORIES = [
   { id: 'appearance', section: 'personal', title: 'Appearance', icon: 'palette', page: 'general', blocks: ['settings-appearance'], description: 'Theme and the room list preview' },
   { id: 'chat', section: 'personal', title: 'Chat', icon: 'message', page: 'general', blocks: ['chat-preferences'], description: 'System events, the debug inspector and quick reactions' },
   { id: 'notifications', section: 'personal', title: 'Notifications', icon: 'bell', page: 'notifications', description: 'Sound and browser notifications for the inbox and chat' },
+  { id: 'account', section: 'personal', title: 'Account', icon: 'shield', page: 'account', description: 'Your password, and where you are signed in',
+    subs: [{ id: 'password', title: 'Password', anchor: 'account-current-password' }, { id: 'sessions', title: 'Sessions', anchor: 'account-sessions' }] },
   { id: 'users', section: 'server', title: 'Users & invites', icon: 'users', page: 'users', description: 'Who has access to a project and the invitations' },
   { id: 'usages', section: 'server', title: 'Accounts & usage', icon: 'chart', page: 'usages', description: 'Tool accounts, usage limits and automatic switching',
     subs: [{ id: 'refresh', title: 'Refresh and alerts', anchor: 'usage-refresh-interval' }, { id: 'daily-limits', title: 'Daily limits per project', anchor: 'default-cost-cap' }] },
@@ -45,6 +47,8 @@ export const SETTINGS = [
   { anchor: 'notification-muted', category: 'notifications', group: 'Sound and alerts', name: 'Mute inbox sound', description: 'A chime for new inbox items and messages that address you.', keywords: ['sound', 'chime', 'audio', 'mute', 'silent'] },
   { anchor: 'notification-permission', category: 'notifications', group: 'Sound and alerts', name: 'Browser notifications', description: 'Operating-system notifications for new inbox items while the tab is in the background.', keywords: ['desktop', 'push', 'permission', 'os'] },
   { anchor: 'notification-text', category: 'notifications', group: 'Sound and alerts', name: 'Show message text in notifications', description: 'Put the start of a chat message in the notification.', keywords: ['privacy', 'lock screen', 'preview'] },
+  { anchor: 'account-current-password', category: 'account', group: 'Password', name: 'Change password', description: 'Give your current password and a new one; your other sessions are signed out.', keywords: ['password', 'credentials', 'security', 'change'] },
+  { anchor: 'account-sessions', category: 'account', group: 'Sessions', name: 'Sessions', description: 'Where you are signed in; sign one out, or all the others.', keywords: ['devices', 'sign out', 'log out', 'logout', 'revoke', 'browsers'] },
   { anchor: 'users-project', category: 'users', group: 'People and project access', name: 'Project', description: 'The project whose members and invitations are shown.', keywords: ['members', 'access', 'people'] },
   { anchor: 'users-invite-role', category: 'users', group: 'Invitation', name: 'Invite as', description: 'The access an invited person gets: viewer, operator or owner.', keywords: ['invite', 'invitation', 'link', 'viewer', 'operator', 'owner', 'admin', 'accounts'] },
   { anchor: 'usage-warmup-mode', category: 'usages', group: 'Accounts', name: 'Warm idle Claude and Codex accounts', description: 'Start a five-hour session window for eligible inactive profiles.', keywords: ['warm', 'session window', 'profile'] },
@@ -100,7 +104,7 @@ export const SETTINGS = [
 
 // Settings.open(section) took one of the ten page names; they keep working and land on the category that now holds the page.
 export const ALIASES = {
-  general: 'personal/appearance', usages: 'server/usages', notifications: 'personal/notifications', telemetry: 'server/telemetry', roles: 'agents/roles',
+  general: 'personal/appearance', usages: 'server/usages', notifications: 'personal/notifications', telemetry: 'server/telemetry', account: 'personal/account', roles: 'agents/roles',
   users: 'server/users', prompts: 'agents/prompts', macros: 'agents/macros', machines: 'agents/machines', harnesses: 'agents/harnesses',
 };
 

@@ -1093,7 +1093,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 @media (max-width: 700px) {
   :is(#settings-dialog, #room-info-dialog) .settings-nav-chevron { display: inline-block; }
   :is(#settings-dialog, #room-info-dialog)[data-view="list"] .settings-nav { gap: var(--space-3); }
-  .settings-nav-section { gap: 0; margin: 0 0 var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--bg-primary); }
+  .settings-nav-section { flex-shrink: 0; gap: 0; margin: 0 0 var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--bg-primary); }
   .settings-nav-section > .settings-nav-title { padding: var(--space-5) 14px var(--space-3); background: transparent; }
   :is(#settings-dialog, #room-info-dialog)[data-view="list"] .settings-nav-section .settings-nav-item { border-radius: 0; border-top: 1px solid var(--border); }
   :is(#settings-dialog, #room-info-dialog) .settings-nav-group-title { margin-top: 0; }
@@ -1182,4 +1182,12 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 [data-theme^="high-contrast"] .context-menu-caption { color: var(--text-secondary); }
 
 .agent-state[data-unseen="true"] .agent-state-label { font-weight: 700; }
+
+/* Settings -> Personal -> Account: one row per session, the device first and its address and times under it. */
+.account-session-list { list-style: none; margin: 0; padding: 0 var(--space-7); }
+.account-session { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+.account-session-device { grid-column: 1; font-weight: 600; }
+.account-session .settings-desc { grid-column: 1; }
+.account-session .btn { grid-column: 2; grid-row: 1 / span 2; }
+.account-session-current { font-weight: 600; font-size: 0.85em; margin-left: 6px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border); }
 }

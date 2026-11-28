@@ -3653,7 +3653,7 @@ async function main() {
         await showList();
         // The owner's full nav in both groups; on a phone the captions are gone but the gap before Machines stays.
         const nav = await settingsNav(settingsPage);
-        assert.deepEqual(nav.items, ['SETTINGS', 'PERSONAL', 'appearance', 'chat', 'notifications', 'SERVER', 'users', 'usages', 'telemetry', 'storage', 'backup', 'AGENTS', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'], `Settings nav order at ${width}px`);
+        assert.deepEqual(nav.items, ['SETTINGS', 'PERSONAL', 'appearance', 'chat', 'notifications', 'account', 'SERVER', 'users', 'usages', 'telemetry', 'storage', 'backup', 'AGENTS', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'], `Settings nav order at ${width}px`);
         assert.ok(!nav.focusable && nav.gap >= nav.tabGap + 14, `the AGENTS group is set apart at ${width}px: ${JSON.stringify(nav)}`);
         for (const tab of tabs) {
           await showList();
@@ -7679,7 +7679,7 @@ async function main() {
     // A viewer's nav keeps the personal categories, the ones every account had in General and Telemetry, and Agent isolation (read-only); the instance's Agents are gone.
     const viewerNav = await settingsNav(invitedPage);
     assert.deepEqual(viewerNav.items.filter(item => item === item.toUpperCase()), ['SETTINGS', 'PERSONAL', 'SERVER', 'AGENTS'], `a viewer's Settings sections: ${JSON.stringify(viewerNav)}`);
-    assert.deepEqual(viewerNav.items.filter(item => item !== item.toUpperCase() && !['users'].includes(item)), ['appearance', 'chat', 'notifications', 'telemetry', 'storage', 'isolation'], `a viewer's Settings categories: ${JSON.stringify(viewerNav)}`);
+    assert.deepEqual(viewerNav.items.filter(item => item !== item.toUpperCase() && !['users'].includes(item)), ['appearance', 'chat', 'notifications', 'account', 'telemetry', 'storage', 'isolation'], `a viewer's Settings categories: ${JSON.stringify(viewerNav)}`);
     await domClick(invitedPage, '#settings-close');
     // A viewer sees the home room's Project section with the same locks the owner's form has.
     {

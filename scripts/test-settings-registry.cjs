@@ -102,7 +102,7 @@ assert.equal(api.settingPath(SETTINGS.find(setting => setting.anchor === 'prompt
 // Rights: today's rules, per category.
 const shownFor = rights => plain(CATEGORIES.filter(category => !tabHidden(api.categoryRights(category), { owner: false, admin: false, usagesHidden: false, users: 'shown', ...rights })).map(category => category.id));
 assert.equal(shownFor({ owner: true }).length, CATEGORIES.length, 'the owner sees every category');
-assert.deepEqual(shownFor({ usagesHidden: true }), ['appearance', 'chat', 'notifications', 'users', 'telemetry', 'storage', 'isolation'], 'anyone else keeps their own settings, Users (once the access check allows) and what the General page always showed');
+assert.deepEqual(shownFor({ usagesHidden: true }), ['appearance', 'chat', 'notifications', 'account', 'users', 'telemetry', 'storage', 'isolation'], 'anyone else keeps their own settings, Users (once the access check allows) and what the General page always showed');
 assert.equal(shownFor({ admin: true, usagesHidden: true }).includes('usages'), false, 'a refused usage read takes Accounts & usage away');
 assert.equal(shownFor({ admin: true }).includes('backup'), true, 'an admin exports the backup');
 console.log('settings registry tests passed');
