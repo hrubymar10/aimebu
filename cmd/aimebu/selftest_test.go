@@ -30,6 +30,7 @@ const selfTestUsages = `{"providers":[{"provider_name":"claude-code","profiles":
 type selfTestServer struct {
 	root    string
 	scratch string
+	roots   map[string][]string
 	usages  json.RawMessage
 	skipped []protocol.DoctorSelfTestSkipped
 	hits    atomic.Int32
@@ -53,6 +54,11 @@ func newSelfTestServer(t *testing.T, targets ...string) *selfTestServer {
 			return
 		}
 		doc := doc
+		for i := range doc.Launchers {
+			if roots, ok := s.roots[doc.Launchers[i].Name]; ok {
+				doc.Launchers[i].VisibleRoots = roots
+			}
+		}
 		doc.Usages = s.usages
 		doc.Skipped = s.skipped
 		_ = json.NewEncoder(w).Encode(doc)
@@ -244,6 +250,43 @@ func TestSelfTestFindsNestedSharedVisibleRoot(t *testing.T) {
 	got, err := selfTestScratch("", targets, rows)
 	if err != nil || got != filepath.Join(nested, "aimebu-self-test") {
 		t.Fatalf("scratch=%q err=%v", got, err)
+	}
+}
+
+func TestSelfTestUsesNestedSharedRootAndCleansIt(t *testing.T) {
+	s := newSelfTestServer(t, "outer", "inner")
+	root := t.TempDir()
+	nested := filepath.Join(root, "project")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.roots = map[string][]string{"outer": {root}, "inner": {nested}}
+	fake := &fakeRun{}
+	fake.install(t)
+	code, stdout, stderr := runSelfTest(t, "", "--yes")
+	scratch := filepath.Join(nested, "aimebu-self-test")
+	if code != 0 || stderr != "" || fake.calls != 1 || fake.options.ScratchDir != scratch || !strings.Contains(stdout, scratch) {
+		t.Fatalf("code %d calls %d scratch %q stdout %q stderr %q", code, fake.calls, fake.options.ScratchDir, stdout, stderr)
+	}
+	if _, err := os.Lstat(scratch); !os.IsNotExist(err) {
+		t.Fatalf("created scratch folder remains: %v", err)
+	}
+}
+
+func TestSelfTestDisjointRootsNameLaunchersBeforeRun(t *testing.T) {
+	s := newSelfTestServer(t, "alpha", "beta")
+	first, second := t.TempDir(), t.TempDir()
+	s.roots = map[string][]string{"alpha": {first}, "beta": {second}}
+	fake := &fakeRun{}
+	fake.install(t)
+	code, stdout, stderr := runSelfTest(t, "", "--yes")
+	for _, want := range []string{"alpha", first, "beta", second, "no folder is shared", "--scratch", "select fewer targets"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q: %s", want, stderr)
+		}
+	}
+	if code != 1 || fake.calls != 0 || strings.Contains(stdout, "Report:") {
+		t.Fatalf("code %d calls %d stdout %q stderr %q", code, fake.calls, stdout, stderr)
 	}
 }
 

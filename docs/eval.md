@@ -258,6 +258,10 @@ refuses (exit 1) and runs nothing. A server with no usage snapshot, or without a
 | `--scratch DIR` | the folder for the run's checkouts; default: `aimebu-self-test` in a visible root every chosen launcher mounts, including nested roots |
 | `--visible-host HOST` | container-visible address of this host for the MCP stand-in; defaults to the selected launchers' common `agent_server_url` host, then `host.docker.internal` |
 
+Before asking to run or spending quota, self-test finds an existing local visible root shared by every selected launcher. A root inside another root
+qualifies. If none is shared, it exits 1 and lists each selected launcher with its visible roots. Pass `--scratch <folder>` for a folder all selected
+launchers can see, or use `--targets` to select fewer targets. A pre-existing `--scratch` folder is kept after the run.
+
 The terminal gets one block per target: PASS or FAIL (PASS when every case is correct after its repair, no harness failure), the correct rate on the
 first try and after repairs, and the three most common errors. The full report, `report.md` and `results.json`, is in
 `<data root>/self-test/<UTC time>/` (the directory mode 0700, the files 0600), and the command ends with its path. The exit code is 0 when every target

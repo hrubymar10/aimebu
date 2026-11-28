@@ -364,7 +364,23 @@ func selfTestScratch(flagValue string, targets []live.Target, rows []protocol.La
 			return filepath.Join(root, "aimebu-self-test"), nil
 		}
 	}
-	return "", errors.New("the chosen launchers have no folder in common that exists on this machine (their visible roots); pass --scratch with a folder they all mount")
+	var detail strings.Builder
+	detail.WriteString("no folder is shared by the selected launchers on this machine; their visible roots are:\n")
+	seen := map[string]bool{}
+	for _, t := range targets {
+		if seen[t.LauncherID] {
+			continue
+		}
+		seen[t.LauncherID] = true
+		row := byID[t.LauncherID]
+		roots := strings.Join(row.VisibleRoots, ", ")
+		if roots == "" {
+			roots = "(none)"
+		}
+		fmt.Fprintf(&detail, "  %s/%s: %s\n", row.Tool, row.Name, roots)
+	}
+	detail.WriteString("Pass --scratch <folder> with a folder all selected launchers can see, or select fewer targets with --targets.")
+	return "", errors.New(detail.String())
 }
 
 // rootsHold says one of the roots is path or a parent of it.
