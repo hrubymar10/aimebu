@@ -133,6 +133,33 @@ func TestContainerIdentityRequiresMatchingSessionEndEvidence(t *testing.T) {
 	}
 }
 
+// A launcher that died between its record and the newline still reports: the record is the line, and the scanner keeps a final line that
+// EOF ends (container.go:82 keeps counting it, container.go:92 trusts it).
+func TestContainerIdentityAcceptsFDReportWithoutTrailingNewline(t *testing.T) {
+	identity := &ContainerIdentity{}
+	identity.EnableEndReport()
+	token := testContainerID + ":42-7-99"
+	var out strings.Builder
+	filter := identity.Filter(&out)
+	_, _ = filter.Write([]byte(DockerExecIDPrefix + token + "\n"))
+	_ = filter.Close()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { identity.ReadEndReport(read); close(done) }()
+	_, _ = write.WriteString(DockerSessionEndPrefix + token + " stopped")
+	_ = write.Close()
+	<-done
+	if !identity.EndConfirmed() {
+		t.Fatal("a report whose line has no trailing newline must still confirm")
+	}
+	if identity.Token() != token {
+		t.Fatalf("token=%q", identity.Token())
+	}
+}
+
 func TestContainerIdentityAcceptsFDReportBeforeStderrIdentity(t *testing.T) {
 	identity := &ContainerIdentity{}
 	identity.EnableEndReport()
