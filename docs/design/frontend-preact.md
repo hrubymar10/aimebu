@@ -194,7 +194,7 @@ Every migrated page follows the same lifecycle, so the settings shell (and later
   nothing; an invitation for the chosen project and role, with the local-address hint; a person who is not an admin seeing only the
   projects they own; two access checks answered out of order; and a destroy while a read or an invite is held sending nothing more) and
   `scripts/test-users-model.cjs` (the pure rules, in `make test-web`).
-- **Dialogs** share one modal look (v1's modal pane, in `web/v2-only.css`) and one dismissal rule (`web/js/backdrop-close.js`): a click on the backdrop
+- **Dialogs** share one modal look (v1's modal pane, in `web/css/components-extra.css`) and one dismissal rule (`web/js/backdrop-close.js`): a click on the backdrop
   of a modal dialog (a press and a release both on the dialog element, outside its content or its `.settings-pane`) dismisses it like Escape, by
   sending the same cancelable `cancel` event, so a `cancel` listener can veto it. `make test-ui` runs `scripts/test-backdrop-page.cjs` for it.
 - `make test-ui` also runs `scripts/test-machines-page.cjs` (Settings → Machines and its pairing dialog with requests held or answered by
@@ -306,7 +306,7 @@ same change (section 5); the experiment, default-flip and removal steps describe
 - Files: `web/vendor/preact/`, `web/index.html`, `web/js/ui.js`, `web/js/components/`, `web/js/hooks/` (`use-alive.js`, `use-dirty.js`),
   `web/js/pages/harnesses/` (`page.js` the shell adapter, `harnesses-page.js`, `use-harnesses.js` the page's data and
   late-answer guards, `card.js`, `models.js`, `add-harness-form.js`, `detect-panel.js`, `detection-details.js`, `activity.js`, `model.js`, `id-prefix.js`, and for layout C and role defaults `master-list.js`, `role-panel.js`, `role-switch.js`), `web/js/settings.js` (uses the
-  adapter), `web/js/ui-variant.js` (`ACTIVE`), `web/theme-v1.css` (a two-option pill was 33 px wide between 521 and 700 px,
+  adapter), `web/js/ui-variant.js` (`ACTIVE`), `web/css/components-app.css` (a two-option pill was 33 px wide between 521 and 700 px,
   under the 40 px tap target; it is 40 px now), `internal/server/static_assets.go`, `.air.toml`, tests and docs.
 - It first ran as the `preact-harnesses` experiment; the legacy `web/js/harness-settings.js`, the switch and the experiment are removed,
   and the onboarding step embeds the page.

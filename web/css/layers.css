@@ -1,0 +1,6 @@
+/* The cascade layers of the web UI, lowest first. This file loads first and only names the order; every other stylesheet puts all of its rules
+   in one of these layers, so what wins is decided by the layer before specificity and source order. See CONTRIBUTING.md (UI conventions). */
+@layer reset, tokens, base, layout, components, themes, utilities;
+/* Sub-layers keep the order the stylesheets had before they were layered (a layer's own rules beat its sub-layers, so each part lives in a named one). */
+@layer base.legacy, base.scoped, base.document;
+@layer components.v1, components.app;

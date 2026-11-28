@@ -76,11 +76,11 @@ for (const entry of known) {
   assert.ok(drawn.includes(entry) || templates.some(matcher => matcher.test(entry)) || (literal && allSource.includes(literal)), `registry entry "${entry}" is not drawn by any page`);
 }
 
-// The General page is shared by several categories: v2-only.css hides the blocks a category does not show, one rule per category, naming its blocks.
-const css = fs.readFileSync(path.join(__dirname, '..', 'web', 'v2-only.css'), 'utf8');
+// The General page is shared by several categories: components-extra.css hides the blocks a category does not show, one rule per category, naming its blocks.
+const css = fs.readFileSync(path.join(__dirname, '..', 'web', 'css', 'components-extra.css'), 'utf8');
 for (const category of CATEGORIES.filter(item => item.blocks)) {
   const rule = css.split('\n').find(line => line.includes(`#settings-general[data-cat="${category.id}"]`));
-  assert.ok(rule, `v2-only.css hides the other blocks of the General page for ${category.id}`);
+  assert.ok(rule, `components-extra.css hides the other blocks of the General page for ${category.id}`);
   for (const block of category.blocks) assert.ok(rule.includes(`#${block}`), `...and keeps ${block} for ${category.id}`);
 }
 

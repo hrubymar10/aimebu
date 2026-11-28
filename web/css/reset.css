@@ -1,0 +1,4 @@
+/* reset: what every element starts from. */
+@layer reset {
+*{box-sizing:border-box}
+}

@@ -1,0 +1,54 @@
+/* tokens: the custom properties of the default (dark) theme: palette, type, radius, motion, panel sizes. Themes override these and nothing else. */
+@layer tokens {
+/* ── Reset & Base ─────────────────────────────────────────────── */
+
+:root {
+  --bg-primary: #0d1117;
+  --bg-secondary: #161b22;
+  --bg-tertiary: #1c2128;
+  --bg-hover: #1f262e;
+  --border: #30363d;
+  --border-hover: #484f58;
+  --text-primary: #c9d1d9;
+  --text-secondary: #8b949e;
+  --text-muted: #6e7681;
+  --accent: #58a6ff;
+  --accent-hover: #79c0ff;
+  --accent-dim: rgba(88, 166, 255, 0.1);
+  --accent-border: rgba(88, 166, 255, 0.2);
+  --green: #238636;
+  --green-hover: #2ea043;
+  --green-text: #3fb950;
+  --red: #f85149;
+  --red-bg: #da3633;
+  --red-dim: rgba(248, 81, 73, 0.1);
+  --orange: #d29922;
+  --purple: #bc8cff;
+  --purple-dim: rgba(188, 140, 255, 0.1);
+  --purple-border: rgba(188, 140, 255, 0.2);
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'SFMono-Regular', 'Cascadia Code', 'Fira Code', Consolas, 'Liberation Mono', Menlo, monospace;
+  --radius: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --transition: 150ms ease;
+  --sidebar-left-w: 240px;
+  --sidebar-right-w: 260px;
+}/* V1 palette and panel treatment, adapted to the v2 room and inbox DOM. */
+:root {
+  color-scheme: dark;
+  /* Tokens v1 does not have (its palette, with its hover and dim colours, comes from v1.css). */
+  --button-text: #ffffff; --overlay-shadow: #0005; --warning: #d5a14a; --red-halo: #f8514929; --green-halo: #3fb95029; --scrim: #000a; --scrim-strong: #000b; --scrim-soft: #0009; --usage-codex: #5bbac4; --usage-claude: #db8b70; --usage-copilot: #a970ff; --usage-ollama: #9a9a9a;
+}
+/* Room settings wears v1's settings pane (v1's .room-settings-pane): full height, 560px (620px in the home room, which carries the project form), side
+   borders, a sticky title bar with the close button at its end. The header and the close button are in index.html; the sections below them are the
+   room's own. */
+/* The height of the top bar: 53px, and 43px on a desktop (a window over 700px wide that is not a touch screen; v2-only.css draws the bar). The layouts that start under it read it. */
+:root { --topbar-h: 53px; }
+
+/* The thread panel shows the conversation as `tree` prints it: the rows come depth first (the list does that, see ThreadList) with the connectors drawn in a gutter on the left,
+   one cell per level: a vertical line where the ancestor has replies still to come, a tee or an elbow for the row's own. The lines run from the row's top, through the gap to
+   the next row, and the connector's horizontal arm sits at the height of the sender line. A level is --tree-step wide (narrower on a phone), and at most six are drawn; a deeper
+   row says which message it answers instead (the parent's quote is left out: the tree says it). Own rows keep the gutter on the left too, so a line goes on through them. */
+:root { --tree-step: 18px; --tree-y: 11px; --tree-gap: 2px; --tree-line: color-mix(in srgb, var(--text-muted) 55%, transparent); }
+}

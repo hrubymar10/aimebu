@@ -49,7 +49,7 @@ function MoreButton({ chat, message, thread }) {
   return html`<${IconButton} name="more" label="More actions" className="message-more" aria-haspopup="menu" aria-expanded=${String(open)} buttonRef=${button} onClick=${show} />`;
 }
 
-// Touch: a tap on a message selects it and shows its actions (the .actions-open class, see theme-v1.css); a tap on another message, on
+// Touch: a tap on a message selects it and shows its actions (the .actions-open class, see components-app.css); a tap on another message, on
 // empty space or Escape hides them. Taps on links, mentions, buttons (reactions, the actions themselves, attachments, copy) and
 // while text is selected do nothing here, and a tap on a button in another message only hides the open one.
 const TAPPABLE = 'button, a, summary, details, input, textarea, select, label, .mention, [role=button], [role=menu]';

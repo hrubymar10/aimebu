@@ -21,7 +21,7 @@ export class SettingsShell {
       dialog.dataset.section = current;
       dialog.dataset.category = this.store.category.value;
       onCategory?.(this.store.registry.categoryById(this.store.category.value), this.store);
-      dialog.dataset.view = this.store.view.value; // a phone shows the list of categories or one category (see v2-only.css)
+      dialog.dataset.view = this.store.view.value; // a phone shows the list of categories or one category (see components-extra.css)
       for (const [key, element] of Object.entries(sections)) {
         element.hidden = key !== current; element.classList.toggle('active', key === current);
         if (key === 'general') element.dataset.cat = this.store.category.value; // the General page's blocks are shared by several categories

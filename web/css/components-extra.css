@@ -1,3 +1,5 @@
+/* components, what v1 never had: floating message toolbar, the rich composer, the team flow, and so on. Same sub-layer as components-app.css, loaded after it. */
+@layer components.app {
 /* Things v1 never had. Written with v1's tokens and patterns; loads after v1.css. */
 
 /* Visual plans: Mermaid diagrams, the folder marker, the prototype tabs, and Markdown inside a block */
@@ -458,10 +460,6 @@ label > :is(.settings-text-input, .settings-select) { display: block; margin-top
 
 /* The settings and onboarding rule that gives a harness card 10px of margin (one id selector) beat the split's own "margin: 0", so the card started lower than the list beside it. */
 :is(#settings-dialog, #onboarding-harnesses) .harness-split .machine-harness { margin: 0; }
-
-/* High contrast keeps full opacity, so the off state is the theme's own muted text colour (v1's --text-muted) instead of the theme's colours: text, icons and borders alike (no accent, no cyan
-   outline, no stripe at the edge); the dashed edge and the disabled controls carry the rest. */
-:root[data-theme^="high-contrast"] { --telemetry-off: var(--text-muted); --telemetry-off-line: var(--text-muted); }
 :root[data-theme^="high-contrast"] .telemetry-muted { opacity: 1; }
 :root[data-theme^="high-contrast"] #settings-telemetry .telemetry-muted :is(.settings-label, .settings-desc, dt, dd, input, button, button.btn-primary):disabled, :root[data-theme^="high-contrast"] #settings-telemetry .telemetry-muted :is(.settings-label, .settings-desc, dt, dd) { color: var(--telemetry-off); }
 :root[data-theme^="high-contrast"] #settings-telemetry .telemetry-muted :is(input, button):disabled { background: var(--bg-primary); border-color: var(--telemetry-off-line); }
@@ -754,11 +752,6 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 .folder-suggestions[hidden] { display: none; }
 .folder-suggestions [role="option"] { padding: 6px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .folder-suggestions [role="option"]:is(:hover, [aria-selected="true"]) { background: var(--bg-tertiary); }
-
-/* A plain .btn in the high-contrast themes: the tertiary fill with the outline and the primary text, the accent outline on hover and focus, and a disabled one is the same
-   button dimmed (as v1 dims a disabled control). The chips, the Review in Inbox control and the Memory viewer's own buttons keep their own looks, and so do the primary,
-   danger and icon buttons. */
-:root[data-theme^="high-contrast"] { --hc-btn-field: var(--bg-tertiary); }
 :root:root[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .agent-recovery, .proposed-answer-btn, .open-questions-open) { background: var(--hc-btn-field); color: var(--text-primary); border: 1px solid var(--border); }
 :root:root[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .agent-recovery, .proposed-answer-btn, .open-questions-open):is(:hover, :focus-visible):not(:disabled) { background: var(--accent-dim); border-color: var(--accent); color: var(--text-primary); }
 :root:root[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .agent-recovery, .proposed-answer-btn, .open-questions-open):disabled { background: var(--hc-btn-field); color: var(--text-primary); border: 1px solid var(--border); opacity: .5; }
@@ -771,12 +764,6 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 .thread-root-pin { position: absolute; left: 0; right: 0; z-index: 2; box-sizing: border-box; display: block; width: auto; margin: 0; padding: 6px 16px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: var(--bg-secondary); color: var(--text-secondary); font: inherit; font-size: 12px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .thread-root-pin[hidden] { display: none; }
 .thread-root-pin:hover, .thread-root-pin:focus-visible { color: var(--accent); outline: none; }
-
-/* The thread panel shows the conversation as `tree` prints it: the rows come depth first (the list does that, see ThreadList) with the connectors drawn in a gutter on the left,
-   one cell per level: a vertical line where the ancestor has replies still to come, a tee or an elbow for the row's own. The lines run from the row's top, through the gap to
-   the next row, and the connector's horizontal arm sits at the height of the sender line. A level is --tree-step wide (narrower on a phone), and at most six are drawn; a deeper
-   row says which message it answers instead (the parent's quote is left out: the tree says it). Own rows keep the gutter on the left too, so a line goes on through them. */
-:root { --tree-step: 18px; --tree-y: 11px; --tree-gap: 2px; --tree-line: color-mix(in srgb, var(--text-muted) 55%, transparent); }
 @media (max-width: 700px) { :root { --tree-step: 11px; } }
 .thread-entry { position: relative; margin-left: 0; margin-right: 0; padding-left: calc(var(--tree-levels, 0) * var(--tree-step)); }
 .thread-entry .quote { display: none; }
@@ -1195,3 +1182,4 @@ input[type="file"] { color: var(--text-secondary); font-size: 12px; }
 [data-theme^="high-contrast"] .context-menu-caption { color: var(--text-secondary); }
 
 .agent-state[data-unseen="true"] .agent-state-label { font-weight: 700; }
+}

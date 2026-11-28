@@ -17,7 +17,7 @@ export const GRIP_HOLD_MS = 3000;
 // The window width from which the thread panel sits beside the members column (below that it takes the column's place).
 const THREAD_BESIDE = 1280;
 const PHONE = '(max-width: 700px)';
-// The panels' gaps (theme-v1.css, --gap): one at each side of the window, and one between neighbouring panels.
+// The panels' gaps (components-app.css, --gap): one at each side of the window, and one between neighbouring panels.
 const GAP = 6;
 
 export class ColumnResize {

@@ -1,35 +1,5 @@
-/* V1 palette and panel treatment, adapted to the v2 room and inbox DOM. */
-:root {
-  color-scheme: dark;
-  /* Tokens v1 does not have (its palette, with its hover and dim colours, comes from v1.css). */
-  --button-text: #ffffff; --overlay-shadow: #0005; --warning: #d5a14a; --red-halo: #f8514929; --green-halo: #3fb95029; --scrim: #000a; --scrim-strong: #000b; --scrim-soft: #0009; --usage-codex: #5bbac4; --usage-claude: #db8b70; --usage-copilot: #a970ff; --usage-ollama: #9a9a9a;
-}
-
-html { font-size: 14px; }
-body { background: var(--bg-primary); color: var(--text-primary); font: 14px/1.5 var(--font-sans); }
-/* The generic element and button look is v2's base, below v1: v1's class rules (.btn, .btn-icon, .msg-input...) win over it, and what v1 does not set
-   (a background, a hover, a focus ring) still comes from here. */
-@layer v2-base {
-button, input, textarea, select { font: inherit; }
-/* Buttons. v1's .btn, .btn-sm, .btn-icon, .btn-primary and .btn-danger are in v1.css (a cascade layer under this file). TRANSITIONAL: v2's one button
-   system below still styles every <button> (v1 styles only those classes, and leaves a plain .btn without a background, a hover or a focus ring), and
-   most v2 areas depend on it. It goes area by area as they move to v1's rules; the fixes v1 needs (a real background, hover, focus ring) then go in
-   v2-only.css. */
-/* One button system. .btn is a text button, .btn-icon a square for an icon; both are outlined and share one hover (the border and the
-   icon or text go to the primary text colour, the fill stays), one focus ring and one disabled look. .btn-primary and .btn-danger are
-   the only variants. .row-btn is a button that is a row, tab or chip inside a list, nav or message; it is quiet until hovered and
-   its place supplies the layout. Any other button falls back to the .btn look, but none should: the audits check it. */
-button:not(.row-btn) { padding: 6px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-tertiary); color: var(--text-secondary); font-size: 12px; font-weight: 500; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
-button:not(.row-btn):hover:not(:disabled), button:not(.row-btn):focus-visible { color: var(--text-primary); border-color: var(--text-primary); background: var(--bg-tertiary); filter: none; }
-button:disabled { opacity: .5; cursor: default; }
-.row-btn { padding: 6px 14px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: 12px; font-weight: 500; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
-.row-btn:hover:not(:disabled), .row-btn:focus-visible { background: var(--bg-hover); border-color: var(--border-hover); color: var(--text-primary); }
-.error { color: var(--red); }
-::placeholder { color: var(--text-muted); opacity: 1; }
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: var(--border-hover); }
-}
+/* components, v2's rules over v1's: the room, inbox and settings areas, written against v1's tokens and patterns, and the high-contrast restyles. Beats components-v1.css. */
+@layer components.app {
 /* v1's reset (* { margin: 0; padding: 0; box-sizing: border-box }), applied only inside the areas that have moved to v1's classes (the send bar, the room rows and the top bar's left side so far): their rules were written
    for it, and v2's base (the layer above) gives buttons and inputs a padding and a font they would otherwise inherit. An area is added when it moves over. */
 /* Not in the layer, because v1 has a rule of the same weight or heavier for each of these and a layered rule loses to it: what must stay v2's.
@@ -46,9 +16,6 @@ button.btn-danger { background: var(--bg-primary); border-color: var(--red); col
 button.btn-danger:hover:not(:disabled), button.btn-danger:focus-visible { background: var(--red); border-color: var(--red); color: var(--bg-primary); }
 /* Not in the layer: v1 sets `outline: none` on .btn and .msg-input and has no focus ring; a visible one is a v2 requirement (checked by the audits). */
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-@layer v1-reset {
-  :is(.send-bar, .room-item, .topbar-left):is(*, *::before, *::after), :is(.send-bar, .room-item, .topbar-left) :is(*, *::before, *::after) { margin: 0; padding: 0; box-sizing: border-box; }
-}
 
 .app { grid-template-columns: var(--rooms-w, 240px) minmax(0, 1fr); background: var(--bg-primary); }
 .topbar button { padding: 5px 10px; font-size: 12px; }
@@ -107,11 +74,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .room-controls button:disabled { opacity: .4; }
 #room-archive { width: auto; padding: 0 7px; font-size: 11px; }
 #room-export-dialog { width: min(90vw, 420px); max-height: 90dvh; overflow: auto; }
-/* Room settings wears v1's settings pane (v1's .room-settings-pane): full height, 560px (620px in the home room, which carries the project form), side
-   borders, a sticky title bar with the close button at its end. The header and the close button are in index.html; the sections below them are the
-   room's own. */
-/* The height of the top bar: 53px, and 43px on a desktop (a window over 700px wide that is not a touch screen; v2-only.css draws the bar). The layouts that start under it read it. */
-:root { --topbar-h: 53px; }
 @media (min-width: 701px) and (not (pointer: coarse)) { :root { --topbar-h: 43px; } }
 .scope-control { border-top: 1px solid var(--border); margin: 16px 0; padding-top: 14px; }
 .scope-control h3, .scope-control h4 { margin: 0 0 8px; font-size: 14px; }
@@ -438,20 +400,7 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 .quick-command span { color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .quick-command[aria-selected="true"] { background: var(--accent-dim); }
 .quick-command-builtin strong { color: var(--accent); }
-
-/* The named palettes (light, red, blue, green and the two high-contrast ones) are v1's, from v1.css. */
-
-
-[data-theme$="light"] { color-scheme: light; --button-text: #ffffff; --overlay-shadow: #0002; }
-[data-theme$="dark"] { color-scheme: dark; --button-text: #ffffff; --overlay-shadow: #0008; }
-/* High contrast looks as v1's does where v1 has the element: v1's palette (v1.css), orange links, mentions and names in the dark theme, blue in the light one,
-   cyan outlines. v2-only elements are set in that palette. */
-[data-theme="high-contrast-dark"] { --button-text: #ffffff; --overlay-shadow: #fff4; }
-[data-theme="high-contrast-light"] { --button-text: #ffffff; }
 :is([data-theme="high-contrast-dark"], [data-theme="high-contrast-light"]) #build-version { opacity: 1; }
-[data-theme="green-dark"] { --button-text: #0d1a13; }
-[data-theme="blue-dark"] { --button-text: #0d121f; }
-[data-theme="red-dark"] { --button-text: #1a0d0d; }
 [data-theme] :is(.room-health, .health-flag) { background: var(--accent-dim); color: var(--orange); border-color: var(--border); }
 [data-theme] :is(.health-machine_offline, .health-recovery_waiting) { background: var(--red-dim); color: var(--red); }
 [data-theme="high-contrast-dark"] button.btn-primary:hover { color: var(--bg-primary); }
@@ -1021,9 +970,6 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
   .message-reaction-row .quick-reaction { width: 40px; height: 40px; }
 }
   .chat-msg.actions-open .message-actions, .chat-msg:has(:focus-visible) .message-actions, .message-actions:has([aria-expanded="true"]) { display: flex; }
-}
-
-.ui-variant-toggle .ui-variant-options { display: inline-flex; align-items: center; gap: 3px; }
 .ui-variant-toggle .ui-variant-opt { font-weight: 600; }
 .ui-variant-toggle[data-active="a"] .ui-variant-a, .ui-variant-toggle[data-active="b"] .ui-variant-b, .ui-variant-toggle[data-active="c"] .ui-variant-c, .ui-variant-toggle[data-active="d"] .ui-variant-d, .ui-variant-toggle[data-active="e"] .ui-variant-e { color: var(--text-primary); font-weight: 800; text-decoration: underline; text-underline-offset: 2px; }
 @media (max-width: 700px) { .ui-variant-toggle > span:first-child { display: none; } }
@@ -1516,9 +1462,6 @@ dialog:focus, dialog:focus-visible { outline: none; }
   :is(#composer, #thread-composer) > .composer-aa { flex: none; align-self: flex-end; box-sizing: border-box; width: 40px; min-width: 40px; height: 40px; min-height: 40px; padding: 0; display: inline-grid; place-items: center; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-tertiary); color: var(--text-secondary); }
   :is(#composer, #thread-composer) > .composer-aa[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); }
 }
-}
-/* The room title keeps a readable width and is cut with an ellipsis; the controls give way, not the title. */
-.room-heading #room-title { flex: 0 1 auto; min-width: 6ch; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* An image attachment shows its file name under the thumbnail, cut with an ellipsis at the thumbnail's width. */
 /* The frame (the button, whose border shows on hover) hugs the image exactly: no padding, the image clipped to the frame's rounded corners, and
@@ -2024,4 +1967,5 @@ html.col-grips .col-resizer-thread:not(:hover, :focus-visible, .dragging)::after
 .col-resizer-thread { position: absolute; top: 0; bottom: 0; right: calc(var(--thread-w, 420px) - var(--gap, 6px) / 2); margin-right: 0; }
 @media (min-width: 1280px) {
   .chat:not(.agents-collapsed) > .col-resizer-thread { right: calc(var(--agents-w, 260px) + var(--gap, 0px) + var(--thread-w, 420px) - var(--gap, 6px) / 2); }
+}
 }

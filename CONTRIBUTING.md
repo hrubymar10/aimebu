@@ -342,25 +342,41 @@ the switch.
   belongs to Preact or to hand-written code, never both. A Preact page keeps
   the ids, classes and text the page it replaced had, so `test-ui` and the
   stylesheet keep working.
-- Styles load in this order, and a later file wins over an earlier one:
-  `web/v1.css` (the stylesheet v2 took over from v1, in a cascade layer; since the
-  cutover it is this repo's own source of truth: edit it directly, it is no longer synced or
-  compared with v1), `web/style.css` (the original base
-  stylesheet; small and legacy, being deleted area by area),
-  `web/theme-v1.css` (colour variables, themes through `data-theme` on
-  `<html>`, and the layout of areas that have not moved to v1's rules yet) and
-  `web/v2-only.css` (things v1 never had: floating message toolbar, own
-  messages at 75%, the rich composer, and so on, written from v1's tokens and
-  patterns). The rule for a class v1 also has is v1's: name v2's markup the
-  way v1 does (`docs/design/css-v1-class-map.md` lists every rename) rather
-  than restyle it. Put a new style in `v2-only.css` when v1 has nothing like
-  it, using variables rather than fixed colours so every theme keeps working.
-  Contrast against WCAG AA is a printed report in
-  `test-ui` (v1's palette is the owner's choice), and `node
-  scripts/a11y-audit.cjs --strict` still enforces it.
+- Styles are the ten files of `web/css/`, linked by `web/index.html` in this
+  order, each putting all of its rules in a named cascade layer (declared in
+  `layers.css`, lowest first: `reset`, `tokens`, `base`, `layout`,
+  `components`, `themes`, `utilities`). A layer beats the one before it
+  whatever the selectors, so what wins is decided by the layer first and by
+  specificity and source order only inside one layer. `scripts/test-css-layers.cjs`
+  (in `make test-web`) fails on a rule outside a layer, a file `index.html`
+  does not link, and a custom-property layer (`tokens.css`, `themes.css`) that
+  sets anything but custom properties. The server stamps every
+  `/css/*.css` link with the asset version and packs the files; a new file
+  needs a `<link>` in `index.html` and nothing else.
+  `reset.css` is what every element starts from; `tokens.css` is the dark
+  theme's custom properties (palette, type, radius, motion, panel sizes);
+  `base.css` is element defaults in three sub-layers (`base.legacy` the first
+  stylesheet and the one button system, `base.scoped` v1's reset inside the
+  areas already on v1's classes, `base.document` the page font and colours);
+  `layout.css` is the page grid; `components-v1.css` (layer `components.v1`,
+  the stylesheet v2 took over from v1; since the cutover it is this repo's own
+  source of truth, edited directly) and `components-app.css` and
+  `components-extra.css` (both `components.app`, loaded in that order, v2's rules over v1's:
+  the room, inbox and settings areas, the high-contrast restyles, and what v1
+  never had: floating message toolbar, the rich composer, and so on);
+  `themes.css` is one `[data-theme]` block per named palette, overriding
+  tokens only; `utilities.css` is single-purpose helpers.
+  The rule for a class v1 also has is v1's: name v2's markup the way v1 does
+  (`docs/design/css-v1-class-map.md` lists every rename) rather than restyle
+  it. Put a new style in `components-extra.css` when v1 has nothing like it,
+  using variables rather than fixed colours so every theme keeps working.
+  Contrast against WCAG AA is a printed report in `test-ui` (v1's palette is
+  the owner's choice), and `node scripts/a11y-audit.cjs --strict` still
+  enforces it. To prove a CSS refactor changed nothing, run
+  `node scripts/css-snapshot.cjs` before and after and compare the output.
 - `web/icons/`: SVG icons plus the app and favicon images. An icon is drawn
   through a CSS mask in the current text colour: add the file, add an
-  `.icon-mask-<name>` rule next to the others in `theme-v1.css`, and use it
+  `.icon-mask-<name>` rule next to the others in `components-app.css`, and use it
   with `iconButton('<name>', 'Label')`. Raster icons are built by
   `node scripts/build-icons.cjs` from the masters in `assets/`.
 - `web/vendor/`: third-party files (Mermaid, the emoji database, syntax
@@ -386,7 +402,7 @@ the switch.
 - **One spacing system in Settings.** Build settings pages from the shared
   row: `settingsRow({ label, desc, control })` in `settings-row.js` produces
   `.settings-group > .settings-row`, and one block of CSS styles it (see the
-  `#settings-dialog` rules in `theme-v1.css`). Do not add one-off margins or
+  `#settings-dialog` rules in `components-app.css`). Do not add one-off margins or
   paddings to a single page; change the shared rule if the spacing is wrong.
 - **Phone layouts.** The phone breakpoint is `max-width: 700px`, and phone
   navigation is the bottom tab bar from `web/js/pages/mobile-tabs/`. Tap targets must be

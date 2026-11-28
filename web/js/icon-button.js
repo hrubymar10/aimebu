@@ -1,4 +1,4 @@
-// Buttons that are an icon, never text: the glyph is a file in /icons drawn through a mask (see .icon-mask-* in theme-v1.css),
+// Buttons that are an icon, never text: the glyph is a file in /icons drawn through a mask (see .icon-mask-* in components-app.css),
 // and the button carries its tooltip and accessible name.
 export function iconGlyph(name) {
   const glyph = document.createElement('span'); glyph.className = `icon-mask icon-mask-${name}`; glyph.setAttribute('aria-hidden', 'true');

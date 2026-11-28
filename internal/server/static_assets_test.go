@@ -39,17 +39,17 @@ func TestStaticAssetsUseContentVersionAndRevalidateHTML(t *testing.T) {
 	if page.StatusCode != http.StatusOK || page.Header.Get("Cache-Control") != "no-cache" {
 		t.Fatalf("index: status=%d cache=%q", page.StatusCode, page.Header.Get("Cache-Control"))
 	}
-	match := regexp.MustCompile(`href="/style\.css\?v=([0-9a-f]+)"`).FindStringSubmatch(html)
+	match := regexp.MustCompile(`href="/css/layers\.css\?v=([0-9a-f]+)"`).FindStringSubmatch(html)
 	if len(match) != 2 {
 		t.Fatal("index has no versioned stylesheet")
 	}
 	version := match[1]
-	for _, path := range []string{"/v1.css", "/theme-v1.css", "/v2-only.css", "/js/app.js"} {
+	for _, path := range []string{"/css/layers.css", "/css/tokens.css", "/css/components-v1.css", "/css/themes.css", "/js/app.js"} {
 		if !strings.Contains(html, path+"?v="+version+`"`) {
 			t.Fatalf("index does not version %s", path)
 		}
 	}
-	css, _ := get("/theme-v1.css?v=" + version)
+	css, _ := get("/css/themes.css?v=" + version)
 	if css.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
 		t.Fatalf("versioned stylesheet cache=%q", css.Header.Get("Cache-Control"))
 	}
@@ -114,7 +114,7 @@ func TestPrepareWebAssetsVersionsParentImportsAndImportMap(t *testing.T) {
 func TestPrepareWebAssetsPreloadsEveryModuleTheEntryReaches(t *testing.T) {
 	t.Parallel()
 	files := fstest.MapFS{
-		"index.html":               {Data: []byte(`<script type="importmap">{"imports":{"preact":"/vendor/preact/preact.mjs"}}</script><link rel="stylesheet" href="/style.css"><script type="module" src="/js/app.js"></script>`)},
+		"index.html":               {Data: []byte(`<script type="importmap">{"imports":{"preact":"/vendor/preact/preact.mjs"}}</script><link rel="stylesheet" href="/css/layers.css"><script type="module" src="/js/app.js"></script>`)},
 		"js/app.js":                {Data: []byte(`import './dialog-focus.js';` + "\n" + `import { a } from './api.js';` + "\n" + `import { Page } from './pages/x/page.js';` + "\n" + `export * from './reexport.js';` + "\n" + `const lazy = () => import('./lazy.js');`)},
 		"js/api.js":                {Data: []byte(`export const a = 1;`)},
 		"js/dialog-focus.js":       {Data: []byte(`import { a } from './api.js';`)},
@@ -208,7 +208,7 @@ func TestAppPageCarriesAContentSecurityPolicyThatMatchesItsInlineScripts(t *test
 		}
 	}
 	// A file is not the page: it carries no policy of its own, and an API answer is not given one.
-	response, err := http.Get(f.http.URL + "/style.css")
+	response, err := http.Get(f.http.URL + "/css/layers.css")
 	if err != nil {
 		t.Fatal(err)
 	}

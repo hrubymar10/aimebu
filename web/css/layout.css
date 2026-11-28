@@ -1,0 +1,24 @@
+/* layout: the page grid. */
+@layer layout {
+/* ── 3-Column Layout ─────────────────────────────────────────── */
+
+.app-layout {
+  display: grid;
+  grid-template-columns: var(--sidebar-left-w) 1fr var(--sidebar-right-w);
+  flex: 1;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.app-layout.left-collapsed {
+  grid-template-columns: 34px 1fr var(--sidebar-right-w);
+}
+
+.app-layout.right-collapsed {
+  grid-template-columns: var(--sidebar-left-w) 1fr 34px;
+}
+
+.app-layout.left-collapsed.right-collapsed {
+  grid-template-columns: 34px 1fr 34px;
+}
+}

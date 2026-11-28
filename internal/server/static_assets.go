@@ -51,9 +51,13 @@ type packedBody struct {
 	gz  []byte
 }
 
-// precompressedAssets are the embedded files that are packed beside the page: the large text bodies of a page load. A change here is a
-// change of what a page fetches, so the version covers the packed bytes with everything else.
-var precompressedAssets = []string{"v1.css", "style.css", "theme-v1.css", "v2-only.css", "vendor/sentry/bundle.tracing.min.js"}
+// precompressedAssets are the embedded files that are packed beside the page: the large text bodies of a page load (every stylesheet under css/ is
+// packed as well, see makeWebAssets). A change here is a change of what a page fetches, so the version covers the packed bytes with everything else.
+var precompressedAssets = []string{"vendor/sentry/bundle.tracing.min.js"}
+
+// stylesheetLink is a <link> to one of the layered stylesheets (web/css/*.css, in the order the page lists them); each gets the version, so a
+// changed rule is a new URL.
+var stylesheetLink = regexp.MustCompile(`href="(/css/[A-Za-z0-9._-]+\.css)"`)
 
 // gzipBytes packs one body with gzip at the best level, the way the bundle is packed.
 func gzipBytes(data []byte) ([]byte, error) {
@@ -193,7 +197,8 @@ func makeWebAssets(raw map[string][]byte, hash hash.Hash, bundled bool) (webAsse
 		}
 	}
 	version := fmt.Sprintf("%x", hash.Sum(nil)[:8])
-	for _, path := range []string{"/v1.css", "/style.css", "/theme-v1.css", "/v2-only.css", "/js/app.js"} {
+	page = stylesheetLink.ReplaceAllString(page, `href="${1}?v=`+version+`"`)
+	for _, path := range []string{"/js/app.js"} {
 		replacement := path
 		if bundle != nil && path == "/js/app.js" {
 			replacement = "/" + bundleURL // the page starts from the bundle, not from the module that is its first file
@@ -224,7 +229,13 @@ func makeWebAssets(raw map[string][]byte, hash hash.Hash, bundled bool) (webAsse
 	if assets.indexGzip, err = gzipBytes(assets.index); err != nil {
 		return webAssets{}, err
 	}
-	for _, name := range precompressedAssets {
+	packedNames := append([]string(nil), precompressedAssets...)
+	for name := range raw {
+		if strings.HasPrefix(name, "css/") && strings.HasSuffix(name, ".css") {
+			packedNames = append(packedNames, name)
+		}
+	}
+	for _, name := range packedNames {
 		data, ok := raw[name]
 		if !ok {
 			continue

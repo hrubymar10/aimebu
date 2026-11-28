@@ -54,7 +54,7 @@ func TestThePageAndItsLargeTextAssetsAreGzipped(t *testing.T) {
 	if len(version) != 2 {
 		t.Fatal("no versioned bundle in the page")
 	}
-	for _, asset := range []string{"/style.css?v=" + string(version[1]), "/theme-v1.css?v=" + string(version[1]), "/vendor/sentry/bundle.tracing.min.js"} {
+	for _, asset := range []string{"/css/layers.css?v=" + string(version[1]), "/css/themes.css?v=" + string(version[1]), "/vendor/sentry/bundle.tracing.min.js"} {
 		plain, plainData := fetchRaw(t, f.http.URL+asset, false)
 		packed, packedData := fetchRaw(t, f.http.URL+asset, true)
 		if plain.Header.Get("Content-Encoding") != "" {
@@ -76,7 +76,7 @@ func TestThePageAndItsLargeTextAssetsAreGzipped(t *testing.T) {
 		}
 	}
 	// A browser that refuses gzip gets the body as it was embedded, also when it asks for "*" with gzip struck out.
-	refusing, refusingData := fetchRaw(t, f.http.URL+"/style.css", false)
+	refusing, refusingData := fetchRaw(t, f.http.URL+"/css/layers.css", false)
 	if refusing.Header.Get("Content-Encoding") != "" || len(refusingData) == 0 {
 		t.Fatalf("refused gzip: encoding=%q", refusing.Header.Get("Content-Encoding"))
 	}
@@ -101,9 +101,9 @@ func unGzip(t *testing.T, data []byte) []byte {
 func TestPrepareWebAssetsPacksThePageAndTheLargeTextAssetsOnly(t *testing.T) {
 	t.Parallel()
 	files := fstest.MapFS{
-		"index.html":                          {Data: []byte(`<script type="importmap">{"imports":{}}</script><link rel="stylesheet" href="/style.css"><script type="module" src="/js/app.js"></script>`)},
-		"style.css":                           {Data: []byte(strings.Repeat("a{}", 1000))},
-		"theme-v1.css":                        {Data: []byte(strings.Repeat("b{}", 1000))},
+		"index.html":                          {Data: []byte(`<script type="importmap">{"imports":{}}</script><link rel="stylesheet" href="/css/layers.css"><script type="module" src="/js/app.js"></script>`)},
+		"css/layers.css":                      {Data: []byte(strings.Repeat("a{}", 1000))},
+		"css/themes.css":                      {Data: []byte(strings.Repeat("b{}", 1000))},
 		"vendor/sentry/bundle.tracing.min.js": {Data: []byte(strings.Repeat("console.log(1);", 100))},
 		"js/app.js":                           {Data: []byte(`console.log(1)`)},
 	}
@@ -114,7 +114,7 @@ func TestPrepareWebAssetsPacksThePageAndTheLargeTextAssetsOnly(t *testing.T) {
 	if len(assets.indexGzip) == 0 || len(assets.indexGzip) >= len(assets.index) {
 		t.Fatalf("the page is not packed: %d gzipped for %d", len(assets.indexGzip), len(assets.index))
 	}
-	for _, name := range []string{"style.css", "theme-v1.css", "vendor/sentry/bundle.tracing.min.js"} {
+	for _, name := range []string{"css/layers.css", "css/themes.css", "vendor/sentry/bundle.tracing.min.js"} {
 		packed, ok := assets.packed[name]
 		if !ok || !bytes.Equal(unGzip(t, packed.gz), packed.raw) || len(packed.gz) >= len(packed.raw) {
 			t.Fatalf("%s: packed=%v", name, ok)
@@ -123,7 +123,7 @@ func TestPrepareWebAssetsPacksThePageAndTheLargeTextAssetsOnly(t *testing.T) {
 	if _, ok := assets.packed["js/app.js"]; ok {
 		t.Fatal("a module of the app is packed too")
 	}
-	if _, ok := assets.packed["v1.css"]; ok {
+	if _, ok := assets.packed["css/missing.css"]; ok {
 		t.Fatal("a stylesheet the fixture does not have is packed")
 	}
 }

@@ -287,8 +287,8 @@ func TestABundleThatCannotBeMadeFallsBackToTheModulesLoudly(t *testing.T) {
 // the new one (an esbuild upgrade changes the output and not the sources); and a request that is not under the version can be answered 304 by its ETag.
 func TestTheBundleIsPartOfTheVersionAndHasAnETag(t *testing.T) {
 	t.Parallel()
-	index := `<!doctype html><link rel="stylesheet" href="/style.css"><script type="importmap">{"imports":{}}</script><script type="module" src="/js/app.js"></script>`
-	files := fstest.MapFS{"index.html": {Data: []byte(index)}, "style.css": {Data: []byte("a{}")}, "js/app.js": {Data: []byte(`console.log(1)`)}}
+	index := `<!doctype html><link rel="stylesheet" href="/css/layers.css"><script type="importmap">{"imports":{}}</script><script type="module" src="/js/app.js"></script>`
+	files := fstest.MapFS{"index.html": {Data: []byte(index)}, "css/layers.css": {Data: []byte("a{}")}, "js/app.js": {Data: []byte(`console.log(1)`)}}
 	bundled, err := prepareWebAssets(files, true)
 	if err != nil || bundled.bundle == nil {
 		t.Fatalf("bundle: %v", err)

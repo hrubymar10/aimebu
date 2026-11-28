@@ -67,7 +67,7 @@ async function main() {
   const answerAll = (extra = {}) => ({ 'GET /api/agent-dms': chats(), 'GET /api/projects': projects, ...Object.fromEntries(Object.entries(rooms()).map(([id, list]) => [`GET /api/projects/${id}/rooms`, list])), ...extra });
   const mount = async ({ auto = answerAll(), load = true, setup = '', hold = false, touch = null } = {}) => {
     // touch: [width, height] mounts in its own browser context with touch emulation (an iPad-like coarse pointer that never hovers), so the touch
-    // media queries in v2-only.css apply the way they do on the owner's iPad.
+    // media queries in the stylesheets apply the way they do on the owner's iPad.
     const context = touch ? await browser.createBrowserContext() : null;
     const page = context ? await context.newPage() : await browser.newPage();
     if (touch) {
