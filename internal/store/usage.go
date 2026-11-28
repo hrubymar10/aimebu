@@ -179,10 +179,14 @@ func (tx *Tx) recordUsageOrCompaction(turnID, agentID, projectID, roomID, source
 			// recorded as the session's whole lifetime.
 			source = "estimated"
 		}
-		_, err = tx.Exec(`INSERT INTO usage_record(id,source_event_id,turn_id,agent_id,room_id,project_id,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,context_used,context_window,cost_est,cost_total,tokens_in_total,tokens_out_total,tokens_cache_read_total,tokens_cache_write_total,model,partial,source,created_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, sourceID, turnID, agentID, roomID, projectID,
+		result, err := tx.Exec(`INSERT INTO usage_record(id,source_event_id,turn_id,agent_id,room_id,project_id,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,context_used,context_window,cost_est,cost_total,tokens_in_total,tokens_out_total,tokens_cache_read_total,tokens_cache_write_total,model,partial,source,created_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_event_id) DO NOTHING`, id, sourceID, turnID, agentID, roomID, projectID,
 			tokensIn, tokensOut, cacheRead, cacheWrite, u.ContextUsed, u.ContextWindow, cost, total, totalsIn, totalsOut, totalsRead, totalsWrite, model, partial, source, timestamp())
 		if err != nil {
+			return err
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil || inserted == 0 {
 			return err
 		}
 		return tx.evaluateUsageFor(roomID, projectID)

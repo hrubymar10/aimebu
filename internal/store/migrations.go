@@ -2315,7 +2315,11 @@ CREATE TABLE IF NOT EXISTS user_emoji_usage (
   last_used_at TEXT NOT NULL,
   PRIMARY KEY (user_id, emoji)
 );
-`}, {153, ""}, {154, ""}} // Attachment paths and machine scope are migrated in Go.
+`}, {153, ""}, {154, ""}, {155, `
+-- Supervisor replay-conflict detection stores a sha256 of each raw frame instead of
+-- a second full copy. Older rows keep their payload for the legacy comparison.
+-- Go adds the column after checking table_info so replaying this migration is safe.
+`}} // Attachment paths and machine scope are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2562,6 +2566,36 @@ func ensureMachineScopeSchema(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+func ensureEventRawHash(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(event)`)
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, kind string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "raw_hash" {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if found {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `ALTER TABLE event ADD COLUMN raw_hash TEXT`)
+	return err
+}
+
 // migrateUpTo applies the pending migrations up to and including version limit (0 means all); tests use it to stop before a migration.
 func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_version (
@@ -2646,6 +2680,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 153 {
 			err = archiveStoppedAgentChatsMigration(ctx, tx)
+		}
+		if err == nil && m.version == 155 {
+			err = ensureEventRawHash(ctx, tx)
 		}
 		if err == nil && m.version == 42 {
 			// Seed the shipped default macros once, in the same transaction.

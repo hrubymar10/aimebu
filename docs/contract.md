@@ -1019,7 +1019,8 @@ Inbox, usage, events, settings
   agent card and the profile never scan the table; a test asks SQLite for
   each plan
 - **event**(id, seq UNIQUE, kind, project_id?, room_id?, agent_id?,
-  turn_id?, payload_json, created_at) — same transaction as the change
+  turn_id?, payload_json, created_at, raw_hash?) — same transaction as the change;
+  `raw_hash` is the sha256 of a supervisor event's raw frame, for the replay-conflict check (migration 155); NULL on every other event and on rows written before the migration, which are checked against the frame their payload still carries
 - **settings_project**(project_id, max_live_agents=10, spawn_rate_per_min=6,
   auto_resume_after_clean_diagnostic=false, memory_enabled=false,
   worktree_mode='auto', worktree_auto_since, home_lead_only=true,

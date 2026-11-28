@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -765,9 +767,17 @@ func (s *Store) RecordTurnEvent(ctx context.Context, turnID, agentID, sourceID, 
 		if turnAgent != agentID {
 			return ErrForbidden
 		}
-		var oldKind, oldPayload string
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind,payload_json FROM event WHERE turn_id=? AND json_extract(payload_json,'$.source_event_id')=? AND kind LIKE 'supervisor_%' LIMIT 1`, turnID, sourceID).Scan(&oldKind, &oldPayload)
+		var oldKind, oldPayload, oldHash string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind,payload_json,COALESCE(raw_hash,'') FROM event WHERE turn_id=? AND json_extract(payload_json,'$.source_event_id')=? AND kind LIKE 'supervisor_%' LIMIT 1`, turnID, sourceID).Scan(&oldKind, &oldPayload, &oldHash)
 		if err == nil {
+			if oldHash != "" {
+				// The row was written with a hash of its raw frame: the replay is the same event when the kind and that hash match.
+				if oldKind != "supervisor_"+kind || eventRawHash(payload) != oldHash {
+					return ErrConflict
+				}
+				return nil
+			}
+			// An older row has no hash and still carries the frame in its payload's event_raw: compare against that copy, as before.
 			var old struct {
 				EventRaw string `json:"event_raw"`
 			}
@@ -779,8 +789,22 @@ func (s *Store) RecordTurnEvent(ctx context.Context, turnID, agentID, sourceID, 
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		data, _ := json.Marshal(map[string]any{"source_event_id": sourceID, "summary": summary, "event_raw": string(payload)})
-		if _, err := tx.AppendEvent(Event{Kind: "supervisor_" + kind, ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID, PayloadJSON: string(data)}); err != nil {
+		// A usage frame replayed after its event row was trimmed finds no row above, but its spend is already recorded: the trim drops
+		// supervisor event rows, never usage_record ones (internal/store/cleanup.go). A usage record for this source id is proof the
+		// frame was processed once; stop here, before any side effect — the event append below would move the agent's last activity
+		// and the report would consume the session's cost-reset marker again (internal/store/usage.go, clearCostResetMarker) — and
+		// answer the way the dedupe above answers a replay it recognizes.
+		if kind == "usage" {
+			var recorded bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM usage_record WHERE source_event_id=?)`, sourceID).Scan(&recorded); err != nil {
+				return err
+			}
+			if recorded {
+				return nil
+			}
+		}
+		data, _ := json.Marshal(map[string]any{"source_event_id": sourceID, "summary": summary})
+		if _, err := tx.AppendEvent(Event{Kind: "supervisor_" + kind, ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID, PayloadJSON: string(data), RawHash: eventRawHash(payload)}); err != nil {
 			return err
 		}
 		// A usage event proves the turn got far enough for its harness to have taken the context in: the turn's full context
@@ -809,6 +833,12 @@ func errorEvidenceLabel(tool string) string {
 		return "Codex error event"
 	}
 	return "Harness error event"
+}
+
+// eventRawHash is the sha256 of a supervisor frame's exact bytes, what the replay-conflict check compares against a row's raw_hash.
+func eventRawHash(payload []byte) string {
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
 }
 
 // backgroundUsage says whether a usage frame reports the spend of a result that is not the turn's answer (usage.background).

@@ -399,6 +399,9 @@ type Event struct {
 	Names map[string]string `json:"names,omitempty"`
 	// Notable is set on the events of the system-events feed that the bell shows (IsNotableSystemEvent); the web shows exactly those and keeps no list of its own.
 	Notable bool `json:"notable,omitempty"`
+	// RawHash is the sha256 of a supervisor event's raw frame, for the replay-conflict check; empty on every other event and on rows
+	// written before the column existed (they are checked against the frame their payload still carries).
+	RawHash string `json:"-"`
 }
 
 func (tx *Tx) AppendEvent(event Event) (Event, error) {
@@ -416,10 +419,10 @@ func (tx *Tx) AppendEvent(event Event) (Event, error) {
 	}
 	event.CreatedAt = timestamp()
 	if _, err = tx.Exec(`INSERT INTO event
-		(id, seq, kind, project_id, room_id, agent_id, turn_id, payload_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(id, seq, kind, project_id, room_id, agent_id, turn_id, payload_json, created_at, raw_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		event.ID, event.Seq, event.Kind, nullable(event.ProjectID), nullable(event.RoomID),
-		nullable(event.AgentID), nullable(event.TurnID), event.PayloadJSON, event.CreatedAt); err != nil {
+		nullable(event.AgentID), nullable(event.TurnID), event.PayloadJSON, event.CreatedAt, nullable(event.RawHash)); err != nil {
 		return Event{}, err
 	}
 	if event.TurnID != "" {
