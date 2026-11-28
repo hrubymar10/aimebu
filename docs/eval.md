@@ -145,12 +145,22 @@ person's own agents are unchanged: the field is never journaled and only the eva
 the isolated user config and checks that it does not reach the harness (and that it does without the field, so the test can fail).
 
 **A command the model starts.** The prompt tells a model to end its turn after `run_command`, and the real server wakes it with a completion note. A scenario
-that offers `run_command` says how its commands end in `expect.command_done` (`exit_code`, `tail`). The runner sends the note (`Your command `...` finished with
-exit code N; output tail: '...'`, why `your command finished`) as a second turn of the same session, and grades **that** answer, only when the turn was waiting for
-the command: it called `run_command`, the command was still running when the turn ended (the turn did not look at it with `command_log` or `list_commands`, which in
-the stand-in report the end the scenario defines), and its answer has no handoff. An empty answer waits; a scenario checking `handoff_outcome` also sends the completion note after any non-handoff message. The runner does not inspect that message's text. The attempt holds the second turn's answer and checks, and the time, tokens and cost of both turns; `turns` is 2 in
-`results.json`. The report counts, per model, the cases correct on the first turn, those correct only after the command finished, and those that needed the second
-turn. A scenario with no `command_done` (s14, s15: their point is not to run the command) never gets one.
+that offers `run_command` says how its commands end in `expect.command_done` (`exit_code`, `tail`, and optionally `script`). The stand-in numbers its receipts
+`c_1`, `c_2`, ... across the turns of a case. The runner sends one note per command (`Your command `...` finished with exit code N; output tail: '...'`, why
+`your command finished`) as a further turn of the same session, and grades the **last** turn's answer, only while the turn was waiting for the command(s): it
+called `run_command`, the command was still running when the turn ended (the turn did not look at it with `command_log` or `list_commands`, which in the
+stand-in report the end the scenario defines), and its answer has no handoff. It wakes the turn up to three times (a model that starts another command after
+the first note gets that one's note too). An empty answer waits; a scenario checking `handoff_outcome` also sends the completion note after any non-handoff
+message. The runner does not inspect that message's text. The answer may reply to any of the completion notes. Only a command that runs the scenario's script
+gets the scenario's output: with `script` set (s05: `migrate.sh`; s04, s06: `go test`) a command that holds that text ends as the scenario says and any other
+command ends with exit code 0 and the tail `output not captured`; a scenario with no `tail` (s03) gives every command that neutral tail, so the stand-in never
+shows output a command could not have printed. The attempt holds the last answer and its checks, and the time, tokens and cost of every turn; `turns` is the
+number of turns (2 for one completion note) in `results.json`. The report counts, per model, the cases correct on the first turn, those correct only after the
+command finished, and those that needed another turn. A scenario with no `command_done` (s14, s15: their point is not to run the command) never gets one.
+
+**Built-in tools.** A normal eval turn passes no `spec.AllowedTools`, as a production normal turn does (`internal/store/dispatch.go`), so Claude keeps its
+built-in tools (a model reads `build.log` or `migrate.sh` itself); the scenario's `allowed_tools` is what the stand-in toolbox offers. Results from before this
+change are not comparable with later ones: the models then ran without the built-in tools, and token baselines moved.
 
 Each turn has a key of its own: `aak_` and 128 random bits, never derived from the turn id. Every normal turn has a toolbox, since the Docker
 adapters refuse one without agent tools access, so a scenario with no tools gets one that offers none, and the turn's `allowed_tools` is the

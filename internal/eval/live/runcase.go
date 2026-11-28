@@ -40,11 +40,13 @@ func (o *Options) runCase(ctx context.Context, impl adapter.Adapter, target Targ
 		session = uuid() // the run's own session: these harnesses take the id from the caller, and it is never an agent's
 	}
 	started, completed := false, false
+	commandsRun := 0 // the commands the case's turns started so far: the numbering of the next receipt
 	var previous adapter.Usage
 	for attempt := 0; attempt < scenario.Expect.MaxTurnsToValid; attempt++ {
 		o.turnCounter++
 		turnID := fmt.Sprintf("turn_eval_%s_%04d", o.RunID, o.turnCounter)
-		a, handle, usage := o.runTurn(ctx, impl, target, row, checkout, scenario, turnID, notes, turnContext, session, started, nil)
+		a, handle, usage := o.runTurn(ctx, impl, target, row, checkout, scenario, turnID, notes, turnContext, session, started, nil, commandsRun)
+		commandsRun += len(usage.commands)
 		settleUsage(&a, usage, previous)
 		previous = usage.raw
 		o.addCost(a.CostUSD)
@@ -52,19 +54,32 @@ func (o *Options) runCase(ctx context.Context, impl adapter.Adapter, target Targ
 			session = handle
 		}
 		// A turn that started a command and ended without an answer that passes is waiting for it, as the prompt asks. The real server wakes it
-		// with the command's completion note; so does the run, as a second turn of the same session, and that turn's answer is the one graded.
-		if done := scenario.Expect.CommandDone; done != nil && !completed && a.Valid && !a.Correct && a.Class != eval.ClassHarness && session != "" && contains(a.Tools, "run_command") && waitingForCommand(scenario, usage) {
-			completed = true
-			o.turnCounter++
-			second, handle2, usage2 := o.runTurn(ctx, impl, target, row, checkout, scenario, fmt.Sprintf("turn_eval_%s_%04d", o.RunID, o.turnCounter), completionNote(8800+attempt, usage.commands, *done), turnContext, session, true, completionNote(8800+attempt, usage.commands, *done))
-			settleUsage(&second, usage2, previous)
-			previous = usage2.raw
-			o.addCost(second.CostUSD)
-			if handle2 != "" {
-				session = handle2
+		// with one completion note per command; so does the run, as a further turn of the same session, up to maxCompletionRounds while the
+		// answer is still no handoff (a model may start another command and wait for that too). The last turn's answer is the one graded.
+		if done := scenario.Expect.CommandDone; done != nil && !completed && session != "" {
+			cur := usage
+			var delivered []json.RawMessage
+			noted := 0 // notes sent so far, for their numbers
+			for round := 0; round < maxCompletionRounds && a.Valid && !a.Correct && a.Class != eval.ClassHarness && len(cur.commands) > 0 && waitingForCommand(scenario, cur); round++ {
+				noteNo := 8800 + attempt*100 + noted
+				notes := completionNotes(noteNo, cur.commands, *done)
+				delivered = append(delivered, notes)
+				noted += len(cur.commands)
+				o.turnCounter++
+				second, handle2, usage2 := o.runTurn(ctx, impl, target, row, checkout, scenario, fmt.Sprintf("turn_eval_%s_%04d", o.RunID, o.turnCounter), notes, turnContext, session, true, joinNotes(delivered), commandsRun)
+				settleUsage(&second, usage2, previous)
+				previous = usage2.raw
+				o.addCost(second.CostUSD)
+				if handle2 != "" {
+					session = handle2
+				}
+				a = mergeTurns(a, second)
+				commandsRun += len(usage2.commands)
+				cur = usage2
 			}
-			a = mergeTurns(a, second)
-			started = true
+			if len(delivered) > 0 {
+				completed, started = true, true
+			}
 		}
 		c.Attempts = append(c.Attempts, a)
 		if a.Valid || a.Class == eval.ClassHarness || session == "" {
@@ -141,24 +156,39 @@ func mergeTurns(first, second eval.Attempt) eval.Attempt {
 	second.HasCacheWrite = second.HasCacheWrite || first.HasCacheWrite
 	second.CostUSD += first.CostUSD
 	second.Tools = append(append([]string(nil), first.Tools...), second.Tools...)
-	second.Turns = 2
+	second.Turns = max(first.Turns, 1) + 1
 	return second
 }
 
-// completionNote is the system note a turn gets when the command it started ends, in the words of internal/store's command-finished note: the
-// command, its exit code and the last lines of its output, as the scenario defines how its commands end.
-func completionNote(noteNo int, commands []string, done eval.CommandDone) json.RawMessage {
-	command := "the command"
-	if len(commands) > 0 {
-		command = "`" + commands[len(commands)-1] + "`"
+// maxCompletionRounds is how many times the run wakes a turn that is still waiting: the first wake-up, and two more for a model that starts
+// another command after it and waits for that too.
+const maxCompletionRounds = 3
+
+// completionNotes are the system notes a turn gets when the commands it started end, one per command in the words of internal/store's
+// command-finished note: the command, its exit code and the last lines of its output, as the scenario defines how its commands end. The notes
+// are numbered from firstNo.
+func completionNotes(firstNo int, commands []string, done eval.CommandDone) json.RawMessage {
+	notes := []any{}
+	for i, command := range commands {
+		no := firstNo + i
+		exit, tail := done.End(command)
+		notes = append(notes, map[string]any{"note_id": fmt.Sprintf("note_01EVALDONE%04d", no), "room_id": eval.TaskRoom, "from": "system", "message_id": fmt.Sprintf("msg_01EVALDONE%04d", no), "no": no,
+			"body": fmt.Sprintf("Your command `%s` finished with exit code %d; output tail: '%s'", command, exit, tail), "why": "your command finished"})
 	}
-	tail := "no output"
-	if done.Tail != "" {
-		tail = "'" + done.Tail + "'"
+	out, _ := json.Marshal(notes)
+	return out
+}
+
+// joinNotes is the notes of several JSON arrays as one.
+func joinNotes(parts []json.RawMessage) json.RawMessage {
+	all := []json.RawMessage{}
+	for _, part := range parts {
+		var list []json.RawMessage
+		if json.Unmarshal(part, &list) == nil {
+			all = append(all, list...)
+		}
 	}
-	note := map[string]any{"note_id": fmt.Sprintf("note_01EVALDONE%04d", noteNo), "room_id": eval.TaskRoom, "from": "system", "message_id": fmt.Sprintf("msg_01EVALDONE%04d", noteNo), "no": noteNo,
-		"body": fmt.Sprintf("Your command %s finished with exit code %d; output tail: %s", command, done.ExitCode, tail), "why": "your command finished"}
-	out, _ := json.Marshal([]any{note})
+	out, _ := json.Marshal(all)
 	return out
 }
 
@@ -190,7 +220,7 @@ func nonNegativeF(v float64) float64 {
 }
 
 // runTurn runs one turn through the launcher and scores its answer.
-func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Target, row protocol.LauncherRow, checkout string, scenario eval.Scenario, turnID string, notes, turnContext json.RawMessage, session string, started bool, delivered json.RawMessage) (eval.Attempt, string, turnUsage) {
+func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Target, row protocol.LauncherRow, checkout string, scenario eval.Scenario, turnID string, notes, turnContext json.RawMessage, session string, started bool, delivered json.RawMessage, commandBase int) (eval.Attempt, string, turnUsage) {
 	var used turnUsage
 	fail := func(format string, args ...any) (eval.Attempt, string, turnUsage) {
 		return eval.Attempt{Class: eval.ClassHarness, Err: fmt.Sprintf(format, args...)}, "", used
@@ -217,6 +247,7 @@ func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Targ
 	}
 	o.MCP.SetHistory(key, messages)
 	o.MCP.SetCommandDone(key, scenario.Expect.CommandDone)
+	o.MCP.SetCommandBase(key, commandBase)
 	spec.AgentTools = &adapter.AgentToolsAccess{AgentID: eval.WorkerID, ServerURL: fmt.Sprintf("http://127.0.0.1:%d", o.MCP.Port()), Key: key, Command: "/usr/bin/aimebu"}
 	// spec.AllowedTools stays nil, as for a normal production turn (internal/store/dispatch.go:181-184): the Claude adapter would turn a list into
 	// --tools (internal/adapter/claude/claude.go:332-333) and take away the built-in file tools the briefs rely on. The toolbox above carries the list.

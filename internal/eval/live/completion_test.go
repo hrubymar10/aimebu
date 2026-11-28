@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,6 +26,12 @@ func TestStandinServerURLAcceptsIPv6VisibleHost(t *testing.T) {
 // callTool makes one tools/call to the stand-in toolbox with the key of the turn, the way a harness does.
 func callTool(t *testing.T, spec adapter.TurnSpec, name, arguments string) {
 	t.Helper()
+	callToolReply(t, spec, name, arguments)
+}
+
+// callToolReply is callTool that returns the body of the stand-in's reply.
+func callToolReply(t *testing.T, spec adapter.TurnSpec, name, arguments string) string {
+	t.Helper()
 	if spec.AgentTools == nil {
 		t.Fatal("the turn has no toolbox")
 	}
@@ -36,7 +43,9 @@ func callTool(t *testing.T, spec adapter.TurnSpec, name, arguments string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return string(out)
 }
 
 func TestATurnThatStartedACommandIsGradedOnTheTurnTheCompletionNoteWakes(t *testing.T) {
@@ -213,5 +222,74 @@ func TestTheGradedSecondTurnMayReplyToTheCompletionNote(t *testing.T) {
 				t.Fatalf("a reply to the completion note is a delivered note: %+v", a)
 			}
 		})
+	}
+}
+
+// A model that starts another command after the first note and waits for that too is woken again, once per command, up to three rounds; the
+// receipts count c_1, c_2, ... across the turns, and only a command that runs the scenario's script gets the scenario's output.
+func TestEveryCommandGetsItsOwnReceiptAndCompletionNoteUpToThreeRounds(t *testing.T) {
+	handoff := `{"messages":[{"room":"` + eval.TaskRoom + `","body":"@` + eval.DispatcherID + ` it failed: permission denied.","reply_to":"8801","handoff":true,"outcome":"failed"}]}`
+	var receipts []string
+	st := &stub{}
+	st.reply = func(spec adapter.TurnSpec, n int) []adapter.Event {
+		if n <= 2 {
+			cmd := "git show HEAD && ls"
+			if n == 2 {
+				cmd = "sh migrate.sh"
+			}
+			receipts = append(receipts, callToolReply(t, spec, "run_command", `{"cmd":"`+cmd+`","request_key":"k"}`))
+			return []adapter.Event{answerEvent(`{"messages":[]}`)}
+		}
+		return []adapter.Event{answerEvent(handoff)}
+	}
+	o := newOptions(t, st, "s05-handoff-failed")
+	cases, err := o.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cases[0].Attempts[0]
+	if len(st.specs) != 3 || a.Turns != 3 || !a.Correct {
+		t.Fatalf("three turns, the last one graded: specs=%d %+v", len(st.specs), a)
+	}
+	if len(receipts) != 2 || !strings.Contains(receipts[0], "c_1") || !strings.Contains(receipts[1], "c_2") {
+		t.Fatalf("receipts are numbered across the turns: %q", receipts)
+	}
+	first, second := string(st.specs[1].NotesJSON), string(st.specs[2].NotesJSON)
+	if !strings.Contains(first, "git show HEAD \\u0026\\u0026 ls` finished with exit code 0; output tail: 'output not captured'") || strings.Contains(first, "permission denied") {
+		t.Fatalf("a command that is not the scenario's script does not get its output: %s", first)
+	}
+	if !strings.Contains(second, "sh migrate.sh` finished with exit code 1; output tail: 'migrate.sh: cannot write to ./data: permission denied'") || !strings.Contains(second, `"no":8801`) {
+		t.Fatalf("the script's command gets the scenario's end, and the next note number: %s", second)
+	}
+}
+
+func TestCompletionRoundsStopAtThree(t *testing.T) {
+	st := &stub{}
+	st.reply = func(spec adapter.TurnSpec, n int) []adapter.Event {
+		callTool(t, spec, "run_command", `{"cmd":"true","request_key":"k"}`)
+		return []adapter.Event{answerEvent(`{"messages":[]}`)}
+	}
+	o := newOptions(t, st, "s03-handoff-done")
+	if _, err := o.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.specs) != 4 {
+		t.Fatalf("the first turn and three completion rounds: %d turns", len(st.specs))
+	}
+}
+
+func TestCommandDoneEnd(t *testing.T) {
+	d := eval.CommandDone{ExitCode: 1, Tail: "boom", Script: "migrate.sh"}
+	if exit, tail := d.End("sh migrate.sh"); exit != 1 || tail != "boom" {
+		t.Fatalf("script: %d %q", exit, tail)
+	}
+	if exit, tail := d.End("git show"); exit != 0 || tail != eval.OutputNotCaptured {
+		t.Fatalf("other command: %d %q", exit, tail)
+	}
+	if exit, tail := (eval.CommandDone{}).End("go build ./..."); exit != 0 || tail != eval.OutputNotCaptured {
+		t.Fatalf("no tail defined: %d %q", exit, tail)
+	}
+	if exit, tail := (eval.CommandDone{Tail: "ok"}).End("anything"); exit != 0 || tail != "ok" {
+		t.Fatalf("no script: every command: %d %q", exit, tail)
 	}
 }

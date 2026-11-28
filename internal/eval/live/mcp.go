@@ -28,6 +28,7 @@ type MCPServer struct {
 	tools    map[string][]string              // bearer key -> tool names offered
 	calls    map[string][]string              // bearer key -> tool names called, in order
 	commands map[string][]string              // bearer key -> the cmd of each run_command call, in order
+	base     map[string]int                   // bearer key -> how many commands the case started before this turn, so receipts keep counting (c_N)
 	done     map[string]*eval.CommandDone     // bearer key -> how the scenario's commands end
 	finished map[string]bool                  // bearer key -> the turn looked at its command after starting it (command_log, list_commands) and was told it had ended
 	history  map[string][]eval.HistoryMessage // bearer key -> the messages room_history and message_get know
@@ -40,7 +41,7 @@ func StartMCP() (*MCPServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &MCPServer{listener: listener, tools: map[string][]string{}, calls: map[string][]string{}, commands: map[string][]string{}, done: map[string]*eval.CommandDone{}, finished: map[string]bool{}, history: map[string][]eval.HistoryMessage{}, answers: map[string][]byte{}}
+	m := &MCPServer{listener: listener, tools: map[string][]string{}, calls: map[string][]string{}, commands: map[string][]string{}, base: map[string]int{}, done: map[string]*eval.CommandDone{}, finished: map[string]bool{}, history: map[string][]eval.HistoryMessage{}, answers: map[string][]byte{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/agent/mcp", m.handle)
 	m.server = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
@@ -85,6 +86,14 @@ func (m *MCPServer) SetCommandDone(key string, done *eval.CommandDone) {
 	m.mu.Unlock()
 }
 
+// SetCommandBase tells the turn that holds key how many commands the case started in earlier turns, so its receipts continue the numbering
+// (c_N) as the real server's command ids do across a session.
+func (m *MCPServer) SetCommandBase(key string, started int) {
+	m.mu.Lock()
+	m.base[key] = started
+	m.mu.Unlock()
+}
+
 // CommandFinished says the turn that held key was told, by command_log or list_commands, that a command it started had ended. A command the turn
 // never looked at is still running when the turn ends, which is what the prompt asks of it.
 func (m *MCPServer) CommandFinished(key string) bool {
@@ -109,7 +118,6 @@ func (m *MCPServer) Calls(key string) []string {
 
 var toolReplies = map[string]string{
 	"react":          "Reaction added.",
-	"run_command":    "Started as c_1. You are woken with its exit code when it ends.",
 	"dm_agent":       "Sent.",
 	"message_get":    "Message not available.",
 	"room_history":   "No messages.",
@@ -167,10 +175,12 @@ func (m *MCPServer) handle(w http.ResponseWriter, r *http.Request) {
 		name := req.Params.Name
 		m.mu.Lock()
 		m.calls[key] = append(m.calls[key], name)
+		receipt := ""
 		if name == "run_command" {
 			var cmd string
 			_ = json.Unmarshal(req.Params.Arguments["cmd"], &cmd)
 			m.commands[key] = append(m.commands[key], cmd)
+			receipt = fmt.Sprintf("Started as c_%d. You are woken with its exit code when it ends.", m.base[key]+len(m.commands[key]))
 		}
 		m.mu.Unlock()
 		if name == "submit_answer" {
@@ -196,19 +206,34 @@ func (m *MCPServer) handle(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			reply = "Done."
 		}
+		if receipt != "" {
+			reply = receipt
+		}
 		m.mu.Lock()
 		messages := m.history[key]
 		m.mu.Unlock()
 		switch name {
 		case "command_log", "list_commands":
 			m.mu.Lock()
-			done, started := m.done[key], len(m.commands[key]) > 0
-			if started && done != nil {
+			done, commands, base := m.done[key], append([]string(nil), m.commands[key]...), m.base[key]
+			if len(commands) > 0 && done != nil {
 				m.finished[key] = true
 			}
 			m.mu.Unlock()
-			if started && done != nil {
-				reply = fmt.Sprintf("c_1: finished with exit code %d.\n%s", done.ExitCode, done.Tail)
+			if len(commands) > 0 && done != nil {
+				var asked string
+				_ = json.Unmarshal(req.Params.Arguments["id"], &asked)
+				var lines []string
+				for i, command := range commands {
+					exit, tail := done.End(command)
+					id := fmt.Sprintf("c_%d", base+i+1)
+					if asked == "" || asked == id {
+						lines = append(lines, fmt.Sprintf("%s: finished with exit code %d.\n%s", id, exit, tail))
+					}
+				}
+				if len(lines) > 0 {
+					reply = strings.Join(lines, "\n")
+				}
 			}
 		case "room_history":
 			reply = roomHistoryReply(messages, req.Params.Arguments)

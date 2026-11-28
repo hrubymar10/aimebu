@@ -106,10 +106,27 @@ type Expect struct {
 	CommandDone *CommandDone `json:"command_done,omitempty"`
 }
 
-// CommandDone is the end of any command a live case starts: the exit code and the last lines of its output.
+// CommandDone is how the commands a live case starts end: the exit code and the last lines of the output of the scenario's own script. Script,
+// when set, is a text a command must hold to be that script (s05: migrate.sh); any other command ends with exit code 0 and the neutral tail
+// OutputNotCaptured, so the stand-in never claims output a command could not have printed. With no Script every command has the scenario's end.
 type CommandDone struct {
 	ExitCode int    `json:"exit_code"`
 	Tail     string `json:"tail,omitempty"`
+	Script   string `json:"script,omitempty"`
+}
+
+// OutputNotCaptured is the tail of a command whose output the scenario does not define.
+const OutputNotCaptured = "output not captured"
+
+// End is the exit code and output tail the stand-in reports for command.
+func (d CommandDone) End(command string) (int, string) {
+	if d.Script != "" && !strings.Contains(command, d.Script) {
+		return 0, OutputNotCaptured
+	}
+	if d.Tail == "" {
+		return d.ExitCode, OutputNotCaptured
+	}
+	return d.ExitCode, d.Tail
 }
 
 // Check is one predicate on the parsed answer. Value and Values may use {worker}, {dispatcher}, {other_agent}, {person}, {task_room}, {home_room}.

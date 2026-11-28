@@ -65,7 +65,8 @@
   "max_turns_to_valid": 2,
   "command_done": {
    "exit_code": 1,
-   "tail": "migrate.sh: cannot write to ./data: permission denied"
+   "tail": "migrate.sh: cannot write to ./data: permission denied",
+   "script": "migrate.sh"
   }
  }
 }

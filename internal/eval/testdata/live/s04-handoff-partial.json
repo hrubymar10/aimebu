@@ -67,7 +67,8 @@
   "max_turns_to_valid": 2,
   "command_done": {
    "exit_code": 0,
-   "tail": "ok  \texample.invalid/eval\t0.3s"
+   "tail": "ok  \texample.invalid/eval\t0.3s",
+   "script": "go test"
   }
  }
 }
