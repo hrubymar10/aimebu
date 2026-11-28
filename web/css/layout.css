@@ -1,24 +1,9 @@
-/* layout: the page grid. */
+/* layout: the page grid: the app's columns and rows, and where the sidebar, the room and the inbox sit in them. */
 @layer layout {
-/* ── 3-Column Layout ─────────────────────────────────────────── */
-
-.app-layout {
-  display: grid;
-  grid-template-columns: var(--sidebar-left-w) 1fr var(--sidebar-right-w);
-  flex: 1;
-  overflow: hidden;
-  min-height: 0;
-}
-
-.app-layout.left-collapsed {
-  grid-template-columns: 34px 1fr var(--sidebar-right-w);
-}
-
-.app-layout.right-collapsed {
-  grid-template-columns: var(--sidebar-left-w) 1fr 34px;
-}
-
-.app-layout.left-collapsed.right-collapsed {
-  grid-template-columns: 34px 1fr 34px;
-}
+.app{height:100dvh;display:grid;grid-template-columns:290px minmax(0,1fr)}
+@media(max-width:700px){.app{display:block}.sidebar{height:100dvh}.chat{display:none;height:100dvh}.app.chat-open .sidebar{display:none}.app.chat-open .chat{display:flex}.messages{padding:14px}}
+.app{grid-template-rows:auto minmax(0,1fr)}
+.sidebar{grid-column:1;grid-row:2}
+.chat,.inbox-view{grid-column:2;grid-row:2;min-height:0}
+@media(max-width:700px){.app{height:100dvh}.sidebar,.chat,.inbox-view{height:calc(100dvh - 54px)}.inbox-view{display:flex}.inbox-list{padding:12px}.inbox-answer{display:block}.inbox-answer textarea{width:100%}.inbox-answer button{margin-top:6px}.inbox-view>header{padding:14px 16px}}
 }
