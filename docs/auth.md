@@ -205,6 +205,8 @@ project first. Whether a lead may start a chat with an agent is likewise decided
 by the server: every person whose message caused the lead's turn must be an
 owner or operator of the target's project (or the instance owner), and when no
 person caused it, an owner of the lead's own project must.
+Deleting a private chat requires current membership in its project, including
+for an admin. An admin has no implicit access to a project's chats.
 
 ## Global admins
 

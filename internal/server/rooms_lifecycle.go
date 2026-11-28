@@ -159,7 +159,7 @@ func (s *Server) removeRoom(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !allowed {
-			apiError(w, 403, "forbidden", "chat member, administrator, or agent project owner required")
+			apiError(w, 403, "forbidden", "current project member and chat member, administrator, or agent project owner required")
 			return
 		}
 	} else {

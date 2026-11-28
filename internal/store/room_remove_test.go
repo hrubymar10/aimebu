@@ -199,6 +199,39 @@ func TestRemovePrivateChatUsesRoomDeletionPath(t *testing.T) {
 	}
 }
 
+func TestPrivateChatRemovalRequiresCurrentProjectMembership(t *testing.T) {
+	t.Parallel()
+	s, project, _, agent, _ := wakeFixture(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at,admin) VALUES ('usr_dm_member','dm_member','hash','{}','b',0),('usr_dm_admin','dm_admin','hash','{}','c',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_dm_member','viewer')`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	room, err := s.OpenDM(ctx, "usr_dm_member", agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(user string, want bool) {
+		t.Helper()
+		got, err := s.DMRemovalAllowed(ctx, room.ID, user)
+		if err != nil || got != want {
+			t.Fatalf("removal by %s = %t, %v; want %t", user, got, err, want)
+		}
+	}
+	check("usr_dm_member", true)
+	check("usr_dm_admin", false)
+	if _, err := s.db.Exec(`DELETE FROM membership WHERE project_id=? AND user_id='usr_dm_member'`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("usr_dm_member", false)
+	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_dm_admin','viewer')`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("usr_dm_admin", true)
+}
+
 func TestRemoveRoomSucceedsEvenIfAnAttachmentFileCannotBeRemoved(t *testing.T) {
 	t.Parallel()
 	s, project, task, _, _ := wakeFixture(t)
