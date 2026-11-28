@@ -778,7 +778,10 @@ to cite the code line as `file:line`, and when a handoff arrives the dispatcher
 opens the cited lines before it passes the handoff on, saying in its relay to
 the leader when a citation does not hold. Quick reads: every brief tells the
 worker to read with `rg`, `cat` and `git show` through its own shell tool and to
-keep `run_command` for long jobs such as tests and builds.
+keep `run_command` for long jobs such as tests and builds. The dispatcher also
+takes whoever the role's pool gives it and briefs it normally: it replaces a
+worker only after a concrete failure, and reports that failure and its reason
+to the leader.
 Assignments to spawned agents need a live mention in ordinary prose to wake
 them. Agent replies to other agents keep their thread link without waking the
 parent author; an explicit mention or handoff wakes the intended agent. A

@@ -180,7 +180,7 @@ type builtinRole struct {
 func builtinRoles() map[string]builtinRole {
 	roles := map[string]builtinRole{
 		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: resumeLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
-		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: resumeDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
+		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: poolDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
 		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: currentWorkerRoleBody, Cardinality: "multi", Writer: true},
 		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: currentReviewerRoleBody, Cardinality: "multi"},
@@ -225,17 +225,35 @@ var finalDispatcherRoleBody = currentDispatcherRoleBody + "\n\n" + researcherRul
 
 const resumeWorkerRule = "When a worker's done handoff is verified (gate green, work pinned or on master), close its room; the worker stops automatically. To continue the same task later, use `resume_agent` on that worker before the room is fully closed, then brief or @mention it, instead of spawning a replacement."
 
-// Migration 149 follows the exact leader body written by migration 148.
+// dispatcherPoolRule keeps the pool decision with the dispatcher (A18-1): spawns come from the role's pool, and a replacement needs a
+// concrete failure, reported to the leader — not a preference for another model or a slow start. It follows the shipped dispatcher body
+// and the dispatcher text of the leader-dispatcher flow.
+const dispatcherPoolRule = `Take whoever the pool gives you and brief them normally. Replace a worker only after a concrete failure, and report the failure and its reason to the lead.`
+
+// Migration 151 follows the exact leader body written by migration 148.
 var priorResumeLeadRoleBody = shippedLeadRoleBody
 var priorResumeDispatcherRoleBody = finalDispatcherRoleBody
 var resumeLeadRoleBody = priorResumeLeadRoleBody + "\n\n" + resumeWorkerRule
 var resumeDispatcherRoleBody = priorResumeDispatcherRoleBody + "\n\n" + resumeWorkerRule
+
+// priorPoolDispatcherRoleBody is the dispatcher body written by migration 149; migration 151 moves only that exact text to the body
+// with the pool rule. An edited or owner-restored body stays as it is.
+var priorPoolDispatcherRoleBody = resumeDispatcherRoleBody
+var poolDispatcherRoleBody = priorPoolDispatcherRoleBody + "\n\n" + dispatcherPoolRule
 
 func roleResumeMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_leader_default' AND project_id IS NULL AND deleted_at IS NULL AND rev=1 AND body=%s;\n"+
 		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND rev=1 AND body=%s;\n",
 		quote(resumeLeadRoleBody), quote(priorResumeLeadRoleBody), quote(resumeDispatcherRoleBody), quote(priorResumeDispatcherRoleBody))
+}
+
+// roleDispatcherPoolMigration adds the pool rule to only the exact unedited dispatcher body written by migration 149. An edited body
+// (or a bumped revision) is the owner's and stays.
+func roleDispatcherPoolMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND rev=1 AND body=%s;\n",
+		quote(poolDispatcherRoleBody), quote(priorPoolDispatcherRoleBody))
 }
 
 // dispatcherRuleDuties are the A14-9 additions: no side tasks of its own, a health check of its active workers on every wake,
