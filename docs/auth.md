@@ -6,7 +6,7 @@ A first `aimebu server` run with no owner can create one two ways.
 
 **In the browser (default).** With neither `AIMEBU_OWNER_LOGIN` nor
 `AIMEBU_OWNER_PASSWORD` set, the server starts and prints a setup token to
-stderr (and the log):
+stderr:
 
 ```
 No owner exists yet. Open the setup page and enter this setup token (single use, valid until the server restarts):

@@ -19,8 +19,11 @@ or an agent's current conversation log disappears while it is being read. It sti
 successfully and writes an archive, but `--keep` preserves all older archives
 and prints why it was not applied.
 
-The archive contains the server database, config, keys and the attachments
-named by active rows in the database snapshot. Files in the attachments folder with
+The archive contains the server database, config, keys, provider OAuth copies
+under `switcher/` and `usages/`, stopped supervisor journals, each agent's
+current conversation log, and the attachments named by active rows in the
+database snapshot. It is a plaintext archive: keep it private, including when
+copying it off this machine. Files in the attachments folder with
 no active row in that snapshot are excluded. Attachments already removed by
 retention are excluded. If an active row's file has disappeared, the
 manifest lists its ID under `missing_attachments`; backup prints a warning and
