@@ -1459,7 +1459,7 @@ the checkout, and a symlink in it resolves inside the container, against the
 container's own filesystem, so it can reach nothing the agent's own container
 could not), with
 the same rights that agent's own Bash has there and nothing more: none of the
-agent's keys is in its environment. It is not a turn: no turn row, no usage,
+agent's keys is in its environment. A native command's environment is an allowlist (search path, home, user, shell, locale, terminal, temp folder, time zone, proxies, certificate locations and the Docker client's settings), not the supervisor's own: provider keys, the owner's bootstrap variables and other secrets of the supervisor's process are not passed. The server clears `AIMEBU_OWNER_LOGIN` and `AIMEBU_OWNER_PASSWORD` from its own environment once it has read them, and does not pass them to the supervisor it starts. A job log is read back (`command_log`, the wake note) only when it is a regular file directly in `<checkout>/.aimebu/commands`, with neither that folder, `.aimebu`, nor the file a symlink. It is not a turn: no turn row, no usage,
 and the turn limits do not apply to it.
 
 - **Where it runs.** On the machine, for an agent on a native launcher. A

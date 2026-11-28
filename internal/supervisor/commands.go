@@ -435,6 +435,10 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		// still hold the log's pipe, and must not hold the end with it.
 		cmd.WaitDelay = dockerOutputGrace
 	}
+	if docker == nil {
+		// A native command sees what a harness turn sees of this process's environment, not the whole of it (the Docker launcher sets its own).
+		cmd.Env = adapter.NativeCommandEnv(os.Environ())
+	}
 	if detachable {
 		// A session of its own: the command is no part of this supervisor's, and outlives it.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

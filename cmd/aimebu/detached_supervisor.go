@@ -123,7 +123,7 @@ func startSupervisorInstance(config serverConfig, journal string, drain bool) (i
 	command := exec.Command(executable, args...)
 	command.Stdin, command.Stdout, command.Stderr = null, logFile, logFile
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	command.Env = append(os.Environ(), "AIMEBU_URL="+serverURL)
+	command.Env = append(withoutOwnerBootstrap(os.Environ()), "AIMEBU_URL="+serverURL)
 	markInheritedFDsCloseOnExec()
 	if err := command.Start(); err != nil {
 		return 0, err
@@ -710,4 +710,17 @@ func serverDaemonStopWithSupervisor(stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "aimebu is not running")
 	}
 	return stopDetachedSupervisor(config.root, stdout, stderr)
+}
+
+// withoutOwnerBootstrap drops the variables that create the owner on a first start: the supervisor never needs them, and its commands'
+// and turns must not be able to find the owner's password in a process environment.
+func withoutOwnerBootstrap(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, item := range env {
+		if strings.HasPrefix(item, "AIMEBU_OWNER_LOGIN=") || strings.HasPrefix(item, "AIMEBU_OWNER_PASSWORD=") {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
 }

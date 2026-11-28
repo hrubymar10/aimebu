@@ -758,6 +758,10 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 		return ownerID, created, nil
 	}
 	ownerLogin, ownerPassword := os.Getenv("AIMEBU_OWNER_LOGIN"), os.Getenv("AIMEBU_OWNER_PASSWORD")
+	// Held in these two variables only from here: a process this one starts later (a supervisor, a command) does not inherit the password.
+	// (The launch-time environment block a process can read about itself is not changed by this.)
+	_ = os.Unsetenv("AIMEBU_OWNER_LOGIN")
+	_ = os.Unsetenv("AIMEBU_OWNER_PASSWORD")
 	var ownerSetup *auth.OwnerSetup
 	// startLocalSupervisor is set below; web setup calls it once the host machine and its key exist.
 	var startLocalSupervisor func() error
