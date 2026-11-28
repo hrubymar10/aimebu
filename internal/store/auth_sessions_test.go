@@ -104,7 +104,7 @@ func TestChangeUserPasswordRevokesTheOtherSessionsOnly(t *testing.T) {
 	addSession(t, s, "usr_a", "h2", "", "")
 	addSession(t, s, "usr_a", "h3", "", "")
 	other := addSession(t, s, "usr_b", "h4", "", "")
-	n, err := s.ChangeUserPassword(ctx, "usr_a", keep.ID, "new-hash", `{"p":1}`)
+	n, err := s.ChangeUserPassword(ctx, "usr_a", keep.ID, "old-hash", "new-hash", `{"p":1}`)
 	if err != nil || n != 2 {
 		t.Fatalf("revoked=%d err=%v", n, err)
 	}
@@ -120,6 +120,27 @@ func TestChangeUserPasswordRevokesTheOtherSessionsOnly(t *testing.T) {
 		t.Fatalf("live after change: h1=%v h2=%v h3=%v other=%v (want true false false true)", live("h1"), live("h2"), live("h3"), live("h4"))
 	}
 	_ = other
+}
+
+func TestChangeUserPasswordRejectsAStaleHashAndRevokedSession(t *testing.T) {
+	t.Parallel()
+	s, _ := sessionFixture(t)
+	ctx := context.Background()
+	a := addSession(t, s, "usr_a", "a", "", "198.51.100.1")
+	b := addSession(t, s, "usr_a", "b", "", "198.51.100.2")
+	if _, err := s.ChangeUserPassword(ctx, "usr_a", a.ID, "old-hash", "winner", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ChangeUserPassword(ctx, "usr_a", b.ID, "old-hash", "loser", `{}`); !errors.Is(err, ErrStaleCredential) {
+		t.Fatalf("revoked session: %v", err)
+	}
+	if _, err := s.ChangeUserPassword(ctx, "usr_a", a.ID, "old-hash", "loser", `{}`); !errors.Is(err, ErrStaleCredential) {
+		t.Fatalf("stale hash: %v", err)
+	}
+	var hash string
+	if err := s.db.QueryRow(`SELECT pw_hash FROM user WHERE id='usr_a'`).Scan(&hash); err != nil || hash != "winner" {
+		t.Fatalf("password hash = %q, %v", hash, err)
+	}
 }
 
 func TestRevokeOtherAuthSessions(t *testing.T) {

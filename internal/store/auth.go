@@ -322,12 +322,23 @@ func (tx *Tx) revokeOtherSessions(userID, keepID string) (int, error) {
 	return int(count), err
 }
 
-// ChangeUserPassword stores a new password hash for an active user and, in the same transaction, revokes every session of theirs but keepID
-// (the one the change was made from), so a stolen session does not outlive the password. It returns how many it revoked.
-func (s *Store) ChangeUserPassword(ctx context.Context, userID, keepID, hash, params string) (int, error) {
+// ErrStaleCredential means the verified password or calling session changed before the update could commit.
+var ErrStaleCredential = errors.New("stale credential")
+
+// ChangeUserPassword stores a new password hash only while the verified hash and calling session are still current. In the same
+// transaction it revokes every other session of the user, so a stolen session does not outlive the password.
+func (s *Store) ChangeUserPassword(ctx context.Context, userID, keepID, verifiedHash, hash, params string) (int, error) {
 	var revoked int
 	err := s.Tx(ctx, func(tx *Tx) error {
-		result, err := tx.Exec(`UPDATE user SET pw_hash=?,pw_params=? WHERE id=? AND disabled_at IS NULL`, hash, params, userID)
+		var sessionLive bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM auth_session WHERE id=? AND user_id=? AND revoked_at IS NULL)`,
+			keepID, userID).Scan(&sessionLive); err != nil {
+			return err
+		}
+		if !sessionLive {
+			return ErrStaleCredential
+		}
+		result, err := tx.Exec(`UPDATE user SET pw_hash=?,pw_params=? WHERE id=? AND disabled_at IS NULL AND pw_hash=?`, hash, params, userID, verifiedHash)
 		if err != nil {
 			return err
 		}
@@ -336,7 +347,7 @@ func (s *Store) ChangeUserPassword(ctx context.Context, userID, keepID, hash, pa
 			return err
 		}
 		if count == 0 {
-			return sql.ErrNoRows
+			return ErrStaleCredential
 		}
 		if revoked, err = tx.revokeOtherSessions(userID, keepID); err != nil {
 			return err

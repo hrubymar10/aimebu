@@ -59,7 +59,7 @@ func init() {
 		"POST /api/invites/inspect", "POST /api/invites/redeem", "GET /api/health", "GET /api/buildinfo")
 	allow("the caller's own account, preferences and presence: scoped to the session's user, no id in the request",
 		"GET /api/me", "GET /api/me/preferences", "PUT /api/me/preferences", "GET /api/me/quick-reactions", "PUT /api/me/quick-reactions", "GET /api/me/emoji-usage", "GET /api/me/telemetry", "PUT /api/me/telemetry",
-		"POST /api/me/telemetry/fingerprint", "POST /api/presence", "POST /api/welcome/seen", "PUT /api/inline-plans",
+		"POST /api/me/telemetry/fingerprint", "POST /api/me/password", "GET /api/me/sessions", "POST /api/me/sessions/revoke-others", "POST /api/presence", "POST /api/welcome/seen", "PUT /api/inline-plans",
 		"POST /api/update-status/remind", "POST /api/update-status/skip", "GET /api/update-status")
 	allow("lists and streams that are filtered by the caller's memberships in the handler; checked by TestCrossProjectListsCarryNothingOfP2 (the event stream is long-lived and is never called here)",
 		"GET /api/projects", "GET /api/inbox", "GET /api/events", "GET /api/events/cursor", "GET /api/system-events", "GET /api/agent-dms",
@@ -389,6 +389,8 @@ func (w *crossWorld) valueFor(pattern, name string, mixed bool) (string, bool) {
 			return w.p2["schedule"], true
 		case strings.HasPrefix(path, "/api/rooms/{room}/task-notes/{id}"):
 			return w.p2["note"], true
+		case strings.HasPrefix(path, "/api/me/sessions/{id}"):
+			return "ses_none", true // a login session, not a project's object; TestOneUserCannotSeeOrRevokeAnothersSessions checks another user's
 		case strings.HasPrefix(path, "/api/agent/commands/{id}"):
 			return w.p2["command"], true
 		}

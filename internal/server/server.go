@@ -230,6 +230,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/invites/inspect", s.hostChecked(s.inspectUserInvite))
 	mux.Handle("POST /api/logout", s.Auth.RequireUser(http.HandlerFunc(s.logout)))
 	mux.Handle("GET /api/me", s.Auth.RequireUser(http.HandlerFunc(s.me)))
+	mux.Handle("POST /api/me/password", s.Auth.RequireUser(http.HandlerFunc(s.changePassword)))
+	mux.Handle("GET /api/me/sessions", s.Auth.RequireUser(http.HandlerFunc(s.listSessions)))
+	mux.Handle("POST /api/me/sessions/revoke-others", s.Auth.RequireUser(http.HandlerFunc(s.revokeOtherSessions)))
+	mux.Handle("DELETE /api/me/sessions/{id}", s.Auth.RequireUser(http.HandlerFunc(s.revokeSession)))
 	mux.Handle("GET /api/buildinfo", s.Auth.RequireUser(http.HandlerFunc(s.buildInfo)))
 	mux.Handle("GET /api/me/preferences", s.Auth.RequireUser(http.HandlerFunc(s.preferencesGet)))
 	mux.Handle("PUT /api/me/preferences", s.Auth.RequireUser(http.HandlerFunc(s.preferencesPut)))
@@ -995,7 +999,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := s.clientIP(r)
-	result, err := s.Auth.Login(r.Context(), req.Login, req.Password, host)
+	result, err := s.Auth.Login(auth.ContextWithClient(r.Context(), auth.Client{RemoteIP: host, UserAgent: r.UserAgent()}), req.Login, req.Password, host)
 	if err != nil {
 		if errors.Is(err, auth.ErrRateLimited) {
 			delay := s.Auth.LoginRetryAfter(req.Login, host)
@@ -1126,7 +1130,7 @@ func (s *Server) setupOwner(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	result, err := s.Auth.StartSession(r.Context(), ownerID)
+	result, err := s.Auth.StartSession(auth.ContextWithClient(r.Context(), auth.Client{RemoteIP: host, UserAgent: r.UserAgent()}), ownerID)
 	if err != nil {
 		fail(w, err)
 		return

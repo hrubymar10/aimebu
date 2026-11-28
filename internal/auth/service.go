@@ -19,6 +19,7 @@ var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrRateLimited        = errors.New("login temporarily limited")
 	ErrInvalidSession     = errors.New("invalid session")
+	ErrStaleCredential    = errors.New("stale credential")
 	ErrInvalidKey         = errors.New("invalid key")
 	ErrBootstrapRequired  = errors.New("set AIMEBU_OWNER_LOGIN and AIMEBU_OWNER_PASSWORD to initialize the owner")
 )
@@ -124,9 +125,11 @@ func (service *Service) StartSession(ctx context.Context, userID string) (LoginR
 		return LoginResult{}, err
 	}
 	expires := now.Add(service.SessionTTL)
+	client := ClientFromContext(ctx)
 	_, err = service.Store.CreateAuthSession(ctx, store.AuthSession{UserID: userID,
 		TokenHash: hashToken(token), CSRFToken: csrf,
-		ExpiresAt: expires.Format(sessionTimeFormat), CreatedAt: now.Format(sessionTimeFormat)})
+		ExpiresAt: expires.Format(sessionTimeFormat), CreatedAt: now.Format(sessionTimeFormat),
+		UserAgent: client.UserAgent, RemoteIP: client.RemoteIP})
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -152,13 +155,27 @@ func (service *Service) Authenticate(ctx context.Context, token string) (store.A
 	// other. Only slide the expiry once it lags noticeably.
 	if stored, err := time.Parse(sessionTimeFormat, session.ExpiresAt); err == nil &&
 		newExpiry.Sub(stored) < service.slideThreshold() {
+		service.touchSession(ctx, session, now)
 		return session, nil
 	}
 	if err := service.Store.ExtendAuthSession(ctx, session.ID, now, newExpiry); err != nil {
 		return store.AuthSession{}, err
 	}
 	session.ExpiresAt = newExpiry.Format(sessionTimeFormat)
+	service.touchSession(ctx, session, now)
 	return session, nil
+}
+
+// lastSeenGranularity is how stale a session's last-seen time may be before a request writes a fresh one: each write is a commit, so the
+// list says "last seen" to the minute, not to the request.
+const lastSeenGranularity = time.Minute
+
+func (service *Service) touchSession(ctx context.Context, session store.AuthSession, now time.Time) {
+	if seen, err := time.Parse(sessionTimeFormat, session.LastSeenAt); err == nil && now.Sub(seen) < lastSeenGranularity {
+		return
+	}
+	// A failed write only leaves the time a little old; it never fails the request.
+	_ = service.Store.TouchAuthSession(ctx, session.ID, now.Format(sessionTimeFormat))
 }
 
 // slideThreshold is how far the stored expiry may lag the would-be new one

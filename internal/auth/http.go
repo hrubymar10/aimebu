@@ -51,6 +51,7 @@ func (service *Service) RequireUser(next http.Handler) http.Handler {
 		}
 		http.SetCookie(w, service.SessionCookie(cookie.Value, service.SecureRequest(r)))
 		ctx := context.WithValue(r.Context(), userContextKey{}, session.UserID)
+		ctx = context.WithValue(ctx, sessionIDKey{}, session.ID)
 		if service.UserHook != nil {
 			service.UserHook(ctx, session.UserID)
 		}
