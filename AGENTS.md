@@ -53,7 +53,10 @@ side by side inside it: the gate marks its children
 Plain `flock /tmp/aimebu-test.lock <command>` still works, on the same lock,
 and so does the test-lock script of an older checkout: both hold the lock
 file exclusively, so they exclude every slot and every exclusive run, and
-the other way round — but a plain flock is not fair and shows nothing. Use an
+the other way round — but a plain flock is not fair and shows nothing. Run
+anything under `scripts/test-lock.sh` that may queue or take minutes through
+the agent's run_command tool, not inside one turn. A quick build, vet, gofmt
+and the guard regex need no lock. Use an
 isolated temporary `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and
 `AIMEBU_CONFIG_DIR` so tests cannot alter real credentials or bus state;
 preserve `GOPATH`, `GOCACHE`, and `GOMODCACHE` from the host environment.

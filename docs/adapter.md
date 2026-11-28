@@ -257,7 +257,10 @@ answers a human with an empty `messages` list is following a stored rule, not fa
 turn commits normally. Every prompt also says (a fixed sentence, not an override slot) that
 harness background jobs (a background shell command, a Monitor or another watcher) do not wake
 the agent and die with its process when the turn ends, that a long command belongs in the aimebu
-`run_command` tool, which wakes the agent with its exit code, and that a turn must not end with
+`run_command` tool, which wakes the agent with its exit code, that any command
+that may wait in a queue or take longer than a few minutes (tests, builds,
+gates) goes through `run_command` instead of being waited out inside a turn,
+and that a turn must not end with
 an empty `messages` array while work or a report is still owed: an addressed turn that ends
 without a message is announced in the room and wakes whoever addressed the agent (the
 silent-turn notice, docs/contract.md §3.3).
