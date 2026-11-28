@@ -393,7 +393,9 @@ Projects, rooms, people
   copy's, and records it in `imported_session.forked_session_id`.
   Any other handle change is still `conflict`.
 - **room_member**(room_id, member_kind[user|agent], member_id, joined_at,
-  left_at?) — UNIQUE active (room_id, member_kind, member_id)
+  left_at?) — UNIQUE active (room_id, member_kind, member_id). Only a
+  member's latest join and leave are kept per room; earlier membership cycles
+  are not recorded.
 - **room.memory_enabled?** — `NULL` inherits the project setting; `0`
   suppresses this room's messages and task notes from memory recall and
   task-note turn context. Rooms cannot enable memory above a disabled project.
@@ -2731,8 +2733,9 @@ not shadowed). A login is refused when it equals (case-insensitive) the slug
 of any **live** agent in any project, and an agent's slug is refused when it
 equals any login (409 `login_in_use` / `name_in_use`, naming the name and what
 holds it; an unauthenticated redemption answers `login_in_use` without naming
-the holder). Collisions that predate the rule stay, and `aimebu doctor` lists
-them.
+the holder, and the agent toolbox's spawn answers `name_in_use` with a generic
+text that names the name but never the holder). Collisions that predate the
+rule stay, and `aimebu doctor` lists them.
 
 Mentions are stored by agent ID (migration 137 converted the stored bodies of
 old messages once, idempotently). When a message is written, the server
