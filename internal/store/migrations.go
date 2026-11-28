@@ -2298,12 +2298,7 @@ WHERE default_body_fingerprint IS NULL AND body<>'' AND project_id IS NULL AND d
 -- repair note follows this, because the machine's last probed harness version says nothing about a launcher's harness. NULL is every
 -- turn answered before this, and every answer an older supervisor sent: the note then falls back to the probed version.
 ALTER TABLE turn ADD COLUMN answer_tool INTEGER CHECK (answer_tool IS NULL OR answer_tool IN (0,1));
-`}, {146, ""}, {147, ""}, {148, roleCloseoutMigration()}, {149, roleResumeMigration()}, {150, `
--- The address a machine's pairing was redeemed from, recorded at redeem and shown to the owner when the machine is approved: an
--- approved pairing is a full machine key, so the owner should see who holds the pending one before approving it. NULL for the host
--- and for machines paired before this record was kept.
-ALTER TABLE machine ADD COLUMN redeemed_from TEXT;
-`}} // Attachment paths and machine scope are migrated in Go.
+`}, {146, ""}, {147, ""}, {148, roleCloseoutMigration()}, {149, roleResumeMigration()}, {150, ""}} // Attachment paths and machine scope are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2475,6 +2470,21 @@ func ensureRoleDefaultColumns(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// ensureMachineRedeemedFrom adds machine.redeemed_from unless a database already has it: the address a machine's pairing was redeemed
+// from, recorded at redeem and shown to the owner when the machine is approved. An approved pairing is a full machine key, so the owner
+// should see who holds the pending one before approving it. NULL for the host and for machines paired before this record was kept.
+func ensureMachineRedeemedFrom(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('machine') WHERE name='redeemed_from'`).Scan(&present); err != nil {
+		return err
+	}
+	if present > 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE machine ADD COLUMN redeemed_from TEXT`)
+	return err
+}
+
 func ensureMachineScopeSchema(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(machine)`)
 	if err != nil {
@@ -2569,6 +2579,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 147 {
 			err = ensureMachineScopeSchema(ctx, tx)
+		}
+		if err == nil && m.version == 150 {
+			err = ensureMachineRedeemedFrom(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {
