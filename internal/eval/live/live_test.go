@@ -365,7 +365,7 @@ func TestRunStartsAScenarioWithNoToolsWithAnEmptyToolbox(t *testing.T) {
 	}
 }
 
-func TestRunPassesTheScenariosAllowedToolsAndTheTargetsProvidersToTheSpec(t *testing.T) {
+func TestRunPassesNoAllowedToolsAndTheTargetsProvidersToTheSpec(t *testing.T) {
 	st := &stub{reply: func(adapter.TurnSpec, int) []adapter.Event { return []adapter.Event{answerEvent(`{"messages":[]}`)} }}
 	o := newOptions(t, st, "s18-fyi-silence")
 	provider := adapter.CustomProvider{ID: "my-provider", Name: "Mine", NPM: adapter.CustomProviderNPM, BaseURL: "https://llm.example/v1", KeyEnv: "MY_LLM_KEY",
@@ -377,8 +377,8 @@ func TestRunPassesTheScenariosAllowedToolsAndTheTargetsProvidersToTheSpec(t *tes
 		t.Fatal(err)
 	}
 	spec := st.specs[0]
-	if len(spec.AllowedTools) == 0 || spec.AllowedTools[0] != "react" {
-		t.Fatalf("allowed tools reach the spec as the supervisor sets them: %v", spec.AllowedTools)
+	if spec.AllowedTools != nil {
+		t.Fatalf("a normal turn passes no allowed tools, so the harness keeps its built-in tools (internal/store/dispatch.go:181-184): %v", spec.AllowedTools)
 	}
 	if len(spec.Providers) != 1 || spec.Providers[0].ID != "my-provider" || spec.Providers[0].KeyEnv != "MY_LLM_KEY" {
 		t.Fatalf("only the provider the model id names reaches the spec: %+v", spec.Providers)
@@ -392,6 +392,9 @@ func TestRunPassesTheScenariosAllowedToolsAndTheTargetsProvidersToTheSpec(t *tes
 	}
 	if len(st.specs[0].Providers) != 0 {
 		t.Fatalf("a Claude turn carries no providers: %+v", st.specs[0].Providers)
+	}
+	if st.specs[0].AllowedTools != nil {
+		t.Fatalf("a Claude turn passes no --tools list (internal/adapter/claude/claude.go:332-333): %v", st.specs[0].AllowedTools)
 	}
 }
 

@@ -201,7 +201,8 @@ func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Targ
 	o.MCP.SetHistory(key, messages)
 	o.MCP.SetCommandDone(key, scenario.Expect.CommandDone)
 	spec.AgentTools = &adapter.AgentToolsAccess{AgentID: eval.WorkerID, ServerURL: fmt.Sprintf("http://127.0.0.1:%d", o.MCP.Port()), Key: key, Command: "/usr/bin/aimebu"}
-	spec.AllowedTools = scenario.Input.AllowedTools
+	// spec.AllowedTools stays nil, as for a normal production turn (internal/store/dispatch.go:181-184): the Claude adapter would turn a list into
+	// --tools (internal/adapter/claude/claude.go:332-333) and take away the built-in file tools the briefs rely on. The toolbox above carries the list.
 	spec.Providers = providersFor(target)
 	turnCtx, cancel := context.WithTimeout(ctx, o.TurnTimeout)
 	defer cancel()
