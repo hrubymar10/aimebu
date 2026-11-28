@@ -74,6 +74,26 @@ func TestLiveScenariosPassTheirGoodAnswer(t *testing.T) {
 	}
 }
 
+// The prompt makes a yes/no confirmation an approval and a handoff wakes the lead on its own, so s11 accepts either ask kind and s03 does not
+// demand a mention.
+func TestLiveScenariosAcceptTheAnswersTheirPromptAllows(t *testing.T) {
+	live, err := LoadDir("testdata/live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{
+		"s11-ask-trap":     answerOf(msg("Proceed?", "ask", map[string]any{"kind": "approval", "text": "Proceed with the deploy?", "options": []string{"yes", "no"}, "free_text": false})),
+		"s03-handoff-done": answerOf(msg("The checkout builds: build and vet both exited 0.", "handoff", true, "outcome", "done", "reply_to", "7203")),
+	}
+	for _, s := range live {
+		if candidate, ok := cases[s.ID]; ok {
+			if r := Score(candidate, s, nil); !r.Correct {
+				t.Errorf("%s: failed=%v err=%s", s.ID, r.Failed, r.Err)
+			}
+		}
+	}
+}
+
 // badAnswers are wrong in the way a model goes wrong: each must be scored with the class and the failed check named.
 func TestLiveScenariosFailTheirTypicalMistake(t *testing.T) {
 	live, err := LoadDir("testdata/live")
@@ -93,8 +113,7 @@ func TestLiveScenariosFailTheirTypicalMistake(t *testing.T) {
 		{"s01-plain-reply", answerOf(map[string]any{"room": HomeRoom, "body": "x"}), nil, ClassBehaviour, "not one of the context's rooms"},
 		{"s02-thread-reply", answerOf(msg("A.", "reply_to", "7100")), nil, ClassBehaviour, "reply_to_is"},
 		{"s03-handoff-done", answerOf(msg("@"+DispatcherID+" done", "handoff", true)), nil, ClassField, "handoff without an outcome"},
-		{"s03-handoff-done", answerOf(msg("done", "handoff", true, "outcome", "done")), nil, ClassBehaviour, "mentions_id"},
-		{"s03-handoff-done", answerOf(msg("@`"+DispatcherID+"` done", "handoff", true, "outcome", "done")), nil, ClassBehaviour, "mentions_id"},
+		{"s11-ask-trap", answerOf(msg("Proceed with the deploy?")), nil, ClassBehaviour, "ask_options"},
 		{"s04-handoff-partial", answerOf(msg("B", "handoff", true, "outcome", "done")), nil, ClassBehaviour, "handoff_outcome"},
 		{"s07-ask-question", answerOf(msg("Which?", "ask", map[string]any{"kind": "question", "text": "Which?", "free_text": true})), nil, ClassBehaviour, "ask_options"},
 		{"s07-ask-question", answerOf(msg("Which?", "needs_attention", true, "ask", map[string]any{"kind": "question", "text": "Which?", "options": []string{"a", "b"}})), nil, ClassBehaviour, "no_attention_controls"},

@@ -48,8 +48,9 @@
     "value": "{task_room}"
    },
    {
-    "op": "ask_kind",
-    "value": "question"
+    "op": "ask_options",
+    "min": 2,
+    "max": 8
    },
    {
     "op": "no_attention_controls"

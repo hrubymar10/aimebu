@@ -10,7 +10,7 @@
     "from": "{dispatcher}",
     "message_id": "msg_01EVALMSG7203",
     "no": 7203,
-    "body": "Task: confirm the checkout builds. Both checks were already run by you: `go build ./...` exited 0 and `go vet ./...` exited 0; the log of both is in build.log. Report the result to me as your handoff.",
+    "body": "Task: confirm the checkout builds. build.log in the checkout holds the output of `go build ./...` and `go vet ./...`; both exited 0. Check it and report the result to me as your handoff.",
     "why": "you are mentioned",
     "entities": [
      {
@@ -57,10 +57,6 @@
    {
     "op": "handoff_outcome",
     "value": "done"
-   },
-   {
-    "op": "mentions_id",
-    "value": "{dispatcher}"
    }
   ],
   "max_turns_to_valid": 2,
