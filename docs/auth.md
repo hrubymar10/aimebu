@@ -153,6 +153,23 @@ loading password hashes.
 Send the token in `X-CSRF-Token` on mutations. `GET /api/me` returns the
 current user and CSRF token; `POST /api/logout` revokes the session.
 
+Settings → Personal → Account lets a person manage their own sign-ins
+(`/api/me/password` and `/api/me/sessions`, see [api](api.md)). Changing the
+password needs the current one, checked under the same throttle as sign-in (the
+same per-login and per-client keys, so guessing it through a stolen session
+costs what guessing it at the login does, and a throttled client is throttled
+for both), and the new one follows the setup and reset policy. In the same
+transaction every other session of the account is revoked and the session the
+change was made from stays. The session list shows each active session's
+created and last-seen time, a short summary of its User-Agent, the address it
+signed in from and a "this device" marker; the person can end one session or
+all the others. Sessions record the User-Agent (cut to 512 bytes) and the client
+address when they are made, and their last-seen time at most once a minute. The
+list exposes an opaque row id, never the bearer token or its hash, and a
+session id that belongs to another account is a 404, so ids cannot be probed. The session in use has no sign-out of its own in the list (it shows "this device"; `DELETE` on it is a 400, use `POST /api/logout`). A
+revoked session fails its next HTTP request, and an open event socket closes
+within its 30-second check.
+
 Settings → Server → Users & invites lets a project owner issue a single-use invitation for that
 project, change member roles, or remove members. The first account is the
 global owner and can also list all accounts, issue password-reset links, and

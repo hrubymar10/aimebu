@@ -422,8 +422,12 @@ Projects, rooms, people
   grant issuer's authority.
   Deactivation and reset revoke sessions; each project keeps an active owner.
 - **auth_session**(id, user_id, csrf_token, expires_at, revoked_at?,
-  token_hash UNIQUE, created_at) — the 256-bit bearer token is never stored directly;
-  migration 3 adds its hash while the row ID remains sortable.
+  token_hash UNIQUE, created_at, user_agent, remote_ip, last_seen_at?) — the 256-bit bearer token is never stored directly;
+  migration 3 adds its hash while the row ID remains sortable. Migration 154 adds the browser's
+  User-Agent, the client address at sign-in (as the server saw it, after any trusted proxy) and the
+  last time the session authenticated a request (written at most once a minute), which Settings →
+  Account lists under an opaque id. A user ends only their own sessions; another account's id is
+  not found.
 
 Content
 - **message**(id, seq UNIQUE, room_id, author_kind[user|agent|system],
