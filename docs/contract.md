@@ -490,7 +490,7 @@ Content
   once. `active=0` is the owner's or an admin's explicit "Deactivate", or an
   agent's pending note (the memory viewer says "Waiting for approval" for the latter and "Inactive" for the former). The per-scope caps are 2048 bytes
   for one profile and 4096 bytes for shared notes; each body is at most 2000 Unicode characters. Notes waiting for approval do not count against the
-  applicable scope cap (an agent could otherwise fill it with notes nobody has read); each agent's waiting notes have the applicable scope cap of their own, and
+  applicable scope cap (an agent could otherwise fill it with notes nobody has read); each agent's waiting notes have a cap of their own: 4096 bytes for shared notes and 2048 bytes for a profile, and
   approving a note counts it, refused with the limit error when it no longer fits. A waiting note has an open inbox item (kind `approval`, system requester `note:<id>`, in the agent's project's home room) for the owner and the admins who own that project; approving or declining it from the inbox, or changing the note anywhere else (an edit replaces the card, a delete or the writer taking it back withdraws it), closes it. `memory_recall` returns profiles of the agent's project's active members only.
   Agents can list active global records, and revise and remove those they may
   touch (profile notes or shared notes they wrote, provided the profile's person
