@@ -53,6 +53,21 @@ candidate checkout:
 scripts/test-lock.sh sh scripts/test-upgrade.sh v2.0.0-alpha.14 HEAD
 ```
 
+CI runs the same check automatically: the `upgrade` job in
+`.github/workflows/test.yml` runs on every push (branches and tags), beside the
+`test` job, and needs no secrets. It checks out the full history, picks the
+latest release tag that does not point at the commit under test with
+`scripts/previous-tag.sh` (the git tags of the checkout, version-sorted with
+pre-releases before their release; no network call or token, and the tag the
+script builds must be local anyway), then runs `scripts/test-upgrade.sh <tag> HEAD`.
+That builds the old tag from source rather than downloading the release asset,
+which keeps it independent of the release workflow and of asset availability.
+The script uses a temporary `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and
+`AIMEBU_CONFIG_DIR`, `AIMEBU_SENTRY_DSN=off` and a free port chosen by the
+smoke test, and removes its worktrees and data on exit. The job fails if the
+seed, the upgrade, `doctor`, the schema at head or the event counts do not
+check out. It is a second job, so it adds no time to the `test` job.
+
 It builds both refs in disposable worktrees and checks seeded projects, rooms,
 messages, agents and an attachment across the upgrade, including a turn and
 command held while the supervisor drains. For a backup archive, run
