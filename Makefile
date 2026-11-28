@@ -101,9 +101,16 @@ test-web: ## Run the browser-free web unit tests (vm over the module source), in
 # --keep-going: a failing job does not stop the ones that have not started. Every job runs, every failure is listed with its job name at the
 # end, and the exit status is still non-zero when anything failed (see CONTRIBUTING.md, "Which test command to run").
 # The UI tests start a scratch server and UI_JOBS Chromium instances at once and need the whole machine, so the recipe takes the shared test
-# lock's exclusive mode: scripts/test-lock.sh --exclusive waits until every slot is free (AGENTS.md, "Tests and commits").
+# lock's exclusive mode: scripts/test-lock.sh --exclusive waits until every slot is free (AGENTS.md, "Tests and commits"). The one exception is
+# the gate: it holds the lock once around both of its lanes and marks their children AIMEBU_TEST_LOCK_HELD=exclusive, and only the gate sets
+# that marker — a standalone `make test-ui` always locks, and the gate's ui lanes skip the lock they are already inside (a second exclusive
+# flock on the same file from inside the hold would wait for the outer one and hang).
 test-ui: ## Run Chromium smoke against a scratch server, then the Preact page tests (UI_JOBS=n runs n at once)
-	scripts/test-lock.sh --exclusive node scripts/run-jobs.cjs -j $(UI_JOBS) --keep-going --label ui --report tmp/ui-report-%p.json scripts/ui-tests.list
+	@if [ "$${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then \
+		node scripts/run-jobs.cjs -j $(UI_JOBS) --keep-going --label ui --report tmp/ui-report-%p.json scripts/ui-tests.list; \
+	else \
+		scripts/test-lock.sh --exclusive node scripts/run-jobs.cjs -j $(UI_JOBS) --keep-going --label ui --report tmp/ui-report-%p.json scripts/ui-tests.list; \
+	fi
 
 gate: ## The full gate: test-full and test-ui (GATE_UI_RUNS times, default 2) as two lanes side by side
 	@sh scripts/gate.sh

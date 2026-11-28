@@ -204,11 +204,15 @@ seconds while neither changes. After ten minutes of waiting
 (`AIMEBU_TEST_LOCK_WARN`, default 600) it warns once, on stderr, that a
 long wait belongs in `run_command`, which wakes the agent when the command
 ends, instead of waiting inside a turn. For a `run_command` those lines are in `command_log`.
-A run that needs the whole machine — `make test-ui`, the `make gate` lanes,
+A run that needs the whole machine — `make test-ui`, `make gate`,
 and anything that needs every core — takes the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free,
 and while it waits every new queued caller waits behind it, so it cannot be
-starved by later slot holders. Plain `flock /tmp/aimebu-test.lock <command>`
+starved by later slot holders. `make gate` takes one such hold around both
+of its lanes, which then run side by side inside it: the gate marks its
+children `AIMEBU_TEST_LOCK_HELD=exclusive` (only the gate sets it), and the
+`test-ui` recipe skips its own lock when the marker is set, so a standalone
+`make test-ui` still locks. Plain `flock /tmp/aimebu-test.lock <command>`
 and the test-lock script of an older checkout still work: both hold the lock
 file exclusively, so they exclude every slot and every exclusive run, and
 the other way round; a plain flock just stays unfair and shows an unknown

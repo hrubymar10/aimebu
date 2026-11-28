@@ -42,9 +42,14 @@ under the shared test lock for their full duration: `scripts/test-lock.sh
 <command>`, which lets up to three commands hold the lock at once
 (`AIMEBU_TEST_LOCK_SLOTS` overrides the count), queues first come first
 served across the slots, and prints who holds each slot and your position
-while it waits. Whole-machine runs — `make test-ui`, the `make gate` lanes,
+while it waits. Whole-machine runs — `make test-ui`, `make gate`,
 and anything that needs every core — take the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free.
+`make gate` takes one such hold around both of its lanes, which then run
+side by side inside it: the gate marks its children
+`AIMEBU_TEST_LOCK_HELD=exclusive` (only the gate sets it), and the
+`test-ui` recipe skips its own lock when the marker is set, so a standalone
+`make test-ui` still locks.
 Plain `flock /tmp/aimebu-test.lock <command>` still works, on the same lock,
 and so does the test-lock script of an older checkout: both hold the lock
 file exclusively, so they exclude every slot and every exclusive run, and

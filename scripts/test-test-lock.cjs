@@ -292,11 +292,73 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   assert.deepEqual(await Promise.all([cutHolder.done, cutW.done, cutP.done]), [0, 0, 0]);
   assert.deepEqual(fs.readFileSync(`${order}-cut`, 'utf8').split('\n').filter(Boolean), ['cutp', 'cutw'], 'the priority cutter is served first');
 
+  // The gate holds the lock once, exclusively, and its two lanes run side by side inside that hold: a scratch Makefile shows both lanes seeing the
+  // AIMEBU_TEST_LOCK_HELD marker (so the test-ui recipe skips its own lock and cannot hang on the outer hold), a plain flock is shut out while
+  // the hold lasts, and the gate, started without the marker, finishes green — which also proves the lanes did not take a second exclusive
+  // flock on the lock their hold already owns.
+  if (spawnSync('make', ['--version']).status === 0) {
+    fs.mkdirSync(path.join(work, 'scripts'));
+    fs.copyFileSync(script, path.join(work, 'scripts', 'test-lock.sh'));
+    const makesLog = path.join(work, 'makes.log');
+    const releaseGate = path.join(work, 'release-gate');
+    // The web-test container mounts /tmp without execute permission; use the installed make with a scratch Makefile rather than a script there.
+    fs.writeFileSync(path.join(work, 'Makefile'), `.PHONY: test-full test-ui\ntest-full test-ui:\n\t@echo "make $@ held=$\${AIMEBU_TEST_LOCK_HELD:-unset}" >> ${makesLog}\n\t@while [ ! -f ${releaseGate} ]; do sleep 0.05; done\n`);
+    const genv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'glock'), AIMEBU_TEST_QUEUE: path.join(work, 'gqueue') };
+    const gateDone = new Promise(resolve => {
+      const gate = spawn('sh', [path.join(__dirname, 'gate.sh')], { env: genv, cwd: work, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      gate.stdout.on('data', d => { out += d; });
+      gate.stderr.on('data', d => { out += d; });
+      gate.on('close', code => resolve({ code, out }));
+    });
+    await waitFor(() => fs.existsSync(makesLog) && flockN(genv.AIMEBU_TEST_LOCK) === 1, 'the gate starts and takes the exclusive lock');
+    assert.equal(flockN(genv.AIMEBU_TEST_LOCK), 1, 'the gate holds the lock exclusively while its lanes run');
+    fs.writeFileSync(releaseGate, '');
+    const { code: gateCode, out: gateOut } = await gateDone;
+    assert.equal(gateCode, 0, 'the gate is green with the scratch Makefile');
+    const makes = fs.readFileSync(makesLog, 'utf8').split('\n').filter(Boolean);
+    assert.equal(makes.length, 3, 'the scratch Makefile ran once for the full lane and GATE_UI_RUNS times for the ui lane');
+    assert.deepEqual(makes.filter(l => l.includes('test-full')), ['make test-full held=exclusive'], 'the full lane sees the marker');
+    assert.deepEqual(makes.filter(l => l.includes('test-ui')), ['make test-ui held=exclusive', 'make test-ui held=exclusive'], 'both ui runs see the marker and skip their own lock');
+    assert.match(gateOut, /---- gate: exit 0/, 'the gate reports both lanes green');
+  }
+
+  // A standalone make test-ui takes the exclusive lock itself, and a marked one takes no lock at all (where make exists; the Docker web tests
+  // have none, like the git case below). A stub node keeps the recipe running long enough to probe the lock from outside.
+  if (spawnSync('make', ['--version']).status === 0) {
+    const nbin = path.join(work, 'nbin');
+    fs.mkdirSync(nbin);
+    fs.writeFileSync(path.join(nbin, 'node'), '#!/bin/sh\nsleep 1\nexit 0\n');
+    fs.chmodSync(path.join(nbin, 'node'), 0o755);
+    const uenv = { ...env, PATH: `${nbin}:${env.PATH}`, AIMEBU_TEST_LOCK: path.join(work, 'ulock'), AIMEBU_TEST_QUEUE: path.join(work, 'uqueue') };
+    const plain = spawn('make', ['test-ui'], { env: uenv, cwd: path.join(__dirname, '..'), stdio: 'ignore' });
+    await sleep(500);
+    assert.equal(flockN(uenv.AIMEBU_TEST_LOCK), 1, 'a standalone make test-ui holds the exclusive lock while it runs');
+    await new Promise(r => plain.on('close', r));
+    assert.equal(flockN(uenv.AIMEBU_TEST_LOCK), 0, 'and the lock is free again after it');
+    const marked = spawn('make', ['test-ui'], { env: { ...uenv, AIMEBU_TEST_LOCK_HELD: 'exclusive' }, cwd: path.join(__dirname, '..'), stdio: 'ignore' });
+    await sleep(500);
+    assert.equal(flockN(uenv.AIMEBU_TEST_LOCK), 0, 'a marked make test-ui takes no lock of its own');
+    await new Promise(r => marked.on('close', r));
+  } else console.log('test-lock: no make here, skipped the make test-ui cases');
+
   // The script of an older checkout holds the lock file exclusively, so it excludes every slot and is waited for like any exclusive holder.
-  // The old script is read out of the parent commit; where there is no git (the Docker web tests), the plain-flock cases above already cover
-  // the same hold, so the case is skipped there.
-  const oldShow = spawnSync('git', ['show', 'HEAD^:scripts/test-lock.sh'], { cwd: path.join(__dirname, '..') });
-  if (oldShow.status === 0 && !oldShow.stdout.toString().includes('--exclusive')) {
+  // The old script is the newest version of test-lock.sh that has no --exclusive (the rewrite sits on top of it); where there is no git (the
+  // Docker web tests), the plain-flock cases above already cover the same hold, so the case is skipped there.
+  const repo = path.join(__dirname, '..');
+  const gitShow = rev => spawnSync('git', ['show', `${rev}:scripts/test-lock.sh`], { cwd: repo });
+  let oldShow = null;
+  if (gitShow('HEAD').status === 0) {
+    for (let rev = 'HEAD'; ;) {
+      const parent = spawnSync('git', ['rev-parse', `${rev}^`], { cwd: repo });
+      if (parent.status !== 0) break;
+      rev = parent.stdout.toString().trim();
+      oldShow = gitShow(rev);
+      if (oldShow.status !== 0 || !oldShow.stdout.toString().includes('--exclusive')) break;
+      oldShow = null;
+    }
+  }
+  if (oldShow && oldShow.status === 0) {
     const oldScript = path.join(work, 'old-test-lock.sh');
     fs.writeFileSync(oldScript, oldShow.stdout);
     const oldHolder = spawn('sh', [oldScript, 'sh', '-c', until(path.join(work, 'rel-old'))], { env });
