@@ -99,7 +99,9 @@ participants can list or access its room, messages, reactions, ordinary inbox
 items, and room events; the global owner has no room access unless a
 participant. Cross-room recovery decisions follow their separate owner rule.
 An agent sees a DM through its active room membership. DM notes form their
-own turn; its answers can target only that DM. Closing and reopening use the
+own turn; its answers can target only that DM, or a room the person's waking
+message names with a live #room_<id> reference the person and the agent are
+both members of. Closing and reopening use the
 ordinary room lifecycle, and the pair keeps the same room identity.
 Human-to-human messages address the other participant for the same target
 metadata and unread flow as an agent's private reply. Adding an agent to a

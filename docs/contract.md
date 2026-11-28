@@ -1379,7 +1379,13 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   own room; another turn must use `dm_agent` and its reach checks. An ask into
   an agent chat needs an eligible person in that chat, not merely in the turn's
   room. A turn woken in a private chat with a
-  person keeps replying in that chat. Each refusal reason is one sentence:
+  person keeps replying in that chat; it may also post into a room the
+  person's waking message names with a live #room_<id> reference, when the
+  person who wrote it and the agent are both current members of that room, and
+  the ordinary target rules (the room's project, lifecycle and the agent's
+  membership) still apply. Without a live reference the reply stays in the
+  chat, and the refusal says to name the room with #room in the message. Each
+  refusal reason is one sentence:
   "This room is outside the agent's project.", "The agent is not a member of
   this room." (a room of another project gets both) and "This room is closing
   or closed." A partial hold raises **no** inbox item while its author can
