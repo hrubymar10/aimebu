@@ -44,14 +44,16 @@ func dmRemovalAllowed(ctx context.Context, q singleRowQuerier, roomID, actor str
 // RemoveRoom deletes an archived task room or private chat and everything that belongs to it: its
 // messages, reactions, notes, turns, inbox items, usage records, schedules, task notes,
 // members, read cursors and the attachment rows and files. Rows elsewhere that merely
-// point at the room or one of its messages (events, memory records, an agent's home
-// room) keep existing with the reference cleared, so project history and curated
-// knowledge are not lost. The caller has already checked who may do this.
+// point at the room or one of its messages (memory records, an agent's home
+// room) keep existing with the reference cleared. Events of private or restricted
+// rooms are deleted, while ordinary task-room events keep a cleared reference.
+// The caller has already checked who may do this.
 func (s *Store) RemoveRoom(ctx context.Context, id string) error {
 	var files []string
 	err := s.Tx(ctx, func(tx *Tx) error {
 		var kind, lifecycle, projectID string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind,lifecycle,project_id FROM room WHERE id=?`, id).Scan(&kind, &lifecycle, &projectID); err != nil {
+		var restricted bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind,lifecycle,project_id,restricted FROM room WHERE id=?`, id).Scan(&kind, &lifecycle, &projectID, &restricted); err != nil {
 			return err
 		}
 		switch {
@@ -125,6 +127,11 @@ func (s *Store) RemoveRoom(ctx context.Context, id string) error {
 		}
 		if _, err := tx.Exec(`DELETE FROM attachment WHERE room_id=? OR message_id IN (SELECT id FROM message WHERE room_id=?)`, id, id); err != nil {
 			return err
+		}
+		if kind == "dm" || restricted {
+			if _, err := tx.Exec(`DELETE FROM event WHERE room_id=?`, id); err != nil {
+				return err
+			}
 		}
 		graph, err := tx.foreignKeyGraph()
 		if err != nil {

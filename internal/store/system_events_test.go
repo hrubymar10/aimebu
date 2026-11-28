@@ -224,3 +224,37 @@ func TestNameEventsResolvesAgentsAndUsers(t *testing.T) {
 		t.Fatalf("unknown agent and bad payload: %+v", events[2].Names)
 	}
 }
+
+func TestRestrictedRoomEventsStayWithRoomMembers(t *testing.T) {
+	t.Parallel()
+	s, project, _, _, _ := wakeFixture(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_event_viewer','event_viewer','hash','{}','now')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_event_viewer','viewer')`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	room, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "restricted", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET restricted=1 WHERE id=?`, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.AppendEvent(Event{Kind: "room_renamed", ProjectID: project.ID, RoomID: room.ID, PayloadJSON: `{"title":"secret"}`})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.EventsAfter(ctx, "usr_event_viewer", 0, 1<<60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.RoomID == room.ID {
+			t.Fatalf("restricted room event leaked: %+v", event)
+		}
+	}
+}

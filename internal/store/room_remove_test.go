@@ -232,6 +232,60 @@ func TestPrivateChatRemovalRequiresCurrentProjectMembership(t *testing.T) {
 	check("usr_dm_admin", true)
 }
 
+func TestRemovePrivateAndRestrictedRoomsDeletesTheirEvents(t *testing.T) {
+	t.Parallel()
+	s, project, _, agent, _ := wakeFixture(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_event_dm','event_dm','hash','{}','now')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_event_dm','viewer')`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	dm, err := s.OpenDM(ctx, "usr_event_dm", agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restricted, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "restricted", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET restricted=1 WHERE id=?`, restricted.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range []Room{dm, restricted} {
+		rows, err := s.db.Query(`SELECT id FROM event WHERE room_id=?`, room.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var eventIDs []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			eventIDs = append(eventIDs, id)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if len(eventIDs) == 0 {
+			t.Fatalf("no event to test removal for %s", room.ID)
+		}
+		if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RemoveRoom(ctx, room.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range eventIDs {
+			if count := countRows(t, s, `SELECT COUNT(*) FROM event WHERE id=?`, id); count != 0 {
+				t.Fatalf("removed room event %s remains", id)
+			}
+		}
+	}
+}
+
 func TestRemoveRoomSucceedsEvenIfAnAttachmentFileCannotBeRemoved(t *testing.T) {
 	t.Parallel()
 	s, project, task, _, _ := wakeFixture(t)
