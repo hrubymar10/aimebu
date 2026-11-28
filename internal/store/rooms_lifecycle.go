@@ -373,6 +373,20 @@ func (tx *Tx) roomLifecyclePermission(projectID, actor string) error {
 // A private chat belongs to its human peer. The project owner may also
 // archive or reopen it, but other project members may not manage it.
 func (tx *Tx) roomClosePermission(projectID, roomID, kind, actor string) error {
+	// A chat between agents hangs off the reserved agent-chat project, which neither an agent nor a person is a member of: a member agent, or
+	// a person who may write in it, may archive or reopen it.
+	if projectID == AgentDMProjectID && kind == "dm" {
+		var allowed bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member m JOIN agent a ON a.id=m.member_id AND a.revoked_at IS NULL
+				WHERE m.room_id=? AND m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL)
+			OR EXISTS(SELECT 1 FROM room r WHERE r.id=? AND `+agentDMWriterSQL+`)`, roomID, actor, roomID, actor).Scan(&allowed); err != nil {
+			return err
+		}
+		if !allowed {
+			return ErrForbidden
+		}
+		return nil
+	}
 	// An agent manages a task room it belongs to or one it created; a
 	// coordinator may have left a room it opened, or never been joined to it.
 	var joined, active bool

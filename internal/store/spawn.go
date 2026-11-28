@@ -1013,6 +1013,11 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 			return AgentCard{}, err
 		}
 	}
+	if current == "stopped" && desired == "active" {
+		if err := tx.reopenResumedAgentChats(id); err != nil {
+			return AgentCard{}, err
+		}
+	}
 	if _, err := tx.AppendEvent(Event{Kind: "agent_control_requested", ProjectID: projectID, AgentID: id,
 		PayloadJSON: payloadJSON(map[string]string{"desired": desired, "actor_kind": actorKind, "actor_id": actorID})}); err != nil {
 		return AgentCard{}, err
@@ -1137,6 +1142,10 @@ func (tx *Tx) stopAgentLifecycle(id, actorID, switchState string, confirmStopped
 	}
 	// The stopped agent can no longer be switched by the pool: if it was the last one the project's pool card listed, the card is withdrawn.
 	if err := tx.syncPoolChange(projectID); err != nil {
+		return "", err
+	}
+	// Its chats with other agents are archived with it.
+	if err := tx.archiveStoppedAgentChats(id); err != nil {
 		return "", err
 	}
 	return observed, nil

@@ -2736,6 +2736,10 @@ Computed in the message-insert transaction; every decision → note or
   agents whose project that person reaches (owner or operator there, or the
   instance owner): the others get `message_not_woken` reason `no_reach`, and the
   message stays visible;
+- a chat between agents is archived (lifecycle closed, a system line, a `room_closed` event with reason
+  `agent_stopped`) when an agent in it reaches desired=stopped, and reopened (`room_reopened`, reason
+  `agent_resumed`) when that agent is resumed and no agent in the chat is stopped or revoked. `dm_agent` into an
+  archived chat reopens it (`room_reopened`, reason `dm_agent`) and delivers the message;
 - never: own messages, duplicates, routine system chatter, agents that are
   revoked or have left the room. Role/control changes ride in the next
   `deliver` context. The wake is judged at note creation, in the message's own

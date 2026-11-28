@@ -233,7 +233,17 @@ func (tx *Tx) DMAgentAsTool(callerID, targetID, body string) (AgentDMResult, err
 	if err != nil {
 		return AgentDMResult{}, err
 	}
-	if room.Lifecycle != "open" {
+	if room.Lifecycle == "closed" {
+		// A write into an archived chat reopens it (both agents are live: the target was checked above), with both agents members again.
+		if err := tx.reopenAgentChat(room.ID, "dm_agent", callerID, agentChatDMReopenedLine); err != nil {
+			return AgentDMResult{}, err
+		}
+		for _, id := range []string{callerID, targetID} {
+			if err := tx.addMemberOnly(room.ID, "agent", id, false); err != nil {
+				return AgentDMResult{}, err
+			}
+		}
+	} else if room.Lifecycle != "open" {
 		return AgentDMResult{}, ErrInvalidTransition
 	}
 	turns, err := tx.agentChatTurns(room.ID)

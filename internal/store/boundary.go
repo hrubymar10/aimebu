@@ -342,6 +342,9 @@ func (s *Store) DecideBoundary(ctx context.Context, itemID, userID, key, choice 
 				if err := tx.confirmStoppedIfQuiescent(agentID); err != nil {
 					return "", err
 				}
+				if err := tx.archiveStoppedAgentChats(agentID); err != nil {
+					return "", err
+				}
 				if _, err := tx.Exec(`UPDATE checkout SET writer_state='none',writer_agent_id=NULL
 					WHERE writer_agent_id=? AND EXISTS(SELECT 1 FROM agent WHERE id=? AND observed='stopped')`, agentID, agentID); err != nil {
 					return "", err

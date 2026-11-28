@@ -2315,7 +2315,7 @@ CREATE TABLE IF NOT EXISTS user_emoji_usage (
   last_used_at TEXT NOT NULL,
   PRIMARY KEY (user_id, emoji)
 );
-`}} // Attachment paths and machine scope are migrated in Go.
+`}, {153, ""}} // Attachment paths and machine scope are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2619,6 +2619,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 146 {
 			err = migrateAttachmentPaths(ctx, tx)
+		}
+		if err == nil && m.version == 153 {
+			err = archiveStoppedAgentChatsMigration(ctx, tx)
 		}
 		if err == nil && m.version == 42 {
 			// Seed the shipped default macros once, in the same transaction.

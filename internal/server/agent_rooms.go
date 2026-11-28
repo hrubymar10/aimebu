@@ -123,7 +123,8 @@ func (s *Server) agentToolCloseRoom(w http.ResponseWriter, r *http.Request) {
 		toolRoomError(w, err)
 		return
 	}
-	if target.ProjectID != caller.ProjectID {
+	// A chat between agents belongs to no project; the store checks that the caller is in it.
+	if target.ProjectID != caller.ProjectID && !store.IsAgentDM(target) {
 		apiError(w, http.StatusForbidden, "forbidden", "room belongs to another project")
 		return
 	}

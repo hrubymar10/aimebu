@@ -144,7 +144,8 @@ export class SidebarStore {
     const listed = new Set((data.rooms || []).map(room => room.id));
     for (const [id, room] of [...this.rooms]) if (room.project_id === data.project_id && !listed.has(id)) this.rooms.delete(id);
     for (const room of data.rooms || []) { const kept = this.keep(room); if (mark && room.id === this.active.peek() && !this.holdRead?.(room.id)) this.markSeen(kept); }
-    this.joinable = data.joinable || [];
+    // Only open chats can be joined: an archived chat (its agent stopped) is history, never offered, whatever the server sent.
+    this.joinable = (data.joinable || []).filter(offer => (offer.lifecycle || 'open') === 'open');
   }
 
   // The list is drawn as its reads arrive. The projects come first, and with them their final order (the manual or by-name order needs no room), so each

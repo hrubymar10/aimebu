@@ -41,7 +41,7 @@ const rooms = () => ({
   prj_b: [room('rm_bh', 'prj_b', 'Beta', { kind: 'home', unread_count: 11, last_activity_at: '2026-01-03T10:00:00Z' }), room('rm_bg', 'prj_b', 'beta-general', { parent_id: 'rm_bh', unread_count: 7 })],
   prj_c: [room('rm_ch', 'prj_c', 'Gamma', { kind: 'home' }), room('rm_cg', 'prj_c', 'gamma-room', { parent_id: 'rm_ch' })],
 });
-const chats = () => ({ project_id: 'prj_agentdm', rooms: [room('rm_chat', 'prj_agentdm', 'ada & bert', { kind: 'dm', agent_chat: true, unread_count: 1 })], joinable: [{ id: 'rm_join', title: 'bert & cleo', message_count: 4 }] });
+const chats = () => ({ project_id: 'prj_agentdm', rooms: [room('rm_chat', 'prj_agentdm', 'ada & bert', { kind: 'dm', agent_chat: true, unread_count: 1 })], joinable: [{ id: 'rm_join', title: 'bert & cleo', message_count: 4, lifecycle: 'open' }, { id: 'rm_dead', title: 'bert & dora', message_count: 2, lifecycle: 'closed' }] });
 
 // fetch is held unless a rule answers it: a rule is a body, or { status, body }; a held request that is aborted rejects like fetch does.
 function installFetch(auto) {
