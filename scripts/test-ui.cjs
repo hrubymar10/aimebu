@@ -3536,11 +3536,12 @@ async function main() {
       // Pseudo-element styles are not computed for a range thumb, so the stylesheet is read instead: a round WebKit/Blink thumb over a
       // track drawn by the page rather than the browser (Chromium drops the ::-moz- twin rules, so they cannot be read here).
       const thumb = await settingsPage.$eval('#notification-volume', el => {
-        const rules = [...document.styleSheets].flatMap(sheet => { try { return [...sheet.cssRules]; } catch { return []; } }).filter(rule => rule.selectorText);
+        const flat = list => [...list].flatMap(rule => rule.cssRules && !rule.selectorText && !rule.conditionText ? flat(rule.cssRules) : [rule]); // @layer blocks hold the rules; media blocks are left out as before
+        const rules = [...document.styleSheets].flatMap(sheet => { try { return flat(sheet.cssRules); } catch { return []; } }).filter(rule => rule.selectorText);
         const pick = selector => { const rule = rules.find(item => item.selectorText === selector); return rule && [rule.style.width, rule.style.height, rule.style.borderRadius].join(' '); };
         return { webkit: pick('.range-input::-webkit-slider-thumb'), track: !!rules.find(item => item.selectorText === '.range-input::-webkit-slider-runnable-track'), appearance: getComputedStyle(el).appearance };
       });
-      assert.deepEqual(thumb, { webkit: 'var(--range-thumb) var(--range-thumb) 50%', track: true, appearance: 'none' }, `the volume slider has a round thumb on its own track: ${JSON.stringify(thumb)}`);
+      assert.deepEqual(thumb, { webkit: 'var(--range-thumb) var(--range-thumb) var(--radius-round)', track: true, appearance: 'none' }, `the volume slider has a round thumb on its own track: ${JSON.stringify(thumb)}`);
       assert.equal(await settingsPage.$eval('#notification-sound-upload', el => !el.closest('[hidden]') && !el.disabled), true, 'owner cannot upload sounds');
       await settingsPage.select('#notification-sound', 'builtin:knock');
       assert.equal(await stored('aimebu2:inbox-sound:'), 'builtin:knock');
