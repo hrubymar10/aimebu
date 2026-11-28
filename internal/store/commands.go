@@ -613,7 +613,8 @@ func nullableExitCode(code *int) any {
 	return *code
 }
 
-// commandNoteBody is the wake note itself: what ran, how it ended, the last lines of its output and where the whole log is. The tail is
+// commandNoteBody is the wake note itself: what ran, how it ended, the last lines of its output, where the whole log is, and the
+// report-now sentence that turns a finished command into the report it owes. The tail is
 // already redacted and bounded; anything longer lives in the log.
 func commandNoteBody(job CommandJob, tail string) string {
 	ending := "finished"
@@ -662,6 +663,7 @@ func commandNoteBody(job CommandJob, tail string) string {
 	if job.TailTruncated {
 		b.WriteString("\n(the output was too large: the log holds the truncated tail)")
 	}
+	b.WriteString("\nIf this finishes work you were asked for, report it now (handoff with outcome); start another command only if more is needed.")
 	return b.String()
 }
 
