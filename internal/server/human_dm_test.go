@@ -158,7 +158,9 @@ func TestDMHumanToolRefusesAnArchivedProjectAndAStoppedAgent(t *testing.T) {
 	}
 	resp = f.toolPost(t, "/api/agent/human-dms", key, "archived", map[string]string{"target_user": "viewer", "body": "hi"})
 	resp.Body.Close()
-	if resp.StatusCode != 409 {
+	// The toolbox key lookup refuses an archived project's agent at the gate (an archive that failed to stop an agent must not leave
+	// its key working), so the call never reaches the handler's own archived refusal; the answer is 401, not 409.
+	if resp.StatusCode != 401 {
 		t.Fatalf("an archived project: %d", resp.StatusCode)
 	}
 }

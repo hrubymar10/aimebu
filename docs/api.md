@@ -952,7 +952,9 @@ out-of-reach targets answer 403 alike, so nothing is confirmed about a project t
 people cannot reach; 409 `agent_unavailable` (revoked, stopped or not accepting), 409
 `project_archived`, 429 `dm_turn_cap` (30 agent turns per chat per hour) and
 429 `dm_fanout_cap` (10 new chats per lead per hour); see
-[architecture](architecture.md#chats-between-agents).
+[architecture](architecture.md#chats-between-agents). An agent whose project is
+archived cannot reach these routes at all: its key is refused at the toolbox gate
+(401), so the archived refusal behind it answers only to a direct store caller.
 `POST /api/agent/human-dms` (`{target_user,body}`, `Idempotency-Key` required; the
 `dm_human` tool, **any active agent**) sends a private message to a person of the
 agent's own project (owner, operator or viewer; `target_user` is their login or
@@ -963,7 +965,8 @@ decides in the same transaction, never the model: a person who does not exist, i
 disabled or is not in the agent's project is 403 alike, so a login cannot be probed;
 409 `project_archived`; 429 `human_dm_cap` (20 messages from one agent into one chat
 per hour) and 429 `human_dm_fanout_cap` (10 new chats per agent per hour). Agent to
-agent stays `dm_agent`.
+agent stays `dm_agent`. As with `dm_agent`, an archived project's agent key is
+refused at the toolbox gate (401) before this refusal is reached.
 `create_room` takes an optional `purpose` (`task`, the default, `research` or `general`; see `purpose` above; 400 `invalid_request` for another value), records the agent in `created_by` and joins eligible lead roles atomically (a project's leader is in every open room in Custom and Leader and workers; in Leader and dispatcher, the leader is confined to home and routing, except that it may create rooms with `purpose: research` (under home or general) and is then a member of them, while any other purpose it asks for is refused with 409 `team_flow_rule`, and the dispatcher starts in routing and joins task rooms it creates or explicitly joins; general has no agent by default; private chats are not included), and
 posts one system notice in the parent room. Its response carries the room's
 real `member_count`, which includes the creating agent. `close_room` accepts a
