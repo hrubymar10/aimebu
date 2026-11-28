@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
@@ -58,6 +59,120 @@ func TestParseOpencodeModels(t *testing.T) {
 	}
 	if got, err := parseOpencodeModels([]byte("opencode/big-pickle\nNo models available for another account\n")); err != nil || len(got) != 1 || got[0].Slug != "opencode/big-pickle" {
 		t.Errorf("a valid listing survives unrelated status prose: %+v %v", got, err)
+	}
+}
+
+func TestDetectModelsHidesUnusableProvidersAndHonorsHostFilters(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("OLLAMA_API_KEY", "fixture-key")
+	t.Setenv("OPENAI_API_KEY", "")
+	configDir := filepath.Join(home, "config", "opencode")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "opencode.jsonc"), []byte(`{"disabled_providers":["github-copilot"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := filepath.Join(t.TempDir(), "opencode")
+	if err := testenv.WriteExecutable(command, []byte("#!/bin/sh\nprintf 'github-copilot/one\\nollama-cloud/two\\nopenai/three\\n'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	extras := &detectExtras{}
+	models, err := detectModelsWith(t.Context(), "opencode", command, nil, t.TempDir(), true, extras)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || models[0].Slug != "ollama-cloud/two" {
+		t.Fatalf("models: %+v", models)
+	}
+	if extras.hidden["github-copilot"] != 1 || extras.hidden["openai"] != 1 {
+		t.Fatalf("hidden: %+v", extras.hidden)
+	}
+}
+
+func TestPiModelDetectionHonorsEnabledModelsWithoutLosingConfiguredProviders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".pi", "agent")
+	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"enabledModels":["github-copilot/*","ollama-cloud/wanted"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := filepath.Join(t.TempDir(), "pi")
+	listing := "provider model context max-out thinking images\ngithub-copilot configured 1M 128K yes yes\nollama-cloud wanted 128K 16K no no\nollama-cloud hidden 128K 16K no no\n"
+	if err := testenv.WriteExecutable(command, []byte("#!/bin/sh\nprintf '"+strings.ReplaceAll(listing, "\n", "\\n")+"'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	extras := &detectExtras{}
+	models, err := detectModelsWith(t.Context(), "pi", command, nil, t.TempDir(), true, extras)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].Slug != "github-copilot/configured" || models[1].Slug != "ollama-cloud/wanted" {
+		t.Fatalf("models: %+v", models)
+	}
+	if extras.hidden["ollama-cloud"] != 1 {
+		t.Fatalf("hidden: %+v", extras.hidden)
+	}
+}
+
+func TestOpenCodeDetectionKeepsOAuthAndCustomProviders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	configDir := filepath.Join(home, "config", "opencode")
+	dataDir := filepath.Join(home, "data", "opencode")
+	for _, dir := range []string{configDir, dataDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "opencode.jsonc"), []byte(`{"enabled_providers":["github-copilot","custom"],"disabled_providers":["openai"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "auth.json"), []byte(`{"github-copilot":{"type":"oauth","access":"fixture"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	extras := &detectExtras{providers: []adapter.CustomProvider{{ID: "custom", Name: "Custom", NPM: adapter.CustomProviderNPM, BaseURL: "http://127.0.0.1:1/v1"}}}
+	listed, err := parseOpencodeModels([]byte("github-copilot/one\ncustom/two\nopenai/three\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	models, err := filterDetectedModels("opencode", listed, false, extras)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].Slug != "github-copilot/one" || models[1].Slug != "custom/two" {
+		t.Fatalf("models: %+v", models)
+	}
+	if extras.hidden["openai"] != 1 {
+		t.Fatalf("hidden: %+v", extras.hidden)
+	}
+}
+
+func TestOpenCodeDockerRequiresForwardedBuiltInKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("OLLAMA_API_KEY", "")
+	t.Setenv("FIXTURE_OLLAMA_KEY", "fixture-key")
+	listed := []protocol.ModelCandidate{{Slug: "ollama-cloud/one", Label: "one"}}
+	extras := &detectExtras{refs: map[string]string{"OLLAMA_API_KEY": "FIXTURE_OLLAMA_KEY"}}
+	native, err := filterDetectedModels("opencode", listed, false, extras)
+	if err != nil || len(native) != 1 {
+		t.Fatalf("native: %+v %v", native, err)
+	}
+	docker, err := filterDetectedModels("opencode", listed, true, extras)
+	if err != nil || len(docker) != 0 || extras.hidden["ollama-cloud"] != 1 {
+		t.Fatalf("docker: %+v hidden=%+v err=%v", docker, extras.hidden, err)
 	}
 }
 

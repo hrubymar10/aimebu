@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -155,6 +156,7 @@ func (s *Server) machineHarnessModelsSync(w http.ResponseWriter, r *http.Request
 		return
 	}
 	models, added, removed, skipped := syncHarnessModels(result.listed, result.candidates, result.endpointProblems)
+	addedModels, removedModels := changedModelIDs(result.listed, models)
 	launcherID, machineID := r.PathValue("launcher"), r.PathValue("id")
 	err := s.Store.ReplaceHarnessModelsIfRev(r.Context(), userID(r), machineID, launcherID, models, store.HarnessModelsRev(result.listed))
 	if err != nil {
@@ -168,7 +170,10 @@ func (s *Server) machineHarnessModelsSync(w http.ResponseWriter, r *http.Request
 		}
 		return
 	}
-	response := map[string]any{"models": models, "models_rev": store.HarnessModelsRev(models), "added": added, "removed": removed, "skipped": skipped}
+	response := map[string]any{"models": models, "models_rev": store.HarnessModelsRev(models), "added": added, "removed": removed, "added_models": addedModels, "removed_models": removedModels, "skipped": skipped}
+	if result.hiddenModels != nil {
+		response["hidden_models"] = result.hiddenModels
+	}
 	if len(result.endpointProblems) > 0 {
 		response["endpoint_problems"] = result.endpointProblems
 	}
@@ -176,6 +181,30 @@ func (s *Server) machineHarnessModelsSync(w http.ResponseWriter, r *http.Request
 		response["provider_warnings"] = result.providerWarnings
 	}
 	writeJSON(w, 200, response)
+}
+
+func changedModelIDs(before, after []store.HarnessModel) ([]string, []string) {
+	old, next := map[string]bool{}, map[string]bool{}
+	for _, model := range before {
+		old[model.Slug] = true
+	}
+	for _, model := range after {
+		next[model.Slug] = true
+	}
+	added, removed := []string{}, []string{}
+	for slug := range next {
+		if !old[slug] {
+			added = append(added, slug)
+		}
+	}
+	for slug := range old {
+		if !next[slug] {
+			removed = append(removed, slug)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	return added, removed
 }
 
 func syncHarnessModels(listed []store.HarnessModel, candidates []detectedModel, endpointProblems map[string]string) ([]store.HarnessModel, int, int, int) {
@@ -224,6 +253,7 @@ type modelDetection struct {
 	source           string
 	endpointProblems map[string]string
 	providerWarnings []string
+	hiddenModels     *protocol.HiddenModels
 }
 
 func (result *modelDetection) response() map[string]any {
@@ -233,6 +263,9 @@ func (result *modelDetection) response() map[string]any {
 	}
 	if len(result.providerWarnings) > 0 {
 		response["provider_warnings"] = result.providerWarnings
+	}
+	if result.hiddenModels != nil {
+		response["hidden_models"] = result.hiddenModels
 	}
 	return response
 }
@@ -265,6 +298,7 @@ func (s *Server) detectHarnessModels(w http.ResponseWriter, r *http.Request, syn
 	source := ""
 	var endpointProblems map[string]string
 	var providerWarnings []string
+	var hiddenModels *protocol.HiddenModels
 	switch {
 	case harness.Tool == "claude":
 		found, source = s.claudeModelCandidates(r.Context())
@@ -316,6 +350,7 @@ func (s *Server) detectHarnessModels(w http.ResponseWriter, r *http.Request, syn
 		var asked protocol.ProviderModelsAnswer
 		if len(answer.Details) > 0 && json.Unmarshal(answer.Details, &asked) == nil {
 			endpointProblems = asked.EndpointProblems
+			hiddenModels = asked.HiddenModels
 		}
 		if answer.Code != "" {
 			failure := map[string]any{
@@ -347,7 +382,7 @@ func (s *Server) detectHarnessModels(w http.ResponseWriter, r *http.Request, syn
 		seen[candidate.Slug] = true
 		candidates = append(candidates, detectedModel{ModelCandidate: candidate, AlreadyListed: have[candidate.Slug]})
 	}
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && (hiddenModels == nil || hiddenModels.Count == 0) {
 		failure := map[string]any{"error": "detect_failed", "message": "Couldn't detect the models: nothing usable was listed. " + detectFailedHint}
 		if len(providerWarnings) > 0 {
 			failure["message"] = failure["message"].(string) + " " + strings.Join(providerWarnings, " ")
@@ -358,7 +393,7 @@ func (s *Server) detectHarnessModels(w http.ResponseWriter, r *http.Request, syn
 		writeJSON(w, 502, failure)
 		return nil
 	}
-	return &modelDetection{listed: listed, candidates: candidates, source: source, endpointProblems: endpointProblems, providerWarnings: providerWarnings}
+	return &modelDetection{listed: listed, candidates: candidates, source: source, endpointProblems: endpointProblems, providerWarnings: providerWarnings, hiddenModels: hiddenModels}
 }
 
 // cleanModelCandidate drops what the model list would refuse (a bad id) and trims what it limits (label and note length).

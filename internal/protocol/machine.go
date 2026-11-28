@@ -768,6 +768,17 @@ type ProviderSkipped struct {
 // ProviderModelsAnswer is the Details of a model listing that asked providers' endpoints: what each endpoint that failed to answer said.
 type ProviderModelsAnswer struct {
 	EndpointProblems map[string]string `json:"endpoint_problems,omitempty"`
+	HiddenModels     *HiddenModels     `json:"hidden_models,omitempty"`
+}
+
+type HiddenModels struct {
+	Count     int                   `json:"count"`
+	Providers []HiddenModelProvider `json:"providers"`
+}
+
+type HiddenModelProvider struct {
+	ID    string `json:"id"`
+	Count int    `json:"count"`
 }
 
 // HarnessCandidate is an executable found on the machine that looks like a harness. Command is the absolute path.

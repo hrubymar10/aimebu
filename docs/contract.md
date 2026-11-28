@@ -1986,7 +1986,7 @@ CLI takes that same lock before opening the database to snapshot it.
   supervisors do not receive launcher update frames.
 - S→M `detect{v,req_id,detect:{kind:"harnesses"|"models",family?,command?,args?,dir?}}`;
   M→S `detect_result{v,req_id,harness_candidates?[{family,command,containerized,
-  version?}],model_candidates?[{slug,label,note?}],code?,message?}` (hello
+  version?}],model_candidates?[{slug,label,note?}],details?:{endpoint_problems?,hidden_models?:{count,providers:[{id,count}]}},code?,message?}` (hello
   carries `supports_detect`). `harnesses` lists the Claude, Codex, Pi, OpenCode and Vibe
   executables on PATH and the usual user-level install directories, once per real
   file; `models` runs the family's own listing command (`pi --offline
@@ -2068,6 +2068,10 @@ CLI takes that same lock before opening the database to snapshot it.
   provider discovery. `models` for an OpenCode harness carries `providers`
   (with their models): the listing runs in the same private config as a turn and each provider's own
   endpoint is asked for its models; the answer's `details` carry `endpoint_problems`.
+  The models answer also carries `hidden_models`: the number of catalogue models
+  excluded for missing credentials or the person's provider filters, grouped by
+  provider id. Only models of usable providers are returned; saved detected models
+  excluded by a later sync follow the existing removal rules.
 - S→M `session_scan{v,req_id,launcher_id?,scan_folders?[1..4] | scan_session_id?}`; M→S
   `session_scan_result{v,req_id,sessions?[{id,cwd,dir?,title?,git_branch?,version?,
   entrypoint?,model?,modified_at,size,active?}],unreadable?,scan_truncated?,code?,message?}`.

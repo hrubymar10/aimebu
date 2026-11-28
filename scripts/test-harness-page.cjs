@@ -90,6 +90,17 @@ async function main() {
       else assert.deepEqual(state, { note: false, add: [false, ''], detect: false }, 'a connected machine can');
       await page.close();
     }
+    {
+      const ids = Array.from({ length: 7 }, (_, i) => `provider/model-${i + 1}`);
+      const page = await mount({
+        'POST /api/machines/mch_a/launchers/a1/models/sync': { models: [], models_rev: 'r2', added: 7, removed: 0, added_models: ids, removed_models: [], skipped: 0 },
+      });
+      await page.$eval(`${card('a1')} .harness-model-detect`, el => el.click());
+      await page.waitForFunction(selector => !!document.querySelector(`${selector} .harness-model-changes details, ${selector} details.harness-model-changes`), {}, card('a1'));
+      assert.equal(await page.$eval(`${card('a1')} details.harness-model-changes`, el => el.open), false, 'a long change list starts collapsed');
+      assert.equal(await page.$$eval(`${card('a1')} .harness-model-changes li`, rows => rows.length), 7, 'all changed model ids remain available');
+      await page.close();
+    }
     // An admin who is not the owner may look but not change what a machine runs: the controls that write are off with the reason as their title, the
     // note says so, and the owner sees none of that.
     for (const owner of [true, false]) {
@@ -425,7 +436,7 @@ async function main() {
         'GET /api/machines/mch_a/launchers': { launchers: [modelled, launchers.mch_a[1]], activity: [] },
         'POST /api/machines/mch_a/launchers/a1/models/sync': { models: [
           modelled.models[0], modelled.models[2], { slug: 'new', label: 'New', note: '', default: false, source: 'detected' },
-        ], models_rev: 'r2', added: 1, removed: 1, skipped: 0 },
+        ], models_rev: 'r2', added: 1, removed: 1, added_models: ['new'], removed_models: ['old'], hidden_models: { count: 2, providers: [{ id: 'github-copilot', count: 2 }] }, skipped: 0 },
       });
       await hold(page, 'GET /api/machines/mch_a/launchers');
       await page.$eval(`${card('a1')} .harness-model-detect`, el => el.click());
@@ -433,6 +444,8 @@ async function main() {
       await page.waitForFunction(selector => document.querySelector(`${selector} .harness-model-row[data-slug=new]`), {}, card('a1'));
       assert.deepEqual(await page.$$eval(`${card('a1')} .harness-model-row`, rows => rows.map(row => row.dataset.slug)), ['manual', 'still', 'new'], 'the default stays first, then labels sort naturally');
       assert.match(await page.$eval(`${card('a1')} .harness-models .settings-desc[role=status]`, el => el.textContent), /\+1 new, −1 removed/);
+      assert.match(await page.$eval(`${card('a1')} .harness-models .settings-desc[role=status]`, el => el.textContent), /2 hidden.*github-copilot/);
+      assert.deepEqual(await page.$$eval(`${card('a1')} .harness-model-changes li`, rows => rows.map(row => row.textContent.trim())), ['Added: new', 'Removed: old']);
       assert.equal(await page.evaluate(() => window.__requests.filter(request => request.method === 'PUT' && request.path.endsWith('/models')).length), 0, 'reload saved in one request');
       await page.close();
     }

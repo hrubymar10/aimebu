@@ -59,3 +59,39 @@ func TestOpenCodeSyncImportsConfigProvidersAndModels(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSyncNamesModelsHiddenByProviderFilters(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	harness := f.harness(t, "opencode", "native")
+	if err := f.db.ReplaceHarnessModels(t.Context(), "owner", f.machineID, harness.ID, []store.HarnessModel{
+		{Slug: "github-copilot/old", Label: "Old", Default: true, Source: "detected"},
+		{Slug: "manual/keep", Label: "Keep", Source: "manual"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fakeProviderMachine(t, f, harness.ID, true, func(request protocol.DetectRequest) protocol.Frame {
+		if request.Kind == "models" {
+			details, _ := json.Marshal(protocol.ProviderModelsAnswer{HiddenModels: &protocol.HiddenModels{Count: 2, Providers: []protocol.HiddenModelProvider{{ID: "github-copilot", Count: 2}}}})
+			return protocol.Frame{Details: details, ModelCandidates: []protocol.ModelCandidate{}}
+		}
+		if request.Kind == "provider_import" {
+			details, _ := json.Marshal(protocol.ProviderImportAnswer{Suggestions: []protocol.ProviderSuggestion{}})
+			return protocol.Frame{Details: details}
+		}
+		return protocol.Frame{Code: "invalid_request"}
+	})
+	base := "/api/machines/" + f.machineID + "/launchers/" + harness.ID + "/models"
+	code, preview := jsonCall(t, f, "POST", base+"/detect", map[string]any{})
+	if code != 200 || len(preview["candidates"].([]any)) != 0 || preview["hidden_models"].(map[string]any)["count"] != float64(2) {
+		t.Fatalf("detect: %d %+v", code, preview)
+	}
+	code, synced := jsonCall(t, f, "POST", base+"/sync", map[string]any{})
+	if code != 200 || synced["removed"] != float64(1) || synced["removed_models"].([]any)[0] != "github-copilot/old" {
+		t.Fatalf("sync: %d %+v", code, synced)
+	}
+	models, err := f.db.HarnessModels(t.Context(), harness.ID)
+	if err != nil || len(models) != 1 || models[0].Slug != "manual/keep" || !models[0].Default {
+		t.Fatalf("saved: %+v %v", models, err)
+	}
+}

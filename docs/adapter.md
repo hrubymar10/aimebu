@@ -774,8 +774,18 @@ works only while that turn is live, for delivered files in rooms where the
 agent remains a member; a saved transcript cannot fetch files after the turn.
 No long-lived agent key is written in the checkout. The
 owner lists the models of a Pi harness in Settings → Agents → Harnesses & models (Auto-detect models
-runs `pi --offline --list-models` on the machine; ids are `provider/model`). Set
-`AIMEBU_LIVE_PI=1` or `AIMEBU_LIVE_PI_DOCKER=1` to run the respective
+runs `pi --offline --list-models` on the machine; ids are `provider/model`).
+Pi's listing already considers its configured credentials and providers. Detection
+also applies the host `~/.pi/agent/settings.json` `enabledModels` patterns when
+that list is non-empty, for native and Docker launchers; `--list-models` itself
+does not apply the setting. A model excluded by the setting is counted under
+`hidden_models` and a saved detected model is named as removed on the next sync.
+The matcher accepts case-insensitive exact provider/model or model ids and
+`*`/`?` globs (the `*` pattern does not cross a provider/model separator);
+Pi's fuzzy non-glob matching, globstar, and `:thinking` suffix are not
+applied to detection. Pi applies those to session model scope in its
+`dist/core/model-resolver.js` `resolveModelScopeFromModels`.
+Set `AIMEBU_LIVE_PI=1` or `AIMEBU_LIVE_PI_DOCKER=1` to run the respective
 two-turn nonce-recall canary. `AIMEBU_LIVE_PI_DOCKER_TOOLBOX=1` with
 `AIMEBU_LIVE_PI_MODEL=<provider/model>` runs one real Docker turn against a stand-in
 MCP server (an ephemeral port; `AIMEBU_LIVE_PI_VISIBLE_HOST=<address>` when the
@@ -821,7 +831,8 @@ entry called `aimebu` is not copied, since OpenCode deep-merges same-named entri
 v1 bus would leave keys behind. Project config stays off. Correction and diagnostic turns drop `--auto` and the MCP and
 deny `bash`, `edit`, `webfetch`, and `external_directory`, which removes those
 tools from the model's tool list. Isolation: the user's data directory is kept
-so OpenCode finds its own `auth.json` (aimebu never reads or copies it), but
+so OpenCode finds its own `auth.json` (the turn adapter does not copy it; model
+detection reads only which providers have a credential), but
 the agent gets a private `XDG_CONFIG_HOME`, a private session database
 (`OPENCODE_DB`) under the supervisor's `opencode` runtime root, and the inline
 config with autoupdate and sharing disabled, project config and Claude Code
@@ -843,6 +854,17 @@ with a literal key is skipped with a warning because agent turns use a private
 config and cannot read that key. The same sync runs when a harness is first
 added by auto-detection, including the Docker variant whose config is read on
 the host.
+Detection reads the person's OpenCode `enabled_providers` and
+`disabled_providers` from that machine's config and applies them after the
+listing, including for Docker. The listing uses an isolated
+`OPENCODE_CONFIG_CONTENT` and `XDG_CONFIG_HOME`, so without this step it would
+ignore the person's filters. Built-in provider models are offered only when
+their key variable is set on the machine or the provider has an entry in
+OpenCode's auth store; custom providers remain offered. For Docker, a built-in
+provider's key must be set under its own host variable name, because only
+those set variables are forwarded into the container. The response groups
+excluded catalogue models by provider in `hidden_models`. Sync names added and
+removed model ids and retains manual models.
 The adapter's capabilities are pinned to the verified release, 1.19.0 on
 Linux.
 

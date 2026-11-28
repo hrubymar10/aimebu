@@ -101,8 +101,8 @@ func (c *Client) detectResult(ctx context.Context, frame protocol.Frame) protoco
 		models, err := detectModelsInRunWith(ctx, frame.Detect.Family, frame.Detect.Command, frame.Detect.Args, dir, frame.Detect.Containerized, remove, &extras)
 		// The endpoints that could not be asked are reported with a failure as much as with an answer: when the listing found nothing and every
 		// endpoint failed, they are the owner's only clue.
-		if len(extras.problems) > 0 {
-			result.Details, _ = json.Marshal(protocol.ProviderModelsAnswer{EndpointProblems: extras.problems})
+		if len(extras.problems) > 0 || len(extras.hidden) > 0 {
+			result.Details, _ = json.Marshal(protocol.ProviderModelsAnswer{EndpointProblems: extras.problems, HiddenModels: hiddenModelsAnswer(extras.hidden)})
 		}
 		if err != nil {
 			result.Code, result.Message = "detect_failed", fmt.Sprintf("model detection in %s: %v", dir, err)
@@ -126,6 +126,7 @@ type detectExtras struct {
 	providers []adapter.CustomProvider
 	refs      map[string]string
 	problems  map[string]string
+	hidden    map[string]int
 }
 
 func detectModelsInRunWith(ctx context.Context, family, command string, args []string, dir string, containerized bool, remove func(string) error, extras *detectExtras) ([]protocol.ModelCandidate, error) {
@@ -440,7 +441,19 @@ func detectModelsWith(ctx context.Context, family, command string, launcherArgs 
 			}
 		}
 		// Also ask each endpoint with its own key, if set here.
-		listed, problems := providerEndpointModels(ctx, extras.providers, extras.refs)
+		// A provider disabled in the person's config is hidden even when its endpoint is
+		// unavailable; do not let an endpoint failure preserve its old detected models.
+		filters, filterErr := readOpenCodeFilters(extras.refs)
+		if filterErr != nil {
+			return nil, filterErr
+		}
+		active := make([]adapter.CustomProvider, 0, len(extras.providers))
+		for _, provider := range extras.providers {
+			if filters.allows(provider.ID) {
+				active = append(active, provider)
+			}
+		}
+		listed, problems := providerEndpointModels(ctx, active, extras.refs)
 		extras.problems = problems
 		if len(models) > 0 || len(listed) > 0 {
 			if err != nil {
@@ -454,7 +467,10 @@ func detectModelsWith(ctx context.Context, family, command string, launcherArgs 
 			}
 		}
 	}
-	return models, err
+	if err != nil {
+		return models, err
+	}
+	return filterDetectedModels(family, models, containerized, extras)
 }
 
 // tailWriter keeps only the last keep bytes written to it.

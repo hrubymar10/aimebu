@@ -231,6 +231,9 @@ func TestOwnerDetectsAndAddsAHarnessAndItsModels(t *testing.T) {
 	if status != 200 || synced["added"] != float64(1) || synced["removed"] != float64(0) {
 		t.Fatalf("sync: %d %v", status, synced)
 	}
+	if got := synced["added_models"]; got == nil || len(got.([]any)) != 1 || got.([]any)[0] != "ollama-cloud/gemma4:31b" {
+		t.Fatalf("added model ids: %v", got)
+	}
 	available, err := f.db.HarnessModels(t.Context(), harnessID)
 	if err != nil || len(available) != 2 || available[0].Source != "manual" || available[1].Source != "detected" {
 		t.Fatalf("saved sync models: %+v %v", available, err)
@@ -242,6 +245,9 @@ func TestOwnerDetectsAndAddsAHarnessAndItsModels(t *testing.T) {
 	status, synced = post(base+"/"+harnessID+"/models/sync", map[string]any{})
 	if status != 200 || synced["added"] != float64(0) || synced["removed"] != float64(1) {
 		t.Fatalf("second sync: %d %v", status, synced)
+	}
+	if got := synced["removed_models"]; got == nil || len(got.([]any)) != 1 || got.([]any)[0] != "ollama-cloud/gemma4:31b" {
+		t.Fatalf("removed model ids: %v", got)
 	}
 	available, err = f.db.HarnessModels(t.Context(), harnessID)
 	if err != nil || len(available) != 1 || available[0].Slug != "ollama-cloud/qwen3:32b" {

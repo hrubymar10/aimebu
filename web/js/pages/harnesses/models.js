@@ -25,6 +25,7 @@ export function ModelsPanel({ machineID, harness, draft, setDraft, roles, defaul
   const [failureDetail, setFailureDetail] = useState('');
   const [failureProblems, setFailureProblems] = useState({});
   const [status, setStatus] = useState('');
+  const [changes, setChanges] = useState([]);
   const [retryShown, setRetryShown] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [entry, setEntry] = useState({ slug: '', label: '', note: '' });
@@ -37,6 +38,7 @@ export function ModelsPanel({ machineID, harness, draft, setDraft, roles, defaul
     revision.current++;
     setDraft(current => ({ models: change(current?.models || harness.models || []), rev: current?.rev ?? harness.models_rev ?? '' }));
     setStatus('');
+    setChanges([]);
   };
   useDirty(onDirty, `models:${harness.id}`, dirty);
   useDirty(onDirty, `model-entry:${harness.id}`, !!(entry.slug || entry.label || entry.note));
@@ -85,7 +87,10 @@ export function ModelsPanel({ machineID, harness, draft, setDraft, roles, defaul
       const refreshed = await onSaved(harness.id);
       if (!latest()) return;
       if (!refreshed) onSnapshot(harness.id, { models: result.models, models_rev: result.models_rev });
-      setStatus(`+${result.added} new, −${result.removed} removed${result.skipped ? `; ${result.skipped} skipped at the model limit` : ''}.${(result.provider_warnings || []).length ? ` ${result.provider_warnings.join(' ')}` : ''}`);
+      const hidden = result.hidden_models;
+      const hiddenText = hidden?.count ? `; ${hidden.count} hidden from ${(hidden.providers || []).map(item => `${item.id} (${item.count})`).join(', ')}` : '';
+      setStatus(`+${result.added} new, −${result.removed} removed${hiddenText}${result.skipped ? `; ${result.skipped} skipped at the model limit` : ''}.${(result.provider_warnings || []).length ? ` ${result.provider_warnings.join(' ')}` : ''}`);
+      setChanges([...(result.added_models || []).map(id => `Added: ${id}`), ...(result.removed_models || []).map(id => `Removed: ${id}`)]);
       setFailureProblems(result.endpoint_problems || {});
     } catch (problem) {
       if (latest()) failed(problem);
@@ -108,6 +113,7 @@ export function ModelsPanel({ machineID, harness, draft, setDraft, roles, defaul
   const save = async () => {
     setError('');
     setStatus('');
+    setChanges([]);
     const problem = modelsError(models);
     if (problem) {
       setError(problem);
@@ -302,6 +308,7 @@ export function ModelsPanel({ machineID, harness, draft, setDraft, roles, defaul
       <${DetectionDetails} detail=${failureDetail} />
       <${EndpointProblems} problems=${failureProblems} />
       <p class="settings-desc" role="status">${status}</p>
+      ${changes.length > 6 ? html`<details class="harness-model-changes"><summary>Model changes (${changes.length})</summary><ul>${changes.map(item => html`<li key=${item}>${item}</li>`)}</ul></details>` : changes.length ? html`<ul class="harness-model-changes">${changes.map(item => html`<li key=${item}>${item}</li>`)}</ul>` : null}
     </div>
   `;
 }
