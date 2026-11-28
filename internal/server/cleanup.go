@@ -25,6 +25,9 @@ const (
 	// compactMinFree is the share of free database pages, and compactMinBytes the amount, that make a rebuild worth its lock.
 	compactMinFree  = 0.20
 	compactMinBytes = 32 << 20
+	// supervisorEventKeep is how old a supervisor activity or usage event may get before the cleanup trims it off its settled turn
+	// (the newest activity row of the turn stays): the window a stuck-turn read, a settle decision or a reconnect can still need.
+	supervisorEventKeep = 48 * time.Hour
 	// lowDiskBytes and lowDiskRatio are the free space under which Health warns.
 	lowDiskBytes     = 10 << 30
 	lowDiskRatio     = 0.10
@@ -170,6 +173,32 @@ func (s *Server) runCleanup(ctx context.Context, dryRun bool, actor string) ([]s
 		if !dryRun {
 			if rerr := os.Remove(blob.path); rerr != nil && !os.IsNotExist(rerr) {
 				entry.Action, entry.Reason = "kept", "removal failed: "+rerr.Error()
+			}
+		}
+		record(entry)
+	}
+
+	// The event table is the one grower without a retention: the supervisor activity and usage frames of settled turns older than the
+	// keep window go (the newest activity row of every turn stays, and a turn that has not settled keeps everything), and the database
+	// step below reclaims the space once enough pages are free.
+	keep := now.Add(-supervisorEventKeep)
+	candidateRows, candidateBytes, err := s.Store.SupervisorEventsPastRetention(ctx, keep)
+	if err != nil {
+		return plan, err
+	}
+	if candidateRows > 0 {
+		entry := store.CleanupEntry{Category: "event", Target: "supervisor_activity, supervisor_usage", Bytes: candidateBytes, Action: "removed",
+			Reason: fmt.Sprintf("%d supervisor activity and usage events older than 48 h on settled turns; the newest activity row of each turn stays", candidateRows)}
+		if !dryRun {
+			trimmed, trimmedBytes, trimErr := s.Store.TrimSupervisorEvents(ctx, keep)
+			if trimErr != nil {
+				return plan, trimErr
+			}
+			if trimmed == 0 {
+				entry.Action, entry.Reason = "kept", "every candidate row was gone by the time the trim ran"
+			} else {
+				entry.Bytes = trimmedBytes
+				entry.Reason = fmt.Sprintf("%d supervisor activity and usage events older than 48 h on settled turns; the newest activity row of each turn stays", trimmed)
 			}
 		}
 		record(entry)

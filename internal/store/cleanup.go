@@ -187,6 +187,74 @@ func (s *Store) TrimCleanupLog(ctx context.Context, before time.Time) (int64, er
 	return result.RowsAffected()
 }
 
+// supervisorTrimBatch is how many rows one trim transaction removes, so a large trim never holds the write lock for one long delete.
+const supervisorTrimBatch = 5000
+
+// supervisorTrimSQL lists the event rows a trim may remove: supervisor activity and usage events older than the cutoff whose turn has
+// settled. The newest activity row and the newest meaningful activity row of the turn always stay, as does everything of a turn that has not settled: the reads that judge
+// a turn's liveness (health.go, the settle, interrupt and session-reset decisions) look for the activity a turn had, and a running turn
+// keeps it all. Other event kinds, and every other table, are never touched. The kept seqs are computed once per statement, in one
+// grouped subquery joined back onto the candidates, not by two correlated MAX subqueries per candidate row: per-row correlated scans
+// made a trim of a settled turn with thousands of activity rows quadratic.
+const supervisorTrimSQL = ` FROM event e JOIN turn t ON t.id=e.turn_id AND t.settle='settled'
+	LEFT JOIN (SELECT turn_id,MAX(seq) AS newest,MAX(CASE WHEN COALESCE(json_extract(payload_json,'$.summary'),'') NOT IN ('turn.started','system','rate_limit_event','') THEN seq END) AS meaningful
+		FROM event WHERE kind='supervisor_activity' GROUP BY turn_id) keep ON keep.turn_id=e.turn_id
+	WHERE e.kind IN ('supervisor_activity','supervisor_usage') AND e.created_at<?
+	AND (e.kind<>'supervisor_activity' OR (e.seq<>keep.newest AND e.seq<>COALESCE(keep.meaningful,0)))`
+
+// SupervisorEventsPastRetention counts what a trim at the cutoff would remove, with the payload bytes those rows carry, for the cleanup's
+// dry run: it only reads.
+func (s *Store) SupervisorEventsPastRetention(ctx context.Context, cutoff time.Time) (rows, bytes int64, err error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return 0, 0, err
+	}
+	err = s.readDB.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(n),0) FROM (SELECT LENGTH(e.payload_json) AS n`+supervisorTrimSQL+`)`,
+		cutoff.UTC().Format(timestampLayout)).Scan(&rows, &bytes)
+	return rows, bytes, err
+}
+
+// TrimSupervisorEvents removes what SupervisorEventsPastRetention counts, in transactions of supervisorTrimBatch rows each, and returns
+// how many rows went and the payload bytes they carried. The space itself is freed by the cleanup's database rebuild.
+func (s *Store) TrimSupervisorEvents(ctx context.Context, cutoff time.Time) (rows, bytes int64, err error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return 0, 0, err
+	}
+	cutoffText := cutoff.UTC().Format(timestampLayout)
+	for rows, bytes, err = 0, 0, nil; err == nil; {
+		var batchRows, batchBytes int64
+		batchRows, batchBytes, err = s.trimSupervisorBatch(ctx, cutoffText)
+		rows += batchRows
+		bytes += batchBytes
+		if batchRows < supervisorTrimBatch {
+			break
+		}
+	}
+	return rows, bytes, err
+}
+
+func (s *Store) trimSupervisorBatch(ctx context.Context, cutoff string) (rows, bytes int64, err error) {
+	err = s.Tx(ctx, func(tx *Tx) error {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*),COALESCE(SUM(n),0) FROM (SELECT LENGTH(e.payload_json) AS n`+supervisorTrimSQL+` LIMIT ?)`,
+			cutoff, supervisorTrimBatch).Scan(&rows, &bytes); err != nil {
+			return err
+		}
+		if rows == 0 {
+			return nil
+		}
+		result, err := tx.Exec(`DELETE FROM event WHERE id IN (SELECT e.id`+supervisorTrimSQL+` LIMIT ?)`, cutoff, supervisorTrimBatch)
+		if err != nil {
+			return err
+		}
+		deleted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		rows = deleted
+		return nil
+	})
+	return rows, bytes, err
+}
+
 // DBPath is the database file; the server directory and the config root are its parents.
 func (s *Store) DBPath() string { return s.dbPath }
 

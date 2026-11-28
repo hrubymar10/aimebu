@@ -71,6 +71,7 @@ One routine decides, and it plans and removes with the same code:
 | Attachment files | the attachment arrived in v2 more than **N days** ago (Health, default **90**, `0` keeps them for ever) | newer ones |
 | Uploaded files nothing points at | no attachment record names the file (matched by its `<id>.bin` name) and it is over an hour old | files with a record, fresh uploads; and the whole sweep is skipped, with a warning in Health, when the registry has rows but none of their files is in the folder (it is not the folder the registry describes) |
 | Database | at least 20% of its pages and 32 MB are free: the write-ahead log is folded back and the file rebuilt | smaller gaps |
+| Supervisor events | a `supervisor_activity` or `supervisor_usage` event older than **48 hours** whose turn has settled | younger ones, the newest activity row of every turn, and everything of a turn that has not settled; every other event kind and table stays |
 | Cleanup log | entries older than 90 days | |
 
 **Attachments:** the age counts from when the attachment **arrived in v2** (`attachment.arrived_at`): when it was uploaded, or, for one imported from v1 or already here when retention came in, when it was imported or the migration ran. A year-old v1 attachment is therefore kept for the retention after the import, never removed by the first run. The file is removed, but the attachment record and the message
