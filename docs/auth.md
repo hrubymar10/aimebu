@@ -138,7 +138,9 @@ earned a delay first, oldest first, and keeps those serving a delay, so a flood 
 one-guess clients cannot wash a penalty away.
 Machine and agent keys are
 256-bit random values prefixed `amk_` and `aak_`; only hashes are stored, and
-revocation invalidates them.
+revocation invalidates them. Revoking a machine also stops its agents and
+invalidates their keys at once, and a toolbox key is refused when its
+machine is revoked or unapproved or its project is archived.
 
 `POST /api/login` accepts JSON `login` and `password` and returns
 `user_id`, `csrf_token`, and `expires_at` (plus `first_run`, `owner` and `admin`, and `host_home` for the owner and admins; see api.md) while setting the session cookie.

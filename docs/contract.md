@@ -679,11 +679,20 @@ Roles, agents
 
 Machines and workspace
 - **machine**(id, name, key_hash, approved, is_host, scope_mode[all|listed],
-  disabled, revoked_at?, last_seen?, supervisor_version?, journal_id?,
+  disabled, redeemed_from?, revoked_at?, last_seen?, supervisor_version?, journal_id?,
   capabilities_json, harnesses_json) — the host machine is
   created approved at bootstrap; `journal_id` records the active supervisor
   journal identity. Only the active instance's capability reports are stored
-  here and matched when admitting a turn. Only one machine
+  here and matched when admitting a turn. Revoking a machine also stops its
+  agents in the same transaction: their key hashes are blanked and `desired`
+  set to `stopped`, and the toolbox key lookup joins an approved, unrevoked
+  machine on an unarchived project, so an agent key whose machine is gone (or
+  whose project is archived) no longer resolves. A pending machine records
+  `redeemed_from`, the address its pairing was redeemed from; `GET
+  /api/machines` shows it with `key_fingerprint` (the first 16 hex chars of
+  the stored key hash, computed the same way by the redeemer's supervisor
+  from its plaintext key and printed there) while the machine is pending, for
+  the owner to compare before approving. Only one machine
   is the host; remote machines start pending and require owner approval.
   Migration 147 adds `scope_mode TEXT NOT NULL DEFAULT 'all'` and
   `disabled INTEGER NOT NULL DEFAULT 0`. `all` admits every project;
@@ -730,7 +739,10 @@ Machines and workspace
   a setting is persisted.
 - **machine_pairing**(token_hash, name, created_by, expires_at,
   redeemed_at?, machine_id?) — a ten-minute, single-use pairing token. Its
-  redemption creates a pending machine and returns a private key once.
+  redemption creates a pending machine, records the redeemer's address on
+  it, and returns a private key once; the redeem update is guarded by
+  `redeemed_at IS NULL` with a rows-affected check. Minting a new token for
+  the same name expires the name's earlier unredeemed tokens at once.
 - **project_machine_folder**(project_id, machine_id, folder) — the remote
   machine's path for a project. The host uses `project.folder` directly.
 - **project_machine_allowed**(project_id, machine_id, approved_by,
