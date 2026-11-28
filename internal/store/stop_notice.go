@@ -15,6 +15,17 @@ const workerStoppedEvent = "agent_stopped_to_lead"
 // the worker is a lead, there is no other active lead, the worker has had no turn since its last message, or the room the lead would be
 // told in is closed. The system line the stop already posts is untouched.
 func (tx *Tx) NoteLeadOfStop(workerID string) error {
+	return tx.noteLeadOfStop(workerID, "")
+}
+
+// NoteLeadOfStopUnlessActor is NoteLeadOfStop for a stop an agent made: skipped when the actor is the lead the notice would go to, since
+// the lead stopping its own worker needs no note about it. Any other agent's stop of a worker (stop_agent, an abandon-and-stop recovery)
+// tells the lead, like a person's stop does.
+func (tx *Tx) NoteLeadOfStopUnlessActor(workerID, actorID string) error {
+	return tx.noteLeadOfStop(workerID, actorID)
+}
+
+func (tx *Tx) noteLeadOfStop(workerID, actorID string) error {
 	var projectID, slug string
 	var isLead bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,COALESCE(NULLIF(a.removed_slug,''),a.slug),r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, workerID).Scan(&projectID, &slug, &isLead); err != nil {
@@ -40,6 +51,9 @@ func (tx *Tx) NoteLeadOfStop(workerID string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if actorID != "" && leadID == actorID {
+		return nil
 	}
 	leadRoom, err := tx.leadRoomFor(projectID, roomID, leadID)
 	if err != nil || leadRoom == "" {

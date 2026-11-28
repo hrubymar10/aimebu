@@ -607,6 +607,11 @@ func (tx *Tx) StopAgentAsTool(agentID, actorID string, rev int64) (AgentCard, er
 		Body: fmt.Sprintf("@%s (%s) stopped @%s (%s)", actorID, actorRole, agentID, targetRole)}); err != nil {
 		return AgentCard{}, err
 	}
+	// An agent other than the active lead that stops a worker hands the lead the end of the worker's last turn, like a person's stop does;
+	// the lead stopping its own worker stays silent (it did the stopping).
+	if err := tx.NoteLeadOfStopUnlessActor(agentID, actorID); err != nil {
+		return AgentCard{}, err
+	}
 	return tx.agentCardByID(agentID)
 }
 

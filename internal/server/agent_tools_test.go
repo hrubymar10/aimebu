@@ -1235,3 +1235,72 @@ func TestAgentControlRefusesAStrangerBeforeDoingAnyWork(t *testing.T) {
 		t.Fatalf("an agent a viewer may not control answers %d %q but a missing one %d %q", realStatus, realBody, missingStatus, missingBody)
 	}
 }
+
+// An agent other than the project's active lead that stops a worker hands the lead the end of the worker's last turn, like a person's stop
+// does; the lead stopping its own worker stays silent (it did the stopping, a note would tell it only itself).
+func TestAgentToolStopNoticesTheLeadUnlessTheLeadStopped(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "stoplead")
+	_, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "stopdispatcher")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE project SET team_flow_key='leader-dispatcher' WHERE id=?`, f.project.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	worker := func(slug string) store.Agent {
+		t.Helper()
+		agent, _ := f.createToolAgentNamed(t, "role_worker_default", slug)
+		if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,0,'fresh_with_history',?)`,
+				"ses_"+agent.ID, agent.ID, time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at) VALUES (?,?,?,0,?,1,'normal','running',?)`,
+				"trn_"+agent.ID, agent.ID, "ses_"+agent.ID, f.room.ID, time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z"))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return agent
+	}
+	stoppedNotes := func() int {
+		t.Helper()
+		var n int
+		if err := f.db.DoctorReadDB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM note WHERE agent_id=? AND wake_reason='worker_stopped'`, lead.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	one := worker("stopworker")
+	if got := stoppedNotes(); got != 0 {
+		t.Fatalf("a stop nobody made yet left %d notes", got)
+	}
+	resp := f.toolPost(t, "/api/agent/agents/"+one.ID+"/stop", dispatcherKey, "stop-by-dispatcher", map[string]any{"rev": 0})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dispatcher stop status=%d", resp.StatusCode)
+	}
+	if got := stoppedNotes(); got != 1 {
+		t.Fatalf("the dispatcher's stop left %d worker_stopped notes for the lead, want 1", got)
+	}
+	two := worker("stopworker2")
+	// This worker belongs to the lead from before the flow switch, so the
+	// lead retains authority to stop it under the dispatcher flow.
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET created_by=? WHERE id=?`, lead.ID, two.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.toolPost(t, "/api/agent/agents/"+two.ID+"/stop", leadKey, "stop-by-lead", map[string]any{"rev": 0})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("lead stop status=%d", resp.StatusCode)
+	}
+	if got := stoppedNotes(); got != 1 {
+		t.Fatalf("the lead's own stop left %d worker_stopped notes, want none new", got)
+	}
+}
