@@ -39,15 +39,29 @@ func (s *Server) systemEvents(w http.ResponseWriter, r *http.Request) {
 
 // messageDebug returns the debug inspector's view of one message: the stored
 // row, addressing, per-agent wake notes with their turns and receipts, and
-// the related events. It exposes nothing a room member cannot already read
-// plus delivery bookkeeping, so it needs the same room access as reading.
+// the related events. Delivery receipts can hold bodies from other rooms, so
+// only a project owner or operator may inspect them.
 func (s *Server) messageDebug(w http.ResponseWriter, r *http.Request) {
 	message, err := s.Store.MessageByID(r.Context(), r.PathValue("message"))
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	if _, ok := s.roomAccess(w, r, message.RoomID); !ok {
+	room, ok := s.roomAccess(w, r, message.RoomID)
+	if !ok {
+		return
+	}
+	if store.IsAgentDM(room) {
+		allowed, err := s.Store.AgentDMWriteAllowed(r.Context(), userID(r), room.ID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if !allowed {
+			apiError(w, 403, "forbidden", "project owner or operator required")
+			return
+		}
+	} else if !s.projectOperator(w, r, room.ProjectID) {
 		return
 	}
 	debug, err := s.Store.MessageDebug(r.Context(), message.ID)

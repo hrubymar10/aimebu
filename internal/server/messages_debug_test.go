@@ -110,6 +110,32 @@ func TestSystemEventsAndMessageDebugEndpoints(t *testing.T) {
 		t.Fatalf("a user outside the project must not inspect: %d", resp.StatusCode)
 	}
 	resp.Body.Close()
+	other, err := f.db.UserByLogin(t.Context(), "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,'viewer')`, f.project.ID, other.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.requestAs(t, otherCookie, otherCSRF, http.MethodGet, "/api/messages/"+message.ID+"/debug", nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("viewer inspected delivery debug: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE membership SET role='operator' WHERE project_id=? AND user_id=?`, f.project.ID, other.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.requestAs(t, otherCookie, otherCSRF, http.MethodGet, "/api/messages/"+message.ID+"/debug", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("operator could not inspect delivery debug: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
 	resp = f.request(http.MethodGet, "/api/messages/msg_missing/debug", nil, false)
 	if resp.StatusCode != 404 {
 		t.Fatalf("missing: %d", resp.StatusCode)

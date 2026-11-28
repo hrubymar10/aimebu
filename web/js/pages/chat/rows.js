@@ -59,7 +59,7 @@ export function MessageMeta({ message, view }) {
   <${OutcomeBadge} message=${message} />
   <button type="button" class="row-btn quiet-glyph chat-msg-id" title="Click to copy">${`#${message.no}`}</button>
   ${usageButton(view, message)}
-  <button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>
+  ${view.canDebug && html`<button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>`}
   ${view.expired && html`<${ExpiredMark} />`}<${Stamp} createdAt=${message.created_at} /></div>`;
 }
 
@@ -203,14 +203,14 @@ function SystemRow({ message, view, host, classes, register }) {
     const content = { ...message, body: String(message.body || '').replace(/^@agt_[^\s]+\s*/, '') };
     return html`<article class=${`${classes} chat-msg-switch-handoff`} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} ref=${register}>
       <${SystemMessagePopup} message=${content} view=${view} host=${host} title="Switch handoff" preview=${title} />
-      <div class="switch-handoff-meta"><${Stamp} createdAt=${message.created_at} /><button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button></div>
+      <div class="switch-handoff-meta"><${Stamp} createdAt=${message.created_at} />${view.canDebug && html`<button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>`}</div>
     </article>`;
   }
   const content = legacyHandoff ? { ...message, body: message.body.replace(/^@agt_[^\s]+\s+/, '') } : message;
   const long = String(content.body || '').length > 160 || String(content.body || '').includes('\n');
   const preview = String(content.body || '').trim().split('\n', 1)[0];
   return html`<article class=${classes} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} ref=${register}>
-    <div class="chat-msg-system-row">${long ? html`<${SystemMessagePopup} message=${content} view=${view} host=${host} title="System message" preview=${preview} link=${true} />` : html`<${NoticeBody} message=${content} view=${view} host=${host} />`}${view.expired && html`<${ExpiredMark} />`}<${Stamp} createdAt=${message.created_at} /><button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button></div>
+    <div class="chat-msg-system-row">${long ? html`<${SystemMessagePopup} message=${content} view=${view} host=${host} title="System message" preview=${preview} link=${true} />` : html`<${NoticeBody} message=${content} view=${view} host=${host} />`}${view.expired && html`<${ExpiredMark} />`}<${Stamp} createdAt=${message.created_at} />${view.canDebug && html`<button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>`}</div>
     <${Plan} message=${message} />
   </article>`;
 }

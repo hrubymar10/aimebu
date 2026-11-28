@@ -167,6 +167,12 @@ async function main() {
   {
     const page = await mount();
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    assert.ok(await page.$('.chat-msg-debug-toggle'), 'an owner sees the debug button');
+    await page.evaluate(() => { window.__chat.projectRole = () => 'viewer'; window.__chat.setRoomFacts(window.__chat.room); window.__chat.listUpdate(); });
+    await settle(page);
+    assert.equal(await page.$('.chat-msg-debug-toggle'), null, 'a project viewer sees no debug button');
+    await page.evaluate(() => { window.__chat.projectRole = () => 'owner'; window.__chat.setRoomFacts(window.__chat.room); window.__chat.listUpdate(); });
+    await settle(page);
     const state = await page.evaluate(() => { const list = document.querySelector('#messages'); return { first: list.firstElementChild.dataset.messageId, last: list.lastElementChild.dataset.messageId, rows: list.querySelectorAll(':scope > article.chat-msg').length, atBottom: list.scrollHeight - list.scrollTop - list.clientHeight < 2, hasOlder: list.dataset.hasOlder, empty: list.dataset.empty, title: document.querySelector('#room-title').textContent }; });
     assert.deepEqual(state, { first: 'rm_a_m31', last: 'rm_a_m130', rows: 100, atBottom: true, hasOlder: 'true', empty: 'false', title: 'rm_a' });
     assert.deepEqual(await calls(page), [['latest', 'rm_a']]);

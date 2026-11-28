@@ -649,7 +649,8 @@ export class Chat {
     const author = { name: this.authorName(message), kind, link: kind !== 'live' || live, title: live ? 'Open profile' : `${kind === 'historical' ? 'Historical sender' : 'Departed agent'}: open profile`,
       identity: senderIdentity(message, agent), roleEmoji: agent?.role_emoji || '', roleTitle: agent?.role || '' };
     const answer = this.answerView(message), bodyKey = `${this.raw}|${this.mentionIndex?.signature ?? ''}|${this.roomOrdinalKey ?? ''}`;
-    const view = { author, answer, bodyKey, raw: this.raw, mentionKey: this.mentionIndex?.signature ?? '', usageTitle: message.usage ? usageTooltip(message.usage) : '', needsAttention: !!message.needs_attention };
+    const canDebug = this.room?.agent_chat ? this.room.can_write === true : ['owner', 'operator'].includes(this.projectRole?.(this.room?.project_id));
+    const view = { author, answer, bodyKey, raw: this.raw, mentionKey: this.mentionIndex?.signature ?? '', usageTitle: message.usage ? usageTooltip(message.usage) : '', needsAttention: !!message.needs_attention, canDebug };
     view.pills = groupReactions(this.reactions.get(message.id) || [], currentUser); view.quote = this.quoteView(message);
     view.articleClass = articleClass(message, currentUser); // the panel's entries wear the room's row classes, so one set of rules styles both
     let extra = `|${JSON.stringify(view.pills)}`;
@@ -661,7 +662,7 @@ export class Chat {
       view.expired = this.expiry.expired.has(message.id); view.boundary = this.expiry.divider === message.id;
       extra += `|${count}|${view.expired}|${view.boundary}`;
     }
-    view.key = `${this.agentSigs?.get(this.authorAgent(message)?.id ?? message.author_id) ?? ''}|${bodyKey}|${answer.key}${extra}`;
+    view.key = `${this.agentSigs?.get(this.authorAgent(message)?.id ?? message.author_id) ?? ''}|${bodyKey}|${answer.key}|${canDebug}${extra}`;
     return view;
   }
   answerView(message) {

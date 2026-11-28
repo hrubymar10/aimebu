@@ -1317,6 +1317,7 @@ async function main() {
       const out = {};
       for (const variant of ['c']) {
         const list = document.createElement('div'); document.body.append(list); const chat = window.__fixtureChat(list);
+        chat.room = { project_id: 'prj_fixture' }; chat.projectRole = () => 'owner';
         chat.refreshReactions = () => {}; chat.toggleReaction = (id, emoji) => { (chat.reacted ||= []).push([id, emoji]); };
         chat.list.addEventListener('keydown', event => chat.moveActionFocus(event));
         const base = { room_id: 'room_test', created_at: '2026-10-14T00:00:00Z', author_kind: 'user', author_id: 'someone' };
