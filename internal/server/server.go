@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -882,6 +883,13 @@ func messageView(m store.Message) map[string]any {
 }
 func userID(r *http.Request) string { id, _ := auth.UserIDFromContext(r.Context()); return id }
 func fail(w http.ResponseWriter, err error) {
+	if errors.Is(err, context.Canceled) {
+		if requestWriter, ok := w.(interface{ RequestContext() context.Context }); ok && requestWriter.RequestContext().Err() != nil {
+			slog.Debug("http client cancelled request", "error", safeErrorChain(err))
+			w.WriteHeader(499)
+			return
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		apiError(w, 404, "not_found", "not found")
 	} else if errors.Is(err, store.ErrForbidden) {

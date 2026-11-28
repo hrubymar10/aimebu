@@ -38,6 +38,9 @@ project role while both remain active project members and no agent has joined.
 Project owners manage membership through single-use invitation links and the
 Users settings page.
 Errors from these routes are JSON objects with `error` and `message` fields.
+A handler that finds its client request cancelled while processing an error
+answers 499 with no body; an active request cancelled by server work still
+answers 500.
 Authentication uses `unauthorized`, `invalid_credentials`, `invalid_csrf`,
 and `rate_limited`; rate limits include a `Retry-After` header in seconds.
 Validation uses `invalid_request`, `invalid_kind`, or `invalid_answer`, missing resources

@@ -3,6 +3,7 @@ package telemetry
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -25,10 +26,18 @@ type statusWriter struct {
 	errorReported bool
 }
 
+// RequestContext lets the server distinguish a client disconnect from a
+// server-side cancellation when a handler reports an error.
+func (w *statusWriter) RequestContext() context.Context { return w.ctx }
+
 // CaptureHTTPError keeps a handler's underlying error on the request trace.
 // The middleware then skips its generic status-only report for that response.
 func (w *statusWriter) CaptureHTTPError(err error) {
 	if w.telemetry == nil || err == nil {
+		return
+	}
+	if errors.Is(err, context.Canceled) && w.ctx.Err() != nil {
+		w.errorReported = true // a cancelled client is not a generic 5xx either
 		return
 	}
 	w.telemetry.CaptureError(w.ctx, err)
@@ -74,7 +83,7 @@ func tracedPath(path string) bool {
 	return strings.HasPrefix(path, "/api/") || path == "/" || path == "/index.html" || path == "/setup"
 }
 
-// Middleware wraps h (a request passes straight through while reporting is off): a panic is reported (and then re-raised, so net/http answers it as it always did), a 5xx answer is reported, and
+// Middleware wraps h: a panic is reported (and then re-raised, so net/http answers it as it always did), a 5xx answer is reported, and
 // each API request and page is a trace span ("http.server") carrying the method, the route pattern and the status; never the path, the query, a header or
 // a body. A static file of the app is not traced (see tracedPath), nor is a long-lived request (an event stream, a WebSocket upgrade): its span would last
 // as long as the connection.
@@ -82,7 +91,7 @@ func Middleware(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t := Current() // read per request: Settings can turn reporting on or off while the server runs
 		if t == nil {
-			h.ServeHTTP(w, r)
+			h.ServeHTTP(&statusWriter{ResponseWriter: w, ctx: r.Context()}, r)
 			return
 		}
 		writer := &statusWriter{ResponseWriter: w, telemetry: t}

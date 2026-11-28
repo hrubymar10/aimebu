@@ -328,6 +328,31 @@ func TestHandlerErrorReplacesGeneric5xxReport(t *testing.T) {
 	}
 }
 
+func TestMiddlewareReportsServerCancellationButNotClientCancellation(t *testing.T) {
+	_, transport := startTest(t)
+	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.(interface{ CaptureHTTPError(error) }).CaptureHTTPError(fmt.Errorf("lookup: %w", context.Canceled))
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	clientCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/rooms", nil).WithContext(clientCtx))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/rooms", nil))
+	Current().Flush(time.Second)
+	var exceptions, generic int
+	for _, event := range transport.sent() {
+		if len(event.Exception) > 0 {
+			exceptions++
+		}
+		if strings.HasPrefix(event.Message, "HTTP 500") {
+			generic++
+		}
+	}
+	if exceptions != 1 || generic != 0 {
+		t.Fatalf("cancellation reports: exceptions=%d generic=%d", exceptions, generic)
+	}
+}
+
 func TestMiddlewareKeepsFlusherAndHijacker(t *testing.T) {
 	startTest(t)
 	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
