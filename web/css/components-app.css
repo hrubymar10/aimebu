@@ -229,9 +229,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .harness-model-row input[type=text], .harness-model-add input[type=text] { min-width: 0; width: 100%; box-sizing: border-box; padding: 7px var(--space-4); border: 1px solid var(--border); border-radius: 5px; background: var(--bg-primary); color: var(--text-primary); font: inherit; }
 .harness-model-add { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: var(--space-4); align-items: center; }
 .harness-detect-row { padding: 3px 0; }
-.harness-candidate-header { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-7); align-items: center; justify-content: space-between; }
-.harness-candidate-controls { display: flex; gap: var(--space-4); align-items: center; white-space: nowrap; }
-.harness-candidate-count { font-size: var(--font-md); color: var(--text-secondary); }
 .harness-candidate-list { display: grid; gap: var(--space-1); max-height: 260px; overflow: auto; }
 .harness-models .error:empty { display: none; }
 .harness-detect-details { font-size: var(--font-md); color: var(--text-secondary); overflow-wrap: anywhere; }
@@ -616,11 +613,6 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 .chat > #usages-popover .usages-popover-body, .chat > #usages-popover .usages-popover-note { padding: 0 var(--space-4); }
 .chat > #usages-popover .usages-popover-body { padding-top: var(--space-4); }
 .switcher-expiry-icon { display: inline-flex; align-items: center; margin-left: var(--space-1); color: var(--text-secondary); }
-/* Switch is a control, not a status: a framed rectangular button (the ACTIVE marker beside it stays the rounded status pill), so the two are not read as the same thing. */
-.btn.switcher-switch-pill { min-height: 0; height: auto; margin: 0; padding: var(--space-1) var(--space-5); border: 1px solid var(--border-hover); border-radius: var(--radius); background: var(--bg-tertiary); color: var(--text-primary); font-size: var(--font-sm); font-weight: 600; line-height: 1.4; letter-spacing: 0; text-transform: none; }
-.btn.switcher-switch-pill:disabled { opacity: .55; }
-.btn.switcher-switch-pill:hover:not(:disabled), .btn.switcher-switch-pill:focus-visible { border-color: var(--accent); background: var(--accent); color: var(--bg-primary); }
-.switcher-switch-pill:hover:not(:disabled), .switcher-switch-pill:focus-visible { border-color: var(--accent); background: var(--accent); color: var(--bg-primary); }
 .switcher-tile-active { padding: 0 5px; border: 1px solid currentColor; border-radius: var(--radius-pill); color: var(--green-text); font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; }
 .usages-empty button { margin-top: var(--space-5); font-style: normal; }
 .chat.usages-open > .agents-panel { display: none; }
@@ -652,8 +644,6 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 /* Settings rows: label + description on the left, the control on the right, in bordered groups. */
 :is(#settings-dialog, #room-project, #onboarding-harnesses) .settings-row-info .settings-risk { display: block; max-width: none; margin: 3px 0 0; font-size: 10.5px; line-height: 1.45; }
 :is(#settings-dialog, #room-project, #onboarding-harnesses) .settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
-/* Settings -> Models is not on the stack layout yet: its action rows keep the spacing they had. */
-#settings-dialog .model-group .settings-actions { margin: -4px 0 14px; }
 #settings-dialog :is(.machine-card, .usage-provider) { border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-secondary); }
 /* Automatic account switching (Settings -> Usages). */
 #settings-dialog .quota-title { margin: 0 0 var(--space-2); font-size: var(--font-md); }
@@ -767,10 +757,6 @@ body:has(.import-v1-dialog[open]) #app-view { visibility: hidden; }
 .more-menu .more-item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); width: 100%; min-height: 40px; padding: 0 var(--space-6); text-align: left; background: transparent; border-color: transparent; }
 .more-menu .more-item[hidden] { display: none; }
 .more-menu .more-item:hover { background: var(--bg-hover); }
-
-/* Touch devices: message actions are real tap targets. */
-@media (hover: none) and (pointer: coarse) {
-}
 
 
 /* Touch dialogs: every control is a 40px target. Checkboxes and radios are sized through their label row. */
@@ -1015,7 +1001,6 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
 .agent-action-hint { color: var(--text-secondary); font-size: var(--font-sm); line-height: 1.4; }
 .agent-action-hint[hidden] { display: none; }
 :is(#settings-dialog, #onboarding-harnesses) .machine-harness { margin: var(--space-5) 0; }
-.usage-pace-text[title] { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
 
 /* Room settings: one control size, one heading size, and the debugging facts hidden unless the inspector is on. */
 #room-info-dialog :is(button, input:not([type="checkbox"]), select) { box-sizing: border-box; height: 32px; font-size: var(--font-md); }
