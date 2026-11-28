@@ -149,10 +149,12 @@ func TestKeepAliveRealTurnResetsTheTimer(t *testing.T) {
 	}
 	// the first timer, fired late, does nothing: it belongs to an earlier arming
 	first.f()
-	time.Sleep(50 * time.Millisecond)
-	if h.count() != 0 || h.f.cold != 2 {
-		t.Fatalf("a stale timer pinged: reports=%d cold=%d", h.count(), h.f.cold)
-	}
+	never(t, "a stale timer pinged", func() bool {
+		h.f.mu.Lock()
+		cold := h.f.cold
+		h.f.mu.Unlock()
+		return h.count() != 0 || cold != 2
+	})
 }
 
 // kaStopped checks a timer was stopped: its underlying timer no longer fires (stopping it a second time says so).
@@ -180,10 +182,7 @@ func TestKeepAliveStopsAfterTheLimit(t *testing.T) {
 		}
 	}
 	armed.f()
-	time.Sleep(50 * time.Millisecond)
-	if h.count() != before {
-		t.Fatal("pinged after the limit")
-	}
+	never(t, "pinged after the limit", func() bool { return h.count() != before })
 	h.c.kaMu.Lock()
 	_, kept := h.c.ka["agt_a"]
 	h.c.kaMu.Unlock()
@@ -209,12 +208,8 @@ func TestKeepAliveStopsAfterThreeFailures(t *testing.T) {
 			eventually(t, "the ping being tried again", func() bool { return len(h.timerList()) > before })
 		}
 	}
-	time.Sleep(50 * time.Millisecond)
 	n := len(h.timerList())
-	time.Sleep(50 * time.Millisecond)
-	if len(h.timerList()) != n {
-		t.Fatal("pings went on after three failures")
-	}
+	never(t, "pings went on after three failures", func() bool { return len(h.timerList()) != n })
 }
 
 // A setting of zero, no setting, a tool the adapter cannot ping, a fork or a correction forgets the agent: nothing is armed.
@@ -269,10 +264,7 @@ func TestKeepAliveStopsWithTheAgent(t *testing.T) {
 		t.Fatal("a stopped agent is still kept")
 	}
 	armed.f()
-	time.Sleep(50 * time.Millisecond)
-	if h.count() != 0 {
-		t.Fatal("a stopped agent was pinged")
-	}
+	never(t, "a stopped agent was pinged", func() bool { return h.count() != 0 })
 }
 
 // A real delivery that arrives while a ping runs on this machine ends the ping and goes ahead; the agent is not pinged again until the turn ends.
@@ -334,10 +326,8 @@ func TestKeepAliveWaitsForARunningTurn(t *testing.T) {
 	h.c.active["agt_a"] = "turn_busy"
 	h.c.mu.Unlock()
 	h.lastTimer().f()
-	time.Sleep(50 * time.Millisecond)
-	if h.count() != 0 {
-		t.Fatal("pinged while a turn ran")
-	}
+	eventually(t, "the busy look-again being armed", func() bool { return h.lastTimerIs(keepAliveRetryBusy) })
+	never(t, "pinged while a turn ran", func() bool { return h.count() != 0 })
 	if h.lastTimer().d != keepAliveRetryBusy {
 		t.Fatalf("it must look again soon: %v", h.lastTimer().d)
 	}
@@ -346,6 +336,31 @@ func TestKeepAliveWaitsForARunningTurn(t *testing.T) {
 func (h *warmHarness) lastTimer() *fakeTimer {
 	list := h.timerList()
 	return list[len(list)-1]
+}
+
+// neverWindow bounds the only-proof waits: long enough for a wrongly armed timer to fire and be seen, never a fraction of the machine's speed.
+const neverWindow = 250 * time.Millisecond
+
+// never polls a condition for a bounded window and fails the moment it holds: a proof that nothing happened must not depend on how long
+// the machine takes to settle, only on the window. The complementary positive waits use eventually (warm_test.go).
+func never(t *testing.T, what string, bad func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(neverWindow)
+	for time.Now().Before(deadline) {
+		if bad() {
+			t.Fatalf("%s happened", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if bad() {
+		t.Fatalf("%s happened", what)
+	}
+}
+
+// lastTimerIs says the newest armed timer waits d; false while nothing is armed (lastTimer would panic on an empty list).
+func (h *warmHarness) lastTimerIs(d time.Duration) bool {
+	list := h.timerList()
+	return len(list) > 0 && list[len(list)-1].d == d
 }
 
 // What a ping cost is the session's cumulative cost after it less what it was before; nothing is claimed when either is unknown.
@@ -735,19 +750,19 @@ func TestKeepAliveHeldBackWhilePaused(t *testing.T) {
 	h.run("agt_a", nil)
 	h.c.applyKeepAlivePaused([]string{"claude"}, nil)
 	h.lastTimer().f()
-	time.Sleep(60 * time.Millisecond)
-	if h.count() != 0 || h.f.cold != 1 {
-		t.Fatalf("pinged while the tool was held: reports=%d cold=%d", h.count(), h.f.cold)
-	}
+	eventually(t, "the held look-again being armed", func() bool { return h.lastTimerIs(keepAliveRetryBusy) })
+	never(t, "pinged while the tool was held", func() bool {
+		h.f.mu.Lock()
+		cold := h.f.cold
+		h.f.mu.Unlock()
+		return h.count() != 0 || cold != 1
+	})
 	if h.lastTimer().d != keepAliveRetryBusy {
 		t.Fatalf("it must look again soon: %v", h.lastTimer().d)
 	}
 	h.c.applyKeepAlivePaused(nil, []string{"agt_a"})
 	h.lastTimer().f()
-	time.Sleep(60 * time.Millisecond)
-	if h.count() != 0 {
-		t.Fatal("pinged an agent at its provider limit")
-	}
+	never(t, "pinged an agent at its provider limit", func() bool { return h.count() != 0 })
 	h.c.applyKeepAlivePaused(nil, []string{"agt_other"})
 	if report := h.fire(t); !report.OK {
 		t.Fatalf("once the pause is over it goes ahead: %+v", report)
@@ -806,9 +821,10 @@ func TestAccountSwitchEndsRunningPingsAndHoldsNewOnes(t *testing.T) {
 	eventually(t, "the timer being armed again", func() bool { h.c.kaMu.Lock(); defer h.c.kaMu.Unlock(); return h.c.ka["agt_a"].timer != nil })
 	before := cold()
 	h.lastTimer().f()
-	time.Sleep(60 * time.Millisecond)
-	if cold() != before || h.lastTimer().d != keepAliveRetryBusy {
-		t.Fatalf("a ping started, or the timer did not wait, while the tool was held: cold %d->%d timer %v", before, cold(), h.lastTimer().d)
+	eventually(t, "the held timer being armed again", func() bool { return h.lastTimerIs(keepAliveRetryBusy) })
+	never(t, "a ping started while the tool was held", func() bool { return cold() != before })
+	if h.lastTimer().d != keepAliveRetryBusy {
+		t.Fatalf("the timer did not wait while the tool was held: %v", h.lastTimer().d)
 	}
 	// The server's frame after the switch replaces the hold, and the pings go on.
 	h.c.applyKeepAlivePaused(nil, nil)

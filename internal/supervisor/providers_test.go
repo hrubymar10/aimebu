@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -397,9 +398,13 @@ func TestOpencodeListingUsesThePrivateConfigAndAsksEndpoints(t *testing.T) {
 }
 
 // The endpoints of a listing are asked at once under one budget: sixteen that never answer cost the budget, not sixteen waits, the ones that do
-// answer still come back, and a provider that ran out of time is named with that reason.
+// answer still come back, and a provider that ran out of time is named with that reason. The proof that all fifteen slow endpoints were
+// asked is order-based, not clock-based: each slow handler waits for all fifteen to have arrived before it goes on, so a listing that asks
+// them all opens the barrier and one that stops early never does.
 func TestProviderEndpointsAreAskedInParallelUnderOneBudget(t *testing.T) {
-	release := make(chan struct{})
+	var mu sync.Mutex
+	arrived := 0
+	allArrived := make(chan struct{})
 	var slowRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/quick/models" {
@@ -407,13 +412,22 @@ func TestProviderEndpointsAreAskedInParallelUnderOneBudget(t *testing.T) {
 			return
 		}
 		slowRequests.Add(1)
-		select {
-		case <-release:
-		case <-r.Context().Done():
+		mu.Lock()
+		arrived++
+		open := arrived == 15
+		mu.Unlock()
+		if open {
+			close(allArrived)
 		}
+		select {
+		case <-allArrived:
+		case <-r.Context().Done():
+			return
+		}
+		// The barrier is open; the endpoints still never answer, so the budget is what ends them.
+		<-r.Context().Done()
 	}))
 	defer server.Close()
-	defer close(release)
 	previous := providerEndpointsBudget
 	providerEndpointsBudget = 5 * time.Second
 	t.Cleanup(func() { providerEndpointsBudget = previous })

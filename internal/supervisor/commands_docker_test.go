@@ -474,20 +474,26 @@ func runSilentDockerTurn(t *testing.T, features string) (probeLog string, stderr
 func TestDockerTurnActivityKeepsASilentTurnAlive(t *testing.T) {
 	t.Run("turn_activity", func(t *testing.T) {
 		probeLog, stderr, finished := runSilentDockerTurn(t, "forward_env stop_on_signal run_command turn_activity")
+		// The proof that the turn stays alive is anchored to the launcher's asks, not to a fixed sleep: each ask is one 150 ms idle
+		// cycle, so ten asks mean the turn lived ten cycles past its first deadline, whatever the machine's speed. A turn killed as
+		// idle fails at the ask that never came, not after a fixed wait.
+		start := time.Now()
+		waitProbeAsks(t, probeLog, 10, 15*time.Second, finished, "a Docker turn whose launcher says a tool runs was killed as idle")
+		// Asked when the idle deadline fell due, then again at each poll while the answer is busy: every 30 seconds, or every idle
+		// limit when that is shorter (150 ms here), never more often.
+		if asks, elapsed := probeAsks(t, probeLog), time.Since(start); asks > int(elapsed/(150*time.Millisecond))+2 {
+			t.Fatalf("the probe was asked %d times in %v at a 150 ms idle limit", asks, elapsed)
+		}
+		// Still alive: one bounded moment more, not a fraction of the machine's speed.
 		select {
 		case <-finished:
 			t.Fatal("a Docker turn whose launcher says a tool runs was killed as idle")
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(300 * time.Millisecond):
 		}
 		data, _ := os.ReadFile(probeLog)
 		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 		if len(lines) == 0 || !strings.HasPrefix(lines[0], "ctr1:sess-1 ") || !strings.HasSuffix(lines[0], " nokey") {
 			t.Fatalf("the launcher was not handed back the exec ID it printed (and nothing else): %q", data)
-		}
-		// Asked when the idle deadline fell due, then again at each poll while the answer is busy: every 30 seconds, or every idle limit
-		// when that is shorter (150 ms here), never more often.
-		if len(lines) < 2 || len(lines) > 12 {
-			t.Fatalf("the probe was asked %d times in 1.5s at a 150 ms idle limit", len(lines))
 		}
 		if strings.Contains(stderr.String(), "HARNESS_DOCKER_EXEC_ID") {
 			t.Fatalf("the exec ID line reached the agent's output log: %q", stderr.String())
@@ -504,6 +510,39 @@ func TestDockerTurnActivityKeepsASilentTurnAlive(t *testing.T) {
 			t.Fatal("a launcher without turn_activity was probed")
 		}
 	})
+}
+
+// probeAsks counts the activity asks in the launcher's probe log: complete lines only, so a line still being written is never counted.
+func probeAsks(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return 0
+	}
+	return strings.Count(string(data), "\n")
+}
+
+// waitProbeAsks polls a probe log until the launcher has been asked n times, and fails when the turn ends first or the limit passes:
+// the wait follows the asks, so a turn that dies fails at the ask that never came instead of after a fixed sleep.
+func waitProbeAsks(t *testing.T, path string, n int, limit time.Duration, ended <-chan struct{}, endedWhat string) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for {
+		if probeAsks(t, path) >= n {
+			return
+		}
+		select {
+		case <-ended:
+			t.Fatal(endedWhat)
+		case <-time.After(5 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the launcher was asked fewer than %d times in %v", n, limit)
+		}
+	}
 }
 
 // syncBuffer is an output log a turn writes to while the test reads it.
