@@ -1,6 +1,8 @@
 package agenttools
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"mime"
@@ -11,8 +13,6 @@ import (
 	"syscall"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/hrubymar10/aimebu/v2/internal/runtimeignore"
 )
 
 // MaxAttachmentBytes is the largest attachment attachment_get returns or saves. It matches the upload limit (store.MaxAttachmentSize); raise
@@ -98,17 +98,62 @@ var checkoutOwner = func(info os.FileInfo) (uid, gid int, ok bool) {
 	}
 	return int(stat.Uid), int(stat.Gid), true
 }
-var chownPath = os.Lchown
+var chownPath = func(root *os.Root, name string, uid, gid int) error { return root.Lchown(name, uid, gid) }
 
-// likeCheckout gives path the checkout's owner and the given mode. A refused change of owner (this process may not give a file away) is not
-// an error: the mode still carries the checkout's own read access.
-func likeCheckout(path string, mode os.FileMode, uid, gid int, chown bool) error {
+// afterAttachmentDirChecks runs once the attachment directory is checked and before the file is created in it; tests swap the directory
+// for a link here to prove the creation cannot follow it.
+var afterAttachmentDirChecks = func(dir string) {}
+
+// likeCheckout gives name (relative to root) the checkout's owner and the given mode, without following a link out of root. A refused
+// change of owner (this process may not give a file away) is not an error: the mode still carries the checkout's own read access.
+func likeCheckout(root *os.Root, name string, mode os.FileMode, uid, gid int, chown bool) error {
 	if chown {
-		if err := chownPath(path, uid, gid); err != nil && !errors.Is(err, os.ErrPermission) && !errors.Is(err, syscall.EPERM) {
+		if err := chownPath(root, name, uid, gid); err != nil && !errors.Is(err, os.ErrPermission) && !errors.Is(err, syscall.EPERM) {
 			return err
 		}
 	}
-	return os.Chmod(path, mode)
+	return root.Chmod(name, mode)
+}
+
+// beforeRuntimeIgnoreCreate runs once .aimebu is checked and before its .gitignore is created; tests swap .aimebu for a link here to prove
+// the creation cannot follow it out of the workspace.
+var beforeRuntimeIgnoreCreate = func(dir string) {}
+
+// ensureRuntimeIgnore creates <workspace>/.aimebu/.gitignore (content "*") when it is missing, leaving an existing file alone, through the
+// descriptor of the workspace root. runtimeignore.Ensure does the same by path, which a link swapped in between its check and its create
+// would carry out of the workspace.
+func ensureRuntimeIgnore(rt *os.Root) error {
+	const dir, ignore = ".aimebu", ".aimebu/.gitignore"
+	if err := rt.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	info, err := rt.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%s must be a real directory, not a link", filepath.Join(rt.Name(), dir))
+	}
+	beforeRuntimeIgnoreCreate(filepath.Join(rt.Name(), dir))
+	file, err := rt.OpenFile(ignore, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		info, err := rt.Lstat(ignore)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s must be a regular file", filepath.Join(rt.Name(), ignore))
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if _, err := file.WriteString("*\n"); err != nil {
+		return err
+	}
+	return file.Sync()
 }
 
 func saveAttachment(workdir, id, name string, data []byte, like bool) (string, error) {
@@ -135,56 +180,70 @@ func saveAttachment(workdir, id, name string, data []byte, like bool) (string, e
 		uid, gid, known = checkoutOwner(rootInfo)
 		chown = known && (uid != os.Geteuid() || gid != os.Getegid())
 	}
-	// .aimebu/ with its "*" .gitignore, so a saved file can never be staged.
-	if err := runtimeignore.Ensure(root); err != nil {
+	// Every step below goes through the descriptor of the workspace root (os.Root), so a directory swapped for a link while this runs
+	// cannot carry a create, chmod, chown or rename outside the workspace.
+	rt, err := os.OpenRoot(root)
+	if err != nil {
 		return "", err
 	}
-	dir := root
+	defer rt.Close()
+	// .aimebu/ with its "*" .gitignore, so a saved file can never be staged.
+	if err := ensureRuntimeIgnore(rt); err != nil {
+		return "", err
+	}
+	rel := ""
 	for _, part := range []string{".aimebu", "attachments", id} {
-		dir = filepath.Join(dir, part)
-		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		rel = filepath.Join(rel, part)
+		if err := rt.Mkdir(rel, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", err
 		}
-		info, err := os.Lstat(dir)
+		info, err := rt.Lstat(rel)
 		if err != nil {
 			return "", err
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return "", fmt.Errorf("%s must be a real directory, not a link", dir)
+			return "", fmt.Errorf("%s must be a real directory, not a link", filepath.Join(root, rel))
 		}
 		switch {
 		case like && part == ".aimebu":
 			// The agent's runtime folder keeps its owner and stays unlistable; it only gains the checkout's search access, so a container
 			// user other than this process's can reach attachments/ by name.
 			if search := rootInfo.Mode().Perm() & 0011; info.Mode().Perm()&search != search {
-				if err := os.Chmod(dir, info.Mode().Perm()|search); err != nil {
+				if err := rt.Chmod(rel, info.Mode().Perm()|search); err != nil {
 					return "", err
 				}
 			}
 		case like:
-			if err := likeCheckout(dir, dirMode, uid, gid, chown); err != nil {
+			if err := likeCheckout(rt, rel, dirMode, uid, gid, chown); err != nil {
 				return "", err
 			}
 		}
 	}
+	dir := filepath.Join(root, rel)
 	if resolved, err := filepath.EvalSymlinks(dir); err != nil || resolved != dir {
 		return "", errors.New("attachment directory resolves outside the workspace")
 	}
 	final := filepath.Join(dir, sanitizeAttachmentName(name))
-	if rel, err := filepath.Rel(root, final); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.Dir(final) != dir {
+	if filepath.Dir(final) != dir {
 		return "", errors.New("attachment path leaves the workspace")
 	}
-	tmp, err := os.CreateTemp(dir, ".partial-*")
+	afterAttachmentDirChecks(dir)
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", err
+	}
+	tmpRel := filepath.Join(rel, ".partial-"+hex.EncodeToString(suffix[:]))
+	tmp, err := rt.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(tmp.Name())
+	defer rt.Remove(tmpRel)
 	if err := tmp.Chmod(0600); err != nil {
 		tmp.Close()
 		return "", err
 	}
 	if like {
-		if err := likeCheckout(tmp.Name(), fileMode, uid, gid, chown); err != nil {
+		if err := likeCheckout(rt, tmpRel, fileMode, uid, gid, chown); err != nil {
 			tmp.Close()
 			return "", err
 		}
@@ -196,7 +255,7 @@ func saveAttachment(workdir, id, name string, data []byte, like bool) (string, e
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmp.Name(), final); err != nil {
+	if err := rt.Rename(tmpRel, filepath.Join(rel, filepath.Base(final))); err != nil {
 		return "", err
 	}
 	return final, nil

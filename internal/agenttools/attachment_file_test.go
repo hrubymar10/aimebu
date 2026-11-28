@@ -351,7 +351,7 @@ func TestSaveAttachmentLikeCheckoutGivesTheCheckoutsOwner(t *testing.T) {
 	checkoutOwner = func(os.FileInfo) (int, int, bool) { return uid, gid, true }
 	for _, refuse := range []bool{false, true} {
 		var owned []string
-		chownPath = func(path string, u, g int) error {
+		chownPath = func(_ *os.Root, path string, u, g int) error {
 			if u != uid || g != gid {
 				t.Errorf("chown %s to %d:%d, want %d:%d", path, u, g, uid, gid)
 			}
@@ -375,7 +375,7 @@ func TestSaveAttachmentLikeCheckoutGivesTheCheckoutsOwner(t *testing.T) {
 	}
 	// The same owner as this process: nothing to give away.
 	checkoutOwner = func(os.FileInfo) (int, int, bool) { return os.Geteuid(), os.Getegid(), true }
-	chownPath = func(path string, _, _ int) error {
+	chownPath = func(_ *os.Root, path string, _, _ int) error {
 		t.Errorf("chown %s for the process's own checkout", path)
 		return nil
 	}
@@ -428,5 +428,49 @@ func TestAttachmentGetWithoutWorkspaceDecidesFromHead(t *testing.T) {
 	content, failed = callAttachmentGet(t, Server{URL: server.URL, Key: "aak_test"}, `{"attachment_id":"att_01TEST"}`)
 	if failed || gets.Load() != 1 || saves.Load() != 1 || len(content) != 1 || content[0].Text != "small note" {
 		t.Fatalf("small text: failed=%v gets=%d saves=%d content=%+v", failed, gets.Load(), saves.Load(), content)
+	}
+}
+
+// A directory swapped for a link between the checks and the file's creation must not carry the write out of the workspace.
+func TestSaveAttachmentRefusesADirectorySwappedForALinkAfterTheChecks(t *testing.T) {
+	workdir, outside := realTempDir(t), realTempDir(t)
+	orig := afterAttachmentDirChecks
+	t.Cleanup(func() { afterAttachmentDirChecks = orig })
+	afterAttachmentDirChecks = func(dir string) {
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if path, err := SaveAttachmentLikeCheckout(workdir, "att_01TEST", "x.zip", []byte("PK")); err == nil {
+		t.Fatalf("saved %s through a swapped directory", path)
+	}
+	entries, _ := os.ReadDir(outside)
+	if len(entries) != 0 {
+		t.Fatalf("wrote outside the workspace: %v", entries)
+	}
+}
+
+// .aimebu swapped for a link between its check and the creation of its .gitignore must not make that file appear outside the workspace.
+func TestSaveAttachmentCreatesNoIgnoreFileThroughALinkSwappedIn(t *testing.T) {
+	workdir, outside := realTempDir(t), realTempDir(t)
+	orig := beforeRuntimeIgnoreCreate
+	t.Cleanup(func() { beforeRuntimeIgnoreCreate = orig })
+	beforeRuntimeIgnoreCreate = func(dir string) {
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if path, err := SaveAttachmentLikeCheckout(workdir, "att_01TEST", "x.zip", []byte("PK")); err == nil {
+		t.Fatalf("saved %s through a swapped .aimebu", path)
+	}
+	entries, _ := os.ReadDir(outside)
+	if len(entries) != 0 {
+		t.Fatalf("wrote outside the workspace: %v", entries)
 	}
 }
