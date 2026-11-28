@@ -20,6 +20,17 @@ func (s *Server) teamFlowRecommendedModels(w http.ResponseWriter, r *http.Reques
 			apiError(w, 400, "invalid_request", "machine_id and launcher_id must be supplied together")
 			return
 		}
+		// Knowing a launcher's models says which harnesses the machine runs, so this needs the same machine reach starting an agent
+		// there needs; a person who cannot start agents on the machine does not get to look into it either.
+		allowed, err := s.Store.UserMayUseMachine(r.Context(), userID(r), machineID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if !allowed {
+			apiError(w, 404, "not_found", "machine not found")
+			return
+		}
 		launcher, err := s.Store.LauncherByID(r.Context(), machineID, launcherID)
 		if err != nil {
 			fail(w, err)

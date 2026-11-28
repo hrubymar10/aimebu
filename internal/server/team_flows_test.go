@@ -9,6 +9,52 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
+// Asking what models a launcher offers leaks which harnesses a machine runs, so the machine_id/launcher_id form of
+// recommended-models needs the same machine reach starting an agent there needs (UserMayUseMachine); without it the answer is 404.
+func TestTeamFlowRecommendedModelsRequiresMachineReach(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	launchers, err := f.db.MachineLaunchers(context.Background(), f.machineID)
+	if err != nil || len(launchers) == 0 {
+		t.Fatalf("launchers: %v", err)
+	}
+	launcherID := launchers[0].ID
+	path := "/api/team-flows/recommended-models?machine_id=" + f.machineID + "&launcher_id=" + launcherID
+	viewerCookie, viewerCSRF := registerSecondUser(t, f, "models-viewer")
+	viewer, err := f.db.UserByLogin(context.Background(), "models-viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,?)`, f.project.ID, viewer.ID, "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	for _, machineID := range []string{f.machineID, "mch_missing"} {
+		path := "/api/team-flows/recommended-models?machine_id=" + machineID + "&launcher_id=" + launcherID
+		resp := f.requestAs(t, viewerCookie, viewerCSRF, http.MethodGet, path, nil)
+		var body map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound || body["error"] != "not_found" || body["message"] != "machine not found" {
+			t.Fatalf("viewer recommended-models on %s: %d %v", machineID, resp.StatusCode, body)
+		}
+	}
+	operatorCookie, operatorCSRF := registerSecondUser(t, f, "models-operator")
+	operator, err := f.db.UserByLogin(context.Background(), "models-operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,?)`, f.project.ID, operator.ID, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.requestAs(t, operatorCookie, operatorCSRF, http.MethodGet, path, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("operator recommended-models: %d", resp.StatusCode)
+	}
+}
+
 func TestTeamFlowPreviewRequiresOperator(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
