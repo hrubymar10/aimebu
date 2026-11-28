@@ -152,12 +152,47 @@ func piEnabledModels(refs map[string]string) ([]string, error) {
 func piPatternMatches(pattern, slug string) bool {
 	pattern, slug = strings.ToLower(pattern), strings.ToLower(slug)
 	_, model, _ := strings.Cut(slug, "/")
+	if pattern == slug || pattern == model {
+		return true
+	}
 	if !strings.ContainsAny(pattern, "*?[") {
-		return pattern == slug || pattern == model
+		return false
 	}
 	full, errFull := path.Match(pattern, slug)
 	short, errShort := path.Match(pattern, model)
 	return (errFull == nil && full) || (errShort == nil && short)
+}
+
+const piEnabledModelsUnsupportedNotice = "Pi enabledModels uses patterns aimebu cannot match; the setting was not applied to model detection."
+
+func piPatternsSupported(patterns []string, models []protocol.ModelCandidate) bool {
+	for _, pattern := range patterns {
+		if pattern == "" || strings.TrimSpace(pattern) != pattern ||
+			strings.Contains(pattern, "**") || strings.ContainsAny(pattern, "\\[]{}()!+@") {
+			return false
+		}
+		if strings.ContainsAny(pattern, "*?") {
+			// A suffix can be a Pi thinking-level selector, which is not
+			// represented in the listed model ID.
+			if strings.Contains(pattern, ":") {
+				return false
+			}
+			continue
+		}
+		// Pi falls back to fuzzy name/id matching when there is no exact match.
+		// Our exact matcher cannot safely exclude anything in that case.
+		exact := false
+		for _, model := range models {
+			if piPatternMatches(pattern, model.Slug) {
+				exact = true
+				break
+			}
+		}
+		if !exact {
+			return false
+		}
+	}
+	return true
 }
 
 func filterDetectedModels(family string, models []protocol.ModelCandidate, containerized bool, extras *detectExtras) ([]protocol.ModelCandidate, error) {
@@ -174,6 +209,10 @@ func filterDetectedModels(family string, models []protocol.ModelCandidate, conta
 	}
 	if err != nil {
 		return nil, err
+	}
+	if family == "pi" && len(patterns) > 0 && !piPatternsSupported(patterns, models) {
+		extras.notice = piEnabledModelsUnsupportedNotice
+		return models, nil
 	}
 	custom := map[string]bool{}
 	for _, provider := range extras.providers {

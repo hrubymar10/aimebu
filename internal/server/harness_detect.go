@@ -366,6 +366,9 @@ func (s *Server) detectHarnessModels(w http.ResponseWriter, r *http.Request, syn
 			writeJSON(w, 502, failure)
 			return nil
 		}
+		if answer.Message != "" {
+			providerWarnings = append(providerWarnings, answer.Message)
+		}
 		found, source = answer.ModelCandidates, "harness"
 	}
 	have := map[string]bool{}

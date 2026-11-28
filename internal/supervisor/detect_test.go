@@ -122,6 +122,46 @@ func TestPiModelDetectionHonorsEnabledModelsWithoutLosingConfiguredProviders(t *
 	}
 }
 
+func TestPiUnsupportedEnabledModelsPreservesListingWithNotice(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	listed := []protocol.ModelCandidate{
+		{Slug: "ollama-cloud/wanted", Label: "wanted"},
+		{Slug: "ollama-cloud/wanted-v2", Label: "wanted-v2"},
+		{Slug: "github-copilot/configured", Label: "configured"},
+	}
+	for _, test := range []struct {
+		name     string
+		patterns string
+		want     int
+		notice   bool
+	}{
+		{"supported", `["ollama-cloud/wanted"]`, 1, false},
+		{"fuzzy", `["ollama-cloud/wanted","ollama-cloud/want"]`, 3, true},
+		{"globstar", `["ollama-cloud/**"]`, 3, true},
+		{"thinking", `["ollama-cloud/wanted:high"]`, 3, true},
+		{"thinking-glob", `["ollama-cloud/*:high"]`, 3, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			settings := `{"enabledModels":` + test.patterns + `}`
+			if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(settings), 0600); err != nil {
+				t.Fatal(err)
+			}
+			extras := &detectExtras{}
+			models, err := filterDetectedModels("pi", listed, false, extras)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(models) != test.want || (extras.notice != "") != test.notice {
+				t.Fatalf("models: %+v; hidden: %+v; notice: %q", models, extras.hidden, extras.notice)
+			}
+			if test.notice && len(extras.hidden) != 0 {
+				t.Fatalf("unsupported patterns must not hide models: %+v", extras.hidden)
+			}
+		})
+	}
+}
+
 func TestOpenCodeDetectionKeepsOAuthAndCustomProviders(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

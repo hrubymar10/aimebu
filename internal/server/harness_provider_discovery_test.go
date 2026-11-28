@@ -73,7 +73,7 @@ func TestSyncNamesModelsHiddenByProviderFilters(t *testing.T) {
 	fakeProviderMachine(t, f, harness.ID, true, func(request protocol.DetectRequest) protocol.Frame {
 		if request.Kind == "models" {
 			details, _ := json.Marshal(protocol.ProviderModelsAnswer{HiddenModels: &protocol.HiddenModels{Count: 2, Providers: []protocol.HiddenModelProvider{{ID: "github-copilot", Count: 2}}}})
-			return protocol.Frame{Details: details, ModelCandidates: []protocol.ModelCandidate{}}
+			return protocol.Frame{Details: details, ModelCandidates: []protocol.ModelCandidate{}, Message: "fixture model notice"}
 		}
 		if request.Kind == "provider_import" {
 			details, _ := json.Marshal(protocol.ProviderImportAnswer{Suggestions: []protocol.ProviderSuggestion{}})
@@ -86,9 +86,15 @@ func TestSyncNamesModelsHiddenByProviderFilters(t *testing.T) {
 	if code != 200 || len(preview["candidates"].([]any)) != 0 || preview["hidden_models"].(map[string]any)["count"] != float64(2) {
 		t.Fatalf("detect: %d %+v", code, preview)
 	}
+	if got := preview["provider_warnings"]; got == nil || got.([]any)[0] != "fixture model notice" {
+		t.Fatalf("detect notice: %v", got)
+	}
 	code, synced := jsonCall(t, f, "POST", base+"/sync", map[string]any{})
 	if code != 200 || synced["removed"] != float64(1) || synced["removed_models"].([]any)[0] != "github-copilot/old" {
 		t.Fatalf("sync: %d %+v", code, synced)
+	}
+	if got := synced["provider_warnings"]; got == nil || got.([]any)[0] != "fixture model notice" {
+		t.Fatalf("sync notice: %v", got)
 	}
 	models, err := f.db.HarnessModels(t.Context(), harness.ID)
 	if err != nil || len(models) != 1 || models[0].Slug != "manual/keep" || !models[0].Default {

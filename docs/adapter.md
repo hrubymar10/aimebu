@@ -781,10 +781,13 @@ that list is non-empty, for native and Docker launchers; `--list-models` itself
 does not apply the setting. A model excluded by the setting is counted under
 `hidden_models` and a saved detected model is named as removed on the next sync.
 The matcher accepts case-insensitive exact provider/model or model ids and
-`*`/`?` globs (the `*` pattern does not cross a provider/model separator);
-Pi's fuzzy non-glob matching, globstar, and `:thinking` suffix are not
-applied to detection. Pi applies those to session model scope in its
-`dist/core/model-resolver.js` `resolveModelScopeFromModels`.
+`*`/`?` globs (the `*` pattern does not cross a provider/model separator).
+If any pattern needs Pi's fuzzy matching, globstar, `:thinking` suffix,
+or another form the matcher cannot safely apply, detection ignores the
+whole `enabledModels` setting and reports a notice in `provider_warnings`;
+it leaves Pi's credential-filtered listing intact. Pi applies those forms
+to session model scope in `dist/core/model-resolver.js`
+`resolveModelScopeFromModels`.
 Set `AIMEBU_LIVE_PI=1` or `AIMEBU_LIVE_PI_DOCKER=1` to run the respective
 two-turn nonce-recall canary. `AIMEBU_LIVE_PI_DOCKER_TOOLBOX=1` with
 `AIMEBU_LIVE_PI_MODEL=<provider/model>` runs one real Docker turn against a stand-in

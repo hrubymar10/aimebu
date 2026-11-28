@@ -109,6 +109,7 @@ func (c *Client) detectResult(ctx context.Context, frame protocol.Frame) protoco
 			return result
 		}
 		result.ModelCandidates = models
+		result.Message = extras.notice
 	default:
 		result.Code, result.Message = "invalid_request", "unknown detect kind"
 	}
@@ -127,6 +128,7 @@ type detectExtras struct {
 	refs      map[string]string
 	problems  map[string]string
 	hidden    map[string]int
+	notice    string
 }
 
 func detectModelsInRunWith(ctx context.Context, family, command string, args []string, dir string, containerized bool, remove func(string) error, extras *detectExtras) ([]protocol.ModelCandidate, error) {
