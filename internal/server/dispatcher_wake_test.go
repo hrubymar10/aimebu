@@ -20,8 +20,35 @@ import (
 type wakeScene struct {
 	f       *fixture
 	agentID string
+	d       *Dispatcher
 	cancel  context.CancelFunc
 	stop    func()
+}
+
+// waitQuiescent waits until the dispatcher has run a pass and then stays still
+// for the settle window. With the fallback tick far away, a still pass counter
+// means the loop is blocked on its wake channel: any signal a committed change
+// sent has long been consumed, so a pass that starts after this point was
+// caused by whatever the test does next, not by the queue draining late.
+func waitQuiescent(t *testing.T, d *Dispatcher, settle time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(machineWaitGuard)
+	for d.passes.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the dispatcher ran no pass within %s", machineWaitGuard)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for {
+		before := d.passes.Load()
+		time.Sleep(settle)
+		if d.passes.Load() == before {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the dispatcher kept running passes for %s: it never went quiet", machineWaitGuard)
+		}
+	}
 }
 
 func startWakeScene(t *testing.T, removeWake bool) *wakeScene {
@@ -73,14 +100,15 @@ func startWakeScene(t *testing.T, removeWake bool) *wakeScene {
 		defer close(dispatchDone)
 		dispatcher.Run(runCtx, time.Hour, nil)
 	}()
-	// Let the startup sweeps and their passes finish, so the message the test
+	// Wait for the startup sweeps and their passes to be over (a still pass
+	// counter, not a guess at how long they take), so the message the test
 	// posts is the only thing left to do and nothing else can wake the pass.
-	time.Sleep(300 * time.Millisecond)
+	waitQuiescent(t, dispatcher, time.Second)
 	if removeWake {
 		f.db.SetDispatchWake(nil)
 		f.srv.setDispatchWake(nil)
 	}
-	return &wakeScene{f: f, agentID: agent.ID, cancel: cancel, stop: func() {
+	return &wakeScene{f: f, agentID: agent.ID, d: dispatcher, cancel: cancel, stop: func() {
 		cancel()
 		<-dispatchDone
 		<-done
@@ -139,13 +167,27 @@ func TestWithoutTheWakeANewMessageStaysQueued(t *testing.T) {
 	defer scene.stop()
 	ctx := context.Background()
 	id := scene.post(t)
-	time.Sleep(1500 * time.Millisecond)
-	note, err := scene.f.db.NoteForAgentMessage(ctx, scene.agentID, id)
-	if err != nil {
-		t.Fatalf("note for message: %v", err)
-	}
-	if note.State != "queued" {
-		t.Fatalf("message left the queue without a wake or a tick (note state %q): something else dispatches it", note.State)
+	// The bound is a generous failure cutoff, not a latency claim. With the wake
+	// gone and the fallback tick an hour away the dispatcher must not run at all,
+	// so the pass counter itself is the assertion: any pass in the window is
+	// already a failure, whether or not it reached the message.
+	before := scene.d.passes.Load()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if now := scene.d.passes.Load(); now != before {
+			t.Fatalf("a pass ran after the wake was removed (%d passes before, %d now): something dispatches without a wake", before, now)
+		}
+		note, err := scene.f.db.NoteForAgentMessage(ctx, scene.agentID, id)
+		if err != nil {
+			t.Fatalf("note for message: %v", err)
+		}
+		if note.State != "queued" {
+			t.Fatalf("message left the queue without a wake or a tick (note state %q): something else dispatches it", note.State)
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -165,8 +207,16 @@ func TestIdleServerPassesAtTheFallbackCadence(t *testing.T) {
 		defer close(dispatchDone)
 		dispatcher.Run(runCtx, 250*time.Millisecond, nil)
 	}()
-	// The startup sweep passes first; count only after they are done.
-	time.Sleep(500 * time.Millisecond)
+	// The startup sweep passes first; count only after the loop is cycling on
+	// the fallback tick (two passes on the counter), not after a guess at how
+	// long the startup takes.
+	deadline := time.Now().Add(machineWaitGuard)
+	for dispatcher.passes.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the dispatcher ran %d passes within %s, want the fallback tick to cycle", dispatcher.passes.Load(), machineWaitGuard)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	before := dispatcher.passes.Load()
 	time.Sleep(1 * time.Second)
 	after := dispatcher.passes.Load()
@@ -197,6 +247,12 @@ func TestIdleServerCommitsNoWrites(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
 	ctx := context.Background()
+	// Scheduled cleanup is a legitimate write during its daily window. Keep
+	// this test about the idle dispatch loop regardless of the wall clock.
+	off := false
+	if _, err := f.db.SetCleanupSettings(ctx, &off, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	dispatcher := NewDispatcher(f.srv)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -205,8 +261,15 @@ func TestIdleServerCommitsNoWrites(t *testing.T) {
 		defer close(dispatchDone)
 		dispatcher.Run(runCtx, 2*time.Second, nil)
 	}()
-	// Let the startup sweeps and their passes finish before counting.
-	time.Sleep(2500 * time.Millisecond)
+	// The startup sweeps and their passes end before the loop's second pass: wait
+	// for two passes on the counter instead of guessing how long the startup takes.
+	deadline := time.Now().Add(machineWaitGuard)
+	for dispatcher.passes.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the dispatcher ran %d passes within %s, want the fallback tick to cycle", dispatcher.passes.Load(), machineWaitGuard)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	before := f.db.WriteCommits()
 	walBefore := walBytes(t, f.db.DBPath())
 	// Long enough for the ten-second sweeps to have run inside the window.

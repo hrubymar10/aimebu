@@ -134,6 +134,8 @@ func TestFakeDispatcherWakesHumanRoomAndTargetedAgent(t *testing.T) {
 	go func() { done <- client.RunOnce(runCtx) }()
 	select {
 	case <-ready:
+	case err := <-done:
+		t.Fatalf("the supervisor client stopped before it was ready: %v", err)
 	case <-t.Context().Done():
 		t.Fatal(t.Context().Err())
 	}
@@ -143,6 +145,7 @@ func TestFakeDispatcherWakesHumanRoomAndTargetedAgent(t *testing.T) {
 	}
 	events := f.dial(t, cursor, f.http.URL)
 	defer events.CloseNow()
+	readyDeadline := time.Now().Add(machineWaitGuard)
 	for {
 		_, initial, err := events.Read(t.Context())
 		if err != nil {
@@ -156,6 +159,9 @@ func TestFakeDispatcherWakesHumanRoomAndTargetedAgent(t *testing.T) {
 		}
 		if frame.Type == "ready" {
 			break
+		}
+		if time.Now().After(readyDeadline) {
+			t.Fatal("the event stream never said ready")
 		}
 	}
 	dispatcher := NewDispatcher(f.srv)
@@ -174,10 +180,17 @@ func TestFakeDispatcherWakesHumanRoomAndTargetedAgent(t *testing.T) {
 		return message.ID
 	}
 	waitDone := func(agentID, messageID string) {
+		deadline := time.Now().Add(machineWaitGuard)
 		for {
 			note, err := f.db.NoteForAgentMessage(ctx, agentID, messageID)
 			if err == nil && note.State == "done" {
 				return
+			}
+			if err == nil && (note.State == "dropped" || note.State == "aborted" || note.State == "bad") {
+				t.Fatalf("the note for agent %s ended in state %q instead of done", agentID, note.State)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the note for agent %s did not finish within %s (state %q)", agentID, machineWaitGuard, note.State)
 			}
 			_, _, readErr := events.Read(t.Context())
 			if readErr != nil {
