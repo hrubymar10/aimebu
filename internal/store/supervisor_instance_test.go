@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,62 @@ func jobState(t *testing.T, s *Store, id string) string {
 		t.Fatal(err)
 	}
 	return state
+}
+
+func TestPruneGoneInstancesKeepsRecentAndReferenced(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	for i := 0; i < 8; i++ {
+		journal := "gone-" + strconv.Itoa(i)
+		seen := "2026-01-0" + strconv.Itoa(i+1) + "T00:00:00.000000000Z"
+		if _, err := s.db.Exec(`INSERT INTO supervisor_instance(machine_id,journal_id,state,first_seen_at,last_seen_at,gone_at)
+			VALUES ('mch_test',?,'gone',?,?,?)`, journal, seen, seen, seen); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET journal_id='gone-1' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE machine SET journal_id='gone-3' WHERE id='mch_test'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO command_job(id,agent_id,generation,machine_id,journal_id,project_id,room_id,cmd,cwd,timeout_seconds,state,created_at)
+		VALUES ('job_old',?,0,'mch_test','gone-2',?,?,'true','/tmp',60,'done',?)`, f.agent.ID, f.project.ID, f.room.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := s.PrunableSupervisorInstances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 2 || candidates[0].JournalID != "gone-0" || candidates[1].JournalID != "gone-4" {
+		t.Fatalf("candidates=%+v", candidates)
+	}
+	for _, item := range candidates {
+		if removed, err := s.PruneSupervisorInstance(ctx, item.MachineID, item.JournalID); err != nil || !removed {
+			t.Fatalf("prune %s: %v %v", item.JournalID, removed, err)
+		}
+	}
+	if refs, err := s.SupervisorInstanceReferences(ctx, "mch_test", "gone-1"); err != nil || refs.Turns != 1 {
+		t.Fatalf("turn references: %+v %v", refs, err)
+	}
+	if refs, err := s.SupervisorInstanceReferences(ctx, "mch_test", "gone-2"); err != nil || refs.Commands != 1 {
+		t.Fatalf("command references: %+v %v", refs, err)
+	}
+	if refs, err := s.SupervisorInstanceReferences(ctx, "mch_test", "gone-3"); err != nil || !refs.CurrentJournal {
+		t.Fatalf("journal reference: %+v %v", refs, err)
+	}
+	if removed, err := s.PruneSupervisorInstance(ctx, "mch_test", "gone-1"); err != nil || removed {
+		t.Fatalf("referenced instance removed: %v %v", removed, err)
+	}
+	if removed, err := s.PruneSupervisorInstance(ctx, "mch_test", "gone-7"); err != nil || removed {
+		t.Fatalf("recent instance removed: %v %v", removed, err)
+	}
+	items, err := s.SupervisorInstances(ctx, "mch_test")
+	if err != nil || len(items) != 6 {
+		t.Fatalf("remaining=%+v %v", items, err)
+	}
 }
 
 func TestAdmitAndCommandRecordTheOwningInstance(t *testing.T) {

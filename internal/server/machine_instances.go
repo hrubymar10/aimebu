@@ -28,6 +28,9 @@ type instanceRow struct {
 	GoneAt        string             `json:"gone_at,omitempty"`
 	Turns         int                `json:"turns"`
 	Commands      int                `json:"commands"`
+	OwnedTurns    int                `json:"owned_turns"`
+	OwnedCommands int                `json:"owned_commands"`
+	OwnsJournal   bool               `json:"owns_journal"`
 	Agents        []instanceAgentRow `json:"agents"`
 }
 
@@ -74,6 +77,12 @@ func (s *Server) machineInstances(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		row := instanceRow{JournalID: item.JournalID, Build: item.Build, ServerVersion: s.Version, OlderBuild: buildversion.Older(item.Build, s.Version), Environment: item.Environment, State: item.State, FirstSeenAt: item.FirstSeenAt,
 			LastSeenAt: item.LastSeenAt, GoneAt: item.GoneAt, Connected: s.instanceConnected(machineID, item.JournalID), Agents: []instanceAgentRow{}}
+		refs, err := s.Store.SupervisorInstanceReferences(r.Context(), machineID, item.JournalID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		row.OwnedTurns, row.OwnedCommands, row.OwnsJournal = refs.Turns, refs.Commands, refs.CurrentJournal
 		if item.State != "gone" {
 			load, err := s.Store.SupervisorInstanceLoad(r.Context(), machineID, item.JournalID)
 			if err != nil {

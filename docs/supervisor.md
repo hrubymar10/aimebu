@@ -73,6 +73,10 @@ Settings → Machines labels a machine and each older supervisor instance
 server's release tag. The tooltip shows both builds. A development build with
 `-N-g<sha>` compares as its tag, and an unknown build has no badge. The label
 does not stop turns. `aimebu doctor --live` warns once for each such machine.
+The machine card shows current instances first. Its collapsed **Past instances**
+section shows the three newest gone instances and any older gone instance still
+named by a turn, command, or the machine's current journal. Those rows say what
+keeps them. Cleanup removes older gone instances with no such reference.
 To update, install the server's version on that machine and start `aimebu
 supervisor` again (or restart its service); the old instance retires after
 its work finishes.

@@ -23,6 +23,73 @@ type SupervisorInstance struct {
 	FirstSeenAt, LastSeenAt, GoneAt                 string
 }
 
+// InstanceReferences counts records that still name an instance, including settled work.
+// The machine's last accepted journal is also a reference even when it has no work.
+type InstanceReferences struct {
+	Turns, Commands int
+	CurrentJournal  bool
+}
+
+func (s *Store) SupervisorInstanceReferences(ctx context.Context, machineID, journalID string) (InstanceReferences, error) {
+	var refs InstanceReferences
+	err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM turn WHERE journal_id=?),
+		(SELECT COUNT(*) FROM command_job WHERE machine_id=? AND journal_id=?),
+		EXISTS(SELECT 1 FROM machine WHERE id=? AND journal_id=?)`,
+		journalID, machineID, journalID, machineID, journalID).Scan(&refs.Turns, &refs.Commands, &refs.CurrentJournal)
+	return refs, err
+}
+
+// PrunableSupervisorInstances finds gone instances beyond the newest three per
+// machine that no turn, command, or machine journal still names.
+func (s *Store) PrunableSupervisorInstances(ctx context.Context) ([]SupervisorInstance, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT machine_id,journal_id,build,environment,state,first_seen_at,last_seen_at,COALESCE(gone_at,'') FROM (
+		SELECT si.*, ROW_NUMBER() OVER (PARTITION BY machine_id ORDER BY gone_at DESC,first_seen_at DESC,journal_id DESC) AS recency
+		FROM supervisor_instance si WHERE state='gone'
+	) AS old WHERE recency>3
+		AND NOT EXISTS(SELECT 1 FROM turn t WHERE t.journal_id=old.journal_id)
+		AND NOT EXISTS(SELECT 1 FROM command_job j WHERE j.machine_id=old.machine_id AND j.journal_id=old.journal_id)
+		AND NOT EXISTS(SELECT 1 FROM machine m WHERE m.id=old.machine_id AND m.journal_id=old.journal_id)
+		ORDER BY machine_id,gone_at,journal_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SupervisorInstance
+	for rows.Next() {
+		var item SupervisorInstance
+		if err := rows.Scan(&item.MachineID, &item.JournalID, &item.Build, &item.Environment, &item.State, &item.FirstSeenAt, &item.LastSeenAt, &item.GoneAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// PruneSupervisorInstance rechecks ownership in the delete transaction so a
+// new reference cannot be lost between the cleanup preview and its execution.
+func (s *Store) PruneSupervisorInstance(ctx context.Context, machineID, journalID string) (bool, error) {
+	var removed bool
+	err := s.Tx(ctx, func(tx *Tx) error {
+		result, err := tx.Exec(`DELETE FROM supervisor_instance WHERE machine_id=? AND journal_id=? AND state='gone'
+			AND journal_id IN (SELECT journal_id FROM (
+				SELECT journal_id, ROW_NUMBER() OVER (ORDER BY gone_at DESC,first_seen_at DESC,journal_id DESC) AS recency
+				FROM supervisor_instance WHERE machine_id=? AND state='gone'
+			) WHERE recency>3)
+			AND NOT EXISTS(SELECT 1 FROM turn t WHERE t.journal_id=?)
+			AND NOT EXISTS(SELECT 1 FROM command_job WHERE machine_id=? AND journal_id=?)
+			AND NOT EXISTS(SELECT 1 FROM machine WHERE id=? AND journal_id=?)`, machineID, journalID,
+			machineID, journalID, machineID, journalID, machineID, journalID)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		removed = n == 1
+		return err
+	})
+	return removed, err
+}
+
 // RecordSupervisorInstance notes that an instance said hello: it is created active, or refreshed (and made active again when it was
 // retiring or gone, as a hello is proof it runs) with the build and environment it reported.
 func (s *Store) RecordSupervisorInstance(ctx context.Context, machineID, journalID, build, environment string) error {

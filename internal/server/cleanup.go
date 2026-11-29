@@ -137,6 +137,24 @@ func (s *Server) runCleanup(ctx context.Context, dryRun bool, actor string) ([]s
 		plan = append(plan, entry)
 	}
 	now := time.Now()
+	oldInstances, err := s.Store.PrunableSupervisorInstances(ctx)
+	if err != nil {
+		return plan, err
+	}
+	for _, item := range oldInstances {
+		entry := store.CleanupEntry{Category: "supervisor_instance", Target: item.MachineID + " / " + item.JournalID, Action: "removed",
+			Reason: "gone beyond the three newest instances on this machine; no turn, command, or current journal names it"}
+		if !dryRun {
+			removed, err := s.Store.PruneSupervisorInstance(ctx, item.MachineID, item.JournalID)
+			if err != nil {
+				return plan, err
+			}
+			if !removed {
+				entry.Action, entry.Reason = "kept", "instance gained a reference before removal"
+			}
+		}
+		record(entry)
+	}
 
 	if settings.AttachmentDays > 0 {
 		old, err := s.Store.AttachmentsOlderThan(ctx, now.AddDate(0, 0, -settings.AttachmentDays))

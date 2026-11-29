@@ -122,6 +122,24 @@ async function main() {
       assert.equal(await admin.$eval('.machine-card-actions', el => el.textContent.includes('Restart now')), false);
       await admin.close();
     }
+    // Current instances stay visible; past instances start closed and retain an older row when records still name it.
+    {
+      const gone = index => ({ journal_id: `past-${index}`, state: 'gone', connected: false, gone_at: `2026-01-0${index + 1}T00:00:00Z`, turns: 0, commands: 0 });
+      const old = Array.from({ length: 6 }, (_, index) => gone(index));
+      old[0].owned_turns = 2;
+      old[0].owned_commands = 1;
+      old[0].owns_journal = true;
+      const live = { journal_id: 'current', state: 'active', connected: true, turns: 0, commands: 0 };
+      const page = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/machines/mch_host/instances': { instances: [...old, live] } } });
+      await page.waitForSelector('.machine-past-instances');
+      assert.deepEqual(await page.$$eval('.machine-card > .machine-instances .machine-instance', rows => rows.map(row => row.dataset.journalId)), ['current']);
+      assert.equal(await page.$eval('.machine-past-instances', el => el.open), false);
+      assert.equal(await page.$eval('.machine-past-instances summary', el => el.textContent), 'Past instances (4)');
+      await page.$eval('.machine-past-instances summary', el => el.click());
+      assert.deepEqual(await page.$$eval('.machine-past-instances .machine-instance', rows => rows.map(row => row.dataset.journalId)), ['past-5', 'past-4', 'past-3', 'past-0']);
+      assert.match(await page.$eval('.machine-past-instances .machine-instance:last-child small', el => el.textContent), /kept for 2 turns, 1 command, current journal/);
+      await page.close();
+    }
     // A remote machine lists its supervisor instances; only one that is not connected and not gone has the write-off icon, and its dialog says what is lost.
     {
       const lost = { journal_id: 'journal-lost-0123456789', build: '1.0', state: 'active', connected: false, last_seen_at: '2026-02-03T04:05:06Z', turns: 2, commands: 1, agents: [{ id: 'agt_1', slug: 'vince' }, { id: 'agt_2', slug: 'nora' }] };
@@ -131,6 +149,8 @@ async function main() {
       const auto = { [MACHINES]: { machines: [host, away] }, 'GET /api/machines/mch_away/instances': { instances: [lost, live, gone] }, [gonePath]: { journal_id: lost.journal_id, already_gone: false, turns_lost: 2, commands_ended: 1 } };
       const page = await mount({ auto });
       await page.waitForSelector('.machine-instance');
+      assert.equal(await page.$eval('.machine-past-instances', el => el.open), false, 'past instances start collapsed');
+      await page.$eval('.machine-past-instances summary', el => el.click());
       assert.deepEqual(await page.$$eval('.machine-card[data-machine-id="mch_away"] .machine-instance', rows => rows.map(row => [row.querySelector('.machine-instance-title').textContent, row.querySelector('small').textContent.replace(/last seen .+? ·/, 'last seen X ·').replace(/last seen [^·]+$/, 'last seen X'), [...row.querySelectorAll('button')].map(b => [b.title, b.getAttribute('aria-label'), b.className, b.querySelector('.icon-mask')?.className.replace('icon-mask ', ''), b.textContent])])),
         [['Instance journal-lost…', 'Build 1.0 · Not connected, last seen X · owns 2 turns and 1 command', [['Mark instance as gone', 'Mark instance as gone', 'btn-icon btn-danger machine-instance-gone', 'icon-mask-trash', '']]],
           ['Instance journal-live…', 'Build 2.0 · Connected · owns 1 turn and 0 commands', []],

@@ -14,6 +14,14 @@ function BuildBadge({ build, server, className }) {
 function MachineCard({ store, machine }) {
   const view = cardView(machine, store.owner.value);
   const instances = store.instances.value[machine.id] || [];
+  const current = instances.filter(instance => instance.state !== 'gone');
+  const past = instances.filter(instance => instance.state === 'gone').sort((a, b) => (b.gone_at || b.last_seen_at).localeCompare(a.gone_at || a.last_seen_at));
+  const visiblePast = past.filter((instance, index) => index < 3 || instance.owned_turns || instance.owned_commands || instance.owns_journal);
+  const renderInstance = instance => {
+    const row = instanceView(instance, machine);
+    return html`<li class="machine-instance" data-journal-id=${instance.journal_id}><span class="machine-instance-title">${row.title}</span>${instance.older_build && html`<${BuildBadge} build=${instance.build} server=${instance.server_version} className="machine-instance-older-build" />`}<small data-time-tip=${absoluteTime(instance.connected || instance.state === 'gone' ? '' : instance.last_seen_at) || null}>${row.detail}</small>
+      ${row.canWriteOff && html`<${IconButton} name="trash" label="Mark instance as gone" danger className="machine-instance-gone" onClick=${() => store.writeOff(machine, instance)} />`}</li>`;
+  };
   const lock = view.locked ? label => ({ disabled: true, title: `Only the owner can ${label.toLowerCase()} machines` }) : () => ({});
   return html`<article class="machine-card" data-machine-id=${machine.id}>
     <strong>${view.title}</strong><span class="machine-status">${view.status}</span>${machine.older_build && html`<${BuildBadge} build=${machine.supervisor_version} server=${machine.server_version} className="machine-older-build" />`}<small data-time-tip=${absoluteTime(machine.last_seen) || null}>${view.detail}</small>
@@ -32,11 +40,8 @@ function MachineCard({ store, machine }) {
       <p class="settings-desc">Disabled stops the local supervisor and prevents agents from running here. Stop or move active agents before removing their project or disabling this machine.</p>
       <button type="button" class="btn btn-primary machine-scope-save" disabled=${store.scopeBusy.value} onClick=${() => store.saveScope(machine)}>Save machine</button>
     </div>`}
-    ${instances.length > 0 && html`<ul class="machine-instances" aria-label="Supervisor instances">${instances.map(instance => {
-      const row = instanceView(instance, machine);
-      return html`<li class="machine-instance" data-journal-id=${instance.journal_id}><span class="machine-instance-title">${row.title}</span>${instance.older_build && html`<${BuildBadge} build=${instance.build} server=${instance.server_version} className="machine-instance-older-build" />`}<small data-time-tip=${absoluteTime(instance.connected || instance.state === 'gone' ? '' : instance.last_seen_at) || null}>${row.detail}</small>
-        ${row.canWriteOff && html`<${IconButton} name="trash" label="Mark instance as gone" danger className="machine-instance-gone" onClick=${() => store.writeOff(machine, instance)} />`}</li>`;
-    })}</ul>`}
+    ${current.length > 0 && html`<ul class="machine-instances" aria-label="Supervisor instances">${current.map(renderInstance)}</ul>`}
+    ${visiblePast.length > 0 && html`<details class="machine-past-instances"><summary>Past instances (${visiblePast.length})</summary><ul class="machine-instances" aria-label="Past supervisor instances">${visiblePast.map(renderInstance)}</ul></details>`}
     </article>`;
 }
 

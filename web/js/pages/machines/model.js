@@ -55,7 +55,8 @@ export const approveWarning = machine => `Approve ${machine.name}?` +
 export function instanceView(instance, machine, now = Date.now()) {
   const gone = instance.state === 'gone';
   const status = gone ? 'Gone' : instance.connected ? (instance.state === 'retiring' ? 'Connected, retiring' : 'Connected') : `Not connected, last seen ${ago(instance.last_seen_at, now)}`;
-  const owns = gone ? '' : instance.turns + instance.commands > 0 ? `owns ${plural(instance.turns, 'turn')} and ${plural(instance.commands, 'command')}` : 'owns no work';
+  const retained = [instance.owned_turns > 0 && plural(instance.owned_turns, 'turn'), instance.owned_commands > 0 && plural(instance.owned_commands, 'command'), instance.owns_journal && 'current journal'].filter(Boolean);
+  const owns = gone ? (retained.length ? `kept for ${retained.join(', ')}` : '') : instance.turns + instance.commands > 0 ? `owns ${plural(instance.turns, 'turn')} and ${plural(instance.commands, 'command')}` : 'owns no work';
   return {
     title: `Instance ${shortJournal(instance.journal_id)}`,
     detail: [instance.build && `Build ${instance.build}`, status, owns].filter(Boolean).join(' · '),
