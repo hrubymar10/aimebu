@@ -123,6 +123,13 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if spec.NativeSessionStarted && spec.NativeSessionHandle == "" {
 		return nil, errors.New("resumed turn requires native session handle")
 	}
+	if spec.Agent.Effort != nil {
+		// Vibe (2.25.0) has per-model thinking configuration and VIBE_* overrides
+		// but no launch flag for it, so the catalog advertises no levels and an
+		// explicit preference is refused here, before anything is built or the
+		// process starts (never silently clamped or relabeled).
+		return nil, adapter.EffortRefusal("vibe", *spec.Agent.Effort)
+	}
 	sum := sha256.Sum256([]byte(spec.Agent.ID))
 	// The agent's private home and session folder live under the supervisor's runtime root natively, and below the mirrored checkout for a
 	// container, which sees the checkout and nothing of the supervisor's root.

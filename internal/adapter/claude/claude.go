@@ -270,6 +270,15 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 	if spec.Agent.Model != "" {
 		args = append(args, "--model", spec.Agent.Model)
 	}
+	if spec.Agent.Effort != nil {
+		// An effort the harness cannot pass is refused here, before the process
+		// starts (never silently clamped or relabeled); the dispatch recorded the
+		// same decision from the same static level list.
+		if !adapter.EffortSupported("claude", *spec.Agent.Effort) {
+			return nil, adapter.EffortRefusal("claude", *spec.Agent.Effort)
+		}
+		args = append(args, "--effort", *spec.Agent.Effort)
+	}
 	if a.MaxBudgetUSD != "" {
 		args = append(args, "--max-budget-usd", a.MaxBudgetUSD)
 	}

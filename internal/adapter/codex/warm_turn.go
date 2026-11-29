@@ -131,6 +131,16 @@ func (w *codexWarmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 			t.emit(adapter.Event{Kind: adapter.EventNativeSessionStarted, NativeSessionHandle: threadID})
 		}
 	}
+	// The preference wins over the model/list default: an agent that asked for an effort gets it warm and cold alike. Without a
+	// preference today's behaviour stands, the model/list default, and that is the one case where the value sent is known but decided
+	// inside the session, not at the dispatch.
+	effort := w.defaultEffort
+	if spec.Agent.Effort != nil {
+		if !adapter.EffortSupported("codex", *spec.Agent.Effort) {
+			return nil, adapter.EffortRefusal("codex", *spec.Agent.Effort)
+		}
+		effort = *spec.Agent.Effort
+	}
 	var answer struct {
 		Turn struct {
 			ID string `json:"id"`
@@ -139,7 +149,7 @@ func (w *codexWarmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 	err = w.call(ctx, "turn/start", map[string]any{"threadId": threadID,
 		"input":        []map[string]any{{"type": "text", "text": string(input), "text_elements": []any{}}},
 		"outputSchema": json.RawMessage(responseSchema), "model": spec.Agent.Model, "cwd": w.cwd,
-		"approvalPolicy": "never", "effort": w.defaultEffort}, &answer)
+		"approvalPolicy": "never", "effort": effort}, &answer)
 	if err != nil {
 		return nil, err
 	}

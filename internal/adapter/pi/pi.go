@@ -134,6 +134,16 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	args := []string{"-p", "--mode", "json", "--model", spec.Agent.Model, "--session-id", spec.NativeSessionHandle,
 		"--session-dir", visibleSessionDir, "--no-context-files", "--no-skills", "--no-approve"}
+	if spec.Agent.Effort != nil {
+		// An effort the harness cannot pass is refused here, before the process
+		// starts (never silently clamped or relabeled). Pi itself may still clamp
+		// the requested level to the model: what the launch passed is the requested
+		// level, and the snapshot never claims the provider accepted it.
+		if !adapter.EffortSupported("pi", *spec.Agent.Effort) {
+			return nil, adapter.EffortRefusal("pi", *spec.Agent.Effort)
+		}
+		args = append(args, "--thinking", *spec.Agent.Effort)
+	}
 	command := a.Command
 	if spec.LauncherPath != "" {
 		command = spec.LauncherPath

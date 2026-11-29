@@ -114,6 +114,15 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if spec.NativeSessionStarted && spec.NativeSessionHandle == "" {
 		return nil, errors.New("resumed turn requires native session handle")
 	}
+	if spec.Agent.Effort != nil {
+		// OpenCode picks a reasoning effort with `run --variant <name>`, but the
+		// variant names are model-specific and none are discovered yet, so the
+		// catalog advertises no levels and an explicit preference is refused here,
+		// before anything is built or the process starts (never silently clamped
+		// or relabeled). The installed CLI's model listing does expose per-model
+		// variants offline; wiring that discovery into the catalog is its own step.
+		return nil, adapter.EffortRefusal("opencode", *spec.Agent.Effort)
+	}
 	sum := sha256.Sum256([]byte(spec.Agent.ID))
 	// The agent's private state (its config folder and session database) lives under the supervisor's runtime root natively, and below the
 	// mirrored checkout for a container, which sees the checkout and nothing of the supervisor's root.

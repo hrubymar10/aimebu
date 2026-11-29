@@ -160,6 +160,16 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	} else {
 		args = append(args, "-a", "never", "-s", "read-only")
 	}
+	if spec.Agent.Effort != nil {
+		// A cold exec turn passes the effort as a config override, beside the MCP
+		// ones above (a global -c before the exec subcommand). An effort the
+		// harness cannot pass is refused here, before the process starts; the warm
+		// session's turn/start carries the same refusal (warm_turn.go).
+		if !adapter.EffortSupported("codex", *spec.Agent.Effort) {
+			return nil, adapter.EffortRefusal("codex", *spec.Agent.Effort)
+		}
+		args = append(args, "-c", `model_reasoning_effort="`+*spec.Agent.Effort+`"`)
+	}
 	args = append(args, "exec")
 	// Keep the container's mounted auth.json, but never load its user's MCPs.
 	// This is an exec flag rather than a global Codex flag.

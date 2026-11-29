@@ -157,6 +157,14 @@ func TestCodexWarmHelper(t *testing.T) {
 			}
 			_ = writer.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"thread": map[string]string{"id": id}}})
 		case "turn/start":
+			if mode == "require-effort-preference" {
+				var params map[string]any
+				_ = json.Unmarshal(frame.Params, &params)
+				if params["effort"] != "high" {
+					_ = writer.Encode(map[string]any{"id": frame.ID, "error": map[string]any{"code": -1, "message": "turn effort was not the agent's preference"}})
+					continue
+				}
+			}
 			if mode == "require-defaults" {
 				var params map[string]any
 				_ = json.Unmarshal(frame.Params, &params)
@@ -530,5 +538,33 @@ func TestWarmAppServerKnowsItsContainer(t *testing.T) {
 	// The line comes before the handshake the start waited for.
 	if id, never := w.(adapter.ContainerSession).Container(); id != container || never {
 		t.Fatalf("id %q never started %t", id, never)
+	}
+}
+
+// A warm turn carries the agent's effort preference in turn/start, not the
+// model/list default, and refuses a level the harness cannot pass.
+func TestWarmTurnStartCarriesTheAgentEffortPreference(t *testing.T) {
+	a, spec := warmSpec(t, warmHelperScript(t, "require-effort-preference"))
+	w, err := a.StartWarm(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close(2 * time.Second)
+	spec.Agent.Effort = strPtr("high")
+	turn, err := w.Run(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range turn.Events() {
+	}
+	if exit, err := turn.Wait(); err != nil || !exit.TerminalEvent {
+		t.Fatalf("exit=%+v err=%v", exit, err)
+	}
+	spec.TurnID = "turn-effort-refused"
+	spec.NativeSessionStarted = true
+	spec.NativeSessionHandle = "thread-fake"
+	spec.Agent.Effort = strPtr("max")
+	if _, err := w.Run(spec); err == nil || !strings.Contains(err.Error(), `codex does not support reasoning effort "max"`) {
+		t.Fatalf("refusal = %v", err)
 	}
 }
