@@ -139,13 +139,15 @@ async function main() {
     assert.ok(state.logoInButton && state.versionInButton && state.markInButton && state.markInPadding && state.brandBeforeNav && !state.hasButtonLabel,
       `the desktop brand fits its button, before the controls, and uses its content as its name: ${JSON.stringify(state)}`);
     const originalTheme = await desktop.evaluate(() => document.documentElement.dataset.theme || '');
+    // The button reads as the plain brand in every theme: no drawn chrome when it is not focused (the high-contrast plain-.btn field used to paint a
+    // rectangle around mark, wordmark and version); a focus ring comes only from the generic :focus-visible rules.
     for (const theme of ['', 'light', 'high-contrast-dark', 'high-contrast-light']) {
       const styling = await desktop.evaluate(value => {
         if (value) document.documentElement.dataset.theme = value; else delete document.documentElement.dataset.theme;
-        const style = getComputedStyle(document.querySelector('#build-version'));
-        return [style.fontSize, style.opacity, style.lineHeight, getComputedStyle(document.querySelector('#brand-toggle')).backgroundColor];
+        const version = getComputedStyle(document.querySelector('#build-version')), button = getComputedStyle(document.querySelector('#brand-toggle'));
+        return [version.fontSize, version.opacity, version.lineHeight, button.backgroundColor, button.borderStyle, button.borderWidth, button.outlineStyle];
       }, theme);
-      assert.deepEqual(styling, ['8.4px', theme.startsWith('high-contrast') ? '1' : '0.6', '12.6px', 'rgba(0, 0, 0, 0)'], `desktop brand styling in ${theme || 'dark'}`);
+      assert.deepEqual(styling, ['8.4px', theme.startsWith('high-contrast') ? '1' : '0.6', '12.6px', 'rgba(0, 0, 0, 0)', 'none', '0px', 'none'], `desktop brand styling in ${theme || 'dark'}`);
     }
     await desktop.evaluate(theme => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, originalTheme);
     await desktop.close();
