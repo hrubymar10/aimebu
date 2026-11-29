@@ -139,11 +139,22 @@ type MessageDebug struct {
 	Events     []Event            `json:"events"`
 }
 
+// debugTurnsVisibleSQL says whether the person may read one agent's turns and
+// receipts (the agent id and the user id are two placeholders in that order,
+// the user id repeated): the instance owner, or an owner or operator of the
+// agent's project. In a chat between agents of two projects an operator of one
+// project must not read the other project's raw turn output, which a receipt
+// can carry.
+const debugTurnsVisibleSQL = `SELECT EXISTS (SELECT 1 FROM membership mb JOIN agent a ON a.id=? WHERE mb.project_id=a.project_id AND mb.user_id=? AND mb.role IN ('owner','operator'))
+	OR ?=` + firstUserSQL
+
 // MessageDebug assembles what the server knows about one message: the stored
 // row, who it addressed, the wake note each agent got (or the reason it did
 // not), the turns that carried it and their receipts, and the related events.
-// The caller must already have checked room access.
-func (s *Store) MessageDebug(ctx context.Context, messageID string) (MessageDebug, error) {
+// The caller must already have checked room access. Turns and receipts are
+// loaded only for agents whose project userID operates (or for the instance
+// owner); the other notes still show their state and wake reason.
+func (s *Store) MessageDebug(ctx context.Context, messageID, userID string) (MessageDebug, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return MessageDebug{}, err
 	}
@@ -189,6 +200,13 @@ func (s *Store) MessageDebug(ctx context.Context, messageID string) (MessageDebu
 	}
 	rows.Close()
 	for i := range debug.Notes {
+		var turnsVisible bool
+		if err := s.db.QueryRowContext(ctx, debugTurnsVisibleSQL, debug.Notes[i].AgentID, userID, userID).Scan(&turnsVisible); err != nil {
+			return MessageDebug{}, err
+		}
+		if !turnsVisible {
+			continue
+		}
 		turns, err := s.db.QueryContext(ctx, `SELECT t.id,t.mode,t.attempt,t.exec,t.outcome,t.settle FROM turn_note tn JOIN turn t ON t.id=tn.turn_id WHERE tn.note_id=? ORDER BY t.attempt,t.id`, debug.Notes[i].ID)
 		if err != nil {
 			return MessageDebug{}, err

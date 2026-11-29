@@ -204,7 +204,7 @@ func TestMessageDebugCarriesTheAddressingTrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	debug, err := s.MessageDebug(ctx, message.ID)
+	debug, err := s.MessageDebug(ctx, message.ID, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestMessageDebugCarriesTheAddressingTrace(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE message SET targets_json='[]' WHERE id=?`, ghost.ID); err != nil {
 		t.Fatal(err)
 	}
-	drifted, err := s.MessageDebug(ctx, ghost.ID)
+	drifted, err := s.MessageDebug(ctx, ghost.ID, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestInboxAnswerNeverReportsDrift(t *testing.T) {
 		VALUES ('inb_answer',?,?,?,'agent',?,'question','{}','resolved',?,?)`, f.project.ID, f.room.ID, f.agent.ID, f.agent.ID, answer.ID, timestamp()); err != nil {
 		t.Skipf("inbox_item shape changed; cannot stage an answered item: %v", err)
 	}
-	debug, err := s.MessageDebug(ctx, answer.ID)
+	debug, err := s.MessageDebug(ctx, answer.ID, owner)
 	if err != nil {
 		t.Fatal(err)
 	}

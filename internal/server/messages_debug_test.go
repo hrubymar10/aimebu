@@ -1,7 +1,9 @@
 package server
 
 import (
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/goccy/go-json"
@@ -141,4 +143,130 @@ func TestSystemEventsAndMessageDebugEndpoints(t *testing.T) {
 		t.Fatalf("missing: %d", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+// In a chat between agents of two projects an operator of one project may open the debug view, but it
+// must show the turns and receipts of the projects it operates only; the other project's raw turn
+// output must not cross over. The instance owner still sees both sides.
+func TestMessageDebugInAnAgentChatShowsTheCallerProjectsTurnsOnly(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	own, _ := f.createToolAgentNamed(t, "role_worker_default", "worker")
+	_, peer := f.otherProjectAgent(t)
+	owner, err := f.db.UserByLogin(t.Context(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roomID, messageID string
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		room, err := tx.CreateRoom(store.Room{ProjectID: store.AgentDMProjectID, Kind: "dm", DMKey: "agents:debugfilter", Title: "chat", CreatedBy: "test"})
+		if err != nil {
+			return err
+		}
+		roomID = room.ID
+		for _, agent := range []store.Agent{own, peer} {
+			if err := tx.AddMember(room.ID, "agent", agent.ID); err != nil {
+				return err
+			}
+		}
+		if err := tx.AddMember(room.ID, "user", owner.ID); err != nil {
+			return err
+		}
+		message, err := tx.InsertMessage(store.Message{RoomID: room.ID, AuthorKind: "user", AuthorID: owner.ID, Body: "debug across projects"})
+		if err != nil {
+			return err
+		}
+		messageID = message.ID
+		// The message insert already queued a wake note for each agent in the chat; give each one a
+		// session, a turn carrying its note, and a receipt whose body names its project.
+		for i, agent := range []store.Agent{own, peer} {
+			if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,0,'fresh_with_history',?)`, "ses_debug_"+string(rune('a'+i)), agent.ID, "2026-01-01T00:00:00.000Z"); err != nil {
+				return err
+			}
+			turn, err := tx.RecordTurn(store.Turn{AgentID: agent.ID, SessionID: "ses_debug_" + string(rune('a'+i)), Generation: 0, RoomID: room.ID, Attempt: 1, Mode: "normal", Exec: "exited"})
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO turn_note(turn_id,note_id) SELECT ?,id FROM note WHERE agent_id=? AND message_id=?`, turn.ID, agent.ID, message.ID); err != nil {
+				return err
+			}
+			raw := "OWN PROJECT RAW"
+			if i == 1 {
+				raw = "OTHER PROJECT RAW"
+			}
+			if _, err := tx.Exec(`INSERT INTO receipt(id,turn_id,answer_rev,digest,result_json,created_at) VALUES (?, ?,0,'d',?,?)`,
+				"rcv_debug_"+string(rune('a'+i)), turn.ID, `{"result":"done","candidate_raw":"`+raw+`"}`, "2026-01-01T00:00:00.000Z"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	otherCookie, otherCSRF := registerSecondUser(t, f, "third")
+	third, err := f.db.UserByLogin(t.Context(), "third")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,'operator')`, f.project.ID, third.ID); err != nil {
+			return err
+		}
+		// A person reads an agent chat's debug view as a member of the chat with agent-chat write permission.
+		return tx.AddMember(roomID, "user", third.ID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read := func(cookie *http.Cookie, csrf string) (int, []struct {
+		AgentID string `json:"agent_id"`
+		Turns   []any  `json:"turns"`
+	}, string) {
+		resp := f.requestAs(t, cookie, csrf, http.MethodGet, "/api/messages/"+messageID+"/debug", nil)
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		var debug struct {
+			Notes []struct {
+				AgentID string `json:"agent_id"`
+				Turns   []any  `json:"turns"`
+			} `json:"notes"`
+		}
+		if resp.StatusCode == 200 {
+			if err := json.Unmarshal(body, &debug); err != nil {
+				t.Fatalf("debug body: %v", err)
+			}
+		}
+		return resp.StatusCode, debug.Notes, string(body)
+	}
+	byAgent := func(notes []struct {
+		AgentID string `json:"agent_id"`
+		Turns   []any  `json:"turns"`
+	}, agentID string) int {
+		for _, note := range notes {
+			if note.AgentID == agentID {
+				return len(note.Turns)
+			}
+		}
+		t.Fatalf("no note for %s: %+v", agentID, notes)
+		return 0
+	}
+	// The second user was made an operator of the first project only, so the peer's turns stay hidden.
+	status, notes, body := read(otherCookie, otherCSRF)
+	if status != 200 {
+		t.Fatalf("an operator of a project in the chat must still inspect: %d", status)
+	}
+	if turns := byAgent(notes, own.ID); turns != 1 {
+		t.Fatalf("same-project debug lost its turns: %d", turns)
+	}
+	if turns := byAgent(notes, peer.ID); turns != 0 {
+		t.Fatalf("the other project's turns leaked: %d", turns)
+	}
+	if strings.Contains(body, "OTHER PROJECT RAW") {
+		t.Fatal("the other project's receipt body leaked through the debug endpoint")
+	}
+	// The instance owner sees both sides.
+	status, notes, _ = read(f.cookie, f.csrf)
+	if status != 200 || byAgent(notes, own.ID) != 1 || byAgent(notes, peer.ID) != 1 {
+		t.Fatalf("the instance owner must see both sides: %d %+v", status, notes)
+	}
 }

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/goccy/go-json"
 )
 
 func TestRecentSystemEventsFiltersKindsAndAccess(t *testing.T) {
@@ -61,12 +63,12 @@ func TestLoopGuardIsASystemEventKind(t *testing.T) {
 
 func TestMessageDebugShowsAddressingNotesTurnsAndReceipts(t *testing.T) {
 	t.Parallel()
-	s, f, _ := recoveryFixture(t, false)
+	s, f, owner := recoveryFixture(t, false)
 	ctx := context.Background()
 	if _, err := s.db.Exec(`INSERT INTO receipt(id,turn_id,answer_rev,digest,result_json,created_at) VALUES ('rcv_debug',?,0,'d','{"result":"held","held_reason":"invalid"}',?)`, f.turn.ID, timestamp()); err != nil {
 		t.Fatal(err)
 	}
-	debug, err := s.MessageDebug(ctx, f.message.ID)
+	debug, err := s.MessageDebug(ctx, f.message.ID, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +82,7 @@ func TestMessageDebugShowsAddressingNotesTurnsAndReceipts(t *testing.T) {
 	if receipts := debug.Notes[0].Turns[0].Receipts; len(receipts) != 1 || string(receipts[0]) == "" {
 		t.Fatalf("receipts: %+v", receipts)
 	}
-	if _, err := s.MessageDebug(ctx, "msg_missing"); err == nil {
+	if _, err := s.MessageDebug(ctx, "msg_missing", owner); err == nil {
 		t.Fatal("missing message must error")
 	}
 }
@@ -158,13 +160,13 @@ func TestProjectlessEventsAreOwnerOnlyInHistoryAndStream(t *testing.T) {
 
 func TestMessageDebugCapsBodyOnARuneBoundaryAndScopesEvents(t *testing.T) {
 	t.Parallel()
-	s, f, _ := recoveryFixture(t, false)
+	s, f, owner := recoveryFixture(t, false)
 	ctx := context.Background()
 	body := strings.Repeat("界", debugTextMax) // 3 bytes each, far over the cap
 	if _, err := s.db.Exec(`UPDATE message SET body=? WHERE id=?`, body, f.message.ID); err != nil {
 		t.Fatal(err)
 	}
-	debug, err := s.MessageDebug(ctx, f.message.ID)
+	debug, err := s.MessageDebug(ctx, f.message.ID, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +181,7 @@ func TestMessageDebugCapsBodyOnARuneBoundaryAndScopesEvents(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO event(id,seq,kind,project_id,room_id,payload_json,created_at) VALUES ('evt_other',(SELECT MAX(seq)+1 FROM event),'message_created',?,?,?,?)`, f.project.ID, elsewhere.ID, `{"message_id":"`+f.message.ID+`"}`, timestamp()); err != nil {
 		t.Fatal(err)
 	}
-	debug, err = s.MessageDebug(ctx, f.message.ID)
+	debug, err = s.MessageDebug(ctx, f.message.ID, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,6 +257,119 @@ func TestRestrictedRoomEventsStayWithRoomMembers(t *testing.T) {
 	for _, event := range events {
 		if event.RoomID == room.ID {
 			t.Fatalf("restricted room event leaked: %+v", event)
+		}
+	}
+}
+
+// A message in a chat between agents of two projects carries a wake note (and
+// through its turns, receipts) for each project's agent. The debug view must
+// give a caller the turns and receipts of the projects it operates only; the
+// other agents' notes still say that they were woken, and why.
+func TestMessageDebugFiltersForeignTurnsAndReceipts(t *testing.T) {
+	t.Parallel()
+	s, f, owner := recoveryFixture(t, false)
+	ctx := context.Background()
+	// A second project with its own worker. A cross-project wake pair only exists in a chat between
+	// agents, so the two notes live on one message in an agent DM room.
+	if _, err := s.db.Exec(`INSERT INTO project(id,name,folder,created_at) VALUES ('prj_other','other','/tmp/other',?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_other','prj_other','mch_test','/tmp/other/checkout')`); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := s.CreateAgent(ctx, Agent{Slug: "peer", ProjectID: "prj_other", RoleID: "role_test", Tool: "codex",
+		Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test",
+		CheckoutID: "chk_other", KeyHash: "hash2", CreatedBy: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := s.CreateRoom(ctx, Room{ProjectID: AgentDMProjectID, Kind: "dm", DMKey: "agents:debugpeer:worker", Title: "chat", CreatedBy: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := s.InsertMessage(ctx, Message{RoomID: chat.ID, AuthorKind: "user", AuthorID: owner, Body: "debug across projects"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_other',?,0,'fresh_with_history','now')`, peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	ownNote, err := s.InsertNote(ctx, Note{AgentID: f.agent.ID, MessageID: message.ID, RoomID: chat.ID, WakeReason: "human_message"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownTurn, err := s.RecordTurn(ctx, Turn{AgentID: f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: chat.ID, Attempt: 1, Mode: "normal", Exec: "exited"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, ownTurn.ID, ownNote.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO receipt(id,turn_id,answer_rev,digest,result_json,created_at) VALUES ('rcv_own',?,0,'d','{"result":"held","candidate_raw":"OWN PROJECT RAW"}',?)`, ownTurn.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	peerNote, err := s.InsertNote(ctx, Note{AgentID: peer.ID, MessageID: message.ID, RoomID: chat.ID, WakeReason: "human_message"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerTurn, err := s.RecordTurn(ctx, Turn{AgentID: peer.ID, SessionID: "ses_other", Generation: 0, RoomID: chat.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, peerTurn.ID, peerNote.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO receipt(id,turn_id,answer_rev,digest,result_json,created_at) VALUES ('rcv_other',?,0,'d','{"result":"done","candidate_raw":"OTHER PROJECT RAW"}',?)`, peerTurn.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	// An operator of the first project only.
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_operator','operator','hash','{}',?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_operator','operator')`, f.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	byAgent := func(debug MessageDebug, agentID string) MessageDebugNote {
+		for _, note := range debug.Notes {
+			if note.AgentID == agentID {
+				return note
+			}
+		}
+		t.Fatalf("no note for %s: %+v", agentID, debug.Notes)
+		return MessageDebugNote{}
+	}
+	debug, err := s.MessageDebug(ctx, message.ID, "usr_operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own := byAgent(debug, f.agent.ID); len(own.Turns) != 1 || len(own.Turns[0].Receipts) != 1 {
+		t.Fatalf("same-project turns must survive: %+v", own)
+	}
+	if foreign := byAgent(debug, peer.ID); len(foreign.Turns) != 0 {
+		t.Fatalf("the other project's turns leaked: %+v", foreign)
+	}
+	encoded, _ := json.Marshal(debug)
+	if strings.Contains(string(encoded), "OTHER PROJECT RAW") {
+		t.Fatal("the other project's receipt body leaked through the debug view")
+	}
+	// The instance owner still sees both sides, and a project-less user neither.
+	for _, tc := range []struct {
+		user, who    string
+		turns        int
+		foreignTurns int
+	}{
+		{owner, "the instance owner", 1, 1},
+		{"usr_nobody", "a project-less user", 0, 0},
+	} {
+		debug, err := s.MessageDebug(ctx, message.ID, tc.user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if own := byAgent(debug, f.agent.ID); len(own.Turns) != tc.turns {
+			t.Fatalf("%s sees the same-project turns=%d, want %d: %+v", tc.who, len(own.Turns), tc.turns, own)
+		}
+		if foreign := byAgent(debug, peer.ID); len(foreign.Turns) != tc.foreignTurns {
+			t.Fatalf("%s sees the other project's turns=%d, want %d", tc.who, len(foreign.Turns), tc.foreignTurns)
 		}
 	}
 }

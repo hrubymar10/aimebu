@@ -64,7 +64,9 @@ func (s *Server) messageDebug(w http.ResponseWriter, r *http.Request) {
 	} else if !s.projectOperator(w, r, room.ProjectID) {
 		return
 	}
-	debug, err := s.Store.MessageDebug(r.Context(), message.ID)
+	// The store keeps each agent's turns and receipts to the projects this caller operates, so a chat
+	// between agents of two projects does not hand one project the other's raw turn output.
+	debug, err := s.Store.MessageDebug(r.Context(), message.ID, userID(r))
 	if err != nil {
 		fail(w, err)
 		return
