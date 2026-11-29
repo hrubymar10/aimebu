@@ -105,7 +105,7 @@ func TestDeliveryWaitingForWarmQuarantineIsOnlyLogged(t *testing.T) {
 	telemetry.ResetCaptured()
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = 10*time.Millisecond, 60*time.Millisecond
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	// The harness's own collector is read by the test only after its goroutines end; this wait runs beside the stuck
 	// watcher, so the log is collected under a mutex from the start, before any goroutine of the test exists.

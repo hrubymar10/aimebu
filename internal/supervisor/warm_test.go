@@ -404,6 +404,18 @@ func newWarmHarness(t *testing.T) *warmHarness {
 	// A delivery that finds the agent's last process stuck gives up at once here, as it did before it waited out the quarantine: the tests
 	// that wait set their own limit (see limit_continuation_test.go).
 	c.warmStuckWait = time.Nanosecond
+	// The stuck-process watchers read the package-level intervals (warmRetryEvery, warmStuckQuarantine) that the next test may set: shutdownWarm
+	// ends them through the pool's context, and the test is not over until they have returned (this cleanup is registered before shutdownWarm's,
+	// so it runs after it). A test that sets an interval restores it with t.Cleanup
+	// registered BEFORE it makes the harness (cleanups run last in, first out), never with defer, which would run while a watcher still reads it.
+	t.Cleanup(func() {
+		c.mu.Lock()
+		pool := c.warmPool
+		c.mu.Unlock()
+		if pool != nil {
+			pool.watchers.Wait()
+		}
+	})
 	t.Cleanup(c.shutdownWarm)
 	return h
 }
@@ -1462,7 +1474,7 @@ func TestWarmEndIsVerifiedASecondTime(t *testing.T) {
 func TestWarmUnconfirmedEndWithholdsTheStopAndTheKey(t *testing.T) {
 	old := warmRetryEvery
 	warmRetryEvery = 10 * time.Millisecond
-	defer func() { warmRetryEvery = old }()
+	t.Cleanup(func() { warmRetryEvery = old })
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	h.run("agt_a", nil)
@@ -1498,7 +1510,7 @@ func TestWarmUnconfirmedEndWithholdsTheStopAndTheKey(t *testing.T) {
 func TestWarmNoStartAfterAnUnconfirmedKill(t *testing.T) {
 	oldRetry := warmRetryEvery
 	warmRetryEvery = 10 * time.Millisecond
-	defer func() { warmRetryEvery = oldRetry }()
+	t.Cleanup(func() { warmRetryEvery = oldRetry })
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	h.run("agt_a", nil)
@@ -1602,7 +1614,7 @@ func TestWarmContainerNeedsALauncherThatConfirmsItsEnd(t *testing.T) {
 func TestWarmContainerSideNeverConfirmedByTime(t *testing.T) {
 	old := warmRetryEvery
 	warmRetryEvery = 10 * time.Millisecond
-	defer func() { warmRetryEvery = old }()
+	t.Cleanup(func() { warmRetryEvery = old })
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	h.run("agt_a", func(s *adapter.TurnSpec) { s.LauncherContainerized = true })
@@ -1634,7 +1646,7 @@ func TestWarmContainerSideNeverConfirmedByTime(t *testing.T) {
 func TestWarmRetireNudgesTheStuckWatcher(t *testing.T) {
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = time.Hour, time.Hour
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	h.run("agt_a", func(s *adapter.TurnSpec) { s.LauncherContainerized = true })
@@ -1659,7 +1671,7 @@ func TestWarmRetireNudgesTheStuckWatcher(t *testing.T) {
 func TestWarmStuckNudgesAreRateLimited(t *testing.T) {
 	oldRetry, oldQuarantine, oldNudge := warmRetryEvery, warmStuckQuarantine, warmNudgeEvery
 	warmRetryEvery, warmStuckQuarantine, warmNudgeEvery = time.Hour, time.Hour, time.Hour
-	defer func() { warmRetryEvery, warmStuckQuarantine, warmNudgeEvery = oldRetry, oldQuarantine, oldNudge }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine, warmNudgeEvery = oldRetry, oldQuarantine, oldNudge })
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	h.run("agt_a", func(s *adapter.TurnSpec) { s.LauncherContainerized = true })
@@ -1693,7 +1705,7 @@ func TestWarmStuckNudgesAreRateLimited(t *testing.T) {
 func TestWarmQuarantineDeadlineReleasesWithoutBackoff(t *testing.T) {
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = time.Hour, 100*time.Millisecond
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	h.run("agt_a", func(s *adapter.TurnSpec) { s.LauncherContainerized = true })
@@ -1710,7 +1722,7 @@ func TestWarmQuarantineDeadlineReleasesWithoutBackoff(t *testing.T) {
 func TestWarmStuckProcessExitsLaterAndNextTurnStarts(t *testing.T) {
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = 10*time.Millisecond, 30*time.Millisecond
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	h.run("agt_a", nil)
@@ -1746,7 +1758,7 @@ func TestWarmStuckProcessExitsLaterAndNextTurnStarts(t *testing.T) {
 func TestWarmContainerQuarantineReleasesReapedWrapper(t *testing.T) {
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = 10*time.Millisecond, 40*time.Millisecond
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	h.run("agt_a", func(s *adapter.TurnSpec) { s.LauncherContainerized = true })
@@ -1788,7 +1800,7 @@ func countWarmReports(c *Client) *atomic.Int32 {
 func TestWarmStuckRetriesReportOnceAndBackOff(t *testing.T) {
 	oldRetry := warmRetryEvery
 	warmRetryEvery = 10 * time.Millisecond
-	defer func() { warmRetryEvery = oldRetry }()
+	t.Cleanup(func() { warmRetryEvery = oldRetry })
 	h := newWarmHarness(t)
 	reports := countWarmReports(h.c)
 	h.spawn("agt_a")
@@ -1831,7 +1843,7 @@ func TestWarmStuckRetriesReportOnceAndBackOff(t *testing.T) {
 func TestWarmDeliveryDoesNotWaitForSlowStuckKill(t *testing.T) {
 	oldRetry := warmRetryEvery
 	warmRetryEvery = 10 * time.Millisecond
-	defer func() { warmRetryEvery = oldRetry }()
+	t.Cleanup(func() { warmRetryEvery = oldRetry })
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	h.run("agt_a", nil)
@@ -2344,7 +2356,7 @@ func quarantineEndReports(c *Client) *atomic.Int32 {
 func TestWarmQuarantineReleaseAfterAPlannedStopIsNotReported(t *testing.T) {
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = 10*time.Millisecond, 40*time.Millisecond
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	reports := quarantineEndReports(h.c)
 	h.spawn("agt_a")
@@ -2369,7 +2381,7 @@ func TestWarmQuarantineReleaseStaysOutOfSentry(t *testing.T) {
 	transport := startReporting(t)
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = 10*time.Millisecond, 40*time.Millisecond
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	reports := quarantineEndReports(h.c)
 	h.spawn("agt_a")
@@ -2400,7 +2412,7 @@ func TestWarmQuarantineReleaseStaysOutOfSentry(t *testing.T) {
 func TestWarmQuarantineReleaseAfterAnUnplannedStuckIsReported(t *testing.T) {
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = 10*time.Millisecond, 40*time.Millisecond
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	reports := quarantineEndReports(h.c)
 	h.spawn("agt_a")
@@ -2426,7 +2438,7 @@ func TestWarmQuarantineReleaseAfterAnUnplannedStuckIsReported(t *testing.T) {
 func TestWarmQuarantineReleaseAfterAStopDuringATurnIsNotReported(t *testing.T) {
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = 10*time.Millisecond, 40*time.Millisecond
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	reports := quarantineEndReports(h.c)
 	h.spawn("agt_a")
@@ -2463,7 +2475,7 @@ func TestWarmUnconfirmedContainerEndReportsOnlyWhenDeliveryWaits(t *testing.T) {
 	transport := startReporting(t)
 	old := warmRetryEvery
 	warmRetryEvery = 10 * time.Millisecond
-	defer func() { warmRetryEvery = old }()
+	t.Cleanup(func() { warmRetryEvery = old })
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	h.run("agt_a", func(s *adapter.TurnSpec) { s.LauncherContainerized = true })

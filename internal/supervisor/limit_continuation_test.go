@@ -96,7 +96,7 @@ func limitKilledContainerTurn(t *testing.T, h *warmHarness, checkout string) ada
 func TestLimitKillContinuationWaitsOutTheQuarantine(t *testing.T) {
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = time.Hour, 400*time.Millisecond
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	h.c.warmStuckWait, h.c.warmStuckPoll = 10*time.Second, 10*time.Millisecond
 	h.spawn("agt_a")
@@ -131,7 +131,7 @@ func TestStopDuringTheQuarantineWaitWins(t *testing.T) {
 	// The background retry runs often (the launcher keeps saying "unconfirmed" until the test lets it confirm), and the quarantine never ends.
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = 20*time.Millisecond, time.Hour
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	h.c.warmStuckWait, h.c.warmStuckPoll = 10*time.Second, 10*time.Millisecond
 	h.spawn("agt_a")
@@ -171,7 +171,7 @@ func TestQuarantineWaitGivesUpAtItsLimit(t *testing.T) {
 	// The background retry runs often (the launcher keeps saying "unconfirmed" until the test lets it confirm), and the quarantine never ends.
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = 20*time.Millisecond, time.Hour
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h := newWarmHarness(t)
 	h.c.warmStuckWait, h.c.warmStuckPoll = 150*time.Millisecond, 10*time.Millisecond
 	h.spawn("agt_a")
@@ -258,7 +258,7 @@ func TestDeliveryHeldInTheQuarantineWaitEndsAsTheStopsCancel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 			warmRetryEvery, warmStuckQuarantine = 20*time.Millisecond, time.Hour
-			defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+			t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 			h := newWarmHarness(t)
 			h.c.warmStuckWait, h.c.warmStuckPoll = 10*time.Second, 10*time.Millisecond
 			h.spawn("agt_a")

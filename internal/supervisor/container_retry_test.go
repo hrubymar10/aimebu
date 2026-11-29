@@ -143,7 +143,7 @@ func TestStopDuringTheWaitForAContainerEndsTheTurn(t *testing.T) {
 func TestWarmTurnIsStartedAgainWithoutAQuarantine(t *testing.T) {
 	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
 	warmRetryEvery, warmStuckQuarantine = time.Hour, time.Hour
-	defer func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine }()
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
 	h, exits := restartHarness(t, 5*time.Second)
 	defer func() { // the watchers read the intervals: they end before the intervals go back
 		pool := h.c.pool()
