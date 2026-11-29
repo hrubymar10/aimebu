@@ -84,7 +84,7 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   const quietReports = waitLines(second).length;
   fs.writeFileSync(path.join(work, 'rel-quiet-holder'), '');
   await waitFor(() => first.out.includes('first-started'), 'the first waiter takes the lock');
-  await sleep(500);
+  await waitFor(() => waitLines(second).some(line => /position 1, held by 1 of 1 slots: sh -c echo first-started/.test(line)), 'the waiter reports its new position immediately');
   const changedReports = waitLines(second).filter(line => /position 1, held by 1 of 1 slots: sh -c echo first-started/.test(line));
   fs.writeFileSync(path.join(work, 'rel-first'), '');
   assert.deepEqual(await Promise.all([quietHolder.done, first.done, second.done]), [0, 0, 0]);
@@ -122,8 +122,7 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   }
   assert.match(pw.p1.err, /position 1, priority lane, held by 1 of 1 slots: sh -c echo holder-started/, 'a priority waiter jumps ahead of the normal ones and says so');
   assert.match(pw.p2.err, /position 2, priority lane, held by 1 of 1 slots/);
-  await sleep(300);
-  assert.match(pw.n1.err, /position 3, held by 1 of 1 slots:/, 'normal waiters are pushed back and do not claim the lane');
+  await waitFor(() => pw.n1.err.includes('position 3, held by 1 of 1 slots:'), 'normal waiters are pushed back and do not claim the lane');
   assert.doesNotMatch(pw.n1.err, /priority lane/);
   assert.equal(fs.existsSync(`${order}-prio`), false, 'the priority waiter does not preempt the holder');
   fs.writeFileSync(path.join(work, 'rel-prio'), '');
@@ -147,7 +146,8 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   const foreign = path.join(q, '000000000002.ticket');
   fs.writeFileSync(foreign, 'pid=2999999\nid=foreign\nsince=2000-01-01T00:00:00Z\ncmd=other container\n');
   const owner = spawn('flock', [foreign, 'sh', '-c', until(path.join(work, 'rel2'))], { env });
-  await sleep(300);
+  // The foreign holder is only live once it holds the ticket's flock; a probe that can take the lock means it has not yet.
+  await waitFor(() => spawnSync('flock', ['-n', foreign, 'true'], { env }).status === 1, 'the foreign ticket is flocked');
   const behindForeign = lockRun('echo', ['after-foreign']);
   await waitFor(() => behindForeign.err.includes('waiting for the test lock'), 'the waiter reports');
   await sleep(500);
@@ -163,7 +163,7 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   const ns = spawnSync('unshare', ['--pid', '--fork', '--mount-proc', 'true'], { env });
   if (ns.status === 0) {
     const inNs = spawn('unshare', ['--pid', '--fork', '--mount-proc', 'sh', script, 'sh', '-c', `echo in-ns; ${until(path.join(work, 'rel3'))}`], { env });
-    await sleep(800);
+    await waitSlots(q, 1, 'the in-ns holder holds the lock');
     const behindNs = lockRun('echo', ['after-ns']);
     await waitFor(() => behindNs.err.includes('waiting for the test lock'), 'the waiter reports');
     assert.equal(behindNs.out, '', 'a holder in another PID namespace is waited for');
@@ -176,7 +176,7 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   // machine. A holder file nobody holds a lock on is dropped, not believed: a plain flock holder is an unknown holder, whatever a stale file says.
   fs.writeFileSync(path.join(q, 'holder'), 'id=old\nsince=2000-01-01T00:00:00Z\ncmd=crashed run\n');
   const plain = spawn('flock', [env.AIMEBU_TEST_LOCK, 'sh', '-c', until(path.join(work, 'rel4'))], { env });
-  await sleep(400);
+  await waitFor(() => flockN() === 1, 'the plain flock holder holds the lock');
   const behind = lockRun('echo', ['after-plain']);
   await waitFor(() => behind.err.includes('waiting for the test lock'), 'the waiter reports');
   await sleep(500);
@@ -334,14 +334,19 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
     fs.chmodSync(path.join(nbin, 'node'), 0o755);
     const uenv = { ...env, PATH: `${nbin}:${env.PATH}`, AIMEBU_TEST_LOCK: path.join(work, 'ulock'), AIMEBU_TEST_QUEUE: path.join(work, 'uqueue') };
     const plain = spawn('make', ['test-ui'], { env: uenv, cwd: path.join(__dirname, '..'), stdio: 'ignore' });
-    await sleep(500);
-    assert.equal(flockN(uenv.AIMEBU_TEST_LOCK), 1, 'a standalone make test-ui holds the exclusive lock while it runs');
+    await waitFor(() => flockN(uenv.AIMEBU_TEST_LOCK) === 1, 'a standalone make test-ui holds the exclusive lock while it runs');
     await new Promise(r => plain.on('close', r));
     assert.equal(flockN(uenv.AIMEBU_TEST_LOCK), 0, 'and the lock is free again after it');
     const marked = spawn('make', ['test-ui'], { env: { ...uenv, AIMEBU_TEST_LOCK_HELD: 'exclusive' }, cwd: path.join(__dirname, '..'), stdio: 'ignore' });
-    await sleep(500);
-    assert.equal(flockN(uenv.AIMEBU_TEST_LOCK), 0, 'a marked make test-ui takes no lock of its own');
-    await new Promise(r => marked.on('close', r));
+    // The marked recipe takes no lock: probe for as long as the stub node keeps it alive, so a wrongly taken hold would be seen.
+    const markedDone = new Promise(resolve => marked.on('close', resolve));
+    let markedClosed = false;
+    markedDone.then(() => { markedClosed = true; });
+    for (let i = 0; i < 40 && !markedClosed; i++) {
+      await sleep(50);
+      assert.equal(flockN(uenv.AIMEBU_TEST_LOCK), 0, 'a marked make test-ui takes no lock of its own');
+    }
+    await markedDone;
   } else console.log('test-lock: no make here, skipped the make test-ui cases');
 
   // The script of an older checkout holds the lock file exclusively, so it excludes every slot and is waited for like any exclusive holder.
