@@ -315,6 +315,21 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "forbidden", "room belongs to another project")
 		return
 	}
+	if req.LauncherID != "" {
+		launcher, err := s.Store.SpawnDefaultLauncher(r.Context(), req.LauncherID)
+		if err != nil || !launcher.Enabled {
+			apiError(w, http.StatusConflict, "launcher_unavailable", "launcher_id is not an enabled launcher")
+			return
+		}
+		alias := launcherAlias(launcher.Name)
+		if req.Tool != "" && req.Tool != launcher.Tool || req.Variant != "" && req.Variant != launcher.Name && req.Variant != alias {
+			apiError(w, http.StatusConflict, "launcher_unavailable", "tool or variant does not match launcher_id")
+			return
+		}
+		// The approval must name the launcher's actual tool and variant even when
+		// the caller supplied only launcher_id.
+		req.Tool, req.Variant = launcher.Tool, alias
+	}
 	// The model-approval gate: a harness choice outside the role's default pool needs a person's message as approved_by. A person's own
 	// spawn (the other route into spawnAgentRequest) is never gated and records no approval.
 	approvedBy := ""

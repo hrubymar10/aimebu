@@ -118,6 +118,15 @@ func (s *Server) validatedApprovalMessage(ctx context.Context, projectID, agentI
 			return "", fmt.Errorf("approved_by names a different tool or variant")
 		}
 	}
+	// The exact choice: a tool or variant the request sets must be named too,
+	// not merely not contradicted. Name the model, tool and variant as separate
+	// words ("claude docker claude-sonnet-5-5"): a slash or hyphen joins words.
+	if req.Tool != "" && !approvalNamesChoice(message.Body, req.Tool) {
+		return "", fmt.Errorf("approved_by does not name the requested tool %s: the message must name the model, tool and variant as separate words", req.Tool)
+	}
+	if req.Variant != "" && !approvalNamesChoice(message.Body, req.Variant) && !approvalNamesChoice(message.Body, launcherAlias(req.Variant)) {
+		return "", fmt.Errorf("approved_by does not name the requested variant %s: the message must name the model, tool and variant as separate words", req.Variant)
+	}
 	return id, nil
 }
 

@@ -184,8 +184,11 @@ Projects, rooms, people
   `model_not_approved` unless it carries `approved_by`: the number (`#N`) or id
   of a message a person wrote no more than 7 days ago in a room of the same
   project that the requesting agent may read. The message body must name the
-  requested model (its ID or the launcher's model label), case-insensitively;
-  a tool or variant it names must match the request.
+  requested model (its ID or the launcher's model label), the requested tool
+  and the requested variant (the alias `docker` for `harness-docker` counts),
+  each as a separate word, case-insensitively; a tool or variant it names
+  that differs from the request, or one it leaves out, is refused with the
+  missing name in the error.
   An unrelated, expired, unreadable, agent-authored, unknown, or other-project
   message is refused with the reason named. The validated message id is
   recorded on the agent (`agent.approved_by`, migration 133), shown on its

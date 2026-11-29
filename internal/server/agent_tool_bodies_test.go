@@ -319,17 +319,17 @@ func TestAgentToolSpawnLauncherID(t *testing.T) {
 		t.Fatalf("explicit launcher spawn: %+v", card)
 	}
 
-	// A launcher outside the pool is gated: no approval, no spawn, even though
-	// the tool, variant and model name the pool entry.
+	// A launcher that disagrees with the supplied tool is refused before the
+	// approval gate, so the caller cannot use an approval for another tool.
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("lnch-gate", map[string]any{"tool": "codex", "variant": "native", "model": "gpt-6-sol", "launcher_id": claudeNative.ID})); !failed ||
-		!strings.Contains(text, "model_not_approved") {
+		!strings.Contains(text, "launcher_unavailable") {
 		t.Fatalf("spawn on a launcher outside the pool: failed=%v %s", failed, text)
 	}
 
 	// A person's message that names the requested model opens the gate, and
 	// the spawn then runs on the launcher it names; one that names another
 	// variant does not.
-	approvedID, _ := personMessage(t, f, f.room.ID, "haiku is fine for this task")
+	approvedID, _ := personMessage(t, f, f.room.ID, "claude native haiku is fine for this task")
 	card = spawnViaTool(t, f, key, args("lnch-approved", map[string]any{"tool": "claude", "variant": "native", "model": "haiku", "launcher_id": claudeNative.ID, "approved_by": approvedID}))
 	if card.LauncherID != claudeNative.ID || card.Model != "haiku" {
 		t.Fatalf("approved launcher spawn: %+v", card)
@@ -340,14 +340,12 @@ func TestAgentToolSpawnLauncherID(t *testing.T) {
 		t.Fatalf("spawn approved with a wrong variant named: failed=%v %s", failed, text)
 	}
 
-	// An unknown launcher is refused with the person route's answer. On the
-	// agent route the gate refuses it first without an approval; with one that
-	// names the requested model, the launcher lookup itself fails.
+	// An unknown launcher is refused before checking approval on both routes.
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("lnch-unknown-gate", map[string]any{"tool": "codex", "variant": "native", "model": "gpt-6-sol", "launcher_id": "lnch_missing"})); !failed ||
-		!strings.Contains(text, "model_not_approved") {
+		!strings.Contains(text, "launcher_unavailable") {
 		t.Fatalf("unknown launcher without approval: failed=%v %s", failed, text)
 	}
-	unknownApproved, _ := personMessage(t, f, f.room.ID, "gpt-6-sol is approved")
+	unknownApproved, _ := personMessage(t, f, f.room.ID, "codex native gpt-6-sol is approved")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("lnch-unknown", map[string]any{"tool": "codex", "variant": "native", "model": "gpt-6-sol", "launcher_id": "lnch_missing", "approved_by": unknownApproved})); !failed ||
 		!strings.Contains(text, "HTTP 409") || !strings.Contains(text, "launcher_unavailable") {
 		t.Fatalf("unknown launcher with approval: failed=%v %s", failed, text)
