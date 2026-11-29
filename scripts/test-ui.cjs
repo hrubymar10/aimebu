@@ -3336,22 +3336,44 @@ async function main() {
         assert.equal(tabMoves.ys.length, 1, `settings tabs moved while opening: ${JSON.stringify(tabMoves)}`);
         assert.deepEqual([tabMoves.pending, tabMoves.usersHidden], [false, false], 'the Users tab must settle visible for the owner');
         await domClick(watchPage, '#settings-usages-tab');
+        // Observe the actual websocket hint: a fixed pause cannot tell whether the push reached this tab.
+        const usageSession = await watchPage.createCDPSession();
+        await usageSession.send('Network.enable');
+        const nextUsageHint = () => new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => { usageSession.off('Network.webSocketFrameReceived', received); reject(new Error('usages_updated did not reach the watcher')); }, 10000);
+          const received = ({ response }) => {
+            let frame;
+            try { frame = JSON.parse(response.payloadData); } catch { return; }
+            if (frame.type !== 'usages_updated') return;
+            clearTimeout(timeout); usageSession.off('Network.webSocketFrameReceived', received); resolve();
+          };
+          usageSession.on('Network.webSocketFrameReceived', received);
+        });
         const codexStatus = '.usages-b-tile[data-provider="codex"] .usages-provider-updated';
         await watchPage.waitForFunction(selector => document.querySelector(selector)?.textContent && document.querySelector(selector).textContent !== 'Not configured', {}, codexStatus);
         await watchPage.evaluate(() => { window.__usagesNoReload = true; });
         const toggleProvider = (provider, enabled = false) => actPage.evaluate(async (name, on) => { const { csrf_token } = await (await fetch('/api/me')).json(); const response = await fetch('/api/usages/providers', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf_token }, body: JSON.stringify({ provider: name, enabled: on }) }); if (!response.ok) throw new Error(`provider toggle: ${response.status}`); }, provider, enabled);
+        const codexHint = nextUsageHint();
         await toggleProvider('codex');
+        await codexHint;
         await watchPage.waitForFunction(selector => document.querySelector(selector)?.textContent === 'Not configured', { timeout: 10000 }, codexStatus);
+        await watchPage.waitForNetworkIdle({ idleTime: 100, timeout: 10000 }); // the prior read's dependent blocks finish before focus moves into them
         assert.equal(await watchPage.evaluate(() => window.__usagesNoReload === true), true, 'the usages panel was reloaded instead of updated in place');
         // A push that arrives while a field in the panel has focus is held, then applied once focus leaves.
         const claudeStatus = '.usages-b-tile[data-provider="claude-code"] .usages-provider-updated';
         assert.notEqual(await watchPage.$eval(claudeStatus, el => el.textContent), 'Not configured');
-        await watchPage.focus('#settings-usages input[type="number"]');
+        const focusedField = '#settings-usages input[type="number"]';
+        await watchPage.focus(focusedField);
+        assert.equal(await watchPage.evaluate(selector => document.activeElement === document.querySelector(selector), focusedField), true, 'the usages field must have focus before the push');
+        const claudeHint = nextUsageHint();
         await toggleProvider('claude-code');
-        await new Promise(resolve => setTimeout(resolve, 800));
+        await claudeHint;
+        await watchPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))); // let the socket handler and the next paint run
+        assert.equal(await watchPage.evaluate(selector => document.activeElement === document.querySelector(selector), focusedField), true, 'the usages field must keep focus through the push');
         assert.notEqual(await watchPage.$eval(claudeStatus, el => el.textContent), 'Not configured', 'a focused field must not be re-rendered by a push');
-        await watchPage.$eval('#settings-usages input[type="number"]', el => el.blur());
+        await watchPage.$eval(focusedField, el => el.blur());
         await watchPage.waitForFunction(selector => document.querySelector(selector)?.textContent === 'Not configured', { timeout: 10000 }, claudeStatus);
+        await usageSession.detach();
         // The top-bar popover follows the same push, and its Refresh is the rate-limited forced refresh.
         await domClick(watchPage, '#settings-close');
         await domClick(watchPage, '#usages-toggle'); await watchPage.waitForSelector('#usages-popover:not([hidden]) .usages-b-tile');
