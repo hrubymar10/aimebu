@@ -319,6 +319,13 @@ func TestOpencodeListingEnvIsThePrivateConfig(t *testing.T) {
 // providers are defined), and adds what each custom provider's own endpoint serves; a listing that finds nothing itself still succeeds
 // when an endpoint lists models.
 func TestOpencodeListingUsesThePrivateConfigAndAsksEndpoints(t *testing.T) {
+	// The stub lists a built-in provider's model, which the listing shows only when that provider has a login (model_visibility.go,
+	// filterDetectedModels) or a key. Pin the person's home and the key so the result never depends on the machine's own OpenCode login.
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(fakeHome, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(fakeHome, "data"))
+	t.Setenv("OLLAMA_API_KEY", "fixture-key")
 	t.Setenv("CORP_LLM_KEY", "sk-listing-key")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" && r.Header.Get("Authorization") == "Bearer sk-listing-key" {
