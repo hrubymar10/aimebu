@@ -61,10 +61,18 @@ func TestIdleDisconnectExit(t *testing.T) {
 
 func waitCommandExit(t *testing.T, sink chan protocol.CommandExit) protocol.CommandExit {
 	t.Helper()
+	return waitCommandExitWithin(t, sink, 30*time.Second)
+}
+
+// waitCommandExitWithin waits for the command's end for up to limit. A test whose command
+// is itself bounded by a timeout passes a limit above it, so the command's own timeout
+// report arrives first and the wait never gives up earlier than the command may run.
+func waitCommandExitWithin(t *testing.T, sink chan protocol.CommandExit, limit time.Duration) protocol.CommandExit {
+	t.Helper()
 	select {
 	case exit := <-sink:
 		return exit
-	case <-time.After(30 * time.Second):
+	case <-time.After(limit):
 		t.Fatal("the command's end was never reported")
 		return protocol.CommandExit{}
 	}

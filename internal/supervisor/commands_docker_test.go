@@ -159,7 +159,9 @@ exec docker run --rm -v "$PWD:$PWD" -w "$PWD" -e AIMEBU_TEST_LOCK_QUIET -e AIMEB
 	if result.Result != "ok" {
 		t.Fatalf("start: %+v", result)
 	}
-	if exit := waitCommandExit(t, sink); exit.ExitCode == nil || *exit.ExitCode != 0 {
+	// A container start under a loaded host can take far longer than 30 s; the command's own
+	// TimeoutSeconds (120) is the bound, so wait past it and let that timeout report first.
+	if exit := waitCommandExitWithin(t, sink, 150*time.Second); exit.ExitCode == nil || *exit.ExitCode != 0 {
 		t.Fatalf("container command: %+v", exit)
 	}
 	log, err := os.ReadFile(result.LogPath)
