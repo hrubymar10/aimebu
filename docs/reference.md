@@ -297,7 +297,7 @@ variant through task, pause, kill, and recovery on a real server; see
 Error and performance reporting to Sentry is **on by default, once the owner has answered a one-time popup** (its toggle starts on, with the maintainers' DSN filled in; "Not now" turns it off). Set
 `AIMEBU_SENTRY_DSN=off` (or another DSN), or use Settings → Server → Telemetry, to stop or redirect the sending of crashes, 5xx answers and traces from the server and
 the web UI to a Sentry project (the maintainers', yours, or a self-hosted one); `AIMEBU_SENTRY_ENV` and
-`AIMEBU_SENTRY_TRACES_SAMPLE_RATE` tune it (the trace sample rate defaults to `1`: every request and page load). There is no Session Replay.
+`AIMEBU_SENTRY_TRACES_SAMPLE_RATE` tune it (the trace sample rate defaults to `0.1`: a tenth of the requests and page loads). There is no Session Replay.
 Message bodies, prompts, attachments, tokens, cookies, headers, environment values and query strings are never sent: see
 [telemetry](telemetry.md) for exactly what is and how to self-host.
 

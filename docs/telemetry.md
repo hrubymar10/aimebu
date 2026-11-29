@@ -34,7 +34,7 @@ Other variables (all optional):
 |---|---|---|
 | `AIMEBU_SENTRY_DSN` | A DSN, or `off`/empty to disable; overrides Settings. | unset |
 | `AIMEBU_SENTRY_ENV` | The Sentry environment name. A normal server run (including `bin/aimebu server`) reports `production`; `make dev` sets `development` itself, and also sets the DSN to `off` (a sandbox run never reports unless `AIMEBU_DEV_SENTRY_DSN` is set explicitly). | `production` |
-| `AIMEBU_SENTRY_TRACES_SAMPLE_RATE` | Share of requests traced (server) and of page loads traced (browser), 0 to 1. Settings → Server → Telemetry shows the value in effect. | `1` |
+| `AIMEBU_SENTRY_TRACES_SAMPLE_RATE` | Share of requests traced (server) and of page loads traced (browser), 0 to 1. Settings → Server → Telemetry shows the value in effect. | `0.1` |
 
 A DSN must be https (http only for a Sentry on this machine: localhost, 127.x, ::1); anything else is refused. A rate outside 0 to 1 (or not a number) is reported on stderr and the process runs with telemetry **off**; it never refuses to start
 over it. The server says `telemetry on: ...` at startup when it is on. The release is the build's version (`aimebu version`, the same
@@ -162,8 +162,8 @@ API: `GET`/`PUT /api/me/telemetry` (`{send_name}`) and `POST /api/me/telemetry/f
 
 ## Volume
 
-The free Sentry plan counts spans (5 million a month), so the number of spans per use is bounded by what is traced, not by how many requests: every request and page load is traced by
-default (`AIMEBU_SENTRY_TRACES_SAMPLE_RATE` lowers the share), a request carries at most 50 database spans, a sampled page load is a handful of spans, and the files of the app are not traced at all. Settings → Server → Telemetry
+The free Sentry plan counts spans (5 million a month), so the number of spans per use is bounded by what is traced, not by how many requests: a tenth of the requests and page loads is traced by
+default (`AIMEBU_SENTRY_TRACES_SAMPLE_RATE` changes the share), a request carries at most 50 database spans, a sampled page load is a handful of spans, and the files of the app are not traced at all. Settings → Server → Telemetry
 shows these numbers read-only (`GET /api/telemetry/settings` carries `traces_sample_rate` and `max_db_spans`); the rate is the server's environment's to change.
 - **No Session Replay.** The vendored browser bundle is the tracing-only one and contains no Replay code, so it cannot be turned on by a setting. A
   recording of the screen would carry link targets, names in attributes and page URLs that the SDK offers no hook to scrub, so it is left out until

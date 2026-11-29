@@ -269,9 +269,9 @@ async function popup() {
       { first: 'telemetry-enabled', groups: 1, headings: 0, order: ['telemetry-enabled', 'telemetry-dsn', 'telemetry-fingerprint', 'telemetry-send-name'] }, 'the master switch comes first, in one card');
     // What bounds the volume is shown as facts, and they are the server's numbers.
     const facts = (await server.api(page, '/api/telemetry/settings')).body;
-    assert.deepEqual([facts.traces_sample_rate, facts.max_db_spans], [1, 50], 'the defaults: every request, 50 database spans per request');
+    assert.deepEqual([facts.traces_sample_rate, facts.max_db_spans], [0.1, 50], 'the defaults: a tenth of the requests, 50 database spans per request');
     assert.deepEqual(await page.evaluate(() => ({ rate: document.querySelector('#telemetry-sample-rate').textContent, db: document.querySelector('#telemetry-db-spans').textContent, files: document.querySelector('#telemetry-resource-spans').textContent, served: document.querySelector('#telemetry-static-files').textContent, inputs: document.querySelectorAll('#telemetry-facts input, #telemetry-facts button').length })),
-      { rate: '100% of server requests and of page loads. A server setting changes it.', db: 'At most 50 per request; the rest are counted on the request, not traced.', files: 'Not traced: no span per script, stylesheet or image, and a page load keeps only its request and response phases.', served: 'Not traced: the scripts, styles and icons the server hands out are not requests of their own; the API and the pages are.', inputs: 0 }, 'the facts, read-only');
+      { rate: '10% of server requests and of page loads. A server setting changes it.', db: 'At most 50 per request; the rest are counted on the request, not traced.', files: 'Not traced: no span per script, stylesheet or image, and a page load keeps only its request and response phases.', served: 'Not traced: the scripts, styles and icons the server hands out are not requests of their own; the API and the pages are.', inputs: 0 }, 'the facts, read-only');
     // Closing Settings takes a clean section out of the page, and opening it again reads the settings again.
     await page.click('#settings-close');
     await page.waitForFunction(() => !document.querySelector('#settings-dialog').open && document.querySelector('#settings-telemetry').childElementCount === 0);

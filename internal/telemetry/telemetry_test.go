@@ -88,8 +88,8 @@ func TestFromEnv(t *testing.T) {
 	if err != nil || !on.Enabled() || !on.EnvSet || on.DSN != "https://k@h/1" || on.Environment != "prod" || on.TracesSampleRate != 0.5 || on.Release != "v2.0.0-3-gabc_x_y" {
 		t.Fatalf("%+v %v", on, err)
 	}
-	if off.TracesSampleRate != 1 || DefaultTracesSampleRate != 1 {
-		t.Fatalf("the sample rate defaults to all of the requests: %v", off.TracesSampleRate)
+	if off.TracesSampleRate != DefaultTracesSampleRate || DefaultTracesSampleRate != 0.1 {
+		t.Fatalf("the sample rate defaults to a tenth of the requests: %v", off.TracesSampleRate)
 	}
 	for _, disabled := range []string{"off", "OFF", "", "  "} {
 		config, err := FromEnv(lookup(map[string]string{"AIMEBU_SENTRY_DSN": disabled}), "v")
