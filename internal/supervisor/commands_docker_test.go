@@ -138,7 +138,7 @@ func TestDockerRunCommandQuietHoursApplyInsideContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(checkout, "scripts", "test-lock.sh"), script, 0700); err != nil {
+	if err := testenv.WriteExecutable(filepath.Join(checkout, "scripts", "test-lock.sh"), script, 0700); err != nil {
 		t.Fatal(err)
 	}
 	launcher := filepath.Join(checkout, "docker-quiet-launcher")
@@ -148,7 +148,7 @@ case ",$HARNESS_DOCKER_FORWARD_ENV," in *,AIMEBU_TEST_LOCK_QUIET,*) ;; *) exit 9
 case ",$HARNESS_DOCKER_FORWARD_ENV," in *,AIMEBU_TEST_LOCK_QUIET_TZ,*) ;; *) exit 96;; esac
 exec docker run --rm -v "$PWD:$PWD" -w "$PWD" -e AIMEBU_TEST_LOCK_QUIET -e AIMEBU_TEST_LOCK_QUIET_TZ --entrypoint sh harness-docker:latest -c "$HARNESS_DOCKER_RUN_COMMAND"
 `
-	if err := os.WriteFile(launcher, []byte(wrapped), 0700); err != nil {
+	if err := testenv.WriteExecutable(launcher, []byte(wrapped), 0700); err != nil {
 		t.Fatal(err)
 	}
 	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(launcher)}

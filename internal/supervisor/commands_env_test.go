@@ -8,6 +8,7 @@ import (
 
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/quiet"
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 // A native command gets what a harness turn gets of this process's environment, not all of it: the owner's bootstrap password, provider keys
@@ -58,7 +59,7 @@ func TestChangedQuietHoursReachTestLockCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(checkout, "scripts", "test-lock.sh"), source, 0700); err != nil {
+	if err := testenv.WriteExecutable(filepath.Join(checkout, "scripts", "test-lock.sh"), source, 0700); err != nil {
 		t.Fatal(err)
 	}
 	sink := make(chan protocol.CommandExit, 1)

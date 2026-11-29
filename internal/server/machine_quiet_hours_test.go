@@ -15,6 +15,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/supervisor"
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 func TestMachineQuietHoursAPIValidation(t *testing.T) {
@@ -66,7 +67,7 @@ func TestChangedMachineScheduleReachesTestLockInAgentCommand(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(f.project.Folder, "scripts"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(f.project.Folder, "scripts", "test-lock.sh"), source, 0700); err != nil {
+	if err := testenv.WriteExecutable(filepath.Join(f.project.Folder, "scripts", "test-lock.sh"), source, 0700); err != nil {
 		t.Fatal(err)
 	}
 	agent, _ := f.createToolAgent(t, "role_worker_default")
