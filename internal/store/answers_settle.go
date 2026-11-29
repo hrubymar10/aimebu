@@ -307,23 +307,24 @@ func (tx *Tx) partialHeldRow(parent answerTurn, input AnswerInput, receipt Answe
 // repeatedEmptyAnswer says whether the agent's two latest answers were both empty (this turn's, already stored, and the one before) with no
 // tool activity in either turn: the session answers with nothing, and another correction note would only repeat it.
 func (tx *Tx) repeatedEmptyAnswer(parent answerTurn) (bool, error) {
-	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT r.turn_id,COALESCE(json_extract(r.result_json,'$.candidate_raw'),'') FROM receipt r JOIN turn t ON t.id=r.turn_id
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT r.turn_id,COALESCE(json_extract(r.result_json,'$.candidate_raw'),''),COALESCE(json_extract(r.result_json,'$.candidate_raw_trimmed'),0) FROM receipt r JOIN turn t ON t.id=r.turn_id
 		WHERE t.agent_id=? AND r.answer_rev=0 AND r.turn_id<>? ORDER BY r.created_at DESC,r.id DESC LIMIT 1`, parent.agentID, parent.id)
 	if err != nil {
 		return false, err
 	}
 	var prevTurn, prevRaw string
+	var trimmed bool
 	found := false
 	for rows.Next() {
 		found = true
-		if err := rows.Scan(&prevTurn, &prevRaw); err != nil {
+		if err := rows.Scan(&prevTurn, &prevRaw, &trimmed); err != nil {
 			rows.Close()
 			return false, err
 		}
 	}
 	err = rows.Err()
 	rows.Close()
-	if err != nil || !found || strings.TrimSpace(prevRaw) != "" {
+	if err != nil || !found || trimmed || strings.TrimSpace(prevRaw) != "" {
 		return false, err
 	}
 	var active bool

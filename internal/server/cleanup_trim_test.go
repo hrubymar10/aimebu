@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,4 +99,55 @@ func TestCleanupTrimsSupervisorEventsOnSettledTurns(t *testing.T) {
 	if !logged {
 		t.Fatalf("the cleanup log has no event entry: %+v", log)
 	}
+}
+
+func TestCleanupTrimsOldAnswerCopies(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	agent, turn, _, _ := f.execution(t)
+	ctx := f.t.Context()
+	stamp := time.Now().Add(-11 * 24 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE turn SET exec='exited',settle='settled' WHERE id=?`, turn.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO receipt(id,turn_id,answer_rev,digest,result_json,created_at)
+			VALUES ('rcv_cleanup',?,0,'digest','{"result":"committed","candidate_raw":"old raw"}',?)`, turn.ID, stamp); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO outbox(id,turn_id,answer_rev,idx,agent_id,room_id,body,digest,state,dedupe_key)
+			VALUES ('out_cleanup',?,0,0,?,?,'old body','digest','committed','cleanup-key')`, turn.ID, agent.ID, f.room.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertRaw := func(want string) {
+		t.Helper()
+		_, receipt, err := f.db.ReceiptByTurn(ctx, turn.ID, 0)
+		if err != nil || !strings.Contains(receipt, `"candidate_raw":"`+want+`"`) {
+			t.Fatalf("receipt = %q, %v", receipt, err)
+		}
+	}
+	dry := f.cleanup(true)
+	found := false
+	for _, item := range dry.Items {
+		if item.Category == "answer_raw" {
+			found = item.Action == "would_remove"
+		}
+	}
+	if !found {
+		t.Fatalf("dry cleanup did not plan raw trim: %+v", dry.Items)
+	}
+	assertRaw("old raw")
+	run := f.cleanup(false)
+	found = false
+	for _, item := range run.Items {
+		if item.Category == "answer_raw" {
+			found = item.Action == "removed"
+		}
+	}
+	if !found {
+		t.Fatalf("cleanup did not trim raw copy: %+v", run.Items)
+	}
+	assertRaw("")
 }

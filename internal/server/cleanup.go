@@ -28,6 +28,8 @@ const (
 	// supervisorEventKeep is how old a supervisor activity or usage event may get before the cleanup trims it off its settled turn
 	// (the newest activity row of the turn stays): the window a stuck-turn read, a settle decision or a reconnect can still need.
 	supervisorEventKeep = 48 * time.Hour
+	// answerRawKeep keeps recent answer diagnostics while clearing duplicate raw text after the turn settles.
+	answerRawKeep = 10 * 24 * time.Hour
 	// lowDiskBytes and lowDiskRatio are the free space under which Health warns.
 	lowDiskBytes     = 10 << 30
 	lowDiskRatio     = 0.10
@@ -217,6 +219,28 @@ func (s *Server) runCleanup(ctx context.Context, dryRun bool, actor string) ([]s
 			} else {
 				entry.Bytes = trimmedBytes
 				entry.Reason = fmt.Sprintf("%d supervisor activity and usage events older than 48 h on settled turns; the newest activity row of each turn stays", trimmed)
+			}
+		}
+		record(entry)
+	}
+
+	rawCutoff := now.Add(-answerRawKeep)
+	receipts, outbox, rawBytes, err := s.Store.AnswerRawPastRetention(ctx, rawCutoff)
+	if err != nil {
+		return plan, err
+	}
+	if receipts+outbox > 0 {
+		entry := store.CleanupEntry{Category: "answer_raw", Target: "receipt.candidate_raw, outbox.body", Bytes: rawBytes, Action: "removed",
+			Reason: fmt.Sprintf("%d settled receipt candidates and %d committed outbox bodies older than 10 days; messages stay", receipts, outbox)}
+		if !dryRun {
+			receipts, outbox, entry.Bytes, err = s.Store.TrimAnswerRaw(ctx, rawCutoff)
+			if err != nil {
+				return plan, err
+			}
+			if receipts+outbox == 0 {
+				entry.Action, entry.Reason = "kept", "every candidate value was gone by the time the trim ran"
+			} else {
+				entry.Reason = fmt.Sprintf("%d settled receipt candidates and %d committed outbox bodies older than 10 days; messages stay", receipts, outbox)
 			}
 		}
 		record(entry)

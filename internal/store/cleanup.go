@@ -190,6 +190,93 @@ func (s *Store) TrimCleanupLog(ctx context.Context, before time.Time) (int64, er
 // supervisorTrimBatch is how many rows one trim transaction removes, so a large trim never holds the write lock for one long delete.
 const supervisorTrimBatch = 5000
 
+// rawTrimBatch bounds each transaction while old answer payloads are cleared.
+const rawTrimBatch = 5000
+
+// AnswerRawPastRetention counts settled receipt candidates and committed outbox bodies
+// older than cutoff. The result is the bytes held by those values before trimming.
+func (s *Store) AnswerRawPastRetention(ctx context.Context, cutoff time.Time) (receipts, outbox, bytes int64, err error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return 0, 0, 0, err
+	}
+	stamp := cutoff.UTC().Format(timestampLayout)
+	err = s.readDB.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(LENGTH(json_extract(r.result_json,'$.candidate_raw'))),0)
+		FROM receipt r JOIN turn t ON t.id=r.turn_id WHERE t.settle='settled' AND json_extract(r.result_json,'$.result')!='held' AND r.created_at<?
+		AND LENGTH(COALESCE(json_extract(r.result_json,'$.candidate_raw'),''))>0`, stamp).Scan(&receipts, &bytes)
+	if err != nil {
+		return
+	}
+	var bodyBytes int64
+	err = s.readDB.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(LENGTH(o.body)),0) FROM outbox o
+		JOIN receipt r ON r.turn_id=o.turn_id AND r.answer_rev=o.answer_rev
+		JOIN turn t ON t.id=o.turn_id WHERE t.settle='settled' AND o.state='committed'
+		AND r.created_at<? AND LENGTH(o.body)>0`, stamp).Scan(&outbox, &bodyBytes)
+	bytes += bodyBytes
+	return
+}
+
+// TrimAnswerRaw clears duplicate raw answer text without changing receipts, messages,
+// or outbox metadata. Empty values make repeated cleanup runs idempotent.
+func (s *Store) TrimAnswerRaw(ctx context.Context, cutoff time.Time) (receipts, outbox, bytes int64, err error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return 0, 0, 0, err
+	}
+	stamp := cutoff.UTC().Format(timestampLayout)
+	for {
+		var n, b int64
+		err = s.Tx(ctx, func(tx *Tx) error {
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*),COALESCE(SUM(LENGTH(json_extract(result_json,'$.candidate_raw'))),0)
+				FROM (SELECT r.result_json FROM receipt r JOIN turn t ON t.id=r.turn_id
+				WHERE t.settle='settled' AND json_extract(r.result_json,'$.result')!='held' AND r.created_at<? AND LENGTH(COALESCE(json_extract(r.result_json,'$.candidate_raw'),''))>0 LIMIT ?)`, stamp, rawTrimBatch).Scan(&n, &b); err != nil {
+				return err
+			}
+			if n == 0 {
+				return nil
+			}
+			_, err := tx.Exec(`UPDATE receipt SET result_json=json_set(result_json,'$.candidate_raw','','$.candidate_raw_trimmed',json('true')) WHERE id IN
+				(SELECT r.id FROM receipt r JOIN turn t ON t.id=r.turn_id WHERE t.settle='settled' AND json_extract(r.result_json,'$.result')!='held'
+				AND r.created_at<? AND LENGTH(COALESCE(json_extract(r.result_json,'$.candidate_raw'),''))>0 LIMIT ?)`, stamp, rawTrimBatch)
+			return err
+		})
+		if err != nil {
+			return
+		}
+		receipts += n
+		bytes += b
+		if n < rawTrimBatch {
+			break
+		}
+	}
+	for {
+		var n, b int64
+		err = s.Tx(ctx, func(tx *Tx) error {
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*),COALESCE(SUM(LENGTH(body)),0) FROM
+				(SELECT o.body FROM outbox o JOIN receipt r ON r.turn_id=o.turn_id AND r.answer_rev=o.answer_rev
+				JOIN turn t ON t.id=o.turn_id WHERE t.settle='settled' AND o.state='committed'
+				AND r.created_at<? AND LENGTH(o.body)>0 LIMIT ?)`, stamp, rawTrimBatch).Scan(&n, &b); err != nil {
+				return err
+			}
+			if n == 0 {
+				return nil
+			}
+			_, err := tx.Exec(`UPDATE outbox SET body='' WHERE id IN
+				(SELECT o.id FROM outbox o JOIN receipt r ON r.turn_id=o.turn_id AND r.answer_rev=o.answer_rev
+				JOIN turn t ON t.id=o.turn_id WHERE t.settle='settled' AND o.state='committed'
+				AND r.created_at<? AND LENGTH(o.body)>0 LIMIT ?)`, stamp, rawTrimBatch)
+			return err
+		})
+		if err != nil {
+			return
+		}
+		outbox += n
+		bytes += b
+		if n < rawTrimBatch {
+			break
+		}
+	}
+	return
+}
+
 // supervisorTrimSQL lists the event rows a trim may remove: supervisor activity and usage events older than the cutoff whose turn has
 // settled. The newest activity row and the newest meaningful activity row of the turn always stay, as does everything of a turn that has not settled: the reads that judge
 // a turn's liveness (health.go, the settle, interrupt and session-reset decisions) look for the activity a turn had, and a running turn

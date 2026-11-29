@@ -2603,7 +2603,10 @@ CC/Codex, prompt-only on pi):
   that says how many; an element that never closes, one with attributes, and
   text before it stay invalid, and the wire and receipt keep the original text.
   Malformed raw output remains available for a held receipt or correction
-  request. The authorized delivery-failure Inbox shows the redacted parse
+  request. Cleanup clears `candidate_raw` from settled, non-held receipts after
+  10 days and marks them `candidate_raw_trimmed:true`; committed outbox bodies
+  are likewise cleared, while message bodies and receipt results remain. The
+  authorized delivery-failure Inbox shows the redacted parse
   error and bounded candidate excerpt; the room notice shows only the fixed
   held reason.
 

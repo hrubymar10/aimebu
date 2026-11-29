@@ -73,6 +73,7 @@ One routine decides, and it plans and removes with the same code:
 | Database | at least 20% of its pages and 32 MB are free: the write-ahead log is folded back and the file rebuilt | smaller gaps |
 | Supervisor events | a `supervisor_activity` or `supervisor_usage` event older than **48 hours** whose turn has settled | younger ones, the newest activity row of every turn, and everything of a turn that has not settled; every other event kind and table stays |
 | Gone supervisor instances | beyond the three newest gone instances per machine, with no turn, command or current machine journal naming them | the newest three and any instance still named by one of those records |
+| Raw answer copies | after **10 days**, clear `candidate_raw` in a settled, non-held receipt and `body` in its committed outbox rows | younger values, held receipts, receipts of unsettled turns, and bodies of outbox rows that are not committed; receipt results and message history stay |
 | Cleanup log | entries older than 90 days | |
 
 **Attachments:** the age counts from when the attachment **arrived in v2** (`attachment.arrived_at`): when it was uploaded, or, for one imported from v1 or already here when retention came in, when it was imported or the migration ran. A year-old v1 attachment is therefore kept for the retention after the import, never removed by the first run. The file is removed, but the attachment record and the message
@@ -84,6 +85,11 @@ last of them. If the file cannot be deleted at that moment, the record is still
 marked and the file is an orphan the next sweep collects.
 
 **Never:** a message, a room, a reaction, memory, a worktree, a branch.
+The raw-answer window is fixed, like the supervisor-event window. After it passes,
+the debug view shows an empty `candidate_raw` and `candidate_raw_trimmed: true`
+for trimmed receipts; receipt results and delivery metadata remain readable.
+Outbox body is a duplicate of the delivered message body, and the message
+itself remains in history.
 `TestCleanupNeverDeletesAMessageOrARoom` runs every category and checks that
 the counts of messages and rooms are unchanged and that the cleanup's source
 contains no statement that deletes either.
