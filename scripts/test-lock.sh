@@ -19,6 +19,10 @@
 #   - with AIMEBU_TEST_LOCK_PRIORITY=1 the ticket is named so that it sorts before every normal ticket: the caller queues ahead of the normal
 #     waiters (never ahead of the current holders, which it cannot preempt), and priority callers stay first come first served among
 #     themselves. It is for release gates only, and the wait line says "priority lane";
+#   - AIMEBU_TEST_LOCK_QUIET=22:00-09:00 turns on quiet hours, checked in AIMEBU_TEST_LOCK_QUIET_TZ (default the local zone): inside the
+#     window one slot at a time and each child is capped at two cores (GOMAXPROCS=2, and -p=2 for go test through GOFLAGS, which non-go
+#     commands ignore), while an --exclusive run needs every core and so waits for the window to end, saying so on every report. The
+#     window is re-read on every poll, so waiting goes back to the normal slot count the moment it is over;
 #   - while it waits it prints on arrival, when its position or the holders change, and every AIMEBU_TEST_LOCK_REPORT seconds otherwise;
 #   - a waiter that has waited AIMEBU_TEST_LOCK_WARN seconds (default 600) is told once, on stderr, to take long waits through the aimebu
 #     run_command tool, which wakes the agent when the command ends, instead of waiting inside a turn;
@@ -32,7 +36,9 @@
 #        AIMEBU_TEST_LOCK_SLOTS (how many commands hold the lock at once, default 3), AIMEBU_TEST_LOCK_POLL (seconds between tries, default 1),
 #        AIMEBU_TEST_LOCK_REPORT (seconds between reports, default 60),
 #        AIMEBU_TEST_LOCK_WARN (seconds of waiting before the one-line run_command warning, default 600),
-#        AIMEBU_TEST_LOCK_PRIORITY (1 = queue ahead of normal waiters; release gates only, default unset)
+#        AIMEBU_TEST_LOCK_PRIORITY (1 = queue ahead of normal waiters; release gates only, default unset),
+#        AIMEBU_TEST_LOCK_QUIET (quiet hours, HH:MM-HH:MM, default off), AIMEBU_TEST_LOCK_QUIET_TZ (the window's zone, default the local one),
+#        AIMEBU_TEST_LOCK_NOW (test-only: the HH:MM the window is checked against, or a file to read the HH:MM from, so a test can move the clock)
 set -u
 mode=slot
 if [ "${1:-}" = --exclusive ]; then mode=excl; shift; fi
@@ -59,6 +65,33 @@ SLOTDIR=$QUEUE/slots
 POLL=${AIMEBU_TEST_LOCK_POLL:-1}
 REPORT=${AIMEBU_TEST_LOCK_REPORT:-60}
 WARN=${AIMEBU_TEST_LOCK_WARN:-600}
+# Quiet hours: AIMEBU_TEST_LOCK_QUIET=HH:MM-HH:MM, checked in AIMEBU_TEST_LOCK_QUIET_TZ (default the local zone). The window is parsed once,
+# here: a malformed window is a usage error, like a bad slot count. A window whose start equals its end is no quiet at all.
+Q_SPEC=${AIMEBU_TEST_LOCK_QUIET:-}
+Q_TZ=${AIMEBU_TEST_LOCK_QUIET_TZ:-}
+qs=
+qe=
+# hhmm_min HH:MM prints the minutes since midnight; a malformed value is a usage error. The case patterns bound the hour at 23 and the
+# minute at 59, and a leading zero is stripped, so the arithmetic never sees one (a leading 0 is octal to some shells).
+hhmm_min() {
+	case $1 in [0-9]:[0-5][0-9]|[0-1][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;; *)
+		echo "test-lock: AIMEBU_TEST_LOCK_QUIET must be HH:MM-HH:MM, not '$Q_SPEC'" >&2
+		exit 2 ;;
+	esac
+	_h=${1%%:*}
+	_m=${1#*:}
+	case $_h in 0[0-9]) _h=${_h#0} ;; esac
+	case $_m in 0[0-9]) _m=${_m#0} ;; esac
+	echo $((_h * 60 + _m))
+}
+if [ -n "$Q_SPEC" ]; then
+	case $Q_SPEC in *-*) ;; *)
+		echo "test-lock: AIMEBU_TEST_LOCK_QUIET must be HH:MM-HH:MM, not '$Q_SPEC'" >&2
+		exit 2 ;;
+	esac
+	qs=$(hhmm_min "${Q_SPEC%%-*}") || exit $?
+	qe=$(hhmm_min "${Q_SPEC#*-}") || exit $?
+fi
 mkdir -p "$QUEUE" "$SLOTDIR" || exit 1
 chmod 1777 "$QUEUE" "$SLOTDIR" 2>/dev/null || true
 HOLDER=$QUEUE/holder
@@ -82,27 +115,68 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # unowned FILE: true when nobody holds a flock on FILE, that is, whoever made it is gone.
 unowned() { flock -n "$1" true 2>/dev/null; }
 
-# A ticket number comes from a counter under a short flock. The ticket is written under a temporary name and locked before it is renamed to
-# its numbered name, so it is never visible without its owner's lock, and the order of the names is the order the numbers were handed out.
-[ -e "$QUEUE/.seq" ] || { : >>"$QUEUE/.seq" && chmod 666 "$QUEUE/.seq" 2>/dev/null; }
-exec 8>>"$QUEUE/.seq"
-flock 8
-n=$(cat "$QUEUE/.seq" 2>/dev/null)
-n=$(( ${n:-0} + 1 ))
-printf '%s' "$n" >"$QUEUE/.seq"
-id=$n.$$.$(date +%s)
-tmp=$QUEUE/.new.$id
-printf 'id=%s\nsince=%s\nmode=%s\ncmd=%s\n' "$id" "$(now)" "$mode" "$cmdtxt" >"$tmp"
-chmod 644 "$tmp" 2>/dev/null
-exec 7>>"$tmp"
-flock 7
-# A priority ticket gets the prefix "0-": '-' sorts before every digit, so it sits ahead of all normal tickets, in counter order among its own.
-lane=
-prefix=
-if [ "${AIMEBU_TEST_LOCK_PRIORITY:-}" = 1 ]; then lane="priority lane, "; prefix=0-; fi
-ticket=$QUEUE/$prefix$(printf '%012d' "$n").ticket
-mv "$tmp" "$ticket"
-exec 8>&-
+# quiet_check sets quiet_on (non-empty) while the quiet window holds at this moment. The clock comes from AIMEBU_TEST_LOCK_NOW when it is
+# set (a test-only injected clock: a plain HH:MM, or a file to read the HH:MM from, so a test can move the clock while a waiter waits),
+# else from the real clock in the window's zone. It is re-read on every poll, so a window that ends while a waiter waits releases it.
+quiet_check() {
+	quiet_on=
+	[ -n "$Q_SPEC" ] || return 0
+	if [ -n "${AIMEBU_TEST_LOCK_NOW:-}" ]; then
+		case $AIMEBU_TEST_LOCK_NOW in
+		*/*) t=$(sed -n 's/^\([0-9][0-9]:[0-9][0-9]\).*/\1/p' "$AIMEBU_TEST_LOCK_NOW" 2>/dev/null | head -n 1) ;;
+		*) t=$AIMEBU_TEST_LOCK_NOW ;;
+		esac
+	elif [ -n "$Q_TZ" ]; then
+		t=$(TZ=$Q_TZ date +%H:%M)
+	else
+		t=$(date +%H:%M)
+	fi
+	case $t in [0-9]:[0-5][0-9]|[0-1][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;; *)
+		echo "test-lock: AIMEBU_TEST_LOCK_NOW must be HH:MM or a file holding HH:MM, not '$AIMEBU_TEST_LOCK_NOW'" >&2
+		exit 2 ;;
+	esac
+	_h=${t%%:*}
+	_m=${t#*:}
+	case $_h in 0[0-9]) _h=${_h#0} ;; esac
+	case $_m in 0[0-9]) _m=${_m#0} ;; esac
+	_n=$((_h * 60 + _m))
+	[ "$qs" -eq "$qe" ] && return 0
+	if [ "$qs" -lt "$qe" ]; then
+		[ "$_n" -ge "$qs" ] && [ "$_n" -lt "$qe" ] && quiet_on=1
+	elif [ "$_n" -ge "$qs" ] || [ "$_n" -lt "$qe" ]; then
+		quiet_on=1
+	fi
+	return 0
+}
+
+# A quiet-hours exclusive waiter has no ticket until it can compete for the lock.
+# Other callers can therefore use the capped slot while the exclusive run is parked.
+ticket_take() {
+	# A ticket number comes from a counter under a short flock. The ticket is locked
+	# before publication, so the visible ticket always has a live owner.
+	[ -e "$QUEUE/.seq" ] || { : >>"$QUEUE/.seq" && chmod 666 "$QUEUE/.seq" 2>/dev/null; }
+	exec 8>>"$QUEUE/.seq"
+	flock 8
+	n=$(cat "$QUEUE/.seq" 2>/dev/null)
+	n=$(( ${n:-0} + 1 ))
+	printf '%s' "$n" >"$QUEUE/.seq"
+	id=$n.$$.$(date +%s)
+	tmp=$QUEUE/.new.$id
+	printf 'id=%s\nsince=%s\nmode=%s\ncmd=%s\n' "$id" "$(now)" "$mode" "$cmdtxt" >"$tmp"
+	chmod 644 "$tmp" 2>/dev/null
+	exec 7>>"$tmp"
+	flock 7
+	# A priority ticket sorts before every normal ticket, in counter order among its own.
+	lane=
+	prefix=
+	if [ "${AIMEBU_TEST_LOCK_PRIORITY:-}" = 1 ]; then lane="priority lane, "; prefix=0-; fi
+	ticket=$QUEUE/$prefix$(printf '%012d' "$n").ticket
+	mv "$tmp" "$ticket"
+	exec 8>&-
+	ticket_lane "$ticket"
+	ml=$tl
+	mn=$tn
+}
 
 # ticket_lane FILE sets tl (0 priority, 1 normal) and tn (its counter) from the name; compared as numbers, not strings, so no locale's
 # collation of '-' can reorder the queue.
@@ -111,13 +185,10 @@ ticket_lane() {
 	case $_b in 0-*) tl=0; _b=${_b#0-} ;; *) tl=1 ;; esac
 	tn=${_b%.ticket}
 }
-ticket_lane "$ticket"
-ml=$tl
-mn=$tn
 
 # slot_take grabs one of the N slot tokens. Under the counter's flock — the same short lock that hands out ticket numbers, so two callers
-# never count at once — it drops the stale tokens, counts the live ones, and, below N, locks a new token before it renames it into place, so
-# a token is never visible without its owner's lock.
+# never count at once — it drops the stale tokens, counts the live ones, and, below slots_now (the normal N, or 1 inside quiet hours), locks
+# a new token before it renames it into place, so a token is never visible without its owner's lock.
 slot_take() {
 	exec 8>>"$QUEUE/.seq"
 	flock 8
@@ -126,7 +197,7 @@ slot_take() {
 		[ -e "$f" ] || continue
 		if unowned "$f"; then rm -f "$f"; else live=$((live + 1)); fi
 	done
-	if [ "$live" -lt "$SLOTS" ]; then
+	if [ "$live" -lt "$slots_now" ]; then
 		tmp=$SLOTDIR/.new.$id
 		printf 'id=%s\nsince=%s\ncmd=%s\n' "$id" "$(now)" "$cmdtxt" >"$tmp"
 		chmod 644 "$tmp" 2>/dev/null
@@ -151,7 +222,33 @@ last_holders=
 warned=
 waited=0
 start=$(date +%s)
+slots_now=$SLOTS
+quiet_on=
 while :; do
+	# Quiet hours are re-read on every poll: inside the window the lock holds one slot at a time, and an exclusive run needs every core, so
+	# it waits for the window to end before it competes for the lock at all — its own wait line says why, and it takes a ticket only once
+	# the window is over.
+	quiet_check
+	if [ -n "$quiet_on" ]; then slots_now=1; else slots_now=$SLOTS; fi
+	if [ "$mode" = excl ] && [ -n "$quiet_on" ]; then
+		if [ -n "$ticket" ]; then
+			rm -f "$ticket"
+			exec 7>&-
+			ticket=
+		fi
+		if [ "$last_report" -lt 0 ] || [ $((waited - last_report)) -ge "$REPORT" ]; then
+			echo "waiting for quiet hours ($Q_SPEC${Q_TZ:+, $Q_TZ}) to end: an exclusive run needs every core, and quiet hours hold the machine to one core-capped slot at a time" >&2
+			last_report=$waited
+		fi
+		if [ -z "$warned" ] && [ "$waited" -ge "$WARN" ]; then
+			warned=1
+			echo "still waiting for the test lock after $WARN s: run a long wait through the aimebu run_command tool, which wakes you when the command ends, instead of waiting inside a turn" >&2
+		fi
+		sleep "$POLL"
+		waited=$(($(date +%s) - start))
+		continue
+	fi
+	[ -n "$ticket" ] || ticket_take
 	# The queue position: the live tickets ahead of mine, with the stale ones dropped on sight.
 	position=1
 	for t in "$QUEUE"/*.ticket; do
@@ -198,7 +295,7 @@ while :; do
 		fi
 	done
 	if [ "$count" -gt 0 ]; then
-		by="$count of $SLOTS slots: $held"
+		by="$count of $slots_now slots: $held"
 		holders=$sig
 	elif [ -e "$HOLDER" ] && ! unowned "$HOLDER"; then
 		by="$(field cmd "$HOLDER") since $(field since "$HOLDER")"
@@ -238,5 +335,12 @@ if [ "$mode" = excl ]; then
 	mv -f "$HOLDER.$id" "$HOLDER"
 fi
 if [ "$mode" = slot ]; then export AIMEBU_TEST_LOCK_HELD=slot; fi
+# A run that starts inside quiet hours gets one line saying why, then the cap: GOMAXPROCS=2 for every command, and -p=2 for go test through
+# GOFLAGS, which non-go commands ignore. A caller's own GOFLAGS is kept after it, so their own -p= would win as the later flag.
+if [ -n "$quiet_on" ]; then
+	echo "test-lock: quiet hours ($Q_SPEC${Q_TZ:+, $Q_TZ}) are on: one slot at a time, and this run is capped at two cores (GOMAXPROCS=2, -p=2 for go test through GOFLAGS)" >&2
+	export GOMAXPROCS=2
+	case ${GOFLAGS:-} in *-p=*) ;; *) export GOFLAGS="-p=2${GOFLAGS:+ $GOFLAGS}" ;; esac
+fi
 "$@"
 exit $?

@@ -233,6 +233,14 @@ file exclusively, so they exclude every slot and every exclusive run, and
 the other way round; a plain flock just stays unfair and shows an unknown
 holder. Tickets are owned by a flock, not a pid, so the queue works across PID namespaces and containers on a shared `/tmp`.
 A release gate (the squashed-tip `make gate`) may set `AIMEBU_TEST_LOCK_PRIORITY=1`: it then queues ahead of every normal waiter, though never ahead of the holders that already run, priority callers stay first come first served among themselves, and the wait line reads "(position N, priority lane, held by …)". Normal test runs must not set it; a priority lane everyone uses is no lane.
+Quiet hours: `AIMEBU_TEST_LOCK_QUIET=22:00-09:00` (checked in
+`AIMEBU_TEST_LOCK_QUIET_TZ`, default the local zone) holds the machine to
+one slot inside the window and caps each child at two cores
+(`GOMAXPROCS=2`; go test also gets `-p=2` through `GOFLAGS`, which non-go
+commands ignore), and an `--exclusive` run needs every core, so it waits
+for the window to end and says so while it waits — whole-machine commands
+like `make gate` and `make test-ui` take the lock exclusively and therefore
+wait too.
 Redirect long output to a file and search that, rather than re-running.
 
 Every Go package with tests needs a `TestMain` that calls `testenv.Main(m)`;

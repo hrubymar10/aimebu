@@ -40,7 +40,9 @@ const assertWaitLineFormat = (run, what) => {
   waitLines(run).forEach(line => assert.match(line, /^waiting for the test lock \(position \d+, /, 'the wait line keeps the parsed format'));
 };
 const slotsDir = q => path.join(q, 'slots');
-const liveSlots = q => fs.readdirSync(slotsDir(q)).filter(f => f.endsWith('.slot') && !f.startsWith('.'));
+const liveSlots = q => { // an empty answer while the queue does not exist yet: a process that has not started holds no slots
+  try { return fs.readdirSync(slotsDir(q)).filter(f => f.endsWith('.slot') && !f.startsWith('.')); } catch { return []; }
+};
 const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q).length < n; i++) await sleep(100); assert.equal(liveSlots(q).length, n, what); };
 
 (async () => {
@@ -388,6 +390,68 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
     assert.equal(await oldWaiterDone, 0);
     assert.equal(await newHolder.done, 0);
   } else console.log('test-lock: no git here, skipped the old-script case');
+
+  // Quiet hours: AIMEBU_TEST_LOCK_QUIET=22:00-09:00, with the injected clock AIMEBU_TEST_LOCK_NOW (a file this test moves, since an env
+  // value cannot change under a running waiter). Outside the window nothing changes: both slots here run side by side, the child sees no
+  // cap, and nothing mentions quiet hours. The window crosses midnight, so 01:00 is inside it: one slot at a time, the second holder
+  // queues behind "1 of 1 slots", the running child is capped (GOMAXPROCS=2, -p=2 through GOFLAGS) and told why on stderr.
+  const qenv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'qlock'), AIMEBU_TEST_QUEUE: path.join(work, 'qqueue'),
+    AIMEBU_TEST_LOCK_SLOTS: '2', AIMEBU_TEST_LOCK_QUIET: '22:00-09:00', AIMEBU_TEST_LOCK_NOW: path.join(work, 'qclock') };
+  const setClock = t => fs.writeFileSync(path.join(work, 'qclock'), t + '\n');
+  setClock('12:00');
+  const qh1 = lockRun('sh', ['-c', `echo qmax=$GOMAXPROCS qflags=[$GOFLAGS]; ${until(path.join(work, 'rel-qh1'))}`], { env: qenv });
+  const qh2 = lockRun('sh', ['-c', until(path.join(work, 'rel-qh2'))], { env: qenv });
+  await waitSlots(qenv.AIMEBU_TEST_QUEUE, 2, 'outside the window both slots run');
+  assert.match(qh1.out, /qmax= qflags=\[\]/, 'outside the window the child is not capped');
+  assert.doesNotMatch(qh1.err, /quiet hours/, 'outside the window there is no quiet notice');
+  fs.writeFileSync(path.join(work, 'rel-qh1'), '');
+  fs.writeFileSync(path.join(work, 'rel-qh2'), '');
+  assert.deepEqual(await Promise.all([qh1.done, qh2.done]), [0, 0]);
+  setClock('01:00');
+  const qn1 = lockRun('sh', ['-c', `echo qmax=$GOMAXPROCS qflags=[$GOFLAGS]; ${until(path.join(work, 'rel-qn1'))}`], { env: qenv });
+  await waitFor(() => qn1.out.includes('qmax=2'), 'the quiet holder is running and capped');
+  assert.match(qn1.out, /qflags=\[-p=2\]/, 'go test gets -p=2 through GOFLAGS');
+  assert.match(qn1.err, /quiet hours \(22:00-09:00\) are on: one slot at a time/, 'the quiet notice says why the run is capped');
+  const qn2 = lockRun('sh', ['-c', until(path.join(work, 'rel-qn2'))], { env: qenv });
+  await waitFor(() => qn2.err.includes('waiting for the test lock'), 'the second quiet holder reports');
+  assert.match(qn2.err, /held by 1 of 1 slots:/, 'quiet hours hold the lock to one slot');
+  assert.equal(qn2.out, '', 'the second quiet holder waits for the first to end');
+
+  // An exclusive run inside the window needs every core, so it waits for the window to end instead — in its own words, not as a queue
+  // wait — and starts once the injected clock passes 09:00.
+  const qex = lockRun('sh', ['-c', `echo qex-ran; ${until(path.join(work, 'rel-qex'))}`], { env: qenv, exclusive: true });
+  await waitFor(() => qex.err.includes('waiting for quiet hours'), 'the exclusive run waits for quiet hours to end');
+  assert.match(qex.err, /waiting for quiet hours \(22:00-09:00\) to end/, 'the quiet wait line names the window and says why');
+  assert.equal(qex.err.split('\n').filter(l => l.startsWith('waiting for the test lock')).length, 0, 'the quiet wait is not a queue wait');
+  assert.equal(qex.out, '', 'the exclusive run does not start inside the window');
+  setClock('09:01');
+  fs.writeFileSync(path.join(work, 'rel-qn1'), '');
+  fs.writeFileSync(path.join(work, 'rel-qn2'), '');
+  await waitFor(() => qex.out.includes('qex-ran'), 'the exclusive run starts once the window is over');
+  fs.writeFileSync(path.join(work, 'rel-qex'), '');
+  assert.deepEqual(await Promise.all([qn1.done, qn2.done, qex.done]), [0, 0, 0]);
+  assert.equal(liveSlots(qenv.AIMEBU_TEST_QUEUE).length, 0, 'no slot tokens are left behind');
+
+  // An exclusive run arriving first inside quiet hours is parked outside the
+  // ticket queue. A later slot command can still run before the window ends.
+  const parkedEnv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'park-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'park-queue'),
+    AIMEBU_TEST_LOCK_SLOTS: '1', AIMEBU_TEST_LOCK_QUIET: '22:00-09:00', AIMEBU_TEST_LOCK_NOW: path.join(work, 'park-clock') };
+  fs.writeFileSync(parkedEnv.AIMEBU_TEST_LOCK_NOW, '01:00\n');
+  const parked = lockRun('echo', ['exclusive-ran'], { env: parkedEnv, exclusive: true });
+  await waitFor(() => parked.err.includes('waiting for quiet hours'), 'the earlier exclusive run parks');
+  assert.deepEqual(fs.readdirSync(parkedEnv.AIMEBU_TEST_QUEUE).filter(f => f.endsWith('.ticket')), [], 'a parked run owns no ticket');
+  const laterSlot = lockRun('echo', ['slot-ran'], { env: parkedEnv });
+  assert.equal(await laterSlot.done, 0, 'a later slot command finishes during quiet hours');
+  assert.equal(laterSlot.out, 'slot-ran\n');
+  assert.equal(parked.out, '', 'the earlier exclusive run is still parked');
+  fs.writeFileSync(parkedEnv.AIMEBU_TEST_LOCK_NOW, '09:01\n');
+  assert.equal(await parked.done, 0);
+  assert.equal(parked.out, 'exclusive-ran\n');
+
+  // A malformed window is a usage error, like a bad slot count.
+  assert.equal(spawnSync('sh', [script, 'true'], { env: { ...env, AIMEBU_TEST_LOCK_QUIET: '25:00-09:00' } }).status, 2, 'a malformed quiet window is a usage error');
+  assert.equal(spawnSync('sh', [script, 'true'], { env: { ...env, AIMEBU_TEST_LOCK_QUIET: '22:00-09:00-10:00' } }).status, 2, 'a window with two dashes is a usage error');
+  assert.equal(spawnSync('sh', [script, 'true'], { env: { ...env, AIMEBU_TEST_LOCK_QUIET: '22:00' } }).status, 2, 'a one-sided quiet window is a usage error');
 
   console.log('test-lock: ok');
 })().catch(e => { console.error(e); process.exitCode = 1; }).finally(() => { fs.rmSync(work, { recursive: true, force: true }); if (process.exitCode) setTimeout(() => process.exit(1), 300); });

@@ -49,6 +49,14 @@ and anything that needs every core — take the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free.
 Run `make gate` and `make test-ui` directly: they take the lock themselves and
 must not be wrapped in `scripts/test-lock.sh`.
+Quiet hours: when `AIMEBU_TEST_LOCK_QUIET` is set to an `HH:MM-HH:MM` window
+(checked in `AIMEBU_TEST_LOCK_QUIET_TZ`, default the local zone), the lock
+holds one command at a time inside the window and caps each child at two
+cores (`GOMAXPROCS=2`, and `-p=2` for go test through `GOFLAGS`, which
+non-go commands ignore), while `--exclusive` runs need every core and so
+wait for the window to end, saying so while they wait — whole-machine
+commands like `make gate` and `make test-ui` take the lock exclusively and
+therefore wait too.
 `make gate` takes one such hold around both of its lanes, which then run
 side by side inside it: the gate marks its children
 `AIMEBU_TEST_LOCK_HELD=exclusive` (only the gate sets it), and the
