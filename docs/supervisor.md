@@ -1,5 +1,11 @@
 # Supervisor and delivery log
 
+> Remote machines are disabled in the v2.0 series (they are experimental and
+> come back in v2.1). Pairing, redeeming and approving a remote machine are
+> refused with 409 `remote_machines_disabled` unless the server's environment
+> sets `AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1`; agents cannot be started,
+> switched, resumed or continued onto a non-host machine either.
+
 `aimebu server` starts or adopts a local supervisor, a process of its own.
 It uses `server/host-machine.key` and dials the server over loopback. There
 is no in-process mode any more: a server that still has `AIMEBU_SUPERVISOR`

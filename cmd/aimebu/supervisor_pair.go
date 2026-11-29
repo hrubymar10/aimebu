@@ -67,7 +67,7 @@ func pairSupervisorCommand(ctx context.Context, serverURL, token string, insecur
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 201 {
-		fmt.Fprintf(stderr, "pairing failed: HTTP %d\n", resp.StatusCode)
+		printPairingFailure(stderr, resp.StatusCode, resp.Body)
 		return 1
 	}
 	var answer struct {
@@ -89,6 +89,19 @@ func pairSupervisorCommand(ctx context.Context, serverURL, token string, insecur
 	fmt.Fprintf(stderr, "Machine %s paired; waiting for owner approval.\n", answer.MachineID)
 	printPairingFingerprint(stderr, answer.MachineKey)
 	return supervisorCommand(ctx, insecure, stderr)
+}
+
+// printPairingFailure reports a refused redeem. The server's own words say most (remote machines disabled, rate limited, an invalid
+// token): print its message, not a bare status, and fall back to the status alone when the body says nothing.
+func printPairingFailure(stderr io.Writer, status int, body io.Reader) {
+	var refusal struct {
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, 4096)).Decode(&refusal); err == nil && refusal.Message != "" {
+		fmt.Fprintf(stderr, "pairing failed: HTTP %d: %s\n", status, refusal.Message)
+		return
+	}
+	fmt.Fprintf(stderr, "pairing failed: HTTP %d\n", status)
 }
 
 // printPairingFingerprint shows the key's fingerprint after a successful redeem: whoever redeemed a leaked token first sits pending under

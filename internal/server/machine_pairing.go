@@ -289,7 +289,7 @@ func (s *Server) machineList(w http.ResponseWriter, r *http.Request) {
 		}
 		rows = append(rows, row)
 	}
-	writeJSON(w, 200, map[string]any{"machines": rows})
+	writeJSON(w, 200, map[string]any{"machines": rows, "remote_machines_enabled": remoteMachinesEnabled()})
 }
 
 func (s *Server) machineScope(w http.ResponseWriter, r *http.Request) {
@@ -348,6 +348,10 @@ func (s *Server) machinePairing(w http.ResponseWriter, r *http.Request) {
 	if !s.ownerMachine(w, r) {
 		return
 	}
+	if !remoteMachinesEnabled() {
+		apiError(w, 409, "remote_machines_disabled", errRemoteMachinesDisabled.Error())
+		return
+	}
 	var req struct {
 		Name string `json:"name"`
 	}
@@ -387,6 +391,10 @@ func (s *Server) machinePairing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) redeemMachinePairing(w http.ResponseWriter, r *http.Request) {
+	if !remoteMachinesEnabled() {
+		apiError(w, 409, "remote_machines_disabled", errRemoteMachinesDisabled.Error())
+		return
+	}
 	var req struct {
 		Token string `json:"token"`
 	}
@@ -478,6 +486,19 @@ func (s *Server) machineApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	m, err := s.Store.MachineByID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			apiError(w, 404, "not_found", "pending machine not found")
+		} else {
+			fail(w, err)
+		}
+		return
+	}
+	if err := requireMachineAllowed(m); err != nil {
+		apiError(w, 409, "remote_machines_disabled", err.Error())
+		return
+	}
 	if err := s.Store.ApproveMachine(r.Context(), id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			apiError(w, 404, "not_found", "pending machine not found")
@@ -486,7 +507,9 @@ func (s *Server) machineApproval(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	m, err := s.Store.MachineByID(r.Context(), id)
+	// Re-read after the approval: the row above was read before it, so building the answer from it would report
+	// approved:false and keep the pending-only fields on a successful approve.
+	m, err = s.Store.MachineByID(r.Context(), id)
 	if err != nil {
 		fail(w, err)
 		return

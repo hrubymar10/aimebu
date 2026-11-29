@@ -17,7 +17,9 @@ import (
 )
 
 func TestMachinePairingApprovalRevocationAndProjectFolder(t *testing.T) {
-	t.Parallel()
+	// This test uses a remote machine, which v2.0 disables by default; it stays sequential so the switch's
+	// cleanup cannot race another test that reads the default mode.
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1")
 	f := newFixture(t)
 	f.seed()
 	resp := f.request("POST", "/api/machine-pairings", map[string]string{"name": "laptop"}, true)
@@ -101,7 +103,9 @@ func TestMachinePairingApprovalRevocationAndProjectFolder(t *testing.T) {
 // the approve dialog: whoever redeemed a leaked token first holds a pending machine with the expected name, and only the fingerprint
 // the redeemer's supervisor prints tells the real one from the hijacker.
 func TestMachinePairingRedeemRecordsOrigin(t *testing.T) {
-	t.Parallel()
+	// This test uses a remote machine, which v2.0 disables by default; it stays sequential so the switch's
+	// cleanup cannot race another test that reads the default mode.
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1")
 	f := newFixture(t)
 	f.seed()
 	resp := f.request("POST", "/api/machine-pairings", map[string]string{"name": "laptop"}, true)
@@ -154,7 +158,9 @@ func TestMachinePairingRedeemRecordsOrigin(t *testing.T) {
 }
 
 func TestMachinePairingCommandUsesPublicURL(t *testing.T) {
-	t.Parallel()
+	// This test uses a remote machine, which v2.0 disables by default; it stays sequential so the switch's
+	// cleanup cannot race another test that reads the default mode.
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1")
 	f := newFixture(t)
 	command := func() string {
 		t.Helper()
@@ -178,7 +184,9 @@ func TestMachinePairingCommandUsesPublicURL(t *testing.T) {
 // A pairing for a server that is reached over plain http on a network says so: the answer carries the warning, and the command carries --insecure, since the
 // supervisor will not run without it. An https address or this machine's own gets neither.
 func TestMachinePairingWarnsAboutPlainHTTPToAnotherMachine(t *testing.T) {
-	t.Parallel()
+	// This test uses a remote machine, which v2.0 disables by default; it stays sequential so the switch's
+	// cleanup cannot race another test that reads the default mode.
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1")
 	f := newFixture(t)
 	pair := func() (map[string]any, string) {
 		t.Helper()

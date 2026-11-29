@@ -564,3 +564,17 @@ func TestIsolateDropsTheSystemAndGlobalGitConfig(t *testing.T) {
 		t.Fatal("Check accepted an environment that reads the system git config")
 	}
 }
+
+// Isolate clears the server policy switches a shell may export, so the tests
+// that assume the default mode (remote machines disabled) are not disturbed.
+func TestIsolateClearsTheRemoteMachinesSwitch(t *testing.T) {
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1")
+	root, cleanup := Isolate()
+	defer cleanup()
+	if value := os.Getenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES"); value != "" {
+		t.Errorf("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES = %q after Isolate, want unset", value)
+	}
+	if root == "" {
+		t.Fatal("Isolate returned no root")
+	}
+}

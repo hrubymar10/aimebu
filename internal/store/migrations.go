@@ -2330,6 +2330,20 @@ CREATE TABLE IF NOT EXISTS machine_quiet_hours (
 -- window (agents_warm_idle_seconds, 0 is off). The opt-in setting is gone:
 -- delete its stored value, idempotently.
 DELETE FROM global_setting WHERE key='codex_warm_enabled';
+`}, {159, `
+CREATE TABLE scope_control_failure_new (
+  scope_kind TEXT NOT NULL CHECK (scope_kind IN ('room','project')),
+  scope_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL REFERENCES agent(id),
+  action TEXT NOT NULL CHECK (action IN ('pause','stop','resume')),
+  error TEXT NOT NULL,
+  attempted_at TEXT NOT NULL,
+  PRIMARY KEY (scope_kind,scope_id,agent_id)
+);
+INSERT INTO scope_control_failure_new(scope_kind,scope_id,agent_id,action,error,attempted_at)
+  SELECT scope_kind,scope_id,agent_id,action,error,attempted_at FROM scope_control_failure;
+DROP TABLE scope_control_failure;
+ALTER TABLE scope_control_failure_new RENAME TO scope_control_failure;
 `}} // Attachment paths, machine scope and effort columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.

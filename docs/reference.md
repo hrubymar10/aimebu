@@ -1227,7 +1227,19 @@ fork canary is `AIMEBU_LIVE_CLAUDE_FORK=1 go test ./internal/adapter/claude`.
 The owner can add a remote machine in Settings → Agents → Machines. Add machine
 shows a short-lived, single-use pairing command to copy and run on that
 host. The same page lists pending, approved, and revoked machines; the owner
-approves a paired machine there or revokes an existing one. Each approved machine also has a stop icon that stops every agent running on it (after a confirmation); owner and admins use it, within the agents they may manage. The supervisor
+approves a paired machine there or revokes an existing one.
+Remote machines are disabled in the v2.0 series: they are experimental and
+come back in v2.1. By default the Pair button and every remote choice in the
+machine pickers (spawn, switch, resume, session continue, team setup) are
+hidden, creating a pairing, redeeming it and approving a machine are refused
+with 409 `remote_machines_disabled`, and starting, switching, resuming or
+continuing an agent on any non-host machine is refused the same way. Machines
+that were already paired stay listed with a "disabled in v2.0" icon: their
+supervisor is disconnected at its hello, its agents do not run, and stop or
+pause do not reach them until the mode is force-enabled. Setting
+`AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1` in the server's environment force-enables
+everything as it was, and the Machines page shows an experimental banner.
+Each approved machine also has a stop icon that stops every agent running on it (after a confirmation); owner and admins use it, within the agents they may manage. The supervisor
 sends executable detection and versions for its configured harnesses.
 The owner or an admin can open Quiet hours on each machine and add, edit or
 remove schedules with day toggles, start/end times and positive core limits.

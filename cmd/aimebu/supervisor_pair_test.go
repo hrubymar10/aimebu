@@ -51,3 +51,18 @@ func TestPairSupervisorPrintsKeyFingerprint(t *testing.T) {
 		t.Fatalf("an empty key printed %q", empty.String())
 	}
 }
+
+// A refused redeem prints the server's own message (remote machines disabled in v2.0, rate limited, an invalid token), not a bare
+// status; a body that says nothing falls back to the status alone.
+func TestPairSupervisorPrintsServerRefusal(t *testing.T) {
+	var errOut strings.Builder
+	printPairingFailure(&errOut, 409, strings.NewReader(`{"error":"remote_machines_disabled","message":"remote machines are disabled in v2.0"}`))
+	if !strings.Contains(errOut.String(), "HTTP 409") || !strings.Contains(errOut.String(), "remote machines are disabled in v2.0") {
+		t.Fatalf("server message missing: %q", errOut.String())
+	}
+	var bare strings.Builder
+	printPairingFailure(&bare, 500, strings.NewReader("not json"))
+	if bare.String() != "pairing failed: HTTP 500\n" {
+		t.Fatalf("bare fallback = %q", bare.String())
+	}
+}

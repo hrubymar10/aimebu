@@ -63,7 +63,9 @@ func TestOnlyInstanceAdminMaySetProjectMachineFolder(t *testing.T) {
 // What lists a project's Claude sessions or makes a worktree in its folder on another machine waits for the owner to admit that machine for the project: an
 // operator of the project is not enough, and nothing is sent to the machine in the meantime. The owner may look, and the host is always admitted.
 func TestAnotherMachineIsNotReadOrWrittenBeforeItIsAdmitted(t *testing.T) {
-	t.Parallel()
+	// This test lists sessions on a remote machine, which v2.0 disables by default; it stays sequential so the switch's
+	// cleanup cannot race another test that reads the default mode.
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1")
 	f := newFixture(t)
 	f.seed()
 	remote := f.remoteMachine(t, false)
@@ -125,7 +127,9 @@ func TestAnotherMachineIsNotReadOrWrittenBeforeItIsAdmitted(t *testing.T) {
 // The project's owner admits a machine without having to start an agent to raise the approval (a task room that makes worktrees could not raise
 // it before the machine is admitted), an operator cannot, and the project's owner is not held at the gate they alone can open.
 func TestTheProjectOwnerCanAdmitAMachineAndIsNotHeldAtTheGate(t *testing.T) {
-	t.Parallel()
+	// This test lists sessions on a remote machine, which v2.0 disables by default; it stays sequential so the switch's
+	// cleanup cannot race another test that reads the default mode.
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1")
 	f := newFixture(t)
 	f.seed()
 	remote := f.remoteMachine(t, false)

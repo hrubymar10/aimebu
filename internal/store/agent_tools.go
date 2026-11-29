@@ -622,12 +622,12 @@ func (tx *Tx) agentCardByID(id string) (AgentCard, error) {
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id,a.slug,a.project_id,r.role_key,r.emoji,r.deleted_at IS NOT NULL,
 		EXISTS(SELECT 1 FROM role current WHERE current.project_id IS NULL AND current.role_key=r.role_key AND current.id<>r.id AND current.deleted_at IS NULL AND (current.body<>r.body OR current.extends<>r.extends OR current.label<>r.label OR current.emoji<>r.emoji OR current.cardinality<>r.cardinality OR current.cap_is_lead<>r.cap_is_lead OR current.cap_can_spawn<>r.cap_can_spawn OR current.cap_singleton_writer<>r.cap_singleton_writer)),
 		a.tool,a.variant,a.model,a.provider,
-		a.machine_id,a.desired,a.desired_rev,a.observed,a.generation,a.recovery_block,m.room_id,
+		a.machine_id,COALESCE(machine.is_host,0),a.desired,a.desired_rev,a.observed,a.generation,a.recovery_block,m.room_id,
 		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.approved_by,'')
-		FROM agent a JOIN role r ON r.id=a.role_id JOIN room_member m ON m.member_id=a.id
+		FROM agent a JOIN role r ON r.id=a.role_id LEFT JOIN machine ON machine.id=a.machine_id JOIN room_member m ON m.member_id=a.id
 			AND m.member_kind='agent' AND m.left_at IS NULL WHERE a.id=? ORDER BY m.joined_at LIMIT 1`, id).
 		Scan(&card.ID, &card.Slug, &card.ProjectID, &card.RoleKey, &card.RoleEmoji, &card.RoleDeleted, &card.RoleUpdated, &card.Tool, &card.Variant,
-			&card.Model, &card.Provider, &card.MachineID, &card.Desired, &card.DesiredRev,
+			&card.Model, &card.Provider, &card.MachineID, &card.MachineIsHost, &card.Desired, &card.DesiredRev,
 			&card.Observed, &card.Generation, &card.RecoveryBlock, &card.RoomID, &card.BoundaryPending, &card.ApprovedBy)
 	if err == nil {
 		var item AgentSwitch
@@ -673,4 +673,54 @@ func (tx *Tx) agentDisplay(agentID string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%s (%s)", slug, role), nil
+}
+
+// AgentMachineIsHostByID says whether the agent's machine is the host machine, for the server's
+// remote-machines guard inside a managed transaction.
+func (tx *Tx) AgentMachineIsHostByID(agentID string) (bool, error) {
+	var isHost bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(machine.is_host,0) FROM agent a LEFT JOIN machine ON machine.id=a.machine_id WHERE a.id=?`, agentID).Scan(&isHost)
+	return isHost, err
+}
+
+// SetAgentDesiredSystemStopped is the system's own stop of an agent whose
+// pending spawn the server refuses (the remote-machines guard): the switch, if
+// any, fails with the reason, the agent ends stopped with a clear exit, and no
+// spawn is sent. The system message in the room says why.
+func (tx *Tx) SetAgentDesiredSystemStopped(agentID, reason string) (AgentCard, error) {
+	var projectID, roomID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,
+		COALESCE(a.home_room_id,(SELECT m.room_id FROM room_member m WHERE m.member_kind='agent' AND m.member_id=a.id AND m.left_at IS NULL ORDER BY m.joined_at LIMIT 1),
+			(SELECT r.id FROM room r WHERE r.project_id=a.project_id AND r.kind='home' LIMIT 1),'')
+		FROM agent a WHERE a.id=?`, agentID).Scan(&projectID, &roomID); err != nil {
+		return AgentCard{}, err
+	}
+	if _, err := tx.Exec(`UPDATE agent_switch SET state='failed',error=? WHERE agent_id=? AND state IN ('draining','starting')`, reason, agentID); err != nil {
+		return AgentCard{}, err
+	}
+	if _, err := tx.Exec(`UPDATE agent SET desired='stopped',desired_rev=desired_rev+1 WHERE id=?`, agentID); err != nil {
+		return AgentCard{}, err
+	}
+	if _, err := tx.AppendEvent(Event{Kind: "agent_control_requested", ProjectID: projectID, RoomID: roomID, AgentID: agentID,
+		PayloadJSON: payloadJSON(map[string]string{"desired": "stopped", "actor_kind": "system", "actor_id": "remote_machines_guard", "reason": reason})}); err != nil {
+		return AgentCard{}, err
+	}
+	if roomID != "" {
+		if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system",
+			Body: "The agent was not started: " + reason + "."}); err != nil {
+			return AgentCard{}, err
+		}
+	}
+	return tx.agentCardByID(agentID)
+}
+
+// SetAgentDesiredSystemStopped is the store-level form of Tx.SetAgentDesiredSystemStopped.
+func (s *Store) SetAgentDesiredSystemStopped(ctx context.Context, agentID, reason string) (AgentCard, error) {
+	var card AgentCard
+	err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		card, err = tx.SetAgentDesiredSystemStopped(agentID, reason)
+		return err
+	})
+	return card, err
 }

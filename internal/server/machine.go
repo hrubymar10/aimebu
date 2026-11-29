@@ -240,8 +240,27 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 		conn.Close(websocket.StatusPolicyViolation, "invalid hello")
 		return
 	}
+	// The one admission point for remote machines: while remote machines are disabled in v2.0 the server does not
+	// admit a remote supervisor's connection at all, so no frame (spawn, turn, pending spawn, resume) can reach it
+	// from any path. The host machine is unaffected. The error frame names the switch, so the supervisor's log says why.
 	localSupervisorID := s.localSupervisorID()
 	localSupervisor := machineID == localSupervisorID && localSupervisorID != ""
+	if !localSupervisor && !remoteMachinesEnabled() {
+		// The host is defined by the machine record (the bootstrap host), not only by the managed local supervisor id:
+		// a fixture or a legacy deployment can have a host machine the server does not manage as its local supervisor.
+		if host, hostErr := s.Store.MachineByID(ctx, machineID); hostErr != nil || !host.IsHost {
+			// One Error frame before the close: the supervisor's log prints the code and message, which name the switch.
+			if data, err := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Error, Code: "remote_machines_disabled",
+				Message: "remote machines are disabled in v2.0 (they are experimental and come back in v2.1); they stay off unless this server's environment sets " + remoteMachinesEnvVar + "=1"}); err == nil {
+				writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				_ = conn.Write(writeCtx, websocket.MessageBinary, data)
+				cancel()
+			}
+			telemetry.ReportWarning(ctx, "machine", fmt.Errorf("refused a remote supervisor connection for %s: remote machines are disabled", machineID))
+			conn.Close(websocket.StatusPolicyViolation, "remote machines disabled")
+			return
+		}
+	}
 	if localSupervisor && hello.SupportsRetireAtIdle && s.LocalSupervisorLegacyDrainCancel != nil {
 		s.LocalSupervisorLegacyDrainCancel()
 	}

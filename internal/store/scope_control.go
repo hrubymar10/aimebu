@@ -215,6 +215,15 @@ func (s *Store) ScopeResumeLauncherStatus(ctx context.Context, kind, id string) 
 // desired state and the last bulk-applied revision. A later individual
 // decision invalidates the holds before another bulk operation runs.
 func (tx *Tx) ControlScope(kind, id, action, actor string, rev int64) (ScopeControl, error) {
+	return tx.ControlScopeAllowed(kind, id, action, actor, rev, nil)
+}
+
+// ControlScopeAllowed is ControlScope with an optional server policy predicate
+// over each agent's machine (nil allows everything), called inside the
+// transaction so it can read the store. A resume the predicate refuses is not
+// applied: the agent keeps its stopped state and the refusal is recorded as the
+// scope failure for it, with the reason, so the response names it.
+func (tx *Tx) ControlScopeAllowed(kind, id, action, actor string, rev int64, allowedMachine func(agentID, machineID string) bool) (ScopeControl, error) {
 	table, err := scopeTable(kind)
 	if err != nil {
 		return ScopeControl{}, err
@@ -329,15 +338,35 @@ func (tx *Tx) ControlScope(kind, id, action, actor string, rev int64) (ScopeCont
 			base = ledgers[0].restore
 		}
 		if action == "resume" {
+			var remaining []scopeLedger
+			if own >= 0 {
+				remaining = append(remaining, ledgers[:own]...)
+				remaining = append(remaining, ledgers[own+1:]...)
+			}
+			newDesired := scopeEffectiveDesired(base, remaining)
+			if allowedMachine != nil && own >= 0 && newDesired != a.desired {
+				var machineID string
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT machine_id FROM agent WHERE id=?`, a.id).Scan(&machineID); err != nil {
+					return ScopeControl{}, err
+				}
+				if !allowedMachine(a.id, machineID) {
+					// The server's policy refuses starting this agent (remote machines disabled): the resume skips it as
+					// not runnable. The skip is persisted as this scope's failure for the agent (with its id), so it
+					// survives this resume's failure cleanup and a reload still shows why the agent is not running; the
+					// scope keeps its hold on it, so the gate does not open while it cannot run and a retry stays possible.
+					if err := tx.recordScopeFailure(kind, id, a.id, "resume", a.id+" is not runnable: the agent's machine is refused by server policy (remote machines disabled)"); err != nil {
+						return ScopeControl{}, err
+					}
+					out.Results = append(out.Results, ScopeAgentResult{Error: a.id + " is not runnable: the agent's machine is refused by server policy (remote machines disabled)"})
+					continue
+				}
+			}
 			if err := tx.clearScopeFailure(kind, id, a.id); err != nil {
 				return ScopeControl{}, err
 			}
 			if own < 0 {
 				continue
 			}
-			remaining := append([]scopeLedger{}, ledgers[:own]...)
-			remaining = append(remaining, ledgers[own+1:]...)
-			newDesired := scopeEffectiveDesired(base, remaining)
 			newRev := a.rev
 			if newDesired != a.desired {
 				updated, controlErr := tx.scopeAgentTransition(a.id, actor, newDesired, a.rev, a.desired == "stopped" && newDesired == "not_accepting")
@@ -404,7 +433,10 @@ func (tx *Tx) ControlScope(kind, id, action, actor string, rev int64) (ScopeCont
 		}
 	}
 	if action == "resume" {
-		if _, err := tx.Exec(`DELETE FROM scope_control_failure WHERE scope_kind=? AND scope_id=?`, kind, id); err != nil {
+		// A refused agent's skip row (action 'resume') survives: it is why the
+		// agent is not running, and the loop clears it when a later resume can
+		// actually start the agent again.
+		if _, err := tx.Exec(`DELETE FROM scope_control_failure WHERE scope_kind=? AND scope_id=? AND action!='resume'`, kind, id); err != nil {
 			return ScopeControl{}, err
 		}
 	}
@@ -498,4 +530,19 @@ func (s *Store) ProjectFolderContains(ctx context.Context, projectID, machineID,
 		}
 	}
 	return WithinFolder(root, path), nil
+}
+
+// ClearScopeFailuresForTest drops every failure record of one scope (test
+// helper: the guard tests rerun a resume against a clean failure list).
+func (s *Store) ClearScopeFailuresForTest(ctx context.Context, kind, id string) error {
+	return s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.Exec(`DELETE FROM scope_control_failure WHERE scope_kind=? AND scope_id=?`, kind, id)
+		return err
+	})
+}
+
+// QueryContextRows exposes a read query inside the transaction for callers
+// that hold it (the server's policy guard tests).
+func (tx *Tx) QueryContextRows(query string, args ...any) (*sql.Rows, error) {
+	return tx.tx.QueryContext(tx.ctx, query, args...)
 }

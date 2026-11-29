@@ -429,9 +429,20 @@ func (s *Server) agentToolResume(w http.ResponseWriter, r *http.Request) {
 	digestBytes := sha256.Sum256(requestBytes)
 	result, reused, err := s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: "agent", ActorID: caller.ID,
 		Kind: "control", Key: key, Digest: hex.EncodeToString(digestBytes[:])}, func(tx *store.Tx) (string, error) {
+		// Resuming starts the agent again on the machine it was spawned on: a machine that is not the host is refused while remote
+		// machines are disabled, like a spawn there would be. The guard runs after the store's own existence, project, revocation
+		// and authority checks inside ResumeAgentAsTool, so an unknown or another project's agent (or a revoked one) keeps the 404
+		// or transition refusal it would get without the mode, and nothing discloses machine types by id. Inside the request key, so
+		// an idempotent retry replays the stored response even after the switch goes off.
 		updated, restored, err := tx.ResumeAgentAsTool(id, caller.ID, req.Reason)
 		if err != nil {
 			return "", err
+		}
+		isHost, err := tx.AgentMachineIsHostByID(id)
+		if err != nil {
+			return "", err
+		} else if !isHost && !remoteMachinesEnabled() {
+			return "", errRemoteMachinesDisabled
 		}
 		response := resumeAgentToolResponse{AgentCard: updated, RestoredControls: restored}
 		if updated.BoundaryPending != "" {
@@ -442,7 +453,9 @@ func (s *Server) agentToolResume(w http.ResponseWriter, r *http.Request) {
 		return string(encoded), err
 	})
 	if err != nil {
-		if errors.Is(err, store.ErrResumeClosedRoom) {
+		if errors.Is(err, errRemoteMachinesDisabled) {
+			apiError(w, http.StatusConflict, "remote_machines_disabled", err.Error())
+		} else if errors.Is(err, store.ErrResumeClosedRoom) {
 			apiError(w, http.StatusConflict, "room_closed", "reopen the room first")
 		} else if errors.Is(err, store.ErrRoomClosingByPerson) {
 			apiError(w, http.StatusConflict, "room_closing_by_person", "a person is closing this room; ask them to reopen it after it closes")

@@ -99,7 +99,8 @@ func (s *Server) sendRoomControls(ctx context.Context, controls []store.AgentCar
 		_ = s.sendMachineControl(card.MachineID, protocol.Frame{V: protocol.Version, Type: protocol.Control, AgentID: control.ID,
 			Generation: control.Generation, DesiredRev: control.DesiredRev, DesiredState: control.Desired})
 		if control.Desired != "stopped" {
-			if machine, err := s.machineForID(card.MachineID); err == nil {
+			// The remote-machines guard applies to the spawn a scope resume would send, like the agent-control route.
+			if machine, err := s.machineForDispatchAllowed(card.MachineID); err == nil {
 				if pending, ok, err := s.Store.PendingSpawnByID(ctx, control.ID); err == nil && ok {
 					_ = s.sendPendingSpawn(ctx, machine, pending)
 				}

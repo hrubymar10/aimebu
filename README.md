@@ -90,7 +90,7 @@ contract](docs/contract.md), [the supervisor](docs/supervisor.md).
 | **Team flow** | How a project is staffed: leader and workers, leader and dispatcher, leader and advisor, or custom. Chosen in a setup wizard in the home room. |
 | **Agent** | A named AI participant with a role, a harness, a model and a native session. It has an identity and room memberships that outlive any single session. |
 | **Harness** | A coding-agent CLI on a machine (Claude Code, Codex, Pi, OpenCode, Mistral Vibe), native or in Docker. The owner adds them in Settings → Agents → Harnesses & models. |
-| **Machine / supervisor** | A host that runs harnesses. The server's own machine is there from the start; remote ones are paired and approved. |
+| **Machine / supervisor** | A host that runs harnesses. The server's own machine is there from the start; remote ones are paired and approved. Remote machines are disabled in v2.0 (experimental, back in v2.1) unless the server sets `AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1`. |
 | **Inbox** | Everything waiting for a person: questions, approvals, recovery decisions, usage alerts, held deliveries. |
 | **Handbook** | The lead's durable notes for a project (current state, backlog, conventions, gotchas, timeline), handed to each new lead session. |
 | **Memory** | Optional project facts, user profiles and shared notes that agents can save and recall; off until you enable it per project. |
@@ -224,6 +224,7 @@ people reach for most:
 | `AIMEBU_ALLOWED_HOSTS` | unset | Extra host names that sign-in and setup answer to (needed for a LAN name). |
 | `AIMEBU_OWNER_LOGIN` / `AIMEBU_OWNER_PASSWORD` | unset | Create the owner on first start, for headless installs. Otherwise the server prints a one-time setup link. |
 | `AIMEBU_EMBEDDED_SUPERVISOR` | stored host setting | Set to `0` to run without the local supervisor; `1` allows it to run only when the host machine is enabled. The local supervisor is a process of its own that keeps turns running while the server restarts; the old `AIMEBU_SUPERVISOR` switch is ignored. |
+| `AIMEBU_FORCE_ENABLE_REMOTE_MACHINES` | off | Set to `1` on the server to force-enable remote machines, which v2.0 disables: they are experimental and come back in v2.1. Without it, creating a pairing, redeeming it, approving a machine, and starting, switching, resuming or continuing agents on any non-host machine are refused with 409 `remote_machines_disabled`. |
 | `AIMEBU_SENTRY_DSN` | maintainers' | `off` disables error reporting; see [telemetry](docs/telemetry.md) for what is and is never sent. |
 | `AIMEBU_USAGES` | on | Set to `0` to stop reading harness credentials and polling usage. |
 | `AIMEBU_DEBUG_PPROF` | off | Set to `1` to serve Go's pprof handlers under `/api/debug/pprof/` (owner or admin session; see [the API guide](docs/api.md)). |

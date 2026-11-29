@@ -77,7 +77,13 @@ func (s *Server) scopeControl(w http.ResponseWriter, r *http.Request) {
 	digest := sha256.Sum256(request)
 	result, reused, err := s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: "user", ActorID: userID(r),
 		Kind: "scope_control", Key: key, Digest: hex.EncodeToString(digest[:])}, func(tx *store.Tx) (string, error) {
-		state, err := tx.ControlScope(kind, id, req.Action, userID(r), req.Rev)
+		state, err := tx.ControlScopeAllowed(kind, id, req.Action, userID(r), req.Rev, func(agentID, machineID string) bool {
+			isHost, err := tx.MachineIsHostByID(machineID)
+			if err != nil {
+				return false
+			}
+			return isHost || remoteMachinesEnabled()
+		})
 		if err != nil {
 			return "", err
 		}

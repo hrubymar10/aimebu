@@ -151,6 +151,10 @@ func (s *Server) spawnCatalog(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "machine_revoked", "machine revoked")
 		return
 	}
+	if err := requireMachineAllowed(selected); err != nil {
+		machineSelectionError(w, selected, err)
+		return
+	}
 	s.machineMu.Lock()
 	machine := s.machines[machineID]
 	s.machineMu.Unlock()
@@ -325,6 +329,9 @@ func (s *Server) selectedMachine(ctx context.Context, id, tool, variant string, 
 	if err != nil {
 		return nil, m, err
 	}
+	if err := requireMachineAllowed(m); err != nil {
+		return nil, m, err
+	}
 	if !m.Approved || m.RevokedAt.Valid {
 		return nil, m, ErrMachineUnavailable
 	}
@@ -397,6 +404,10 @@ func (s *Server) selectedMachineForProject(ctx context.Context, projectID, id, t
 func machineSelectionError(w http.ResponseWriter, m store.Machine, err error) {
 	if errors.Is(err, store.ErrMachineScope) {
 		apiError(w, 409, "machine_scope", err.Error())
+		return
+	}
+	if errors.Is(err, errRemoteMachinesDisabled) {
+		apiError(w, 409, "remote_machines_disabled", err.Error())
 		return
 	}
 	if errors.Is(err, errLauncherUnavailable) {
@@ -1376,7 +1387,20 @@ func (s *Server) ensureSpawnDelivery(w http.ResponseWriter, r *http.Request, car
 	if !needsSpawn {
 		return true
 	}
-	machine, err := s.machineForDispatch(pending.MachineID)
+	machine, err := s.machineForDispatchAllowed(pending.MachineID)
+	if errors.Is(err, errRemoteMachinesDisabled) {
+		// The spawn's machine is refused by the server's remote-machines mode: the agent stays stopped with the refusal
+		// as its exit evidence instead of a silent retry loop.
+		if err := s.Store.Tx(r.Context(), func(tx *store.Tx) error {
+			_, err := tx.SetAgentDesiredSystemStopped(pending.AgentID, "remote machines are disabled in v2.0 (they come back in v2.1)")
+			return err
+		}); err != nil {
+			fail(w, err)
+			return false
+		}
+		apiError(w, 409, "remote_machines_disabled", err.Error())
+		return false
+	}
 	if err != nil {
 		if errors.Is(err, ErrMachineUnavailable) {
 			apiError(w, 503, "machine_unavailable", "agent created but supervisor is disconnected; retry with the same key after it reconnects")
@@ -1575,13 +1599,23 @@ func (s *Server) agentControl(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if card.Desired == "stopped" {
+		// Starting (or resuming) an agent loads its machine: a machine that is not the host is refused while remote machines are disabled,
+		// and a stopped agent's folder is probed again on a remote machine before it comes back. Only the start into a running process is
+		// guarded: pause (desired not_accepting) and a stop keep working on a remote machine, so its agent can be wound down, and the
+		// automatic unpauses (recovery, boundary approval, switch) do not run this handler at all.
+		if req.Desired == "active" && card.Desired != "stopped" || card.Desired == "stopped" {
 			machine, err := s.Store.MachineByID(r.Context(), card.MachineID)
 			if err != nil {
 				fail(w, err)
 				return
 			}
-			if !machine.IsHost {
+			if req.Desired == "active" {
+				if err := requireMachineAllowed(machine); err != nil {
+					apiError(w, 409, "remote_machines_disabled", err.Error())
+					return
+				}
+			}
+			if card.Desired == "stopped" && !machine.IsHost {
 				path, err := s.Store.AgentCheckoutPath(r.Context(), id)
 				if err == nil {
 					var canonical string

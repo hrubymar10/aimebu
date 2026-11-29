@@ -128,7 +128,7 @@ func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, r
 		variant := launcherAlias(launcher.Name)
 		if _, _, err := s.selectedMachineForProject(ctx, projectID, launcher.MachineID, launcher.Tool, variant, choice.LauncherID); err != nil {
 			if errors.Is(err, ErrMachineUnavailable) || errors.Is(err, errLauncherUnavailable) ||
-				errors.Is(err, errDockerBindUnavailable) || errors.Is(err, sql.ErrNoRows) {
+				errors.Is(err, errDockerBindUnavailable) || errors.Is(err, errRemoteMachinesDisabled) || errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
 			return roleSpawnSelection{}, false, err

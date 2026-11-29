@@ -293,7 +293,8 @@ func (s *Server) decideRecovery(w http.ResponseWriter, r *http.Request) {
 			if card, cardErr := s.Store.AgentCardByID(r.Context(), agentID); cardErr == nil {
 				_ = s.sendMachineControl(card.MachineID, protocol.Frame{V: protocol.Version, Type: protocol.Control, AgentID: agentID, Generation: card.Generation,
 					DesiredRev: card.DesiredRev, DesiredState: card.Desired})
-				if machine, machineErr := s.machineForID(card.MachineID); machineErr == nil {
+				// The remote-machines guard applies to the spawn a boundary approval would send, like the agent-control route.
+				if machine, machineErr := s.machineForDispatchAllowed(card.MachineID); machineErr == nil {
 					if pending, ready, spawnErr := s.Store.PendingSpawnByID(r.Context(), agentID); spawnErr == nil && ready {
 						_ = s.sendPendingSpawn(r.Context(), machine, pending)
 					}

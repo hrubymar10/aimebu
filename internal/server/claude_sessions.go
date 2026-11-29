@@ -100,6 +100,10 @@ func (s *Server) claudeSessions(w http.ResponseWriter, r *http.Request) {
 		machineSelectionError(w, machine, err)
 		return
 	}
+	if err := requireMachineAllowed(machine); err != nil {
+		machineSelectionError(w, machine, err)
+		return
+	}
 	// A transcript title is what somebody typed to Claude: another machine's are read only once the owner has admitted that machine for the project (or
 	// by the owner or an admin, whose business the machine is: machineAdmitted lets them through).
 	if admitted, err := s.machineAdmitted(r.Context(), projectID, machine); err != nil {

@@ -371,8 +371,11 @@ Projects, rooms, people
   bulk-applied state/revision. The final Resume restores the shared state;
   a later individual control clears the holds rather than being overwritten.
 - **scope_control_failure**(scope_kind[room|project], scope_id, agent_id,
-  action[pause|stop], error, attempted_at) — persists per-agent failures so
-  the same scope action can retry after its gate has already changed.
+  action[pause|stop|resume], error, attempted_at) — persists per-agent failures
+  so the same scope action can retry after its gate has already changed; a
+  `resume` row records a scope resume's skip of an agent the server cannot
+  start (its machine is refused by policy), and it survives the resume's
+  failure cleanup until the agent can be started again.
 - **usage_limit**(scope_kind[project], scope_id, daily_cost_cap?,
   daily_turn_cap?, rev, cost_mode, turn_mode[inherit|custom|none]) — a
   project's daily limits (all its rooms together). Each of cost and turns is
@@ -765,6 +768,31 @@ Machines and workspace
   parseable release tag in its hello is older than the server's parseable
   release tag. A describe-style `-N-g<sha>` suffix counts as its tag, so a
   development build of the same tag is equal; an unknown build has no badge.
+  Remote machines are disabled in the v2.0 series (experimental; they come
+  back in v2.1): unless the server's environment sets
+  `AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1`, creating a pairing
+  (`POST /api/machine-pairings`), redeeming a token
+  (`POST /api/machine-pairings/redeem`) and approving a pending remote
+  machine (`POST /api/machines/{id}/approve`) are refused with 409
+  `remote_machines_disabled`, and so is starting, switching, resuming or
+  continuing an agent on any machine that is not the host — spawn, switch,
+  resume, Claude-session continue and team setup all go through the same
+  helper (`requireMachineAllowed`, internal/server/machine_remote_guard.go).
+  The enforcement boundary is the machine's connection: while the mode is
+  off, the server does not admit a remote supervisor's `hello` at all — it is
+  answered with an `remote_machines_disabled` error frame (whose message names
+  `AIMEBU_FORCE_ENABLE_REMOTE_MACHINES`) and the connection is closed, so no
+  frame of any kind (a spawn, a turn, a pending spawn, a resume) can reach a
+  remote machine from any path. The host machine is unaffected in both modes.
+  The per-request 409s are the user-facing messages for the same rule, not the
+  boundary. Already-paired remote machines stay listed; their supervisor is
+  disconnected at its hello, its agents do not run, and stop or pause do not
+  reach them while the mode is off. A scope resume
+  that would start an agent on a remote machine skips it as not runnable: the
+  skip is persisted with the agent's id, the scope keeps its hold on the agent,
+  and a retry posts no further change. `GET /api/machines` carries
+  `remote_machines_enabled` so the web can hide pairing and remote machine
+  choices.
 - **supervisor_instance**(machine_id, journal_id, build, environment,
   state[active|retiring|gone], first_seen_at, last_seen_at, gone_at?) — PK
   (machine_id, journal_id) (migration 140). A machine can run several

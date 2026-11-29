@@ -304,7 +304,7 @@ Example definitions for launchd and a systemd user unit are in [the release guid
 
 To update later: `git -C <clone> pull`, delete the cached `aimebu-*` binary in the clone, restart the service. See the README's [Update](README.md#update).
 
-For access from other machines, set `AIMEBU_BIND`, `AIMEBU_ALLOW` and, ideally, HTTPS: see [HTTPS setup](docs/tls.md). To run agents on another computer, pair a supervisor from Settings → Agents → Machines ([supervisor guide](docs/supervisor.md)).
+For access from other machines, set `AIMEBU_BIND`, `AIMEBU_ALLOW` and, ideally, HTTPS: see [HTTPS setup](docs/tls.md). To run agents on another computer, pair a supervisor from Settings → Agents → Machines ([supervisor guide](docs/supervisor.md)). Note that remote machines are disabled in the v2.0 series (experimental, back in v2.1): pairing is refused unless the server's environment sets `AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1`.
 
 ---
 

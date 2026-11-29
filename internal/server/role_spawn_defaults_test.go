@@ -471,6 +471,7 @@ func TestMatchingRoleDefaultInheritsOnlyOmittedMachine(t *testing.T) {
 }
 
 func TestSpawnInheritsMatchingRoleDefaultMachine(t *testing.T) {
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1") // this test pairs and uses a remote machine
 	f := newFixture(t)
 	f.seed()
 	var remote store.Machine
@@ -718,5 +719,99 @@ func TestLeadSpawnDeviationRequiresReason(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("deviation reason missing from room: %+v", messages)
+	}
+}
+
+// A role-default pool that names a launcher on a remote machine must not break the whole walk while remote
+// machines are disabled: the entry is skipped (ordered and random alike), and a spawn with machine_id omitted
+// still succeeds on the host. Regression for the role-default walk aborting on the disabled-machine refusal.
+func TestRoleDefaultPoolSkipsDisabledRemoteEntry(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	codex := f.harness(t, "codex", "native")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE machine_launcher SET enabled=1 WHERE id=?`, codex.ID); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var remote store.Machine
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		remote, err = tx.CreateMachine(store.Machine{Name: "remote-pool", KeyHash: "remote-key", Approved: true})
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,?,?)`,
+			f.project.ID, remote.ID, "/remote/project"); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO project_machine_allowed(project_id,machine_id,approved_by,approved_at)
+			SELECT ?,?,id,? FROM user WHERE login='owner'`, f.project.ID, remote.ID, "now")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	remoteLauncher, err := f.db.SaveLauncher(t.Context(), "owner", store.Launcher{
+		MachineID: remote.ID, Tool: "claude", Name: "native", Command: "claude", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostConn := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 8), done: make(chan struct{}), bound: map[string]int{},
+		capabilities: []protocol.CapabilityReport{{Tool: "codex", Environment: adapter.Environment{Variant: "native"}}}}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = hostConn
+	f.srv.machineMu.Unlock()
+	t.Cleanup(func() { close(hostConn.done) })
+	// The remote entry first, the host entry second: an ordered walk reaches the remote one on the first step.
+	setDefaults := func(mode string) {
+		t.Helper()
+		if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+			_, err := tx.Exec(`UPDATE role SET spawn_defaults_json=?,spawn_pick_mode=? WHERE role_key='worker'`,
+				`[{"launcher_id":"`+remoteLauncher.ID+`","model":"sonnet"},{"launcher_id":"`+codex.ID+`","model":"gpt-6-sol"}]`, mode)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Ordered: the walk skips the disabled remote entry and answers with the host entry.
+	setDefaults("in_turn")
+	item, ok, err := f.srv.nextRoleSpawnDefault(t.Context(), f.project.ID, "worker", "")
+	if err != nil || !ok || item.Choice.LauncherID != codex.ID {
+		t.Fatalf("ordered walk skipped nothing or answered wrongly: %+v %t %v", item, ok, err)
+	}
+	// Random: any order of the walk must answer with the host entry, never the disabled remote one.
+	setDefaults("randomly")
+	for i := 0; i < 6; i++ {
+		item, ok, err := f.srv.nextRoleSpawnDefault(t.Context(), f.project.ID, "worker", "")
+		if err != nil || !ok || item.Choice.LauncherID != codex.ID {
+			t.Fatalf("random walk picked a disabled remote entry or failed: %+v %t %v", item, ok, err)
+		}
+	}
+	// A spawn with machine_id omitted succeeds on the host instead of failing the walk.
+	request, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/rooms/"+f.room.ID+"/agents",
+		strings.NewReader(`{"role_key":"worker","tool":"codex","variant":"native","model":"gpt-6-sol"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-CSRF-Token", f.csrf)
+	request.Header.Set("Idempotency-Key", "spawn-skip-remote-default")
+	request.AddCookie(f.cookie)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card store.AgentCard
+	if err := json.Unmarshal(body, &card); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated || card.MachineID != f.machineID {
+		t.Fatalf("spawn with machine_id omitted = %d %+v body=%s", response.StatusCode, card, body)
 	}
 }

@@ -359,7 +359,9 @@ func TestSessionFoundFromTellsALinkedFolder(t *testing.T) {
 // On a machine that is not the host the project's folder is the one mapped for that machine; an id lookup scans no folder, and must still
 // say a session of the mapped folder is inside the project.
 func TestClaudeSessionsOnARemoteMachineClassifyByTheMappedFolder(t *testing.T) {
-	t.Parallel()
+	// This test uses a remote machine, which v2.0 disables by default; it stays sequential so the switch's
+	// cleanup cannot race another test that reads the default mode.
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1")
 	f := newFixture(t)
 	f.seed()
 	var remote store.Machine
@@ -400,7 +402,9 @@ func TestClaudeSessionsReportsWhatWasCutOrUnreadable(t *testing.T) {
 
 // An id lookup is for a machine where the project has a folder; without one there is nothing to say a session belongs to the project.
 func TestClaudeSessionLookupNeedsAFolderMappedOnTheMachine(t *testing.T) {
-	t.Parallel()
+	// This test uses a remote machine, which v2.0 disables by default; it stays sequential so the switch's
+	// cleanup cannot race another test that reads the default mode.
+	t.Setenv("AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "1")
 	f := newFixture(t)
 	f.seed()
 	var remote store.Machine

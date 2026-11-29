@@ -322,6 +322,7 @@ func (c *Client) Run(ctx context.Context) error {
 	telemetry.Go(ctx, func() { c.warmGuard(ctx) })
 	telemetry.Go(ctx, func() { c.pruneJournal(ctx) })
 	failures := 0
+	refusalsInARow := 0
 	var outageSince time.Time
 	outageReported := false
 	started := time.Now()
@@ -331,6 +332,18 @@ func (c *Client) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		// A policy refusal of the hello (remote machines disabled) gets its own
+		// exponential backoff, so a refused supervisor does not knock every
+		// second; the count resets when a hello is admitted (any connection that
+		// got past the hello clears it below via the healthy-connection reset).
+		if refusal, ok := err.(helloRefusalError); ok && refusal.code == "remote_machines_disabled" {
+			refusalsInARow++
+			if sleepErr := helloRefusalSleep(ctx, helloRefusalBackoff(refusalsInARow-1)); sleepErr != nil {
+				return nil
+			}
+			continue
+		}
+		refusalsInARow = 0
 		if c.retireRequested.Load() && !c.retireOwes() {
 			c.retired.Store(true)
 			return nil
@@ -448,6 +461,11 @@ func (c *Client) RunOnce(ctx context.Context) error {
 	ack, err := readFrame(ctx, conn)
 	if err != nil {
 		return err
+	}
+	if ack.Type == protocol.Error {
+		// The server refused the hello (for example remote machines disabled in
+		// v2.0): say what and why, so the supervisor's log names the switch.
+		return helloRefusalError{code: ack.Code, message: ack.Message}
 	}
 	if ack.V != protocol.Version || ack.Type != protocol.HelloAck {
 		return fmt.Errorf("expected hello_ack, got %q", ack.Type)
@@ -2257,6 +2275,43 @@ func (c *Client) reconnectDelay() time.Duration {
 		return c.ReconnectDelay
 	}
 	return time.Second
+}
+
+// helloRefusalError is the server's refusal of the hello by policy (its Error
+// frame), carrying the frame's code and message.
+type helloRefusalError struct{ code, message string }
+
+func (e helloRefusalError) Error() string { return "hello refused: " + e.code + ": " + e.message }
+
+// refusalBackoffCap is the longest wait between hello retries after the server
+// refused the connection by policy (remote machines disabled): 1 s doubling to
+// 60 s, so a refused supervisor does not knock every second for hours.
+const refusalBackoffCap = 60 * time.Second
+
+// helloRefusalBackoff is the wait before the next hello attempt after the
+// server refused it with code remote_machines_disabled: 1 s doubling to
+// refusalBackoffCap. attempt counts the refusals in a row (0-based for the
+// first). Any other error keeps the normal reconnect rules.
+func helloRefusalBackoff(attempt int) time.Duration {
+	delay := time.Second
+	for i := 0; i < attempt; i++ {
+		delay *= 2
+		if delay >= refusalBackoffCap {
+			return refusalBackoffCap
+		}
+	}
+	return delay
+}
+
+// helloRefusalSleep waits out the refusal backoff; a variable so tests can
+// inject a clock instead of real time.
+var helloRefusalSleep = func(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 // sweepAgentLogs removes agents' captured output that is older than its retention, or past the size cap, once at start and then daily.

@@ -149,7 +149,7 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 		}
 		d.sendMigrationControls(ctx, migrationControls)
 	}
-	switchControls, err := d.Server.Store.AdvanceAgentSwitches(ctx)
+	switchControls, err := d.Server.Store.AdvanceAgentSwitchesAllowed(ctx, d.Server.machineAllowedForDispatch)
 	if err != nil {
 		return 0, err
 	}
@@ -175,7 +175,8 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	for _, card := range clearControls {
-		if machine, err := d.Server.machineForDispatch(card.MachineID); err == nil {
+		// The remote-machines guard applies to the fresh process a context clear starts, like the agent-control route.
+		if machine, err := d.Server.machineForDispatchAllowed(card.MachineID); err == nil {
 			if pending, ok, err := d.Server.Store.PendingSpawnByID(ctx, card.ID); err == nil && ok {
 				if err := d.Server.sendPendingSpawn(ctx, machine, pending); err != nil {
 					log.Printf("context clear spawn %s: %v", card.ID, err)
@@ -394,7 +395,7 @@ func (d *Dispatcher) sendMigrationControls(ctx context.Context, cards []store.Ag
 			d.Server.sendRoomControls(ctx, []store.AgentCard{card})
 			continue
 		}
-		if machine, err := d.Server.machineForDispatch(card.MachineID); err == nil {
+		if machine, err := d.Server.machineForDispatchAllowed(card.MachineID); err == nil {
 			if pending, ok, err := d.Server.Store.PendingSpawnByID(ctx, card.ID); err == nil && ok {
 				if err := d.Server.sendPendingSpawn(ctx, machine, pending); err != nil {
 					log.Printf("team flow migration spawn %s: %v", card.ID, err)

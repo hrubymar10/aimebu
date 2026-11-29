@@ -194,6 +194,15 @@ func (tx *Tx) BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, mod
 // AdvanceAgentSwitches finishes clean turns before replacing their native
 // session. It is safe to repeat after a server restart.
 func (s *Store) AdvanceAgentSwitches(ctx context.Context) ([]AgentCard, error) {
+	return s.AdvanceAgentSwitchesAllowed(ctx, nil)
+}
+
+// AdvanceAgentSwitchesAllowed is AdvanceAgentSwitches with an optional server
+// policy predicate over the switch's target machine (nil allows everything),
+// called inside the advance transaction so it can read the store. A switch the
+// predicate refuses fails with a clear error naming the policy, and the agent
+// keeps its old tool, session and checkout: nothing moves.
+func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine func(tx *Tx, machineID string) bool) ([]AgentCard, error) {
 	controls := []AgentCard{}
 	err := s.Tx(ctx, func(tx *Tx) error {
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT agent_id,room_id,state,tool,variant,COALESCE(launcher_id,''),model,provider,COALESCE(machine_id,''),COALESCE(checkout_path,'') FROM agent_switch WHERE state IN ('draining','starting') AND NOT EXISTS(SELECT 1 FROM boundary_pending b JOIN inbox_item i ON i.id=b.inbox_id WHERE b.agent_id=agent_switch.agent_id AND i.state='open') ORDER BY requested_at,agent_id`)
@@ -304,6 +313,36 @@ func (s *Store) AdvanceAgentSwitches(ctx context.Context) ([]AgentCard, error) {
 					if path == "" {
 						path = currentPath
 					}
+				}
+				if allowedMachine != nil && !allowedMachine(tx, machineID) {
+					// The server's policy refuses this target (remote machines disabled in v2.0): fail the switch with the
+					// reason instead of moving the checkout or starting there, and restore the agent's desired state like
+					// the other failure branches do (a source paused for the switch goes back to not_accepting, not active).
+					resumeDesired, err := tx.switchResumeDesired(item.id)
+					if err != nil {
+						return err
+					}
+					if resumeDesired == "not_accepting" {
+						if _, err := tx.Exec(`UPDATE agent SET desired='not_accepting',desired_rev=desired_rev+1 WHERE id=?`, item.id); err != nil {
+							return err
+						}
+						if _, err := tx.AppendEvent(Event{Kind: "agent_control_requested", ProjectID: projectID, AgentID: item.id,
+							PayloadJSON: payloadJSON(map[string]string{"desired": "not_accepting", "actor_kind": "system", "actor_id": "agent_switch"})}); err != nil {
+							return err
+						}
+						if card, err := tx.agentCardByID(item.id); err != nil {
+							return err
+						} else {
+							controls = append(controls, card)
+						}
+					}
+					if _, err := tx.Exec(`UPDATE agent_switch SET state='failed',error=? WHERE agent_id=?`, "the target machine is refused by server policy (remote machines disabled)", item.id); err != nil {
+						return err
+					}
+					if _, err := tx.AppendEvent(Event{Kind: "agent_switch_failed", ProjectID: projectID, RoomID: item.roomID, AgentID: item.id, PayloadJSON: "{}"}); err != nil {
+						return err
+					}
+					continue
 				}
 				allowed, err := tx.boundaryAllowed(projectID, item.id, machineID, path)
 				if err != nil {
@@ -618,4 +657,25 @@ func (tx *Tx) switchResumeDesired(agentID string) (string, error) {
 		return "not_accepting", nil
 	}
 	return "active", nil
+}
+
+// AgentSwitchStateByID reports the persisted switch state of one agent (empty
+// when none), for the server's policy tests and the dispatcher's checks.
+func (tx *Tx) AgentSwitchStateByID(agentID string) (state, reason string, err error) {
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(state,''),COALESCE(error,'') FROM agent_switch WHERE agent_id=?`, agentID).Scan(&state, &reason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return state, reason, err
+}
+
+// MachineIsHostByID says whether a machine is the host machine (false for an
+// unknown one), for callers that hold the transaction.
+func (tx *Tx) MachineIsHostByID(machineID string) (bool, error) {
+	var isHost bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(is_host,0) FROM machine WHERE id=?`, machineID).Scan(&isHost)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return isHost, err
 }

@@ -35,6 +35,8 @@ func teamSetupError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "idempotency_conflict", "key was used for a different team setup")
 	case errors.Is(err, errMissingMachineFolder):
 		apiError(w, 409, "machine_folder_missing", "set this project's folder on the selected machine")
+	case errors.Is(err, errRemoteMachinesDisabled):
+		apiError(w, 409, "remote_machines_disabled", err.Error())
 	case errors.Is(err, errLauncherUnavailable):
 		apiError(w, 409, "launcher_unavailable", errLauncherUnavailable.Error())
 	case errors.Is(err, errDockerOnly):

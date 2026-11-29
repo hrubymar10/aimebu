@@ -98,6 +98,7 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &st.ViewerRole, &c.FinishedUnseen); err != nil {
 			return RoomAgentStates{}, err
 		}
+		c.MachineIsHost = st.MachineIsHost
 		if hasSwitch {
 			c.Switch = &sw
 		}

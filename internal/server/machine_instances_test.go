@@ -56,6 +56,9 @@ func remoteWithLostInstance(t *testing.T, f *fixture) (agent store.Agent, turn s
 func TestWritingOffARemoteInstanceByHand(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	// The machine becomes a remote one; registering it as the server's managed local supervisor keeps its hello
+	// admitted without touching the process-wide remote-machines switch (other tests read the default mode).
+	f.srv.SetLocalSupervisorID(f.machineID)
 	agent, turn := remoteWithLostInstance(t, f)
 	base := "/api/machines/" + f.machineID + "/instances"
 	gone := func(journal string) (int, goneAnswer) {
@@ -182,6 +185,9 @@ func TestWritingOffARemoteInstanceByHand(t *testing.T) {
 func TestWritingOffARecentlySeenInstanceIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	// The machine becomes a remote one; registering it as the server's managed local supervisor keeps its hello
+	// admitted without touching the process-wide remote-machines switch (other tests read the default mode).
+	f.srv.SetLocalSupervisorID(f.machineID)
 	agent, _ := remoteWithLostInstance(t, f)
 	path := "/api/machines/" + f.machineID + "/instances/journal-lost/gone"
 	post := func() (int, string) {
@@ -214,6 +220,9 @@ func TestWritingOffARecentlySeenInstanceIsRefused(t *testing.T) {
 // instance_recently_seen (the quiet check counts a disconnect as a sighting, F005/F006), and goes through after the quiet window.
 func TestWritingOffAnInstanceThatJustDisconnected(t *testing.T) {
 	f := newFixture(t)
+	// The machine becomes a remote one; registering it as the server's managed local supervisor keeps its hello
+	// admitted without touching the process-wide remote-machines switch (other tests read the default mode).
+	f.srv.SetLocalSupervisorID(f.machineID)
 	f.srv.Version = "matching"
 	agent, turn := remoteWithLostInstance(t, f)
 	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
@@ -272,6 +281,9 @@ func ageInstance(t *testing.T, f *fixture, journalID string) {
 func TestInstanceRoutesServeARevokedMachine(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	// The machine becomes a remote one; registering it as the server's managed local supervisor keeps its hello
+	// admitted without touching the process-wide remote-machines switch (other tests read the default mode).
+	f.srv.SetLocalSupervisorID(f.machineID)
 	remoteWithLostInstance(t, f)
 	if _, err := f.exec(`UPDATE machine SET revoked_at='2026-10-24T00:00:00Z' WHERE id=?`, f.machineID); err != nil {
 		t.Fatal(err)
