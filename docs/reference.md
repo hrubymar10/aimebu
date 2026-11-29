@@ -1230,6 +1230,16 @@ shows a short-lived, single-use pairing command to copy and run on that
 host. The same page lists pending, approved, and revoked machines; the owner
 approves a paired machine there or revokes an existing one. Each approved machine also has a stop icon that stops every agent running on it (after a confirmation); owner and admins use it, within the agents they may manage. The supervisor
 sends executable detection and versions for its configured harnesses.
+The owner or an admin can open Quiet hours on each machine and add, edit or
+remove schedules with day toggles, start/end times and positive core limits.
+There is one IANA zone per machine; the dialog uses the browser's zone when
+the first schedule is set and shows the next start and end in that zone. A
+window crossing midnight belongs to its start day; the lowest core limit
+wins when schedules overlap. An empty list turns quiet hours off. The machine
+row shows a clock icon with a tooltip naming the active schedule. If the supervisor has an
+explicit quiet-hours variable in its environment, the row and dialog show that
+the saved setting is overridden. The setting reaches new turns and long
+commands without restarting the supervisor.
 Settings → Agents → Harnesses & models (owner only) has a machine picker and that machine's harnesses.
 Closing Settings with unsaved form edits asks whether to Discard them or Keep editing.
 The harnesses are a list with the chosen one's detail beside it (above it on a phone): its summary

@@ -54,11 +54,12 @@ these variables in its environment:
 | `HARNESS_DOCKER_EXIT_MARKER` | an absolute path, in the container's spelling of the checkout, of a file the **command itself** writes its exit code to before it exits (aimebu's command line does that; the wrapper needs only to make sure the path resolves inside the mounted checkout). |
 | `HARNESS_DOCKER_TIMEOUT_SECONDS` | advisory only: aimebu kills the wrapper at this wall-clock time and the wrapper may use it as a backstop. |
 
-`HARNESS_DOCKER_FORWARD_ENV` is **not** set for a command. The wrapper must
-not forward any of the supervisor's environment into the container beyond what
-it forwards for a turn **minus** the agent key variables: a command has no
-`AIMEBU_AGENT_KEY` and no toolbox. It runs with the same rights the agent's
-own Bash has in that container, and nothing more.
+`HARNESS_DOCKER_FORWARD_ENV` names `AIMEBU_TEST_LOCK_QUIET` and
+`AIMEBU_TEST_LOCK_QUIET_TZ` when the supervisor has them. The wrapper passes
+those two variables into the container, where `scripts/test-lock.sh` applies
+the active core cap (`GOMAXPROCS` and `GOFLAGS=-p=N`). No agent key or toolbox
+is forwarded to a command. It runs with the same rights the agent's own Bash
+has in that container, and nothing more.
 
 ## What the wrapper does
 

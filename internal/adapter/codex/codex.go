@@ -202,6 +202,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	cmd.Env = adapter.AppendForwardEnv(adapter.LauncherEnv(cmd.Env, spec.LauncherEnvRefs), forwardNames...)
 	cmd.Env = append(cmd.Env, agentKey...)
+	cmd.Env = adapter.QuietEnv(cmd.Env, a.variant() == "docker")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

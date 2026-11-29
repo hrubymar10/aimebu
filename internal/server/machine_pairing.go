@@ -18,14 +18,20 @@ import (
 )
 
 type machineRow struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	IsHost          bool     `json:"is_host"`
-	ScopeMode       string   `json:"scope_mode"`
-	AllowedProjects []string `json:"allowed_project_ids"`
-	Disabled        bool     `json:"disabled"`
-	Approved        bool     `json:"approved"`
-	RevokedAt       string   `json:"revoked_at,omitempty"`
+	ID                  string                  `json:"id"`
+	Name                string                  `json:"name"`
+	IsHost              bool                    `json:"is_host"`
+	ScopeMode           string                  `json:"scope_mode"`
+	AllowedProjects     []string                `json:"allowed_project_ids"`
+	Disabled            bool                    `json:"disabled"`
+	QuietHours          store.MachineQuietHours `json:"quiet_hours"`
+	EffectiveQuietHours store.MachineQuietHours `json:"effective_quiet_hours"`
+	QuietWindowOverride bool                    `json:"quiet_window_override"`
+	QuietZoneOverride   bool                    `json:"quiet_zone_override"`
+	QuietWindowValue    string                  `json:"quiet_window_value,omitempty"`
+	QuietZoneValue      string                  `json:"quiet_zone_value,omitempty"`
+	Approved            bool                    `json:"approved"`
+	RevokedAt           string                  `json:"revoked_at,omitempty"`
 	// RedeemedFrom and KeyFingerprint are shown on a pending machine's approve dialog: the address the pairing was redeemed from and a
 	// short public form of the key's hash, which the redeemer's supervisor can print from the plaintext key, so the owner can tell the
 	// real redeemer from whoever got the token first. Set only while the machine is pending.
@@ -168,6 +174,16 @@ func (s *Server) machineRow(m store.Machine) machineRow {
 	row := machineRow{ID: m.ID, Name: m.Name, IsHost: m.IsHost, ScopeMode: m.ScopeMode, AllowedProjects: allowed, Disabled: m.Disabled, Approved: m.Approved, RevokedAt: m.RevokedAt.String,
 		LastSeen: m.LastSeen.String, SupervisorVersion: m.SupervisorVersion.String, ServerVersion: s.Version,
 		OlderBuild: buildversion.Older(m.SupervisorVersion.String, s.Version), Connected: connected}
+	if connected {
+		row.QuietWindowOverride = conn.quietWindowOverride
+		row.QuietZoneOverride = conn.quietZoneOverride
+		if conn.quietWindowOverride {
+			row.QuietWindowValue = conn.quietWindowValue
+		}
+		if conn.quietZoneOverride {
+			row.QuietZoneValue = conn.quietZoneValue
+		}
+	}
 	if !m.Approved && !m.RevokedAt.Valid {
 		row.RedeemedFrom = m.RedeemedFrom.String
 		row.KeyFingerprint = machineKeyFingerprint(m.KeyHash)
@@ -237,6 +253,22 @@ func (s *Server) machineList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		row := s.machineRow(m)
+		row.QuietHours, err = s.Store.MachineQuietHours(r.Context(), m.ID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		row.EffectiveQuietHours = row.QuietHours
+		if row.Connected {
+			s.machineMu.Lock()
+			conn := s.machines[m.ID]
+			if conn != nil {
+				if conn.quietZoneOverride {
+					row.EffectiveQuietHours.TimeZone = conn.quietZoneValue
+				}
+			}
+			s.machineMu.Unlock()
+		}
 		if !owner {
 			row.AllowedProjects = []string{}
 		}

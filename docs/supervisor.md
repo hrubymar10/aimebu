@@ -45,6 +45,30 @@ After 24 hours without
 a server connection and with no active turn or command, it exits by itself.
 Its output is in `supervisor/aimebu.log`.
 
+### Per-machine quiet hours
+
+Settings → Agents → Machines stores schedules with weekday sets, windows and
+core limits, plus one IANA time zone per machine. The supervisor receives the
+list when it connects
+and whenever it changes. New native and Docker agent turns and `run_command`
+jobs inherit `AIMEBU_TEST_LOCK_QUIET` and `AIMEBU_TEST_LOCK_QUIET_TZ` without
+a restart. An explicit variable in the supervisor's own launch environment
+takes precedence for that variable; the machine row and editor disclose it.
+An older supervisor receives no `quiet_hours_config` frame and must be
+upgraded to apply the setting.
+The environment string is a semicolon-separated list of
+`[days ]HH:MM-HH:MM[/cores]` entries. A bare window means every day and two
+cores; `Fri 22:00-06:00/4` remains active into Saturday morning. Overlap
+uses the lowest core limit. The lock script rejects malformed entries with
+exit 2, keeps one slot while any row is active, and parks exclusive runs
+until all windows end.
+The single daily, two-core schedule uses the legacy `HH:MM-HH:MM` form so
+an older checkout can still run its lock script. Weekday subsets, custom
+core limits and multiple rows require a checkout with the current script.
+For Docker `run_command`, the launcher forwards both quiet-hours variables
+into the container; the lock script there applies `GOMAXPROCS` and the
+`GOFLAGS` parallel-build cap inside the active window.
+
 ### Shutdown and the drain
 
 A SIGTERM ends a supervisor the same way whether it is local or remote: it
@@ -1468,7 +1492,7 @@ the checkout, and a symlink in it resolves inside the container, against the
 container's own filesystem, so it can reach nothing the agent's own container
 could not), with
 the same rights that agent's own Bash has there and nothing more: none of the
-agent's keys is in its environment. A native command's environment is an allowlist (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, every `LC_*`, `TERM`, `COLORTERM`, `TMPDIR`, `TZ`, the proxy variables in both cases, `SSL_CERT_FILE`/`SSL_CERT_DIR`, `DOCKER_HOST`/`DOCKER_CONTEXT`/`DOCKER_TLS_VERIFY`/`DOCKER_CERT_PATH`, `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOFLAGS`, `GOTOOLCHAIN`, `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GONOPROXY`, `SSH_AUTH_SOCK`, and `XDG_CONFIG_HOME`/`XDG_CACHE_HOME`/`XDG_DATA_HOME`/`XDG_RUNTIME_DIR`), not the supervisor's own; `AIMEBU_COMMAND_ENV_PASS=NAME1,NAME2` in the supervisor's environment adds names, except one that says it holds a secret (`*_KEY`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*CREDENTIAL*`), which is refused with a warning in the supervisor's log: provider keys, the owner's bootstrap variables and other secrets of the supervisor's process are not passed. The server clears `AIMEBU_OWNER_LOGIN` and `AIMEBU_OWNER_PASSWORD` from its own environment once it has read them, and does not pass them to the supervisor it starts. A job log is read back (`command_log`, the wake note) only when it is a regular file directly in `<checkout>/.aimebu/commands`, with neither that folder, `.aimebu`, nor the file a symlink. It is not a turn: no turn row, no usage,
+agent's keys is in its environment. A native command's environment is an allowlist (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, every `LC_*`, `TERM`, `COLORTERM`, `TMPDIR`, `TZ`, the proxy variables in both cases, `SSL_CERT_FILE`/`SSL_CERT_DIR`, `DOCKER_HOST`/`DOCKER_CONTEXT`/`DOCKER_TLS_VERIFY`/`DOCKER_CERT_PATH`, `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOFLAGS`, `GOTOOLCHAIN`, `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GONOPROXY`, `SSH_AUTH_SOCK`, `AIMEBU_TEST_LOCK_QUIET`, `AIMEBU_TEST_LOCK_QUIET_TZ`, and `XDG_CONFIG_HOME`/`XDG_CACHE_HOME`/`XDG_DATA_HOME`/`XDG_RUNTIME_DIR`), not the supervisor's own; `AIMEBU_COMMAND_ENV_PASS=NAME1,NAME2` in the supervisor's environment adds names, except one that says it holds a secret (`*_KEY`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*CREDENTIAL*`), which is refused with a warning in the supervisor's log: provider keys, the owner's bootstrap variables and other secrets of the supervisor's process are not passed. The server clears `AIMEBU_OWNER_LOGIN` and `AIMEBU_OWNER_PASSWORD` from its own environment once it has read them, and does not pass them to the supervisor it starts. A job log is read back (`command_log`, the wake note) only when it is a regular file directly in `<checkout>/.aimebu/commands`, with neither that folder, `.aimebu`, nor the file a symlink. It is not a turn: no turn row, no usage,
 and the turn limits do not apply to it.
 
 - **Where it runs.** On the machine, for an agent on a native launcher. A

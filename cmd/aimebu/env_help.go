@@ -93,6 +93,12 @@ var environment = []envVar{
 	{[]string{"AIMEBU_COMMAND_ENV_PASS"}, []string{
 		"Supervisor: comma-separated names of extra environment variables a native run_command may inherit (it gets a",
 		"fixed allowlist otherwise); a name that says it holds a secret (" + strings.Join(secretpattern.SecretNamePatterns(), ", ") + ") is refused"}},
+	{[]string{"AIMEBU_TEST_LOCK_QUIET", "AIMEBU_TEST_LOCK_QUIET_TZ"}, []string{
+		"Supervisor: semicolon-separated [days ]HH:MM-HH:MM[/cores] schedules and one IANA time zone;",
+		"days are Mon-Sun names, comma sets or inclusive ranges (default every day), cores default to 2;",
+		"crossing windows belong to their start day and overlapping windows use the lowest core limit;",
+		"each overrides its per-machine setting in Settings -> Agents -> Machines.",
+		"New agent turns and run_command jobs receive the effective values."}},
 	{[]string{"AIMEBU_TURN_IDLE", "AIMEBU_TURN_MAX"}, []string{
 		"Supervisor stall deadlines per turn: silence with no tool running (default",
 		"30m) and the wall-clock cap (default 90m) (Go durations, 0 disables)"}},

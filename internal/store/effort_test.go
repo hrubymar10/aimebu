@@ -166,7 +166,7 @@ func TestEffortMigrationMarksOlderTurnsUnknown(t *testing.T) {
 		`ALTER TABLE turn DROP COLUMN effort_effective`,
 		`ALTER TABLE turn DROP COLUMN effort_source`,
 		`ALTER TABLE turn DROP COLUMN effort_provider_value`,
-		`DELETE FROM schema_version WHERE version=156`,
+		`DELETE FROM schema_version WHERE version>=156`,
 	} {
 		if _, err := s.db.Exec(statement); err != nil {
 			t.Fatal(err)

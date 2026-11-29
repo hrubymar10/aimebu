@@ -2,6 +2,7 @@ import { batch, signal } from '../../ui.js';
 import { request, rights } from '../../api.js';
 import { confirmDialog } from '../../dialogs.js';
 import { approveWarning, writeOffWarning } from './model.js';
+import { DAYS } from './quiet-hours.js';
 
 const COPIED_MS = 2000;
 
@@ -26,6 +27,13 @@ export class MachinesStore {
     this.scopeSelected = signal([]);
     this.scopeDisabled = signal(false);
     this.scopeBusy = signal(false);
+    this.quietMachine = signal(null);
+    this.quietSchedules = signal([]);
+    this.quietZone = signal('');
+    this.quietBusy = signal(false);
+    this.quietError = signal('');
+    this.now = signal(new Date());
+    this.clock = setInterval(() => { if (this.alive) this.now.value = new Date(); }, 60000);
     this.alive = true;
     this.generation = 0;
     this.copiedTimer = 0;
@@ -57,6 +65,41 @@ export class MachinesStore {
       const users = await request('/api/users');
       if (this.alive && this.scopeMachine.value === machine.id) this.scopeProjects.value = users.projects || [];
     } catch (failure) { if (this.alive) this.error.value = failure.message; }
+  }
+
+  openQuiet(machine) {
+    this.quietMachine.value = machine;
+    this.quietSchedules.value = (machine.quiet_hours?.schedules || []).map(row => ({ ...row, days: [...(row.days || [])] }));
+    this.quietZone.value = machine.quiet_hours?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    this.quietError.value = '';
+  }
+
+  closeQuiet() { this.quietMachine.value = null; }
+
+  addQuiet() { this.quietSchedules.value = [...this.quietSchedules.value, { days: [...DAYS], window: '22:00-09:00', cores: 2 }]; }
+  removeQuiet(index) { this.quietSchedules.value = this.quietSchedules.value.filter((_, at) => at !== index); }
+  updateQuiet(index, changes) { this.quietSchedules.value = this.quietSchedules.value.map((row, at) => at === index ? { ...row, ...changes } : row); }
+  updateQuietTime(index, part, value) {
+    const row = this.quietSchedules.value[index];
+    const window = row.window.split('-');
+    window[part] = value;
+    this.updateQuiet(index, { window: window.join('-') });
+  }
+  toggleQuietDay(index, day, checked) {
+    const row = this.quietSchedules.value[index];
+    this.updateQuiet(index, { days: checked ? [...row.days, day] : row.days.filter(item => item !== day) });
+  }
+
+  async saveQuiet() {
+    const machine = this.quietMachine.value;
+    if (!machine) return;
+    this.quietBusy.value = true;
+    this.quietError.value = '';
+    try {
+      await request(`/api/machines/${encodeURIComponent(machine.id)}/quiet-hours`, { method: 'PUT', body: { schedules: this.quietSchedules.value, time_zone: this.quietZone.value } });
+      if (this.alive) { this.closeQuiet(); await this.load(); this.note.value = 'Quiet hours saved.'; }
+    } catch (failure) { if (this.alive) this.quietError.value = failure.message; }
+    finally { if (this.alive) this.quietBusy.value = false; }
   }
 
   toggleProject(id, checked) {
@@ -169,5 +212,5 @@ export class MachinesStore {
     }
   }
 
-  destroy() { this.alive = false; this.generation++; clearTimeout(this.copiedTimer); }
+  destroy() { this.alive = false; this.generation++; clearTimeout(this.copiedTimer); clearInterval(this.clock); }
 }

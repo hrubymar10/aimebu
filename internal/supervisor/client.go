@@ -69,6 +69,10 @@ type Client struct {
 	// OnTelemetry takes the server's telemetry settings (in hello_ack, and again whenever they change). Nil means this supervisor does not take them: it
 	// then does not announce the capability.
 	OnTelemetry             func(protocol.TelemetrySettings)
+	quietWindowOriginal     string
+	quietWindowExplicit     bool
+	quietZoneOriginal       string
+	quietZoneExplicit       bool
 	HTTPClient              *http.Client
 	SupervisorVersion       string
 	EnvironmentFingerprint  string
@@ -209,6 +213,8 @@ type Client struct {
 
 func NewClient(machineID, machineKey, serverURL string, journal *Journal, implementation adapter.Adapter) *Client {
 	client := &Client{MachineID: machineID, MachineKey: machineKey, ServerURL: serverURL, HTTPClient: tlsclient.NewHTTPClient(0), SupervisorVersion: "aimebu-v2", Journal: journal, Adapter: implementation, PingInterval: 15 * time.Second, ReconnectDelay: time.Second, launcherReprobeInterval: time.Minute, desired: make(map[string]protocol.DesiredAgent), active: make(map[string]string), running: make(map[string]adapter.Turn), unrecordedExits: make(map[string]unrecordedExit), unrecordedStop: make(chan struct{}), commands: newCommandRunner()}
+	client.quietWindowOriginal, client.quietWindowExplicit = os.LookupEnv("AIMEBU_TEST_LOCK_QUIET")
+	client.quietZoneOriginal, client.quietZoneExplicit = os.LookupEnv("AIMEBU_TEST_LOCK_QUIET_TZ")
 	if journal != nil {
 		client.recordExit = journal.RecordExitInfo
 	}
@@ -437,7 +443,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
-	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsLaunchers: true, SupportsProviders: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsHandoffOutcome: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsLaunchers: true, SupportsProviders: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsHandoffOutcome: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
 		return err
 	}
 	ack, err := readFrame(ctx, conn)
@@ -489,6 +495,9 @@ func (c *Client) RunOnce(ctx context.Context) error {
 	}
 	if ack.Telemetry != nil && c.OnTelemetry != nil {
 		c.OnTelemetry(*ack.Telemetry)
+	}
+	if ack.QuietHours != nil {
+		c.applyQuietHours(*ack.QuietHours)
 	}
 	c.refreshCapabilities()
 	if len(ack.LauncherDefinitions) > 0 {
@@ -905,6 +914,10 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		case protocol.TelemetryConfig:
 			if frame.Telemetry != nil && c.OnTelemetry != nil {
 				c.OnTelemetry(*frame.Telemetry)
+			}
+		case protocol.QuietHoursConfig:
+			if frame.QuietHours != nil {
+				c.applyQuietHours(*frame.QuietHours)
 			}
 		case protocol.Deliver:
 			if delivery := frame.Delivery(); c.keepAliveBusy(delivery.AgentID) || c.warmStuck(delivery.AgentID) {

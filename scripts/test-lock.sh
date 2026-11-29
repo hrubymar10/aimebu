@@ -19,8 +19,10 @@
 #   - with AIMEBU_TEST_LOCK_PRIORITY=1 the ticket is named so that it sorts before every normal ticket: the caller queues ahead of the normal
 #     waiters (never ahead of the current holders, which it cannot preempt), and priority callers stay first come first served among
 #     themselves. It is for release gates only, and the wait line says "priority lane";
-#   - AIMEBU_TEST_LOCK_QUIET=22:00-09:00 turns on quiet hours, checked in AIMEBU_TEST_LOCK_QUIET_TZ (default the local zone): inside the
-#     window one slot at a time and each child is capped at two cores (GOMAXPROCS=2, and -p=2 for go test through GOFLAGS, which non-go
+#   - AIMEBU_TEST_LOCK_QUIET='22:00-09:00;Mon-Fri 09:00-18:00/4' lists semicolon-separated schedules. Each is [days ]HH:MM-HH:MM[/cores]:
+#     days are Mon-Sun names, comma sets or inclusive ranges; omitted days mean every day and omitted cores mean 2. A crossing window
+#     belongs to the weekday when it starts. In AIMEBU_TEST_LOCK_QUIET_TZ (default the local zone), inside any active window the
+#     lock holds one slot and each child is capped at the lowest active core limit (GOMAXPROCS and -p through GOFLAGS, which non-go
 #     commands ignore), while an --exclusive run needs every core and so waits for the window to end, saying so on every report. The
 #     window is re-read on every poll, so waiting goes back to the normal slot count the moment it is over;
 #   - while it waits it prints on arrival, when its position or the holders change, and every AIMEBU_TEST_LOCK_REPORT seconds otherwise;
@@ -37,8 +39,8 @@
 #        AIMEBU_TEST_LOCK_REPORT (seconds between reports, default 60),
 #        AIMEBU_TEST_LOCK_WARN (seconds of waiting before the one-line run_command warning, default 600),
 #        AIMEBU_TEST_LOCK_PRIORITY (1 = queue ahead of normal waiters; release gates only, default unset),
-#        AIMEBU_TEST_LOCK_QUIET (quiet hours, HH:MM-HH:MM, default off), AIMEBU_TEST_LOCK_QUIET_TZ (the window's zone, default the local one),
-#        AIMEBU_TEST_LOCK_NOW (test-only: the HH:MM the window is checked against, or a file to read the HH:MM from, so a test can move the clock)
+#        AIMEBU_TEST_LOCK_QUIET (semicolon-separated [days ]HH:MM-HH:MM[/cores], default off), AIMEBU_TEST_LOCK_QUIET_TZ (IANA zone, default local),
+#        AIMEBU_TEST_LOCK_NOW (test-only: HH:MM for today's weekday, or 'Tue 23:30', or a file holding either value)
 set -u
 mode=slot
 if [ "${1:-}" = --exclusive ]; then mode=excl; shift; fi
@@ -65,12 +67,11 @@ SLOTDIR=$QUEUE/slots
 POLL=${AIMEBU_TEST_LOCK_POLL:-1}
 REPORT=${AIMEBU_TEST_LOCK_REPORT:-60}
 WARN=${AIMEBU_TEST_LOCK_WARN:-600}
-# Quiet hours: AIMEBU_TEST_LOCK_QUIET=HH:MM-HH:MM, checked in AIMEBU_TEST_LOCK_QUIET_TZ (default the local zone). The window is parsed once,
-# here: a malformed window is a usage error, like a bad slot count. A window whose start equals its end is no quiet at all.
+# Parse schedules once. A malformed entry is a usage error. Equal endpoints disable only that entry.
 Q_SPEC=${AIMEBU_TEST_LOCK_QUIET:-}
 Q_TZ=${AIMEBU_TEST_LOCK_QUIET_TZ:-}
-qs=
-qe=
+q_rows=
+quiet_error() { echo "test-lock: AIMEBU_TEST_LOCK_QUIET has a malformed entry: '$1'" >&2; exit 2; }
 # hhmm_min HH:MM prints the minutes since midnight; a malformed value is a usage error. The case patterns bound the hour at 23 and the
 # minute at 59, and a leading zero is stripped, so the arithmetic never sees one (a leading 0 is octal to some shells).
 hhmm_min() {
@@ -84,13 +85,50 @@ hhmm_min() {
 	case $_m in 0[0-9]) _m=${_m#0} ;; esac
 	echo $((_h * 60 + _m))
 }
+day_index() {
+	case $1 in Mon) echo 1;; Tue) echo 2;; Wed) echo 3;; Thu) echo 4;; Fri) echo 5;; Sat) echo 6;; Sun) echo 7;; *) return 1;; esac
+}
+day_bits() {
+	[ -n "$1" ] || { echo 127; return; }
+	bits=0
+	remaining=$1
+	while :; do
+		item=${remaining%%,*}
+		[ -n "$item" ] || return 1
+		case $item in *-*)
+			first=${item%%-*}; last=${item#*-}
+			[ "$last" = "${last#*-}" ] || return 1
+			a=$(day_index "$first") || return 1
+			b=$(day_index "$last") || return 1
+			[ "$a" -le "$b" ] || return 1
+			while [ "$a" -le "$b" ]; do bits=$((bits | (1 << (a - 1)))); a=$((a + 1)); done ;;
+		*) a=$(day_index "$item") || return 1; bits=$((bits | (1 << (a - 1)))) ;;
+		esac
+		[ "$remaining" != "$item" ] || break
+		remaining=${remaining#*,}
+	done
+	echo "$bits"
+}
 if [ -n "$Q_SPEC" ]; then
-	case $Q_SPEC in *-*) ;; *)
-		echo "test-lock: AIMEBU_TEST_LOCK_QUIET must be HH:MM-HH:MM, not '$Q_SPEC'" >&2
-		exit 2 ;;
-	esac
-	qs=$(hhmm_min "${Q_SPEC%%-*}") || exit $?
-	qe=$(hhmm_min "${Q_SPEC#*-}") || exit $?
+	remaining=$Q_SPEC
+	while :; do
+		entry=${remaining%%;*}
+		[ -n "$entry" ] || quiet_error "$entry"
+		case $entry in *' '*) days=${entry%% *}; window=${entry#* }; [ -n "$window" ] && [ "$window" = "${window#* }" ] || quiet_error "$entry" ;; *) days=; window=$entry ;; esac
+		case $window in */*) limit=${window#*/}; window=${window%%/*}; [ "$limit" = "${limit#*/}" ] || quiet_error "$entry" ;; *) limit=2 ;; esac
+		case $limit in ''|*[!0-9]*) quiet_error "$entry" ;; esac
+		[ "$limit" -ge 1 ] 2>/dev/null || quiet_error "$entry"
+		case $window in *-*) ;; *) quiet_error "$entry" ;; esac
+		start=${window%%-*}; end=${window#*-}
+		[ "$end" = "${end#*-}" ] || quiet_error "$entry"
+		qs=$(hhmm_min "$start") || exit $?
+		qe=$(hhmm_min "$end") || exit $?
+		mask=$(day_bits "$days") || quiet_error "$entry"
+		q_rows="${q_rows}${mask}|${qs}|${qe}|${limit}
+"
+		[ "$remaining" != "$entry" ] || break
+		remaining=${remaining#*;}
+	done
 fi
 mkdir -p "$QUEUE" "$SLOTDIR" || exit 1
 chmod 1777 "$QUEUE" "$SLOTDIR" 2>/dev/null || true
@@ -115,37 +153,42 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # unowned FILE: true when nobody holds a flock on FILE, that is, whoever made it is gone.
 unowned() { flock -n "$1" true 2>/dev/null; }
 
-# quiet_check sets quiet_on (non-empty) while the quiet window holds at this moment. The clock comes from AIMEBU_TEST_LOCK_NOW when it is
-# set (a test-only injected clock: a plain HH:MM, or a file to read the HH:MM from, so a test can move the clock while a waiter waits),
-# else from the real clock in the window's zone. It is re-read on every poll, so a window that ends while a waiter waits releases it.
+# quiet_check finds the lowest core limit among active schedules. The test clock
+# can supply a weekday and time, or just a time with today's weekday.
 quiet_check() {
 	quiet_on=
+	quiet_core=
 	[ -n "$Q_SPEC" ] || return 0
 	if [ -n "${AIMEBU_TEST_LOCK_NOW:-}" ]; then
 		case $AIMEBU_TEST_LOCK_NOW in
-		*/*) t=$(sed -n 's/^\([0-9][0-9]:[0-9][0-9]\).*/\1/p' "$AIMEBU_TEST_LOCK_NOW" 2>/dev/null | head -n 1) ;;
+		*/*) t=$(sed -n '1p' "$AIMEBU_TEST_LOCK_NOW" 2>/dev/null) ;;
 		*) t=$AIMEBU_TEST_LOCK_NOW ;;
 		esac
 	elif [ -n "$Q_TZ" ]; then
-		t=$(TZ=$Q_TZ date +%H:%M)
+		t=$(TZ=$Q_TZ date '+%u %H:%M')
 	else
-		t=$(date +%H:%M)
+		t=$(date '+%u %H:%M')
 	fi
-	case $t in [0-9]:[0-5][0-9]|[0-1][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;; *)
-		echo "test-lock: AIMEBU_TEST_LOCK_NOW must be HH:MM or a file holding HH:MM, not '$AIMEBU_TEST_LOCK_NOW'" >&2
-		exit 2 ;;
+	case $t in *' '*) weekday=${t%% *}; t=${t#* } ;; *)
+		if [ -n "$Q_TZ" ]; then weekday=$(TZ=$Q_TZ date +%u); else weekday=$(date +%u); fi ;;
 	esac
-	_h=${t%%:*}
-	_m=${t#*:}
-	case $_h in 0[0-9]) _h=${_h#0} ;; esac
-	case $_m in 0[0-9]) _m=${_m#0} ;; esac
-	_n=$((_h * 60 + _m))
-	[ "$qs" -eq "$qe" ] && return 0
-	if [ "$qs" -lt "$qe" ]; then
-		[ "$_n" -ge "$qs" ] && [ "$_n" -lt "$qe" ] && quiet_on=1
-	elif [ "$_n" -ge "$qs" ] || [ "$_n" -lt "$qe" ]; then
-		quiet_on=1
-	fi
+	case $weekday in 1|2|3|4|5|6|7) ;; *) weekday=$(day_index "$weekday") || { echo "test-lock: invalid test clock weekday" >&2; exit 2; } ;; esac
+	_n=$(hhmm_min "$t") || exit $?
+	previous=$((weekday - 1)); [ "$previous" -gt 0 ] || previous=7
+	while IFS='|' read -r mask qs qe limit; do
+		[ -n "$mask" ] || continue
+		[ "$qs" -eq "$qe" ] && continue
+		active=
+		if [ "$qs" -lt "$qe" ]; then
+			[ $((mask & (1 << (weekday - 1)))) -ne 0 ] && [ "$_n" -ge "$qs" ] && [ "$_n" -lt "$qe" ] && active=1
+		else
+			[ $((mask & (1 << (weekday - 1)))) -ne 0 ] && [ "$_n" -ge "$qs" ] && active=1
+			[ $((mask & (1 << (previous - 1)))) -ne 0 ] && [ "$_n" -lt "$qe" ] && active=1
+		fi
+		if [ -n "$active" ] && { [ -z "$quiet_core" ] || [ "$limit" -lt "$quiet_core" ]; }; then quiet_core=$limit; quiet_on=1; fi
+	done <<EOF
+$q_rows
+EOF
 	return 0
 }
 
@@ -335,12 +378,12 @@ if [ "$mode" = excl ]; then
 	mv -f "$HOLDER.$id" "$HOLDER"
 fi
 if [ "$mode" = slot ]; then export AIMEBU_TEST_LOCK_HELD=slot; fi
-# A run that starts inside quiet hours gets one line saying why, then the cap: GOMAXPROCS=2 for every command, and -p=2 for go test through
-# GOFLAGS, which non-go commands ignore. A caller's own GOFLAGS is kept after it, so their own -p= would win as the later flag.
+# A run that starts inside quiet hours gets one line saying why, then the
+# lowest active core cap. The final -p flag wins over an earlier GOFLAGS -p.
 if [ -n "$quiet_on" ]; then
-	echo "test-lock: quiet hours ($Q_SPEC${Q_TZ:+, $Q_TZ}) are on: one slot at a time, and this run is capped at two cores (GOMAXPROCS=2, -p=2 for go test through GOFLAGS)" >&2
-	export GOMAXPROCS=2
-	case ${GOFLAGS:-} in *-p=*) ;; *) export GOFLAGS="-p=2${GOFLAGS:+ $GOFLAGS}" ;; esac
+	echo "test-lock: quiet hours ($Q_SPEC${Q_TZ:+, $Q_TZ}) are on: one slot at a time, and this run is capped at $quiet_core cores (GOMAXPROCS=$quiet_core, -p=$quiet_core for go test through GOFLAGS)" >&2
+	export GOMAXPROCS=$quiet_core
+	export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=$quiet_core"
 fi
 "$@"
 exit $?

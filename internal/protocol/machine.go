@@ -5,6 +5,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/quiet"
 )
 
 const Version = 2
@@ -73,6 +74,7 @@ const (
 	SessionScan         = "session_scan"
 	SessionScanResult   = "session_scan_result"
 	TelemetryConfig     = "telemetry_config"
+	QuietHoursConfig    = "quiet_hours_config"
 	// TurnInterrupt asks a supervisor to cut one running turn without stopping its agent (Frame.AgentID, Generation, TurnID, Reason), and
 	// TurnInterruptResult is its answer (the same ReqID): Result "ok" once the turn was told to end, "not_running" when the supervisor runs no
 	// such turn (it ended, or never started here), "unsupported_mode" for a turn that is not an ordinary one. The turn's end still arrives
@@ -132,6 +134,8 @@ type TelemetrySettings struct {
 	Environment      string  `json:"environment,omitempty"`
 	TracesSampleRate float64 `json:"traces_sample_rate,omitempty"`
 }
+
+type QuietHoursSettings = quiet.Settings
 
 // AgentKeyGrant is a fresh key for one agent. It is in a frame to the supervisor that runs the agent and nowhere else.
 type AgentKeyGrant struct {
@@ -207,7 +211,12 @@ type Frame struct {
 	SupportsAttachmentSave bool `json:"supports_attachment_save,omitempty"`
 	// SupportsTelemetryConfig says the supervisor takes the server's telemetry settings (a telemetry_config frame, and Telemetry in hello_ack). One that
 	// does not never gets the frame, whose type an older supervisor does not know.
-	SupportsTelemetryConfig bool `json:"supports_telemetry_config,omitempty"`
+	SupportsTelemetryConfig  bool   `json:"supports_telemetry_config,omitempty"`
+	SupportsQuietHoursConfig bool   `json:"supports_quiet_hours_config,omitempty"`
+	QuietWindowOverride      bool   `json:"quiet_window_override,omitempty"`
+	QuietZoneOverride        bool   `json:"quiet_zone_override,omitempty"`
+	QuietWindowValue         string `json:"quiet_window_value,omitempty"`
+	QuietZoneValue           string `json:"quiet_zone_value,omitempty"`
 	// SupportsAgentKeys says the supervisor keeps each agent's key in memory only, tells the server which keys it holds (HeldKeys) and takes new
 	// ones in hello_ack (AgentKeys). The server grants keys only to a supervisor that says so; an older one keeps its keys on disk.
 	SupportsAgentKeys bool `json:"supports_agent_keys,omitempty"`
@@ -234,6 +243,7 @@ type Frame struct {
 	AgentKeys []AgentKeyGrant `json:"agent_keys,omitempty"`
 	// Telemetry is the effective telemetry configuration of the server, in hello_ack and in a telemetry_config frame.
 	Telemetry           *TelemetrySettings   `json:"telemetry,omitempty"`
+	QuietHours          *QuietHoursSettings  `json:"quiet_hours,omitempty"`
 	Capabilities        []CapabilityReport   `json:"capabilities,omitempty"`
 	Harnesses           []HarnessRow         `json:"harnesses,omitempty"`
 	HarnessSettings     []HarnessSetting     `json:"harness_settings,omitempty"`

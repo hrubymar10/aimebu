@@ -54,14 +54,25 @@ and anything that needs every core — take the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free.
 Run `make test-full`, `make gate` and `make test-ui` directly: they take the lock
 themselves and must not be wrapped in `scripts/test-lock.sh`.
-Quiet hours: when `AIMEBU_TEST_LOCK_QUIET` is set to an `HH:MM-HH:MM` window
-(checked in `AIMEBU_TEST_LOCK_QUIET_TZ`, default the local zone), the lock
-holds one command at a time inside the window and caps each child at two
-cores (`GOMAXPROCS=2`, and `-p=2` for go test through `GOFLAGS`, which
+Quiet hours: `AIMEBU_TEST_LOCK_QUIET` accepts semicolon-separated schedules
+`[days ]HH:MM-HH:MM[/cores]`, for example
+`22:00-09:00;Mon-Fri 09:00-18:00/4`. Days are names, comma sets or inclusive
+ranges; omitted days mean every day and omitted cores mean 2. A crossing
+window belongs to the day it starts. The zone is `AIMEBU_TEST_LOCK_QUIET_TZ`
+(default the local zone). The lock holds one command at a time inside any
+active window and caps each child at the lowest active core limit
+(`GOMAXPROCS` and `-p` for go test through `GOFLAGS`, which
 non-go commands ignore), while `--exclusive` runs need every core and so
 wait for the window to end, saying so while they wait — whole-machine
 commands like `make test-full`, `make gate` and `make test-ui` take the lock
 exclusively and therefore wait too.
+Extended schedules (weekday subsets, custom core limits or multiple rows)
+require a checkout with the current `scripts/test-lock.sh`; an older checkout
+accepts only one daily `HH:MM-HH:MM` window with the two-core default.
+Settings → Agents → Machines can also set these schedules and their IANA time zone
+per machine. New agent turns and `run_command` jobs receive the saved values
+without a supervisor restart. Explicit variables in the supervisor's launch
+environment take precedence, and the Machines page shows that override.
 `make gate` takes one such hold around both of its lanes, which then run
 side by side inside it: the gate marks its children
 `AIMEBU_TEST_LOCK_HELD=exclusive` (only the gate sets it), and the

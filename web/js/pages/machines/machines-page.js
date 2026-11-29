@@ -3,6 +3,7 @@ import { confirmDialog } from '../../dialogs.js';
 import { IconButton } from '../../components/icon-button.js';
 import { cardView, instanceView } from './model.js';
 import { absoluteTime } from '../../time.js';
+import { activeQuietSchedule, quietScheduleLabel } from './quiet-hours.js';
 
 const updateHelp = 'Update: install the server\'s version on this machine and start `aimebu supervisor` again (or restart its service); the old instance retires.';
 const sideBySide = 'https://github.com/hrubymar10/aimebu/blob/master/docs/supervisor.md#side-by-side';
@@ -13,6 +14,8 @@ function BuildBadge({ build, server, className }) {
 
 function MachineCard({ store, machine }) {
   const view = cardView(machine, store.owner.value);
+  const activeQuiet = activeQuietSchedule(machine, store.now.value);
+  const quietLabel = activeQuiet && `Quiet hours active: ${quietScheduleLabel(activeQuiet)}`;
   const instances = store.instances.value[machine.id] || [];
   const current = instances.filter(instance => instance.state !== 'gone');
   const past = instances.filter(instance => instance.state === 'gone').sort((a, b) => (b.gone_at || b.last_seen_at).localeCompare(a.gone_at || a.last_seen_at));
@@ -24,7 +27,7 @@ function MachineCard({ store, machine }) {
   };
   const lock = view.locked ? label => ({ disabled: true, title: `Only the owner can ${label.toLowerCase()} machines` }) : () => ({});
   return html`<article class="machine-card" data-machine-id=${machine.id}>
-    <strong>${view.title}</strong><span class="machine-status">${view.status}</span>${machine.older_build && html`<${BuildBadge} build=${machine.supervisor_version} server=${machine.server_version} className="machine-older-build" />`}<small data-time-tip=${absoluteTime(machine.last_seen) || null}>${view.detail}</small>
+    <strong>${view.title}</strong><span class="machine-status">${view.status}</span>${activeQuiet && html`<span class="machine-quiet-active" role="img" aria-label=${quietLabel} title=${quietLabel}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>`}${machine.older_build && html`<${BuildBadge} build=${machine.supervisor_version} server=${machine.server_version} className="machine-older-build" />`}<small data-time-tip=${absoluteTime(machine.last_seen) || null}>${view.detail}</small>
     <div class="machine-card-actions">
       ${view.approve && html`<${IconButton} name="check" label="Approve" ...${lock('Approve')} onClick=${() => store.change(machine, 'approve')} /><span class="machine-action-label">Approve</span>`}
       ${view.revoke && html`<${IconButton} name="key-off" label="Revoke" ...${lock('Revoke')} onClick=${() => store.change(machine, 'revoke')} /><span class="machine-action-label">Revoke</span>`}
@@ -32,6 +35,8 @@ function MachineCard({ store, machine }) {
       ${view.restart && html`<button type="button" class="btn btn-danger" onClick=${() => store.restartSupervisor(machine)}>Restart now</button>`}
     </div>
     <p class="settings-desc">${machine.scope_mode === 'listed' ? `Allowed projects: ${machine.allowed_project_ids?.length || 0}` : 'Allowed projects: All'}</p>
+    ${!machine.revoked_at && html`<button type="button" class="btn machine-quiet-edit" onClick=${() => store.openQuiet(machine)}>Quiet hours</button>`}
+    ${(machine.quiet_window_override || machine.quiet_zone_override) && html`<p class="settings-desc machine-quiet-override">Quiet hours setting overridden by supervisor environment.</p>`}
     ${!machine.revoked_at && html`<button type="button" class="btn machine-scope-edit" onClick=${() => store.openScope(machine)}>Projects & availability</button>`}
     ${store.scopeMachine.value === machine.id && html`<div class="settings-group machine-scope-editor" role="group" aria-label=${`Projects allowed on ${machine.name}`}>
       <label><input type="checkbox" class="machine-scope-all" checked=${store.scopeAll.value} onChange=${event => store.scopeAll.value = event.currentTarget.checked} />All projects</label>

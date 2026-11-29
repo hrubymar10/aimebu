@@ -2319,7 +2319,13 @@ CREATE TABLE IF NOT EXISTS user_emoji_usage (
 -- Supervisor replay-conflict detection stores a sha256 of each raw frame instead of
 -- a second full copy. Older rows keep their payload for the legacy comparison.
 -- Go adds the column after checking table_info so replaying this migration is safe.
-`}, {156, ""}} // Attachment paths, machine scope and effort columns are migrated in Go.
+`}, {156, ""}, {157, `
+CREATE TABLE IF NOT EXISTS machine_quiet_hours (
+  machine_id TEXT PRIMARY KEY REFERENCES machine(id) ON DELETE CASCADE,
+  schedules_json TEXT NOT NULL DEFAULT '[]',
+  time_zone TEXT NOT NULL DEFAULT ''
+);
+`}} // Attachment paths, machine scope and effort columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

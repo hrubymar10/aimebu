@@ -237,6 +237,9 @@ seconds while neither changes. After ten minutes of waiting
 (`AIMEBU_TEST_LOCK_WARN`, default 600) it warns once, on stderr, that a
 long wait belongs in `run_command`, which wakes the agent when the command
 ends, instead of waiting inside a turn. For a `run_command` those lines are in `command_log`.
+Per-machine quiet hours with weekday subsets, custom core limits or multiple
+rows require a checkout with the current `scripts/test-lock.sh`. Older
+checkouts accept only one daily `HH:MM-HH:MM` window with the two-core default.
 A run that needs the whole machine — `make test-full`, `make test-ui`, `make gate`,
 and anything that needs every core — takes the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free,
@@ -253,14 +256,21 @@ file exclusively, so they exclude every slot and every exclusive run, and
 the other way round; a plain flock just stays unfair and shows an unknown
 holder. Tickets are owned by a flock, not a pid, so the queue works across PID namespaces and containers on a shared `/tmp`.
 A release gate (the squashed-tip `make gate`) may set `AIMEBU_TEST_LOCK_PRIORITY=1`: it then queues ahead of every normal waiter, though never ahead of the holders that already run, priority callers stay first come first served among themselves, and the wait line reads "(position N, priority lane, held by …)". Normal test runs must not set it; a priority lane everyone uses is no lane.
-Quiet hours: `AIMEBU_TEST_LOCK_QUIET=22:00-09:00` (checked in
-`AIMEBU_TEST_LOCK_QUIET_TZ`, default the local zone) holds the machine to
-one slot inside the window and caps each child at two cores
-(`GOMAXPROCS=2`; go test also gets `-p=2` through `GOFLAGS`, which non-go
+Quiet hours: `AIMEBU_TEST_LOCK_QUIET='22:00-09:00;Mon-Fri 09:00-18:00/4'`
+is a semicolon-separated list of `[days ]HH:MM-HH:MM[/cores]` schedules.
+Days may be names, comma sets or inclusive ranges; omitted days mean every
+day and omitted cores mean 2. A crossing window belongs to its start day.
+`AIMEBU_TEST_LOCK_QUIET_TZ` selects the IANA zone (default local). The lock
+holds one slot inside any active window and caps each child at the lowest
+active core limit (`GOMAXPROCS`; go test also gets `-p` through `GOFLAGS`, which non-go
 commands ignore), and an `--exclusive` run needs every core, so it waits
 for the window to end and says so while it waits — whole-machine commands
 like `make test-full`, `make gate` and `make test-ui` take the lock exclusively and therefore
 wait too.
+The owner or an admin can set the same schedules per machine in Settings →
+Agents → Machines; the supervisor passes it to new turns and commands. An
+explicit `AIMEBU_TEST_LOCK_QUIET` or `AIMEBU_TEST_LOCK_QUIET_TZ` in the
+supervisor's own environment wins over the saved value.
 Redirect long output to a file and search that, rather than re-running.
 
 Every Go package with tests needs a `TestMain` that calls `testenv.Main(m)`;

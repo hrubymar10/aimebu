@@ -746,6 +746,18 @@ Machines and workspace
   returns 409 `machine_scope_active`, listing each agent slug and project and
   saying to stop or move them first. Invalid project IDs, scope mode, or
   disabling a remote machine return 400 `invalid_request`.
+  Migration 157 adds **machine_quiet_hours**(machine_id PRIMARY KEY → machine
+  ON DELETE CASCADE, schedules_json, time_zone), with no row meaning off. The owner or
+  a global admin updates it through `PUT /api/machines/{id}/quiet-hours`.
+  Each row has `days` (a subset of Mon–Sun), `window` (one or two hour digits,
+  two minute digits, 00–23 hours and 00–59 minutes) and `cores` (integer at
+  least 1, default 2). A crossing window belongs to its start weekday; an
+  empty day set or equal endpoints disable the row. Overlapping active rows
+  use the lowest core limit. A malformed row returns 400 naming its one-based
+  number; zones `time.LoadLocation` cannot load return 400. The machines list
+  includes stored settings, a zone-adjusted settings object, and override
+  flags and raw values from the connected supervisor's hello. An explicit
+  window value supersedes the stored schedules when its override flag is true.
   The machines API also returns `server_version` and `older_build` beside
   `supervisor_version`. `older_build` is true only when the supervisor's
   parseable release tag in its hello is older than the server's parseable
@@ -1970,7 +1982,7 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
   supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_launchers?, supports_providers?, supports_detect?,
-  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_agent_keys?, supports_agent_keys_frame?, supports_commands?, supports_container_commands?, supports_warm?, supports_turn_interrupt?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
+  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_commands?, supports_container_commands?, supports_warm?, supports_turn_interrupt?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
   digest?}]}], command_open?[{job_id, agent_id, generation, pid, pid_start?,
@@ -2000,7 +2012,7 @@ CLI takes that same lock before opening the database to snapshot it.
   dispatched to a supervisor that says so (§4.4, `turn.handoff_outcome_required`).
 - S→M `hello_ack{v, desired[{agent_id, generation, desired, desired_rev}],
   redeliver[...], resend_receipts[...], harness_settings[...],
-  harness_probe_dir?, harness_probe_dirs?, launcher_definitions[...], telemetry?}` — the optional probe directories are the
+  harness_probe_dir?, harness_probe_dirs?, launcher_definitions[...], telemetry?, quiet_hours?}` — the optional probe directories are the
   project folders mapped to that machine (`harness_probe_dir` the first, `harness_probe_dirs` all of them in project order,
   each once, at most 8), used only for launcher version discovery: a container launcher answers only from a folder its
   container mounts, which the server cannot know, so the supervisor asks from each in turn until one answers.
@@ -2011,6 +2023,19 @@ CLI takes that same lock before opening the database to snapshot it.
   field). The supervisor starts, replaces or stops its own reporting
   by it, and sets the environment of the `agent-tools` bridge it spawns (see [Telemetry](telemetry.md#supervisors)). A DSN in the supervisor machine's own
   environment (`AIMEBU_SENTRY_DSN`, a DSN or `off`) wins over it.
+- S→M `quiet_hours_config{v,quiet_hours:{schedules:[{days,window,cores}],time_zone}}` and the same
+  object in `hello_ack` tell a capable supervisor its machine's current
+  schedule at connect and on every edit. The standalone frame is sent only
+  when `hello.supports_quiet_hours_config` is true; an older supervisor ignores
+  the ack field and receives no unknown frame. The hello reports whether the
+  supervisor's launch environment explicitly sets either variable, and its
+  values when set. The supervisor serializes the structured schedules to
+  semicolon-separated `[days ]HH:MM-HH:MM[/cores]` entries for the test-lock
+  script. Omitted days mean every day, omitted cores mean 2; day sets use
+  comma-separated names or inclusive ranges. Each explicit variable wins
+  over its saved field. New native
+  and Docker turns and `run_command` jobs receive the effective environment;
+  already running processes keep the environment they started with.
 - `hello_ack` also carries `agent_keys[{agent_id, generation, key}]`: a new `aak_` key for each agent the supervisor should run and, per its
   `held_keys`, holds no key for (it keeps keys in memory only, so a restarted one holds none). Issuing one replaces the agent's stored key hash, so the
   key the old process held stops authenticating. A connecting instance is not granted a key for an agent still held by a retiring instance. Before that agent's first delivery on the active instance, S→M `agent_keys{v,agent_keys[{agent_id,generation,key}]}` grants its key. Only a supervisor that announced `supports_agent_keys=true` is granted keys in `hello_ack`, and only one that also announced `supports_agent_keys_frame=true` (it handles the standalone frame; a build that has `supports_agent_keys` but not this one drops the connection on an unknown frame) is sent the standalone `agent_keys` frame. If the active instance lacks that capability and does not hold the agent's key, the server closes its connection with WebSocket code 1013 (`try again later`) and reason `agent key requires reconnect`; its next `hello_ack` grants the key before any turn is delivered. `spawn` and `deliver`

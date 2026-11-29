@@ -439,6 +439,7 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		// A native command sees what a harness turn sees of this process's environment, not the whole of it (the Docker launcher sets its own).
 		cmd.Env = adapter.NativeCommandEnv(os.Environ())
 	}
+	cmd.Env = adapter.QuietEnv(cmd.Env, docker != nil)
 	if detachable {
 		// A session of its own: the command is no part of this supervisor's, and outlives it.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -1029,8 +1030,8 @@ func (c *Client) commandInContainer(spec protocol.CommandSpec) bool {
 
 // dockerCommand is the launcher in command mode (docs/design/harness-docker-run-command.md): the command line goes in
 // HARNESS_DOCKER_RUN_COMMAND, by name only, and like a native one it writes its exit code to the marker before it exits. The working
-// directory is relative to the checkout, from which the launcher is run. Nothing is forwarded into the container: no agent key, no
-// toolbox.
+// directory is relative to the checkout, from which the launcher is run. Only the quiet-hours variables are forwarded into the
+// container; no agent key or toolbox is passed to a command.
 func dockerCommand(docker *commandDocker, spec protocol.CommandSpec, marker string) *exec.Cmd {
 	line := "aimebu_exit_marker=" + shellQuote(marker) + "; ( eval " + shellQuote(spec.Cmd) + ` ); rc=$?; printf %s "$rc" > "$aimebu_exit_marker"; exit $rc`
 	cwd := spec.Cwd

@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/opencode"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/quiet"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
@@ -101,6 +103,75 @@ func readRecord(t *testing.T, dir string) map[string]string {
 		record[name] = value
 	}
 	return record
+}
+
+// The command launcher receives only the two named quiet settings and passes
+// them into a real container. The lock script there applies its own core cap.
+func TestDockerRunCommandQuietHoursApplyInsideContainer(t *testing.T) {
+	// This one integration test explicitly needs the host Docker client; the
+	// package TestMain hides host tools from ordinary tests.
+	t.Setenv("PATH", "/usr/bin:/bin:"+os.Getenv("PATH"))
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("Docker unavailable")
+	}
+	if out, err := exec.Command("docker", "images", "-q", "harness-docker:latest").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) == "" {
+		t.Skipf("harness-docker image unavailable: %v %s", err, out)
+	}
+	t.Setenv("AIMEBU_TEST_LOCK_QUIET", "")
+	t.Setenv("AIMEBU_TEST_LOCK_QUIET_TZ", "")
+	c, _, _ := commandTestClient(t)
+	c.quietWindowExplicit, c.quietZoneExplicit = false, false
+	c.applyQuietHours(protocol.QuietHoursSettings{Schedules: []quiet.Schedule{{Days: quiet.Weekdays, Window: "22:00-09:00", Cores: 2}}, TimeZone: "UTC"})
+	checkout, err := os.MkdirTemp(".", "docker-quiet-proof-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(checkout)
+	checkout, err = filepath.Abs(checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(checkout, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile("../../scripts/test-lock.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "scripts", "test-lock.sh"), script, 0700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(checkout, "docker-quiet-launcher")
+	wrapped := `#!/bin/sh
+if [ "${HARNESS_DOCKER_PRINT_FEATURES:-}" = 1 ]; then printf 'forward_env\nrun_command\n'; exit 0; fi
+case ",$HARNESS_DOCKER_FORWARD_ENV," in *,AIMEBU_TEST_LOCK_QUIET,*) ;; *) exit 95;; esac
+case ",$HARNESS_DOCKER_FORWARD_ENV," in *,AIMEBU_TEST_LOCK_QUIET_TZ,*) ;; *) exit 96;; esac
+exec docker run --rm -v "$PWD:$PWD" -w "$PWD" -e AIMEBU_TEST_LOCK_QUIET -e AIMEBU_TEST_LOCK_QUIET_TZ --entrypoint sh harness-docker:latest -c "$HARNESS_DOCKER_RUN_COMMAND"
+`
+	if err := os.WriteFile(launcher, []byte(wrapped), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(launcher)}
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	cmd := "PATH=/usr/local/go/bin:/usr/bin:/bin AIMEBU_TEST_LOCK_NOW='Mon 23:00' AIMEBU_TEST_LOCK=./test.lock AIMEBU_TEST_QUEUE=./test.queue sh scripts/test-lock.sh env"
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_docker_quiet", AgentID: "agt_one", Generation: 1, LauncherID: "ln_docker", CheckoutPath: checkout, Cmd: cmd, TimeoutSeconds: 120})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	if exit := waitCommandExit(t, sink); exit.ExitCode == nil || *exit.ExitCode != 0 {
+		t.Fatalf("container command: %+v", exit)
+	}
+	log, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"AIMEBU_TEST_LOCK_QUIET=22:00-09:00", "AIMEBU_TEST_LOCK_QUIET_TZ=UTC", "GOMAXPROCS=2", "GOFLAGS=-p=2"} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("container missed %s: %s", want, log)
+		}
+		t.Logf("inside Docker run_command: %s", want)
+	}
 }
 
 // A Docker launcher without run_command is refused exactly as before, with what to update; the launcher is never asked to run anything.

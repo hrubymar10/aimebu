@@ -124,6 +124,7 @@ func TestGlobalAdminPermissionMatrix(t *testing.T) {
 		{"override a harness's path", "PUT", "/api/machines/" + w.f.machineID + "/harnesses/claude/native", map[string]any{"override_path": "/bin/true"}, ownerOnly},
 		{"read a harness's providers", "GET", "/api/machines/" + w.f.machineID + "/launchers/mln_none/providers", nil, ownerAdmin},
 		{"list machines", "GET", "/api/machines", nil, ownerAdmin},
+		{"edit machine quiet hours", "PUT", "/api/machines/" + w.f.machineID + "/quiet-hours", quietBody("22:00-09:00", "UTC"), ownerAdmin},
 		{"machine launchers", "GET", "/api/machines/mch_none/launchers", nil, ownerAdmin},
 		{"save a launcher", "POST", "/api/machines/" + w.f.machineID + "/launchers", map[string]any{}, ownerOnly},
 		{"change a launcher", "PUT", "/api/machines/" + w.f.machineID + "/launchers/mln_none", map[string]any{}, ownerOnly},

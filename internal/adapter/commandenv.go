@@ -20,6 +20,7 @@ var commandEnvNames = map[string]bool{"PATH": true, "HOME": true, "USER": true, 
 	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "DOCKER_HOST": true, "DOCKER_CONTEXT": true, "DOCKER_TLS_VERIFY": true, "DOCKER_CERT_PATH": true,
 	"GOPATH": true, "GOCACHE": true, "GOMODCACHE": true, "GOFLAGS": true, "GOTOOLCHAIN": true, "GOPROXY": true, "GOPRIVATE": true,
 	"GONOSUMDB": true, "GONOPROXY": true, "SSH_AUTH_SOCK": true,
+	"AIMEBU_TEST_LOCK_QUIET": true, "AIMEBU_TEST_LOCK_QUIET_TZ": true,
 	"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_RUNTIME_DIR": true}
 
 // NativeCommandEnv picks the variables of environ (os.Environ's form) a native command may see: the list above, every LC_* name, and the names

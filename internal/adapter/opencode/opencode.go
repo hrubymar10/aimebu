@@ -253,6 +253,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	} else {
 		cmd.Env = adapter.LauncherEnv(childEnv(configHome, filepath.Join(runtimeDir, "opencode.db"), string(configJSON), append(providerKeys[:len(providerKeys):len(providerKeys)], ownEnv...)), spec.LauncherEnvRefs)
 	}
+	cmd.Env = adapter.QuietEnv(cmd.Env, a.variant() == "docker")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

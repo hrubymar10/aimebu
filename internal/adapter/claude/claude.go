@@ -371,6 +371,7 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 			env = adapter.AppendForwardEnv(env, backgroundTasksEnvVar)
 		}
 	}
+	env = adapter.QuietEnv(env, a.variant() == "docker")
 	full := adapter.LauncherArgs(spec, args)
 	shift := len(full) - len(args) // what the launcher puts before the protocol arguments
 	l := &launch{name: command, args: full, env: env, dir: dir, input: input, sessionAt: [2]int{shift + sessionStart, shift + sessionEnd}}

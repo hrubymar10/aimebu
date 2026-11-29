@@ -124,6 +124,7 @@ func (a *Adapter) prepareWarm(spec adapter.TurnSpec) (warmLaunch, error) {
 			l.env = adapter.AppendForwardEnv(l.env, adapter.AgentKeyEnv)
 		}
 	}
+	l.env = adapter.QuietEnv(l.env, a.variant() == "docker")
 	return l, nil
 }
 

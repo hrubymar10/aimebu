@@ -397,6 +397,31 @@ async function main() {
       assert.deepEqual(clipboard, { writes: 0, extra: 0 }, 'a destroyed store sends no pairing, approve, stop, restart, write-off or read and copies nothing');
       await gone.close();
     }
+    // Quiet hours are editable from a labelled modal and active hours use an icon with a tooltip.
+    {
+      const now = new Date();
+      const hhmm = offset => { const minute = (now.getUTCHours() * 60 + now.getUTCMinutes() + offset + 1440) % 1440; return `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`; };
+      const row = { days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], window: `${hhmm(-1)}-${hhmm(2)}`, cores: 4 };
+      const quiet = { schedules: [row], time_zone: 'UTC' };
+      const page = await mount({ auto: { [MACHINES]: { machines: [{ ...host, quiet_hours: quiet, effective_quiet_hours: quiet, quiet_window_override: true, quiet_window_value: `${row.window}/4` }] } } });
+      await cards(page);
+      assert.deepEqual(await page.$eval('.machine-quiet-active', el => [el.getAttribute('role'), el.getAttribute('aria-label'), el.title, !!el.querySelector('svg')]), ['img', `Quiet hours active: Every day ${row.window}, 4 cores`, `Quiet hours active: Every day ${row.window}, 4 cores`, true]);
+      await page.$eval('.machine-quiet-edit', el => el.click());
+      await page.waitForFunction(() => document.querySelector('#machine-quiet-title')?.closest('dialog')?.open);
+      assert.match(await page.$eval('#machine-quiet-title + form .machine-quiet-override', el => el.textContent), /supervisor's environment overrides the schedules/);
+      assert.match(await page.$eval('.machine-quiet-next', el => el.textContent), /Current window ends/);
+      await page.$eval('.machine-quiet-add', el => el.click());
+      assert.equal(await page.$$eval('.machine-quiet-row', rows => rows.length), 2);
+      await page.$eval('.machine-quiet-row:last-child .machine-quiet-days label:last-child input', el => el.click());
+      await page.$eval('.machine-quiet-row:last-child input[type=number]', el => { el.value = '3'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('.machine-quiet-row:first-child .machine-quiet-remove', el => el.click());
+      assert.equal(await page.$$eval('.machine-quiet-row', rows => rows.length), 1);
+      await page.$eval('#machine-quiet-title + form button[type=submit]', el => el.click());
+      const index = await waitRequest(page, 'PUT', '/api/machines/mch_host/quiet-hours');
+      assert.deepEqual(await calls(page, 'PUT'), [['/api/machines/mch_host/quiet-hours', { schedules: [{ days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], window: '22:00-09:00', cores: 3 }], time_zone: 'UTC' }]]);
+      await answer(page, index, 200, quiet);
+      await page.close();
+    }
     assert.deepEqual(errors, [], 'no page errors');
     console.log('machines page tests passed');
   } finally {

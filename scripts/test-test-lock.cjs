@@ -458,5 +458,32 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   assert.equal(spawnSync('sh', [script, 'true'], { env: { ...env, AIMEBU_TEST_LOCK_QUIET: '22:00-09:00-10:00' } }).status, 2, 'a window with two dashes is a usage error');
   assert.equal(spawnSync('sh', [script, 'true'], { env: { ...env, AIMEBU_TEST_LOCK_QUIET: '22:00' } }).status, 2, 'a one-sided quiet window is a usage error');
 
+  // Each schedule names days and an optional core cap. The crossing window
+  // belongs to Friday even after midnight, and the smallest overlapping cap wins.
+  const scheduleRun = (spec, clock) => spawnSync('sh', [script, 'sh', '-c', 'printf "cores=%s flags=%s\n" "$GOMAXPROCS" "$GOFLAGS"'], {
+    env: { ...env, AIMEBU_TEST_LOCK: path.join(work, 'multi-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'multi-queue'),
+      AIMEBU_TEST_LOCK_QUIET: spec, AIMEBU_TEST_LOCK_NOW: clock, GOFLAGS: '-x -p=99' }, encoding: 'utf8' });
+  const overlapping = 'Fri 22:00-06:00/4;Sat 01:00-03:00/2';
+  const overlap = scheduleRun(overlapping, 'Sat 02:00');
+  assert.equal(overlap.status, 0);
+  assert.match(overlap.stdout, /cores=2 flags=-x -p=99 -p=2/, 'the lowest cap wins over a caller flag');
+  assert.match(scheduleRun('Fri 22:00-06:00/4', 'Sat 02:00').stdout, /cores=4/, 'a Friday window remains active early Saturday');
+  assert.match(scheduleRun('Fri 22:00-06:00/4', 'Fri 02:00').stdout, /cores= flags=-x -p=99/, 'the Friday window does not begin early Friday');
+  assert.match(scheduleRun('Mon-Fri 09:00-18:00/3;Sat,Sun 10:00-11:00', 'Tue 12:00').stdout, /cores=3/, 'weekday range');
+  assert.match(scheduleRun('Mon-Fri 09:00-18:00/3;Sat,Sun 10:00-11:00', 'Sun 10:30').stdout, /cores=2/, 'weekend set uses default cores');
+  assert.match(scheduleRun('22:00-09:00', 'Tue 23:00').stdout, /cores=2/, 'legacy window remains valid');
+  for (const bad of ['Mon-Foo 09:00-18:00', 'Mon, 09:00-18:00', 'Mon 25:00-18:00', 'Mon 09:00-18:00/0', 'Mon 09:00-18:00/x', 'Mon 09:00-18:00;', 'Fri-Mon 09:00-18:00']) {
+    assert.equal(scheduleRun(bad, 'Mon 12:00').status, 2, `${bad} is a usage error`);
+  }
+  const multiClock = path.join(work, 'multi-clock');
+  fs.writeFileSync(multiClock, 'Sat 02:00\n');
+  const multiExclusive = lockRun('echo', ['after-all-windows'], { exclusive: true, env: {
+    ...env, AIMEBU_TEST_LOCK: path.join(work, 'multi-ex-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'multi-ex-queue'),
+    AIMEBU_TEST_LOCK_QUIET: overlapping, AIMEBU_TEST_LOCK_NOW: multiClock } });
+  await waitFor(() => multiExclusive.err.includes('waiting for quiet hours'), 'exclusive waits during overlapping schedules');
+  fs.writeFileSync(multiClock, 'Sat 06:01\n');
+  assert.equal(await multiExclusive.done, 0);
+  assert.equal(multiExclusive.out, 'after-all-windows\n');
+
   console.log('test-lock: ok');
 })().catch(e => { console.error(e); process.exitCode = 1; }).finally(() => { fs.rmSync(work, { recursive: true, force: true }); if (process.exitCode) setTimeout(() => process.exit(1), 300); });

@@ -291,6 +291,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/session", s.sessionProbe)
 	mux.Handle("GET /api/machines", s.Auth.RequireUser(http.HandlerFunc(s.machineList)))
 	mux.Handle("PUT /api/machines/{id}/scope", s.Auth.RequireUser(http.HandlerFunc(s.machineScope)))
+	mux.Handle("PUT /api/machines/{id}/quiet-hours", s.Auth.RequireUser(http.HandlerFunc(s.machineQuietHours)))
 	mux.Handle("POST /api/machines/{id}/supervisor/restart", s.Auth.RequireUser(http.HandlerFunc(s.restartLocalSupervisorOwner)))
 	mux.Handle("GET /api/machines/directories", s.Auth.RequireUser(http.HandlerFunc(s.directoryList)))
 	mux.Handle("GET /api/machines/{id}/harnesses", s.Auth.RequireUser(http.HandlerFunc(s.machineHarnesses)))
