@@ -15,7 +15,7 @@ queued and uncertain notes, withdraws agent inbox items, disables agent-targeted
 schedules, and clears pending answers, agent request keys, and writer
 reservations. Exited turns still awaiting settlement become settled without
 changing their execution result. Agent room memberships remain, so stopped
-agents stay visible and can be reactivated. Prune emits a refresh event for
+agents stay visible and can be reactivated. The open chats between agents are archived the way a stop archives them (a system line, history kept; they reopen when their agents are resumed), and people's chats with an agent are left alone. Prune emits a refresh event for
 each project so its members' open web tabs receive it.
 It also clears scope-control agent pauses and failure pauses, pending agent
 switches, agent boundary grants and pending boundary approvals, and provider

@@ -37,8 +37,82 @@ func (tx *Tx) archiveStoppedAgentChats(agentID string) error {
 			PayloadJSON: payloadJSON(map[string]string{"room_id": id, "reason": agentChatStopReason, "agent_id": agentID})}); err != nil {
 			return err
 		}
+		if err := tx.withdrawArchivedChatWork(id, agentID); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// withdrawArchivedChatWork clears what waits in a chat that has just been archived, so nothing stays pending in a closed room: the turns of
+// either agent that were created for the chat but not yet handed to a machine are cancelled (their notes go back to queued and are read again
+// when the chat reopens), and the open questions, approvals and usage cards of the chat are withdrawn, as are its open recovery and failed
+// delivery items. A running turn, and a turn already handed to a machine, are left to finish.
+func (tx *Tx) withdrawArchivedChatWork(roomID, agentID string) error {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT t.id,t.agent_id FROM turn t WHERE t.room_id=? AND t.exec='pending' AND t.mode='normal'
+		AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('turn_dispatch_requested','recovery_decision')) ORDER BY t.id`, roomID)
+	if err != nil {
+		return err
+	}
+	type pending struct{ id, agent string }
+	var turns []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.agent); err != nil {
+			rows.Close()
+			return err
+		}
+		turns = append(turns, p)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, p := range turns {
+		if _, err := tx.Exec(`UPDATE turn SET exec='killed',outcome='cancelled',settle='settled',ended_at=? WHERE id=?`, timestamp(), p.id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE note SET state='queued' WHERE id IN(SELECT note_id FROM turn_note WHERE turn_id=?) AND state='dispatched'`, p.id); err != nil {
+			return err
+		}
+		if _, err := tx.AppendEvent(Event{Kind: "turn_dispatch_cancelled", ProjectID: AgentDMProjectID, RoomID: roomID, AgentID: p.agent, TurnID: p.id,
+			PayloadJSON: payloadJSON(map[string]string{"reason": "chat_archived"})}); err != nil {
+			return err
+		}
+	}
+	items, err := tx.tx.QueryContext(tx.ctx, `SELECT id,COALESCE(agent_id,'') FROM inbox_item WHERE room_id=? AND state='open' AND kind IN ('question','approval','usage_info','usage_limit') ORDER BY id`, roomID)
+	if err != nil {
+		return err
+	}
+	type card struct{ id, agent string }
+	var cards []card
+	for items.Next() {
+		var c card
+		if err := items.Scan(&c.id, &c.agent); err != nil {
+			items.Close()
+			return err
+		}
+		cards = append(cards, c)
+	}
+	err = items.Err()
+	items.Close()
+	if err != nil {
+		return err
+	}
+	for _, c := range cards {
+		if _, err := tx.Exec(`UPDATE inbox_item SET state='withdrawn',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open'`, "system (chat archived)", timestamp(), c.id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE boundary_pending SET state='withdrawn' WHERE inbox_id=? AND state='open'`, c.id); err != nil {
+			return err
+		}
+		if _, err := tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: AgentDMProjectID, RoomID: roomID, AgentID: c.agent,
+			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": c.id, "resolution": "withdrawn", "reason": "chat archived"})}); err != nil {
+			return err
+		}
+	}
+	return tx.settleRoomInbox(roomID)
 }
 
 // reopenResumedAgentChats reopens the chats between agents that were archived because an agent stopped, once the resumed agent and every other

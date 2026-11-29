@@ -2754,6 +2754,12 @@ Computed in the message-insert transaction; every decision → note or
   `agent_stopped`) when an agent in it reaches desired=stopped, and reopened (`room_reopened`, reason
   `agent_resumed`) when that agent is resumed and no agent in the chat is stopped or revoked. `dm_agent` into an
   archived chat reopens it (`room_reopened`, reason `dm_agent`) and delivers the message;
+  Archiving a chat also withdraws what waits in it: normal turns created for
+  it but not yet admitted to a machine are cancelled (`turn_dispatch_cancelled`,
+  reason `chat_archived`; their notes stay queued for the reopen), and its
+  open question, approval, usage, recovery and failed-delivery inbox items
+  are withdrawn. Running and admitted turns finish. `aimebu prune` archives
+  the chats of every agent it stops the same way;
 - never: own messages, duplicates, routine system chatter, agents that are
   revoked or have left the room. Role/control changes ride in the next
   `deliver` context. The wake is judged at note creation, in the message's own

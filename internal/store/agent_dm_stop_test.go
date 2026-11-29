@@ -222,3 +222,54 @@ func TestDMAgentReopensAnArchivedChat(t *testing.T) {
 		t.Fatalf("reopen reason=%q %v", reason, err)
 	}
 }
+
+func TestArchivingAnAgentChatWithdrawsItsPendingWork(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	chat := f.open(t, f.lead1, f.worker2)
+	other := f.open(t, f.lead2, f.worker1)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.s.db.Exec(query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	// Undispatched pending turn of the agent that stays, in the chat: withdrawn. Its note goes back to queued.
+	exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec) VALUES ('trn_wait',?,'ses_lead',0,?,1,'normal','pending')`, f.lead1.ID, chat.ID)
+	// A running turn is left alone; a pending turn in another chat is untouched.
+	exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec) VALUES ('trn_run',?,'ses_boss2',0,?,1,'normal','running')`, f.lead2.ID, chat.ID)
+	exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec) SELECT 'trn_other',?,id,0,?,1,'normal','pending' FROM session WHERE agent_id=? LIMIT 1`, f.worker1.ID, other.ID, f.worker1.ID)
+	for _, room := range []string{chat.ID, other.ID} {
+		exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,created_at) VALUES (?,?,?,?,'agent',?,'question',?)`,
+			"inb_"+room, AgentDMProjectID, room, f.lead1.ID, f.lead1.ID, timestamp())
+	}
+	f.stop(t, f.worker2)
+	state := func(query, id string) string {
+		t.Helper()
+		var v string
+		if err := f.s.db.QueryRow(query, id).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if got := state(`SELECT exec FROM turn WHERE id=?`, "trn_wait"); got != "killed" {
+		t.Fatalf("pending turn of the archived chat is %q", got)
+	}
+	if got := state(`SELECT exec FROM turn WHERE id=?`, "trn_other"); got != "pending" {
+		t.Fatalf("pending turn of another chat is %q", got)
+	}
+	if got := state(`SELECT exec FROM turn WHERE id=?`, "trn_run"); got != "running" {
+		t.Fatalf("running turn %q", got)
+	}
+	if got := state(`SELECT state FROM inbox_item WHERE id=?`, "inb_"+chat.ID); got != "withdrawn" {
+		t.Fatalf("inbox item of the archived chat is %q", got)
+	}
+	if got := state(`SELECT state FROM inbox_item WHERE id=?`, "inb_"+other.ID); got != "open" {
+		t.Fatalf("inbox item of another chat is %q", got)
+	}
+	// Resume still reopens the chat.
+	f.resume(t, f.worker2)
+	if got := f.lifecycle(t, chat.ID); got != "open" {
+		t.Fatalf("after resume %q", got)
+	}
+}

@@ -141,3 +141,36 @@ func TestPruneRuntimeRefusesRecentRemoteMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPruneRuntimeArchivesAgentChatsAndKeepsPeopleChats(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	chat := f.open(t, f.lead1, f.worker2)
+	if _, err := f.s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_pal','pal','h','{}',?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_pal','owner')`, f.p1.ID); err != nil {
+		t.Fatal(err)
+	}
+	human, err := f.s.OpenDM(context.Background(), "usr_pal", f.worker1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.PruneRuntime(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.lifecycle(t, chat.ID); got != "closed" {
+		t.Fatalf("chat between agents is %q after prune", got)
+	}
+	if n := f.systemLines(t, chat.ID, agentChatStoppedLine); n != 1 {
+		t.Fatalf("stop notices=%d", n)
+	}
+	if got := f.lifecycle(t, human.ID); got != "open" {
+		t.Fatalf("person's chat is %q", got)
+	}
+	f.resume(t, f.worker2)
+	f.resume(t, f.lead1)
+	if got := f.lifecycle(t, chat.ID); got != "open" {
+		t.Fatalf("after resume %q", got)
+	}
+}

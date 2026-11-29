@@ -49,6 +49,21 @@ func (s *Store) PruneRuntime(ctx context.Context) error {
 				return fmt.Errorf("prune runtime: %s: %w", statement.query, err)
 			}
 		}
+		// Every agent is stopped now, so the chats between agents are archived the way a stop archives them.
+		agentRows, err := tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT m.member_id FROM room r JOIN room_member m ON m.room_id=r.id AND m.member_kind='agent' AND m.left_at IS NULL
+			WHERE r.project_id=`+agentDMProjectSQL+` AND r.kind='dm' AND r.lifecycle='open' ORDER BY m.member_id`)
+		if err != nil {
+			return err
+		}
+		chatAgents, err := scanIDs(agentRows)
+		if err != nil {
+			return err
+		}
+		for _, id := range chatAgents {
+			if err := tx.archiveStoppedAgentChats(id); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM project WHERE system=0`)
 		if err != nil {
 			return err
