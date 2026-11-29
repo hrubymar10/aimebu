@@ -78,6 +78,14 @@ and the guard regex need no lock. Use an
 isolated temporary `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and
 `AIMEBU_CONFIG_DIR` so tests cannot alter real credentials or bus state;
 preserve `GOPATH`, `GOCACHE`, and `GOMODCACHE` from the host environment.
+Every Go test package calls `testenv.Main` or `testenv.Isolate` from TestMain.
+That helper redirects HOME, all XDG homes, and harness and server config homes
+to a fresh temporary root. It removes inherited names ending in `_KEY`,
+`_TOKEN`, `_SECRET`, `_PASSWORD`, or `_CREDENTIALS`, plus names
+starting with `OLLAMA_`, `OPENAI_`, `ANTHROPIC_`, `MISTRAL_`, `GEMINI_`,
+`XAI_`, `OPENROUTER_`, `OPENCODE_`, `AZURE_`, `AWS_`, `GOOGLE_`, `GCP_`, or
+`AIMEBU_LIVE_`. Tests needing a login set a fixture value themselves. The
+helper preserves the effective Go cache paths, PATH, and the temporary root.
 Write substantive commit messages through a shell heredoc. Before committing,
 check added lines and the message against the workspace prohibited-substring
 list. Report the exact test command and result, branch, commit SHA, and parent

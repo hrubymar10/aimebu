@@ -35,6 +35,27 @@ func TestTheEnvironmentIsolateSetsUpPassesCheck(t *testing.T) {
 	}
 }
 
+func TestIsolateScrubsInheritedCredentialsAndXDGPaths(t *testing.T) {
+	for _, name := range Variables {
+		t.Setenv(name, os.Getenv(name))
+	}
+	for _, name := range []string{"OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OLLAMA_HOST", "OPENCODE_AUTH", "AWS_ACCESS_KEY_ID", "CUSTOM_ACCESS_TOKEN", "CUSTOM_KEY", "AIMEBU_LIVE_OPENCODE_DOCKER"} {
+		t.Setenv(name, "host-value")
+	}
+	root, cleanup := Isolate()
+	defer cleanup()
+	for _, name := range Variables {
+		if value := os.Getenv(name); value == "" || !strings.HasPrefix(value, root+string(filepath.Separator)) && value != root {
+			t.Errorf("%s = %q, want a path under %q", name, value, root)
+		}
+	}
+	for _, name := range []string{"OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OLLAMA_HOST", "OPENCODE_AUTH", "AWS_ACCESS_KEY_ID", "CUSTOM_ACCESS_TOKEN", "CUSTOM_KEY", "AIMEBU_LIVE_OPENCODE_DOCKER"} {
+		if value, ok := os.LookupEnv(name); ok {
+			t.Errorf("%s still inherited %q", name, value)
+		}
+	}
+}
+
 func TestCheckRefusesConfiguredServerURL(t *testing.T) {
 	t.Setenv("AIMEBU_URL", "http://127.0.0.1:9997")
 	if err := Check(); err == nil || !strings.Contains(err.Error(), "AIMEBU_URL") {
@@ -307,7 +328,7 @@ func declaresIsolatingTestMain(t *testing.T, files []string) bool {
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok {
 					if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
-						if ident, ok := selector.X.(*ast.Ident); ok && ident.Name == alias {
+						if ident, ok := selector.X.(*ast.Ident); ok && ident.Name == alias && (selector.Sel.Name == "Main" || selector.Sel.Name == "Isolate") {
 							found = true
 						}
 					}
@@ -320,6 +341,26 @@ func declaresIsolatingTestMain(t *testing.T, files []string) bool {
 		}
 	}
 	return false
+}
+
+func TestPackageGuardRequiresAnIsolationCall(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "testmain_test.go")
+	for _, tc := range []struct {
+		call string
+		want bool
+	}{
+		{"testenv.RestrictPATH(\"root\")", false},
+		{"testenv.Main(m)", true},
+		{"testenv.Isolate()", true},
+	} {
+		source := "package sample\nimport \"github.com/hrubymar10/aimebu/v2/internal/testenv\"\nfunc TestMain(m *testing.M) { " + tc.call + " }\n"
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := declaresIsolatingTestMain(t, []string{path}); got != tc.want {
+			t.Errorf("TestMain call %q: guard = %v, want %v", tc.call, got, tc.want)
+		}
+	}
 }
 
 func TestIsolateForcesErrorReportingOff(t *testing.T) {

@@ -266,7 +266,15 @@ Redirect long output to a file and search that, rather than re-running.
 Every Go package with tests needs a `TestMain` that calls `testenv.Main(m)`;
 packages with custom setup call `testenv.Isolate()` before any test work.
 The helper moves home and credential directories to a temporary root and
-preserves the effective Go cache paths before changing `HOME`. Tests in the
+sets `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME`
+under that root. It clears inherited variable names ending in `_KEY`,
+`_TOKEN`, `_SECRET`, `_PASSWORD`, or `_CREDENTIALS`, and names
+starting with `OLLAMA_`, `OPENAI_`, `ANTHROPIC_`, `MISTRAL_`, `GEMINI_`,
+`XAI_`, `OPENROUTER_`, `OPENCODE_`, `AZURE_`, `AWS_`, `GOOGLE_`, `GCP_`, or
+`AIMEBU_LIVE_`. A test that needs a credential must set its own fixture value.
+The helper preserves PATH, TMPDIR, and the effective Go cache paths. The
+`internal/testenv` guard fails when a package has tests but its TestMain does
+not call `testenv.Main` or `testenv.Isolate`. Tests in the
 adapter, supervisor, server, and command packages also call
 `testenv.RestrictPATH` after isolation. It exposes only basic tools and skips
 machine-wide harness install directories during discovery. Put a fake

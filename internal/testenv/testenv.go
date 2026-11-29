@@ -19,12 +19,13 @@ import (
 )
 
 // Variables names every environment variable a command takes a home or a data directory from.
-var Variables = []string{"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "VIBE_HOME", "AIMEBU_CONFIG_DIR", "XDG_CONFIG_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG"}
+var Variables = []string{"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "VIBE_HOME", "AIMEBU_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG"}
 
 // Isolate points HOME and the tool and server data directories at a new temporary root, so every default that starts at the home directory
 // lands there, and returns the root and the function that removes it. Go's own caches stay where they were: a test that runs the go tool
 // (the install wrapper's) must not start from an empty build cache. It panics when the result is not isolated.
 func Isolate() (root string, cleanup func()) {
+	scrubCredentials()
 	pinGoCacheEnv()
 	temp, err := filepath.EvalSymlinks(os.TempDir())
 	if err != nil {
@@ -54,6 +55,9 @@ func Isolate() (root string, cleanup func()) {
 		"CLAUDE_CONFIG_DIR":        filepath.Join(root, ".claude"),
 		"VIBE_HOME":                filepath.Join(root, ".vibe"),
 		"XDG_CONFIG_HOME":          filepath.Join(root, ".config"),
+		"XDG_DATA_HOME":            filepath.Join(root, ".local", "share"),
+		"XDG_CACHE_HOME":           filepath.Join(root, ".cache"),
+		"XDG_STATE_HOME":           filepath.Join(root, ".local", "state"),
 		"PI_CODING_AGENT_DIR":      filepath.Join(root, ".pi", "agent"),
 		"OPENCODE_CONFIG":          filepath.Join(root, ".config", "opencode", "opencode.json"),
 		"AIMEBU_CONFIG_DIR":        filepath.Join(root, ".aimebu"),
@@ -81,6 +85,33 @@ func Isolate() (root string, cleanup func()) {
 		panic(err)
 	}
 	return root, func() { _ = os.RemoveAll(root) }
+}
+
+// scrubCredentials removes inherited provider logins before any test or Go
+// subprocess runs. Tests that exercise a login set their own fixture value.
+func scrubCredentials() {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if credentialName(name) {
+			if err := os.Unsetenv(name); err != nil {
+				panic(err)
+			}
+		}
+	}
+}
+
+func credentialName(name string) bool {
+	for _, suffix := range []string{"_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS"} {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"OLLAMA_", "OPENAI_", "ANTHROPIC_", "MISTRAL_", "GEMINI_", "XAI_", "OPENROUTER_", "OPENCODE_", "AZURE_", "AWS_", "GOOGLE_", "GCP_", "AIMEBU_LIVE_"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func pinGoCacheEnv() {
