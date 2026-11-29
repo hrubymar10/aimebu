@@ -10,7 +10,7 @@ const read = name => fs.readFileSync(path.join(__dirname, '..', 'web', 'js', nam
 const strip = text => text.replace(/^import .*$/gm, '').replace(/^export /gm, '');
 const context = { Intl };
 vm.createContext(context);
-vm.runInContext(strip(read('message-usage-format.js')) + strip(read('effort.js')) + '\nglobalThis.api = { levelsOf, effortOptions, keepEffort, poolItem, spawnEffort, preferenceText, snapshotText, snapshotNote, cardEffortText, effortName, HARNESS_DEFAULT, NO_CONTROL };', context);
+vm.runInContext(strip(read('message-usage-format.js')) + strip(read('effort.js')) + '\nglobalThis.api = { levelsOf, effortOptions, keepEffort, poolItem, preferenceText, snapshotText, snapshotNote: effortNote, cardEffortText, effortName, HARNESS_DEFAULT };', context);
 const api = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -36,12 +36,9 @@ assert.equal(api.keepEffort([], 'high'), null);
 assert.equal(api.keepEffort(['low'], null), null);
 assert.equal(api.keepEffort(['low'], ''), null);
 
-// A pool entry and a spawn body carry effort only when one is set.
+// A pool entry carries effort only when one is set.
 assert.deepEqual(plain(api.poolItem({ launcher_id: 'l', model: 'm', effort: 'high', extra: 1 })), { launcher_id: 'l', model: 'm', effort: 'high' });
 assert.deepEqual(plain(api.poolItem({ launcher_id: 'l', model: 'm', effort: null })), { launcher_id: 'l', model: 'm' });
-assert.deepEqual(plain(api.spawnEffort('low')), { effort: 'low' });
-assert.deepEqual(plain(api.spawnEffort('')), {});
-assert.deepEqual(plain(api.spawnEffort(null)), {});
 
 // The snapshot's words, one per source. Unknown never invents a level, even when a level is present.
 const snap = (effort_source, effort_requested, effort_effective, effort_provider_value = null) => ({ effort_source, effort_requested, effort_effective, effort_provider_value });
@@ -62,7 +59,7 @@ assert.doesNotMatch(api.snapshotNote(snap('launch_explicit', 'high', 'high')), /
 
 // The preference words, and the card line: the latest snapshot when the card carries one, else the preference, and nothing without either.
 assert.equal(api.preferenceText(null), 'Harness default');
-assert.equal(api.preferenceText('low'), 'Low (asked of the harness)');
+assert.equal(api.preferenceText('low'), 'Low (requested)');
 assert.equal(api.cardEffortText({ effort_preference: 'high' }), 'Effort: High (preference)');
 assert.equal(api.cardEffortText({ effort_preference: null }), 'Effort: Harness default');
 assert.equal(api.cardEffortText({}), '');

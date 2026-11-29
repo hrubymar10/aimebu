@@ -210,15 +210,19 @@ export function actionsOf(agent, { down = '', lifecycle = 'open' } = {}) {
   return Object.entries(reasons).map(([name, [what, why]]) => ({ name, label: labels[name], title: why ? `${labels[name]} is unavailable: ${why}` : what, disabled: !!why, hint: why ? `${labels[name]} is unavailable: ${why}.` : '' }));
 }
 
-// The rows of an open profile: what the card knows, then what the profile read added. Each is [label, value, { mono, copy }].
-export function profileRows(agent, profile, { harness, relative, absolute = () => '' }) {
+// The rows of an open profile: what the card knows, then what the profile read added. `effortPreference` and `effortSnapshot` (effort.js) word the
+// saved preference and the latest turn's snapshot; this file stays import-free for its vm test. Each is [label, value, { mono, copy }].
+export function profileRows(agent, profile, { harness, relative, absolute = () => '', effortPreference = () => '', effortSnapshot = () => '' }) {
   const data = profile || {};
+  const preference = data.effort_preference !== undefined ? data.effort_preference : agent.effort_preference;
   const variant = agent.variant && agent.variant !== agent.tool ? `${harness(agent.tool)}/${agent.variant}` : harness(agent.tool);
   const today = data.turns_today || data.cost_today ? `${data.turns_today || 0} turn${data.turns_today === 1 ? '' : 's'}${data.cost_today ? ` · $${data.cost_today.toFixed(data.cost_today < 0.01 ? 4 : 2)}${data.cost_today_estimated ? ' estimated' : ''}` : ''}` : '';
   // No Status, Presence or Last seen rows: the card's pill is the one status line (its state and how long it has been in it), and the line under it says what
   // the agent is doing when it is doing something.
   const rows = [
     ['Runtime', `${agent.model || 'unknown'} · ${variant || 'unknown'}`],
+    ['Effort preference', preference === undefined ? '' : effortPreference(preference)],
+    ['Latest effort', agent.latest_usage?.effort_source ? effortSnapshot(agent.latest_usage) : ''],
     ['Session', data.native_session_id, { mono: true }], ['Resume', data.resume_command, { mono: true, copy: true }],
     ['CWD', data.cwd, { mono: true }], ['Branch', data.branch, { mono: true }],
     ['Machine', data.machine_name], ['Launcher', data.launcher_name],

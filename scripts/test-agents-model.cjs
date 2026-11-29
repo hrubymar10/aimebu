@@ -159,6 +159,12 @@ assert.deepEqual(rows(base, null).map(row => row[0]), ['Runtime', 'Agent ID']);
 assert.deepEqual(rows(base, null).slice(0, 2).map(row => row[1]), ['gpt-6-sol · Codex/native', 'a1']);
 assert.equal(rows({ ...base, variant: 'docker' }, null)[0][1], 'gpt-6-sol · Codex/docker');
 assert.equal(rows({ ...base, variant: 'codex' }, null)[0][1], 'gpt-6-sol · Codex', 'a variant that is the tool itself adds nothing');
+// Effort rows come from the words the page passes in: the saved preference (a missing field is no row) and the latest snapshot (none, no row).
+const effortRows = (agent, profile) => plain(m.profileRows(agent, profile, { harness, relative, effortPreference: value => `pref(${value})`, effortSnapshot: value => `snap(${value.effort_source})` }));
+assert.deepEqual(effortRows(base, null).map(row => row[0]), ['Runtime', 'Agent ID'], 'no effort_preference field, no row');
+assert.deepEqual(effortRows({ ...base, effort_preference: null }, null).slice(1, 2), [['Effort preference', 'pref(null)']]);
+assert.deepEqual(effortRows({ ...base, effort_preference: 'high' }, { effort_preference: 'low' }).slice(1, 2), [['Effort preference', 'pref(low)']], 'the profile read wins over the card');
+assert.deepEqual(effortRows({ ...base, effort_preference: 'high', latest_usage: { effort_source: 'unknown' } }, null).slice(1, 3), [['Effort preference', 'pref(high)'], ['Latest effort', 'snap(unknown)']]);
 // The state is not a row: the card's pill is the one status line, so Status, Presence and Last seen are not repeated.
 assert.deepEqual(['Status', 'Presence', 'Last seen'].filter(label => rows(base, null).some(row => row[0] === label)), []);
 const full = rows(base, { native_session_id: 's1', resume_command: 'codex resume s1', cwd: '/w', branch: 'main', machine_name: 'Host', launcher_name: 'Codex', project_name: 'Alpha', repo_url: 'git@x', spawned_by: 'owner', spawned_at: at, resumed_from: 'old-bot', turns_today: 1, cost_today: 0.004, cost_today_estimated: true });

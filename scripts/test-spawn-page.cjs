@@ -155,7 +155,7 @@ async function main() {
     const first = await effort();
     assert.deepEqual([first.label, first.value, first.disabled, first.described], ['Reasoning effort', '', false, 'spawn-effort-note']);
     assert.deepEqual(first.options, [['', 'Harness default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high']]);
-    assert.match(first.note, /does not prove what the provider used/);
+    assert.match(first.note, /not proof of what the provider used/);
     await select(page, 'effort', 'xhigh');
     assert.equal((await effort()).value, 'xhigh');
     // A model that offers fewer levels: the options follow it, and the level it lacks is dropped (shown as the default).
@@ -173,7 +173,7 @@ async function main() {
     await select(page, 'model', 'gpt-6-plain');
     const plainModel = await effort();
     assert.deepEqual([plainModel.options, plainModel.disabled, plainModel.value], [[['', 'No effort control']], true, '']);
-    assert.match(plainModel.note, /no effort control/);
+    assert.equal(plainModel.note, '', 'no control, no claim about the provider');
     // Another tool lists its own levels.
     await select(page, 'tool', '1');
     assert.deepEqual((await effort()).options.map(option => option[0]), ['', 'low', 'medium', 'high']);

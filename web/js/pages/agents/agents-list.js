@@ -1,3 +1,5 @@
+import { cardEffortText, preferenceText, snapshotText } from '../../effort.js';
+import { effortNote } from '../../message-usage-format.js';
 import { html, Component, useRef, useState } from '../../ui.js';
 import { currentUser } from '../../api.js';
 import { IconButton } from '../../components/icon-button.js';
@@ -84,7 +86,7 @@ function Output({ agent, state, store }) {
 }
 
 function Profile({ agent, profile, output, readOutput, store }) {
-  const rows = profileRows(agent, profile, { harness: harnessName, relative: relativeTime, absolute: absoluteTime });
+  const rows = profileRows(agent, profile, { harness: harnessName, relative: relativeTime, absolute: absoluteTime, effortPreference: preferenceText, effortSnapshot: snapshotText });
   return html`<div class="profile-facts-list">${rows.map(([label, value, options]) => html`<${Fact} key=${label} label=${label} value=${value} ...${options} />`)}</div>${readOutput && output?.agentID === agent.id && html`<${Output} agent=${agent} state=${output} store=${store} />`}`;
 }
 
@@ -104,7 +106,7 @@ export class AgentCard extends Component {
     const roleName = agent.role_label || (agent.role || agent.role_key || 'Agent').replace(/[_-]+/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase());
     const reason = key => actions.find(action => action.name === key), quick = quickActionsOf(agent);
     const toggle = () => api.store.toggleProfile(agent.id);
-    const dot = dotOf(agent, state);
+    const dot = dotOf(agent, state), effortText = cardEffortText(agent), effortTip = agent.latest_usage?.effort_source ? effortNote(agent.latest_usage) : 'What this agent asks the harness for; not proof of what the provider used.';
     return html`<article class=${expanded ? 'agent-card agent-card-compact expanded' : 'agent-card agent-card-compact'} data-agent-id=${agent.id} data-woken-by=${agent.woken_by || ''} data-live-at=${live.at} data-live-label=${live.label}
       onClick=${event => { if (!event.target.closest('button, a, input, select, textarea, .profile-output')) toggle(); }}>
       <div class="agent-id agent-title"><span class=${`agent-online-dot ${stateDot(state.kind)} agent-dot`} data-state=${state.kind} data-dot=${dot.kind}><${DotWords} store=${api.store} agent=${agent} state=${state} /></span>
@@ -119,6 +121,7 @@ export class AgentCard extends Component {
           ${quick.includes('stop') && html`<${QuickButton} className="agent-stop icon-btn-danger" label="Stop" icon="stop" disabled=${reason('act-stop').disabled} title=${reason('act-stop').title} onClick=${() => api.store.control(agent.id, 'stop')} />`}
           ${!expanded && html`<${IconButton} name="chevron-right" label="Open agent profile" className="agent-expand" aria-expanded="false" onClick=${toggle} />`}</div></div>
       <small class="agent-meta">${`${harnessName(agent.tool) || 'unknown'} · ${agent.model || 'unknown'}`}</small>
+      <small class="agent-effort" title=${effortTip}>${effortText}</small>
       <small class="agent-keepalive" hidden=${(!keep && !agent.warm) || (!expanded && !keep?.warning)} title=${keep?.warning || ''}>${[agent.warm?.state === 'sleeping' ? 'Process: sleeping' : agent.warm?.state === 'warm' ? 'Process: warm' : '', keep?.warning || (keep ? `Cache: ${keep.text.replace(/^Cache /, '')}` : '')].filter(Boolean).join(' · ')}</small>
       <small class="agent-role-update">${agent.role_updated ? 'Role updated · respawn to apply' : ''}</small>
       <div class="agent-health">${(agent.health_flags || []).map((flag, index) => html`<span key=${`${flag.code}${index}`} class=${`health-flag health-${flag.code}`} title=${healthLabel(flag)}>${healthLabel(flag)}</span>`)}</div>

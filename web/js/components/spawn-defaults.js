@@ -41,7 +41,7 @@ export function SpawnDefaults({ items, mode, options, onChange }) {
         <select class="settings-select" id=${`${id}-mode`} aria-describedby=${`${id}-mode-desc`} aria-label="Default agent selection mode" value=${mode} onChange=${event => onChange({ items, mode: event.currentTarget.value })}>
           <option value="in_turn">In turn</option><option value="randomly">Randomly</option>
         </select>`, 'mode')}
-      ${items.map((item, index) => { const levels = options.find(choice => keyOf(choice) === keyOf(item))?.effort_levels || [], effort = effortOptions(levels, item.effort || null); return row(`Default agent ${index + 1}`, 'Harness, model and reasoning effort for this choice. A level is what the supervisor asks the harness for, not proof of what the provider used.', html`
+      ${items.map((item, index) => { const levels = options.find(choice => keyOf(choice) === keyOf(item))?.effort_levels || [], effort = effortOptions(levels, item.effort || null); return row(`Default agent ${index + 1}`, 'Harness, model and effort for this choice. Effort is what the supervisor asks for, not proof of what the provider used.', html`
         <div class="spawn-default-controls">
         <select class="settings-select" id=${`${id}-${index}`} aria-describedby=${`${id}-${index}-desc`} aria-label=${`Default agent ${index + 1} harness and model`} value=${keyOf(item)} onChange=${event => {
           const choice = options.find(value => keyOf(value) === event.currentTarget.value);

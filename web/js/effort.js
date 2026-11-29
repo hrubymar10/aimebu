@@ -3,15 +3,14 @@
 // A non-null level is what the supervisor selected and passed on, never proof of what the provider honored; `effort_source` says how
 // the value came to be, and `unknown` is shown as "unknown" rather than guessed from tokens or reasoning text.
 
-import { effortSummary } from './message-usage-format.js';
+import { effortSummary, EFFORT_NAMES } from './message-usage-format.js';
 
 export const HARNESS_DEFAULT = 'Harness default';
-export const NO_CONTROL = 'No effort control';
+const NO_CONTROL = 'No effort control';
 
-const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-const NAMES = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+const LEVELS = Object.keys(EFFORT_NAMES);
 
-export const effortName = level => NAMES[level] || (typeof level === 'string' && level ? level : '');
+export const effortName = level => EFFORT_NAMES[level] || level || '';
 
 // The levels a catalog model offers, in the order the server lists them, without anything outside the vocabulary.
 export const levelsOf = model => (Array.isArray(model?.effort_levels) ? model.effort_levels : []).filter(level => LEVELS.includes(level));
@@ -31,21 +30,12 @@ export const keepEffort = (levels, current) => (current && levels.includes(curre
 // One entry of a role's pool as the API takes it: `effort` is sent only when set, so an entry without one stays as it was.
 export const poolItem = item => ({ launcher_id: item.launcher_id, model: item.model, ...(item.effort ? { effort: item.effort } : {}) });
 
-// The spawn body field for the dialog's choice.
-export const spawnEffort = value => (value ? { effort: value } : {});
-
 // The preference on an agent card or profile: what the next turn will ask for.
-export const preferenceText = preference => (preference ? `${effortName(preference)} (asked of the harness)` : HARNESS_DEFAULT);
+export const preferenceText = preference => (preference ? `${effortName(preference)} (requested)` : HARNESS_DEFAULT);
 
 // The snapshot of one turn ({effort_requested, effort_effective, effort_source, effort_provider_value}) in words. A source that is missing or
 // not one of the three is unknown, and unknown never shows a level.
 export const snapshotText = effortSummary;
-
-// The tooltip line: what the figure means, and the provider's own spelling when the supervisor recorded one.
-export function snapshotNote(snapshot) {
-  const raw = snapshot?.effort_provider_value ? ` Sent to the provider as "${snapshot.effort_provider_value}".` : '';
-  return `The level the supervisor selected and passed to the harness; it does not prove what the provider honored.${raw}`;
-}
 
 // The agent card line: the latest turn's snapshot when the card's latest usage carries one, else the saved preference.
 export function cardEffortText(agent) {

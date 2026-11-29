@@ -23,6 +23,6 @@ export function EffortSelect({ levels, value, onChange, prefix }) {
   return html`<div class="effort-select">
     <label for=${`${prefix}-effort`}>Reasoning effort</label>
     <select id=${`${prefix}-effort`} name="effort" aria-describedby=${`${prefix}-effort-note`} disabled=${disabled} value=${value || ''} onChange=${event => onChange(event.currentTarget.value)}>${options.map(option => html`<option key=${option.value} value=${option.value}>${option.label}</option>`)}</select>
-    <small id=${`${prefix}-effort-note`} class="effort-note">${disabled ? 'This model has no effort control.' : 'The level the supervisor asks the harness for. It does not prove what the provider used.'}</small>
+    <small id=${`${prefix}-effort-note`} class="effort-note">${disabled ? '' : 'What the supervisor asks the harness for; not proof of what the provider used.'}</small>
   </div>`;
 }

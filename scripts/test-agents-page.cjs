@@ -198,6 +198,27 @@ async function main() {
     await page.close();
   }
 
+  // Effort on the card and in the profile: the latest turn's snapshot with its source when the card carries one, else the saved preference; unknown says
+  // "unknown" and never a level; a card from a server without the field shows no line; the title says it is what was asked, not what the provider used.
+  {
+    const page = await mount({ auto: { 'GET /api/rooms/r1/agents/a1/profile': { turns_today: 1, effort_preference: 'high' } } });
+    const snap = (effort_source, effort_requested, effort_effective, effort_provider_value = null) => ({ latest_usage: { context_used: 1, context_window: 100, effort_source, effort_requested, effort_effective, effort_provider_value } });
+    await show(page, 'r1', [agent('a1', 'ada', { effort_preference: 'high' }), agent('a2', 'bert', { effort_preference: null }), agent('a3', 'cleo', { effort_preference: 'high', ...snap('launch_explicit', 'high', 'high', 'budget=8000') }),
+      agent('a4', 'dina', { effort_preference: null, ...snap('harness_default', null, null) }), agent('a5', 'eli', { effort_preference: 'high', ...snap('unknown', 'high', 'high') }), agent('a6', 'fay')]);
+    const lines = await page.$$eval('#agents-list .agent-card', nodes => nodes.map(node => [node.dataset.agentId, node.querySelector('.agent-effort')?.textContent, node.querySelector('.agent-effort')?.title]));
+    assert.deepEqual(lines.map(line => line.slice(0, 2)), [['a1', 'Effort: High (preference)'], ['a2', 'Effort: Harness default'], ['a3', 'Effort: High (chosen at launch)'], ['a4', 'Effort: Harness default'], ['a5', 'Effort: unknown'], ['a6', '']]);
+    assert.match(lines[0][2], /not proof of what the provider used/);
+    assert.match(lines[2][2], /does not prove what the provider honored.*"budget=8000"/);
+    assert.equal(await page.$eval('[data-agent-id=a6] .agent-effort', node => getComputedStyle(node).display === 'none' || node.textContent === ''), true);
+    await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
+    await page.waitForFunction(() => document.querySelector('[data-agent-id=a1] .profile-facts-list')?.textContent.includes('Last 24 h'));
+    const facts = () => page.$eval('[data-agent-id=a1] .profile-facts-list', node => [...node.querySelectorAll('.profile-fact')].map(fact => [fact.querySelector('.profile-fact-label').textContent, fact.querySelector('.profile-fact-value, strong').textContent]));
+    assert.deepEqual((await facts()).filter(row => /effort/i.test(row[0])), [['Effort preference', 'High (requested)']]);
+    await page.$eval('[data-agent-id=a5] .agent-expand', node => node.click());
+    await page.waitForFunction(() => document.querySelector('[data-agent-id=a5] .profile-facts-list'));
+    assert.deepEqual(await page.$eval('[data-agent-id=a5] .profile-facts-list', node => [...node.querySelectorAll('.profile-fact')].map(fact => [fact.querySelector('.profile-fact-label').textContent, fact.querySelector('.profile-fact-value, strong').textContent]).filter(row => /effort/i.test(row[0]))), [['Effort preference', 'High (requested)'], ['Latest effort', 'unknown']]);
+    await page.close();
+  }
   // A refresh changes a card in place: the same element stays, with its focus, its text selection and the open Output section of the profile,
   // whether the refresh was asked for or came from the event stream.
   for (const source of ['refresh', 'event']) {
