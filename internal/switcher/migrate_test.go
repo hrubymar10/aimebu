@@ -429,10 +429,21 @@ func TestMigrateWaitsForTheAccountLockWithoutHoldingTheSwitcherFlock(t *testing.
 		_, merr := m.MigrateToTokenCopies(MigrateOptions{Tools: []string{ToolClaude}})
 		done <- merr
 	}()
-	time.Sleep(300 * time.Millisecond) // migrate is now waiting on the account lock
-	lock, lerr := m.acquireLock()
-	if lerr != nil {
-		t.Fatalf("flock unavailable while migrate waits for the account: %v", lerr)
+	// Wait until migrate is waiting on the account lock by its effect: the switcher flock is free, so a Switch
+	// could take it. Polling instead of sleeping covers both a migrate that has not reached the lock yet (the
+	// flock is still held) and a slow start; migrate stays blocked until release() below.
+	deadline := time.Now().Add(20 * time.Second)
+	var lock *fileLock
+	for {
+		got, lerr := m.acquireLock()
+		if lerr == nil {
+			lock = got
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the switcher flock stayed held for %s while migrate waited for the account lock: %v", 20*time.Second, lerr)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	_ = lock.unlock()
 	release()
