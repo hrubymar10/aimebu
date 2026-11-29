@@ -103,6 +103,22 @@ func TestEffortPoolEntryValidation(t *testing.T) {
 	if _, err := s.SetProjectRoleSpawnDefaults(t.Context(), project.ID, "usr_operator", "worker", false, []SpawnDefaultChoice{choice}, "in_turn"); !errors.Is(err, ErrInvalidSpawnDefaults) {
 		t.Fatalf("invalid pool effort: %v", err)
 	}
+	for _, statement := range []string{
+		`INSERT INTO machine_launcher(id,machine_id,tool,name,command,enabled) VALUES ('lnch_claude','mch_wake','claude','native','claude',1),('lnch_opencode','mch_wake','opencode','native','opencode',1)`,
+		`INSERT INTO harness_model(launcher_id,slug,label,is_default,position) VALUES ('lnch_claude','haiku','Haiku',1,0),('lnch_opencode','model-o','Model O',1,0)`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, unsupported := range []struct{ launcher, model, effort string }{
+		{"lnch_claude", "haiku", "max"}, {"lnch_opencode", "model-o", "low"},
+	} {
+		entry := SpawnDefaultChoice{LauncherID: unsupported.launcher, Model: unsupported.model, Effort: &unsupported.effort}
+		if _, err := s.SetProjectRoleSpawnDefaults(t.Context(), project.ID, "usr_operator", "worker", false, []SpawnDefaultChoice{entry}, "in_turn"); !errors.Is(err, ErrInvalidSpawnDefaults) {
+			t.Fatalf("unsupported %s pool effort: %v", unsupported.launcher, err)
+		}
+	}
 }
 
 func TestMessageUsageIncludesEffortSnapshot(t *testing.T) {

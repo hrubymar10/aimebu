@@ -979,6 +979,12 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		apiError(w, 400, "invalid_request", "tool, and either launcher_id (model optional: the harness default) or variant and model required; no available role default could fill them")
 		return
 	}
+	if req.Effort != nil && req.Tool != "fake" && !adapter.EffortSupported(req.Tool, *req.Effort) {
+		// Check after the role pool fills the tool, so the refusal names the
+		// harness the spawn would actually launch.
+		apiError(w, 400, "invalid_effort", adapter.EffortRefusal(req.Tool, *req.Effort).Error())
+		return
+	}
 	// A keyed retry replays the stored result above even if the model has
 	// since left the harness's list; only a new request is checked against it.
 	listed, err := s.listedAdapter(r.Context(), req)
@@ -1313,14 +1319,11 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 func catalogModels(tool string, models []store.HarnessModel) []spawnCatalogModel {
 	out := make([]spawnCatalogModel, 0, len(models))
 	for _, model := range models {
-		levels := []string{}
-		switch tool {
-		case "claude":
-			levels = []string{"low", "medium", "high"}
-		case "codex":
-			levels = []string{"low", "medium", "high", "xhigh"}
-		case "pi":
-			levels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+		// The levels are the adapter's own static list (internal/adapter/effort.go):
+		// the same table the dispatch snapshot and the launch-time recheck read.
+		levels := adapter.EffortLevels(tool)
+		if levels == nil {
+			levels = []string{}
 		}
 		out = append(out, spawnCatalogModel{ID: model.Slug, Label: model.Label, Note: model.Note, Default: model.Default, EffortLevels: levels})
 	}

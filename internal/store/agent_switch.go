@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 )
 
 // Keep drain, switch, and migration stall checks aligned for recovered lost turns.
@@ -444,6 +445,19 @@ func (s *Store) AdvanceAgentSwitches(ctx context.Context) ([]AgentCard, error) {
 			}
 			if _, err := tx.Exec(`UPDATE agent SET tool=?,variant=?,launcher_id=?,model=?,provider=?,desired='active',desired_rev=desired_rev+1,generation=generation+1,observed='idle',stopped_at=NULL WHERE id=?`, item.tool, item.variant, nullableString(item.launcherID), item.model, item.provider, item.id); err != nil {
 				return err
+			}
+			var effort sql.NullString
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT effort_preference FROM agent WHERE id=?`, item.id).Scan(&effort); err != nil {
+				return err
+			}
+			if effort.Valid && !adapter.EffortSupported(item.tool, effort.String) {
+				if _, err := tx.Exec(`UPDATE agent SET effort_preference=NULL WHERE id=?`, item.id); err != nil {
+					return err
+				}
+				if _, err := tx.InsertMessage(Message{RoomID: item.roomID, AuthorKind: "system", AuthorID: "system",
+					Body: "Reasoning effort preference was cleared because the new harness cannot use it."}); err != nil {
+					return err
+				}
 			}
 			if _, err := tx.Exec(`UPDATE switch_handoff SET successor_generation=? WHERE agent_id=?`, generation+1, item.id); err != nil {
 				return err

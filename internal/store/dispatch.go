@@ -34,10 +34,11 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		var generation int
 		var desiredRev int64
 		var blocked, revoked bool
+		var effortPreference *string
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.machine_id,a.desired,a.observed,a.tool,a.variant,COALESCE(a.launcher_id,''),a.model,a.provider,
-			a.generation,a.desired_rev,a.recovery_block,a.revoked_at IS NOT NULL,r.id,c.canonical_path
+			a.generation,a.desired_rev,a.recovery_block,a.revoked_at IS NOT NULL,r.id,c.canonical_path,a.effort_preference
 			FROM agent a JOIN role r ON r.id=a.role_id JOIN checkout c ON c.id=a.checkout_id WHERE a.id=?`, agentID).
-			Scan(&projectID, &machineID, &desired, &observed, &tool, &variant, &launcherID, &model, &provider, &generation, &desiredRev, &blocked, &revoked, &roleID, &checkoutPath)
+			Scan(&projectID, &machineID, &desired, &observed, &tool, &variant, &launcherID, &model, &provider, &generation, &desiredRev, &blocked, &revoked, &roleID, &checkoutPath, &effortPreference)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -311,9 +312,12 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			if err != nil {
 				return err
 			}
+			if err := tx.recordTurnEffortSelection(special.ID, tool, effortPreference); err != nil {
+				return err
+			}
 			delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: special.ID, Providers: providers,
 				Mode: adapter.Mode(special.Mode), ParentTurnID: special.ParentTurnID, Notes: specialNotes,
-				Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider}, Context: contextJSON, AllowedTools: allowedTools,
+				Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference}, Context: contextJSON, AllowedTools: allowedTools,
 				NativeSessionHandle: handle, NativeSessionStarted: started, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath}
 			ready = true
 			return nil
@@ -525,6 +529,12 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		if err != nil {
 			return err
 		}
+		// The launch decision is recorded while the turn is pending, from the same
+		// static level list the adapters recheck at launch; a redelivered turn
+		// keeps the snapshot it already has.
+		if err := tx.recordTurnEffortSelection(turn.ID, tool, effortPreference); err != nil {
+			return err
+		}
 		for _, note := range notes {
 			if _, err := tx.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.NoteID); err != nil {
 				return err
@@ -659,7 +669,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			return err
 		}
 		delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: turn.ID, Mode: adapter.ModeNormal, Notes: notes, Providers: providers,
-			Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider}, Context: contextJSON,
+			Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference}, Context: contextJSON,
 			NativeSessionHandle: handle, NativeSessionStarted: started, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath}
 		ready = true
 		return nil

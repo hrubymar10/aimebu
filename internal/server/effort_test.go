@@ -17,7 +17,8 @@ func TestEffortCatalogAndSpawnValidation(t *testing.T) {
 	f.srv.machines[f.machineID] = &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{}, capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}}}
 	f.srv.machineMu.Unlock()
 	seedFakePool(t, f, "worker")
-	pool := f.request(http.MethodPut, "/api/projects/"+f.project.ID+"/role-spawn-defaults/worker", map[string]any{"inherit": false, "default_agents": []map[string]string{{"launcher_id": "lnch_fake", "model": "test", "effort": "low"}}, "pick_mode": "in_turn"}, true)
+	codex := f.harness(t, "codex", "native")
+	pool := f.request(http.MethodPut, "/api/projects/"+f.project.ID+"/role-spawn-defaults/worker", map[string]any{"inherit": false, "default_agents": []map[string]string{{"launcher_id": codex.ID, "model": "gpt-6-sol", "effort": "low"}}, "pick_mode": "in_turn"}, true)
 	defer pool.Body.Close()
 	if pool.StatusCode != 200 {
 		t.Fatalf("pool status %d", pool.StatusCode)
@@ -55,6 +56,11 @@ func TestEffortCatalogAndSpawnValidation(t *testing.T) {
 	defer bad.Body.Close()
 	if bad.StatusCode != 400 {
 		t.Fatalf("invalid effort status %d", bad.StatusCode)
+	}
+	bad = f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/agents", map[string]any{"role_key": "worker", "tool": "claude", "variant": "native", "model": "haiku", "effort": "max"}, true)
+	defer bad.Body.Close()
+	if bad.StatusCode != 400 {
+		t.Fatalf("unsupported claude effort status %d", bad.StatusCode)
 	}
 	body, err := json.Marshal(map[string]any{"role_key": "worker", "tool": "fake", "variant": "test", "model": "test", "effort": "high"})
 	if err != nil {

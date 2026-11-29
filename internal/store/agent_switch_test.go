@@ -12,6 +12,9 @@ func TestAgentSwitchWaitsForTurnAndHandsOffRoomLocalContext(t *testing.T) {
 	t.Parallel()
 	s, project, room, agent, _ := wakeFixture(t)
 	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE agent SET effort_preference='xhigh' WHERE id=?`, agent.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_switch','owner','hash','{}',?)`, timestamp()); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +83,7 @@ func TestAgentSwitchWaitsForTurnAndHandsOffRoomLocalContext(t *testing.T) {
 		t.Fatalf("switch activation: %+v %v", controls, err)
 	}
 	card := controls[0]
-	if card.ID != agent.ID || card.Generation != 1 || card.Tool != "claude" || card.Model != "haiku" || card.Switch == nil || card.Switch.State != "starting" {
+	if card.ID != agent.ID || card.Generation != 1 || card.Tool != "claude" || card.Model != "haiku" || card.Switch == nil || card.Switch.State != "starting" || card.EffortPreference != nil {
 		t.Fatalf("new generation %+v", card)
 	}
 	var ended string
@@ -92,10 +95,17 @@ func TestAgentSwitchWaitsForTurnAndHandsOffRoomLocalContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	var handoff Message
+	clearedEffort := false
 	for _, message := range messages {
 		if strings.Contains(message.Body, "Recent room context:") {
 			handoff = message
 		}
+		if strings.Contains(message.Body, "Reasoning effort preference was cleared") {
+			clearedEffort = true
+		}
+	}
+	if !clearedEffort {
+		t.Fatal("the switch did not tell the room it cleared unsupported effort")
 	}
 	if handoff.ID == "" || !strings.Contains(handoff.Body, "finish the feature") || strings.Contains(handoff.Body, "private secret 123") {
 		t.Fatalf("handoff %+v", handoff)

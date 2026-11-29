@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 )
 
 // SpawnDefaultChoice names one exact model of one machine's harness.
@@ -85,6 +86,15 @@ func (tx *Tx) validateSpawnDefaults(items []SpawnDefaultChoice, mode string) err
 		}
 		if listed == 0 {
 			return fmt.Errorf("%w: model is not listed by its harness", ErrInvalidSpawnDefaults)
+		}
+		if item.Effort != nil {
+			var tool string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT tool FROM machine_launcher WHERE id=?`, item.LauncherID).Scan(&tool); err != nil {
+				return err
+			}
+			if !adapter.EffortSupported(tool, *item.Effort) {
+				return fmt.Errorf("%w: %v", ErrInvalidSpawnDefaults, adapter.EffortRefusal(tool, *item.Effort))
+			}
 		}
 	}
 	return nil

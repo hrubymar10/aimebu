@@ -87,6 +87,50 @@ func roleDefaultModel(tool string) string {
 	return "haiku"
 }
 
+func TestSpawnEffortUsesResolvedPoolTool(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex")
+	spawn := func(key string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/rooms/"+f.room.ID+"/agents", strings.NewReader(`{"role_key":"worker","effort":"high"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", f.csrf)
+		req.Header.Set("Idempotency-Key", key)
+		req.AddCookie(f.cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body)
+	}
+	if status, body := spawn("pool-effort-codex"); status != http.StatusCreated {
+		t.Fatalf("codex pool effort: %d %s", status, body)
+	}
+	opencode := f.harness(t, "opencode", "native")
+	if _, err := f.exec(`UPDATE machine_launcher SET enabled=1 WHERE id=?`, opencode.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`UPDATE role SET spawn_defaults_json=? WHERE role_key='worker'`,
+		`[{"launcher_id":"`+opencode.ID+`","model":"ollama-cloud/gemma4:31b"}]`); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID].capabilities = append(f.srv.machines[f.machineID].capabilities,
+		protocol.CapabilityReport{Tool: "opencode", Environment: adapter.Environment{Variant: "native"}})
+	f.srv.machineMu.Unlock()
+	if status, body := spawn("pool-effort-opencode"); status != http.StatusBadRequest ||
+		!strings.Contains(body, "invalid_effort") || !strings.Contains(body, "opencode") {
+		t.Fatalf("opencode pool effort: %d %s", status, body)
+	}
+}
+
 // spawnRoleDefault spawns a worker with no harness or model named, the pool's own path.
 func spawnRoleDefault(t *testing.T, f *fixture, key string) (int, store.AgentCard) {
 	t.Helper()
