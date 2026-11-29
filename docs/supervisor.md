@@ -97,7 +97,9 @@ to the one that matches its build and environment (see above). The local manager
   pid P` and `started supervisor instance pid P on journal <name>`. An instance
   that holds its lock without connecting is given 30 seconds (a healthy one
   connects within seconds, also after a server restart) before another is
-  started next to it, and at most three unconnected instances are tolerated.
+  started next to it, and at most three unconnected instances are tolerated. The server's own first start of the instance
+  goes through the same manager, with the held check and spawn serialized against manager passes, so a pass that runs while
+  that process is still starting never starts a second supervisor of the same build beside it.
 - **A crash is finished by a drain instance.** A journal whose lock is free and
   that still owes work (an open turn, a job, an end the server never
   acknowledged, a warm process of the dead holder) gets `aimebu supervisor

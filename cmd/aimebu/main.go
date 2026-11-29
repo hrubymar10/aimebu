@@ -966,7 +966,7 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 			return nil
 		}
 		localSupervisorStarts.Add(1)
-		if err := startDetachedSupervisor(config); err != nil {
+		if err := startDetachedSupervisor(localManager, config); err != nil {
 			return err
 		}
 		localStarted = true

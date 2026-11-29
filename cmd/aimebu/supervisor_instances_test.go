@@ -106,6 +106,60 @@ func TestMismatchStartsANewInstanceNextToTheOldOne(t *testing.T) {
 	}
 }
 
+// The manager's first pass after the server started the first supervisor itself: the new process is still starting and holds no
+// journal yet, and the pass must not start a second supervisor of the same build beside it. The side-by-side tests once caught
+// exactly that pair of processes (side_by_side_test.go); the start's spawn mark is what keeps the pass off.
+func TestStartupSpawnCoversTheManagerPass(t *testing.T) {
+	r := newInstanceRig(t)
+	startDetachedSupervisor(r.m, r.m.config)
+	if len(r.spawns) != 1 || r.spawns[0] != (spawnCall{}) {
+		t.Fatalf("the startup start: %+v", r.spawns)
+	}
+	r.pass(t, time.Second)
+	if len(r.spawns) != 1 {
+		t.Fatalf("a pass ran into the startup spawn and started another supervisor: %+v", r.spawns)
+	}
+	// The guard is over 15 seconds on: the pass starts the instance the machine still lacks (the marked spawn started a process
+	// this rig does not show, so the machine is still empty for it).
+	r.pass(t, instanceSpawnGuard)
+	if len(r.spawns) != 2 {
+		t.Fatalf("the pass never took over from the startup start: %+v", r.spawns)
+	}
+}
+
+// A restart with no held instance can start outside the manager loop while that
+// loop is in a pass. Its spawn mark and the pass's reads must share a lock.
+func TestStartupSpawnAndManagerPassConcurrent(t *testing.T) {
+	for range 20 {
+		r := newInstanceRig(t)
+		inScan := make(chan struct{})
+		release := make(chan struct{})
+		r.m.scan = func() []instanceView {
+			close(inScan)
+			<-release
+			return nil
+		}
+		passed := make(chan struct{})
+		go func() {
+			r.m.pass(t.Context())
+			close(passed)
+		}()
+		receive(t, "the manager pass reaching its scan", inScan, time.Minute)
+		starting := make(chan struct{})
+		started := make(chan error, 1)
+		go func() {
+			close(starting)
+			started <- startDetachedSupervisor(r.m, r.m.config)
+		}()
+		receive(t, "the concurrent start beginning", starting, time.Minute)
+		close(release)
+		receive(t, "the manager pass finishing", passed, time.Minute)
+		if err := receive(t, "the concurrent start finishing", started, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestFirstInstanceStartsOnTheLegacyJournalAndWaitsForAnUnconnectedHolder(t *testing.T) {
 	r := newInstanceRig(t)
 	r.pass(t, 0)

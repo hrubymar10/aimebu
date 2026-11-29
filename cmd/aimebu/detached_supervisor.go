@@ -78,7 +78,15 @@ func supervisorJournalPath(root string) string {
 	return filepath.Join(root, "supervisor", "journal.sqlite")
 }
 
-func startDetachedSupervisor(config serverConfig) error {
+// startDetachedSupervisor starts the machine's supervisor outside a manager pass: the server's start and a restartNow with nothing
+// held call it. The start goes through the manager's startInstance when there is one, so the spawn is marked with the same
+// instanceSpawnGuard a pass's own starts get: a pass that runs while the new process is still starting (it holds no journal yet)
+// must not start a second supervisor of the same build beside it, which the side-by-side tests once caught.
+func startDetachedSupervisor(m *detachedSupervisorManager, config serverConfig) error {
+	if m != nil {
+		m.instancesMu.Lock()
+		defer m.instancesMu.Unlock()
+	}
 	pid, held, err := supervisorPID(config.root)
 	if err != nil {
 		return err
@@ -86,6 +94,9 @@ func startDetachedSupervisor(config serverConfig) error {
 	if held {
 		fmt.Fprintf(os.Stderr, "adopting local supervisor pid %d; waiting for its machine connection\n", pid)
 		return nil
+	}
+	if m != nil {
+		return m.startInstance("", false)
 	}
 	_, err = startSupervisorInstance(config, "", false)
 	return err
@@ -389,7 +400,7 @@ func (m *detachedSupervisorManager) cancelLegacyDrain() {
 func (m *detachedSupervisorManager) restartNow() error {
 	held := m.heldInstances()
 	if len(held) == 0 {
-		return startDetachedSupervisor(m.config)
+		return startDetachedSupervisor(m, m.config)
 	}
 	var first error
 	for _, v := range held {
@@ -591,7 +602,7 @@ func supervisorControl(action string, stdout, stderr io.Writer) int {
 		if code := stopDetachedSupervisor(config.root, io.Discard, stderr); code != 0 {
 			return code
 		}
-		if err := startDetachedSupervisor(config); err != nil {
+		if err := startDetachedSupervisor(nil, config); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

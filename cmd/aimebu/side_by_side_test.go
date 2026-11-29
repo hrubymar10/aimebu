@@ -73,6 +73,15 @@ func (s *sideBySide) release(path string) {
 	}
 }
 
+// instanceSummary reads a snapshot of held instances in one line, for a failure message: which process holds which journal.
+func instanceSummary(views []instanceView) string {
+	parts := make([]string, 0, len(views))
+	for _, v := range views {
+		parts = append(parts, fmt.Sprintf("pid=%d journal=%s", v.pid, filepath.Base(v.path)))
+	}
+	return strings.Join(parts, ", ")
+}
+
 func (s *sideBySide) instances() []instanceView {
 	held, err := heldSupervisors(s.root)
 	if err != nil {
@@ -175,7 +184,8 @@ func startSideBySide(t *testing.T) *sideBySide {
 	})
 	held := s.instances()
 	if len(held) != 1 {
-		t.Fatalf("one instance of build A expected, got %d", len(held))
+		t.Fatalf("one instance of build A expected, got %d (%s); server: %s; supervisor: %s",
+			len(held), instanceSummary(held), tailOfFile(serverLogPath(s.root), 80), tailOfFile(filepath.Join(s.root, "supervisor", "aimebu.log"), 40))
 	}
 	s.oldPID, s.oldJournal = held[0].pid, held[0].path
 	// A native job of the same agent, started the way its toolbox starts it: an HTTP call with the agent's key.
@@ -286,7 +296,8 @@ func TestSideBySideUpgradeLeavesTheOldInstanceItsWork(t *testing.T) {
 		t.Fatalf("the old turn was lost or interrupted: %d events", n)
 	}
 	if held := s.instances(); len(held) != 1 {
-		t.Fatalf("expected the new instance alone, got %d", len(held))
+		t.Fatalf("expected the new instance alone, got %d (%s); server: %s; supervisor: %s",
+			len(held), instanceSummary(held), tailOfFile(serverLogPath(s.root), 80), tailOfFile(filepath.Join(s.root, "supervisor", "aimebu.log"), 40))
 	}
 	if !strings.Contains(tailOfFile(serverLogPath(s.root), 80), "started supervisor instance") {
 		t.Fatalf("the swap log does not show the new instance starting: %s", tailOfFile(serverLogPath(s.root), 40))
