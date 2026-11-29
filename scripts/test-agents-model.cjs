@@ -55,24 +55,26 @@ assert.equal(state({ finished_unseen: true, desired: 'not_accepting' }).name, 'p
 assert.equal(state({ finished_unseen: true, desired: 'stopped', observed: 'stopped' }).name, 'stopped');
 assert.equal(state({ finished_unseen: true, recovery_block: true }).name, 'needs decision', 'a decision to make outranks it');
 assert.equal(state({ finished_unseen: true, hold: { code: 'limit_guard', text: 'x', detail: 'y' } }).name, 'held: x');
-// A running long command (run_command) is work even on an agent the harness calls idle: the pill says "Running: <label>" and
-// counts from the command's start; the title names the command and its place in the shared test queue.
+// A running long command (run_command) is work even on an agent the harness calls idle: the pill says "working" like any working agent
+// (a long "Running: <label>" overflowed the collapsed card), counts from the command's start; the title names the command and its place
+// in the shared test queue.
 const runAt = '2026-01-01T10:00:00Z';
 const commandOf = patch => ({ id: 'j1', cmd: 'go test ./...', started_at: runAt, ...patch });
 const running = state({ running_commands: [commandOf()] });
-assert.deepEqual([running.name, running.kind, running.since, running.observed], ['Running: go', 'working', runAt, 'Idle']);
+assert.deepEqual([running.name, running.kind, running.since, running.observed], ['working', 'working', runAt, 'Idle']);
 assert.match(running.title, /^go test /, 'the title names the command');
 assert.match(running.title, /running for /, 'and how long it has run');
-assert.equal(state({ running_commands: [commandOf({ label: 'red store test' })] }).name, 'Running: red store test', 'a labelled command is named by its label');
+assert.equal(state({ running_commands: [commandOf({ label: 'red store test' })] }).name, 'working', 'a labelled command still reads "working"; the label stays in the title');
+assert.match(state({ running_commands: [commandOf({ label: 'red store test' })] }).title, /^go test \.\/\.\.\.\nrunning for \d+[:dh]/, 'the title is the command line and its age (the label is not spelled again there)');
 assert.equal(state({ running_commands: [{ cmd: 'make test' }] }).since, at, 'a command with no confirmed start counts from the last activity');
 assert.match(state({ running_commands: [commandOf({ queue: 3 })] }).title, /Test queue #3$/);
-assert.equal(state({ running_commands: [commandOf()], observed: 'in_turn' }).name, 'Running: go', 'a turn and a command of one agent say the command');
+assert.equal(state({ running_commands: [commandOf()], observed: 'in_turn' }).name, 'working', 'a turn and a command of one agent say the same working pill');
 assert.equal(state({ running_commands: [commandOf()], desired: 'stopped', observed: 'stopped' }).name, 'stopped', 'a stopped agent stays stopped');
 assert.equal(state({ running_commands: [commandOf()], desired: 'not_accepting' }).name, 'paused', 'a paused agent stays paused');
 assert.equal(state({ running_commands: [commandOf()], observed: 'interrupting' }).name, 'stopping', 'a stopping agent stays stopping');
 assert.equal(state({ running_commands: [commandOf()], boundary_pending: true }).name, 'awaiting approval');
 assert.equal(state({ running_commands: [commandOf()], recovery_block: true }).name, 'needs decision', 'a decision to make outranks a running command');
-assert.equal(state({ running_commands: [commandOf()], finished_unseen: true }).name, 'Running: go', 'the server keeps finished down while a command runs, and the command wins regardless');
+assert.equal(state({ running_commands: [commandOf()], finished_unseen: true }).name, 'working', 'the server keeps finished down while a command runs, and the command wins regardless');
 const guardHold = { code: 'limit_guard', text: 'claude session 95%', detail: 'The limit guard is holding new claude turns.' };
 const guardHeld = state({ hold: guardHold });
 assert.deepEqual([guardHeld.name, guardHeld.kind, guardHeld.title, guardHeld.why], ['held: claude session 95%', 'attention', guardHold.detail, guardHold.detail]);
@@ -160,11 +162,13 @@ assert.deepEqual(rows(base, null).slice(0, 2).map(row => row[1]), ['gpt-6-sol ·
 assert.equal(rows({ ...base, variant: 'docker' }, null)[0][1], 'gpt-6-sol · Codex/docker');
 assert.equal(rows({ ...base, variant: 'codex' }, null)[0][1], 'gpt-6-sol · Codex', 'a variant that is the tool itself adds nothing');
 // Effort rows come from the words the page passes in: the saved preference (a missing field is no row) and the latest snapshot (none, no row).
-const effortRows = (agent, profile) => plain(m.profileRows(agent, profile, { harness, relative, effortPreference: value => `pref(${value})`, effortSnapshot: value => `snap(${value.effort_source})` }));
+const effortRows = (agent, profile) => plain(m.profileRows(agent, profile, { harness, relative, effortPreference: value => `pref(${value})`, effortSnapshot: value => `snap(${value.effort_source})`, effortWords: () => 'effort: words' }));
 assert.deepEqual(effortRows(base, null).map(row => row[0]), ['Runtime', 'Agent ID'], 'no effort_preference field, no row');
 assert.deepEqual(effortRows({ ...base, effort_preference: null }, null).slice(1, 2), [['Effort preference', 'pref(null)']]);
 assert.deepEqual(effortRows({ ...base, effort_preference: 'high' }, { effort_preference: 'low' }).slice(1, 2), [['Effort preference', 'pref(low)']], 'the profile read wins over the card');
 assert.deepEqual(effortRows({ ...base, effort_preference: 'high', latest_usage: { effort_source: 'unknown' } }, null).slice(1, 3), [['Effort preference', 'pref(high)'], ['Latest effort', 'snap(unknown)']]);
+assert.deepEqual(effortRows(base, null)[0], ['Runtime', 'gpt-6-sol · Codex/native', { tip: 'effort: words' }], 'the model row tooltip carries the effort words');
+assert.deepEqual(rows(base, null)[0], ['Runtime', 'gpt-6-sol · Codex/native', null], 'no effort wording passed, no tooltip');
 // The state is not a row: the card's pill is the one status line, so Status, Presence and Last seen are not repeated.
 assert.deepEqual(['Status', 'Presence', 'Last seen'].filter(label => rows(base, null).some(row => row[0] === label)), []);
 const full = rows(base, { native_session_id: 's1', resume_command: 'codex resume s1', cwd: '/w', branch: 'main', machine_name: 'Host', launcher_name: 'Codex', project_name: 'Alpha', repo_url: 'git@x', spawned_by: 'owner', spawned_at: at, resumed_from: 'old-bot', turns_today: 1, cost_today: 0.004, cost_today_estimated: true });

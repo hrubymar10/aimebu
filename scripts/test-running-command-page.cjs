@@ -63,17 +63,50 @@ async function main() {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner: true, admin: true });
       await (await import('/js/preferences.js')).loadPreferences('usr_me', { send: async () => ({ preferences: {} }) });
       const { Sidebar } = await import('/js/pages/sidebar/page.js');
-      window.__sidebar = new Sidebar(document.querySelector('#projects'), () => {});
-      window.__sidebar.shownSeq = () => 0;
+      const sidebar = window.__sidebar = new Sidebar(document.querySelector('#projects'), () => {});
+      sidebar.bindSort(document.querySelector('#rooms-sort')); sidebar.bindCollapseAll(document.querySelector('#rooms-fold'));
+      sidebar.watchPreview(); sidebar.shownSeq = () => 0;
+      const loadList = sidebar.load.bind(sidebar);
+      sidebar.load = async () => { const result = await loadList(); sidebar.releaseFolds(); return result; };
     });
     await page.evaluate(() => { window.__loading = window.__sidebar.load(); });
     await page.evaluate(() => { const pending = window.__requests.filter(request => request.path === '/api/projects/prj_a/rooms' && !request.answered); pending.forEach(request => request.answer(200, window.__runningList)); });
     await page.evaluate(() => window.__loading);
-
+    await page.evaluate(() => window.__sidebar.releaseFolds()); // no room was activated: the fold release the app does once startup answers
+    await page.evaluate(() => window.__sidebar.store.toggleCollapsed('rm_home')); // the fixture starts folded: unfold it
     const badge = () => page.$eval('[data-room-id=rm_build] .room-status', node => ({ text: node.textContent, title: node.title || node.getAttribute('title') || '' }));
     let status = await badge();
-    assert.equal(status.text, 'Running: red store test', 'the badge names the running command');
+    assert.equal(status.text, 'working', 'the badge says "working" like any working room');
     assert.match(status.title, /^go test \.\/internal\/store\nrunning for \d+[:hd]\nTest queue #2$/, 'the hover names the command, its age and its place in the test queue');
+
+    // A long label stays in the tooltip and never covers the room name: a very long room name truncates with an ellipsis before the pill,
+    // and the name's box and the pill's box do not overlap (the pill never leaves the sidebar either).
+    await page.evaluate(list => { window.__longList = [window.__idleList[0], { ...window.__idleList[1], title: 'a very long room name that must truncate with an ellipsis before the status pill never overlaps it', working: true, working_agents: 1, running_commands: [{ id: 'j2', label: 'sync master + watch CI TestStorePruneKeepsTheOldestTurnsBehindTheCursorUntilTheRoomCloses', cmd: 'go test ./...', started_at: '2026-01-01T10:00:00Z' }] }]; }, 0);
+    await page.evaluate(() => window.__sidebar.scheduleRefresh('prj_a'));
+    await page.waitForFunction(() => window.__requests.some(request => !request.answered && request.path === '/api/projects/prj_a/rooms'), { timeout: 20000 });
+    await page.evaluate(() => {
+      const pending = window.__requests.filter(request => request.path === '/api/projects/prj_a/rooms' && !request.answered);
+      pending.forEach(request => request.answer(200, window.__longList));
+    });
+    await page.evaluate(() => window.__sidebar.releaseFolds());
+    // The refresh draw re-folds the fixture's project row (the refreshed list is a fresh tree), so the unfold happens right before the
+    // measuring, after the redraw has landed, where nothing re-folds after it.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 80))))); // the redraw lands
+    await page.evaluate(() => { const s = window.__sidebar.store; s.collapsedRooms.delete('rm_home'); s.version.value++; });
+    await page.waitForFunction(() => { const row = document.querySelector('[data-room-id=rm_build]'); return row && row.getBoundingClientRect().width > 0; }, { timeout: 10000 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const long = await page.$eval('[data-room-id=rm_build]', row => {
+      const name = row.querySelector('.room-item-name'), pill = row.querySelector('.room-status'), top = row.querySelector('.room-item-top'), sidebar = row.closest('.sidebar');
+      const nameBox = name.getBoundingClientRect(), pillBox = pill.getBoundingClientRect(), topBox = top.getBoundingClientRect();
+      const nameStyle = getComputedStyle(name);
+      return { text: pill.textContent, title: pill.title, nameEnds: nameBox.right, pillStarts: pillBox.left, gap: pillBox.left - nameBox.right,
+        nameEllipsized: nameStyle.textOverflow === 'ellipsis' && name.scrollWidth > name.clientWidth, rowInside: topBox.right <= sidebar.getBoundingClientRect().right + 1 };
+    });
+    assert.equal(long.text, 'working', 'the pill with a long label still reads "working"');
+    assert.match(long.title, /^go test \.\/\.\.\./, 'the tooltip carries the command');
+    assert.ok(long.nameEllipsized, 'a long room name truncates with an ellipsis before the pill');
+    assert.ok(long.gap >= -1, `the name ends before the pill starts (gap ${long.gap.toFixed(1)}px)`);
+    assert.ok(long.rowInside, 'the row stays inside the sidebar');
 
     // The command ends: the page re-asks for the list (a scheduleRefresh the turn events trigger) and the same row falls back to Idle.
     // The room list is held, not auto-answered, so each read is answered by hand: first the running list, then the idle one.

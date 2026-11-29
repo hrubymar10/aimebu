@@ -64,11 +64,15 @@ only the selected model's `effort_levels`; a model with none shows a disabled
 offers it and otherwise falls back to the harness default; the spawn dialog also
 preselects the effort of the role's next pool choice. An agent's preference has
 no write endpoint yet, so the Switch dialog does not offer the select, and the
-agent card and profile show the preference read-only (the profile row is
-"Effort preference"). When a card's `latest_usage` carries an `effort_source`,
-the card shows that turn's snapshot (for example "High (chosen at launch)") and
-the profile adds a "Latest effort" row; the current card does not carry it yet,
-so the card falls back to "Effort: <preference>". The message usage popover
+profile shows the preference read-only (the row is "Effort preference"). The
+collapsed card carries no effort line in any state; effort shows in the expanded
+card's profile rows and in the model tooltip (the harness icon's title reads
+"<model> · <harness> · effort: <words>", for example "claude-opus-5-5 · Claude
+Code · effort: high (explicit)" or "… · effort: harness default"). When a
+card's `latest_usage` carries an `effort_source`, the tooltip and the profile's
+"Latest effort" row show that turn's snapshot (for example "High (chosen at
+launch)"); the current card does not carry it yet, so the tooltip falls back to
+the preference. The message usage popover
 shows an "Effort" row from the turn snapshot. `unknown` is shown as "unknown"
 and never as a level. The wording says a level is what the supervisor selected
 and passed to the harness, not proof of what the provider honored; a recorded
@@ -780,7 +784,7 @@ sentence per flag ("Ada looks stuck", "An answer to Bert could not be delivered"
 (variant A) or the room with its inline callout (variant B) for `recovery_waiting`
 and `held_answer`, and the agent's room for the other flags.
 Listed room agent cards also carry `finished_unseen` (true, omitted otherwise) **for the asking person**: the agent has no pending or running turn and no running long command (`run_command`) in the room, and has written a message for that person (one that names them or replies to them, or that asks for attention) after the person's read cursor in the room. It is derived from the read cursor (`room_read_cursor`) on every read, never stored, so it clears exactly when that person's cursor reaches the message (`POST /api/rooms/{room}/read`, shown live through `read_cursor_moved`) and comes back with Mark unread. A reconnect or an event-stream resume never moves the cursor, so it does not clear it; each person in the room has their own cursor and so their own answer. A worker's completion hands off to its coordinator (a lead or the dispatcher) and targets that agent, not the person, so it never sets the state for the person. The agent card says "finished" in place of "idle" (dot and badge stay the idle ones); an agent that is working, running a command, paused, stopped, held or waiting on a recovery decision keeps that state.
-Listed room agent cards also carry `running_commands` (omitted while there is none): this agent's long commands (`run_command`) with state `running` in the room, newest first, each `{id, label?, cmd, started_at?, queue?}` — `label` the label the agent gave the command (absent when it gave none), `started_at` empty until the machine confirmed the start, and `queue` the position `scripts/test-lock.sh` reports while the command waits for the shared test lock, present only when the server could read the log of a command that runs on the host machine. An agent with a running command is working even when its harness reports it idle: the page shows "Running: <label or first word of the command>" in the card's pill (the age counts from `started_at`) and, on hover, the command line, how long it has been running and "Test queue #N" while it waits in the queue. The person's room list carries the same list per room as `running_commands`; the room badge says "Running: <label>" with the same hover, in place of the bare "Working", and `finished_unseen` above never reads true while a command runs. `command_started` and `command_finished` events make the page re-read the lists.
+Listed room agent cards also carry `running_commands` (omitted while there is none): this agent's long commands (`run_command`) with state `running` in the room, newest first, each `{id, label?, cmd, started_at?, queue?}` — `label` the label the agent gave the command (absent when it gave none), `started_at` empty until the machine confirmed the start, and `queue` the position `scripts/test-lock.sh` reports while the command waits for the shared test lock, present only when the server could read the log of a command that runs on the host machine. An agent with a running command is working even when its harness reports it idle: the card's pill and the room badge say "working" as for any working agent or room (a long "Running: <label>" overflowed the collapsed card and covered the room's name), and the tooltip carries the command line, how long it has been running and "Test queue #N" while it waits in the queue (the age counts from `started_at`), and `finished_unseen` above never reads true while a command runs. `command_started` and `command_finished` events make the page re-read the lists.
 Listed room agent cards also carry an optional `hold` (`{code, text, detail}`) when an agent that is idle and accepting
 work will not start its next turn because the limit guard is holding new turns of its tool: `code` is `limit_guard`, `text` the
 short form ("claude session 95%": the tool, the fuller window of the active account and how full it is) and `detail` the sentence

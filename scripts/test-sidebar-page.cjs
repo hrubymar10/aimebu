@@ -1752,7 +1752,7 @@ async function main() {
     const statuses = {};
     for (const id of ['rm_task', 'rm_work', 'rm_wait', 'rm_bell', 'rm_close', 'rm_res', 'rm_resnew']) statuses[id] = (await view(id)).status;
     assert.deepEqual(statuses, {
-      rm_task: ['Idle', 'idle', 'Nothing is running in this room'], rm_work: ['Working', 'working', 'An agent in this room is working'],
+      rm_task: ['Idle', 'idle', 'Nothing is running in this room'], rm_work: ['working', 'working', 'An agent in this room is working'],
       rm_wait: ['Waiting', 'waiting', 'Waiting for a person: an item needs an answer'], rm_bell: ['Waiting', 'waiting', 'Waiting for a person: an item needs an answer'],
       rm_close: ['Closing…', 'closing', 'This room is closing'], rm_res: ['Done', 'done', 'Quiet: no agent is working here'], rm_resnew: ['Idle', 'idle', 'Nothing is running in this room'] });
     // The warning and bell badges stay.
@@ -1778,7 +1778,7 @@ async function main() {
     await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
     // The status follows the server: a refreshed list that says an agent started working changes the word.
     await page.evaluate(() => { const room = window.__sidebar.rooms.get('rm_task'); room.working = true; window.__sidebar.render(); }); await settle(page);
-    assert.equal((await view('rm_task')).status[0], 'Working', 'the status redraws when the room says an agent is working');
+    assert.equal((await view('rm_task')).status[0], 'working', 'the status redraws when the room says an agent is working');
     await page.close();
   }
 

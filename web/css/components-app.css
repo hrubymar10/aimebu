@@ -574,7 +574,12 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 /* Every harness glyph (and the person and unknown icons) is drawn white, which vanishes on a light surface; there it is turned dark.
    Cursor's is the one multicolour icon and keeps its own greys. Member cards, profiles and message headers all use these files. */
 [data-theme$="light"] :is(.harness-icon, .msg-sender-icon):not([src$="/cursor.svg"]) { filter: invert(1); }
-.agent-card .agent-state { flex: 0 0 auto; max-width: 100%; margin: 0; }
+/* The state may shrink (a long "Running: <command>" label must ellipsize inside the card, never spill past its edge): min-width 0 lets the row
+   take the badge's width back, the pill caps at the state's box and its label carries the ellipsis. */
+.agent-card .agent-state { flex: 0 1 auto; min-width: 0; max-width: 100%; margin: 0; }
+/* A gap under the collapsed title row, so the status pill (which may wrap onto the second line on a touch screen) never sits against the
+   card's next line with nothing between them; the row's own flex gap (v1's --space-3, both axes) separates a wrapped pill from the name. */
+.agent-card:not(.expanded) .agent-id { margin-bottom: var(--space-3); }
 .agent-card .agent-role, .agent-card .agent-role-update { display: none; }
 .agent-card.expanded .agent-id { flex-wrap: wrap; }
 .agent-card.expanded .agent-role { display: block; flex: 1 0 100%; }
@@ -946,11 +951,6 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
 @media (max-width: 700px), (hover: none) and (pointer: coarse) { .message-actions .message-quick { display: none; } } /* a touch screen's 40px buttons would not fit a narrow column: the message's menu has them there */
 .settings-control:has(> .quick-reaction-slot) { display: flex; gap: 6px; }
 .quick-reaction-slot { width: 36px; min-width: 36px; height: 36px; padding: 0; font-size: 18px; line-height: 1; }
-.message-reaction-row { position: absolute; top: calc(100% + 4px); right: 0; z-index: 3; display: flex; gap: var(--space-1); padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-secondary); box-shadow: 0 4px 14px var(--overlay-shadow); }
-
-.message-reaction-row[hidden] { display: none; }
-.message-reaction-row .quick-reaction { width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: var(--radius); background: transparent; font-size: 15px; }
-.message-reaction-row .quick-reaction:hover, .message-reaction-row .quick-reaction:focus-visible { border-color: var(--border-hover); background: var(--bg-hover); }
 .thread-chip { align-self: flex-start; margin: var(--space-2) 0 0 var(--space-1); padding: var(--space-1) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-pill); background: transparent; color: var(--accent); font-size: var(--font-sm); }
 .thread-chip[hidden] { display: none; }
 /* On a touch screen the actions are not always there: a tap on a message selects it (.actions-open, see message-actions.js) and they
@@ -959,7 +959,6 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
   .chat-msg:hover .message-actions { opacity: 0; pointer-events: none; }
   .chat-msg.actions-open .message-actions, .chat-msg:has(:focus-visible) .message-actions, .message-actions:has([aria-expanded="true"]) { opacity: 1; pointer-events: auto; }
   .message-actions .message-action { width: 40px; height: 40px; flex-basis: 40px; }
-  .message-reaction-row .quick-reaction { width: 40px; height: 40px; }
 }
   .chat-msg.actions-open .message-actions, .chat-msg:has(:focus-visible) .message-actions, .message-actions:has([aria-expanded="true"]) { display: flex; }
 .ui-variant-toggle .ui-variant-opt { font-weight: 600; }
@@ -993,7 +992,7 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
 
 /* The state reads like v1: the state and how long it has lasted ("idle 0:44"), in the state's colour. In the profile it is a pill. */
 .agent-state-age:not(:empty) { font-variant-numeric: tabular-nums; opacity: .85; }
-.agent-state-pill { display: inline-flex; gap: 5px; max-width: 100%; }
+.agent-state-pill { display: inline-flex; gap: 5px; min-width: 0; max-width: 100%; overflow: hidden; }
 .agent-state-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* The profile's actions are labelled buttons (the row's hover icons would only repeat them). */
 .agent-card.expanded .agent-card-actions > :not(.agent-expand) { display: none; }

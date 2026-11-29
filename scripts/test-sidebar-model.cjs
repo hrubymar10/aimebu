@@ -9,8 +9,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'sidebar', 'model.js'), 'utf8');
 const context = { Date, Number, Math, JSON, Object, Array, String };
 vm.createContext(context);
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { matchesRoom, treeOf, leafView, activityOrder, roomUnread, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu, runningLabel, runningTitle };', context);
-const { matchesRoom, treeOf, leafView, activityOrder, roomUnread, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu, runningLabel, runningTitle } = context.api;
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { matchesRoom, treeOf, leafView, activityOrder, roomUnread, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu, runningTitle };', context);
+const { matchesRoom, treeOf, leafView, activityOrder, roomUnread, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu, runningTitle } = context.api;
 
 // A general room by default: it counts every unread message, which is what the nesting and folding checks below are about. Task and research rooms
 // (told by their status, counting only what addresses the person) are checked further down.
@@ -164,18 +164,18 @@ same(typeOf({ kind: 'home', purpose: 'general' }), ['home', 'house', 'Project ho
 // A task or research room shows a status in place of a count; every other room shows no status.
 const statusOf = extra => { const status = roomStatus({ kind: 'task', lifecycle: 'open', ...extra }); return status && [status.key, status.label]; };
 same(statusOf({}), ['idle', 'Idle']);
-same(statusOf({ working: true }), ['working', 'Working']);
+same(statusOf({ working: true }), ['working', 'working']);
 same(statusOf({ attention_open: 1 }), ['waiting', 'Waiting']);
 same(statusOf({ attention_open: 2, working: true }), ['waiting', 'Waiting'], 'a person being waited on outranks an agent working');
 same(statusOf({ attention_open: 1, attention_count: 0 }), ['waiting', 'Waiting'], 'an item the person has seen is still open');
 same(statusOf({ lifecycle: 'closing', working: true, attention_open: 1 }), ['closing', 'Closing…'], 'closing outranks the rest');
 same(statusOf({ purpose: 'research' }), ['idle', 'Idle'], 'a research room nobody wrote in has no report yet');
 same(statusOf({ purpose: 'research', user_message_count: 3 }), ['done', 'Done'], 'a quiet research room that has been written in is done');
-same(statusOf({ purpose: 'research', user_message_count: 3, working: true }), ['working', 'Working']);
+same(statusOf({ purpose: 'research', user_message_count: 3, working: true }), ['working', 'working']);
 // An agent that finished with a message the person has not seen (the server derives it from their read cursor) shows as Finished, below Waiting and Working.
 same(statusOf({ finished_unseen: true }), ['finished', 'Finished']);
 same(statusOf({ finished_unseen: true, attention_open: 1 }), ['waiting', 'Waiting'], 'a person being waited on outranks a finished agent');
-same(statusOf({ finished_unseen: true, working: true }), ['working', 'Working'], 'an agent working outranks a finished one');
+same(statusOf({ finished_unseen: true, working: true }), ['working', 'working'], 'an agent working outranks a finished one');
 same(statusOf({ finished_unseen: true, purpose: 'research', user_message_count: 3 }), ['finished', 'Finished'], 'a research report not yet seen is finished, not done');
 same(statusOf({ finished_unseen: false, purpose: 'research', user_message_count: 3 }), ['done', 'Done'], 'once seen it reads as done');
 assert.equal(statusOf({ finished_unseen: true, lifecycle: 'closed' }), null);
@@ -184,19 +184,17 @@ assert.equal(statusOf({ lifecycle: 'closed' }), null, 'an archived room shows no
 for (const extra of [{ purpose: 'general' }, { kind: 'home' }, { kind: 'dm' }, { kind: 'lobby' }]) assert.equal(statusOf(extra), null, `${JSON.stringify(extra)} shows no status`);
 assert.deepEqual([{}, { purpose: 'research' }, { purpose: 'general' }, { kind: 'home' }, { kind: 'dm' }].map(extra => tracksStatus({ kind: 'task', ...extra })), [true, true, false, false, false]);
 
-// A running long command is work: the room badge says "Running: <label>" and the hover title names the command, how long it
-// has run, and its place in the shared test queue while the command waits in one.
+// A running long command is work: the room badge says "working" like any working room (a long "Running: <label>" covered the room's
+// name), and the hover title names the command, how long it has run, and its place in the shared test queue while the command waits in one.
 const command = (queue = 0) => ({ id: 'j1', label: 'red store test', cmd: 'go test ./internal/store -run TestThing', started_at: '2026-01-01T10:00:00Z', queue });
 const now = Date.parse('2026-01-01T10:05:30Z');
-same(statusOf({ working: true, running_commands: [command()] }), ['working', 'Running: red store test']);
-same(statusOf({ working: true, running_commands: [{ cmd: 'make test' }] }), ['working', 'Running: make'], 'an unlabeled command is named by its first word');
+same(statusOf({ working: true, running_commands: [command()] }), ['working', 'working']);
+same(statusOf({ working: true, running_commands: [{ cmd: 'make test' }] }), ['working', 'working'], 'a running command reads like any working room');
 same(statusOf({ attention_open: 1, running_commands: [command()] }), ['waiting', 'Waiting'], 'a person being waited on outranks a running command');
-same(statusOf({ finished_unseen: true, running_commands: [command()] }), ['working', 'Running: red store test'], 'a running command outranks a finished agent (the server keeps finished down too)');
+same(statusOf({ finished_unseen: true, running_commands: [command()] }), ['working', 'working'], 'a running command outranks a finished agent (the server keeps finished down too)');
 assert.equal(roomStatus({ kind: 'task', lifecycle: 'open', working: true, running_commands: [command(3)] }).title, runningTitle(command(3)), 'the badge hover is what runningTitle computes');
 assert.equal(runningTitle(command(3), now), 'go test ./internal/store -run TestThing\nrunning for 5:30\nTest queue #3');
 assert.equal(runningTitle({ cmd: 'make test' }, now), 'make test', 'a command with no confirmed start says only what it is');
-assert.equal(runningLabel({ label: ' build ', cmd: 'make test' }), 'build', 'the label is trimmed');
-assert.equal(runningLabel({}), 'command');
 assert.equal(runningTitle(command(2), now), 'go test ./internal/store -run TestThing\nrunning for 5:30\nTest queue #2');
 assert.equal(runningTitle({ cmd: 'x', started_at: '' }, now), 'x');
 // The memo redraws a project row when a command's queue position moves.

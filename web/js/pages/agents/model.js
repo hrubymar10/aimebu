@@ -15,12 +15,8 @@ export function reconcile(previous, list) {
   return same ? previous : next;
 }
 
-// The short word a running command is named by (its label, or the first word of the command line) and what it says on hover:
-// the command, how long it has run, its place in the shared test queue when it waits in one.
-const commandLabel = command => {
-  const label = String(command?.label || '').trim();
-  return label || (String(command?.cmd || '').trim().split(/\s+/)[0] || 'command');
-};
+// What a running command says on hover: the command, how long it has run, its place in the shared test queue when it waits in one
+// (the pill itself says "working" like any working agent; the command is the tooltip).
 const commandTitle = (command, now = Date.now()) => {
   const lines = [String(command?.cmd || '').trim()];
   const started = Date.parse(command?.started_at || '');
@@ -56,13 +52,13 @@ export function stateOf(agent) {
   }
   // An idle agent that finished a turn with a message for this person, which they have not read yet (the server derives it from their read cursor).
   // It stays an idle agent (same dot and badge); the word and the tooltip say there is something to read, and `unseen` lets the card mark it.
-  // A running long command (run_command) is work even on an agent the harness calls idle: the pill says "Running: <label>"
-  // and counts from the command's start; the title names the command and its place in the shared test queue. A hold (a
-  // person's answer is wanted) and a decision outrank it; the server keeps finished down while a command runs, and the
-  // command wins regardless, so "finished" never hides a running one.
+  // A running long command (run_command) is work even on an agent the harness calls idle: the pill says "working" like any working agent,
+  // and counts from the command's start; the title names the command and its place in the shared test queue (a long "Running: <label>"
+  // overflowed the collapsed card). A hold (a person's answer is wanted) and a decision outrank it; the server keeps finished down while
+  // a command runs, and the command wins regardless, so "finished" never hides a running one.
   const command = (agent.running_commands || [])[0];
   if (command && !interrupted && !agent.boundary_pending && (name === 'idle' || name === 'working')) {
-    return { name: `Running: ${commandLabel(command)}`, kind: 'working', title: commandTitle(command), since: command.started_at || since, observed, command };
+    return { name: 'working', kind: 'working', title: commandTitle(command), since: command.started_at || since, observed, command };
   }
   if (free && agent.finished_unseen && !agent.hold) return { name: 'finished', kind, title: 'Finished: it left a message for you that you have not seen yet.', since, observed, unseen: true };
   if (free && agent.hold) return { name: `held: ${agent.hold.text}`, kind: 'attention', title: agent.hold.detail, since, observed, why: agent.hold.detail };
@@ -212,7 +208,7 @@ export function actionsOf(agent, { down = '', lifecycle = 'open' } = {}) {
 
 // The rows of an open profile: what the card knows, then what the profile read added. `effortPreference` and `effortSnapshot` (effort.js) word the
 // saved preference and the latest turn's snapshot; this file stays import-free for its vm test. Each is [label, value, { mono, copy }].
-export function profileRows(agent, profile, { harness, relative, absolute = () => '', effortPreference = () => '', effortSnapshot = () => '' }) {
+export function profileRows(agent, profile, { harness, relative, absolute = () => '', effortPreference = () => '', effortSnapshot = () => '', effortWords = () => '' }) {
   const data = profile || {};
   const preference = data.effort_preference !== undefined ? data.effort_preference : agent.effort_preference;
   const variant = agent.variant && agent.variant !== agent.tool ? `${harness(agent.tool)}/${agent.variant}` : harness(agent.tool);
@@ -220,7 +216,7 @@ export function profileRows(agent, profile, { harness, relative, absolute = () =
   // No Status, Presence or Last seen rows: the card's pill is the one status line (its state and how long it has been in it), and the line under it says what
   // the agent is doing when it is doing something.
   const rows = [
-    ['Runtime', `${agent.model || 'unknown'} · ${variant || 'unknown'}`],
+    ['Runtime', `${agent.model || 'unknown'} · ${variant || 'unknown'}`, effortWords(agent) ? { tip: effortWords(agent) } : undefined],
     ['Effort preference', preference === undefined ? '' : effortPreference(preference)],
     ['Latest effort', agent.latest_usage?.effort_source ? effortSnapshot(agent.latest_usage) : ''],
     ['Session', data.native_session_id, { mono: true }], ['Resume', data.resume_command, { mono: true, copy: true }],

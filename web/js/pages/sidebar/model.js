@@ -103,25 +103,19 @@ export function roomType(room) {
 // being waited on (an open attention item, seen or not), then an agent working (a pending or running turn, or a running long command), then an agent that
 // finished with a message for this person they have not seen (`finished_unseen`, from their read cursor). What is left is idle; a research room that
 // has been written in reads as done (the server has no separate report-delivered mark, so it is the quiet room after the work).
-// A room whose work is a running long command (`run_command`) says "Running: <label>" instead of the bare "Working"; the title names the command,
-// how long it has been running and its place in the shared test queue when it waits in one.
+// A room whose work is a running long command (`run_command`) says "working" like any working room: a long label covered the room's name, so the
+// command goes in the tooltip instead (the title names the command, how long it has been running and its place in the shared test queue when it
+// waits in one).
 export function roomStatus(room) {
   if (!tracksStatus(room) || room.lifecycle === 'closed') return null;
   if (room.lifecycle === 'closing') return { key: 'closing', label: 'Closing…', title: 'This room is closing' };
   if ((room.attention_open || 0) > 0) return { key: 'waiting', label: 'Waiting', title: 'Waiting for a person: an item needs an answer' };
   const command = (room.running_commands || [])[0];
-  if (command) return { key: 'working', label: `Running: ${runningLabel(command)}`, title: runningTitle(command) };
-  if (room.working) return { key: 'working', label: 'Working', title: 'An agent in this room is working' };
+  if (command) return { key: 'working', label: 'working', title: runningTitle(command) };
+  if (room.working) return { key: 'working', label: 'working', title: 'An agent in this room is working' };
   if (room.finished_unseen) return { key: 'finished', label: 'Finished', title: 'An agent finished and left a message for you that you have not seen yet' };
   if (room.purpose === 'research' && (room.user_message_count || 0) > 0) return { key: 'done', label: 'Done', title: 'Quiet: no agent is working here' };
   return { key: 'idle', label: 'Idle', title: 'Nothing is running in this room' };
-}
-
-// The short word a running command is named by: its label, or the first word of the command line ("go test ./..." runs as "go").
-export function runningLabel(command) {
-  const label = String(command?.label || '').trim();
-  if (label) return label;
-  return (String(command?.cmd || '').trim().split(/\s+/)[0] || 'command');
 }
 
 // How long a command has been running, as the agent card spells an age: M:SS under an hour, whole hours, whole days.

@@ -198,22 +198,34 @@ async function main() {
     await page.close();
   }
 
-  // Effort on the card and in the profile: the latest turn's snapshot with its source when the card carries one, else the saved preference; unknown says
-  // "unknown" and never a level; a card from a server without the field shows no line; the title says it is what was asked, not what the provider used.
+  // Effort: the collapsed card carries no effort line in any state (harness default, explicit, unknown, or a server without the field);
+  // the model tooltip (the harness icon's title) carries "… · effort: <words>"; the expanded card keeps the profile's effort rows.
   {
     const page = await mount({ auto: { 'GET /api/rooms/r1/agents/a1/profile': { turns_today: 1, effort_preference: 'high' } } });
     const snap = (effort_source, effort_requested, effort_effective, effort_provider_value = null) => ({ latest_usage: { context_used: 1, context_window: 100, effort_source, effort_requested, effort_effective, effort_provider_value } });
-    await show(page, 'r1', [agent('a1', 'ada', { effort_preference: 'high' }), agent('a2', 'bert', { effort_preference: null }), agent('a3', 'cleo', { effort_preference: 'high', ...snap('launch_explicit', 'high', 'high', 'budget=8000') }),
-      agent('a4', 'dina', { effort_preference: null, ...snap('harness_default', null, null) }), agent('a5', 'eli', { effort_preference: 'high', ...snap('unknown', 'high', 'high') }), agent('a6', 'fay')]);
-    const lines = await page.$$eval('#agents-list .agent-card', nodes => nodes.map(node => [node.dataset.agentId, node.querySelector('.agent-effort')?.textContent, node.querySelector('.agent-effort')?.title]));
-    assert.deepEqual(lines.map(line => line.slice(0, 2)), [['a1', 'Effort: High (preference)'], ['a2', 'Effort: Harness default'], ['a3', 'Effort: High (chosen at launch)'], ['a4', 'Effort: Harness default'], ['a5', 'Effort: unknown'], ['a6', '']]);
-    assert.match(lines[0][2], /not proof of what the provider used/);
-    assert.match(lines[2][2], /does not prove what the provider honored.*"budget=8000"/);
-    assert.equal(await page.$eval('[data-agent-id=a6] .agent-effort', node => getComputedStyle(node).display === 'none' || node.textContent === ''), true);
+    await show(page, 'r1', [agent('a1', 'ada', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high' }), agent('a2', 'bert', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: null }), agent('a3', 'cleo', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high', ...snap('launch_explicit', 'high', 'high', 'budget=8000') }),
+      agent('a4', 'dina', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: null, ...snap('harness_default', null, null) }), agent('a5', 'eli', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high', ...snap('unknown', 'high', 'high') }), agent('a6', 'fay', { tool: 'claude', model: 'claude-opus-5-5' })]);
+    assert.deepEqual(await page.$$eval('#agents-list .agent-card .agent-effort', () => []), [], 'no collapsed card has an effort line');
+    const tips = await page.$$eval('#agents-list .agent-card', nodes => nodes.map(node => node.querySelector('.agent-harness-icon')?.title));
+    assert.deepEqual(tips, [
+      'claude-opus-5-5 · Claude Code · effort: high (explicit)',
+      'claude-opus-5-5 · Claude Code · effort: harness default',
+      'claude-opus-5-5 · Claude Code · effort: high (chosen at launch)',
+      'claude-opus-5-5 · Claude Code · effort: harness default',
+      'claude-opus-5-5 · Claude Code · effort: unknown',
+      'claude-opus-5-5 · Claude Code · effort: harness default',
+    ], 'the model tooltip carries the effort words in every state');
+    // The collapsed second line has a gap under the title row: the status pill (which a touch screen wraps onto the second line) never sits
+    // against the card's next line with nothing between them.
+    const gap = await page.$eval('[data-agent-id=a1]', card => getComputedStyle(card.querySelector('.agent-id')).marginBottom);
+    assert.equal(gap, '6px', 'a gap under the collapsed title row');
+    // The expanded card keeps the effort rows (preference, and the latest snapshot when one is carried).
     await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
     await page.waitForFunction(() => document.querySelector('[data-agent-id=a1] .profile-facts-list')?.textContent.includes('Last 24 h'));
     const facts = () => page.$eval('[data-agent-id=a1] .profile-facts-list', node => [...node.querySelectorAll('.profile-fact')].map(fact => [fact.querySelector('.profile-fact-label').textContent, fact.querySelector('.profile-fact-value, strong').textContent]));
     assert.deepEqual((await facts()).filter(row => /effort/i.test(row[0])), [['Effort preference', 'High (requested)']]);
+    const runtimeTip = await page.$eval('[data-agent-id=a1] .profile-facts-list .profile-fact', fact => fact.querySelector('.profile-fact-value')?.getAttribute('data-time-tip'));
+    assert.match(runtimeTip, /^effort: high \(explicit\)$/, 'the profile model row tooltip carries the effort words');
     await page.$eval('[data-agent-id=a5] .agent-expand', node => node.click());
     await page.waitForFunction(() => document.querySelector('[data-agent-id=a5] .profile-facts-list'));
     assert.deepEqual(await page.$eval('[data-agent-id=a5] .profile-facts-list', node => [...node.querySelectorAll('.profile-fact')].map(fact => [fact.querySelector('.profile-fact-label').textContent, fact.querySelector('.profile-fact-value, strong').textContent]).filter(row => /effort/i.test(row[0]))), [['Effort preference', 'High (requested)'], ['Latest effort', 'unknown']]);
@@ -1141,6 +1153,43 @@ async function main() {
     assert.equal((await read('c2')).kind, 'cold', 'a sleeping Codex process gets the cold dot');
     assert.match((await read('c1')).tooltip, /^Online \u00b7 warm, the next answer skips the start/);
     assert.equal(await page.$eval('[data-agent-id=c2] .agent-activity', node => node.textContent), '');
+    await page.close();
+  }
+
+  // A very long running command reads as "working" on the pill, with the command in the tooltip, and stays inside its card at the
+  // panel's width: the row takes the badge's width back and any too-long text ellipsizes. This puppeteer runs with (hover: none), where
+  // the badge may wrap onto its own line and never overflowed; the desktop row is the same row with nowrap, so the test forces nowrap to
+  // see what a desktop window sees.
+  {
+    const page = await mount();
+    await page.setViewport({ width: 900, height: 700 });
+    const forceDesktopRow = () => page.evaluate(() => { document.querySelector('[data-agent-id=a1] .agent-id').style.flexWrap = 'nowrap'; });
+    const longLabel = 'sync master + watch CI TestStorePruneKeepsTheOldestTurnsBehindTheCursorUntilTheRoomClosesAndThenSomeMore';
+    const command = { id: 'j1', agent_id: 'a1', label: longLabel, cmd: `go test ./... # ${longLabel}`, started_at: at };
+    await show(page, 'r1', [agent('a1', 'builder', { running_commands: [command] }), agent('a2', 'idleone')]);
+    await forceDesktopRow();
+    const state = await page.$eval('[data-agent-id=a1]', card => {
+      const pill = card.querySelector('.agent-state-pill'), label = card.querySelector('.agent-state-label'), row = card.querySelector('.agent-id');
+      const cardBox = card.getBoundingClientRect(), pillBox = pill.getBoundingClientRect();
+      const pillStyle = getComputedStyle(pill), rowItem = getComputedStyle(card.querySelector('.agent-state'));
+      return { text: label.textContent, title: card.querySelector('.agent-state').title, inside: pillBox.right <= cardBox.right + 0.5, ellipsized: label.scrollWidth > label.clientWidth + 1,
+        shrink: rowItem.flexShrink, rowMin: rowItem.minWidth, pillMin: pillStyle.minWidth, pillClip: pillStyle.overflow, pillCap: pillStyle.maxWidth };
+    });
+    assert.equal(state.text, 'working', 'the pill says "working"; the command label is not on the card');
+    assert.match(state.title, /^go test \.\/\.\.\. # /, 'the tooltip carries the full command');
+    assert.ok(state.inside, `the badge ends inside the card: ${JSON.stringify(state)}`);
+    assert.ok(state.ellipsized, `a too-long label ellipsizes instead of spilling: ${JSON.stringify(state)}`);
+    assert.deepEqual([state.shrink, state.rowMin, state.pillMin, state.pillClip, state.pillCap], ['1', '0px', '0px', 'hidden', '100%'],
+      'the state shrinks, the row and the pill take a shrunk width, and the pill clips');
+    // A narrow window just over the phone breakpoint does not overflow either.
+    await page.setViewport({ width: 704, height: 700 });
+    await settle(page);
+    await forceDesktopRow();
+    const narrow = await page.$eval('[data-agent-id=a1] .agent-state-pill', (pill, cardId) => {
+      const card = document.querySelector(`[data-agent-id=${cardId}]`);
+      return pill.getBoundingClientRect().right <= card.getBoundingClientRect().right + 0.5;
+    }, 'a1');
+    assert.ok(narrow, 'the badge stays inside the card on a narrow window too');
     await page.close();
   }
 
