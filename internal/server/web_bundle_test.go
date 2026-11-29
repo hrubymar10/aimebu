@@ -341,13 +341,14 @@ func TestAcceptsGzip(t *testing.T) {
 // The size ceilings count every script of the build: the entry and every chunk (the lazily fetched ones and the ones the entry imports at load), the maps
 // left out. At alpha.18 the tree measures 589,068 entry bytes, 1,157,777 bytes across scripts, and 374,660 bytes gzipped.
 // At alpha.17 the tree measures 590,073 entry bytes, 1,151,556 bytes across scripts, and 372,518 bytes gzipped (each file packed on its own,
-// as served). The raw-byte ceilings are exact: esbuild's output is byte-stable for the same sources, so any real growth fails there. The gzipped size is
+// as served). The final alpha.18 tree with the per-machine quiet hours measures 587,700 entry bytes, 1,164,137 bytes across scripts, and
+// 376,677 bytes gzipped. The raw-byte ceilings are exact: esbuild's output is byte-stable for the same sources, so any real growth fails there. The gzipped size is
 // not stable: gzipBytes (internal/server/static_assets.go) packs with Go's compress/flate, whose output differs between Go toolchains — the same tree
 // packs to 370,955 bytes under go1.26.1 (what a `go 1.26.1` go.mod makes CI install; a tagged build failed 955 bytes over the ceiling) and to 367,971
 // bytes under go1.27.3 (what a development machine had). gzipToolchainTolerance gives the gzip ceiling that much slack, so a different toolchain cannot
 // fail a tree whose bundle did not grow; a real growth of a few KB still fails (the raw ceilings carry it).
 const entryCeiling = 594_000
-const allScriptsCeiling = 1_162_000
+const allScriptsCeiling = 1_166_000
 const gzipCeiling = 377_000
 
 // gzipToolchainTolerance is the slack the gzip ceiling gets for the toolchains' differing compress/flate output, as a fraction of the ceiling (go1.26.1
