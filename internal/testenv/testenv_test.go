@@ -36,10 +36,19 @@ func TestTheEnvironmentIsolateSetsUpPassesCheck(t *testing.T) {
 }
 
 func TestIsolateScrubsInheritedCredentialsAndXDGPaths(t *testing.T) {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AIMEBU_LIVE_") {
+			t.Setenv(name, os.Getenv(name))
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for _, name := range Variables {
 		t.Setenv(name, os.Getenv(name))
 	}
-	for _, name := range []string{"OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OLLAMA_HOST", "OPENCODE_AUTH", "AWS_ACCESS_KEY_ID", "CUSTOM_ACCESS_TOKEN", "CUSTOM_KEY", "AIMEBU_LIVE_OPENCODE_DOCKER"} {
+	for _, name := range []string{"OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OLLAMA_HOST", "OPENCODE_AUTH", "AWS_ACCESS_KEY_ID", "CUSTOM_ACCESS_TOKEN", "CUSTOM_KEY"} {
 		t.Setenv(name, "host-value")
 	}
 	root, cleanup := Isolate()
@@ -49,9 +58,36 @@ func TestIsolateScrubsInheritedCredentialsAndXDGPaths(t *testing.T) {
 			t.Errorf("%s = %q, want a path under %q", name, value, root)
 		}
 	}
-	for _, name := range []string{"OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OLLAMA_HOST", "OPENCODE_AUTH", "AWS_ACCESS_KEY_ID", "CUSTOM_ACCESS_TOKEN", "CUSTOM_KEY", "AIMEBU_LIVE_OPENCODE_DOCKER"} {
+	for _, name := range []string{"OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OLLAMA_HOST", "OPENCODE_AUTH", "AWS_ACCESS_KEY_ID", "CUSTOM_ACCESS_TOKEN", "CUSTOM_KEY"} {
 		if value, ok := os.LookupEnv(name); ok {
 			t.Errorf("%s still inherited %q", name, value)
+		}
+	}
+}
+
+func TestIsolateKeepsCredentialsForAnExplicitLiveRun(t *testing.T) {
+	for _, name := range Variables {
+		t.Setenv(name, os.Getenv(name))
+	}
+	t.Setenv("AIMEBU_LIVE_CLAUDE_FORK", "1")
+	t.Setenv("AIMEBU_LIVE_CLAUDE_CREDENTIALS", "fixture-login-file")
+	t.Setenv("ANTHROPIC_API_KEY", "fixture-key")
+	t.Setenv("OLLAMA_HOST", "fixture-host")
+	root, cleanup := Isolate()
+	defer cleanup()
+	for name, want := range map[string]string{
+		"AIMEBU_LIVE_CLAUDE_FORK":        "1",
+		"AIMEBU_LIVE_CLAUDE_CREDENTIALS": "fixture-login-file",
+		"ANTHROPIC_API_KEY":              "fixture-key",
+		"OLLAMA_HOST":                    "fixture-host",
+	} {
+		if got := os.Getenv(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	for _, name := range Variables {
+		if value := os.Getenv(name); value == "" || !strings.HasPrefix(value, root+string(filepath.Separator)) && value != root {
+			t.Errorf("%s = %q, want a path under %q", name, value, root)
 		}
 	}
 }

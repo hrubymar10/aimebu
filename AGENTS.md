@@ -83,9 +83,11 @@ That helper redirects HOME, all XDG homes, and harness and server config homes
 to a fresh temporary root. It removes inherited names ending in `_KEY`,
 `_TOKEN`, `_SECRET`, `_PASSWORD`, or `_CREDENTIALS`, plus names
 starting with `OLLAMA_`, `OPENAI_`, `ANTHROPIC_`, `MISTRAL_`, `GEMINI_`,
-`XAI_`, `OPENROUTER_`, `OPENCODE_`, `AZURE_`, `AWS_`, `GOOGLE_`, `GCP_`, or
-`AIMEBU_LIVE_`. Tests needing a login set a fixture value themselves. The
-helper preserves the effective Go cache paths, PATH, and the temporary root.
+`XAI_`, `OPENROUTER_`, `OPENCODE_`, `AZURE_`, `AWS_`, `GOOGLE_`, or `GCP_`.
+An explicitly set `AIMEBU_LIVE_*` variable opts that process into a live run:
+the helper keeps its credentials, but still redirects HOME and XDG homes.
+Ordinary tests needing a login set a fixture value themselves. The helper
+preserves the effective Go cache paths, PATH, and the temporary root.
 Write substantive commit messages through a shell heredoc. Before committing,
 check added lines and the message against the workspace prohibited-substring
 list. Report the exact test command and result, branch, commit SHA, and parent

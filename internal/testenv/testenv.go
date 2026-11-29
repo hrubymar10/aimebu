@@ -23,7 +23,8 @@ var Variables = []string{"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "VIBE_HOME",
 
 // Isolate points HOME and the tool and server data directories at a new temporary root, so every default that starts at the home directory
 // lands there, and returns the root and the function that removes it. Go's own caches stay where they were: a test that runs the go tool
-// (the install wrapper's) must not start from an empty build cache. It panics when the result is not isolated.
+// (the install wrapper's) must not start from an empty build cache. Inherited credentials are removed unless an AIMEBU_LIVE_ variable
+// explicitly opts into a live run; the home directories remain isolated in either mode. It panics when the result is not isolated.
 func Isolate() (root string, cleanup func()) {
 	scrubCredentials()
 	pinGoCacheEnv()
@@ -87,10 +88,18 @@ func Isolate() (root string, cleanup func()) {
 	return root, func() { _ = os.RemoveAll(root) }
 }
 
-// scrubCredentials removes inherited provider logins before any test or Go
-// subprocess runs. Tests that exercise a login set their own fixture value.
+// scrubCredentials removes inherited provider logins before any ordinary test
+// or Go subprocess runs. An AIMEBU_LIVE_ variable explicitly opts into a live
+// run and keeps credentials available while Isolate still redirects homes.
 func scrubCredentials() {
-	for _, entry := range os.Environ() {
+	environment := os.Environ()
+	for _, entry := range environment {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AIMEBU_LIVE_") {
+			return
+		}
+	}
+	for _, entry := range environment {
 		name, _, _ := strings.Cut(entry, "=")
 		if credentialName(name) {
 			if err := os.Unsetenv(name); err != nil {
@@ -106,7 +115,7 @@ func credentialName(name string) bool {
 			return true
 		}
 	}
-	for _, prefix := range []string{"OLLAMA_", "OPENAI_", "ANTHROPIC_", "MISTRAL_", "GEMINI_", "XAI_", "OPENROUTER_", "OPENCODE_", "AZURE_", "AWS_", "GOOGLE_", "GCP_", "AIMEBU_LIVE_"} {
+	for _, prefix := range []string{"OLLAMA_", "OPENAI_", "ANTHROPIC_", "MISTRAL_", "GEMINI_", "XAI_", "OPENROUTER_", "OPENCODE_", "AZURE_", "AWS_", "GOOGLE_", "GCP_"} {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}

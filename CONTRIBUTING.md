@@ -270,8 +270,10 @@ sets `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME`
 under that root. It clears inherited variable names ending in `_KEY`,
 `_TOKEN`, `_SECRET`, `_PASSWORD`, or `_CREDENTIALS`, and names
 starting with `OLLAMA_`, `OPENAI_`, `ANTHROPIC_`, `MISTRAL_`, `GEMINI_`,
-`XAI_`, `OPENROUTER_`, `OPENCODE_`, `AZURE_`, `AWS_`, `GOOGLE_`, `GCP_`, or
-`AIMEBU_LIVE_`. A test that needs a credential must set its own fixture value.
+`XAI_`, `OPENROUTER_`, `OPENCODE_`, `AZURE_`, `AWS_`, `GOOGLE_`, or `GCP_`.
+An explicitly set `AIMEBU_LIVE_*` variable opts that process into a live run
+and keeps its credential variables; HOME and XDG homes still point to the
+temporary root. Ordinary tests that need a credential set a fixture value.
 The helper preserves PATH, TMPDIR, and the effective Go cache paths. The
 `internal/testenv` guard fails when a package has tests but its TestMain does
 not call `testenv.Main` or `testenv.Isolate`. Tests in the
