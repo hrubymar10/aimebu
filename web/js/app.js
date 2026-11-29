@@ -17,6 +17,7 @@ import { settingsAddress } from './pages/shell/room-registry.js';
 import { TeamFlowHome } from './pages/project/team-flow-home.js';
 import { UsagesPopover } from './usages-popover.js';
 import { TopbarMenu } from './pages/topbar/page.js';
+import { BrandVersion } from './pages/topbar/brand.js';
 import { createUsagesSource } from './usages-source.js';
 import { LazyKnowledge, LazyHandbook, LazyHealth, LazyOnboarding, prefetchWhenIdle } from './lazy-panels.js';
 import { onChunkFailure, endLazySession, reportChunkFailure } from './lazy.js';
@@ -370,6 +371,7 @@ const usagesPopover = new UsagesPopover(settings.source, () => settings.open('us
 inbox.openUsages = item => { inbox.hide(); return usagesPopover.show(item && { provider: item.provider, profile: item.profile }); };
 inbox.setUsageList(() => settings.source.list());
 const topbarMenu = new TopbarMenu();
+const brandVersion = new BrandVersion();
 new ColumnResize();
 const roomMenu = new RoomMenu();
 const knowledge = new LazyKnowledge(() => ({ projects: [...sidebar.projects.values()], selectedProjectID: chat.room?.project_id }), () => chat.room);

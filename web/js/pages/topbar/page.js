@@ -68,6 +68,8 @@ export class TopbarMenu {
     // for the next frame instead of resizing what the observer is still delivering.
     const resize = new ResizeObserver(() => this.layout());
     resize.observe(this.bar);
+    const brand = this.bar.querySelector('.topbar-left');
+    if (brand) resize.observe(brand);
     const pill = this.nav.querySelector('#ui-variant-toggle');
     if (pill) resize.observe(pill);
     const controls = new ResizeObserver(() => this.schedule());

@@ -49,7 +49,7 @@ of `.btn-primary` and `.btn-danger`.
 | Settings | `.settings-row` / `-group` / `-label` / `-desc` / `-control` | same names, now v1's rules (the scoped v2 copies are deleted) | settings |
 | Top bar | `header.workspace-bar` | `header.topbar` | top bar |
 | Top bar | `.workspace-brand` / `img.brand-logo` | `.topbar-left` / `img.logo-mark` (`.brand-logo` and `-light` / `-dark` stay as the light/dark swap hook) | top bar |
-| Top bar | `<strong>aimebu</strong>` / `#build-version` | `h1.logo` / `span.build-version#build-version` | top bar |
+| Top bar | `<strong>aimebu</strong>` / `#build-version` | `span.logo` / `span.build-version#build-version`, both inside `button#brand-toggle` (the brand is one button; v2's `h1.logo` became the span when the brand took the toggle role) | top bar |
 | Top bar | `nav` | `nav.topbar-right` | top bar |
 | Top bar | `span.connection-dot(.connected / .disconnected)` | `span.status-indicator(.connected / .disconnected) > span.status-dot` | top bar |
 | Members panel | `.agent-card` | `.agent-card.agent-card-compact` (v1's card box; the class is released from the hold list) | members |
@@ -74,6 +74,9 @@ of `.btn-primary` and `.btn-danger`.
   Settings/⋯/Sign out set, the ⋯ menu and the tucking of controls that do not fit on a phone or a touch tablet, the A/B/C experiment pill, the
   light and dark logo swap, and `z-index: auto` (v1 raises the bar to 100, which would lift it over the first-run card). The generic `.topbar button`
   sizes stay in `components-app.css`, in place: the popovers (⋯ menu, health, usages, system events) are children of the bar and tie with their own rules.
+  The brand (mark, wordmark and version) is one button (`#brand-toggle`, v2's own): a phone taps it to show the version under a smaller wordmark
+  (`web/js/pages/topbar/brand.js`, the state in localStorage); where the version always shows — a desktop window, and a touch tablet from 744px up
+  (an iPad mini portrait has the room) — the button is disabled and the brand reads as v1's plain brand.
 - Settings keeps what v1 never had in `components-extra.css`: the `<dialog>` reset, the caption gap before the Agents group, the hidden pending Users tab,
   toggle and stacked rows, the actions row, and 40px tabs on touch. The quota, switcher and harness blocks keep v2's own
   rules until their areas move.
