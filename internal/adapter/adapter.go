@@ -23,6 +23,12 @@ type AgentSpec struct {
 	LauncherID string `json:"launcher_id,omitempty"`
 	Model      string `json:"model"`
 	Provider   string `json:"provider"`
+	// Effort is the agent's reasoning effort preference, carried so the launch
+	// passes it to the harness (and records the turn's selection from it). nil
+	// keeps the harness's own default behaviour. It is part of the warm
+	// fingerprint through the arguments it adds, so a changed preference ends
+	// the warm process rather than silently switching its level.
+	Effort *string `json:"effort,omitempty"`
 }
 
 // CustomProvider is an OpenAI-compatible endpoint an OpenCode turn runs its model on: the owner's setting for the harness, carried with
