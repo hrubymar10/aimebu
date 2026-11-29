@@ -750,7 +750,7 @@ func TestSingleAnswerToTheWakingPersonDefaultsItsReply(t *testing.T) {
 		body    func(room string) string
 	}{
 		"two messages": {nil, func(room string) string {
-			return fmt.Sprintf(`{"messages":[{"room":%q,"body":"a"},{"room":%q,"body":"b"}]}`, room, room)
+			return fmt.Sprintf(`{"messages":[{"room":%q,"body":"first"},{"room":%q,"body":"second"}]}`, room, room)
 		}},
 		// One message to the waking room and another elsewhere is not "a single plain message back": the answer holds two messages, so nothing is linked.
 		"second message to another room": {func(s *Store, f executionFixture) {
@@ -766,7 +766,7 @@ func TestSingleAnswerToTheWakingPersonDefaultsItsReply(t *testing.T) {
 			return fmt.Sprintf(`{"messages":[{"room":%q,"body":"here"},{"room":%q,"body":"there"}]}`, room, otherRoom)
 		}},
 		"ask": {nil, func(room string) string {
-			return fmt.Sprintf(`{"messages":[{"room":%q,"body":"q","ask":{"kind":"question","text":"Which?","options":["A","B"]}}]}`, room)
+			return fmt.Sprintf(`{"messages":[{"room":%q,"body":"which one","ask":{"kind":"question","text":"Which?","options":["A","B"]}}]}`, room)
 		}},
 		"agent note": {func(s *Store, f executionFixture) {
 			if _, err := s.db.Exec(`UPDATE message SET author_kind='agent',author_id=? WHERE id=?`, f.agent.ID, f.message.ID); err != nil {
@@ -838,7 +838,7 @@ func TestInvalidReplyWithoutCorrectionTellsTheAgentWhy(t *testing.T) {
 	s, f := answerFixture(t, false)
 	asLead(t, s, f)
 	ctx := context.Background()
-	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"x","ask":{"kind":"bad","text":"x"}}]}`, f.room.ID)
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"note","ask":{"kind":"bad","text":"x"}}]}`, f.room.ID)
 	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
 	if err != nil || receipt.Result != "held" || receipt.HeldReason != "correction_unavailable" {
 		t.Fatalf("receipt=%+v err=%v", receipt, err)
@@ -863,7 +863,7 @@ func TestCommittedReplyResolvesEarlierDeliveryFailuresInTheRoom(t *testing.T) {
 	s, f := answerFixture(t, false)
 	asLead(t, s, f)
 	ctx := context.Background()
-	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"x","ask":{"kind":"bad","text":"x"}}]}`, f.room.ID)
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"note","ask":{"kind":"bad","text":"x"}}]}`, f.room.ID)
 	holdTwice(t, s, f, raw)
 	open := func() int {
 		var n int
@@ -890,7 +890,7 @@ func TestHeldReplyNoteDoesNotChain(t *testing.T) {
 	s, f := answerFixture(t, false)
 	asLead(t, s, f)
 	ctx := context.Background()
-	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"x","ask":{"kind":"bad","text":"x"}}]}`, f.room.ID)
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"note","ask":{"kind":"bad","text":"x"}}]}`, f.room.ID)
 	if receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw); err != nil || receipt.Result != "held" {
 		t.Fatalf("receipt=%+v err=%v", receipt, err)
 	}
@@ -916,7 +916,7 @@ func TestHeldReplyNoteDoesNotChain(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE turn SET policy_json=? WHERE id=?`, string(policy), turn.ID); err != nil {
 		t.Fatal(err)
 	}
-	other := fmt.Sprintf(`{"messages":[{"room":%q,"body":"y","ask":{"kind":"bad","text":"y"}}]}`, f.room.ID)
+	other := fmt.Sprintf(`{"messages":[{"room":%q,"body":"other","ask":{"kind":"bad","text":"y"}}]}`, f.room.ID)
 	if receipt, err := applyCandidate(t, s, turn, f.agent.ID, 0, other); err != nil || receipt.Result != "held" {
 		t.Fatalf("second receipt=%+v err=%v", receipt, err)
 	}

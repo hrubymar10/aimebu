@@ -24,12 +24,12 @@ func TestParseCanonicalCandidate(t *testing.T) {
 }
 
 func TestParseAcceptsAMessageNumberAsReplyTo(t *testing.T) {
-	parsed, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"x","reply_to":36226},{"room":"room-1","body":"y","reply_to":"msg_1"}]}`), false)
+	parsed, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"note","reply_to":36226},{"room":"room-1","body":"other","reply_to":"msg_1"}]}`), false)
 	if err != nil || parsed.Messages[0].ReplyTo != "36226" || parsed.Messages[1].ReplyTo != "msg_1" {
 		t.Fatalf("number reply_to: %+v %v", parsed, err)
 	}
 	for _, bad := range []string{`"reply_to":0`, `"reply_to":-3`, `"reply_to":1.5`, `"reply_to":true`, `"reply_to":[1]`} {
-		if _, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"x",`+bad+`}]}`), false); err == nil {
+		if _, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"note",`+bad+`}]}`), false); err == nil {
 			t.Fatalf("%s was accepted", bad)
 		}
 	}
@@ -38,14 +38,14 @@ func TestParseAcceptsAMessageNumberAsReplyTo(t *testing.T) {
 // The conversation follows reply_to, so a thread_root (a stale prompt, a turn already under way) is dropped from the answer: silently when it is
 // null or empty, with a note when it names something, and the message still parses with its reply_to.
 func TestParseIgnoresAStaleThreadRoot(t *testing.T) {
-	parsed, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"x","reply_to":"msg_1","thread_root":12},{"room":"room-1","body":"y","thread_root":null},{"room":"room-1","body":"z","thread_root":""}]}`), false)
+	parsed, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"note","reply_to":"msg_1","thread_root":12},{"room":"room-1","body":"other","thread_root":null},{"room":"room-1","body":"third","thread_root":""}]}`), false)
 	if err != nil || len(parsed.Messages) != 3 || parsed.Messages[0].ReplyTo != "msg_1" {
 		t.Fatalf("a stale thread_root: %+v %v", parsed, err)
 	}
 	if len(parsed.Warnings) != 1 || !strings.Contains(parsed.Warnings[0], "message 0 ignored thread_root") {
 		t.Fatalf("warnings = %q, want one for the message that named a thread_root", parsed.Warnings)
 	}
-	quiet, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"y","thread_root":null}]}`), false)
+	quiet, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"other","thread_root":null}]}`), false)
 	if err != nil || len(quiet.Warnings) != 0 || len(quiet.Messages) != 1 {
 		t.Fatalf("a null thread_root is dropped silently: %+v %v", quiet, err)
 	}
@@ -301,7 +301,7 @@ func BenchmarkStripLeadingReasoningManyBlocks(b *testing.B) {
 }
 
 func TestAskDropsAttentionControlsWithAWarning(t *testing.T) {
-	raw := `{"messages":[{"room":"r","body":"b","ask":{"kind":"question","text":"?"},"needs_attention":true,"proposed_answers":["a","b"],"open_questions":[{"question":"q","options":["a","b"]}]}]}`
+	raw := `{"messages":[{"room":"r","body":"note","ask":{"kind":"question","text":"?"},"needs_attention":true,"proposed_answers":["a","b"],"open_questions":[{"question":"q","options":["a","b"]}]}]}`
 	got, err := Parse([]byte(raw), false)
 	if err != nil {
 		t.Fatal(err)
@@ -337,7 +337,7 @@ func TestParseNamesTheExactShapeFault(t *testing.T) {
 			t.Fatalf("%s: err=%v, want it to name %q without quoting anything", c.name, err, c.want)
 		}
 	}
-	if _, err := Parse([]byte(`{"messages":[{"room":"r","body":"b"}]}`), false); err != nil {
+	if _, err := Parse([]byte(`{"messages":[{"room":"r","body":"note"}]}`), false); err != nil {
 		t.Fatalf("a well-shaped answer was refused: %v", err)
 	}
 }
@@ -354,7 +354,7 @@ func TestParseToleratesNearMissAnswerShapes(t *testing.T) {
 		len(fenced.Messages) != 1 || fenced.Messages[0].Body != "fenced" || len(fenced.Warnings) != 1 {
 		t.Fatalf("fenced lone object: %+v %v", fenced, err)
 	}
-	array, err := Parse([]byte(`[{"room":"room-1","body":"a"},{"room":"room-1","body":"b","handoff":true,"outcome":"done"}]`), false)
+	array, err := Parse([]byte(`[{"room":"room-1","body":"first"},{"room":"room-1","body":"second","handoff":true,"outcome":"done"}]`), false)
 	if err != nil || len(array.Messages) != 2 || array.Messages[1].Outcome != "done" || len(array.Warnings) != 0 {
 		t.Fatalf("bare array: %+v %v", array, err)
 	}
@@ -423,13 +423,13 @@ func TestInvalidDecorationsAreDroppedWithAWarning(t *testing.T) {
 		}},
 	}
 	for _, tc := range cases {
-		parsed, err := Parse([]byte(`{"messages":[{"room":"r","body":"x",`+tc.fields+`}]}`), false)
+		parsed, err := Parse([]byte(`{"messages":[{"room":"r","body":"note",`+tc.fields+`}]}`), false)
 		if err != nil || len(parsed.Messages) != 1 || !tc.check(parsed.Messages[0]) || len(parsed.Warnings) == 0 || !strings.Contains(strings.Join(parsed.Warnings, "|"), tc.warn) {
 			t.Errorf("%s: parsed=%+v err=%v", tc.name, parsed, err)
 		}
 	}
 	// A core fault still holds.
-	if _, err := Parse([]byte(`{"messages":[{"room":"r","body":"x","ask":{"kind":"bad","text":"?"}}]}`), false); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a bad ask kind was accepted: %v", err)
+	if _, err := Parse([]byte(`{"messages":[{"room":"r","body":"note","ask":{"kind":"bad","text":"?"}}]}`), false); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "ask kind") {
+		t.Fatalf("a bad ask kind was accepted for the wrong reason: %v", err)
 	}
 }

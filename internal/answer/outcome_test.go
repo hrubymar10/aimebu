@@ -17,26 +17,26 @@ func TestParseHandoffOutcome(t *testing.T) {
 	}
 	// The strict response schemas send null for an unused field; a handoff without an outcome still parses, because whether one is required
 	// depends on the supervisor that ran the turn, which the store checks.
-	for _, raw := range []string{`{"messages":[{"room":"room-1","body":"x","handoff":true,"outcome":null}]}`, `{"messages":[{"room":"room-1","body":"x","handoff":true}]}`} {
+	for _, raw := range []string{`{"messages":[{"room":"room-1","body":"note","handoff":true,"outcome":null}]}`, `{"messages":[{"room":"room-1","body":"note","handoff":true}]}`} {
 		parsed, err := Parse([]byte(raw), false)
 		if err != nil || parsed.Messages[0].Outcome != "" {
 			t.Fatalf("%s: parsed=%+v err=%v", raw, parsed, err)
 		}
 	}
 	for _, bad := range []string{`"DONE"`, `"success"`, `" done"`} {
-		_, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"x","handoff":true,"outcome":`+bad+`}]}`), false)
+		_, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"note","handoff":true,"outcome":`+bad+`}]}`), false)
 		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "message 0 has an invalid outcome; use done, partial or failed") || strings.ContainsAny(err.Error(), `"'`) {
 			t.Fatalf("%s: err=%v", bad, err)
 		}
 	}
-	if _, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"x","handoff":true,"outcome":3}]}`), false); !errors.Is(err, ErrInvalid) {
+	if _, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"note","handoff":true,"outcome":3}]}`), false); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("a number outcome: err=%v", err)
 	}
 }
 
 // An outcome means something only on a handoff: on another message it is dropped with a warning instead of costing the reply.
 func TestParseDropsOutcomeOutsideAHandoff(t *testing.T) {
-	parsed, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"x","outcome":"failed"},{"room":"room-1","body":"y","handoff":false,"outcome":"done"}]}`), false)
+	parsed, err := Parse([]byte(`{"messages":[{"room":"room-1","body":"note","outcome":"failed"},{"room":"room-1","body":"other","handoff":false,"outcome":"done"}]}`), false)
 	if err != nil || parsed.Messages[0].Outcome != "" || parsed.Messages[1].Outcome != "" {
 		t.Fatalf("parsed=%+v err=%v", parsed, err)
 	}

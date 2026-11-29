@@ -292,7 +292,7 @@ func TestRefusedTargetReasonsAreSeparateSentences(t *testing.T) {
 			if name == "other project" {
 				room = otherProjectRoom(t, d.s).ID
 			}
-			receipt, err := applyCandidate(t, d.s, d.f.turn, d.f.agent.ID, 0, fmt.Sprintf(`{"messages":[{"room":%q,"body":"x"}]}`, room))
+			receipt, err := applyCandidate(t, d.s, d.f.turn, d.f.agent.ID, 0, fmt.Sprintf(`{"messages":[{"room":%q,"body":"note"}]}`, room))
 			if err != nil || receipt.Result != "held" || receipt.Error != want {
 				t.Fatalf("receipt=%+v err=%v, want error %q", receipt, err, want)
 			}

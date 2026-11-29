@@ -268,7 +268,7 @@ func TestResendToTheIntendedRoomSettlesTheHeldCard(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO attachment(id,project_id,sha256,mime,size,path,created_by,created_at) VALUES ('att_route',?,'hash','image/png',1,'p','owner',?)`, f.project.ID, timestamp()); err != nil {
 		t.Fatal(err)
 	}
-	second := holdTwice(t, s, f, fmt.Sprintf(`{"messages":[{"room":%q,"body":"x","attachments":["att_route"]},{"room":%q,"body":"y","attachments":["att_route"]}]}`, other.ID, other.ID))
+	second := holdTwice(t, s, f, fmt.Sprintf(`{"messages":[{"room":%q,"body":"first","attachments":["att_route"]},{"room":%q,"body":"second","attachments":["att_route"]}]}`, other.ID, other.ID))
 	if got := strings.Join(openInboxKinds(t, s, "usr_answers"), ","); got != "delivery_failed" {
 		t.Fatalf("people see %q, want delivery_failed", got)
 	}
@@ -301,7 +301,7 @@ func TestResendToAnotherRoomLeavesTheHeldCardOpen(t *testing.T) {
 	if err := s.AddMember(ctx, third.ID, "agent", f.agent.ID); err != nil {
 		t.Fatal(err)
 	}
-	second := holdTwice(t, s, f, fmt.Sprintf(`{"messages":[{"room":%q,"body":"x","handoff":true,"outcome":"nope"}]}`, other.ID))
+	second := holdTwice(t, s, f, fmt.Sprintf(`{"messages":[{"room":%q,"body":"note","handoff":true,"outcome":"nope"}]}`, other.ID))
 	next := nextNormalTurn(t, s, f, second, heldNote(t, s, f.room.ID).ID)
 	if receipt, err := applyCandidate(t, s, next, f.agent.ID, 0, fmt.Sprintf(`{"messages":[{"room":%q,"body":"elsewhere"}]}`, third.ID)); err != nil || receipt.Result != "committed" {
 		t.Fatalf("reply receipt=%+v err=%v", receipt, err)

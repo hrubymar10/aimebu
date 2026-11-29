@@ -79,13 +79,13 @@ func TestAnswerReplyToInAnotherRoomIsDroppedWithAWarning(t *testing.T) {
 			t.Fatalf("warnings=%q, want one saying %q", receipt.Warnings, want)
 		}
 	}
-	dropped(t, f.turn, fmt.Sprintf(`{"messages":[{"room":%q,"body":"x","reply_to":%d}]}`, f.room.ID, joinedMessage.No),
+	dropped(t, f.turn, fmt.Sprintf(`{"messages":[{"room":%q,"body":"note","reply_to":%d}]}`, f.room.ID, joinedMessage.No),
 		fmt.Sprintf("reply_to %d dropped: message is in another room", joinedMessage.No))
 	second := nextNormalTurn(t, s, f, f.turn, "")
-	dropped(t, second, fmt.Sprintf(`{"messages":[{"room":%q,"body":"x","reply_to":%d}]}`, f.room.ID, strangeMessage.No),
+	dropped(t, second, fmt.Sprintf(`{"messages":[{"room":%q,"body":"note","reply_to":%d}]}`, f.room.ID, strangeMessage.No),
 		fmt.Sprintf("reply_to %d dropped: message is in a room you are not a member of", strangeMessage.No))
 	third := nextNormalTurn(t, s, f, second, "")
-	dropped(t, third, fmt.Sprintf(`{"messages":[{"room":%q,"body":"x","reply_to":"msg_%s"}]}`, f.room.ID, strings.Repeat("gone", 20)),
+	dropped(t, third, fmt.Sprintf(`{"messages":[{"room":%q,"body":"note","reply_to":"msg_%s"}]}`, f.room.ID, strings.Repeat("gone", 20)),
 		"dropped: no message carries that reference")
 }
 
@@ -99,6 +99,7 @@ func TestHeldReplyNoteCarriesTheExactCause(t *testing.T) {
 		{"unknown field", `{"messages":[],"source":"memory"}`, "the reply object has an unknown field source"},
 		{"wrong field type", `{"messages":[{"room":"ROOM","body":"b","handoff":"yes"}]}`, "message 0: handoff must be true or false"},
 		{"text around the object", `All done. {"messages":[{"room":"ROOM","body":"b"}]}`, "the reply has text around the JSON object"},
+		{"placeholder body", `{"messages":[{"room":"ROOM","body":"x"}]}`, "message 0: the body is a placeholder with no content"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, f := answerFixture(t, false)

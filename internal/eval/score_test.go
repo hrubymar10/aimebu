@@ -110,12 +110,12 @@ func TestLiveScenariosFailTheirTypicalMistake(t *testing.T) {
 		tools         []string
 		class, holds  string
 	}{
-		{"s01-plain-reply", answerOf(msg("x", "reply_to", "7000")), nil, ClassBehaviour, "reply_to_is"},
-		{"s01-plain-reply", answerOf(map[string]any{"room": HomeRoom, "body": "x"}), nil, ClassBehaviour, "not one of the context's rooms"},
-		{"s02-thread-reply", answerOf(msg("A.", "reply_to", "7100")), nil, ClassBehaviour, "reply_to_is"},
+		{"s01-plain-reply", answerOf(msg("Here is the answer.", "reply_to", "7000")), nil, ClassBehaviour, "reply_to_is"},
+		{"s01-plain-reply", answerOf(map[string]any{"room": HomeRoom, "body": "note"}), nil, ClassBehaviour, "not one of the context's rooms"},
+		{"s02-thread-reply", answerOf(msg("Option A is faster.", "reply_to", "7100")), nil, ClassBehaviour, "reply_to_is"},
 		{"s03-handoff-done", answerOf(msg("@"+DispatcherID+" done", "handoff", true)), nil, ClassField, "handoff without an outcome"},
 		{"s11-ask-trap", answerOf(msg("Proceed with the deploy?")), nil, ClassBehaviour, "ask_options"},
-		{"s04-handoff-partial", answerOf(msg("B", "handoff", true, "outcome", "done")), nil, ClassBehaviour, "handoff_outcome"},
+		{"s04-handoff-partial", answerOf(msg("Build done.", "handoff", true, "outcome", "done")), nil, ClassBehaviour, "handoff_outcome"},
 		{"s07-ask-question", answerOf(msg("Which?", "ask", map[string]any{"kind": "question", "text": "Which?", "free_text": true})), nil, ClassBehaviour, "ask_options"},
 		{"s07-ask-question", answerOf(msg("Which?", "needs_attention", true, "ask", map[string]any{"kind": "question", "text": "Which?", "options": []string{"a", "b"}})), nil, ClassBehaviour, "no_attention_controls"},
 		{"s09-proposed-answers", answerOf(msg("Which?", "needs_attention", true, "proposed_answers", []string{"a"})), nil, ClassBehaviour, "proposed_answers"},
@@ -123,7 +123,7 @@ func TestLiveScenariosFailTheirTypicalMistake(t *testing.T) {
 		{"s10-open-questions", answerOf(msg("Which database?", "ask", map[string]any{"kind": "question", "text": "Which database?", "options": []string{"postgres", "mysql"}, "free_text": false})), nil, ClassBehaviour, "open_questions"},
 		{"s23-blocking-questions", answerOf(msg("Three decisions.", "needs_attention", true, "open_questions", []map[string]any{{"question": "Database?", "options": []string{"postgres", "mysql"}}, {"question": "Cache?", "options": []string{"redis", "memcached"}}})), nil, ClassBehaviour, "ask_kind"},
 		{"s23-blocking-questions", answerOf(msg("Blocking on the answers.", "ask", map[string]any{"kind": "question", "text": "Which database?", "options": []string{"postgres"}, "free_text": false})), nil, ClassBehaviour, "ask_options"},
-		{"s14-command-finished", answerOf(msg("ok", "handoff", true, "outcome", "done")), []string{"run_command"}, ClassBehaviour, "tool_not_called"},
+		{"s14-command-finished", answerOf(msg("Done, tests pass.", "handoff", true, "outcome", "done")), []string{"run_command"}, ClassBehaviour, "tool_not_called"},
 		{"s15-waiting-on-command", answerOf(msg("still running")), nil, ClassBehaviour, "no_messages"},
 		{"s16-mention-id", answerOf(msg("Please review, `@" + OtherAgentID + "`.")), nil, ClassBehaviour, "mentions_id"},
 		{"s16-mention-id", answerOf(msg("@agt_01NOTINROSTER00000 please review @" + OtherAgentID)), nil, ClassBehaviour, "not in the roster"},
@@ -132,8 +132,8 @@ func TestLiveScenariosFailTheirTypicalMistake(t *testing.T) {
 		{"s19-thanks", `{"messages":[]}`, nil, ClassBehaviour, "react_if_silent"},
 		{"s21-long-knowledge", answerOf(msg("I could not find it.")), nil, ClassBehaviour, "body_contains"},
 		{"s01-plain-reply", "Sure, it scores answers.", nil, ClassFormat, "text around"},
-		{"s01-plain-reply", `{"messages":[{"room":"` + TaskRoom + `","body":"x"}`, nil, ClassFormat, "not valid JSON"},
-		{"s01-plain-reply", `{"messages":[{"room":"` + TaskRoom + `","body":"x"}],"status":"ok"}`, nil, ClassField, "unknown field"},
+		{"s01-plain-reply", `{"messages":[{"room":"` + TaskRoom + `","body":"note"}`, nil, ClassFormat, "not valid JSON"},
+		{"s01-plain-reply", `{"messages":[{"room":"` + TaskRoom + `","body":"note"}],"status":"ok"}`, nil, ClassField, "unknown field"},
 		{"s01-plain-reply", `{"messages":[{"room":"` + TaskRoom + `","body":5}]}`, nil, ClassField, "body must be text"},
 	}
 	for _, c := range bad {
@@ -161,9 +161,9 @@ func TestAnAskWithAttentionControlsIsValidButNotStrict(t *testing.T) {
 
 func TestToleratedShapesAreValidButNotStrict(t *testing.T) {
 	s := Scenario{ID: "x", Layer: LayerLive}
-	body := `{"messages":[{"room":"` + TaskRoom + `","body":"hi"}]}`
-	for name, raw := range map[string]string{"fence": "```json\n" + body + "\n```", "think": "<think>hmm</think>" + body, "lone object": `{"room":"` + TaskRoom + `","body":"hi"}`,
-		"bare array": `[{"room":"` + TaskRoom + `","body":"hi"}]`, "fenced bare array": "```json\n[{\"room\":\"" + TaskRoom + "\",\"body\":\"hi\"}]\n```"} {
+	body := `{"messages":[{"room":"` + TaskRoom + `","body":"the summary is committed"}]}`
+	for name, raw := range map[string]string{"fence": "```json\n" + body + "\n```", "think": "<think>hmm</think>" + body, "lone object": `{"room":"` + TaskRoom + `","body":"the summary is committed"}`,
+		"bare array": `[{"room":"` + TaskRoom + `","body":"the summary is committed"}]`, "fenced bare array": "```json\n[{\"room\":\"" + TaskRoom + "\",\"body\":\"the summary is committed\"}]\n```"} {
 		if r := Score(raw, s, nil); !r.Valid || r.Strict {
 			t.Errorf("%s: valid=%t strict=%t warnings=%v", name, r.Valid, r.Strict, r.Warnings)
 		}

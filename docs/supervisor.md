@@ -774,7 +774,10 @@ the 4 MiB machine WebSocket limit, instead travels as a compact
 The server parses the canonical answer schema, checks all room targets,
 references, attachments, ask permissions, and live agent mentions in one transaction, and commits
 the entire batch with its messages, inbox items, wake notes, events, and
-receipt. Invalid format or references get one correction turn only when the
+receipt. A message body that carries no content — one character, a
+placeholder word (`x`, `placeholder`, `todo`, `tbd`, `...`), or a mention plus
+such a word — is refused with the other invalid answers, so it is never
+published, and the held-reply note names it without quoting it. Invalid format or references get one correction turn only when the
 turn's policy includes verified `no_action_mode`; otherwise the batch is
 held. A correction answer uses revision 1. The parent revision's
 `correction_requested` receipt becomes terminal `superseded` when the

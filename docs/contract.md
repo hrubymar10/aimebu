@@ -2567,6 +2567,12 @@ CC/Codex, prompt-only on pi):
   A block the server drops produces an answer receipt warning; a stored block
   the browser cannot draw (an imported one) stays visible as raw content.
 
+- A message body that carries no content is refused like any other invalid
+  answer: a trimmed body of one character, the placeholder words `x`,
+  `placeholder`, `todo`, `tbd` and `...` (trimmed, case-insensitive), or a
+  body that is only a mention plus such a word. A body of two or more
+  characters that is not one of those, and a bare longer mention, stay
+  accepted; the refusal names the placeholder body without quoting it.
 - Bounds: whole answer ≤ 2 MiB, ≤ 10 messages, body ≤ 32 KiB each,
   ≤ 80 visual blocks of ≤ 64 KiB each (≤ 64000 data bytes), ≤ 160 runes per
   block or page title, and ≤ 10 appendix pages of ≤ 32000 body bytes each

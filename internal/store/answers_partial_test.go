@@ -156,7 +156,7 @@ func TestMixedReplyDeliversWhatItCanAroundAHeldTarget(t *testing.T) {
 	other := otherProjectRoom(t, s)
 	// A bad target beside a dropped reply reference delivers what it can: the bad target is held alone, the messages with a
 	// reference that names nothing post without the link and the receipt warns.
-	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"ok"},{"room":%q,"body":"elsewhere"},{"room":%q,"body":"x","reply_to":"msg_nope"}]}`, f.room.ID, other.ID, f.room.ID)
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"here"},{"room":%q,"body":"elsewhere"},{"room":%q,"body":"note","reply_to":"msg_nope"}]}`, f.room.ID, other.ID, f.room.ID)
 	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
 	if err != nil || receipt.Result != "committed" || len(receipt.MessageIDs) != 2 || len(receipt.HeldMessages) != 1 || receipt.HeldMessages[0].Index != 1 || receipt.HeldMessages[0].Reason != "not_member" {
 		t.Fatalf("receipt=%+v err=%v", receipt, err)
@@ -169,7 +169,7 @@ func TestMixedReplyDeliversWhatItCanAroundAHeldTarget(t *testing.T) {
 		t.Fatalf("warnings=%q, want the dropped-reference warning", receipt.Warnings)
 	}
 	messages, err := s.ListMessagesAfter(context.Background(), f.room.ID, 0)
-	if err != nil || len(messages) != 5 { // the seed message, "ok", "x" (its dropped reference), the partial-held row, the author's note
+	if err != nil || len(messages) != 5 { // the seed message, "here", "note" (its dropped reference), the partial-held row, the author's note
 		t.Fatalf("messages=%+v", messages)
 	}
 	s2, f2 := answerFixture(t, false)

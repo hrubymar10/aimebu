@@ -133,6 +133,8 @@ func Parse(raw []byte, diagnostic bool) (Candidate, error) {
 			return candidate, fmt.Errorf("%w: message %d needs a room", ErrInvalid, i)
 		case body == "":
 			return candidate, fmt.Errorf("%w: message %d needs a body", ErrInvalid, i)
+		case placeholderBody(message.Body):
+			return candidate, fmt.Errorf("%w: message %d: the body is a placeholder with no content; write what the message should say", ErrInvalid, i)
 		case len(message.Body) > 32<<10:
 			return candidate, fmt.Errorf("%w: message %d: the body is longer than 32 KiB", ErrInvalid, i)
 		}
@@ -171,6 +173,31 @@ func Parse(raw []byte, diagnostic bool) (Candidate, error) {
 		dropDecorations(&candidate, i)
 	}
 	return candidate, nil
+}
+
+// placeholderWords are the content-free bodies a malformed multi-message reply has produced: a dispatcher published "x" and
+// "@leader placeholder" to a general room twice. A final answer whose message body is one of these, compared trimmed and
+// case-insensitively, is refused instead of published.
+var placeholderWords = map[string]bool{"x": true, "placeholder": true, "todo": true, "tbd": true, "...": true}
+
+// answerMentionToken matches one mention-shaped word of a body (@name, @slug@project, an @agt_ or @usr_ id), with optional trailing
+// punctuation, so a body that is only a mention plus a placeholder word still counts as content-free.
+var answerMentionToken = regexp.MustCompile(`(?i)^@[a-z][a-z0-9_-]*(?:@[a-z0-9_.-]+)?[,.;:!?]*$`)
+
+// placeholderBody says whether a message body carries no content: a body of one character, a placeholder word, or a mention plus
+// such a word. A bare longer mention stays accepted, an empty body is refused earlier as ever, and a body of two or more words that is not
+// a mention plus one placeholder word is real content however short.
+func placeholderBody(body string) bool {
+	trimmed := strings.TrimSpace(body)
+	if utf8.RuneCountInString(trimmed) == 1 {
+		return true
+	}
+	if placeholderWords[strings.ToLower(trimmed)] {
+		return true
+	}
+	words := strings.Fields(trimmed)
+	return len(words) == 2 && answerMentionToken.MatchString(words[0]) &&
+		placeholderWords[strings.ToLower(words[1])]
 }
 
 // dropDecorations validates the optional decorations of message i (proposed_answers, open_questions, visual_plan, appendix_pages) and

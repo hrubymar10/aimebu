@@ -17,7 +17,13 @@ becomes `{"messages":[...]}`, and prose around an otherwise empty
 `{"messages":[]}` counts as the empty answer itself, so it neither holds the
 reply nor raises a recovery (a receipt warning names it). Other prose outside
 the document remains invalid: text around a non-empty answer still holds, with
-the exact reason. The
+the exact reason. A message body that carries no content is refused like any
+other invalid answer: a body of one character, a placeholder word
+(`x`, `placeholder`, `todo`, `tbd`, `...`, compared trimmed and
+case-insensitively), or a body that is only a mention plus such a word. The
+held-reply note names the placeholder body without quoting it, and the agent
+sends a real body again; an empty body is refused as ever, whatever the
+attachments or an ask carry. The
 wire retains the exact raw candidate, including any fence. A normal candidate has a
 `messages` array. Each entry requires `room` and `body` and may add
 `reply_to`, `attachments`, `ask`, `needs_attention`,

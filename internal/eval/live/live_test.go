@@ -316,7 +316,7 @@ func TestUUIDIsVersion4(t *testing.T) {
 }
 
 func TestRunDifferencesTokensAndCostEachUnderItsOwnFlag(t *testing.T) {
-	good := `{"messages":[{"room":"` + eval.TaskRoom + `","body":"x","reply_to":"7001"}]}`
+	good := `{"messages":[{"room":"` + eval.TaskRoom + `","body":"note","reply_to":"7001"}]}`
 	for name, c := range map[string]struct {
 		costCum, tokCum bool
 		in, out         int64
