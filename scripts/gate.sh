@@ -1,10 +1,10 @@
 #!/bin/sh
 # The full gate, as two lanes that run side by side inside one exclusive hold on the shared test lock: `make test-full` (format, vet, the Go
-# tests under -race, the web unit tests) and `make test-ui` (the Chromium tests), the second GATE_UI_RUNS times in a row (default 2: AGENTS.md
+# tests under -race, the web unit tests, upgrade smoke, three-browser e2e, release checks) and `make test-ui` (the Chromium tests), the second GATE_UI_RUNS times in a row (default 2: AGENTS.md
 # asks for two green runs on the tip that is pushed). Each lane writes its own log under tmp/ and prints its tail when it ends; the gate is
 # green only when both lanes are. Both lanes need the whole machine — the UI lane's Chromium jobs and scratch server, the full lane's sharded
 # -race runs and Docker build — so the gate takes the lock once, exclusively (scripts/test-lock.sh --exclusive), and marks its children
-# AIMEBU_TEST_LOCK_HELD=exclusive: only the gate sets that marker, the test-ui recipe skips its own lock when it is set (a second exclusive
+# AIMEBU_TEST_LOCK_HELD=exclusive: only the gate sets that marker, the test-full and test-ui recipes skip their own lock when it is set (a second exclusive
 # flock on the same file from inside the hold would wait for the outer one and hang), and a standalone `make test-ui` still takes the lock
 # itself. The lanes share nothing (every test owns its ports and temporary directories), so they only compete for CPU: the whole gate takes
 # about as long as the UI lane alone.

@@ -1,4 +1,4 @@
-.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-ui test-web e2e gate dev
+.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-ui test-web e2e gate dev
 
 # A bare `make` runs the Go tests, as it did before the progress runner.
 .DEFAULT_GOAL := test
@@ -64,7 +64,35 @@ fmt: ## Format Go source
 fmt-check: ## Fail if Go source is unformatted
 	@test -z "$$(gofmt -l cmd internal scripts)" || { gofmt -l cmd internal scripts; exit 1; }
 
-test-full: fmt-check vet test-race test-web ## Full local and CI gate
+# The upgrade and browser runs need the whole machine. The gate already holds
+# the exclusive lock and sets this marker for its child lanes.
+test-full: ## Run every test in CI, under one exclusive lock
+	@if [ "$${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then \
+		make test-full-locked; \
+	else \
+		scripts/test-lock.sh --exclusive make test-full-locked; \
+	fi
+
+test-full-locked: fmt-check vet test-race test-web test-full-wiring test-upgrade e2e test-release
+
+test-full-wiring: ## Check suite wiring and prerequisite failures without servers
+	@sh scripts/test-full-wiring.sh
+
+test-upgrade: ## Smoke an upgrade from the previous release tag to HEAD
+	@prev=$$(sh scripts/previous-tag.sh HEAD) || exit $$?; \
+		echo "Upgrading from $$prev to HEAD"; \
+		sh scripts/test-upgrade.sh "$$prev" HEAD
+
+# The release job builds archives in its preceding step. Locally, the test
+# builds them too, then checks the archives and starts the standalone server.
+test-release: ## Check release archives and the standalone server
+	@set -e; tag=$${RELEASE_TAG:-$$(sh scripts/previous-tag.sh HEAD)}; \
+		if [ "$${RELEASE_VERIFY_ONLY:-0}" = 1 ]; then \
+			node scripts/test-release-build.cjs "$$tag" --verify-only; \
+		else \
+			node scripts/test-release-build.cjs "$$tag"; \
+		fi; \
+		node scripts/test-standalone.cjs dist/aimebu
 
 WEB_TESTS := css-layers run-jobs test-lock server-start sentry-off dev-run api-network chat-model room-panel-model sidebar-model claude-sessions claude-session-import system-events limit-guard sidebar-order preferences presence expiry room-unread room-notify inbox-notifications harness-offer notification-banner update-banner humanize time emoji highlight preview svg-headers macro-import settings-backup composer-markdown composer-paste markdown import-tree import-v1-model quick-commands quick-reactions-model message-usage effort-model role-defaults harness-model prompts-model macros-model roles-model general-model notifications-model account-model usage-format usages-model quota-model usage-privacy users-model machines-model project-model shell-model settings-registry room-registry settings-search health-model knowledge-model inbox-model app-badge agents-model agent-log-model agent-summary-model members-model sender-profile-model preact-vendor spawn-model harness-version workspace-folder build-version import-problems signin-model setup-model onboarding-model topbar-model telemetry telemetry-consent app-dialog-model context-menu-model
 
@@ -113,6 +141,8 @@ test-ui: ## Run Chromium smoke against a scratch server, then the Preact page te
 	fi
 
 e2e: ## Smoke-test the scratch app in Chromium, Firefox and WebKit inside Docker
+	@command -v docker >/dev/null 2>&1 || { echo "make e2e: Docker is required: install Docker and start its daemon" >&2; exit 1; }
+	@docker info >/dev/null 2>&1 || { echo "make e2e: Docker daemon is not reachable: start Docker" >&2; exit 1; }
 	go run ./scripts/e2e/driver
 
 gate: ## The full gate: test-full and test-ui (GATE_UI_RUNS times, default 2) as two lanes side by side

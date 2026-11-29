@@ -71,8 +71,12 @@ func TestMakeTestFullReadsTheMakefileWithoutNode(t *testing.T) {
 	if err != nil || stderr != "" {
 		t.Fatalf("make -n test-full with no node on PATH: %v\nstderr: %s", err, stderr)
 	}
-	if !strings.Contains(stdout, "go vet") {
-		t.Fatalf("make -n test-full printed no recipe:\n%s", stdout)
+	if !strings.Contains(stdout, "test-full-locked") {
+		t.Fatalf("make -n test-full printed no locked suite:\n%s", stdout)
+	}
+	locked, stderr, err := runMake(t, map[string]string{"getconf": "echo 16"}, "-n", "test-full-locked")
+	if err != nil || stderr != "" || !strings.Contains(locked, "go vet") {
+		t.Fatalf("make -n test-full-locked missed Go checks: %v\nstderr: %s\nstdout: %s", err, stderr, locked)
 	}
 	// A dry run prints recipes and does not start them, and make builds the environment of a recipe only when it starts one, which is when an
 	// exported variable (GO_TEST_SHARDS) is expanded and a $(shell) in it runs. So start one: a recipe that does nothing.

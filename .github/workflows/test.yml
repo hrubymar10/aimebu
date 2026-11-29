@@ -11,8 +11,11 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
@@ -38,22 +41,3 @@ jobs:
           export XDG_CONFIG_HOME="$iso/home/.config" XDG_DATA_HOME="$iso/home/.local/share" XDG_CACHE_HOME="$iso/home/.cache"
           export AIMEBU_SENTRY_DSN=off
           go test -race -timeout 45m ./internal/supervisor ./cmd/aimebu ./internal/adapter/...
-
-  upgrade:
-    # Upgrades the latest earlier release tag to this commit on disposable data (no secrets, no network service).
-    # Runs beside the test job; only pushes (branches and tags), since a pull request head is covered by the push of its branch.
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: go.mod
-      - name: Upgrade from the previous release tag
-        run: |
-          prev=$(sh scripts/previous-tag.sh HEAD)
-          echo "Upgrading from $prev to $GITHUB_SHA"
-          sh scripts/test-upgrade.sh "$prev" HEAD

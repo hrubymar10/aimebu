@@ -53,27 +53,28 @@ candidate checkout:
 scripts/test-lock.sh sh scripts/test-upgrade.sh v2.0.0-alpha.14 HEAD
 ```
 
-CI runs the same check automatically: the `upgrade` job in
-`.github/workflows/test.yml` runs on every push (branches and tags), beside the
-`test` job, and needs no secrets. It checks out the full history, picks the
-latest release tag that does not point at the commit under test with
-`scripts/previous-tag.sh` (the git tags of the checkout, version-sorted with
-pre-releases before their release; no network call or token, and the tag the
-script builds must be local anyway), then runs `scripts/test-upgrade.sh <tag> HEAD`.
+CI runs the same check through `make test-full` in the `test` job of
+`.github/workflows/test.yml`, on every push and pull request; it needs no
+secrets. `make test-upgrade` uses `scripts/previous-tag.sh` to pick the latest
+release tag that does not point at the commit under test (version-sorted, with
+pre-releases before their release), then runs `scripts/test-upgrade.sh <tag> HEAD`.
+The test job checks out the full history so the tags are available locally.
 That builds the old tag from source rather than downloading the release asset,
 which keeps it independent of the release workflow and of asset availability.
 The script uses a temporary `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and
 `AIMEBU_CONFIG_DIR`, `AIMEBU_SENTRY_DSN=off` and a free port chosen by the
-smoke test, and removes its worktrees and data on exit. The job fails if the
+smoke test, and removes its worktrees and data on exit. The smoke fails if the
 seed, the upgrade, `doctor`, the schema at head or the event counts do not
-check out. It is a second job, so it adds no time to the `test` job.
-The job uses the runner's default Node: `scripts/upgrade-smoke.cjs` only needs
+check out; `make test-full` runs it locally too.
+CI uses the runner's default Node: `scripts/upgrade-smoke.cjs` only needs
 the global `fetch` (lines 53 and 119), `AbortSignal.timeout` (line 119) and
 `node:` built-in modules (lines 5 to 10), all in Node 18 and later, and the
 release workflow already runs `scripts/test-standalone.cjs` the same way. The
 "Node 24" above is the version the web test image pins, not a floor for this
-job. The job upgrades from the latest tag by version, not the nearest ancestor
-of the commit, so a fix branch older than the newest tag is still tested
+job. `make test-full` also runs the release archive and standalone checks, and
+the three-browser e2e smoke. It needs Docker; the full and gate targets hold
+the shared test lock exclusively. `make test-upgrade` chooses the latest tag by
+version, not the nearest ancestor of the commit, so a fix branch older than the newest tag is still tested
 against the newest release.
 
 It builds both refs in disposable worktrees and checks seeded projects, rooms,

@@ -19,9 +19,7 @@ jobs:
       - name: Build archives and checksums
         run: bash scripts/release-build.sh "$GITHUB_REF_NAME"
       - name: Verify archives and standalone server
-        run: |
-          node scripts/test-release-build.cjs "$GITHUB_REF_NAME" --verify-only
-          node scripts/test-standalone.cjs dist/aimebu
+        run: make test-release RELEASE_TAG="$GITHUB_REF_NAME" RELEASE_VERIFY_ONLY=1
       - name: Create release if needed and upload archives
         env:
           GH_TOKEN: ${{ github.token }}

@@ -28,8 +28,13 @@ For JSON, always import `github.com/goccy/go-json` (package `json`), never
 
 ## Tests and commits
 
-Never commit a red tree, but test in proportion while iterating: run
-`go test -race` on the changed packages, `make test-web`, and the
+Never commit a red tree. No CI-only tests: `make test-full` runs every test CI
+runs, including the previous-release upgrade smoke, release archive and
+standalone checks, and three-browser `make e2e`. Docker is required for the web
+and e2e tests; an unavailable Docker daemon fails the run. The macOS CI job is
+the one platform-lane exception: it repeats a subset of the Go race tests on
+another OS; the Linux suite still contains those tests. Test in proportion
+while iterating: run `go test -race` on the changed packages, `make test-web`, and the
 `scripts/test-*-page.cjs` for the touched area; run `scripts/test-ui.cjs`
 only when a change touches the chat or app-wide flows it covers. The full
 gate — `make gate`, which is `make test-full` plus `make test-ui` twice as two
@@ -44,24 +49,25 @@ under the shared test lock for their full duration: `scripts/test-lock.sh
 <command>`, which lets up to three commands hold the lock at once
 (`AIMEBU_TEST_LOCK_SLOTS` overrides the count), queues first come first
 served across the slots, and prints who holds each slot and your position
-while it waits. Whole-machine runs — `make test-ui`, `make gate`,
+while it waits. Whole-machine runs — `make test-full`, `make test-ui`, `make gate`,
 and anything that needs every core — take the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free.
-Run `make gate` and `make test-ui` directly: they take the lock themselves and
-must not be wrapped in `scripts/test-lock.sh`.
+Run `make test-full`, `make gate` and `make test-ui` directly: they take the lock
+themselves and must not be wrapped in `scripts/test-lock.sh`.
 Quiet hours: when `AIMEBU_TEST_LOCK_QUIET` is set to an `HH:MM-HH:MM` window
 (checked in `AIMEBU_TEST_LOCK_QUIET_TZ`, default the local zone), the lock
 holds one command at a time inside the window and caps each child at two
 cores (`GOMAXPROCS=2`, and `-p=2` for go test through `GOFLAGS`, which
 non-go commands ignore), while `--exclusive` runs need every core and so
 wait for the window to end, saying so while they wait — whole-machine
-commands like `make gate` and `make test-ui` take the lock exclusively and
-therefore wait too.
+commands like `make test-full`, `make gate` and `make test-ui` take the lock
+exclusively and therefore wait too.
 `make gate` takes one such hold around both of its lanes, which then run
 side by side inside it: the gate marks its children
 `AIMEBU_TEST_LOCK_HELD=exclusive` (only the gate sets it), and the
-`test-ui` recipe skips its own lock when the marker is set, so a standalone
-`make test-ui` still locks.
+`test-full` and `test-ui` recipes skip their own lock when the marker is set,
+so standalone runs still lock. The gate runs upgrade smoke and e2e once in its
+`test-full` lane; its UI lane contains only `test-ui`.
 Plain `flock /tmp/aimebu-test.lock <command>` still works, on the same lock,
 and so does the test-lock script of an older checkout: both hold the lock
 file exclusively, so they exclude every slot and every exclusive run, and

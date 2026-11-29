@@ -95,7 +95,7 @@ For UI work without agents, the web app has mock switches such as
 | `make test-ui` | the scripts listed in `scripts/ui-tests.list`, a few at a time (`UI_JOBS=n`): the v1 CSS check, the smoke that builds the server, starts a scratch one and drives Chromium through the UI, and a page test for each Preact page | after any visible UI change; needs Chromium and `puppeteer-core` |
 | `make e2e` | one short smoke per page in Chromium, Firefox and WebKit, against an isolated scratch server | before a browser-facing change ships; needs Go and Docker |
 | `make test-race` | `go test -race ./...`, with progress output | after touching concurrency, the store, WebSocket or supervisor code |
-| `make test-full` | `fmt-check`, `vet`, `test-race`, `test-web` | before every commit; it is also what CI runs |
+| `make test-full` | `fmt-check`, `vet`, `test-race`, `test-web`, previous-release upgrade smoke, three-browser `e2e`, release archive and standalone checks | before every commit; it is also what CI runs; needs Docker and a local release tag |
 | `make gate` | `test-full` and `test-ui` as two lanes side by side (`GATE_UI_RUNS=2` runs of `test-ui` in its lane), a log for each under `tmp/` | on the tip that is about to be pushed |
 
 `make test` runs Go with `-timeout 25m` per package; `make test-race` (also
@@ -126,7 +126,17 @@ listener open and hands that very socket to the server. A script that starts a s
   (one long smoke over one server, which cannot be split without a rewrite) and `test-chat-page.cjs`; the run is as
   long as the smoke.
 - **`make gate`** runs `make test-full` and `make test-ui` (twice, as `AGENTS.md` asks of a tip that is pushed) as two lanes
-  at the same time: the lanes share nothing, so the whole gate takes about as long as the UI lane.
+  at the same time. Upgrade smoke and e2e run once, inside the full lane.
+
+No CI-only tests: `make test-full` runs every test CI runs. The macOS CI job is
+the one platform-lane exception: it repeats a subset of the Go race tests on
+another OS; every test in that job also runs in the Linux suite. The release
+workflow verifies its archives with `make test-release`; `test-full` builds
+and verifies the same four archives using the previous release tag as a
+version label. The upgrade smoke builds both refs in disposable worktrees and
+removes them on exit. It needs the release tags locally; CI checks out full
+history. Docker is required for the web tests and e2e. A missing Docker
+executable or daemon fails with a prerequisite message.
 - **`make test-race` and `make test`** split the biggest Go packages over several `go test` processes
   (`GO_TEST_SHARDS=internal/server=4,internal/store=3,cmd/aimebu=2`, the default on a machine with 8 or more CPUs;
   `GO_TEST_SHARDS=` runs every package in one piece, as CI does on its two CPUs, where sharding does not help). A
@@ -145,7 +155,8 @@ passed the whole Linux gate. A platform-specific code path therefore needs a tes
 `runtime.GOOS` check, or the OS call that differs, behind an injectable switch (a package variable or a field a test sets), and test
 both branches from the Linux lane through it. The macOS job then checks the real thing, not the only copy of the test.
 
-The separate `.github/workflows/e2e.yml` runs `make e2e` by manual dispatch.
+The separate `.github/workflows/e2e.yml` runs `make e2e` by manual dispatch;
+the same target is included in `make test-full`.
 Enable its `master` push trigger after the first green manual run. The host
 driver discovers the container's peer address with a probe, admits only that
 address to its scratch server, and removes the server and fixture when done.
@@ -226,17 +237,17 @@ seconds while neither changes. After ten minutes of waiting
 (`AIMEBU_TEST_LOCK_WARN`, default 600) it warns once, on stderr, that a
 long wait belongs in `run_command`, which wakes the agent when the command
 ends, instead of waiting inside a turn. For a `run_command` those lines are in `command_log`.
-A run that needs the whole machine — `make test-ui`, `make gate`,
+A run that needs the whole machine — `make test-full`, `make test-ui`, `make gate`,
 and anything that needs every core — takes the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free,
 and while it waits every new queued caller waits behind it, so it cannot be
 starved by later slot holders. `make gate` takes one such hold around both
-of its lanes. Run `make gate` and `make test-ui` directly; they take the lock
+of its lanes. Run `make test-full`, `make gate` and `make test-ui` directly; they take the lock
 themselves and must not be wrapped in `scripts/test-lock.sh`. The gate's
 two lanes run side by side inside that hold: the gate marks its
 children `AIMEBU_TEST_LOCK_HELD=exclusive` (only the gate sets it), and the
-`test-ui` recipe skips its own lock when the marker is set, so a standalone
-`make test-ui` still locks. Plain `flock /tmp/aimebu-test.lock <command>`
+`test-full` and `test-ui` recipes skip their own lock when the marker is set,
+so standalone runs still lock. Plain `flock /tmp/aimebu-test.lock <command>`
 and the test-lock script of an older checkout still work: both hold the lock
 file exclusively, so they exclude every slot and every exclusive run, and
 the other way round; a plain flock just stays unfair and shows an unknown
@@ -248,7 +259,7 @@ one slot inside the window and caps each child at two cores
 (`GOMAXPROCS=2`; go test also gets `-p=2` through `GOFLAGS`, which non-go
 commands ignore), and an `--exclusive` run needs every core, so it waits
 for the window to end and says so while it waits — whole-machine commands
-like `make gate` and `make test-ui` take the lock exclusively and therefore
+like `make test-full`, `make gate` and `make test-ui` take the lock exclusively and therefore
 wait too.
 Redirect long output to a file and search that, rather than re-running.
 
