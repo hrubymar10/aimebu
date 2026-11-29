@@ -1,6 +1,7 @@
 import { batch, computed, signal } from '../../ui.js';
 import { request, rights } from '../../api.js';
 import { ClaudeSessionPicker } from '../claude-sessions/page.js';
+import { keepEffort, levelsOf } from '../../effort.js';
 import { chooseModel, hintParts, historyNote, modelChangeWarning, NEW_ROOM, REOPEN_PREFIX, resumeBanner, resumeToolChoice, sessionEntryState, sortModelOptions, spawnReason, spawnRequest, startRoomChoices, toolKey, worktreeOption } from '../../spawn-model.js';
 import { relativeTime, absoluteTime } from '../../time.js';
 import { MachineStore } from './machine-store.js';
@@ -23,6 +24,10 @@ export class SpawnStore {
     this.reasonText = signal('');
     this.models = signal([]);
     this.model = signal('');
+    // The person's effort pick; what is shown and sent is effortChoice, which drops a level the selected model does not offer.
+    this.effort = signal('');
+    this.effortLevels = computed(() => this.models.value.find(option => option.value === this.model.value)?.effort_levels || []);
+    this.effortChoice = computed(() => keepEffort(this.effortLevels.value, this.effort.value) || '');
     this.roles = signal([]);
     this.role = signal('');
     this.leadHint = signal(false);
@@ -138,7 +143,7 @@ export class SpawnStore {
       this.worktree.value = false; this.baseRef.value = '';
       // Nothing of the last opening is left to act on: the roles and the lead-only rule are read again below, and until they are, Start
       // stays off. Otherwise a role picked in the last opening could still be selected when the tool catalog arrives and enables Start.
-      this.rolesReady.value = false; this.pickedModel = null; this.pickedToolKey = ''; this.toolNote.value = '';
+      this.rolesReady.value = false; this.pickedModel = null; this.pickedToolKey = ''; this.effort.value = ''; this.toolNote.value = '';
       this.roles.value = []; this.role.value = ''; this.resume.value = resume; this.name.value = ''; this.nameError.value = ''; this.notesOverride.value = '';
       this.mode.value = resume?.kind === 'claude_session' && resume.held_by ? 'fork' : 'continue'; this.confirmed.value = false;
       this.catalog.value = []; this.toolIndex.value = -1; this.toolsDisabled.value = null; this.models.value = []; this.model.value = ''; this.reasonText.value = 'Loading available tools…'; this.leadHint.value = false; this.flowHint.value = '';
@@ -207,7 +212,7 @@ export class SpawnStore {
       if (index >= 0) {
         this.toolIndex.value = index;
         this.rebuildModels();
-        if (this.models.peek().some(option => option.value === choice.model)) this.model.value = choice.model;
+        if (this.models.peek().some(option => option.value === choice.model)) batch(() => { this.model.value = choice.model; this.effort.value = choice.effort || ''; });
       }
     } catch (error) { captureError(error, 'spawn.choice'); /* The ordinary first-available choice remains usable. */ }
   }
@@ -243,7 +248,7 @@ export class SpawnStore {
   // The model list follows the tool; the person's own pick for this tool, else the model the start names, else the harness's default stays.
   rebuildModels() {
     const tool = this.tool.peek();
-    const models = sortModelOptions((tool?.models || []).map(model => ({ value: typeof model === 'string' ? model : model.id, label: typeof model === 'string' ? model : model.label || model.id, note: model.note || '', default: !!model.default })));
+    const models = sortModelOptions((tool?.models || []).map(model => ({ value: typeof model === 'string' ? model : model.id, label: typeof model === 'string' ? model : model.label || model.id, note: model.note || '', default: !!model.default, effort_levels: levelsOf(model) })));
     const preferred = (tool?.models || []).find(model => model.default);
     const chosen = chooseModel(models, { picked: this.pickedModel, toolKey: toolKey(tool), named: this.resume.peek()?.model, preferred: preferred?.id });
     batch(() => {
@@ -266,8 +271,12 @@ export class SpawnStore {
   pickModel(value) {
     this.defaultPreviewToken++;
     this.pickedModel = { toolKey: toolKey(this.tool.peek()), model: value };
-    batch(() => { this.model.value = value; this.notesOverride.value = ''; });
+    // A level the new model does not offer is dropped for good, not hidden: going back to the old model does not bring it back unseen.
+    const levels = this.models.peek().find(option => option.value === value)?.effort_levels || [];
+    batch(() => { this.model.value = value; this.effort.value = keepEffort(levels, this.effort.peek()) || ''; this.notesOverride.value = ''; });
   }
+
+  pickEffort(value) { this.effort.value = value; }
 
   pickRole(value) {
     this.role.value = value;
@@ -312,7 +321,7 @@ export class SpawnStore {
     this.host.setError('');
     this.name.value = fields.name; this.baseRef.value = fields.baseRef;
     const resume = this.resume.peek(), mode = fields.mode;
-    const request_ = spawnRequest({ role: this.role.peek(), tool: this.tool.peek(), model: this.model.peek(), typed: fields.name, machineID: this.machine.id.peek(), resume, mode, confirmed: fields.confirmed, worktree: this.worktree.peek(), baseRef: fields.baseRef, target, newRoom: this.startRoom.peek() === NEW_ROOM , workOnCopy });
+    const request_ = spawnRequest({ role: this.role.peek(), tool: this.tool.peek(), model: this.model.peek(), effort: this.effortChoice.peek(), typed: fields.name, machineID: this.machine.id.peek(), resume, mode, confirmed: fields.confirmed, worktree: this.worktree.peek(), baseRef: fields.baseRef, target, newRoom: this.startRoom.peek() === NEW_ROOM , workOnCopy });
     if (request_.skip) return;
     if (request_.nameError) { this.nameError.value = request_.nameError; this.host.focusName(); return; }
     if (request_.error) { this.host.setError(request_.error); return; }

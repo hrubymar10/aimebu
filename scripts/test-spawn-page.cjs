@@ -142,6 +142,63 @@ async function main() {
     assert.equal(await count(page, 'GET', '/api/rooms/r1/agents') >= 1, true, 'the list is read again after a spawn');
     await page.close();
   }
+  // Reasoning effort: a select under the model offers "Harness default" and the selected model's own levels; a model with none shows "No effort control"
+  // and the select is disabled. A level the next model does not offer falls back to the default, and the pick is sent only when there is one.
+  {
+    const levels = { tools: [
+      { tool: 'codex', variant: 'native', label: 'Codex', launcher_id: 'l1', available: true, models: [{ id: 'gpt-6-sol', label: 'GPT-6 Sol', default: true, effort_levels: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gpt-6-mini', label: 'GPT-6 Mini', effort_levels: ['low', 'medium'] }, { id: 'gpt-6-plain', label: 'GPT-6 Plain', effort_levels: [] }] },
+      { tool: 'claude', variant: 'native', label: 'Claude Code', launcher_id: 'l2', available: true, models: [{ id: 'opus', label: 'Opus', default: true, effort_levels: ['low', 'medium', 'high'] }] }] };
+    const page = await mount({ auto: stable({ 'GET /api/spawn-catalog?machine_id=m1': levels, 'GET /api/spawn-catalog?machine_id=m2': levels }) });
+    await open(page); await ready(page);
+    const effort = () => page.evaluate(() => { const select = document.querySelector('#spawn-form [name=effort]'), label = document.querySelector('#spawn-form label[for=spawn-effort]');
+      return { label: label?.textContent, options: [...select.options].map(option => [option.value, option.textContent]), value: select.value, disabled: select.disabled, note: document.querySelector('#spawn-effort-note').textContent, described: select.getAttribute('aria-describedby') }; });
+    const first = await effort();
+    assert.deepEqual([first.label, first.value, first.disabled, first.described], ['Reasoning effort', '', false, 'spawn-effort-note']);
+    assert.deepEqual(first.options, [['', 'Harness default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high']]);
+    assert.match(first.note, /does not prove what the provider used/);
+    await select(page, 'effort', 'xhigh');
+    assert.equal((await effort()).value, 'xhigh');
+    // A model that offers fewer levels: the options follow it, and the level it lacks is dropped (shown as the default).
+    await select(page, 'model', 'gpt-6-mini');
+    const mini = await effort();
+    assert.deepEqual(mini.options, [['', 'Harness default'], ['low', 'Low'], ['medium', 'Medium']]); assert.equal(mini.value, '');
+    await select(page, 'model', 'gpt-6-sol');
+    assert.equal((await effort()).value, '', 'the dropped level does not come back with the old model');
+    await select(page, 'effort', 'medium');
+    await select(page, 'model', 'gpt-6-mini');
+    assert.equal((await effort()).value, 'medium', 'a level the next model also offers is kept');
+    await select(page, 'model', 'gpt-6-sol');
+    assert.deepEqual((await effort()).options.map(option => option[0]), ['', 'low', 'medium', 'high', 'xhigh'], 'a model change re-populates the select');
+    // No control: one disabled option, and nothing is sent.
+    await select(page, 'model', 'gpt-6-plain');
+    const plainModel = await effort();
+    assert.deepEqual([plainModel.options, plainModel.disabled, plainModel.value], [[['', 'No effort control']], true, '']);
+    assert.match(plainModel.note, /no effort control/);
+    // Another tool lists its own levels.
+    await select(page, 'tool', '1');
+    assert.deepEqual((await effort()).options.map(option => option[0]), ['', 'low', 'medium', 'high']);
+    await select(page, 'effort', 'high');
+    await page.$eval('#spawn-form button[type=submit]', node => node.click());
+    const sent = await waitRequest(page, 'POST', '/api/rooms/r1/agents');
+    assert.deepEqual(await body(page, sent), { role_key: 'worker', tool: 'claude', variant: 'native', model: 'opus', effort: 'high', name: 'nova', launcher_id: 'l2', machine_id: 'm1' });
+    await answer(page, sent, 200, agent('a2', 'nova', { tool: 'claude', model: 'opus', effort_preference: 'high' }));
+    await page.waitForFunction(() => !document.querySelector('#spawn-dialog').open);
+    // The default sends no effort field at all.
+    await open(page); await ready(page);
+    await page.$eval('#spawn-form button[type=submit]', node => node.click());
+    const plainSent = await waitRequest(page, 'POST', '/api/rooms/r1/agents');
+    assert.equal('effort' in await body(page, plainSent), false, 'Harness default sends no effort');
+    await answer(page, plainSent, 200, agent('a3', 'nova', {}));
+    await page.close();
+  }
+  // The role's next pool choice preselects its effort along with the model.
+  {
+    const levels = { tools: [{ tool: 'codex', variant: 'native', label: 'Codex', launcher_id: 'l1', available: true, models: [{ id: 'gpt-6-sol', label: 'GPT-6 Sol', default: true, effort_levels: ['low', 'high'] }, { id: 'gpt-6-mini', label: 'GPT-6 Mini', effort_levels: ['low', 'high'] }] }] };
+    const page = await mount({ auto: stable({ 'GET /api/spawn-catalog?machine_id=m1': levels, 'GET /api/projects/p1/role-spawn-defaults/worker/next': { available: true, launcher_id: 'l1', model: 'gpt-6-mini', effort: 'high', machine_id: 'm1' } }) });
+    await open(page); await ready(page);
+    assert.deepEqual(await page.evaluate(() => [document.querySelector('#spawn-form').elements.model.value, document.querySelector('#spawn-form [name=effort]').value]), ['gpt-6-mini', 'high']);
+    await page.close();
+  }
   // Disabled reviewer roles, including descendants, are absent from the Spawn choices.
   {
     const auto = stable({ 'GET /api/projects/p1/settings': { reviewer_agents_enabled: false }, 'GET /api/roles': [...roles, { role_key: 'reviewer', label: 'Reviewer', extends: '' }, { role_key: 'custom-review', label: 'Custom review', extends: 'reviewer' }, { role_key: 'deep-review', label: 'Deep review', extends: 'custom-review' }] });

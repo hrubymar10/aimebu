@@ -1,5 +1,6 @@
 import { html, useState, useRef, useLayoutEffect } from '../ui.js';
 import { IconButton } from './icon-button.js';
+import { effortOptions, keepEffort, poolItem } from '../effort.js';
 
 let counter = 0;
 const keyOf = item => `${item.launcher_id}:${item.model}`;
@@ -13,7 +14,7 @@ export function SpawnDefaults({ items, mode, options, onChange }) {
     const target = focusAt.current;
     focusAt.current = null;
     if (target === null) return;
-    const selects = root.current.querySelectorAll('.spawn-default-row select');
+    const selects = root.current.querySelectorAll('.spawn-default-controls > select:first-child');
     (target === 'add' ? root.current.querySelector('[aria-label="Add default agent"]') : selects[target])?.focus();
   });
   const change = (next, focus) => { focusAt.current = focus; onChange(next); };
@@ -40,20 +41,24 @@ export function SpawnDefaults({ items, mode, options, onChange }) {
         <select class="settings-select" id=${`${id}-mode`} aria-describedby=${`${id}-mode-desc`} aria-label="Default agent selection mode" value=${mode} onChange=${event => onChange({ items, mode: event.currentTarget.value })}>
           <option value="in_turn">In turn</option><option value="randomly">Randomly</option>
         </select>`, 'mode')}
-      ${items.map((item, index) => row(`Default agent ${index + 1}`, 'Harness and model for this choice.', html`
+      ${items.map((item, index) => { const levels = options.find(choice => keyOf(choice) === keyOf(item))?.effort_levels || [], effort = effortOptions(levels, item.effort || null); return row(`Default agent ${index + 1}`, 'Harness, model and reasoning effort for this choice. A level is what the supervisor asks the harness for, not proof of what the provider used.', html`
+        <div class="spawn-default-controls">
         <select class="settings-select" id=${`${id}-${index}`} aria-describedby=${`${id}-${index}-desc`} aria-label=${`Default agent ${index + 1} harness and model`} value=${keyOf(item)} onChange=${event => {
           const choice = options.find(value => keyOf(value) === event.currentTarget.value);
-          if (choice) replace(index, { launcher_id: choice.launcher_id, model: choice.model });
+          if (choice) replace(index, poolItem({ launcher_id: choice.launcher_id, model: choice.model, effort: keepEffort(choice.effort_levels || [], item.effort) }));
         }}>
           ${!options.some(choice => keyOf(choice) === keyOf(item)) && html`<option value=${keyOf(item)}>${`${item.launcher_id} · ${item.model} (unavailable)`}</option>`}
           ${options.map(choice => html`<option value=${keyOf(choice)} key=${keyOf(choice)}>${choice.label}</option>`)}
-        </select>`, index, [
+        </select>
+        <select class="settings-select spawn-default-effort" id=${`${id}-${index}-effort`} aria-describedby=${`${id}-${index}-desc`} aria-label=${`Default agent ${index + 1} reasoning effort`} disabled=${effort.disabled} value=${item.effort || ''} onChange=${event => replace(index, poolItem({ ...item, effort: event.currentTarget.value || null }))}>
+          ${effort.options.map(choice => html`<option value=${choice.value} key=${choice.value}>${choice.label}</option>`)}
+        </select></div>`, index, [
         html`<${IconButton} name="arrow-up" label=${`Move default agent ${index + 1} up`} disabled=${index === 0} onClick=${() => move(index, -1)} />`,
         html`<${IconButton} name="arrow-down" label=${`Move default agent ${index + 1} down`} disabled=${index === items.length - 1} onClick=${() => move(index, 1)} />`,
         html`<${IconButton} name="trash" label=${`Remove default agent ${index + 1}`} danger onClick=${() => {
           const next = items.filter((_, at) => at !== index);
           change({ items: next, mode }, next.length ? Math.min(index, next.length - 1) : 'add');
-        }} />`]))}
+        }} />`]); })}
     </div>
     <${IconButton} name="plus" label="Add default agent" disabled=${!options.length || items.length >= 32} onClick=${() => change({ items: [...items, { launcher_id: options[0].launcher_id, model: options[0].model }], mode }, items.length)} />
   </section>`;

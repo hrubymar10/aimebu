@@ -230,7 +230,7 @@ export function resumeBanner({ resume, mode, hasRoom, toolNote, warning, relativ
 }
 
 // The request a Spawn sends, or the reason it must not be sent. Nothing is sent without a role, a tool that is available and a model.
-export function spawnRequest({ role, tool, model, typed, machineID, resume, mode, confirmed, worktree, baseRef, target, newRoom, workOnCopy }) {
+export function spawnRequest({ role, tool, model, effort, typed, machineID, resume, mode, confirmed, worktree, baseRef, target, newRoom, workOnCopy }) {
   const continuing = resume?.kind === 'claude_session', copy = !!workOnCopy && !!resume?.resumable, fork = mode === 'fork' || copy;
   if (!role || !tool?.available || !model) return { skip: true };
   // A v1 agent keeps its own name, so the field does not count then.
@@ -242,7 +242,7 @@ export function spawnRequest({ role, tool, model, typed, machineID, resume, mode
   const legacyFork = !continuing && !!resume?.resumable && fork;
   if (!continuing && !legacyFork && resume?.v1_active && !confirmed) return { confirm: 'Confirm that v1 is not running this session any more.' };
   const worktreeChoice = target?.kind !== 'task' || !worktree ? { worktree: false, base_ref: '' } : { worktree: true, base_ref: baseRef };
-  return { params: { role, tool: tool.tool, variant: tool.variant, launcher_id: tool.launcher_id, model, provider: tool.provider, machine_id: machineID, ...(name ? { name } : {}), ...(resume?.resumable ? {} : worktreeChoice),
+  return { params: { role, tool: tool.tool, variant: tool.variant, launcher_id: tool.launcher_id, model, ...(effort ? { effort } : {}), provider: tool.provider, machine_id: machineID, ...(name ? { name } : {}), ...(resume?.resumable ? {} : worktreeChoice),
     ...(resume && !continuing ? { resume_legacy: resume.legacy_id, ...(resume.resumable ? { resume_mode: legacyFork ? 'fork' : 'continue' } : {}), confirm_v1_idle: !legacyFork && !!confirmed } : {}),
     ...(continuing ? { resume_session: resume.session_id, resume_mode: fork ? 'fork' : 'continue', confirm_session_closed: !fork && !!confirmed, new_room: !!newRoom } : {}),
     ...(copy ? { work_on_copy: true } : {}) } };

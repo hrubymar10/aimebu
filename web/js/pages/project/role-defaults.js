@@ -2,9 +2,10 @@ import { html, useEffect, useState } from '../../ui.js';
 import { request } from '../../api.js';
 import { useAlive } from '../../hooks/use-alive.js';
 import { loadSpawnOptions } from '../../spawn-options.js';
+import { poolItem } from '../../effort.js';
 import { SpawnDefaults } from '../../components/spawn-defaults.js';
 
-const draftOf = role => ({ source: role.inherited ? 'inherit' : 'custom', items: (role.default_agents || []).map(item => ({ launcher_id: item.launcher_id, model: item.model })), mode: role.pick_mode || 'in_turn' });
+const draftOf = role => ({ source: role.inherited ? 'inherit' : 'custom', items: (role.default_agents || []).map(poolItem), mode: role.pick_mode || 'in_turn' });
 const titleOf = role => role.role_label || ({ 'sec-reviewer': 'Security reviewer', 'test-reviewer': 'Test reviewer', 'ux-reviewer': 'UX reviewer' }[role.role_key]) || role.role_key.replace(/[_-]+/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase());
 const changed = (role, draft) => JSON.stringify(draftOf(role)) !== JSON.stringify(draft);
 
@@ -44,7 +45,7 @@ export function RoleDefaults({ store }) {
       for (const role of dirty) {
         const draft = drafts[role.role_key];
         await request(`/api/projects/${encodeURIComponent(projectID)}/role-spawn-defaults/${encodeURIComponent(role.role_key)}`,
-          { method: 'PUT', body: { inherit: draft.source === 'inherit', default_agents: draft.items.map(item => ({ ...item })), pick_mode: draft.mode } });
+          { method: 'PUT', body: { inherit: draft.source === 'inherit', default_agents: draft.items.map(poolItem), pick_mode: draft.mode } });
         saved.set(role.role_key, draft);
       }
       if (currentProject()) setStatus('Saved.');

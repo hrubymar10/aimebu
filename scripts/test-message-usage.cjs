@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'message-usage-format.js'), 'utf8');
 const context = { Intl };
 vm.createContext(context);
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { DASH, formatTokens, formatCost, usageRows, usageNotes, usageTooltip, totalsRows, totalsNotes, groupLine, inputTooltip, inputTotal };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { effortSummary, DASH, formatTokens, formatCost, usageRows, usageNotes, usageTooltip, totalsRows, totalsNotes, groupLine, inputTooltip, inputTotal };', context);
 const { DASH, formatTokens, formatCost, usageTooltip } = context.api;
 // What the vm returns is of its own realm; a round trip through JSON makes it comparable.
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -77,4 +77,15 @@ assert.equal(context.api.inputTooltip(full), '106 in (12 uncached, 90 cache read
 assert.equal(context.api.groupLine({ agents: 3, turns: 9, tokens_in: 2, tokens_cache_read: 8, tokens_out: 1 }), `3 agents \u00b7 9 turns \u00b7 10 in / 1 out \u00b7 ${DASH}`);
 assert.equal(context.api.groupLine({ turns: 2 }), `2 turns \u00b7 ${DASH}`);
 assert.match(context.api.groupLine({ turns: 1, cost: 0.01, cost_estimated: true }), /estimated$/);
+
+// The effort snapshot is one row after the model, and only when the server sent the fields (an older server's usage has no such row).
+const effortOf = value => usageRows(value).find(row => row[0] === 'Effort');
+assert.equal(effortOf({ model: 'm' }), undefined);
+assert.equal(usageRows({ model: 'm', effort_source: 'unknown' })[1][0], 'Effort');
+assert.deepEqual(effortOf({ effort_source: 'launch_explicit', effort_requested: 'high', effort_effective: 'high' }), ['Effort', 'High (chosen at launch)']);
+assert.deepEqual(effortOf({ effort_source: 'harness_default', effort_requested: null, effort_effective: null }), ['Effort', 'Harness default']);
+assert.deepEqual(effortOf({ effort_source: 'unknown', effort_requested: 'high', effort_effective: 'high' }), ['Effort', 'unknown'], 'unknown shows no level');
+assert.ok(usageNotes({ effort_source: 'launch_explicit', effort_requested: 'low', effort_effective: 'low' }).some(note => /does not prove what the provider honored/.test(note)));
+assert.ok(usageNotes({ effort_source: 'launch_explicit', effort_requested: 'low', effort_effective: 'low', effort_provider_value: 'x1' }).some(note => /"x1"/.test(note)));
+assert.ok(!usageNotes({ effort_source: 'unknown' }).some(note => /Effort/.test(note)), 'unknown adds no effort note');
 console.log('message usage test passed');

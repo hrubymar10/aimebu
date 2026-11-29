@@ -116,5 +116,15 @@ assert.equal(ROLE_DEFAULTS_CHANGED, 'role-defaults-change');
   assert.equal(stored.get('r1').rev, 41);
   // A role that is gone.
   await assert.rejects(store.update('missing', () => ({})), /no longer exists/);
+  // Effort rides along on an entry through every copy, so a move, a tick or a save never drops it; an entry without one gets no field.
+  {
+    const e = { launcher_id: 'l1', model: 'opus', effort: 'high' }, f = { launcher_id: 'l1', model: 'sonnet' };
+    const withEffort = { ...role, default_agents: [e, f] };
+    assert.deepEqual(plain(api.withModel([e, f], 'l2', 'opus', true)), [e, f, { launcher_id: 'l2', model: 'opus' }]);
+    assert.deepEqual(plain(api.withModel([e, f], 'l1', 'sonnet', false)), [e]);
+    assert.deepEqual(plain(api.movedByKey([e, f], 'l1', 'opus', 1)), [f, e]);
+    assert.deepEqual(plain(api.roleBody(withEffort).default_agents), [e, f]);
+    assert.deepEqual(plain(api.withModel([{ ...e, effort: null }], 'l1', 'opus', true)), [{ launcher_id: 'l1', model: 'opus' }], 'a null effort is not sent');
+  }
   console.log('role defaults ok');
 })().catch(error => { console.error(error); process.exit(1); });

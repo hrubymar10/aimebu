@@ -1,13 +1,14 @@
 // Import-free: scripts/test-roles-model.cjs runs this module in a vm.
 
 export const CAPS = ['cap_is_lead', 'cap_can_spawn', 'cap_singleton_writer'];
+const poolItem = item => ({ launcher_id: item.launcher_id, model: item.model, ...(item.effort ? { effort: item.effort } : {}) });
 const TEXT = ['role_key', 'label', 'emoji', 'body', 'extends', 'body_extension'];
 
 export const roleOptionLabel = role => `${role.label} (${role.role_key})`;
 
 // The editor's fields for a saved role, or for a new one (no role).
 export function formFromRole(role) {
-  const form = { cardinality: role?.cardinality || 'multi', default_agents: (role?.default_agents || []).map(item => ({ launcher_id: item.launcher_id, model: item.model })), pick_mode: role?.pick_mode || 'in_turn' };
+  const form = { cardinality: role?.cardinality || 'multi', default_agents: (role?.default_agents || []).map(poolItem), pick_mode: role?.pick_mode || 'in_turn' };
   for (const key of TEXT) form[key] = role?.[key] || '';
   for (const key of CAPS) form[key] = !!role?.[key];
   return form;

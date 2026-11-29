@@ -2,7 +2,7 @@ import { html, useState, useEffect, useRef } from '../../ui.js';
 import { IconButton } from '../../components/icon-button.js';
 import { toolRows } from '../../spawn-model.js';
 import { MachineFields } from './machine-fields.js';
-import { ModelPicker } from './model-picker.js';
+import { EffortSelect, ModelPicker } from './model-picker.js';
 
 // The reason line under the tool: plain words, or words with Settings → Harnesses & models as a button that opens it.
 function Reason({ id, className, text, store, host }) {
@@ -60,6 +60,7 @@ export function SpawnForm({ store, host }) {
       <p id="spawn-flow-hint" class="spawn-tool-reason" hidden=${!store.flowHint.value}>${store.flowHint.value}</p>
       <label>Tool<select name="tool" required value=${store.toolIndex.value < 0 ? '' : String(store.toolIndex.value)} onChange=${event => store.pickTool(event.currentTarget.value)}>${tools.map((row, index) => html`<option key=${row.value} value=${row.value} disabled=${row.disabled || !!disabled?.[index]}>${row.label}</option>`)}</select></label>
       <${Reason} id="spawn-tool-reason" className="spawn-tool-reason" text=${store.reasonText.value} store=${store} host=${host} /><p id="spawn-version" class="spawn-version">${store.version.value}</p>
-      <${ModelPicker} key=${store.toolIndex.value} prefix="spawn" models=${store.models.value} value=${store.model.value} onChange=${value => store.pickModel(value)} /></div>
+      <${ModelPicker} key=${store.toolIndex.value} prefix="spawn" models=${store.models.value} value=${store.model.value} onChange=${value => store.pickModel(value)} />
+      <${EffortSelect} prefix="spawn" levels=${store.effortLevels.value} value=${store.effortChoice.value} onChange=${value => store.pickEffort(value)} /></div>
     <div class="dialog-actions"><button type="button" id="spawn-cancel" class="btn" onClick=${() => host.spawnDialog.close()}>Cancel</button><button type="submit" class="btn btn-primary" disabled=${store.submitDisabled.value}>Spawn</button></div></form>`;
 }

@@ -46,4 +46,12 @@ assert.equal(m.summaryOf({ body: '' }), 'No instructions of its own.');
 assert.equal(m.summaryOf({ body: 'x '.repeat(200) }).length, 158);
 assert.equal(m.summaryOf({ body: '  one\n\n two  ' }), 'one two');
 assert.deepEqual([m.editHeading(null), m.editHeading(reviewer), m.roleOptionLabel(reviewer)], ['New role', 'Editing Reviewer', 'Reviewer (reviewer)']);
+// A default agent's effort survives the form and the saved body; an entry without one has no field.
+{
+  const withEffort = { ...reviewer, default_agents: [{ launcher_id: 'l1', model: 'opus', effort: 'high', extra: 1 }, { launcher_id: 'l1', model: 'sonnet', effort: null }] };
+  const f = m.formFromRole(withEffort);
+  assert.deepEqual(plain(f.default_agents), [{ launcher_id: 'l1', model: 'opus', effort: 'high' }, { launcher_id: 'l1', model: 'sonnet' }]);
+  assert.deepEqual(plain(m.roleData(f, null).default_agents), plain(f.default_agents));
+  assert.notEqual(m.formState(f), m.formState({ ...f, default_agents: [{ launcher_id: 'l1', model: 'opus' }, f.default_agents[1]] }), 'changing only the effort is an edit');
+}
 console.log('roles model tests passed');

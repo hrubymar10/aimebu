@@ -45,7 +45,7 @@ const base = () => ({
   'GET /api/projects/p1/role-prompts': rolePrompts,
   'GET /api/projects/p1/settings': { reviewer_agents: 'inherit', reviewer_agents_global_enabled: true, reviewer_agents_enabled: true },
   'GET /api/machines?project_id=p1': { machines: [{ id: 'm1', name: 'Box', approved: true, connected: true, project_allowed: true }] },
-  'GET /api/spawn-catalog?machine_id=m1': { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus', default: true }, { id: 'm2', label: 'Sonnet' }] }] },
+  'GET /api/spawn-catalog?machine_id=m1': { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus', default: true, effort_levels: ['low', 'high'] }, { id: 'm2', label: 'Sonnet', effort_levels: [] }] }] },
   'GET /api/team-flows': { templates: flows },
   'GET /api/projects/p1/team-flow': { key: 'custom', rev: 1, review_pending: false, template: flows[3], conflicts: [] },
   'POST /api/projects/p1/team-flow/preview': { key: 'custom', create_rooms: [], role_changes: [], conflicts: [] },
@@ -1019,9 +1019,12 @@ async function main() {
       await page.select(`${card(1)} select`, 'custom');
       assert.equal(await page.$eval(`${card(1)} > div:last-child`, el => el.hidden), false);
       await page.$eval(`${card(1)} [aria-label="Add default agent"]`, el => el.click());
+      // The entry's effort select offers the model's levels (the saved body carries one only when picked); a model with none disables it.
+      assert.deepEqual(await page.$eval(`${card(1)} [aria-label="Default agent 1 reasoning effort"]`, select => [[...select.options].map(option => option.textContent), select.disabled]), [['Harness default', 'Low', 'High'], false]);
+      await page.select(`${card(1)} [aria-label="Default agent 1 reasoning effort"]`, 'high');
       await page.$eval('#project-role-defaults-save', el => el.click());
       await page.waitForFunction(() => document.querySelector('#project-role-defaults .settings-desc[role=status]').textContent === 'Saved.');
-      assert.deepEqual((await calls(page, 'PUT')).find(([path]) => path.endsWith('/worker')), ['/api/projects/p1/role-spawn-defaults/worker', { inherit: false, default_agents: [{ launcher_id: 'l1', model: 'm1' }], pick_mode: 'in_turn' }]);
+      assert.deepEqual((await calls(page, 'PUT')).find(([path]) => path.endsWith('/worker')), ['/api/projects/p1/role-spawn-defaults/worker', { inherit: false, default_agents: [{ launcher_id: 'l1', model: 'm1', effort: 'high' }], pick_mode: 'in_turn' }]);
       await page.select(`${card(2)} select`, 'inherit');
       await page.$eval('#project-role-defaults-save', el => el.click());
       await page.waitForFunction(() => document.querySelector('#project-role-defaults .settings-desc[role=status]').textContent === 'Not yours');
