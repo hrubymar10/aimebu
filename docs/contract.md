@@ -850,11 +850,17 @@ Execution
   — at most one turn per agent with exec in (pending, running); `journal_id`
   (migration 140) is the supervisor instance that owns the turn: it is set when
   the turn is dispatched (the journal of the connection it is sent on) and read
-  only by that instance's `hello` reconcile (§5). Spawn effort overrides the selected role-pool entry,
-  the resolved preference stays on the agent, and each turn snapshots it
-  before launch. Null means no reliable level was observed; reasoning
-  content or token usage alone never supplies one. A non-null value is not
-  evidence of provider acceptance
+  only by that instance's `hello` reconcile (§5). Spawn effort overrides the
+  selected role-pool entry, the resolved preference stays on the agent, and
+  each turn snapshots it before launch. Null means no reliable level was
+  observed; reasoning content or token usage alone never supplies one. A
+  non-null value is not evidence of provider acceptance. A preference the
+  selected harness cannot pass is refused before the harness process starts,
+  with a named error, and is never silently clamped or relabeled. The dispatch
+  records the selection while the turn is pending, from the same static level
+  list the launch rechecks; a turn without a preference, a harness without
+  effort control, or a level outside the list records unknown, and a
+  redelivered turn keeps the snapshot it already has.
 - **turn_note**(turn_id, note_id)
 - **turn_room_read**(turn_id, room_id) — PK (turn_id, room_id); a room whose
   content the turn was given beyond its notes: what a toolbox read returned

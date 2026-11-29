@@ -3,7 +3,13 @@
 `internal/adapter.Adapter` starts one process per wake with a `TurnSpec`:
 agent identity and tool selection, checkout path, optional native session
 handle and started flag, mode (`normal`, `correction`, `diagnostic`), note and context JSON, and allowed
-tools. `Turn.Events()` reports activity, usage, compaction, final-answer,
+tools. The agent's reasoning effort preference rides in the spec
+(`Agent.Effort`): each adapter passes it in its harness's own spelling and
+rechecks it at launch against the shared static level table
+(`internal/adapter/effort.go`, the one list the spawn catalog and the
+dispatch-time snapshot read), refusing an unsupported level before the
+process starts; see [api.md](api.md#launch-wiring-stage-b).
+`Turn.Events()` reports activity, usage, compaction, final-answer,
 native-session-started, and process-exit events. Every event has a stable
 `source_event_id`. The first native-session-started event records a native
 session handle in the supervisor journal and server session. Later deliveries
@@ -194,7 +200,11 @@ capability.
 ## Claude Code native adapter
 
 The native Claude Code adapter starts one `claude -p --output-format
-stream-json` process for each wake. When a delivery carries a native session
+stream-json` process for each wake. When the agent has a reasoning effort
+preference the launch adds `--effort <level>` (a level outside the static
+Claude list is refused before the process starts), and the argument is part
+of the warm fingerprint, so a changed preference ends the warm process.
+When a delivery carries a native session
 handle and the started flag, it passes that exact value with `--resume`; a
 handle without the started flag (the first turn) goes out as `--session-id`. A turn
 with the fork flag (the first turn of an agent working on a copy of an existing
@@ -583,7 +593,12 @@ fingerprint.
 ## Codex native adapter
 
 The native Codex adapter uses `codex exec --json` and `codex exec resume`
-with the journaled thread handle. It passes turn input on stdin, keeps the
+with the journaled thread handle. When the agent has a reasoning effort
+preference a cold turn passes `-c model_reasoning_effort="<level>"` (a level
+outside the static Codex list is refused before the process starts) and a
+warm turn's `turn/start` carries `effort` taken from the preference over the
+model/list default; without a preference today's behaviour stands, the
+warm session's `model/list` default. It passes turn input on stdin, keeps the
 exact final candidate bytes, and parses thread, activity, usage, and
 completion events through `internal/harness`. `turn.completed.usage` counts
 the cached share inside `input_tokens` (`cached_input_tokens` is part of it), so
@@ -701,7 +716,11 @@ turns through `adapter.Multi` when their CLIs are available.
 Pi starts one `pi -p --mode json` process per wake. The server allocates a
 session UUID at spawn or reactivation; the adapter passes it with
 `--session-id` and uses a stable per-agent `--session-dir` below the mirrored
-checkout. The turn prompt goes through piped stdin so a batch of large notes
+checkout. When the agent has a reasoning effort preference the launch adds
+`--thinking <level>` (a level outside the static Pi list is refused before
+the process starts); Pi itself may clamp the requested level to the model,
+so the turn's snapshot records what was passed and never claims the provider
+accepted it. The turn prompt goes through piped stdin so a batch of large notes
 cannot exceed the operating system's per-argument limit. The first `session`
 lifecycle event must confirm that ID before a
 candidate can be final. The parser takes the terminal assistant text from
@@ -806,7 +825,10 @@ unit test and does not need the test lock.
 
 OpenCode starts one `opencode run --pure --format json -m <provider/model> --dir
 <checkout>` process per wake. `--pure` keeps it from installing external
-plugins, which otherwise blocks a cold start on the network. The prompt goes in
+plugins, which otherwise blocks a cold start on the network. OpenCode picks a
+reasoning effort with `run --variant <name>`, but the variant names are
+model-specific and none are discovered yet, so an agent with an effort
+preference is refused before the process starts. The prompt goes in
 on stdin, which must reach EOF: OpenCode appends piped stdin to the message and
 otherwise waits for it forever. OpenCode allocates its own session ID
 (`ses_…`) on the first turn, so the handle comes from the first event and later
@@ -963,7 +985,9 @@ parser removes leading reasoning elements (see the contract).
 ## Mistral Vibe native adapter
 
 Vibe starts one `vibe -p --output streaming --trust --workdir <checkout>` process per wake. With no
-`TEXT` argument `-p` reads the prompt from stdin, which must reach EOF. Vibe allocates its own session
+`TEXT` argument `-p` reads the prompt from stdin, which must reach EOF. Vibe has per-model thinking
+configuration and `VIBE_*` overrides but no launch flag for it (2.25.0), so an agent with an effort
+preference is refused before the process starts. Vibe allocates its own session
 ID (a UUID) on the first turn; later turns pass `--resume <id>`, and an unknown ID makes it print
 `Error: Session not found: <id>` on stderr, which resets the session the way a missing Codex thread
 does. The model is `VIBE_ACTIVE_MODEL=<alias>`: there is no `--model` flag, and the alias is one the

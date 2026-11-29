@@ -23,8 +23,37 @@ Agent cards and profiles include nullable `effort_preference`. A turn stores
 snapshot for its turn. `effort_source` is `launch_explicit`,
 `harness_default`, or `unknown`. Existing turns and turns launched before
 effort wiring have null values and `unknown`, even when token usage or
-reasoning text exists. Launch wiring will refuse a requested level a model
-cannot use before starting that turn.
+reasoning text exists.
+
+### Launch wiring (stage B)
+
+The launch passes the agent's preference to the harness and the dispatch
+records what will be passed while the turn is still pending: a preference the
+harness's static level list supports is stored as `launch_explicit` with the
+level as both `effort_effective` and `effort_provider_value`; anything else
+(no preference, a tool without effort control, a level outside the list)
+stays `unknown` rather than being guessed. The delivery carries the
+preference to the supervisor, and every adapter rechecks it at launch: an
+unsupported level — or a tool whose harness has no effort control — is
+refused with a clear error before the harness process starts, never silently
+clamped or relabeled. Spawn refuses such a combination up front with 400
+`invalid_effort`; pool-resolved values and agents switched to another harness
+are caught by the launch-time recheck. A warm process is fingerprinted with
+the arguments the preference adds, so a changed preference ends the warm
+process instead of switching its level.
+
+Per harness: Claude Code gets `--effort <level>`; a cold `codex exec` gets
+`-c model_reasoning_effort="<level>"` and a warm app-server `turn/start`
+carries `effort` taken from the preference over the model/list default; Pi
+gets `--thinking <level>` (Pi may still clamp the requested level to the
+model, so a non-null snapshot never claims the provider accepted it).
+OpenCode picks an effort with `run --variant <name>`, but its variant names
+are model-specific and none are discovered yet, so its catalog stays empty
+and an explicit preference is refused; Vibe (2.25.0) has per-model thinking
+configuration and `VIBE_*` overrides but no launch flag, so it refuses an
+explicit preference too. A turn without a preference keeps today's behaviour
+(the harness's own default), which the dispatch cannot know — a Codex warm
+session's `model/list` default among them — so such turns record `unknown`.
 
 Run `aimebu server`. On a first run it prints a one-time owner setup token
 (also in `.setup_token`, with a `/setup#token=…` shortcut, see [auth](auth.md#first-run-owner-setup)), or bootstraps
