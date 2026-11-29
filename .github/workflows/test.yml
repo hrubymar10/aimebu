@@ -18,6 +18,27 @@ jobs:
           go-version-file: go.mod
       - run: make test-full
 
+  macos:
+    # The Linux job cannot see platform-specific paths (an alpha release shipped a darwin-only run_command cwd failure that passed it), so the
+    # packages that touch the OS run once on macOS too. Not the whole suite: the web tests need Docker and the rest is platform-neutral.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Go race tests on macOS, with an isolated home
+        run: |
+          # Keep the Go caches where setup-go put them, then move every home the code reads to a throwaway directory.
+          export GOPATH="$(go env GOPATH)" GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)"
+          iso="$(mktemp -d "$RUNNER_TEMP/aimebu-test.XXXXXX")"
+          mkdir -p "$iso/home" "$iso/codex" "$iso/claude" "$iso/config" "$iso/tmp"
+          export HOME="$iso/home" CODEX_HOME="$iso/codex" CLAUDE_CONFIG_DIR="$iso/claude" AIMEBU_CONFIG_DIR="$iso/config" TMPDIR="$iso/tmp"
+          export XDG_CONFIG_HOME="$iso/home/.config" XDG_DATA_HOME="$iso/home/.local/share" XDG_CACHE_HOME="$iso/home/.cache"
+          export AIMEBU_SENTRY_DSN=off
+          go test -race -timeout 45m ./internal/supervisor ./cmd/aimebu ./internal/adapter/...
+
   upgrade:
     # Upgrades the latest earlier release tag to this commit on disposable data (no secrets, no network service).
     # Runs beside the test job; only pushes (branches and tags), since a pull request head is covered by the push of its branch.

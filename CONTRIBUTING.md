@@ -136,6 +136,15 @@ listener open and hands that very socket to the server. A script that starts a s
   `go test -race -json ./internal/server ./internal/store ./cmd/aimebu > /tmp/events.json; node scripts/shard-weights.cjs
   /tmp/events.json > scripts/shard-weights.json`.
 
+### The macOS lane
+
+The `macos` job of `.github/workflows/test.yml` runs `go test -race ./internal/supervisor ./cmd/aimebu ./internal/adapter/...` on
+`macos-latest`, with `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `AIMEBU_CONFIG_DIR` and `TMPDIR` pointed at a throwaway directory (the Go
+caches stay put). It exists because a darwin-only failure (a `run_command` cwd opened through `/dev/fd/N`, which gives `ENOTDIR` on macOS)
+passed the whole Linux gate. A platform-specific code path therefore needs a test the Linux lane can also run: put the
+`runtime.GOOS` check, or the OS call that differs, behind an injectable switch (a package variable or a field a test sets), and test
+both branches from the Linux lane through it. The macOS job then checks the real thing, not the only copy of the test.
+
 The separate `.github/workflows/e2e.yml` runs `make e2e` by manual dispatch.
 Enable its `master` push trigger after the first green manual run. The host
 driver discovers the container's peer address with a probe, admits only that
