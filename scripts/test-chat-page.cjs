@@ -3057,6 +3057,20 @@ async function main() {
     assert.deepEqual(result, { wren: 'mention', ada: null, profile: true }, 'one agent sharing its slug with a login is a mention; two agents are not');
     await page.close();
   }
+  // A person's unambiguous login is a live mention: it is highlighted like an agent's slug.
+  {
+    const page = await mount({ rooms: { rm_a: 1 } });
+    const result = await page.evaluate(async () => {
+      const { MentionIndex, highlightMentions } = await import('/js/mentions.js');
+      const index = new MentionIndex([], 'prj_a', ['harper'], []);
+      const row = document.createElement('div');
+      row.textContent = '@harper please read the panel';
+      highlightMentions(row, index);
+      return { chips: [...row.querySelectorAll('.mention')].map(node => node.textContent), resolved: index.resolve('harper') };
+    });
+    assert.deepEqual(result, { chips: ['@harper'], resolved: 'mention' }, 'a person login alone in the room renders as a mention');
+    await page.close();
+  }
   // Two agents that share a name in one room (a reused name): the later one is shown and addressed as name-2, a bare
   // @name of both stays unhighlighted, and a stored agent-ID mention is shown as the text it carries.
   {

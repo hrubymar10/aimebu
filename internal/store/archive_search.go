@@ -78,7 +78,9 @@ func (s *Store) ArchiveSearch(ctx context.Context, projectID, userID, query stri
 
 // archiveMatchPattern builds the LIKE clause that matches the query in a
 // stored body: the query itself, plus, for every `@name` in it, the stored ID
-// form of each not-removed agent of the project with that name.
+// form of each not-removed agent of the project with that name and of each
+// member of the project with that login (person mentions are stored as
+// `@usr_<id>` the same way agent mentions are stored as `@agt_<id>`).
 func archiveMatchPattern(ctx context.Context, q rowQuerier, projectID, query string) (string, []any, error) {
 	clauses := []string{`m.body LIKE ? ESCAPE '\'`}
 	args := []any{likePattern(query)}
@@ -93,9 +95,15 @@ func archiveMatchPattern(ctx context.Context, q rowQuerier, projectID, query str
 		names = append(names, token)
 	}
 	if len(names) > 0 {
+		lookupArgs := append([]any{projectID}, namesToArgs(names)...)
+		lookupArgs = append(lookupArgs, projectID)
+		lookupArgs = append(lookupArgs, namesToArgs(names)...)
 		rows, err := q.QueryContext(ctx, `SELECT a.id,a.slug FROM agent a
-			WHERE a.project_id=? AND a.revoked_at IS NULL AND lower(a.slug) IN (`+strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")+`)`,
-			append([]any{projectID}, namesToArgs(names)...)...)
+			WHERE a.project_id=? AND a.revoked_at IS NULL AND lower(a.slug) IN (`+strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")+`)
+			UNION
+			SELECT u.id,u.login FROM user u JOIN membership mb ON mb.project_id=? AND mb.user_id=u.id
+			WHERE lower(u.login) IN (`+strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")+`)`,
+			lookupArgs...)
 		if err != nil {
 			return "", nil, err
 		}

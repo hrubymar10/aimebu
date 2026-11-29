@@ -10,20 +10,24 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
-// Mentions are stored by agent ID. When a message is written, every live
-// prose mention that names exactly one agent of the room (`@name`,
-// `@name@project`, `@name-2`) is rewritten to `@agt_<id>` in the stored body,
-// so the mention keeps addressing that agent even after its name is freed and
-// reused by another one. Every reader gets the display form back: the read
-// paths rewrite `@agt_<id>` to `@<name>` (with a `-2`, `-3`, ... suffix on the
-// later of two agents that share a name in one room) and carry a `mentions`
-// array naming what each stored mention resolved to. A mention of an unknown
-// or removed agent that cannot be named any more is left as the stored
-// `@agt_<id>` text. Wake and addressing work off the stored IDs: the resolver
-// has always accepted a full member ID as a token.
+// Mentions are stored by member ID. When a message is written, every live
+// prose mention that names exactly one member of the room is rewritten to its
+// full ID in the stored body — an agent (`@name`, `@name@project`, `@name-2`)
+// to `@agt_<id>`, a person whose unambiguous login was mentioned to
+// `@usr_<id>` — so the mention keeps addressing that member even after its
+// name is freed and reused by another one. A name one agent shares with a
+// person's login stays as written (it addresses both). Every reader gets the
+// display form back: the read paths rewrite `@agt_<id>` to `@<name>` (with a
+// `-2`, `-3`, ... suffix on the later of two agents that share a name in one
+// room) and `@usr_<id>` to the person's login, and carry a `mentions` array
+// naming what each stored mention resolved to. A mention of an unknown or
+// removed member that cannot be named any more is left as the stored ID
+// text. Wake and addressing work off the stored IDs: the resolver has always
+// accepted a full member ID as a token.
 
 // MentionRef is one stored agent-ID mention of a message as a reader sees it:
 // the agent it was stored with and the display name the reader is shown.
@@ -188,10 +192,13 @@ func (c roomAgentNameContext) byID(id string) (roomRecipient, bool) {
 }
 
 // resolveNameToken decides what one typed token names: the single live agent
-// to store it as, or nobody (empty). It mirrors resolveMentions' precedence
-// (exact ID, slug@project, exact slug, then a `-N` duplicate suffix) but only
-// ever resolves to one live agent of the room, so ambiguous or non-agent
-// tokens stay as they were written.
+// or person to store it as, or nobody (empty). It mirrors resolveMentions'
+// precedence (exact ID, slug@project, exact slug, then a `-N` duplicate
+// suffix) but only ever resolves to one live member of the room, so ambiguous
+// or non-member tokens stay as they were written. A person's login resolves
+// when no agent holds the name and exactly one addressable person carries it;
+// a login one agent shares stays as written (the token addresses both, and
+// storing one id would drop the other).
 func (c roomAgentNameContext) resolveNameToken(token string) (roomRecipient, bool) {
 	if groupTag(token) != "" {
 		return roomRecipient{}, false
@@ -228,6 +235,21 @@ func (c roomAgentNameContext) resolveNameToken(token string) (roomRecipient, boo
 	} else if len(agents) > 1 {
 		return roomRecipient{}, false // ambiguous: two live agents share the name
 	}
+	// A person's login, when no agent answers to the name: exactly one
+	// addressable person of the room carries it (the members already hold the
+	// room's explicit humans and, outside a private chat, every active human
+	// of the project, the same set @login addressing reads). Two members with
+	// one login cannot happen (logins are unique), but stay ambiguous if one
+	// ever does.
+	var people []roomRecipient
+	for _, member := range c.members {
+		if member.kind == "user" && strings.ToLower(member.slug) == token {
+			people = append(people, member)
+		}
+	}
+	if len(people) == 1 {
+		return people[0], true
+	}
 	if base, n, ok := splitDuplicateSuffix(token); ok {
 		if agents := c.liveAgentsByName()[base]; len(agents) >= n && n >= 2 {
 			return agents[n-1], true
@@ -253,8 +275,9 @@ func splitDuplicateSuffix(token string) (string, int, bool) {
 	return m[1], n, true
 }
 
-// storeMentionsByID rewrites the agent mentions of a message body to agent IDs
-// before the message is stored. It returns whether the body changed.
+// storeMentionsByID rewrites the agent and person mentions of a message body
+// to member IDs before the message is stored. It returns whether the body
+// changed.
 func (tx *Tx) storeMentionsByID(message *Message) (bool, error) {
 	if message.AuthorKind == "system" || message.Body == "" {
 		return false, nil
@@ -267,8 +290,21 @@ func (tx *Tx) storeMentionsByID(message *Message) (bool, error) {
 	if len(spans) == 0 {
 		return false, nil
 	}
+	glued := func(start int) bool {
+		if start == 0 {
+			return false
+		}
+		r, _ := utf8.DecodeLastRuneInString(message.Body[:start])
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+	}
 	replacements := map[string]string{}
 	for _, span := range spans {
+		// An @ glued to a preceding word character (an email address whose
+		// domain spells somebody's login) is not a mention and never yields a
+		// replacement; the texts pass keeps its text too.
+		if glued(span.Start) {
+			continue
+		}
 		if replacements[span.Token] != "" {
 			continue
 		}
@@ -284,6 +320,9 @@ func (tx *Tx) storeMentionsByID(message *Message) (bool, error) {
 	}
 	texts := make([]string, len(spans))
 	for i, span := range spans {
+		if glued(span.Start) {
+			continue // the glued @ keeps its text even when the same token resolves elsewhere
+		}
 		texts[i] = replacements[span.Token]
 	}
 	message.Body, _ = replaceMentionSpans(message.Body, spans, texts)

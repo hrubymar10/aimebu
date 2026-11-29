@@ -113,3 +113,58 @@ func TestArchiveSearchRespectsRestrictedRoomAccess(t *testing.T) {
 		t.Fatalf("room member archive: %+v %v", hits, err)
 	}
 }
+
+// An @<login> and an @<agent-slug> query also match the stored member-ID form
+// the bodies carry, several names in one query do too, and a name nothing in
+// the project answers to matches nothing.
+func TestArchiveSearchMatchesStoredMentionIDs(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	mentionSeed(t, s)
+	room := mentionRoom(t, s, "task", "closed mentions")
+	wren := mentionAgent(t, s, "wren", room.ID)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	// System bodies keep the text they are given, so they carry the stored
+	// member-ID forms the write path leaves behind. The search returns the
+	// display text, so the expectations name what a reader sees.
+	bodies := map[string]string{
+		"pia":     "ping @usr_pia about the panel",
+		"wren":    "ping @" + wren.ID + " about the panel",
+		"both":    "both @usr_pia and @" + wren.ID + " here",
+		"neither": "no mentions at all",
+	}
+	for _, body := range bodies {
+		if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "system", AuthorID: "system", Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []struct {
+		query string
+		want  []string
+	}{
+		{"@pia", []string{"ping @pia about the panel", "both @pia and @wren here"}},
+		{"@wren", []string{"ping @wren about the panel", "both @pia and @wren here"}},
+		{"@pia and @wren", []string{"ping @pia about the panel", "ping @wren about the panel", "both @pia and @wren here"}},
+		{"@nosuch", nil},
+	} {
+		hits, err := s.ArchiveSearch(ctx, "prj_mentions", "usr_pia", item.query, 50)
+		if err != nil {
+			t.Fatalf("%q: %v", item.query, err)
+		}
+		got := map[string]bool{}
+		for _, hit := range hits {
+			got[hit.Snippet] = true
+		}
+		if len(hits) != len(item.want) {
+			t.Fatalf("%q: %d hits, want %d (%v)", item.query, len(hits), len(item.want), hits)
+		}
+		for _, want := range item.want {
+			if !got[want] {
+				t.Fatalf("%q: hits %+v lack %q", item.query, hits, want)
+			}
+		}
+	}
+}

@@ -2819,19 +2819,22 @@ the holder, and the agent toolbox's spawn answers `name_in_use` with a generic
 text that names the name but never the holder). Collisions that predate the
 rule stay, and `aimebu doctor` lists them.
 
-Mentions are stored by agent ID (migration 137 converted the stored bodies of
+Mentions are stored by member ID (migration 137 converted the stored bodies of
 old messages once, idempotently). When a message is written, the server
-rewrites every live-prose mention that names exactly one live agent of the
-room — `@slug`, `@slug@<project>` or `@slug-2` — to `@agt_<id>` in the stored
-body; an `@agt_<id>` written directly is accepted when it names a member the
-room may address. Code (fenced, inline, indented), escaped `\@`, ambiguous
-names, people's logins, role keys and group tags are stored as written. Wake
+rewrites every live-prose mention that names exactly one member of the room —
+an agent's `@slug`, `@slug@<project>` or `@slug-2` to `@agt_<id>`, and a
+person's unambiguous `@<login>` to `@usr_<id>` — in the stored body; an
+`@agt_<id>` or `@usr_<id>` written directly is accepted when it names a member
+the room may address. Code (fenced, inline, indented), escaped `\@`, ambiguous
+names (a login equal to an agent slug addresses both, so it stays written),
+role keys and group tags are stored as written. Wake
 and addressing resolve the stored IDs (a full member ID has always been a
 valid token), so a mention keeps reaching the same agent after its name is
 freed and reused. **Ids are the truth; the human view is only a translation
 layer.** Agents see and write IDs: the agent-facing reads (room history,
 message view, delivered notes and their quoted parents, the conversation log)
-keep the stored `@agt_<id>` bodies untouched — no translation to a name — and
+keep the stored `@agt_<id>` and `@usr_<id>` bodies untouched — no translation
+to a name — and
 carry an `entities` table instead: one `{id,name,kind}` entry per distinct id
 the live prose mentions, in body order (`kind` is `agent` or `person`; an
 `@usr_<id>` an agent wrote is covered as a person). A name is present only
@@ -2844,7 +2847,7 @@ web and the other human-facing paths translate: the room history and previews
 for people, the archive search snippets and the human message list rewrite
 each stored ID to `@<name>` — with the `-2` suffix in a duplicate room — and
 carry `mentions: [{id,name,resolved}]`; a person's `usr_` id shows the
-person's display name. A stored body is internal: the debug inspector shows
+person's login. A stored body is internal: the debug inspector shows
 it as stored, and its addressing trace resolves it by ID.
 
 Rooms are referenced by id: a `#room_<id>` token in a stored body stays the

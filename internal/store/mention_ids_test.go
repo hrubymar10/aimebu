@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
@@ -717,4 +718,110 @@ func TestPersonMentionIDRendersAsLogin(t *testing.T) {
 		return
 	}
 	t.Fatal("the message is missing from the room history")
+}
+
+// A person's @login mention is stored as the person's ID the way an agent's
+// @slug is stored as its ID, shown back as the login, and addresses the person
+// exactly like the @usr_<id> form does.
+func TestPersonMentionStoredAsIDAndRenderedAsLogin(t *testing.T) {
+	s, _ := testStore(t, Options{})
+	mentionSeed(t, s)
+	room := mentionRoom(t, s, "task", "people")
+	agent := mentionAgent(t, s, "wren", room.ID)
+
+	message := mentionPersonMessage(t, s, room.ID, "@pia please read the panel, @wren")
+	stored := storedBody(t, s, message.ID)
+	if !strings.Contains(stored, "@usr_pia") || strings.Contains(stored, "@pia ") {
+		t.Fatalf("stored body %q is not stored by member ID", stored)
+	}
+	if !strings.Contains(stored, "@"+agent.ID) {
+		t.Fatalf("the agent mention was not stored by ID: %q", stored)
+	}
+	messages, err := s.ListMessagesAfter(context.Background(), room.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range messages {
+		if m.ID != message.ID {
+			continue
+		}
+		if m.Body != "@pia please read the panel, @wren" {
+			t.Fatalf("a reader sees %q, want the display names", m.Body)
+		}
+		if len(m.Mentions) != 2 || m.Mentions[0].ID != "usr_pia" || m.Mentions[0].Name != "pia" || !m.Mentions[0].Resolved {
+			t.Fatalf("mentions = %+v", m.Mentions)
+		}
+		break
+	}
+	// The two forms address the person identically: same targets, same wake.
+	byLogin := mentionPersonMessage(t, s, room.ID, "@pia hello")
+	byID := mentionPersonMessage(t, s, room.ID, "@usr_pia hello")
+	if byLogin.TargetsJSON != byID.TargetsJSON {
+		t.Fatalf("targets differ: %q vs %q", byLogin.TargetsJSON, byID.TargetsJSON)
+	}
+	// The written case of the login does not matter.
+	upper := mentionPersonMessage(t, s, room.ID, "@PIA hello")
+	if stored := storedBody(t, s, upper.ID); !strings.Contains(stored, "@usr_pia") {
+		t.Fatalf("an upper-case login was not stored by ID: %q", stored)
+	}
+}
+
+// A login that an agent's slug holds stays as written (the token addresses
+// both, and storing one ID would drop the other), and a login nothing in the
+// room answers to is stored as written too.
+func TestPersonMentionStaysWrittenWhenAmbiguous(t *testing.T) {
+	s, _ := testStore(t, Options{})
+	mentionSeed(t, s)
+	room := mentionRoom(t, s, "task", "people")
+	if _, err := s.db.Exec(`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at)
+		VALUES ('agt_clash','pia','prj_mentions','role_mentions','codex','native','test','test','mch_mentions','chk_mentions','hash','usr_pia',?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(context.Background(), func(tx *Tx) error { return tx.AddMember(room.ID, "agent", "agt_clash") }); err != nil {
+		t.Fatal(err)
+	}
+	// rex is a second project human; the clash message is written by pia, who
+	// is never addressed by their own message.
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_rex','rex','hash','{}',?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES ('prj_mentions','usr_rex','operator')`); err != nil {
+		t.Fatal(err)
+	}
+	message := mentionPersonMessage(t, s, room.ID, "@pia and @rex here")
+	// The clash name stays written; the unambiguous login is stored by ID.
+	if stored := storedBody(t, s, message.ID); stored != "@pia and @usr_rex here" {
+		t.Fatalf("stored body %q is wrong: the clash stays written and the login is stored by ID", stored)
+	}
+	// The agent is still woken and the person still addressed.
+	var targets []string
+	if err := json.Unmarshal([]byte(message.TargetsJSON), &targets); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, id := range targets {
+		got[id] = true
+	}
+	if !got["usr_rex"] || !got["agt_clash"] {
+		t.Fatalf("targets = %v, want the agent and the person", targets)
+	}
+}
+
+// An email address whose domain spells a member's login keeps its domain: the
+// @ of an address is glued to a preceding word character, not a mention, the
+// same guard the rejection path applies, while a real mention in the same body
+// is still stored by ID.
+func TestPersonMentionSkipsEmailDomains(t *testing.T) {
+	s, _ := testStore(t, Options{})
+	mentionSeed(t, s)
+	room := mentionRoom(t, s, "task", "mail")
+	_ = mentionAgent(t, s, "wren", room.ID)
+	message := mentionPersonMessage(t, s, room.ID, "write to bob@pia.example about it, and @pia too")
+	stored := storedBody(t, s, message.ID)
+	if !strings.Contains(stored, "bob@pia.example") || strings.Contains(stored, "bob@usr_") {
+		t.Fatalf("the email address was rewritten: %q", stored)
+	}
+	if !strings.Contains(stored, "and @usr_pia too") {
+		t.Fatalf("the mention was not stored by ID: %q", stored)
+	}
 }
