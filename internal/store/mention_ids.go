@@ -118,6 +118,17 @@ func proseMarkedSpans(body string, pattern *regexp.Regexp) []MentionSpan {
 	return out
 }
 
+// mentionStartsToken says whether the @ of a mention-shaped span stands alone:
+// an @ glued to a preceding word character (an email address, user@host, a@b.c)
+// is part of that word, not a mention.
+func mentionStartsToken(body string, start int) bool {
+	if start == 0 {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(body[:start])
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
+}
+
 // markerStartsToken says whether the rune before the marker leaves the token
 // standalone: a word character or one of / & # . - glued to the marker makes it
 // part of something else (a URL fragment, another reference, an identifier).
@@ -290,19 +301,13 @@ func (tx *Tx) storeMentionsByID(message *Message) (bool, error) {
 	if len(spans) == 0 {
 		return false, nil
 	}
-	glued := func(start int) bool {
-		if start == 0 {
-			return false
-		}
-		r, _ := utf8.DecodeLastRuneInString(message.Body[:start])
-		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
-	}
 	replacements := map[string]string{}
 	for _, span := range spans {
 		// An @ glued to a preceding word character (an email address whose
 		// domain spells somebody's login) is not a mention and never yields a
-		// replacement; the texts pass keeps its text too.
-		if glued(span.Start) {
+		// replacement; the texts pass keeps its text too, the same guard the
+		// rejection path applies.
+		if !mentionStartsToken(message.Body, span.Start) {
 			continue
 		}
 		if replacements[span.Token] != "" {
@@ -320,7 +325,7 @@ func (tx *Tx) storeMentionsByID(message *Message) (bool, error) {
 	}
 	texts := make([]string, len(spans))
 	for i, span := range spans {
-		if glued(span.Start) {
+		if !mentionStartsToken(message.Body, span.Start) {
 			continue // the glued @ keeps its text even when the same token resolves elsewhere
 		}
 		texts[i] = replacements[span.Token]

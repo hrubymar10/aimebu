@@ -35,7 +35,16 @@ wire retains the exact raw candidate, including any fence. A normal candidate ha
 `reply_to`, `attachments`, `ask`, `needs_attention`,
 `proposed_answers`, `open_questions`, `handoff`, `outcome`, `visual_plan`,
 `appendix_pages`, and `force`. Set `force:true` on a message to bypass the
-missed-agent-mention guard for that message. A message with `handoff:true`
+missed-agent-mention guard for that message — including the unresolved-
+mention hold below: force commits a message whose id-shaped token names
+nobody, as plain text addressed to nobody. The guard also holds an
+id-shaped mention that names nobody (`@usr_…` or `@agt_…` matching no member
+of the room and no known entity — a prefixed token that is an exact login of
+a member or a role key of the room resolves like the word it is), with the
+room's members listed as the
+alternatives, and treats a word that names a person who cannot read the room
+like an absent agent; code, an email-shaped `@`, a package-style name and a
+role key are not mentions. A message with `handoff:true`
 needs `outcome`: `done` (the task is complete and verified), `partial` (some
 of it is done; the body names the rest) or `failed` (the task could not be
 done; the body says why). Every adapter's prompt states this rule right after

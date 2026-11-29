@@ -497,13 +497,76 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 	return "", "", nil
 }
 
-// missedAnswerMention only considers live prose and active agents of the
-// message's project. Human names, role keys and group tags retain their own
-// addressing rules.
+// unresolvedMentionMarker marks the rejection of an id-shaped mention that
+// names nobody: missedMentionNote reads it out of the receipt detail to word
+// its wake note for an edit, not for the dm_agent/force advice an absent agent
+// gets.
+const unresolvedMentionMarker = "; valid mentions: "
+
+// candidateListLimit caps how many member candidates the unresolved-mention
+// rejection lists before it says how many it left out.
+const candidateListLimit = 16
+
+// safeMentionCandidate keeps a candidate's id or name to the characters a
+// mention token or a slug is made of, so a stored name cannot reshape the
+// rejection text the agent (and the room note) read.
+func safeMentionCandidate(text string) string {
+	safe := make([]rune, 0, len(text))
+	for _, r := range text {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.', r == '@':
+			safe = append(safe, r)
+		default:
+			safe = append(safe, '?')
+		}
+	}
+	return string(safe)
+}
+
+// mentionCandidates lists the members a room's mentions may name, each as
+// `@<id> (name)`: the live agent members, then the persons @login addressing
+// reads. The list is capped; the tail is counted.
+func (tx *Tx) mentionCandidates(roomID string) (string, error) {
+	members, err := tx.roomRecipients(roomID)
+	if err != nil {
+		return "", err
+	}
+	var out []string
+	for _, member := range members {
+		if member.kind == "agent" && !member.revoked {
+			out = append(out, fmt.Sprintf("@%s (%s)", member.id, safeMentionCandidate(member.slug)))
+		}
+	}
+	users, err := roomUserRows(tx.tx.QueryContext, tx.ctx, roomID)
+	if err != nil {
+		return "", err
+	}
+	for _, user := range users {
+		out = append(out, fmt.Sprintf("@%s (%s)", user.id, safeMentionCandidate(user.login)))
+	}
+	if len(out) > candidateListLimit {
+		out = append(out[:candidateListLimit], fmt.Sprintf("and %d more", len(out)-candidateListLimit))
+	}
+	return strings.Join(out, ", "), nil
+}
+
+// missedAnswerMention only considers live prose and active members of the
+// message's project. Role keys and group tags retain their own addressing
+// rules. Beyond the absent-agent guard it rejects an agent's unresolved
+// mention: an id-shaped token that names no member of the room and no known
+// entity can only be a typo, and it must never pass silently — the rejection
+// lists the tokens and the members the room's mentions may name instead.
+// A word-shaped token that names a known person of the project who cannot read
+// the room (a private chat's non-peer, a disabled member) follows the same
+// outside-room rule as an absent agent. A name that matches no known agent or
+// person at all is not a mention (a package name, a Java annotation) and is
+// left alone, as is any @ glued to a preceding word character (an email
+// address); code, fenced and indented, and escaped @ are never live prose.
 func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (miss, warning string, dbErr error) {
 	type absentMention struct{ token, id string }
 	var absent []absentMention
 	addressed := false
+	judged := map[string]bool{}
 	for _, token := range proseMentions(body) {
 		if groupTag(token) != "" {
 			continue
@@ -514,11 +577,12 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 			(LOWER(a.id)=? OR LOWER(a.slug)=? OR LOWER(a.slug || '@' || p.name)=?)`,
 			projectID, token, token, token).Scan(&id, &slug)
 		if errors.Is(err, sql.ErrNoRows) {
-			continue
+			continue // the agent scan has not judged this token; the person scan reads it
 		}
 		if err != nil {
 			return "", "", err
 		}
+		judged[token] = true
 		var member bool
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL)`, roomID, id).Scan(&member); err != nil {
 			return "", "", err
@@ -529,8 +593,165 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 		}
 		absent = append(absent, absentMention{token, id})
 	}
+	// The person and unresolved-ID scan reads the spans, so it can exempt an
+	// @ that a preceding word character claims (an email address).
+	var unresolved, outsidePeople []string
+	personAddressed := false
+	if spans := proseMentionSpans(body); len(spans) > 0 {
+		users, err := roomUserRows(tx.tx.QueryContext, tx.ctx, roomID)
+		if err != nil {
+			return "", "", err
+		}
+		addressable := map[string]bool{}
+		for _, user := range users {
+			addressable[strings.ToLower(user.id)] = true
+		}
+		// personByLogin names a token by project login; found says whether a
+		// person of the project carries it.
+		personByLogin := func(token string) (userID string, found bool, err error) {
+			err = tx.tx.QueryRowContext(tx.ctx, `SELECT u.id FROM user u JOIN membership mb ON mb.project_id=? AND mb.user_id=u.id
+				WHERE lower(u.login)=?`, projectID, token).Scan(&userID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", false, nil
+			}
+			return userID, err == nil, err
+		}
+		// roomRoleKey reports whether the room holds a live agent whose role's
+		// key is the token; such a role key addresses the agents holding it.
+		// roleKeyPattern admits keys that begin with usr_ or agt_, so the
+		// lookup runs after the stored-id lookups (a real id that exists wins
+		// over a same-named role) and before the login fallthrough, so a
+		// prefixed role key resolves instead of being held as unresolved.
+		roomRoleKey := func(token string) (bool, error) {
+			var role int
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member m JOIN agent a ON a.id=m.member_id JOIN role r ON r.id=a.role_id
+				WHERE m.room_id=? AND m.member_kind='agent' AND m.left_at IS NULL AND a.revoked_at IS NULL AND lower(r.role_key)=?)`, roomID, token).Scan(&role); err != nil {
+				return false, err
+			}
+			return role == 1, nil
+		}
+		// An id miss falls through to the person lookup: a login or slug can
+		// itself begin with usr_ or agt_ (a person whose login is `usr_alice`,
+		// an agent whose slug is `agt_bot`), and such a name resolves like the
+		// unprefixed word it is instead of being held as an unresolved id. A
+		// truly unknown id still is.
+		fallThrough := func(token string) error {
+			userID, found, err := personByLogin(token)
+			if err != nil {
+				return err
+			}
+			if !found {
+				unresolved = append(unresolved, "@"+token)
+				return nil
+			}
+			if addressable[strings.ToLower(userID)] {
+				personAddressed = true
+			} else {
+				outsidePeople = append(outsidePeople, token)
+			}
+			return nil
+		}
+		for _, span := range spans {
+			token := span.Token
+			if judged[token] || groupTag(token) != "" || !mentionStartsToken(body, span.Start) {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(token, "usr_"):
+				if addressable[token] {
+					personAddressed = true
+					continue
+				}
+				var known int
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM user WHERE lower(id)=?)`, token).Scan(&known); err != nil {
+					return "", "", err
+				}
+				if known == 0 {
+					inRole, err := roomRoleKey(token)
+					if err != nil {
+						return "", "", err
+					}
+					if inRole {
+						addressed = true
+						continue
+					}
+					if err := fallThrough(token); err != nil {
+						return "", "", err
+					}
+				}
+			case strings.HasPrefix(token, "agt_"):
+				var known int
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent WHERE lower(id)=?)`, token).Scan(&known); err != nil {
+					return "", "", err
+				}
+				if known == 0 {
+					inRole, err := roomRoleKey(token)
+					if err != nil {
+						return "", "", err
+					}
+					if inRole {
+						addressed = true
+						continue
+					}
+					if err := fallThrough(token); err != nil {
+						return "", "", err
+					}
+				}
+			default:
+				// A role key still addresses the agents holding it, and those
+				// agents are in the room: they count as addressed, so an
+				// outside person beside them is a warning, not a hold.
+				inRole, err := roomRoleKey(token)
+				if err != nil {
+					return "", "", err
+				}
+				if inRole {
+					addressed = true
+					continue
+				}
+				// A person of the project the room belongs to, named by login
+				// and unable to read the room (a private chat's non-peer, a
+				// disabled member), is outside it like an absent agent.
+				userID, found, err := personByLogin(token)
+				if err != nil {
+					return "", "", err
+				}
+				if !found {
+					continue // matches no known person: not a mention
+				}
+				if addressable[strings.ToLower(userID)] {
+					personAddressed = true
+					continue
+				}
+				outsidePeople = append(outsidePeople, token)
+			}
+		}
+	}
+	if len(unresolved) > 0 {
+		candidates, err := tx.mentionCandidates(roomID)
+		if err != nil {
+			return "", "", err
+		}
+		verb := unresolved[0] + " does not name a member of this room"
+		if len(unresolved) > 1 {
+			verb = strings.Join(unresolved, ", ") + " do not name members of this room"
+		}
+		return verb + unresolvedMentionMarker + candidates, "", nil
+	}
+	// A person who cannot read the room is reported like an absent agent, after
+	// the agents: one miss or warning at a time, the agent one first.
+	personMiss := func() (string, string) {
+		if len(outsidePeople) == 0 {
+			return "", ""
+		}
+		if addressed || personAddressed {
+			return "", fmt.Sprintf("@%s is outside the target room and was not notified", outsidePeople[0])
+		}
+		return fmt.Sprintf("@%s names a person who cannot read this room; retry with force:true", outsidePeople[0]), ""
+	}
 	if len(absent) == 0 {
-		return "", "", nil
+		miss, warning := personMiss()
+		return miss, warning, nil
 	}
 	// A shared room can carry a pointer to the committed message. Keep the
 	// hold only for absent agents who have no room in common with the author.
@@ -545,7 +766,8 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 		}
 	}
 	if len(unshared) == 0 {
-		return "", "", nil
+		miss, warning := personMiss()
+		return miss, warning, nil
 	}
 	absent = unshared
 	if addressed {
@@ -768,6 +990,11 @@ func (tx *Tx) missedMentionNote(turn answerTurn, input AnswerInput, detail strin
 		return err
 	}
 	body := "Your final answer was held in message " + outboxID + "; use dm_agent to contact the absent agent or retry with force:true."
+	if strings.Contains(detail, unresolvedMentionMarker) {
+		// An unresolved mention is fixed by editing the answer, not by force or dm_agent: repeat the rejection, which names the tokens and the room's valid mentions.
+		detail = strings.TrimPrefix(detail, fmt.Sprintf("message %d: ", index))
+		body = "Your final answer was held in message " + outboxID + "; " + detail + ". Send the answer again with mentions that resolve."
+	}
 	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{turn.agentID}})
 	return err
 }

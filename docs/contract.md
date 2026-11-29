@@ -28,6 +28,32 @@ message ID, without quoting candidate content; the receipt offers
 The held-answer hint names no room that the author cannot post in. A future agent toolbox room-send
 tool must apply the same guard and report the missed agent and alternatives.
 
+An agent's final answer is also held when a live-prose mention names nobody:
+an id-shaped token (`@agt_…`, `@usr_…`) that matches no member of the message's
+room and no known entity can only be a typo, so the hold lists each such token
+with the members the room's mentions may name, each as `@<id> (name)`, through
+the same held/correction path as the other validation errors (the wake note
+repeats the rejection). A prefixed token that is nevertheless an exact login
+of a project member (a login beginning `usr_` or `agt_`) resolves like the
+unprefixed word it is, and so does a prefixed token that is a role key of the
+room (`roleKeyPattern` admits such keys; a real id that exists wins over a
+same-named role); only a token matching no id, no role key of the room and no
+login is held. A
+word-shaped `@<name>` that matches a known person of
+the project who cannot read the room follows the absent-addressee rule above,
+without a pointer for persons: held when nothing else is addressed, a warning
+beside a present addressee, and `force:true` publishes as before. An explicit
+`force:true` covers this hold too: it skips the check entirely and commits the
+message with the unresolvable token as plain text, addressed to nobody — the
+same escape hatch the other holds give, for the rare case where the author
+means to write the token. Never
+rejected, because they are not mentions: a token inside inline code, a fenced
+or indented code block, or an escaped `\@`; an `@` glued to a preceding word
+character (an email address); a name that matches no known agent or person at
+all (a package-style name's head, a Java annotation); a group tag; and a role
+key, which still addresses the agents holding it. A person's messages are
+never rejected, whatever they mention.
+
 ## Project handbook
 
 Each project has a durable handbook with fixed Markdown sections Current state,
