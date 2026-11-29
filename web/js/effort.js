@@ -37,10 +37,13 @@ export const preferenceText = preference => (preference ? `${effortName(preferen
 // not one of the three is unknown, and unknown never shows a level.
 export const snapshotText = effortSummary;
 
-// The agent card line: the latest turn's snapshot when the card's latest usage carries one, else the saved preference.
-export function cardEffortText(agent) {
+// The model tooltip's effort words (the card's harness icon reads "… · effort: <these words>"): the latest turn's snapshot when the
+// card's latest usage carries one, else the saved preference marked explicit, else the harness default. Lowercase, after the model's
+// name; the same honesty rule as everywhere: unknown never shows a level.
+export function effortTooltip(agent) {
   const latest = agent?.latest_usage;
-  if (latest?.effort_source) return `Effort: ${snapshotText(latest)}`;
-  if (agent?.effort_preference === undefined) return '';
-  return `Effort: ${agent.effort_preference ? `${effortName(agent.effort_preference)} (preference)` : HARNESS_DEFAULT}`;
+  const words = latest?.effort_source ? snapshotText(latest)
+    : agent?.effort_preference ? `${effortName(agent.effort_preference)} (explicit)`
+    : HARNESS_DEFAULT;
+  return words.replace(/^./, letter => letter.toLowerCase());
 }

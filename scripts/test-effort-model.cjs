@@ -10,7 +10,7 @@ const read = name => fs.readFileSync(path.join(__dirname, '..', 'web', 'js', nam
 const strip = text => text.replace(/^import .*$/gm, '').replace(/^export /gm, '');
 const context = { Intl };
 vm.createContext(context);
-vm.runInContext(strip(read('message-usage-format.js')) + strip(read('effort.js')) + '\nglobalThis.api = { levelsOf, effortOptions, keepEffort, poolItem, preferenceText, snapshotText, snapshotNote: effortNote, cardEffortText, effortName, HARNESS_DEFAULT };', context);
+vm.runInContext(strip(read('message-usage-format.js')) + strip(read('effort.js')) + '\nglobalThis.api = { levelsOf, effortOptions, keepEffort, poolItem, preferenceText, snapshotText, snapshotNote: effortNote, effortTooltip, effortName, HARNESS_DEFAULT };', context);
 const api = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -57,14 +57,16 @@ assert.match(api.snapshotNote(snap('launch_explicit', 'high', 'high')), /does no
 assert.match(api.snapshotNote(snap('launch_explicit', 'high', 'high', 'budget_tokens=8000')), /"budget_tokens=8000"/);
 assert.doesNotMatch(api.snapshotNote(snap('launch_explicit', 'high', 'high')), /Sent to the provider/);
 
-// The preference words, and the card line: the latest snapshot when the card carries one, else the preference, and nothing without either.
+// The preference words, and the model tooltip's effort words: the latest snapshot when the card carries one, else the preference marked
+// explicit, else the harness default — lowercase, to read after "effort: " in the tooltip.
 assert.equal(api.preferenceText(null), 'Harness default');
 assert.equal(api.preferenceText('low'), 'Low (requested)');
-assert.equal(api.cardEffortText({ effort_preference: 'high' }), 'Effort: High (preference)');
-assert.equal(api.cardEffortText({ effort_preference: null }), 'Effort: Harness default');
-assert.equal(api.cardEffortText({}), '');
-assert.equal(api.cardEffortText({ effort_preference: 'high', latest_usage: snap('harness_default', null, null) }), 'Effort: Harness default');
-assert.equal(api.cardEffortText({ effort_preference: 'high', latest_usage: snap('launch_explicit', 'high', 'high') }), 'Effort: High (chosen at launch)');
-assert.equal(api.cardEffortText({ effort_preference: 'high', latest_usage: snap('unknown', null, null) }), 'Effort: unknown');
+assert.equal(api.effortTooltip({ effort_preference: 'high' }), 'high (explicit)');
+assert.equal(api.effortTooltip({ effort_preference: null }), 'harness default');
+assert.equal(api.effortTooltip({}), 'harness default');
+assert.equal(api.effortTooltip({ effort_preference: 'high', latest_usage: snap('harness_default', null, null) }), 'harness default');
+assert.equal(api.effortTooltip({ effort_preference: null, latest_usage: snap('launch_explicit', 'high', 'high') }), 'high (chosen at launch)');
+assert.equal(api.effortTooltip({ effort_preference: 'high', latest_usage: snap('launch_explicit', 'xhigh', null) }), 'extra high (chosen at launch)');
+assert.equal(api.effortTooltip({ effort_preference: 'high', latest_usage: snap('unknown', null, null) }), 'unknown');
 
 console.log('effort model ok');
