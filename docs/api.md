@@ -55,6 +55,25 @@ explicit preference too. A turn without a preference keeps today's behaviour
 (the harness's own default), which the dispatch cannot know — a Codex warm
 session's `model/list` default among them — so such turns record `unknown`.
 
+The web UI shows the same fields (stage C). The Spawn dialog has a
+**Reasoning effort** select under the model, and each default-agent entry of a
+role pool (Settings → Roles and the project's role defaults) has one beside its
+harness and model. The select offers "Harness default" (no `effort` sent) and
+only the selected model's `effort_levels`; a model with none shows a disabled
+"No effort control". Changing the model keeps the level when the new model also
+offers it and otherwise falls back to the harness default; the spawn dialog also
+preselects the effort of the role's next pool choice. An agent's preference has
+no write endpoint yet, so the Switch dialog does not offer the select, and the
+agent card and profile show the preference read-only (the profile row is
+"Effort preference"). When a card's `latest_usage` carries an `effort_source`,
+the card shows that turn's snapshot (for example "High (chosen at launch)") and
+the profile adds a "Latest effort" row; the current card does not carry it yet,
+so the card falls back to "Effort: <preference>". The message usage popover
+shows an "Effort" row from the turn snapshot. `unknown` is shown as "unknown"
+and never as a level. The wording says a level is what the supervisor selected
+and passed to the harness, not proof of what the provider honored; a recorded
+`effort_provider_value` is quoted in the popover note and the card tooltip.
+
 Run `aimebu server`. On a first run it prints a one-time owner setup token
 (also in `.setup_token`, with a `/setup#token=…` shortcut, see [auth](auth.md#first-run-owner-setup)), or bootstraps
 the owner from `AIMEBU_OWNER_LOGIN` and `AIMEBU_OWNER_PASSWORD` when both are set. The listener defaults to
