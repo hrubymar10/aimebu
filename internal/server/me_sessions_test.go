@@ -225,7 +225,11 @@ func TestOverlappingPasswordChangesHaveOneWinner(t *testing.T) {
 	if a.status != 200 {
 		a, b = b, a
 	}
-	if a.status != 200 || b.status != 409 || !strings.Contains(b.body, `"stale_credential"`) {
+	// The loser is rejected, but how depends on where it was when the winner committed: 401 when the winner's revoke-others already ended
+	// its session, 403 when it reached the password check after the change, 409 stale_credential when both passed those checks. The
+	// 409 compare-and-set is covered without a race in internal/store (TestChangeUserPasswordRejectsAStaleHashAndRevokedSession).
+	loserRejected := b.status == 401 || b.status == 403 || (b.status == 409 && strings.Contains(b.body, `"stale_credential"`))
+	if a.status != 200 || !loserRejected {
 		t.Fatalf("overlapping changes = %+v, %+v", a, b)
 	}
 	f.signIn(t, "owner", a.password, "winner")
