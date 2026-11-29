@@ -153,7 +153,7 @@ async function start() {
     // card re-renders or expands under the pointer, and a pointer click then lands on the old position), then click it in the DOM.
     const domClick = async (page, selector) => {
       // A message toolbar is made when its row is reached: a click on one of its buttons reaches the row first, as the pointer would.
-      const rowOfControl = /^(.*?)\s*\.(?:message-actions|message-react|message-reply|message-find|message-copy|thread-action|quick-reaction|message-reaction-row)\b/.exec(selector)?.[1];
+      const rowOfControl = /^(.*?)\s*\.(?:message-actions|message-quick|message-reply|message-find|message-copy|thread-action)\b/.exec(selector)?.[1];
       if (rowOfControl) await reachRow(page, rowOfControl);
       // A project starts folded: a click on a room inside a folded project opens the project first, as a person would.
       if (selector.includes('data-room-id')) await page.evaluate(selector => { for (let group = document.querySelector(selector)?.closest('.room-group'); group; group = group.parentElement?.closest('.room-group')) if (group.classList.contains('collapsed')) group.querySelector(':scope > .room-item > .room-collapse')?.click(); }, selector);

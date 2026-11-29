@@ -62,7 +62,9 @@ async function main() {
     await page.waitForSelector('.message-actions .message-quick', { timeout: 5000 }).catch(async error => { console.log(await page.evaluate(() => [...document.querySelectorAll('.chat-msg')].map(m => m.className + ' :: ' + (m.querySelector('.message-actions')?.outerHTML || 'no bar').slice(0, 600)).join('\n'))); throw error; });
     const bar = await page.$$eval('.message-actions > *', nodes => nodes.map(node => ({ cls: node.className, title: node.title, name: node.getAttribute('aria-label'), glyph: node.dataset.emoji || '' })));
     assert.deepEqual(bar.slice(0, 3).map(item => [item.glyph, item.title, item.name]), [['👍', 'React 👍', 'React 👍'], ['🆗', 'React 🆗', 'React 🆗'], ['✅', 'React ✅', 'React ✅']], 'the defaults 👍 🆗 ✅, each with a tooltip and a name');
-    assert.ok(bar[3].cls.includes('message-react'), 'the existing buttons follow the quick reactions');
+    assert.ok(bar[3].cls.includes('message-find'), 'the reaction picker follows the quick reactions');
+    assert.equal(await page.$('.message-react'), null, 'the toolbar has no "+" button: it was replaced by the picker button and the quick reactions');
+    assert.equal(await page.$('.message-reaction-row'), null, 'the six-emoji popover row the "+" opened is gone with it');
     const pill = () => page.$$eval('.chat-msg .reaction-pill', nodes => nodes.map(node => node.dataset.emoji));
     await page.click('.message-quick[data-emoji="👍"]');
     await page.waitForFunction(() => document.querySelector('.chat-msg .reaction-pill[data-emoji="👍"]'));

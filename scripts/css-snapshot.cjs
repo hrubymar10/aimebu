@@ -30,7 +30,7 @@ const FIXTURE = async () => {
     const plan = renderVisualPlan({ visual_plan: [{ type: 'markdown', title: 'Plan', data: { markdown: 'Plan **text**' } }, { type: 'checklist', data: { items: [{ text: 'a', checked: true }, { text: 'b' }] } }, { type: 'file-tree', data: { root: { name: 'src', type: 'dir', children: [{ name: 'a.js', type: 'file', note: 'entry' }] } } }] });
     if (plan) bubble.append(plan);
     const actions = make('div', 'message-actions', '', bubble);
-    make('button', 'row-btn', 'Reply', actions); make('button', 'row-btn quick-reaction', '👍', actions); make('button', 'row-btn', 'Copy', actions);
+    make('button', 'row-btn', 'Reply', actions); make('button', 'row-btn', 'Copy', actions);
     const pills = make('span', 'reaction-pills', '', bubble); const pill = make('button', 'reaction-pill', '👍 2', pills); pill.setAttribute('aria-pressed', 'true');
     return article;
   };
@@ -62,7 +62,7 @@ const TARGETS = [
   '.chat header', '#messages', '#composer', '#composer textarea', '#composer button[type=submit]', '.quick-commands[data-fixture=quick]', '.quick-command', '.quick-command[aria-selected=true]',
   '.chat-msg[data-fixture=plain]', '.chat-msg[data-fixture=self]', '.chat-msg.needs-attention', '.chat-msg-system', '.chat-msg-system-row', '.chat-msg-header', '.chat-msg-from-name', '.chat-msg-header time', 'button.chat-msg-id',
   '.chat-msg-bubble', '.quote', '.chat-msg-body', '.chat-msg-body h2', '.chat-msg-body p', '.chat-msg-body code', '.chat-msg-body a', '.chat-msg-body a.msg-ref', '.chat-msg-body .mention', '.chat-msg-body blockquote', '.chat-msg-body ul', '.chat-msg-body del',
-  '.chat-msg-body table', '.chat-msg-body th', '.chat-msg-body td', '.md-codeblock', '.md-codeblock pre', '.md-copy-btn', '.message-actions', '.message-actions button', '.quick-reaction', '.reaction-pill',
+  '.chat-msg-body table', '.chat-msg-body th', '.chat-msg-body td', '.md-codeblock', '.md-codeblock pre', '.md-copy-btn', '.message-actions', '.message-actions button', '.reaction-pill',
   '.visual-plan', '.visual-plan-block', '.visual-plan-block-header', '.visual-plan-block-type', '.visual-plan-block-title', '.visual-plan-block-body', '.visual-plan-check-row', '.visual-plan-file-tree',
   '.agents-panel', '.agent-card', '.agent-name', '.agent-id', '.agent-online-dot', '.agent-role', '.agent-state', '.agent-state-badge', '.agent-actions button',
   '#health-popover', '#usages-popover', '#usages-popover > header', '#usages-popover button',

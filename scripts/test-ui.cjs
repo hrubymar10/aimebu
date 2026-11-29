@@ -1328,12 +1328,10 @@ async function main() {
         const writes = []; const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { writes.push(value); } } });
         const buttons = [...bar.querySelectorAll(':scope > .message-action')];
-        const result = { labels: buttons.map(button => button.getAttribute('aria-label')), role: bar.getAttribute('role'), title: buttons.every(button => button.title && button.matches('.btn-icon')), text: buttons.map(button => button.textContent), menu: [...bar.querySelectorAll('.message-menu-item')].map(item => item.textContent), emoji: [...bar.querySelectorAll('.message-reaction-row .quick-reaction')].map(button => button.textContent), threadChipHidden: !one.querySelector(':scope > .chat-msg-bubble > .chat-msg-bubble > .thread-chip'), oldTextButtons: one.querySelectorAll('.message-actions button.quiet:not(.btn-icon):not(.quick-reaction):not(.message-menu-item)').length, debugText: one.querySelector('.chat-msg-debug-toggle')?.textContent, debugInHeader: !!one.querySelector('.chat-msg-header .chat-msg-debug-toggle') };
+        const result = { labels: buttons.map(button => button.getAttribute('aria-label')), role: bar.getAttribute('role'), title: buttons.every(button => button.title && button.matches('.btn-icon')), text: buttons.map(button => button.textContent), menu: [...bar.querySelectorAll('.message-menu-item')].map(item => item.textContent), plusGone: !bar.querySelector('.message-react') && !bar.querySelector('.message-reaction-row'), threadChipHidden: !one.querySelector(':scope > .chat-msg-bubble > .chat-msg-bubble > .thread-chip'), oldTextButtons: one.querySelectorAll('.message-actions button.quiet:not(.btn-icon):not(.message-menu-item)').length, debugText: one.querySelector('.chat-msg-debug-toggle')?.textContent, debugInHeader: !!one.querySelector('.chat-msg-header .chat-msg-debug-toggle') };
         const drawn = () => new Promise(resolve => requestAnimationFrame(() => resolve())); // a state change of the toolbar is drawn before the next frame
-        const react = bar.querySelector('.message-react'); react.click(); await drawn();
-        result.rowOpen = !bar.querySelector('.message-reaction-row').hidden && react.getAttribute('aria-expanded') === 'true';
-        bar.querySelector('.quick-reaction').click(); await drawn(); result.reacted = chat.reacted; result.rowClosed = bar.querySelector('.message-reaction-row').hidden;
-        react.click(); await drawn(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await drawn(); result.escapeCloses = bar.querySelector('.message-reaction-row').hidden && react.getAttribute('aria-expanded') === 'false';
+        // The six-emoji popover row and its "+" trigger are gone; the three quick reactions act directly and the picker button finds another emoji.
+        bar.querySelector('.message-quick[data-emoji="🆗"]').click(); await drawn(); result.reacted = chat.reacted;
         // Copy text and link are items of the ⋮ menu now: open it and pick them, one opening each.
         for (const label of ['Copy message text', 'Copy link to #801']) {
           bar.querySelector('.message-more').click(); await new Promise(resolve => setTimeout(resolve, 30));
@@ -1351,17 +1349,16 @@ async function main() {
       }
       return out;
     });
-    assert.deepEqual(messageActions.c.labels, ['React 👍', 'React 🆗', 'React ✅', 'Add reaction', 'Find another reaction', 'Reply to #801', 'Reply in thread', 'More actions'], 'one icon toolbar (the three quick reactions first), with the less common actions behind ⋮');
+    assert.deepEqual(messageActions.c.labels, ['React 👍', 'React 🆗', 'React ✅', 'Find another reaction', 'Reply to #801', 'Reply in thread', 'More actions'], 'one icon toolbar (the three quick reactions first), with the less common actions behind ⋮');
     for (const variant of ['c']) {
       const result = messageActions[variant];
       assert.equal(result.role, 'toolbar'); assert.equal(result.title, true, `${variant}: every action is a framed icon button with a tooltip`);
       assert.deepEqual([result.text.slice(0, 3), result.text.slice(3).every(text => text === '')], [['👍', '🆗', '✅'], true], `${variant}: the quick reactions are emoji, the other action buttons carry icons, not text`);
-      assert.deepEqual(result.emoji, ['👍', '🆗', '✅', '👀', '🙏', '🎉']);
-      assert.deepEqual([result.rowOpen, result.rowClosed, result.escapeCloses], [true, true, true], `${variant}: the emoji row opens, closes on a pick and on Escape`);
-      assert.deepEqual(result.reacted, [['a1', '👍']]);
+      assert.equal(result.plusGone, true, `${variant}: no "+" button and no six-emoji popover row`);
+      assert.deepEqual(result.reacted, [['a1', '🆗']]);
       assert.deepEqual([result.oldTextButtons, result.debugText, result.debugInHeader, result.threadChipHidden], [0, '', true, true], `${variant}: no text Debug or inline emoji strip; the bug icon is in the header line`);
       assert.equal(result.arrowRight, true);
-      assert.deepEqual([result.arrowWrapLastLabel, result.endLabel, result.homeLabel, result.arrowWrap], ['More actions', 'More actions', 'React 👍', true], 'with the emoji row closed, the arrow keys, End and Home move over the eight toolbar buttons only');
+      assert.deepEqual([result.arrowWrapLastLabel, result.endLabel, result.homeLabel, result.arrowWrap], ['More actions', 'More actions', 'React 👍', true], 'with no popup row, the arrow keys, End and Home move over the seven toolbar buttons only');
     }
     assert.deepEqual(messageActions.c.writes, ['**raw** body', '#801']);
     const prependedThreadOrder = await first.evaluate(async () => {
@@ -1980,7 +1977,7 @@ async function main() {
       return { atTopRight: Math.abs(bar.right - (bubble.right - 6)) < 2 && bar.top < bubble.top && bar.bottom > bubble.top,
         clearOfText: bar.right <= text.left || bar.left >= text.right || bar.bottom <= text.top || bar.top >= text.bottom,
         buttons: root.querySelectorAll('.message-actions > .message-action').length };
-    }), { atTopRight: true, clearOfText: true, buttons: 8 }, 'an own message has its actions at the top-right corner of the message without covering the text');
+    }), { atTopRight: true, clearOfText: true, buttons: 7 }, 'an own message has its actions at the top-right corner of the message without covering the text');
     // v1 parity of the message frame: the bubble sits right under the sender line, at v1's gap, for the viewer's own message too (the hover toolbar
     // reserves no space), and the sender's name is plain text until it is hovered or focused.
     assert.deepEqual(await first.evaluate(() => { const meta = document.querySelector('.chat-msg:first-child .chat-msg-header').getBoundingClientRect(), bubble = document.querySelector('.chat-msg:first-child .chat-msg-bubble').getBoundingClientRect(), author = document.querySelector('.chat-msg:first-child .chat-msg-from-name'); return { gap: Math.round(bubble.top - meta.bottom), own: document.querySelector('.chat-msg:first-child').classList.contains('self'), underline: getComputedStyle(author).textDecorationLine }; }), { gap: 2, own: true, underline: 'none' }, 'the bubble is 2px under the sender line (v1\'s gap) for the viewer\'s own message too, and the sender name has no permanent underline');
@@ -2104,9 +2101,7 @@ async function main() {
     await first.waitForFunction(() => !document.querySelector('#thread-panel').hidden);
     await domClick(first, '#close-thread');
     await first.hover('.chat-msg:first-child');
-    await domClick(first, '.chat-msg:first-child .message-react');
-    await first.waitForSelector('.chat-msg:first-child .message-reaction-row:not([hidden])');
-    await domClick(first, '.chat-msg:first-child .message-reaction-row .quick-reaction');
+    await domClick(first, '.chat-msg:first-child .message-quick[data-emoji="👍"]');
     await first.waitForFunction(() => document.querySelector('.reaction-pill')?.textContent === '👍 1');
     // A reaction pill is v1's size: 22px tall, at least 22px wide, a 6px side padding, 11.5px type.
     // The row can be redrawn after the 👍 shows; wait for a pill that is attached and laid out, then read it in the same step.
@@ -2536,7 +2531,8 @@ async function main() {
     assert.equal(await first.$eval('article.chat-msg:last-of-type .chat-msg-body', el => el.textContent.includes('onerror=alert(2)')), true);
     assert.equal(await first.$eval('article.chat-msg:last-of-type .chat-msg-body code', el => el.textContent), 'nested ` ticks');
     await reachRow(first, 'article.chat-msg:last-of-type');
-    assert.deepEqual(await first.$$eval('article.chat-msg:last-of-type .quick-reaction', els => els.map(el => el.textContent)), ['👍', '🆗', '✅', '👀', '🙏', '🎉']);
+    assert.deepEqual(await first.$$eval('article.chat-msg:last-of-type .message-quick', els => els.map(el => el.dataset.emoji)), ['👍', '🆗', '✅'], 'the toolbar carries the three quick reactions and no popup row');
+    assert.equal(await first.$eval('article.chat-msg:last-of-type .message-actions', bar => !bar.querySelector('.message-react') && !bar.querySelector('.message-reaction-row')), true);
     const actualProjectID = await first.evaluate(async () => (await (await fetch('/api/projects')).json()).find(p => p.name === 'UI smoke').id);
     // Message numbers: "#N" is one sequence across every room, shown and written by people. A #N in a message jumps to that message, in
     // another room too (it opens that room), and an unknown number says so.
@@ -4416,7 +4412,7 @@ async function main() {
       assert.deepEqual(await touch.evaluate(() => { const row = document.querySelector('#messages .chat-msg.actions-open'), bar = row.querySelector('.message-actions').getBoundingClientRect(), box = row.querySelector('.chat-msg-bubble').getBoundingClientRect(); return [getComputedStyle(row.querySelector('.message-actions')).position, bar.top < box.top + box.height / 2, row.classList.contains('self') || bar.bottom <= box.top + 1]; }), ['absolute', true, true], 'on a tablet the message actions sit at the top of the message, above the text of someone else\'s message (an own one has them beside it)');
       await tapMessage(1);
       assert.deepEqual((await state()).slice(0, 2), [[false, '0'], [true, '1']], 'a tap on another message moves them');
-      await touch.evaluate(() => document.querySelector('#messages .chat-msg.actions-open .message-react')?.click());
+      await touch.evaluate(() => document.querySelector('#messages .chat-msg.actions-open .message-find')?.click());
       assert.equal(await touch.evaluate(() => document.querySelectorAll('#messages .chat-msg.actions-open').length), 1, 'using an action does not hide it'); await touch.keyboard.press('Escape');
       await touch.touchscreen.tap(...await touch.evaluate(() => { const box = document.querySelector('#room-title').getBoundingClientRect(); return [box.x + 5, box.y + box.height / 2]; })); await settle();
       assert.deepEqual((await state()).slice(0, 2), [[false, '0'], [false, '0']], 'a tap on empty space hides them');
@@ -4663,7 +4659,7 @@ async function main() {
     assert.equal(staleRead.generation, 1);
     assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-state-label', el => el.textContent), 'working');
     assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-harness-icon', el => el.getAttribute('src')), '/icons/codex.svg');
-    assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-harness-icon', el => el.title), 'fake-model · Codex');
+    assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-harness-icon', el => el.title), 'fake-model · Codex · effort: harness default');
     // Every member card carries its harness icon, whatever the tool, between the presence dot and the name, centred with it.
     for (const [id, src] of [['agt_mock_worker', '/icons/codex.svg'], ['agt_mock_reviewer', '/icons/unknown.svg']]) {
       const geometry = await agentPage.$eval(`[data-agent-id="${id}"]`, card => {
@@ -5640,7 +5636,7 @@ async function main() {
         send: [Math.round(box('#composer .btn-send').width), Math.round(box('#composer .btn-send').height), send.borderTopLeftRadius, send.paddingLeft], attach: [Math.round(box('#composer .attachment-picker-btn').width), Math.round(box('#composer .attachment-picker-btn').height), attach.paddingLeft], pending: css('#pending-attachments').display, form: [css('#composer').paddingTop, css('#composer').borderTopWidth] };
     }), { bar: ['12px', '16px', '1px'], input: ['10px', '14px', '8px', '11.9px', 'none'], send: [38, 38, '8px', '0px'], attach: [34, 38, '8px'], pending: 'none', form: ['0px', '0px'] }, 'the composer is drawn by v1\'s rules, none of v2\'s old composer padding, border or sizes');
     await first.evaluate(() => { const rows = [...document.querySelectorAll('#messages > article.chat-msg:not(.chat-msg-system)')]; rows.at(-1)?.querySelector('.chat-msg-bubble')?.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })); }); // a system notice has no toolbar
-    assert.equal(await first.$$eval('.quick-reaction', els => [...new Set(els.map(el => el.textContent))].join('')), '👍🆗✅👀🙏🎉');
+    assert.equal(await first.$$eval('.message-quick', els => [...new Set(els.map(el => el.dataset.emoji))].join('')), '👍🆗✅');
     await first.evaluate(() => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'x.txt')); document.querySelector('#composer').dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt })); });
     assert.equal(await first.$eval('.send-bar', el => el.classList.contains('drag-attachment')), true, 'send bar did not get the drag-over class');
     await first.evaluate(() => document.querySelector('#composer').dispatchEvent(new DragEvent('dragleave', { bubbles: true })));

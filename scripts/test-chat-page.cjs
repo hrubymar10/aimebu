@@ -1367,8 +1367,7 @@ async function main() {
     assert.deepEqual([await count(page, 'PUT', '/api/messages/rm_a_m130/reactions/'), (await pills(page, 'rm_a_m130')).at(-1)], [1, ['🎉 2', 'zed, me', 'true', '🎉']], 'someone else\'s pill adds mine');
     await page.$eval('[data-message-id=rm_a_m130] .chat-msg-bubble', node => node.scrollIntoView());
     await hover(page, '[data-message-id=rm_a_m130] .chat-msg-bubble'); // a row's toolbar is made when the row is reached
-    await page.evaluate(() => document.querySelector('[data-message-id=rm_a_m130] .message-action[aria-haspopup]').click());
-    await page.$eval('[data-message-id=rm_a_m130] .quick-reaction[data-emoji="✅"]', node => node.click()); await settle(page);
+    await page.$eval('[data-message-id=rm_a_m130] .message-quick[data-emoji="✅"]', node => node.click()); await settle(page);
     assert.deepEqual((await pills(page, 'rm_a_m130')).map(pill => pill[3]), ['👍', '🎉', '✅'], 'a quick reaction from the message actions');
     await page.close();
   }
@@ -2192,7 +2191,7 @@ async function main() {
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#messages .message-actions')).width), '1px', 'and an unmade toolbar is not drawn, only its hidden "Message actions" button is left');
     await hover(page, '#messages [data-message-id=rm_a_m120] .chat-msg-bubble');
     assert.deepEqual(await built(), ['rm_a_m120'], 'a hovered row makes its toolbar');
-    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-message-id=rm_a_m120] .message-actions > button').length), 8, 'with its eight buttons (the three quick reactions, then the five others; the copies live behind ⋮)');
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-message-id=rm_a_m120] .message-actions > button').length), 7, 'with its seven buttons (the three quick reactions, then the picker, reply, thread and ⋮; the copies live behind ⋮)');
     for (const id of ['rm_a_m121', 'rm_a_m122', 'rm_a_m123', 'rm_a_m124']) await hover(page, `#messages [data-message-id=${id}] .chat-msg-bubble`);
     const live = await built();
     assert.equal(live.length <= 3 && live.includes('rm_a_m124') && !live.includes('rm_a_m120'), true, `only the last three rows reached keep a toolbar: ${live}`);
