@@ -11,6 +11,7 @@ export class MachinesStore {
     this.machines = signal(undefined);
     this.instances = signal({});
     this.owner = signal(false);
+    this.remoteEnabled = signal(undefined); // unknown until the machines list answers
     this.addHidden = signal(false);
     this.addDisabled = signal(null);
     this.error = signal('');
@@ -46,11 +47,21 @@ export class MachinesStore {
     try {
       const result = await request('/api/machines');
       if (!this.alive || generation !== this.generation) return;
-      batch(() => { this.error.value = ''; this.owner.value = rights.owner; this.addDisabled.value = !rights.owner; this.addHidden.value = false; this.machines.value = result.machines || []; });
+      batch(() => {
+        this.error.value = ''; this.owner.value = rights.owner;
+        // Remote machines are disabled in v2.0 unless the server force-enables them: no pairing is offered, and an
+        // already-paired remote machine keeps its card with a "disabled in v2.0" warning instead.
+        this.remoteEnabled.value = result.remote_machines_enabled !== false;
+        this.addDisabled.value = !rights.owner;
+        this.addHidden.value = !this.remoteEnabled.value;
+        this.machines.value = result.machines || [];
+      });
       await this.loadInstances(result.machines || [], generation);
     } catch (failure) {
       if (!this.alive || generation !== this.generation) return;
-      batch(() => { this.error.value = failure.status === 403 ? 'Machines are for the owner and the admins.' : failure.message; this.addHidden.value = failure.status === 403; });
+      // The mode stays unknown after a failed read, so the page neither shows the experimental banner nor offers
+      // pairing until the list answers; the 403 (no machines for this person) hides pairing as before.
+      batch(() => { this.error.value = failure.status === 403 ? 'Machines are for the owner and the admins.' : failure.message; this.addHidden.value = failure.status === 403 ? true : undefined; });
     }
   }
 

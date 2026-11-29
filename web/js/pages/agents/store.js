@@ -20,7 +20,8 @@ export class AgentsStore {
     this.now = signal(Date.now());
     this.roomInfo = signal({ kind: '', lifecycle: 'open' });
     this.available = signal(source.available !== false);
-    this.room = null; this.cardsRoomID = null; this.generation = 0; this.profileLoadedAt = 0; this.outputToken = 0; this.listTicket = 0; this.humansTicket = 0; this.profileTicket = 0;
+    this.remoteEnabled = signal(true); // whether the server force-enables remote machines; the card warns about an agent on a disabled one
+    this.room = null; this.cardsRoomID = null; this.generation = 0; this.profileLoadedAt = 0; this.outputToken = 0; this.listTicket = 0; this.humansTicket = 0; this.profileTicket = 0; this.remoteFor = '';
     this.alive = true;
     this.tick = setInterval(() => { this.now.value = Date.now(); }, 1000);
   }
@@ -45,6 +46,20 @@ export class AgentsStore {
     return changed;
   }
 
+  // Whether the server disables remote machines (v2.0): read once per project from the machines list the machine pickers
+  // use, so an agent card can warn when its machine is a disabled remote one. A failure lets the next room ask again.
+  loadRemoteMachines(roomID) {
+    const projectID = this.room?.project_id;
+    if (!projectID || this.remoteFor === projectID) return;
+    this.remoteFor = projectID;
+    request(`/api/machines?project_id=${encodeURIComponent(projectID)}`).then(result => {
+      // An answer for a room the user has left is dropped; keep the project unmarked, so the room it is answered in
+      // (the next room of the same project) asks again instead of trusting the discarded read.
+      if (this.alive && this.room?.id === roomID) this.remoteEnabled.value = result.remote_machines_enabled !== false;
+      else if (this.remoteFor === projectID) this.remoteFor = '';
+    }).catch(() => { if (this.remoteFor === projectID) this.remoteFor = ''; });
+  }
+
   reset() { this.generation++; this.room = null; this.cardsRoomID = null; this.clear(); }
 
   // `humans: false` leaves the members read out: an agent event says nothing about who is in the room (a person joining, leaving or coming online has
@@ -60,6 +75,7 @@ export class AgentsStore {
     batch(() => { this.agents.value = reconcile(this.agents.peek(), list); this.loaded.value = true; this.available.value = this.source.available !== false; });
     this.onCards();
     this.onSync();
+    this.loadRemoteMachines(roomID);
     const id = this.profileId.peek();
     if (id && !this.agents.peek().has(id)) this.closeProfile();
     else if (id && Date.now() - this.profileLoadedAt > PROFILE_MAX_AGE_MS) this.loadProfile(id);

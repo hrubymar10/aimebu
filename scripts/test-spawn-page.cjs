@@ -29,7 +29,7 @@ const catalog = { tools: [
   { tool: 'codex', variant: 'native', label: 'Codex', launcher_id: 'l1', available: true, cli_version: '0.9', models: [{ id: 'gpt-6-sol', label: 'GPT-6 Sol', default: true }, { id: 'gpt-6-mini', label: 'GPT-6 Mini' }] },
   { tool: 'claude', variant: 'native', label: 'Claude Code', launcher_id: 'l2', available: true, models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet', default: true, note: 'Everyday' }] },
   { tool: 'pi', variant: 'native', label: 'Pi', launcher_id: 'l3', available: false, unavailable_reason: 'not installed', models: [] }] };
-const machines = { machines: [{ id: 'm1', name: 'Host', is_host: true, approved: true, connected: true, project_allowed: true }, { id: 'm2', name: 'Remote', approved: true, connected: true, project_allowed: true }] };
+const machines = { machines: [{ id: 'm1', name: 'Host', is_host: true, approved: true, connected: true, project_allowed: true }, { id: 'm2', name: 'Remote', approved: true, connected: true, project_allowed: true }], remote_machines_enabled: true };
 const roles = [{ role_key: 'worker', label: 'Worker', emoji: '🔧', cap_is_lead: false }, { role_key: 'leader', label: 'Leader', emoji: '🧭', cap_is_lead: true }];
 const stable = (extra = {}) => ({ 'GET /api/projects/p1/machine-folders': { folders: [{ machine_id: 'm2', folder: '/srv/p1' }] }, 'GET /api/machines?project_id=p1': machines, 'GET /api/roles': roles,
   'GET /api/projects/p1/settings': { reviewer_agents_enabled: true, home_lead_only: true },
@@ -300,6 +300,15 @@ async function main() {
     await answer(page, first, 200, { machines: [{ id: 'm9', name: 'Old', is_host: true, approved: true, connected: true, project_allowed: true }] });
     await ready(page);
     assert.deepEqual(await page.$eval('#spawn-form [name=machine]', node => [...node.options].map(option => option.value)), ['m1', 'm2'], 'the first opening answered late and replaced nothing');
+    assert.equal((await form(page)).machine, 'm1');
+    await page.close();
+  }
+
+  // Remote machines are disabled in v2.0 unless the server force-enables them: the picker offers the host only.
+  {
+    const page = await mount({ auto: stable({ 'GET /api/machines?project_id=p1': { machines: machines.machines, remote_machines_enabled: false } }) });
+    await open(page); await ready(page);
+    assert.deepEqual(await page.$eval('#spawn-form [name=machine]', node => [...node.options].map(option => option.value)), ['m1'], 'a disabled remote machine is not offered');
     assert.equal((await form(page)).machine, 'm1');
     await page.close();
   }
@@ -903,8 +912,9 @@ async function main() {
     await page.evaluate(() => document.querySelector('#switch-cancel').click());
     await page.evaluate(() => { window.__auto['GET /api/machines?project_id=p1'] = null; });
     await openSwitch();
-    await page.waitForFunction(() => window.__requests.filter(request => request.path === '/api/machines?project_id=p1').length === 2);
-    const machinesHeld = await page.evaluate(() => window.__requests.findLastIndex(request => request.path === '/api/machines?project_id=p1'));
+    // The room load's remote-machines read and each switch opening's machine read both go out; the latest one is the switch's.
+    await page.waitForFunction(() => window.__requests.filter(request => request.method === 'GET' && request.path === '/api/machines?project_id=p1' && !request.answered).length >= 1);
+    const machinesHeld = await page.evaluate(() => window.__requests.findLastIndex(request => request.method === 'GET' && request.path === '/api/machines?project_id=p1' && !request.answered));
     await answer(page, first, 200, catalog); await settle(page);
     const view = () => page.evaluate(() => ({ tools: document.querySelector('#switch-form').elements.tool.options.length, submit: document.querySelector('#switch-form button[type=submit]').disabled, reason: document.querySelector('#switch-tool-reason').textContent }));
     assert.deepEqual([(await view()).tools, (await view()).submit], [0, true], 'the new opening has no tools from the earlier opening');

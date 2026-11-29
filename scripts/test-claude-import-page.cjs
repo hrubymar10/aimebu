@@ -28,16 +28,17 @@ async function main() {
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
   // `held` names the source calls to hold; the machine list answers the /api/machines request by rule.
-  const mount = async ({ held = [], sessions = 3 } = {}) => {
+  const mount = async ({ held = [], sessions = 3, machines = null } = {}) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await page.goto(`${origin}/fixture.html`);
-    await page.evaluate(async ({ held, sessions }) => {
+    await page.evaluate(async ({ held, sessions, machines }) => {
       window.__calls = []; window.__waiting = {};
       window.fetch = async input => {
         window.__calls.push(['machines', String(input)]);
-        return new Response(JSON.stringify({ machines: [{ id: 'm1', name: 'Box', is_host: true, approved: true, connected: true }, { id: 'm2', name: 'Away', approved: true, connected: false }, { id: 'm3', name: 'Gone', approved: true, revoked_at: 'x' }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        const answer = machines || { machines: [{ id: 'm1', name: 'Box', is_host: true, approved: true, connected: true }, { id: 'm2', name: 'Away', approved: true, connected: false }, { id: 'm3', name: 'Gone', approved: true, revoked_at: 'x' }] };
+        return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
       };
       const wrap = (name, run) => (...args) => {
         window.__calls.push([name, ...args.map(arg => (typeof arg === 'object' ? JSON.stringify(arg).slice(0, 60) : arg))]);
@@ -54,7 +55,7 @@ async function main() {
       window.__release = name => (window.__waiting[name] || []).shift()?.();
       const { ClaudeSessionImport } = await import('/js/pages/claude-import/page.js');
       window.__import = new ClaudeSessionImport(source);
-    }, { held, sessions });
+    }, { held, sessions, machines });
     return page;
   };
   const names = page => page.evaluate(() => window.__calls.map(call => call[0]));
@@ -74,6 +75,24 @@ async function main() {
           run: [true, 'Import the selected sessions as agents'], all: 'Select all or none', order: ['h2#cc-import-title', 'p', 'div', 'div', 'div#cc-import-list', 'p#cc-import-error', 'div'] });
       assert.equal((await page.evaluate(() => window.__calls.find(call => call[0] === 'machines')[1])), '/api/machines?project_id=p1');
       await page.close();
+    }
+    // Remote machines are disabled in v2.0 unless the server force-enables them: the import picker offers the host only.
+    {
+      const page = await mount({ machines: { machines: [
+        { id: 'm1', name: 'Box', is_host: true, approved: true, connected: true },
+        { id: 'm4', name: 'Far', approved: true, connected: true }], remote_machines_enabled: false } });
+      await page.evaluate(() => window.__import.open({ projectID: 'p1', homeRoomID: 'home' }));
+      await page.waitForFunction(() => document.querySelectorAll('#cc-import-list .cc-import-row').length === 3);
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#cc-import-machine option')].map(o => o.textContent)), ['Box · Host'], 'a disabled remote machine is not offered for import');
+      assert.equal(await page.evaluate(() => document.querySelector('#cc-import-machine').value), 'm1');
+      await page.close();
+      const enabled = await mount({ machines: { machines: [
+        { id: 'm1', name: 'Box', is_host: true, approved: true, connected: true },
+        { id: 'm4', name: 'Far', approved: true, connected: true }], remote_machines_enabled: true } });
+      await enabled.evaluate(() => window.__import.open({ projectID: 'p1', homeRoomID: 'home' }));
+      await enabled.waitForFunction(() => document.querySelectorAll('#cc-import-list .cc-import-row').length === 3);
+      assert.deepEqual(await enabled.evaluate(() => [...document.querySelectorAll('#cc-import-machine option')].map(o => o.textContent)), ['Box · Host', 'Far'], 'the force-enable switch restores the remote choice');
+      await enabled.close();
     }
     // Reads answered out of order: the newer one draws. Going to another harness or machine reads the sessions again.
     {

@@ -15,6 +15,7 @@ export class MachineStore {
     this.saving = signal(false);
     this.folders = new Map();
     this.version = signal(0);
+    this.remoteEnabled = true;
     this.projectID = ''; this.loadID = 0; this.saveID = 0;
   }
 
@@ -45,11 +46,15 @@ export class MachineStore {
     if (load !== this.loadID) return;
     this.folders = new Map((folders.folders || []).map(item => [item.machine_id, item.folder]));
     this.version.value++;
-    const machines = (await request(`/api/machines?project_id=${encodeURIComponent(projectID)}`)).machines || [];
+    const machinesResult = await request(`/api/machines?project_id=${encodeURIComponent(projectID)}`);
     if (load !== this.loadID) return;
+    // Remote machines are disabled in v2.0 unless the server force-enables them: the picker offers the host only.
+    this.remoteEnabled = machinesResult.remote_machines_enabled !== false;
+    const machines = machinesResult.machines || [];
     const usable = machine => machine.approved && !machine.revoked_at;
-    const chosen = machines.find(machine => machine.id === preferredID && usable(machine)) || machines.find(machine => machine.is_host && usable(machine)) || machines.find(usable);
-    batch(() => { this.machines.value = machines; this.id.value = chosen?.id || ''; this.disabled.value = !chosen; this.renderFolder(); });
+    const options = this.remoteEnabled ? machines : machines.filter(machine => machine.is_host);
+    const chosen = options.find(machine => machine.id === preferredID && usable(machine)) || options.find(machine => machine.is_host && usable(machine)) || options.find(usable);
+    batch(() => { this.machines.value = options; this.id.value = chosen?.id || ''; this.disabled.value = !chosen; this.renderFolder(); });
     await this.onChange();
   }
 

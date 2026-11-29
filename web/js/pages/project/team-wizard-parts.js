@@ -20,7 +20,9 @@ export async function loadChoices(projectID) {
     request(`/api/machines?project_id=${encodeURIComponent(projectID)}`),
     request(`${projectPath(projectID)}/role-spawn-defaults`),
   ]);
-  const machines = (machinesResult.machines || []).filter(machine => !machine.revoked_at && machine.approved && machine.connected && machine.project_allowed);
+  // Remote machines are disabled in v2.0 unless the server force-enables them: the wizard offers the host only.
+  const remoteEnabled = machinesResult.remote_machines_enabled !== false;
+  const machines = (machinesResult.machines || []).filter(machine => (remoteEnabled || machine.is_host) && !machine.revoked_at && machine.approved && machine.connected && machine.project_allowed);
   const catalogs = await Promise.all(machines.map(async machine => {
     try { return (await request(`/api/spawn-catalog?machine_id=${encodeURIComponent(machine.id)}`)).tools || []; }
     catch { return []; }

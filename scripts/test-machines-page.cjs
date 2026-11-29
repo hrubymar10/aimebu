@@ -81,9 +81,9 @@ async function main() {
     {
       const page = await mount({ auto: {} });
       assert.deepEqual(await page.evaluate(() => [...document.querySelector('#settings-machines').children].map(node => `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ''}`)),
-        ['p', 'div', 'p#machines-error', 'p#machines-note', 'div#machines-list'], 'the page starts with its own text: the dialog header already names the section');
+        ['p', 'div', 'p#machines-error', 'p#machines-note', 'div#machines-list'], 'the page starts with its own text: no banner and no Pair button until the machines list says the mode');
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#machines-list').textContent, document.querySelector('#machine-add').hidden, document.querySelector('#machine-add').disabled, document.querySelector('#machines-error').getAttribute('role'), document.querySelector('#machines-note').getAttribute('role')]),
-        ['Loading machines…', false, false, 'alert', 'status']);
+        ['Loading machines…', true, false, 'alert', 'status']);
       await answer(page, await waitRequest(page, 'GET', '/api/machines'), 200, { machines: [host, pending, away, old] });
       await cards(page);
       const read = page.$$eval('#machines-list .machine-card', cards => cards.map(card => ({ id: card.dataset.machineId, title: card.querySelector('strong').textContent, status: card.querySelector('.machine-status').textContent, detail: card.querySelector('small').textContent.replace(/Last seen .+/, 'Last seen X'),
@@ -94,12 +94,54 @@ async function main() {
       assert.deepEqual(await read, [
         { id: 'mch_host', title: 'This computer · Host', status: 'Connected', detail: 'Supervisor 1.2', actions: [stopAll] },
         { id: 'mch_new', title: 'Laptop', status: 'Pending approval', detail: '', actions: [icon('Approve', 'check'), icon('Revoke', 'key-off')] },
-        { id: 'mch_away', title: 'Box', status: 'Offline', detail: 'Last seen X', actions: [icon('Revoke', 'key-off'), stopAll] },
-        { id: 'mch_old', title: 'Old', status: 'Revoked', detail: '', actions: [] }]);
+        { id: 'mch_away', title: 'Box', status: 'Offline', detail: 'Last seen X', actions: [icon('Revoke', 'key-off'), stopAll] }], 'revoked machines are not in the live list (they sit in the Revoked section below)');
       assert.deepEqual(await page.$eval('#machine-refresh', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask-refresh'), el.textContent]), ['Refresh', 'Refresh', true, '']);
       await page.close();
       const none = await mount({ auto: { [MACHINES]: { machines: [] } } });
       await none.waitForFunction(() => document.querySelector('#machines-list').textContent === 'No machines yet.');
+      await none.close();
+    }
+    // Remote machines are disabled in v2.0 unless the server force-enables them: no pairing is offered, an
+    // already-paired remote machine keeps its card with a "disabled in v2.0" warning icon, and the host is unaffected.
+    {
+      const page = await mount({ auto: { [MACHINES]: { machines: [host, away], remote_machines_enabled: false } } });
+      await cards(page);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#machine-add').hidden, !!document.querySelector('#machines-experimental')]), [true, false], 'no Pair button and no banner while remote machines are disabled');
+      const warn = await page.$eval('.machine-card[data-machine-id="mch_away"] .machine-remote-disabled', el => [el.getAttribute('aria-label'), el.title, el.classList.contains('icon-mask-ban')]);
+      assert.equal(warn[0], 'Remote machine disabled in v2.0');
+      assert.match(warn[1], /disabled in v2\.0/);
+      assert.equal(warn[2], true);
+      assert.equal(await page.$$('.machine-card[data-machine-id="mch_host"] .machine-remote-disabled').then(rows => rows.length), 0, 'the host is not marked');
+      assert.equal(await page.$eval('.machine-card[data-machine-id="mch_away"] .machine-status', el => el.textContent), 'Offline', 'the disabled mode adds no status word of its own');
+      // Approving a pending remote machine is refused by the server while the mode is off: the icon is gone.
+      const pendingRemote = await mount({ auto: { [MACHINES]: { machines: [host, pending], remote_machines_enabled: false } } });
+      await cards(pendingRemote);
+      assert.deepEqual(await pendingRemote.evaluate(() => [...document.querySelectorAll('.machine-card[data-machine-id="mch_new"] .machine-card-actions button')].map(b => b.getAttribute('aria-label'))), ['Revoke'], 'no Approve on a pending remote machine while remote machines are disabled (Revoke stays)');
+      await pendingRemote.close();
+      await page.close();
+    }
+    // With the force-enable switch set, pairing is offered again and the page shows the experimental banner.
+    {
+      const page = await mount({ auto: { [MACHINES]: { machines: [host, away], remote_machines_enabled: true } } });
+      await cards(page);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#machine-add').hidden, document.querySelector('#machines-experimental').textContent.includes('AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1'), document.querySelector('#machines-experimental').getAttribute('role')]), [false, true, 'note']);
+      assert.equal(await page.$$('.machine-remote-disabled').then(rows => rows.length), 0, 'no warning icons while remote machines are enabled');
+      await page.close();
+    }
+    // Revoked machines collapse into a closed "Revoked (N)" section: hidden until it is opened, the count is right,
+    // and the section is absent when nothing is revoked.
+    {
+      const page = await mount({ auto: { [MACHINES]: { machines: [host, away, old] } } });
+      await cards(page);
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#machines-list .machine-card')].map(card => card.dataset.machineId)), ['mch_host', 'mch_away'], 'a revoked machine is not listed with the live ones');
+      assert.deepEqual(await page.evaluate(() => { const section = document.querySelector('#machines-revoked'); return section ? [section.tagName.toLowerCase(), section.open, section.querySelector('summary').textContent, [...section.querySelectorAll('.machine-card')].map(card => card.dataset.machineId)] : null; }), ['details', false, 'Revoked (1)', ['mch_old']], 'the section starts closed and counts right');
+      await page.$eval('#machines-revoked summary', el => el.click());
+      await page.waitForFunction(() => document.querySelector('#machines-revoked').open);
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#machines-revoked .machine-card')].map(card => card.dataset.machineId)), ['mch_old'], 'opening the section reveals the revoked machine');
+      await page.close();
+      const none = await mount({ auto: { [MACHINES]: { machines: [host, away] } } });
+      await cards(none);
+      assert.equal(await none.$('#machines-revoked'), null, 'no revoked section when nothing is revoked');
       await none.close();
     }
     // A pending local replacement is visible and only its owner can interrupt the drain.
@@ -207,7 +249,7 @@ async function main() {
       await forbidden.close();
       const failed = await mount({ auto: { [MACHINES]: { status: 500, body: { message: 'The disk is full' } } } });
       await failed.waitForFunction(() => document.querySelector('#machines-error').textContent === 'The disk is full');
-      assert.equal(await failed.$eval('#machine-add', el => el.hidden), false);
+      assert.equal(await failed.$eval('#machine-add', el => el.hidden), true, 'a failed read leaves the mode unknown, so pairing stays hidden until the list answers');
       await failed.close();
     }
     // Approve writes and reads again; revoke asks first and a cancel sends nothing; stopping says how it went.

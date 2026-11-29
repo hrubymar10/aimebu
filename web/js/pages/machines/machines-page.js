@@ -12,6 +12,8 @@ function BuildBadge({ build, server, className }) {
   return html`<span class=${`machine-build-badge ${className}`} title=${`Supervisor ${build}; server ${server}. ${updateHelp}`}>older build than the server</span> <a class="machine-build-help" href=${sideBySide} target="_blank" rel="noopener noreferrer">Side by side</a>`;
 }
 
+const disabledTip = 'Remote machines are disabled in v2.0 (they are experimental and come back in v2.1). Agents cannot be started, switched, resumed or continued onto this machine.';
+
 function MachineCard({ store, machine }) {
   const view = cardView(machine, store.owner.value);
   const activeQuiet = activeQuietSchedule(machine, store.now.value);
@@ -26,8 +28,13 @@ function MachineCard({ store, machine }) {
       ${row.canWriteOff && html`<${IconButton} name="trash" label="Mark instance as gone" danger className="machine-instance-gone" onClick=${() => store.writeOff(machine, instance)} />`}</li>`;
   };
   const lock = view.locked ? label => ({ disabled: true, title: `Only the owner can ${label.toLowerCase()} machines` }) : () => ({});
-  return html`<article class="machine-card" data-machine-id=${machine.id}>
-    <strong>${view.title}</strong><span class="machine-status">${view.status}</span>${activeQuiet && html`<span class="machine-quiet-active" role="img" aria-label=${quietLabel} title=${quietLabel}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>`}${machine.older_build && html`<${BuildBadge} build=${machine.supervisor_version} server=${machine.server_version} className="machine-older-build" />`}<small data-time-tip=${absoluteTime(machine.last_seen) || null}>${view.detail}</small>
+  // Approving a pending remote machine is refused by the server while remote machines are disabled: the button is
+  // off with that reason, like the other locked actions.
+  if (store.remoteEnabled.value === false && !machine.is_host && view.approve) {
+    view.approve = false;
+  }
+  return html`<article class="machine-card" data-machine-id=${machine.id} data-remote-disabled=${store.remoteEnabled.value === false && !machine.is_host ? 'true' : null}>
+    <strong>${view.title}</strong><span class="machine-status">${view.status}</span>${store.remoteEnabled.value === false && !machine.is_host && html`<span class="icon-mask icon-mask-ban machine-remote-disabled" role="img" aria-label="Remote machine disabled in v2.0" title=${disabledTip}></span>`}${activeQuiet && html`<span class="machine-quiet-active" role="img" aria-label=${quietLabel} title=${quietLabel}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>`}${machine.older_build && html`<${BuildBadge} build=${machine.supervisor_version} server=${machine.server_version} className="machine-older-build" />`}<small data-time-tip=${absoluteTime(machine.last_seen) || null}>${view.detail}</small>
     <div class="machine-card-actions">
       ${view.approve && html`<${IconButton} name="check" label="Approve" ...${lock('Approve')} onClick=${() => store.change(machine, 'approve')} /><span class="machine-action-label">Approve</span>`}
       ${view.revoke && html`<${IconButton} name="key-off" label="Revoke" ...${lock('Revoke')} onClick=${() => store.change(machine, 'revoke')} /><span class="machine-action-label">Revoke</span>`}
@@ -53,14 +60,20 @@ function MachineCard({ store, machine }) {
 
 export function MachinesPage({ store }) {
   const machines = store.machines.value;
+  // Revoked machines collapse into their own closed section, the same disclosure the "Past instances" section uses: they are kept
+  // for their retained work, but nobody will reconnect them, so they stay out of the way until they are looked for.
+  const live = machines === undefined || machines === null ? [] : machines.filter(machine => !machine.revoked_at);
+  const revoked = Array.isArray(machines) ? machines.filter(machine => machine.revoked_at) : [];
   return html`
     <p class="settings-intro">Pair a supervisor, approve it, and map project folders before spawning there. The coding tools on a machine are set up under Harnesses & models.</p>
     <div class="machine-actions">
-      <button id="machine-add" type="button" class="btn btn-primary" hidden=${store.addHidden.value} disabled=${!!store.addDisabled.value} title=${store.addDisabled.value === null ? undefined : store.addDisabled.value ? 'Only the owner can pair machines' : ''} onClick=${() => store.openPairing()}>Add machine</button>
+      <button id="machine-add" type="button" class="btn btn-primary" hidden=${store.addHidden.value || store.remoteEnabled.value === undefined} disabled=${!!store.addDisabled.value} title=${store.addDisabled.value === null ? undefined : store.addDisabled.value ? 'Only the owner can pair machines' : ''} onClick=${() => store.openPairing()}>Add machine</button>
       <${IconButton} id="machine-refresh" name="refresh" label="Refresh" onClick=${() => store.load()} />
     </div>
-    ${store.addDisabled.value && html`<p id="machines-add-note" class="settings-intro">Only the owner can add machines, approve them or revoke them.</p>`}
+    ${store.addDisabled.value && store.remoteEnabled.value === true && html`<p id="machines-add-note" class="settings-intro">Only the owner can add machines, approve them or revoke them.</p>`}
+    ${store.remoteEnabled.value === true && html`<p id="machines-experimental" class="settings-intro machine-remote-banner" role="note">Remote machines are experimental in v2.0 (force-enabled with <code>AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1</code>); they are reworked in v2.1.</p>`}
     <p id="machines-error" class="error" role="alert">${store.error.value}</p>
     <p id="machines-note" class="settings-intro" role="status">${store.note.value}</p>
-    <div id="machines-list">${machines === undefined ? '' : machines === null ? 'Loading machines…' : machines.length ? machines.map(machine => html`<${MachineCard} key=${machine.id} store=${store} machine=${machine} />`) : html`<p class="settings-intro">No machines yet.</p>`}</div>`;
+    <div id="machines-list">${machines === undefined ? '' : machines === null ? 'Loading machines…' : live.length ? live.map(machine => html`<${MachineCard} key=${machine.id} store=${store} machine=${machine} />`) : html`<p class="settings-intro">No machines yet.</p>`}</div>
+    ${revoked.length > 0 && html`<details class="machine-past-instances machine-revoked" id="machines-revoked"><summary>Revoked (${revoked.length})</summary><ul class="machine-instances" aria-label="Revoked machines">${revoked.map(machine => html`<li class="machine-revoked-machine" key=${machine.id}><${MachineCard} store=${store} machine=${machine} /></li>`)}</ul></details>`}`;
 }

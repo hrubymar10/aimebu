@@ -1238,6 +1238,12 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 .icon-mask-inbox { -webkit-mask-image: url("/icons/inbox.svg"); mask-image: url("/icons/inbox.svg"); }
 .icon-mask-health { -webkit-mask-image: url("/icons/health.svg"); mask-image: url("/icons/health.svg"); }
 .icon-mask-spawn { -webkit-mask-image: url("/icons/spawn.svg"); mask-image: url("/icons/spawn.svg"); }
+.icon-mask-ban { -webkit-mask-image: url("/icons/ban.svg"); mask-image: url("/icons/ban.svg"); }
+.machine-remote-disabled { color: var(--text-muted); flex: 0 0 auto; cursor: help; }
+.agent-machine-warning { width: 13px; height: 13px; color: var(--warning); flex: 0 0 auto; cursor: help; }
+.machine-revoked { margin-top: var(--space-4); }
+.machine-revoked > summary { cursor: pointer; color: var(--text-secondary); }
+.machine-revoked .machine-card { border-top: 1px solid var(--border); padding-top: var(--space-3); }
 #agents-toggle .icon-mask, #spawn-open .icon-mask { width: 16px; height: 16px; }
 /* Spawn is the owner's exception to the icon-only rule: the green Send look, a glyph and the word. */
 #spawn-open { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: 28px; min-height: 28px; padding: 0 var(--space-6); border-radius: var(--radius-lg); font-weight: 600; }

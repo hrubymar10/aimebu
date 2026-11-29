@@ -43,7 +43,9 @@ export class ImportStore {
       const [machines, roles] = await Promise.all([request(`/api/machines?project_id=${encodeURIComponent(projectID)}`), this.source.roles()]);
       if (!this.fresh(generation)) return;
       this.roles.value = (roles || []).filter(role => !role.cap_is_lead);
-      const usable = (machines.machines || []).filter(machine => machine.approved && !machine.revoked_at);
+      // Remote machines are disabled in v2.0 unless the server force-enables them: the import picker offers the host only.
+      const enabled = machines.remote_machines_enabled !== false;
+      const usable = (machines.machines || []).filter(machine => (enabled || machine.is_host) && machine.approved && !machine.revoked_at);
       this.machines.value = usable.map(machine => ({ id: machine.id, label: machineLabel(machine), disabled: !machine.connected }));
       const first = usable.find(machine => machine.connected && machine.is_host) || usable.find(machine => machine.connected);
       if (!first) { this.status.value = 'No connected machine to import from.'; return; }

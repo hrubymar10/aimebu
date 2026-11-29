@@ -97,7 +97,7 @@ export class AgentCard extends Component {
     return false;
   }
 
-  render({ agent, expanded, profile, output, readOutput, down, lifecycle, api }) {
+  render({ agent, expanded, profile, output, readOutput, down, lifecycle, remoteEnabled, api }) {
     const state = stateOf(agent), activity = activityOf(agent, state), grants = grantsOf(agent), context = contextOf(agent.latest_usage), live = liveOf(agent);
     const sw = switchStatusOf(agent, harnessName), actions = actionsOf(agent, { down, lifecycle }).filter(action => action.name !== 'clear-context' || api.canControl?.() !== false), keep = keepAliveOf(agent);
     const { src, label } = harnessIcon(agent.tool || '');
@@ -110,7 +110,7 @@ export class AgentCard extends Component {
       onClick=${event => { if (!event.target.closest('button, a, input, select, textarea, .profile-output')) toggle(); }}>
       <div class="agent-id agent-title"><span class=${`agent-online-dot ${stateDot(state.kind)} agent-dot`} data-state=${state.kind} data-dot=${dot.kind}><${DotWords} store=${api.store} agent=${agent} state=${state} /></span>
         <img class="harness-icon agent-harness-icon" alt="" src=${src} title=${`${agent.model || 'unknown'} · ${label} · effort: ${effortWords}`} /><span class="agent-emoji" aria-hidden="true" title=${roleName}>${agent.role_emoji || ''}</span>
-        <span class="agent-identity"><span class="agent-id-text agent-name" title=${name}>${name}</span></span>
+        <span class="agent-identity"><span class="agent-id-text agent-name" title=${name}>${name}</span>${remoteEnabled === false && agent.machine_is_host === false && html`<span class="icon-mask icon-mask-ban agent-machine-warning" role="img" aria-label="Remote machine disabled in v2.0" title="The server no longer drives this agent, and stop or pause will not reach it until AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1 is set."></span>`}</span>
         <div class="agent-state" data-unseen=${state.unseen ? 'true' : null} data-since=${state.since} data-state=${state.kind} title=${state.title}><span class=${`agent-state-pill agent-state-badge agent-state-${stateBadge(state.kind)}`}><span class="agent-state-label">${state.name}</span>${' '}<${StateAge} store=${api.store} since=${state.since} hidden=${state.kind === 'stopped' || (!expanded && state.kind === 'idle')} /></span></div>
         <span class="agent-role" title=${agent.role_updated ? 'Role updated; respawn to apply the project definition.' : ''}>${`${agent.role_emoji || ''} ${agent.role || 'Agent'}${agent.role_deleted ? ' (deleted)' : ''}`.trim()}</span>
         <div class="agent-card-actions agent-quick"><${QuickButton} className="agent-private" label=${dm} icon="dm" onClick=${() => api.onPrivate(agent)} />
@@ -159,6 +159,7 @@ export function AgentsList({ store, api }) {
   const agents = [...store.agents.value.values()], open = store.profileId.value, profile = store.profileData.value, output = store.output.value;
   const room = store.roomInfo.value;
   const readOutput = api.canReadOutput(), down = store.available.value ? '' : 'Agent controls are unavailable';
-  return html`${agents.map(agent => html`<${AgentCard} key=${agent.id} agent=${agent} expanded=${open === agent.id} profile=${open === agent.id ? profile : null} output=${open === agent.id ? output : null} readOutput=${readOutput} down=${down} lifecycle=${room.lifecycle} api=${api} />`)}
+  const remoteEnabled = store.remoteEnabled.value;
+  return html`${agents.map(agent => html`<${AgentCard} key=${agent.id} agent=${agent} expanded=${open === agent.id} profile=${open === agent.id ? profile : null} output=${open === agent.id ? output : null} readOutput=${readOutput} down=${down} lifecycle=${room.lifecycle} remoteEnabled=${remoteEnabled} api=${api} />`)}
     ${store.loaded.value && !agents.length && html`<p class="agents-empty">No agents in this room</p>`}`;
 }

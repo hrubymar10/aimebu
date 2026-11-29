@@ -114,7 +114,10 @@ const installFixtureChat = page => page.evaluate(async () => {
 
 async function start() {
   // A start whose port was taken between picking it and binding it is tried again on another (see server-start.cjs).
-  const { child, port, origin, logs: serverLogs } = await startServer(binary, port => ({ ...isolatedEnv, AIMEBU_USAGES: '0', AIMEBU_SENTRY_DSN: 'off', AIMEBU_EMBEDDED_SUPERVISOR: '0', AIMEBU_WEB_BUNDLE: 'off', AIMEBU_PORT: String(port), AIMEBU_OWNER_LOGIN: 'owner', AIMEBU_OWNER_PASSWORD: 'test-password-123' }), { label: 'smoke server' });
+  const { child, port, origin, logs: serverLogs } = await startServer(binary, port => ({ ...isolatedEnv, AIMEBU_USAGES: '0', AIMEBU_SENTRY_DSN: 'off', AIMEBU_EMBEDDED_SUPERVISOR: '0', AIMEBU_WEB_BUNDLE: 'off', AIMEBU_PORT: String(port), AIMEBU_OWNER_LOGIN: 'owner', AIMEBU_OWNER_PASSWORD: 'test-password-123',
+    // The pairing, spawn-onto-a-remote-machine and switch flows below need remote machines, which v2.0 refuses unless this is set; the page script
+    // scripts/test-machines-page.cjs and the e2e spec 19-settings-machines.cjs hold the default (disabled) mode.
+    AIMEBU_FORCE_ENABLE_REMOTE_MACHINES: '1' }), { label: 'smoke server' });
   let browser, supervisor, preserveFailure = false, browserClosing = false;
   const close = async failed => {
     browserClosing = true;
