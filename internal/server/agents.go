@@ -27,16 +27,17 @@ import (
 )
 
 type spawnRequest struct {
-	RoleKey    string `json:"role_key"`
-	MachineID  string `json:"machine_id,omitempty"`
-	Tool       string `json:"tool"`
-	Variant    string `json:"variant"`
-	LauncherID string `json:"launcher_id,omitempty"`
-	Model      string `json:"model"`
-	Provider   string `json:"provider"`
-	Reason     string `json:"reason,omitempty"`
-	Worktree   bool   `json:"worktree,omitempty"`
-	BaseRef    string `json:"base_ref,omitempty"`
+	Effort     *string `json:"effort"`
+	RoleKey    string  `json:"role_key"`
+	MachineID  string  `json:"machine_id,omitempty"`
+	Tool       string  `json:"tool"`
+	Variant    string  `json:"variant"`
+	LauncherID string  `json:"launcher_id,omitempty"`
+	Model      string  `json:"model"`
+	Provider   string  `json:"provider"`
+	Reason     string  `json:"reason,omitempty"`
+	Worktree   bool    `json:"worktree,omitempty"`
+	BaseRef    string  `json:"base_ref,omitempty"`
 	// JoinParent also joins the new agent, quietly, to its room's parent room (lead or dispatcher only; see store.SpawnInput.JoinParent).
 	JoinParent bool `json:"join_parent,omitempty"`
 	// ApprovedBy is the validated message of a person that approved this exact harness and model choice outside the role's default pool;
@@ -69,10 +70,11 @@ const (
 )
 
 type spawnCatalogModel struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	Note    string `json:"note,omitempty"`
-	Default bool   `json:"default,omitempty"`
+	EffortLevels []string `json:"effort_levels"`
+	ID           string   `json:"id"`
+	Label        string   `json:"label"`
+	Note         string   `json:"note,omitempty"`
+	Default      bool     `json:"default,omitempty"`
 }
 
 type spawnCatalogTool struct {
@@ -181,7 +183,7 @@ func (s *Server) spawnCatalog(w http.ResponseWriter, r *http.Request) {
 				alias = "docker"
 			}
 			item := spawnCatalogTool{Tool: definition.Tool, Variant: alias, LauncherID: definition.ID, LauncherName: definition.Name,
-				Label: harnessLabel(definition, allowed.label), Models: catalogModels(models[definition.ID]),
+				Label: harnessLabel(definition, allowed.label), Models: catalogModels(definition.Tool, models[definition.ID]),
 				Toolbox: definition.Toolbox, Containerized: definition.Containerized, UnavailableReason: "launcher has not reported status"}
 			for _, report := range reports {
 				if report.ID == definition.ID {
@@ -217,7 +219,7 @@ func (s *Server) spawnCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, harness := range legacyHarnesses {
 			if harness.Tool == tool && harness.Name == name {
-				return catalogModels(models[harness.ID])
+				return catalogModels(tool, models[harness.ID])
 			}
 		}
 		return []spawnCatalogModel{}
@@ -841,6 +843,10 @@ func cardWithoutPaths(card store.AgentCard) store.AgentCard {
 }
 
 func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room store.Room, req spawnRequest, actorKind, actorID string) {
+	if err := store.ValidateEffort(req.Effort); err != nil {
+		apiError(w, 400, "invalid_effort", err.Error())
+		return
+	}
 	if room.Kind == "dm" {
 		apiError(w, 400, "invalid_kind", "private chats cannot add agents")
 		return
@@ -1212,7 +1218,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	// an agent-specific worktree is used only for an explicit session copy.
 	spawn := func(where string, own *store.AgentWorktree) (string, bool, error) {
 		return s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: actorKind, ActorID: actorID, Kind: "spawn", Key: key, Digest: digest}, func(tx *store.Tx) (string, error) {
-			input := store.SpawnInput{RoomID: room.ID, ActorKind: actorKind, ActorID: actorID, MachineID: machine.id, Path: where, RoleKey: req.RoleKey, Tool: req.Tool, Variant: req.Variant, LauncherID: launcherID, Model: req.Model, Provider: req.Provider, JoinParent: req.JoinParent, Reason: req.Reason, KeyHash: hex.EncodeToString(keyHashBytes[:])}
+			input := store.SpawnInput{RoomID: room.ID, ActorKind: actorKind, ActorID: actorID, MachineID: machine.id, Path: where, RoleKey: req.RoleKey, Tool: req.Tool, Variant: req.Variant, LauncherID: launcherID, Model: req.Model, Provider: req.Provider, JoinParent: req.JoinParent, Reason: req.Reason, KeyHash: hex.EncodeToString(keyHashBytes[:]), Effort: req.Effort}
 			if actorKind == "agent" {
 				input.ApprovedBy = req.ApprovedBy
 			}
@@ -1220,6 +1226,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 			input.PoolOrigin = store.PoolOriginExplicit
 			if defaultUsed {
 				input.PoolOrigin = store.PoolOriginPool
+				input.PoolEffort = selection.Choice.Effort
 			}
 			input.LaunchPath = sessionSpelling // the agent's turns start here; the checkout itself stays the canonical path
 			if session != nil {
@@ -1303,10 +1310,19 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	writeJSON(w, 201, card)
 }
 
-func catalogModels(models []store.HarnessModel) []spawnCatalogModel {
+func catalogModels(tool string, models []store.HarnessModel) []spawnCatalogModel {
 	out := make([]spawnCatalogModel, 0, len(models))
 	for _, model := range models {
-		out = append(out, spawnCatalogModel{ID: model.Slug, Label: model.Label, Note: model.Note, Default: model.Default})
+		levels := []string{}
+		switch tool {
+		case "claude":
+			levels = []string{"low", "medium", "high"}
+		case "codex":
+			levels = []string{"low", "medium", "high", "xhigh"}
+		case "pi":
+			levels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+		}
+		out = append(out, spawnCatalogModel{ID: model.Slug, Label: model.Label, Note: model.Note, Default: model.Default, EffortLevels: levels})
 	}
 	return out
 }

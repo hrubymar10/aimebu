@@ -159,6 +159,7 @@ var catalog = []tool{
 		"worktree":    map[string]string{"type": "boolean", "description": "Create or use this task room's Git worktree"},
 		"base_ref":    map[string]string{"type": "string", "description": "Committed base ref for a newly created worktree"},
 		"join_parent": map[string]string{"type": "boolean", "description": "Also join the new agent, quietly, to the room's parent room (for example general) so it can post there; the team flow's join rules apply and a refusal fails the spawn (409 join_parent_refused). Lead or dispatcher only"},
+		"effort":      map[string]string{"type": "string", "description": "Optional reasoning effort preference for the new agent"},
 		"approved_by": map[string]string{"type": "string", "description": "The number or id of the person's message that approved this exact choice of tool, variant or model outside the role's default pool; without it such a choice is refused (409 model_not_approved)"},
 		"request_key": map[string]string{"type": "string", "description": "Stable idempotency key for this spawn request"},
 	}, "required": []string{"room_id", "request_key", "role_key"}}},
@@ -598,6 +599,9 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 			return toolResult("role_key required", true)
 		}
 		body = map[string]any{"room_id": roomID, "role_key": role, "tool": toolName, "variant": variant, "model": model, "provider": provider, "launcher_id": getString("launcher_id"), "machine_id": machineID, "reason": getString("reason"), "worktree": getBool("worktree"), "base_ref": getString("base_ref"), "join_parent": getBool("join_parent"), "approved_by": getString("approved_by")}
+		if effort := getString("effort"); effort != "" {
+			body.(map[string]any)["effort"] = effort
+		}
 	case "stop_agent":
 		agentID := getString("agent_id")
 		if !agentIDPattern.MatchString(agentID) {

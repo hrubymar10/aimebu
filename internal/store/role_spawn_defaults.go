@@ -12,8 +12,9 @@ import (
 
 // SpawnDefaultChoice names one exact model of one machine's harness.
 type SpawnDefaultChoice struct {
-	LauncherID string `json:"launcher_id"`
-	Model      string `json:"model"`
+	LauncherID string  `json:"launcher_id"`
+	Model      string  `json:"model"`
+	Effort     *string `json:"effort"`
 }
 
 // SpawnSkip says which pool entry a default spawn passed over and why. Only a provider login the usage snapshot already knows is rejected
@@ -72,6 +73,9 @@ func (tx *Tx) validateSpawnDefaults(items []SpawnDefaultChoice, mode string) err
 		return fmt.Errorf("%w: at most 32 agents per role", ErrInvalidSpawnDefaults)
 	}
 	for _, item := range items {
+		if err := ValidateEffort(item.Effort); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidSpawnDefaults, err)
+		}
 		if item.LauncherID == "" || !ValidHarnessModelSlug(item.Model) {
 			return fmt.Errorf("%w: launcher and listed model required", ErrInvalidSpawnDefaults)
 		}
@@ -132,11 +136,12 @@ func (s *Store) SelfTestPoolChoices(ctx context.Context) ([]SpawnDefaultChoice, 
 		return nil, err
 	}
 	result := []SpawnDefaultChoice{}
-	seen := map[SpawnDefaultChoice]bool{}
+	seen := map[[2]string]bool{}
 	add := func(choices []SpawnDefaultChoice) {
 		for _, choice := range choices {
-			if !seen[choice] {
-				seen[choice] = true
+			key := [2]string{choice.LauncherID, choice.Model}
+			if !seen[key] {
+				seen[key] = true
 				result = append(result, choice)
 			}
 		}

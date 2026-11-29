@@ -289,9 +289,9 @@ func (s *Server) doctorSelfTest(w http.ResponseWriter, r *http.Request) {
 		fail(w, fmt.Errorf("self-test role pools: %w", err))
 		return
 	}
-	selected := map[store.SpawnDefaultChoice]bool{}
+	selected := map[[2]string]bool{}
 	for _, choice := range choices {
-		selected[choice] = true
+		selected[[2]string{choice.LauncherID, choice.Model}] = true
 	}
 	used := map[string]bool{}
 	for _, row := range observed {
@@ -324,7 +324,7 @@ func (s *Server) doctorSelfTest(w http.ResponseWriter, r *http.Request) {
 			}
 			used[name] = true
 			answer.Targets = append(answer.Targets, protocol.DoctorSelfTestTarget{Name: name, Tool: row.Tool, LauncherID: row.ID, Model: model.Slug, Providers: custom})
-			if selected[store.SpawnDefaultChoice{LauncherID: row.ID, Model: model.Slug}] {
+			if selected[[2]string{row.ID, model.Slug}] {
 				answer.PoolTargets = append(answer.PoolTargets, name)
 			}
 			if model.Default {

@@ -65,7 +65,7 @@ func TestUsageForMessagesCarriesTheTurnFiguresOnEachMessage(t *testing.T) {
 	}
 }
 
-// The three queries serve a page of any size: no query is made per message.
+// The bounded queries serve a page of any size: no query is made per message.
 func TestUsageForMessagesReadsByKeyNotByScan(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})
@@ -73,6 +73,7 @@ func TestUsageForMessagesReadsByKeyNotByScan(t *testing.T) {
 		`SELECT id,turn_id FROM outbox WHERE id IN (?,?)`,
 		`SELECT turn_id,id FROM outbox WHERE state='committed' AND turn_id IN (?,?) ORDER BY turn_id,answer_rev,idx`,
 		`SELECT turn_id,SUM(tokens_in),SUM(tokens_out),SUM(tokens_cache_read),SUM(tokens_cache_write),SUM(cost_est),MAX(partial),COALESCE(MAX(model),''),MAX(CASE WHEN cost_est IS NOT NULL AND source='estimated' THEN 1 ELSE 0 END) FROM usage_record WHERE turn_id IN (?,?) GROUP BY turn_id`,
+		`SELECT id,effort_requested,effort_effective,effort_source,effort_provider_value FROM turn WHERE id IN (?,?)`,
 	} {
 		rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+query, "a", "b")
 		if err != nil {

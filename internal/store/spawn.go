@@ -29,6 +29,7 @@ func (e *IdleAgentExistsError) Error() string {
 func (e *IdleAgentExistsError) Unwrap() error { return ErrIdleAgentExists }
 
 type AgentCard struct {
+	EffortPreference *string             `json:"effort_preference"`
 	DefaultUsed      bool                `json:"default_used,omitempty"`
 	DefaultSelection *SpawnDefaultChoice `json:"default_selection,omitempty"`
 	// Skipped lists the role-default pool entries this spawn passed over and why, when it was picked from the pool. Only a provider login
@@ -119,6 +120,8 @@ func nullableString(value string) sql.NullString {
 }
 
 type SpawnInput struct {
+	Effort                                                                             *string
+	PoolEffort                                                                         *string
 	SpawnNote                                                                          string
 	Reason                                                                             string
 	RoomID, ActorID, MachineID, Path, RoleKey, Tool, Variant, Model, Provider, KeyHash string
@@ -181,6 +184,12 @@ func (s *Store) SpawnRequestResult(ctx context.Context, actorKind, actorID, key,
 }
 
 func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
+	if err := ValidateEffort(in.Effort); err != nil {
+		return AgentCard{}, err
+	}
+	if err := ValidateEffort(in.PoolEffort); err != nil {
+		return AgentCard{}, err
+	}
 	if in.NewRoomTitle != "" {
 		actor := in.ActorID
 		room, err := tx.roomForSession(in.RoomID, in.NewRoomTitle, actor, in.NewRoomID)
@@ -370,7 +379,11 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	if err != nil {
 		return AgentCard{}, err
 	}
-	agent, err := tx.CreateAgent(Agent{Slug: slug, ProjectID: projectID, RoleID: roleID, Tool: in.Tool, Variant: in.Variant, LauncherID: in.LauncherID, Model: in.Model, Provider: provider, MachineID: in.MachineID, CheckoutID: checkoutID, KeyHash: in.KeyHash, CreatedBy: in.ActorID, ApprovedBy: in.ApprovedBy, PoolOrigin: poolOrigin})
+	effort := in.Effort
+	if effort == nil {
+		effort = in.PoolEffort
+	}
+	agent, err := tx.CreateAgent(Agent{Slug: slug, ProjectID: projectID, RoleID: roleID, Tool: in.Tool, Variant: in.Variant, LauncherID: in.LauncherID, Model: in.Model, Provider: provider, MachineID: in.MachineID, CheckoutID: checkoutID, KeyHash: in.KeyHash, CreatedBy: in.ActorID, ApprovedBy: in.ApprovedBy, PoolOrigin: poolOrigin, EffortPreference: effort})
 	if err != nil {
 		return AgentCard{}, err
 	}
@@ -478,7 +491,7 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	if _, err = tx.InsertMessage(Message{RoomID: in.RoomID, AuthorKind: "system", AuthorID: "system", Body: notice}); err != nil {
 		return AgentCard{}, err
 	}
-	card := AgentCard{ID: agent.ID, Slug: slug, RoomID: in.RoomID, ProjectID: projectID, RoleKey: in.RoleKey, Tool: in.Tool, Variant: in.Variant, LauncherID: in.LauncherID, Model: in.Model, Provider: provider, MachineID: in.MachineID, Desired: "active", Observed: "idle", ApprovedBy: in.ApprovedBy}
+	card := AgentCard{ID: agent.ID, Slug: slug, RoomID: in.RoomID, ProjectID: projectID, RoleKey: in.RoleKey, Tool: in.Tool, Variant: in.Variant, LauncherID: in.LauncherID, Model: in.Model, Provider: provider, MachineID: in.MachineID, Desired: "active", Observed: "idle", ApprovedBy: in.ApprovedBy, EffortPreference: effort}
 	if !allowed {
 		if _, err := tx.Exec(`UPDATE agent SET desired='not_accepting',desired_rev=desired_rev+1 WHERE id=?`, agent.ID); err != nil {
 			return AgentCard{}, err
@@ -636,7 +649,7 @@ func (s *Store) AgentCardsForRoom(ctx context.Context, roomID string) ([]AgentCa
 		a.tool,a.variant,COALESCE(a.launcher_id,''),a.model,a.provider,a.machine_id,a.desired,a.desired_rev,a.observed,a.generation,a.recovery_block,
 		COALESCE((SELECT MAX(e.created_at) FROM event e WHERE e.agent_id=a.id AND `+agentOwnActivitySQL+`),''),COALESCE(machine.last_seen,''),
 		COALESCE((SELECT json_extract(e.payload_json,'$.evidence') FROM event e WHERE e.turn_id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.outcome='unknown' ORDER BY t.id DESC LIMIT 1) AND e.kind='turn_process_exit' LIMIT 1),''),
-		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),COALESCE(a.approved_by,'')
+		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),COALESCE(a.approved_by,''),a.effort_preference
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL
 		LEFT JOIN machine ON machine.id=a.machine_id WHERE m.room_id=? ORDER BY a.created_at,a.id`, roomID)
 	if err != nil {
@@ -647,7 +660,7 @@ func (s *Store) AgentCardsForRoom(ctx context.Context, roomID string) ([]AgentCa
 	for rows.Next() {
 		var c AgentCard
 		c.RoomID = roomID
-		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy); err != nil {
+		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.EffortPreference); err != nil {
 			return nil, err
 		}
 		cards = append(cards, c)
@@ -685,8 +698,8 @@ func (s *Store) AgentCardByID(ctx context.Context, id string) (AgentCard, error)
 		EXISTS(SELECT 1 FROM role current WHERE current.project_id IS NULL AND current.role_key=r.role_key AND current.id<>r.id AND current.deleted_at IS NULL AND (current.body<>r.body OR current.extends<>r.extends OR current.label<>r.label OR current.emoji<>r.emoji OR current.cardinality<>r.cardinality OR current.cap_is_lead<>r.cap_is_lead OR current.cap_can_spawn<>r.cap_can_spawn OR current.cap_singleton_writer<>r.cap_singleton_writer)),
 		a.tool,a.variant,COALESCE(a.launcher_id,''),a.model,a.provider,a.machine_id,a.desired,a.desired_rev,a.observed,a.generation,a.recovery_block, m.room_id,
 		COALESCE((SELECT json_extract(e.payload_json,'$.evidence') FROM event e WHERE e.turn_id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.outcome='unknown' ORDER BY t.id DESC LIMIT 1) AND e.kind='turn_process_exit' LIMIT 1),''),
-		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),COALESCE(a.approved_by,'')
-		FROM agent a JOIN role r ON r.id=a.role_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL WHERE a.id=? ORDER BY m.joined_at LIMIT 1`, id).Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.RoomID, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy)
+		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),COALESCE(a.approved_by,''),a.effort_preference
+		FROM agent a JOIN role r ON r.id=a.role_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL WHERE a.id=? ORDER BY m.joined_at LIMIT 1`, id).Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.RoomID, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.EffortPreference)
 	if err == nil {
 		c.Switch, err = s.agentSwitch(ctx, id)
 		if err == nil {

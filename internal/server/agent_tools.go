@@ -267,11 +267,12 @@ func (s *Server) agentProviderQuota(caller store.AgentToolIdentity) agentProvide
 // agentSpawnRequest is the body of POST /api/agent/agents, the spawn_agent tool. It is decoded strictly, so a field the tool sends must be
 // here (TestAgentToolBodiesDecodeStrictly checks every tool's body against its route's type).
 type agentSpawnRequest struct {
-	RoomID  string `json:"room_id"`
-	RoleKey string `json:"role_key"`
-	Tool    string `json:"tool"`
-	Variant string `json:"variant"`
-	Model   string `json:"model"`
+	Effort  *string `json:"effort"`
+	RoomID  string  `json:"room_id"`
+	RoleKey string  `json:"role_key"`
+	Tool    string  `json:"tool"`
+	Variant string  `json:"variant"`
+	Model   string  `json:"model"`
 	// LauncherID is spawn_agent's launcher_id: the launcher to run the agent on. It is validated like on the person's spawn route (the
 	// shared spawnAgentRequest resolves it) and it is one of the harness choices the model-approval gate judges (spawnChoiceInPool).
 	LauncherID string `json:"launcher_id"`
@@ -353,7 +354,7 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.spawnAgentRequest(w, r, room, spawnRequest{RoleKey: req.RoleKey, Tool: req.Tool,
-		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, JoinParent: req.JoinParent, ApprovedBy: approvedBy}, "agent", caller.ID)
+		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, JoinParent: req.JoinParent, ApprovedBy: approvedBy, Effort: req.Effort}, "agent", caller.ID)
 }
 
 func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {

@@ -10,23 +10,27 @@ import (
 // carries the turn's figures: they are the turn's, not the message's, so nothing may add them up across messages (the totals sum
 // usage_record, which holds each turn once). A figure the harness did not report is nil, never zero.
 type MessageUsage struct {
-	TurnID     string   `json:"turn_id"`
-	Index      int      `json:"index"`
-	Count      int      `json:"count"`
-	TokensIn   *int64   `json:"tokens_in,omitempty"`
-	TokensOut  *int64   `json:"tokens_out,omitempty"`
-	CacheRead  *int64   `json:"tokens_cache_read,omitempty"`
-	CacheWrite *int64   `json:"tokens_cache_write,omitempty"`
-	Cost       *float64 `json:"cost,omitempty"`
-	CostSource string   `json:"cost_source,omitempty"`
-	Model      string   `json:"model,omitempty"`
+	EffortRequested     *string  `json:"effort_requested"`
+	EffortEffective     *string  `json:"effort_effective"`
+	EffortSource        string   `json:"effort_source"`
+	EffortProviderValue *string  `json:"effort_provider_value"`
+	TurnID              string   `json:"turn_id"`
+	Index               int      `json:"index"`
+	Count               int      `json:"count"`
+	TokensIn            *int64   `json:"tokens_in,omitempty"`
+	TokensOut           *int64   `json:"tokens_out,omitempty"`
+	CacheRead           *int64   `json:"tokens_cache_read,omitempty"`
+	CacheWrite          *int64   `json:"tokens_cache_write,omitempty"`
+	Cost                *float64 `json:"cost,omitempty"`
+	CostSource          string   `json:"cost_source,omitempty"`
+	Model               string   `json:"model,omitempty"`
 	// Partial is true when part of the turn's spend was not seen (it ended without a report), so the figures are a floor.
 	Partial bool `json:"partial,omitempty"`
 }
 
-// UsageForMessages reads, for a page, the usage of the turn behind each agent message, keyed by message ID. Three queries serve the whole
-// page whatever its size: which turn wrote each message (through the outbox), how many messages each of those turns wrote, and the turns'
-// totals. A message that did not come from a turn, or whose turn reported nothing, has no entry.
+// UsageForMessages reads, for a page, the usage of the turn behind each agent message, keyed by message ID. Four queries serve the whole
+// page whatever its size: which turn wrote each message (through the outbox), how many messages each turn wrote, its usage totals, and
+// its effort snapshot. A message that did not come from a turn, or whose turn reported nothing, has no entry.
 func (s *Store) UsageForMessages(ctx context.Context, messages []Message) (map[string]MessageUsage, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
@@ -128,6 +132,30 @@ func (s *Store) UsageForMessages(ctx context.Context, messages []Message) (map[s
 			}
 		}
 		totals[turnID] = usage
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	rows, err = s.db.QueryContext(ctx, `SELECT id,effort_requested,effort_effective,effort_source,effort_provider_value FROM turn WHERE id IN (`+marks(len(turnIDs))+`)`, turnIDs...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		var requested, effective, provider *string
+		var source string
+		if err := rows.Scan(&id, &requested, &effective, &source, &provider); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		usage, reported := totals[id]
+		if !reported {
+			continue
+		}
+		usage.TurnID, usage.EffortRequested, usage.EffortEffective, usage.EffortSource, usage.EffortProviderValue = id, requested, effective, source, provider
+		totals[id] = usage
 	}
 	err = rows.Err()
 	rows.Close()

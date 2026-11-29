@@ -29,7 +29,8 @@ type Agent struct {
 	// agent-initiated spawn); empty for every other spawn.
 	ApprovedBy string
 	// PoolOrigin is where the harness and model came from (see pool_change.go); empty stores "unknown".
-	PoolOrigin string
+	PoolOrigin       string
+	EffortPreference *string
 }
 
 func (s *Store) CreateAgent(ctx context.Context, agent Agent) (Agent, error) {
@@ -65,12 +66,12 @@ func (tx *Tx) CreateAgent(agent Agent) (Agent, error) {
 	}
 	_, err = tx.Exec(`INSERT INTO agent
 		(id, slug, project_id, role_id, tool, variant, launcher_id, model, provider,
-		 machine_id, checkout_id, key_hash, created_by, created_at, approved_by, pool_origin, pool_launcher_id, pool_model)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, agent.ID, agent.Slug,
+		 machine_id, checkout_id, key_hash, created_by, created_at, approved_by, pool_origin, pool_launcher_id, pool_model, effort_preference)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, agent.ID, agent.Slug,
 		agent.ProjectID, agent.RoleID, agent.Tool, agent.Variant, nullableString(agent.LauncherID), agent.Model,
 		agent.Provider, agent.MachineID, agent.CheckoutID, agent.KeyHash,
 		agent.CreatedBy, timestamp(), nullableString(agent.ApprovedBy), poolOrigin,
-		nullableString(poolLauncher), nullableString(poolModel))
+		nullableString(poolLauncher), nullableString(poolModel), agent.EffortPreference)
 	if err != nil {
 		return Agent{}, err
 	}
@@ -82,16 +83,20 @@ func (tx *Tx) CreateAgent(agent Agent) (Agent, error) {
 }
 
 type Turn struct {
-	ID           string
-	AgentID      string
-	SessionID    string
-	Generation   int
-	RoomID       string
-	ParentTurnID string
-	Attempt      int
-	Mode         string
-	Exec         string
-	PolicyJSON   string
+	ID                  string
+	AgentID             string
+	SessionID           string
+	Generation          int
+	RoomID              string
+	ParentTurnID        string
+	Attempt             int
+	Mode                string
+	Exec                string
+	PolicyJSON          string
+	EffortRequested     *string `json:"effort_requested"`
+	EffortEffective     *string `json:"effort_effective"`
+	EffortSource        string  `json:"effort_source"`
+	EffortProviderValue *string `json:"effort_provider_value"`
 }
 
 func (s *Store) RecordTurn(ctx context.Context, turn Turn) (Turn, error) {
@@ -107,7 +112,7 @@ func (tx *Tx) RecordTurn(turn Turn) (Turn, error) {
 	var projectID, roomProject, sessionAgent string
 	var sessionGeneration int
 	if err := tx.tx.QueryRowContext(tx.ctx,
-		`SELECT project_id FROM agent WHERE id=?`, turn.AgentID).Scan(&projectID); err != nil {
+		`SELECT project_id,effort_preference FROM agent WHERE id=?`, turn.AgentID).Scan(&projectID, &turn.EffortRequested); err != nil {
 		return Turn{}, err
 	}
 	if err := tx.tx.QueryRowContext(tx.ctx,
@@ -129,10 +134,11 @@ func (tx *Tx) RecordTurn(turn Turn) (Turn, error) {
 	}
 	_, err = tx.Exec(`INSERT INTO turn
 		(id, agent_id, session_id, generation, room_id, parent_turn_id,
-		 attempt, mode, exec, policy_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, turn.ID, turn.AgentID, turn.SessionID,
+		 attempt, mode, exec, policy_json, effort_requested, effort_source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown')`, turn.ID, turn.AgentID, turn.SessionID,
 		turn.Generation, turn.RoomID, nullable(turn.ParentTurnID), turn.Attempt,
-		turn.Mode, turn.Exec, nullable(turn.PolicyJSON))
+		turn.Mode, turn.Exec, nullable(turn.PolicyJSON), turn.EffortRequested)
+	turn.EffortSource = "unknown"
 	if err != nil {
 		return Turn{}, err
 	}

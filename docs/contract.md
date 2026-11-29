@@ -596,7 +596,7 @@ Roles, agents
 - **agent**(id, slug, project_id, role_id, recovery_block bool, tool, variant,
   launcher_id?, model, provider, approved_by? (person's approving message, migration 133),
   pool_origin[pool|explicit|approved|unknown] (default unknown), pool_launcher_id?, pool_model?,
-  pool_kept_sig? (migration 143),
+  pool_kept_sig? (migration 143), effort_preference? (migration 156),
   machine_id, checkout_id, home_room_id?, key_hash, revoked_at?,
   desired[active|not_accepting|stopped], desired_rev,
   observed[idle|in_turn|interrupting|stopped|lost], generation,
@@ -844,11 +844,17 @@ Execution
 - **turn**(id, agent_id, session_id, generation, room_id (originating),
   parent_turn_id?, attempt, mode[normal|correction|diagnostic],
   exec (§3.2a), outcome (§3.2b), settle[pending|settled], cancel_intent,
-  terminal_event, report_json?, policy_json?, login?, journal_id?, started_at?, ended_at?)
+  terminal_event, report_json?, policy_json?, login?, journal_id?,
+  effort_requested?, effort_effective?, effort_source?, effort_provider_value?,
+  started_at?, ended_at?)
   — at most one turn per agent with exec in (pending, running); `journal_id`
   (migration 140) is the supervisor instance that owns the turn: it is set when
   the turn is dispatched (the journal of the connection it is sent on) and read
-  only by that instance's `hello` reconcile (§5)
+  only by that instance's `hello` reconcile (§5). Spawn effort overrides the selected role-pool entry,
+  the resolved preference stays on the agent, and each turn snapshots it
+  before launch. Null means no reliable level was observed; reasoning
+  content or token usage alone never supplies one. A non-null value is not
+  evidence of provider acceptance
 - **turn_note**(turn_id, note_id)
 - **turn_room_read**(turn_id, room_id) — PK (turn_id, room_id); a room whose
   content the turn was given beyond its notes: what a toolbox read returned

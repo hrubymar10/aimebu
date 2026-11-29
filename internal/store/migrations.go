@@ -2319,7 +2319,7 @@ CREATE TABLE IF NOT EXISTS user_emoji_usage (
 -- Supervisor replay-conflict detection stores a sha256 of each raw frame instead of
 -- a second full copy. Older rows keep their payload for the legacy comparison.
 -- Go adds the column after checking table_info so replaying this migration is safe.
-`}} // Attachment paths and machine scope are migrated in Go.
+`}, {156, ""}} // Attachment paths, machine scope and effort columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2596,6 +2596,31 @@ func ensureEventRawHash(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// ensureEffortColumns adds the effort preference and turn snapshot fields once.
+// A migration replay can find some or all columns already present; each is
+// checked independently so the upgrade remains safe in that case.
+func ensureEffortColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, column := range []struct{ table, name, definition string }{
+		{"agent", "effort_preference", "TEXT"},
+		{"turn", "effort_requested", "TEXT"},
+		{"turn", "effort_effective", "TEXT"},
+		{"turn", "effort_source", "TEXT NOT NULL DEFAULT 'unknown' CHECK (effort_source IN ('launch_explicit','harness_default','unknown'))"},
+		{"turn", "effort_provider_value", "TEXT"},
+	} {
+		var present int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('`+column.table+`') WHERE name=?`, column.name).Scan(&present); err != nil {
+			return err
+		}
+		if present > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE `+column.table+` ADD COLUMN `+column.name+` `+column.definition); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // migrateUpTo applies the pending migrations up to and including version limit (0 means all); tests use it to stop before a migration.
 func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_version (
@@ -2657,6 +2682,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 154 {
 			err = ensureAuthSessionClientColumns(ctx, tx)
+		}
+		if err == nil && m.version == 156 {
+			err = ensureEffortColumns(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {

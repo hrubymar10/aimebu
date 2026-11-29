@@ -15,20 +15,21 @@ import (
 // card does not carry (the native session, where it runs, who started it, today's use). Every
 // field is optional; a value the server does not know is left empty rather than guessed.
 type AgentProfile struct {
-	AgentID          string `json:"agent_id"`
-	NativeSessionID  string `json:"native_session_id,omitempty"`
-	SessionStartedAt string `json:"session_started_at,omitempty"`
-	StartMode        string `json:"start_mode,omitempty"`
-	ResumeCommand    string `json:"resume_command,omitempty"`
-	Cwd              string `json:"cwd,omitempty"`
-	Worktree         bool   `json:"worktree,omitempty"`
-	Branch           string `json:"branch,omitempty"`
-	MachineName      string `json:"machine_name,omitempty"`
-	LauncherName     string `json:"launcher_name,omitempty"`
-	ProjectName      string `json:"project_name,omitempty"`
-	RepoURL          string `json:"repo_url,omitempty"`
-	SpawnedBy        string `json:"spawned_by,omitempty"`
-	SpawnedAt        string `json:"spawned_at,omitempty"`
+	EffortPreference *string `json:"effort_preference"`
+	AgentID          string  `json:"agent_id"`
+	NativeSessionID  string  `json:"native_session_id,omitempty"`
+	SessionStartedAt string  `json:"session_started_at,omitempty"`
+	StartMode        string  `json:"start_mode,omitempty"`
+	ResumeCommand    string  `json:"resume_command,omitempty"`
+	Cwd              string  `json:"cwd,omitempty"`
+	Worktree         bool    `json:"worktree,omitempty"`
+	Branch           string  `json:"branch,omitempty"`
+	MachineName      string  `json:"machine_name,omitempty"`
+	LauncherName     string  `json:"launcher_name,omitempty"`
+	ProjectName      string  `json:"project_name,omitempty"`
+	RepoURL          string  `json:"repo_url,omitempty"`
+	SpawnedBy        string  `json:"spawned_by,omitempty"`
+	SpawnedAt        string  `json:"spawned_at,omitempty"`
 	// Imported marks the profile of a sender from v1 history, built from the session v1 recorded for it; LastSeen is when v1 last saw it.
 	Imported bool   `json:"imported,omitempty"`
 	LastSeen string `json:"last_seen,omitempty"`
@@ -51,10 +52,10 @@ func (s *Store) AgentProfile(ctx context.Context, roomID, agentID string) (Agent
 	p := AgentProfile{AgentID: agentID}
 	var tool, variant, machineID, checkoutID, launcherID, projectID, createdBy string
 	var host bool
-	err := s.db.QueryRowContext(ctx, `SELECT a.tool,a.variant,a.machine_id,a.checkout_id,COALESCE(a.launcher_id,''),a.project_id,a.created_by,a.created_at,machine.is_host
+	err := s.db.QueryRowContext(ctx, `SELECT a.tool,a.variant,a.machine_id,a.checkout_id,COALESCE(a.launcher_id,''),a.project_id,a.created_by,a.created_at,machine.is_host,a.effort_preference
 		FROM agent a JOIN machine ON machine.id=a.machine_id
 		LEFT JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL AND m.room_id=?
-		WHERE a.id=? AND (m.member_id IS NOT NULL OR EXISTS (SELECT 1 FROM message WHERE room_id=? AND author_kind='agent' AND author_id=a.id))`, roomID, agentID, roomID).Scan(&tool, &variant, &machineID, &checkoutID, &launcherID, &projectID, &createdBy, &p.SpawnedAt, &host)
+		WHERE a.id=? AND (m.member_id IS NOT NULL OR EXISTS (SELECT 1 FROM message WHERE room_id=? AND author_kind='agent' AND author_id=a.id))`, roomID, agentID, roomID).Scan(&tool, &variant, &machineID, &checkoutID, &launcherID, &projectID, &createdBy, &p.SpawnedAt, &host, &p.EffortPreference)
 	if err != nil {
 		return AgentProfile{}, err
 	}
