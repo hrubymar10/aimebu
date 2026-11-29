@@ -161,6 +161,9 @@ async function main() {
   base = 'http://127.0.0.1:' + port;
   const oldVersion = cli('old', 'version').trim();
   const newVersion = cli('new', 'version').trim();
+  // The server swaps instances by comparing this string, so two builds that print the same one cannot be told apart: the new server then
+  // takes the old supervisor for its own, never retires it, and every later check passes on the wrong process.
+  assert.notEqual(oldVersion, newVersion, 'old and new binaries report the same version (' + oldVersion + '); build them with distinct -X main.version values');
   cli('old', 'server', 'start');
   const login = await req('POST', '/api/login', { login: 'owner', password: 'correct horse battery staple' });
   csrf = login.csrf_token;

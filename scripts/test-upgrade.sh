@@ -42,12 +42,16 @@ export GOPATH="$host_gopath" GOCACHE="$host_gocache" GOMODCACHE="$host_gomodcach
 export AIMEBU_WEB_BUNDLE=off
 newtree=$tmp/new-source
 git -C "$root" worktree add --detach "$newtree" "$ref" >/dev/null
-(cd "$newtree" && go build -o "$tmp/aimebu-new" ./cmd/aimebu)
+# Both binaries get an explicit version: the server tells a build apart from the one it replaces by this string, and a plain go build
+# only carries it when Go could stamp VCS data (a CI runner's linked worktree did not), leaving both reading "aimebu v2".
+newrev=$(git -C "$root" rev-parse --short=12 "$ref^{commit}")
+(cd "$newtree" && go build -ldflags "-X 'main.version=aimebu v2 upgrade-new $newrev'" -o "$tmp/aimebu-new" ./cmd/aimebu)
 echo 'PASS candidate build'
 if [ "$mode" = upgrade ]; then
     oldtree=$tmp/old-source
     git -C "$root" worktree add --detach "$oldtree" "$source" >/dev/null
-    (cd "$oldtree" && go build -o "$tmp/aimebu-old" ./cmd/aimebu)
+    oldrev=$(git -C "$root" rev-parse --short=12 "refs/tags/$source^{commit}")
+    (cd "$oldtree" && go build -ldflags "-X 'main.version=aimebu v2 upgrade-old $oldrev'" -o "$tmp/aimebu-old" ./cmd/aimebu)
     echo 'PASS old tag build'
     node "$root/scripts/upgrade-smoke.cjs" "$tmp/aimebu-old" "$tmp/aimebu-new" "$tmp/scratch"
 else
