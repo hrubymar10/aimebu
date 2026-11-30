@@ -123,7 +123,13 @@ to the one that matches its build and environment (see above). The local manager
   connects within seconds, also after a server restart) before another is
   started next to it, and at most three unconnected instances are tolerated. The server's own first start of the instance
   goes through the same manager, with the held check and spawn serialized against manager passes, so a pass that runs while
-  that process is still starting never starts a second supervisor of the same build beside it.
+  that process is still starting never starts a second supervisor of the same build beside it. The start honours the same
+  spawn guard the other way round: when the manager started a process (a pass's
+  start, a drain, or an earlier start) less than 15 seconds ago and no supervisor
+  holds the journal lock yet, the start logs `supervisor swap: a spawn marked …
+  is in flight` and spawns nothing; it still returns success, so the caller is
+  not told that no process was started. A pass starts the active instance once
+  the guard has passed, so the delay is bounded by one guard window plus one pass.
 - **A crash is finished by a drain instance.** A journal whose lock is free and
   that still owes work (an open turn, a job, an end the server never
   acknowledged, a warm process of the dead holder) gets `aimebu supervisor

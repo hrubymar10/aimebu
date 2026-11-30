@@ -111,7 +111,9 @@ func TestMismatchStartsANewInstanceNextToTheOldOne(t *testing.T) {
 // exactly that pair of processes (side_by_side_test.go); the start's spawn mark is what keeps the pass off.
 func TestStartupSpawnCoversTheManagerPass(t *testing.T) {
 	r := newInstanceRig(t)
-	startDetachedSupervisor(r.m, r.m.config)
+	if err := startDetachedSupervisor(r.m, r.m.config); err != nil {
+		t.Fatal(err)
+	}
 	if len(r.spawns) != 1 || r.spawns[0] != (spawnCall{}) {
 		t.Fatalf("the startup start: %+v", r.spawns)
 	}
@@ -157,6 +159,38 @@ func TestStartupSpawnAndManagerPassConcurrent(t *testing.T) {
 		if err := receive(t, "the concurrent start finishing", started, time.Minute); err != nil {
 			t.Fatal(err)
 		}
+		// The pass spawned first (both take instancesMu, and the start waits for it), so the start ran into its fresh spawn mark
+		// and must not have started a second supervisor before the first has taken its journal lock.
+		r.mu.Lock()
+		spawns := len(r.spawns)
+		r.mu.Unlock()
+		if spawns != 1 {
+			t.Fatalf("the concurrent start doubled the pass's spawn: %d spawns", spawns)
+		}
+	}
+}
+
+// A start outside a pass honours the spawn mark a pass left the other way round too: while a pass's spawn is still inside the
+// guard window (its process has not taken its journal lock yet), a restartNow or a LocalSupervisorEnable must not start a second
+// supervisor beside it; after the window the start goes on, because the machine still lacks the instance.
+func TestStartDetachedSupervisorHonoursTheSpawnGuard(t *testing.T) {
+	r := newInstanceRig(t)
+	r.pass(t, 0)
+	if len(r.spawns) != 1 || r.spawns[0] != (spawnCall{}) {
+		t.Fatalf("the pass's first start: %+v", r.spawns)
+	}
+	if err := startDetachedSupervisor(r.m, r.m.config); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.spawns) != 1 {
+		t.Fatalf("a start inside the guard window started a second supervisor: %+v", r.spawns)
+	}
+	r.now = r.now.Add(instanceSpawnGuard)
+	if err := startDetachedSupervisor(r.m, r.m.config); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.spawns) != 2 || r.spawns[1] != (spawnCall{}) {
+		t.Fatalf("the start after the guard window did not take over: %+v", r.spawns)
 	}
 }
 

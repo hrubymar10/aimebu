@@ -81,7 +81,10 @@ func supervisorJournalPath(root string) string {
 // startDetachedSupervisor starts the machine's supervisor outside a manager pass: the server's start and a restartNow with nothing
 // held call it. The start goes through the manager's startInstance when there is one, so the spawn is marked with the same
 // instanceSpawnGuard a pass's own starts get: a pass that runs while the new process is still starting (it holds no journal yet)
-// must not start a second supervisor of the same build beside it, which the side-by-side tests once caught.
+// must not start a second supervisor of the same build beside it, which the side-by-side tests once caught. The start honours the
+// guard the other way round too: when the manager marked a spawn (any startInstance call: a pass's start, a drain, or an earlier call
+// of this function) less than instanceSpawnGuard ago and no supervisor holds the legacy journal lock, this start does not spawn
+// another process and returns nil; the caller is not told that nothing was started.
 func startDetachedSupervisor(m *detachedSupervisorManager, config serverConfig) error {
 	if m != nil {
 		m.instancesMu.Lock()
@@ -96,6 +99,10 @@ func startDetachedSupervisor(m *detachedSupervisorManager, config serverConfig) 
 		return nil
 	}
 	if m != nil {
+		if now := m.now(); now.Sub(m.lastSpawn) < instanceSpawnGuard {
+			fmt.Fprintf(m.stderr, "supervisor swap: a spawn marked %.1fs ago (a pass's start, a drain or another journal) is in flight, inside the %s spawn guard; the active supervisor starts after the guard, not from this start\n", now.Sub(m.lastSpawn).Seconds(), instanceSpawnGuard)
+			return nil
+		}
 		return m.startInstance("", false)
 	}
 	_, err = startSupervisorInstance(config, "", false)
