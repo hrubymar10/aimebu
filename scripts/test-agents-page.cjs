@@ -136,11 +136,15 @@ async function main() {
     assert.deepEqual(await dots(page), ['agent-online-dot active', 'agent-online-dot offline'], 'the dot says who is online');
     // The event asks for the members again; the answer flips both, so both dots switch without a reload.
     const before = await page.evaluate(() => window.__requests.length);
-    await page.evaluate(() => window.__panel.store.refreshPresence());
+    await page.evaluate(() => window.__panel.refreshPresence());
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, { humans: [{ id: 'usr_me', login: 'me', role: 'owner', online: false }, { id: 'usr_bob', login: 'bob', role: 'viewer', online: true }] });
     await settle(page);
     assert.deepEqual(await dots(page), ['agent-online-dot offline', 'agent-online-dot active'], 'the dot follows the new answer');
     assert.equal(await page.evaluate(before => window.__requests.slice(before).length, before), 1, 'a presence event costs one members read, no reload');
+    // app.js calls these methods on the panel from its event handler; a missing one is a TypeError that closes the stream, so every `agents.x(` it calls must exist.
+    const called = [...new Set([...fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8').matchAll(/\bagents\.(\w+)\(/g)].map(match => match[1]))];
+    const missing = await page.evaluate(names => names.filter(name => typeof window.__panel[name] !== 'function'), called);
+    assert.deepEqual(missing, [], 'every method app.js calls on the agents panel exists');
     await page.close();
   }
 

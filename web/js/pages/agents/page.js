@@ -143,6 +143,8 @@ export class AgentsPanel {
     document.dispatchEvent(new CustomEvent('aimebu:open-settings', { detail: { section: 'harnesses', machineID } }));
   }
   refresh() { return this.store.refresh(); }
+  // A person came online or went offline: the members on show are read again (app.js calls this on `human_presence_changed`).
+  refreshPresence() { return this.store.refreshPresence(); }
   async pollSwitches() {
     if (this.switchPollBusy || !this.room) return;
     if (this.projectRole?.(this.room.project_id) === 'viewer') return;
