@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
@@ -29,5 +31,24 @@ func TestParseManifest(t *testing.T) {
 	}
 	if _, err := parseManifest([]byte(`{"files":[]}`)); err != nil {
 		t.Fatalf("an archive with no attachments is valid: %v", err)
+	}
+}
+
+// A scratch directory reached through a symlink (macOS $TMPDIR is one) must resolve to its canonical path: the server refuses a launcher whose visible root is not canonical.
+func TestCanonicalScratchResolvesSymlinks(t *testing.T) {
+	real := filepath.Join(t.TempDir(), "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	got, err := canonicalScratch(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, err := filepath.EvalSymlinks(real); err != nil || got != want {
+		t.Fatalf("canonicalScratch(%s) = %s, want %s (%v)", link, got, want, err)
 	}
 }

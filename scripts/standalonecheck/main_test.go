@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
@@ -31,5 +33,31 @@ func TestSupervisorState(t *testing.T) {
 		if got := supervisorState(tc.code, tc.stdout, tc.stderr); got != tc.want {
 			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A scratch root reached through a symlink (macOS $TMPDIR is one) must resolve to its canonical path: the server refuses a launcher whose visible root is not canonical.
+func TestScratchRootResolvesSymlinkedParents(t *testing.T) {
+	real := filepath.Join(t.TempDir(), "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonicalParent, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	root, err := scratchRoot(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root != filepath.Join(canonicalParent, filepath.Base(root)) {
+		t.Fatalf("scratch root %s is not under the canonical parent %s", root, canonicalParent)
+	}
+	if canonical, err := filepath.EvalSymlinks(root); err != nil || canonical != root {
+		t.Fatalf("scratch root %s is not canonical (%s, %v)", root, canonical, err)
 	}
 }

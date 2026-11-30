@@ -208,8 +208,21 @@ func runBinary(binary string, args []string, env []string, timeout time.Duration
 	}
 }
 
-func run(binary, archive, scratch string) error {
+// canonicalScratch resolves the scratch directory to its canonical absolute
+// path (on macOS $TMPDIR is a symlink to /private/var/folders): the server's
+// config root and every extracted file live under it, and the server refuses
+// a launcher whose visible root is not canonical
+// (internal/supervisor/launcher.go validateLauncher).
+func canonicalScratch(scratch string) (string, error) {
 	scratch, err := filepath.Abs(scratch)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(scratch)
+}
+
+func run(binary, archive, scratch string) error {
+	scratch, err := canonicalScratch(scratch)
 	if err != nil {
 		return err
 	}

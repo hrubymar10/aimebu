@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -129,5 +130,31 @@ func TestAliveReadsTheProcessTable(t *testing.T) {
 	fakePS(t, "", 0)
 	if _, err := alive(777); err == nil {
 		t.Error("an empty listing is a broken ps, not an empty machine")
+	}
+}
+
+// A scratch root reached through a symlink (macOS $TMPDIR is one) must resolve to its canonical path: the server refuses a launcher whose visible root is not canonical.
+func TestScratchTreeResolvesSymlinkedParents(t *testing.T) {
+	real := filepath.Join(t.TempDir(), "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonicalParent, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := scratchTree(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree != filepath.Join(canonicalParent, filepath.Base(tree)) {
+		t.Fatalf("scratch tree %s is not under the canonical parent %s", tree, canonicalParent)
+	}
+	if canonical, err := filepath.EvalSymlinks(tree); err != nil || canonical != tree {
+		t.Fatalf("scratch tree %s is not canonical (%s, %v)", tree, canonical, err)
 	}
 }

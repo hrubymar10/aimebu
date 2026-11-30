@@ -393,6 +393,19 @@ func (s *smoke) journals() []string {
 	return found
 }
 
+// scratchTree creates the scratch root and resolves it through every symlink
+// on its way (on macOS $TMPDIR is a symlink to /private/var/folders): the
+// smoke builds every path, including the launcher's visible roots, from the
+// returned root, and the server refuses a launcher whose visible root is not
+// canonical (internal/supervisor/launcher.go validateLauncher).
+func scratchTree(parent string) (string, error) {
+	tree, err := os.MkdirTemp(parent, "upgrade-")
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(tree)
+}
+
 func (s *smoke) run() (failure error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -408,7 +421,7 @@ func (s *smoke) run() (failure error) {
 	if parent, err = filepath.Abs(os.Args[3]); err != nil {
 		return err
 	}
-	s.tree, err = os.MkdirTemp(parent, "upgrade-")
+	s.tree, err = scratchTree(parent)
 	if err != nil {
 		return err
 	}

@@ -97,8 +97,21 @@ func get(url string, timeout time.Duration) (int, []byte, error) {
 	return response.StatusCode, body, err
 }
 
+// scratchRoot creates the scratch root and resolves it through every symlink
+// on its way (on macOS $TMPDIR is a symlink to /private/var/folders): the
+// server's HOME, config homes and working directory all live under the
+// returned root, and the server refuses a launcher whose visible root is not
+// canonical (internal/supervisor/launcher.go validateLauncher).
+func scratchRoot(parent string) (string, error) {
+	root, err := os.MkdirTemp(parent, "aimebu-standalone-")
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(root)
+}
+
 func run(source string) (failure error) {
-	root, err := os.MkdirTemp("", "aimebu-standalone-")
+	root, err := scratchRoot("")
 	if err != nil {
 		return err
 	}
