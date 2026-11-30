@@ -24,6 +24,7 @@ import { wakeMessageActions, releaseMessageActions } from './message-actions.js'
 import { bindContextMenu } from './components/context-menu.js';
 import { messageMenu } from './pages/chat/message-menu.js';
 import { promptDialog } from './dialogs.js';
+import { parseMessageJump } from './message-jump.js';
 import { expandShortcodes } from './emoji-data.js';
 import { ChatStore } from './pages/chat/store.js';
 import { MessageList, ThreadList } from './pages/chat/rows.js';
@@ -418,9 +419,11 @@ export class Chat {
   }
   async promptJump() {
     if (!this.room) return;
-    const value = await promptDialog('Go to message #', { title: 'Go to message', label: 'Message number', inputMode: 'numeric', confirm: 'Go', required: true, validate: text => (/^[1-9]\d*$/.test(text) ? '' : 'Enter a message number.') });
+    // parseMessageJump also takes the `#N` reference and a pasted link to a message, not only the bare number.
+    const value = await promptDialog('Go to message #', { title: 'Go to message', label: 'Message number', inputMode: 'numeric', confirm: 'Go', required: true, validate: text => (parseMessageJump(text) ? '' : 'Enter a message number.') });
     if (value === null) return;
-    this.jumpToMessage(Number(value.trim()));
+    const no = parseMessageJump(value);
+    if (no) this.jumpToMessage(no);
   }
   // A short highlight on a message the reader was just taken to (a #N link, a reply quote, jump-to, an Inbox item), so the eye finds it. It
   // lasts FLASH_MS; with reduced motion the same class is a plain outline and does not animate (see the stylesheet).

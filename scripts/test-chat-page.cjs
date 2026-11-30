@@ -3308,6 +3308,39 @@ async function main() {
     await page.close();
   }
 
+  // The "Go to message" dialog takes the number forms the app itself writes and copies (a plain number, the `#N`
+  // reference with whitespace around it, a pasted link whose fragment carries that `#N`), and keeps its error for
+  // anything else: an empty input, words, zero, a negative number, a link without a message number.
+  {
+    const page = await mount({ rooms: { rm_a: 3 } });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    const parse = forms => page.evaluate(forms => {
+      const parseMessageJump = import('/js/message-jump.js');
+      return parseMessageJump.then(({ parseMessageJump: parse }) => forms.map(form => parse(form)));
+    }, forms);
+    const accepted = ['42', '  42  ', '#42', '  #42  ', '# 42', 'https://host.example/#42', 'https://host.example/rooms/#42', 'https://host.example/?room=x#42', 'https://host.example/#42/', 'https://host.example/#42?after=1', '/rooms#42', '//host.example/#42'];
+    assert.deepEqual(await parse(accepted), accepted.map(() => 42), 'every number and link form the app writes or copies parses to the number');
+    const rejected = ['', '   ', 'soon', '#soon', '#0', '#-42', '-42', '0', '42 42', '#42x', '#room_x', 'soon#42', 'https://host.example/#room_x', 'https://host.example/', 'https://host.example/#'];
+    assert.deepEqual(await parse(rejected), rejected.map(() => 0), 'an empty input, words, zero, a negative number and a link without a message number parse to nothing');
+    await page.evaluate(() => { window.__chat.jumpToMessage = key => { window.__jumpFromDialog = key; }; });
+    const ask = async value => {
+      await page.$eval('#room-jump', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#app-dialog')?.open);
+      await page.$eval('#app-dialog-field-0', (node, text) => { node.value = text; node.dispatchEvent(new Event('input', { bubbles: true })); }, value);
+      await page.$eval('#app-dialog .app-dialog-ok', node => node.click());
+    };
+    await ask('# 42');
+    await page.waitForFunction(() => window.__jumpFromDialog === 42 && !document.querySelector('#app-dialog')?.open);
+    assert.equal(await page.evaluate(() => window.__jumpFromDialog), 42, 'the dialog jumps to the parsed number of a `#N` input');
+    await page.evaluate(() => { window.__jumpFromDialog = null; });
+    await ask('https://host.example/#room_x');
+    await page.waitForFunction(() => document.querySelector('#app-dialog .error')?.textContent === 'Enter a message number.');
+    const state = await page.evaluate(() => [!!document.querySelector('#app-dialog')?.open, window.__jumpFromDialog, document.querySelector('#app-dialog .error')?.textContent]);
+    assert.deepEqual(state, [true, null, 'Enter a message number.'], 'a link without a message number keeps the dialog open with its error and does not jump');
+    await page.$eval('#app-dialog .app-dialog-cancel', node => node.click());
+    await page.close();
+  }
+
   assert.deepEqual(errors, []);
   await browser.close(); server.close();
   console.log('chat page: ok');
