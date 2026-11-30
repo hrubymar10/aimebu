@@ -8,9 +8,30 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 make -C "$root" -n test-full-locked > "$tmp/plan"
-for check in 'go vet ./...' 'test-upgrade.sh' 'go run ./scripts/e2e/driver' 'test-release-build.cjs' 'test-standalone.cjs'; do
+for check in 'go vet ./...' 'test-upgrade.sh' 'go run ./scripts/e2e/driver' 'test-release-scratch.sh'; do
     grep -F "$check" "$tmp/plan" >/dev/null || { echo "test-full omits $check" >&2; exit 1; }
 done
+make -C "$root" -n test-release > "$tmp/release-plan"
+for check in 'test-release-build.cjs' 'test-standalone.cjs'; do
+    grep -F "$check" "$tmp/release-plan" >/dev/null || { echo "test-release omits $check" >&2; exit 1; }
+done
+
+# The full-suite release wrapper must use a clean checkout and remove it even
+# when a local dist/ exists. Stub only the expensive make test-release leaf.
+mkdir "$tmp/release-bin"
+cat > "$tmp/release-bin/make" <<'SH'
+#!/bin/sh
+[ "$1" = test-release ] && [ ! -e dist ] && [ -n "${RELEASE_CHECKOUT_RECORD:-}" ] || exit 2
+printf '%s' "$PWD" > "$RELEASE_CHECKOUT_RECORD"
+SH
+chmod +x "$tmp/release-bin/make"
+before_release=$(git -C "$root" worktree list --porcelain | grep -c '^worktree ')
+RELEASE_CHECKOUT_RECORD="$tmp/release-checkout" PATH="$tmp/release-bin:$PATH" \
+    "$root/scripts/test-release-scratch.sh" > "$tmp/release.log"
+release_checkout=$(cat "$tmp/release-checkout")
+[ ! -e "$release_checkout" ] || { echo 'release left a scratch checkout' >&2; exit 1; }
+after_release=$(git -C "$root" worktree list --porcelain | grep -c '^worktree ')
+[ "$before_release" = "$after_release" ] || { echo 'release left a worktree' >&2; exit 1; }
 
 mkdir "$tmp/bin" "$tmp/repo"
 cat > "$tmp/bin/go" <<'SH'

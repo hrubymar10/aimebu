@@ -9,7 +9,7 @@ fi
 tag="$1"
 version="${tag#v}"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-dist="$repo/dist"
+dist="${AIMEBU_RELEASE_DIST:-$repo/dist}"
 mkdir -p "$dist"
 rm -f "$dist"/aimebu_"$version"_*.tar.gz "$dist/checksums.txt"
 

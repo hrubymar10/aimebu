@@ -14,7 +14,7 @@ if (!tag || !output || !/^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(tag)
 
 const version = tag.slice(1);
 const root = path.resolve(__dirname, '..');
-const dist = path.join(root, 'dist');
+const dist = process.env.AIMEBU_RELEASE_DIST || path.join(root, 'dist');
 const checksums = new Map();
 for (const line of fs.readFileSync(path.join(dist, 'checksums.txt'), 'utf8').trim().split('\n')) {
   const match = /^([0-9a-f]{64})  \*?(\S+)$/.exec(line.trimEnd());

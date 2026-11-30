@@ -16,7 +16,7 @@ if (!tag || !/^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(tag) ||
 }
 const version = tag.slice(1);
 const root = path.resolve(__dirname, '..');
-const dist = path.join(root, 'dist');
+const dist = process.env.AIMEBU_RELEASE_DIST || path.join(root, 'dist');
 function run(command, args, options = {}) {
   const result = cp.spawnSync(command, args, { cwd: root, encoding: 'utf8', ...options });
   if (result.error || result.status !== 0) {

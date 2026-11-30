@@ -1,4 +1,4 @@
-.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-ui test-web e2e gate dev
+.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch test-ui test-web e2e gate dev
 
 # A bare `make` runs the Go tests, as it did before the progress runner.
 .DEFAULT_GOAL := test
@@ -73,7 +73,7 @@ test-full: ## Run every test in CI, under one exclusive lock
 		scripts/test-lock.sh --exclusive make test-full-locked; \
 	fi
 
-test-full-locked: fmt-check vet test-race test-web test-full-wiring test-upgrade e2e test-release
+test-full-locked: fmt-check vet test-race test-web test-full-wiring test-upgrade e2e test-release-scratch
 
 test-full-wiring: ## Check suite wiring and prerequisite failures without servers
 	@sh scripts/test-full-wiring.sh
@@ -89,10 +89,15 @@ test-release: ## Check release archives and the standalone server
 	@set -e; tag=$${RELEASE_TAG:-$$(sh scripts/previous-tag.sh HEAD)}; \
 		if [ "$${RELEASE_VERIFY_ONLY:-0}" = 1 ]; then \
 			node scripts/test-release-build.cjs "$$tag" --verify-only; \
+			node scripts/test-standalone.cjs dist/aimebu; \
 		else \
-			node scripts/test-release-build.cjs "$$tag"; \
-		fi; \
-		node scripts/test-standalone.cjs dist/aimebu
+			scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
+			AIMEBU_RELEASE_DIST="$$scratch" node scripts/test-release-build.cjs "$$tag"; \
+			node scripts/test-standalone.cjs "$$scratch/aimebu"; \
+		fi
+
+test-release-scratch: ## Check the default release recipe in a clean checkout
+	@scripts/test-release-scratch.sh
 
 WEB_TESTS := css-layers run-jobs test-lock server-start sentry-off dev-run api-network chat-model room-panel-model sidebar-model claude-sessions claude-session-import system-events limit-guard sidebar-order preferences presence expiry room-unread room-notify inbox-notifications harness-offer notification-banner update-banner humanize time emoji highlight preview svg-headers macro-import settings-backup composer-markdown composer-paste markdown import-tree import-v1-model quick-commands quick-reactions-model message-usage effort-model role-defaults harness-model prompts-model macros-model roles-model general-model notifications-model account-model usage-format usages-model quota-model usage-privacy users-model machines-model project-model shell-model settings-registry room-registry settings-search health-model knowledge-model inbox-model app-badge agents-model agent-log-model agent-summary-model members-model sender-profile-model preact-vendor spawn-model harness-version workspace-folder build-version import-problems signin-model setup-model onboarding-model topbar-model telemetry telemetry-consent app-dialog-model context-menu-model
 

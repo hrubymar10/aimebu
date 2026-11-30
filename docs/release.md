@@ -71,11 +71,19 @@ the global `fetch` (lines 53 and 119), `AbortSignal.timeout` (line 119) and
 `node:` built-in modules (lines 5 to 10), all in Node 18 and later, and the
 release workflow already runs `scripts/test-standalone.cjs` the same way. The
 "Node 24" above is the version the web test image pins, not a floor for this
-job. `make test-full` also runs the release archive and standalone checks, and
+job. `make test-release` builds and renders its formula from a temporary
+directory and leaves `dist/` alone; `RELEASE_VERIFY_ONLY=1` checks existing
+files in `dist/`. `make test-full`
+also runs those release and standalone checks in a clean disposable checkout,
+so a stale `dist/` cannot mask a missing scratch path, and
 the three-browser e2e smoke. It needs Docker; the full and gate targets hold
 the shared test lock exclusively. `make test-upgrade` chooses the latest tag by
 version, not the nearest ancestor of the commit, so a fix branch older than the newest tag is still tested
 against the newest release.
+
+The release regression in `make test-full` uses a detached worktree at `HEAD`.
+Commit edits to release scripts, the Makefile release recipe or Go sources
+before running it; uncommitted edits are not exercised there.
 
 It builds both refs in disposable worktrees and checks seeded projects, rooms,
 messages, agents and an attachment across the upgrade, including a turn and
