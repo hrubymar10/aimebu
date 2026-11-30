@@ -749,7 +749,7 @@ its member count, which moves into the row's tooltip. Read
 cursors and per-person Inbox seen flags are stored on the server
 (`room_read_cursor` and `inbox_item_seen`), so both counts are shared across
 browsers and devices. The web UI marks the active room read
-through `POST /api/rooms/{room}/read` (Mark unread in a room row's or a message's context menu moves it back through `POST /api/rooms/{room}/unread`) and shows a 🔔 for unseen open items;
+through `POST /api/rooms/{room}/read` (Mark unread in a room row's or a message's context menu moves it back through `POST /api/rooms/{room}/unread`) and shows a bell badge for unseen open items;
 the project home row totals them across its non-DM rooms. Migration 43 baselines existing rooms as read; a room or
 user with no cursor row counts every message as unread.
 The v1 import preview returns `rooms`, `humans`, `destination_users`, and

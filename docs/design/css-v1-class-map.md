@@ -134,5 +134,5 @@ Left under v2's names for now (their areas move later): the toolbar (`.message-a
   agent card actions do, so showing them changes neither the row's height nor its badges; on a touch screen they are part of the row.
 - A row's badges (project chip, health, mute, member count, attention, unread) never shrink and never leave the row. The name is cut with an ellipsis,
   and when even a ten-character name and the badges do not fit side by side (a nested row at the narrowest column) the badges wrap under it.
-- The rooms rows show what v1 shows and v2 had hidden or drawn differently: the attention pill (`🔔 N`) is visible, the member count is always drawn (`0`
+- The rooms rows show what v1 shows and v2 had hidden or drawn differently: the attention pill (the bell icon and its count) is visible, the member count is always drawn (`0`
   when the room has no count), and an unread count makes a row bold only while it is not the open one.

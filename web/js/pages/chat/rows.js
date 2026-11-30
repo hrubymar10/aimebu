@@ -55,7 +55,7 @@ export function MessageMeta({ message, view }) {
     <strong class=${author.link ? 'chat-msg-from-name agent-profile-link' : 'chat-msg-from-name'} data-sender-kind=${author.kind} tabindex=${author.link ? 0 : undefined} role=${author.link ? 'button' : undefined} title=${author.link ? author.title : undefined}>${author.name}</strong>
     <span class="message-role" title=${author.roleTitle} hidden=${!author.roleEmoji}>${author.roleEmoji}</span>
   </span>
-  ${message.needs_attention && html`<span class="chat-msg-attention-icon" title="Needs human attention" aria-label="Needs human attention">🔔</span>`}
+  ${message.needs_attention && html`<span class="chat-msg-attention-icon" role="img" title="Needs human attention" aria-label="Needs human attention"><span class="icon-mask icon-mask-bell" aria-hidden="true"></span></span>`}
   <${OutcomeBadge} message=${message} />
   <button type="button" class="row-btn quiet-glyph chat-msg-id" title="Click to copy">${`#${message.no}`}</button>
   ${usageButton(view, message)}

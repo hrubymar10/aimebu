@@ -255,6 +255,10 @@ label > :is(.settings-text-input, .settings-select) { display: block; margin-top
 :is([data-theme="high-contrast-dark"], [data-theme="high-contrast-light"]) .room-status { background: var(--bg-primary); border-color: var(--border); color: var(--text-primary); }
 :is([data-theme="high-contrast-dark"], [data-theme="high-contrast-light"]) .room-status-working, .room-status-finished { font-weight: 700; }
 :is([data-theme="high-contrast-dark"], [data-theme="high-contrast-light"]) .room-status-idle, :is([data-theme="high-contrast-dark"], [data-theme="high-contrast-light"]) .room-status-done { color: var(--text-muted); }
+/* The amber attention badges (the sidebar's bell pill and the chat message's bell) drop their amber-on-amber look in high contrast:
+   the page's text on the page's background, like the status words, so the count and the icon stay readable. */
+:is([data-theme="high-contrast-dark"], [data-theme="high-contrast-light"]) .room-item-attention { background: var(--bg-primary); border-color: var(--text-primary); color: var(--text-primary); }
+:is([data-theme="high-contrast-dark"], [data-theme="high-contrast-light"]) .chat-msg-attention-icon { color: var(--text-primary); }
 .room-item .room-health { padding: 1px 5px; } /* the row's reset zeroes the base's padding */
 .room-item .room-project { flex: 0 100 auto; min-width: 0; max-width: 70px; margin: 0 var(--space-2); padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; color: var(--text-muted); font-size: var(--font-xs); text-overflow: ellipsis; white-space: nowrap; }
 .room-item .room-project::before, .room-item .room-project::after { content: ''; display: inline-block; width: 6px; }

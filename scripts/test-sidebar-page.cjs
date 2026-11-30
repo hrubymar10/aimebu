@@ -128,8 +128,8 @@ async function main() {
       assert.ok(height <= 34, `${variant} project row is compact: ${height}px`);
     }
     assert.equal(await page.evaluate(() => window.__sidebar.rooms.size), 13, `${variant} retains the same rooms`);
-    const attentionMark = await page.$eval('[data-room-id="rm_ah"] > .room-item .room-item-attention', node => ({ icon: !!node.querySelector('.icon-mask.icon-mask-bell[aria-hidden="true"]'), count: node.textContent.trim(), emoji: node.textContent.includes('🔔') }));
-    assert.deepEqual(attentionMark, { icon: true, count: '2', emoji: false }, `${variant} shows the existing bell SVG and a text count`);
+    const attentionMark = await page.$eval('[data-room-id="rm_ah"] > .room-item .room-item-attention', node => { const mask = node.querySelector('.icon-mask.icon-mask-bell[aria-hidden="true"]'); return { icon: !!mask, size: mask ? Math.round(mask.getBoundingClientRect().width) : 0, count: node.textContent.trim(), emoji: node.textContent.includes('🔔') }; });
+    assert.deepEqual(attentionMark, { icon: true, size: 11, count: '2', emoji: false }, `${variant} shows the existing bell SVG at its 11px size and a text count`);
     if (variant === 'asis') {
       assert.equal(await page.$eval('[data-room-id="rm_ah"] > .room-item', node => node.className), 'room-item has-attention project-draggable', 'the released project row keeps its structural classes');
       assert.ok(await page.$('[data-room-id="rm_ah"].room-group > .room-item .room-collapse'), 'the released project row keeps its fold button');
@@ -825,7 +825,7 @@ async function main() {
     // A room whose newest message from a person is only an attachment (no text) has messages from people: it says so, not "only system messages".
     await page.evaluate(() => { window.__sidebar.rooms.get('rm_notes').user_message_count = 1; window.__sidebar.store.touch(); });
     await settle(page);
-    assert.equal((await active()).previews.find(item => item[0] === 'rm_notes')[1], '📎 Attachment');
+    assert.deepEqual(await page.$eval('[data-room-id=rm_notes] .room-item-preview', node => { const mark = node.querySelector('.room-item-attachment'); const mask = mark && mark.querySelector('.icon-mask.icon-mask-paperclip[aria-hidden="true"]'); return { icon: !!mask, size: mask ? Math.round(mask.getBoundingClientRect().width) : 0, title: mark?.title, name: mark?.getAttribute('aria-label'), text: node.textContent.trim(), emoji: node.textContent.includes('📎') }; }), { icon: true, size: 11, title: 'Attachment', name: 'Attachment', text: 'Attachment', emoji: false }, 'the attachment preview is the paperclip icon at its 11px size with its tooltip and name, no emoji');
     assert.equal(await page.$('[data-room-id=rm_api] .room-item-unread'), null, 'a child room shows no unread chip');
     await page.close();
   }
@@ -1967,6 +1967,8 @@ async function main() {
         const hc = Object.fromEntries(look.map(item => [item[0], [item[3], item[4]]]));
         assert.deepEqual(hc['room-status-working'], [text, back], `${theme}: working is the page's text on the page's background`);
         assert.deepEqual(hc['room-status-waiting'], [text, back], `${theme}: waiting is the page's text on the page's background`);
+        const bell = await page.$eval('[data-room-id=rm_bell] .room-item-attention', node => { const style = getComputedStyle(node); return [style.color, style.backgroundColor, style.borderTopColor]; });
+        assert.deepEqual(bell, [text, back, text], `${theme}: the attention badge is the page's text on the page's background with a text border`);
       } else {
         const colours = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.room-status')].map(node => [node.classList[2], getComputedStyle(node).color])));
         assert.notEqual(colours['room-status-working'], colours['room-status-idle'], `${theme}: working reads apart from idle`);

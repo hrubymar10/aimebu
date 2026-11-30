@@ -611,6 +611,13 @@ async function main() {
       strip.remove();
       return { atRight: Math.abs(stripBox.right - ownBox.right) < 2, justify };
     }).then(out => ({ ...out, justify: flexEdge(out.justify) })), { atRight: true, justify: 'flex-end' }, 'the receipts strip under an own message is right-aligned with its right edge');
+    // The needs-attention marker is the app's bell icon mask with its tooltip and accessible name, never an emoji character.
+    await page.evaluate(() => { window.__data.rooms.rm_a.messages.push({ id: 'rm_a_att', seq: 201, no: 201, room_id: 'rm_a', author_kind: 'user', author_id: 'usr_me', author_name: 'me', body: 'needs you', created_at: '2026-01-10T12:10:00Z', needs_attention: true, reply_to: '', thread_root: '' }); return window.__chat.refreshMessages(); }); await settle(page);
+    const attentionMark = await page.$eval('#messages [data-message-id=rm_a_att] .chat-msg-attention-icon', node => { const mask = node.querySelector('.icon-mask.icon-mask-bell[aria-hidden="true"]'); return { icon: !!mask, size: mask ? Math.round(mask.getBoundingClientRect().width) : 0, title: node.title, name: node.getAttribute('aria-label'), emoji: node.textContent.includes('\u{1F514}') }; });
+    assert.deepEqual(attentionMark, { icon: true, size: 11, title: 'Needs human attention', name: 'Needs human attention', emoji: false }, 'the attention marker is the bell icon mask at its 11px size with its tooltip and name, no emoji text');
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'high-contrast-dark'));
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#messages [data-message-id=rm_a_att] .chat-msg-attention-icon')).color), await page.evaluate(() => getComputedStyle(document.body).color), 'in high contrast the attention bell reads in the page\'s text colour');
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
     await page.close();
   }
 

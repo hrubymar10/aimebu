@@ -751,6 +751,11 @@ body:has(.import-v1-dialog[open]) #app-view { visibility: hidden; }
 .room-muted { flex: 0 0 auto; display: inline-flex; align-items: center; margin-right: var(--space-2); color: var(--text-muted); }
 .room-muted[hidden] { display: none; }
 .room-muted .icon-mask { width: 13px; height: 13px; }
+/* The icon masks of the attention badges and the attachment preview must keep their size against the app layer's own 14px `.icon-mask`
+   (the generic `.icon-mask` selector in this file), so their size rules live here in the later layer, not in components.v1 (layers.css:6 orders v1 first). */
+.room-item-attention .icon-mask { width: 11px; height: 11px; flex: none; }
+.chat-msg-attention-icon .icon-mask { width: 11px; height: 11px; }
+.room-item-preview .room-item-attachment .icon-mask { width: 11px; height: 11px; flex: none; }
 
 /* Phone top bar: keep the controls at the right edge and tuck only those that do not fit. */
 @media (max-width: 700px) {
@@ -1370,6 +1375,7 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 .icon-mask-message { -webkit-mask-image: url("/icons/message.svg"); mask-image: url("/icons/message.svg"); }
 .icon-mask-bell { -webkit-mask-image: url("/icons/bell.svg"); mask-image: url("/icons/bell.svg"); }
 .icon-mask-bell-disabled { -webkit-mask-image: url("/icons/bell-disabled.svg"); mask-image: url("/icons/bell-disabled.svg"); }
+.icon-mask-paperclip { -webkit-mask-image: url("/icons/paperclip.svg"); mask-image: url("/icons/paperclip.svg"); }
 .back-to-latest.btn-icon { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; margin-left: var(--space-5); }
 .back-to-latest .badge { position: absolute; top: -6px; right: -6px; min-width: 15px; height: 15px; margin: 0; padding: 0 3px; border-radius: var(--radius-lg); font-size: 9px; line-height: 15px; text-align: center; pointer-events: none; }
 /* "Dismiss all resolved" is an archive icon with the count beside it, so it is wider than the 28px square. */

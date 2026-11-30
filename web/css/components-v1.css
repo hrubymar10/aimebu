@@ -630,6 +630,7 @@
   text-overflow: ellipsis;
   margin-top: var(--space-1);
 }
+.room-item-preview .room-item-attachment { display: inline-flex; align-items: center; gap: 4px; }
 
 /* No room selected */
 
@@ -3297,6 +3298,8 @@
 }
 
 .chat-msg-attention-icon {
+  display: inline-flex;
+  align-items: center;
   font-size: 0.72rem;
   margin-left: 5px;
   color: #e3a008;
