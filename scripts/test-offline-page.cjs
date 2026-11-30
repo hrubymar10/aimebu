@@ -54,6 +54,7 @@ const { scratch, OWNER } = require('./scratch-server.cjs');
     assert.deepEqual(await page.evaluate(() => window.__rejections), [], 'a refresh the network refused leaves no unhandled rejection');
 
     // A person clicks another room while it is down: it is not opened, and the chat says why. Nothing is unhandled.
+    await page.waitForSelector(`[data-room-id="${other.id}"] .room-item-name`);
     await page.evaluate(id => document.querySelector(`[data-room-id="${id}"] .room-item-name`).click(), other.id);
     await page.waitForFunction(() => /cannot be reached/.test(document.querySelector('#chat-error')?.textContent || ''), { timeout: 10000 });
     assert.equal(await page.$eval('#room-title', node => node.textContent), 'Offline', 'the room that was open stays open');
@@ -63,6 +64,7 @@ const { scratch, OWNER } = require('./scratch-server.cjs');
     await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     const before = await agentLists();
     await page.waitForFunction(count => window.__fetches.filter(path => /^\/api\/rooms\/[^/]+\/agents$/.test(path)).length > count, { timeout: 15000 }, before);
+    await page.waitForSelector(`[data-room-id="${other.id}"] .room-item-name`);
     await page.evaluate(id => document.querySelector(`[data-room-id="${id}"] .room-item-name`).click(), other.id);
     await page.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'Second', { timeout: 15000 });
     assert.deepEqual(await page.evaluate(() => window.__rejections), [], 'and nothing was left over from the outage');

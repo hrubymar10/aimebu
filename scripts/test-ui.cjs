@@ -6746,6 +6746,7 @@ async function main() {
     await domClick(roomRacePage, `[data-agent-id="${realAgentID}"] .agent-name`);
     await domClick(roomRacePage, `[data-agent-id="${realAgentID}"] .agent-switch`);
     await roomRacePage.waitForFunction(() => document.querySelector('#switch-dialog').open);
+    await roomRacePage.waitForSelector(`[data-room-id="${uploadRoomB}"] .room-item-name`);
     await roomRacePage.evaluate(id => document.querySelector(`[data-room-id="${id}"] .room-item-name`).click(), uploadRoomB);
     await roomRacePage.waitForFunction(() => typeof window.__releaseHeldAgentList === 'function');
     assert.equal(await roomRacePage.$eval('#switch-dialog', dialog => dialog.open), false, 'room change left old Switch dialog open');
@@ -7901,6 +7902,7 @@ async function main() {
       await olderPage.reload();
       await appReady(olderPage);
       await olderPage.waitForFunction(() => document.querySelector('#connection')?.getAttribute('aria-label') === 'Connected');
+      await olderPage.waitForSelector(`[data-room-id="${olderRoom}"] .room-item-name`);
       await olderPage.$eval(`[data-room-id="${olderRoom}"] .room-item-name`, el => el.click());
       await olderPage.waitForFunction(() => document.querySelectorAll('#messages .chat-msg').length === 100 && document.querySelector('#messages').dataset.hasOlder === 'true');
       await olderPage.evaluate(() => {
@@ -7939,6 +7941,7 @@ async function main() {
       await olderPage.reload();
       await appReady(olderPage);
       await olderPage.waitForFunction(() => document.querySelector('#connection')?.getAttribute('aria-label') === 'Connected');
+      await olderPage.waitForSelector(`[data-room-id="${threadRoom}"] .room-item-name`);
       await olderPage.$eval(`[data-room-id="${threadRoom}"] .room-item-name`, el => el.click());
       // The room list shows the latest 100 messages, all of them replies (a reply's quote stub repeats the root's text, so rows are found by body); the root is on the older page.
       await waitDump(olderPage, 'Older thread room opens', () => document.querySelector('#messages').dataset.hasOlder === 'true' && document.querySelector('#room-title')?.textContent === 'Older thread', () => ({

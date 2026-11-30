@@ -96,6 +96,7 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('#pref-quick-reaction-1')?.textContent === '🚀');
     assert.deepEqual((await call('/api/me/quick-reactions', 'GET')).body.emoji, ['🚀', '🆗', '👍']);
     await page.goto(server.origin); await page.waitForSelector('#app-view:not([hidden])'); // a fresh address: Settings has one of its own, a reload would reopen it
+    await page.waitForSelector(`[data-room-id="${home.id}"] .room-item-name`);
     await page.evaluate(id => document.querySelector(`[data-room-id="${id}"] .room-item-name`).click(), home.id);
     await page.waitForSelector(MSG); await page.mouse.move(2, 2); await page.hover(MSG);
     await page.waitForSelector('.message-actions .message-quick', { timeout: 8000 }).catch(async error => { console.log(await page.evaluate(() => `${location.hash} dialog=${document.querySelector('#settings-dialog').open} ` + [...document.querySelectorAll('.chat-msg')].map(m => m.className + ' :: ' + (m.querySelector('.message-actions')?.outerHTML || 'no bar').slice(0, 400)).join('\n'))); throw error; });
