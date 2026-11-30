@@ -285,6 +285,27 @@ async function main() {
     {
       const page = await mount();
       await click(page, '#roles-cards [data-role-key=leader] .role-card-edit');
+      await type(page, '#role-editor [aria-label="Filter default agent models"]', 'openai/b');
+      await click(page, '#role-editor [aria-label="Add default agent"]');
+      assert.deepEqual(await page.$$eval('#role-editor .spawn-default-controls > select:first-child', nodes => nodes.map(node => node.value)), ['l1:b'], 'Add uses the visible filtered choice');
+      await page.evaluate(() => { delete window.__auto['GET /api/roles']; document.querySelector('#role-editor').requestSubmit(); });
+      const put = await pending(page, 'PUT', '/api/roles/role_leader');
+      assert.deepEqual(await page.evaluate(index => window.__requests[index].body.default_agents, put), [{ launcher_id: 'l1', model: 'b' }], 'the filtered choice is saved');
+      await page.close();
+    }
+    {
+      const auto = { ...AUTO, 'GET /api/spawn-catalog?machine_id=m1': { tools: [{ tool: 'pi', launcher_id: 'l1', label: 'Pi',
+        models: [{ id: 'cloud/flash', label: 'Flash' }, { id: 'local/flash', label: 'Flash' }] }] } };
+      const page = await mount({ auto });
+      await click(page, '#roles-cards [data-role-key=worker] .role-card-edit');
+      await page.waitForFunction(() => document.querySelector('#role-editor .spawn-default-controls'));
+      assert.deepEqual(await page.$$eval('#role-editor .spawn-default-controls > select:first-child option', rows => rows.map(row => [row.textContent, row.title])),
+        [['l1 · unknown/a (unavailable)', ''], ['Pi · cloud/flash', 'Flash · Host'], ['Pi · local/flash', 'Flash · Host']], 'role defaults distinguish providers');
+      await page.close();
+    }
+    {
+      const page = await mount();
+      await click(page, '#roles-cards [data-role-key=leader] .role-card-edit');
       const rows = () => page.$$eval('#role-editor .spawn-default-controls > select:first-child', selects => selects.map(select => select.value));
       assert.deepEqual([await rows(), await page.$('#role-editor select[aria-label="Default agent selection mode"]')], [[], null]);
       await click(page, '#role-editor [aria-label="Add default agent"]');
@@ -304,7 +325,7 @@ async function main() {
       await page.close();
       const gone = await mount({ auto: { ...AUTO, 'GET /api/spawn-catalog?machine_id=m1': { tools: [] } } });
       await click(gone, '#roles-cards [data-role-key=worker] .role-card-edit');
-      assert.deepEqual(await gone.$$eval('#role-editor .spawn-default-controls > select:first-child option', options => options.map(option => option.textContent)), ['l1 · a (unavailable)'], 'a default that is no longer offered stays visible, named as unavailable');
+      assert.deepEqual(await gone.$$eval('#role-editor .spawn-default-controls > select:first-child option', options => options.map(option => option.textContent)), ['l1 · unknown/a (unavailable)'], 'a default that is no longer offered stays visible, named as unavailable');
       assert.equal(await gone.$eval('#role-editor [aria-label="Add default agent"]', el => el.disabled), true, 'nothing to add when nothing is offered');
       await gone.close();
     }

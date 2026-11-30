@@ -101,6 +101,26 @@ async function main() {
   const select = (page, name, value) => page.evaluate((name, value) => { const el = document.querySelector('#spawn-form').elements[name]; el.value = value; el.dispatchEvent(new Event('change')); }, name, value);
   const previewSwitch = async page => { await page.$eval('#switch-form button[type=submit]', node => node.click()); await page.waitForSelector('#switch-form .switch-preview'); };
 
+  // Two catalog entries with the same friendly name must remain distinct in the rendered picker.
+  {
+    const unsorted = { tools: [{ tool: 'pi', variant: 'docker', label: 'Pi (Docker)', launcher_id: 'l3', available: true,
+      models: [{ id: 'local/zulu', label: 'A' }, { id: 'cloud/alpha', label: 'Z' }] }] };
+    const page = await mount({ auto: stable({ 'GET /api/spawn-catalog?machine_id=m1': unsorted }) });
+    await open(page); await ready(page);
+    assert.deepEqual((await form(page)).models.map(([, label]) => label), ['cloud/alpha', 'local/zulu'], 'model choices sort by their visible provider/id');
+    await page.close();
+  }
+  {
+    const sameNames = { tools: [{ tool: 'pi', variant: 'docker', label: 'Pi (Docker)', launcher_id: 'l3', available: true,
+      models: [{ id: 'cloud/flash', label: 'Flash', default: true }, { id: 'local/flash', label: 'Flash' }] }] };
+    const page = await mount({ auto: stable({ 'GET /api/spawn-catalog?machine_id=m1': sameNames }) });
+    await open(page);
+    await ready(page);
+    assert.deepEqual((await form(page)).models.map(([, label, tip]) => [label, tip]),
+      [['cloud/flash', 'Flash'], ['local/flash', 'Flash']], 'same-name models show their provider and keep the friendly label in the tooltip');
+    await page.close();
+  }
+
   // The dialog opens on a free name, the roles, the first machine's tools with their versions and the default model, and Start stays off until
   // those have arrived; Start sends what the dialog shows and the dialog closes and the list is read again.
   {
@@ -117,7 +137,7 @@ async function main() {
     assert.deepEqual(state.roles, ['🔧 Worker', '🧭 Leader']); assert.equal(state.role, 'worker');
     assert.deepEqual(state.tools, [['Codex', false], ['Claude Code', false], ['Pi — not installed; check Settings → Harnesses & models', true]]);
     assert.deepEqual([state.tool, state.model, state.version, state.name, state.submit, state.machine], ['Codex', 'gpt-6-sol', 'CLI version 0.9', 'nova', false, 'm1']);
-    assert.deepEqual(state.models, [['gpt-6-sol', 'GPT-6 Sol', ''], ['gpt-6-mini', 'GPT-6 Mini', '']]);
+    assert.deepEqual(state.models, [['gpt-6-sol', 'openai/gpt-6-sol', 'GPT-6 Sol'], ['gpt-6-mini', 'openai/gpt-6-mini', 'GPT-6 Mini']]);
     // The flow hint is a helper line (not amber), and the model's filter and list are one joined control.
     assert.deepEqual(await page.evaluate(() => { const hint = document.querySelector('#spawn-flow-hint'), orange = (() => { const probe = document.createElement('i'); probe.style.color = 'var(--orange)'; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; })(), filter = document.querySelector('#spawn-model-filter').getBoundingClientRect(), select = document.querySelector('#spawn-model').getBoundingClientRect();
       return [!hint || hint.hidden || getComputedStyle(hint).color !== orange, Math.abs(select.top - filter.bottom) <= 1.5]; }), [true, true], 'the flow hint is not amber, and the model field and list touch');
@@ -132,7 +152,7 @@ async function main() {
     assert.equal(await page.$eval('#spawn-form .spawn-worktree-option', node => node.hidden), false, 'a task room offers a worktree');
     await select(page, 'tool', '1');
     const claude = await form(page);
-    assert.deepEqual([claude.tool, claude.model, claude.version], ['Claude Code', 'sonnet', '']); assert.equal(claude.models[0][2], 'Everyday');
+    assert.deepEqual([claude.tool, claude.model, claude.version], ['Claude Code', 'sonnet', '']); assert.equal(claude.models[0][2], 'Sonnet · Everyday');
     await page.$eval('#spawn-form button[type=submit]', node => node.click());
     const spawn = await waitRequest(page, 'POST', '/api/rooms/r1/agents');
     assert.deepEqual(await body(page, spawn), { role_key: 'worker', tool: 'claude', variant: 'native', model: 'sonnet', name: 'nova', launcher_id: 'l2', machine_id: 'm1' });
@@ -623,7 +643,7 @@ async function main() {
     assert.deepEqual(await page.$eval('#switch-form', form => {
       const option = [...form.elements.model.options].find(row => row.value === 'retired');
       return [option.textContent, option.disabled, form.elements.model.value, form.querySelector('button[type=submit]').disabled, form.querySelector('#switch-tool-reason').textContent];
-    }), ['retired (unavailable)', true, 'retired', true, 'This model is unavailable; choose another.']);
+    }), ['openai/retired (unavailable)', true, 'retired', true, 'This model is unavailable; choose another.']);
     await page.close();
   }
 

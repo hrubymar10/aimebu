@@ -81,6 +81,19 @@ async function main() {
   const chooseMachine = (page, id) => page.$eval('#harness-machine', (el, id) => { el.value = id; el.dispatchEvent(new Event('change', { bubbles: true })); }, id);
   const card = id => `#harnesses-list .machine-harness[data-variant="${id}"]`;
   try {
+    // The editor identifies another slug when two rows carry the same friendly label.
+    {
+      const models = [{ slug: 'cloud/flash', label: 'Flash', source: 'detected', default: true },
+        { slug: 'local/flash', label: 'Flash', source: 'detected' }];
+      const rows = [launcher('mch_a', 'a1'), launcher('mch_a', 'a2')];
+      rows[0].models = models;
+      const page = await mount({ 'GET /api/machines/mch_a/launchers': { launchers: rows, activity: [] } });
+      await page.waitForSelector(`${card('a1')} .harness-model-row[data-slug="cloud/flash"]`);
+      assert.match(await page.$eval(`${card('a1')} .harness-model-row[data-slug="cloud/flash"]`, node => node.textContent),
+        /label also used by local\/flash/, 'a duplicate label points to the other provider');
+      assert.equal(await page.$eval(`${card('a1')} .harness-model-duplicate`, node => getComputedStyle(node).fontSize), '11.2px', 'duplicate hints use the small muted hint style');
+      await page.close();
+    }
     // A machine whose supervisor is not connected cannot detect or take a harness: both buttons are off, the reason is their title and a note says
     // how to connect it. A connected machine (or one the server does not report on) shows none of that.
     for (const connected of [false, true, undefined]) {

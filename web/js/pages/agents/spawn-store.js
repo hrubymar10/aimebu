@@ -3,6 +3,7 @@ import { request, rights } from '../../api.js';
 import { ClaudeSessionPicker } from '../claude-sessions/page.js';
 import { keepEffort, levelsOf } from '../../effort.js';
 import { chooseModel, hintParts, historyNote, modelChangeWarning, NEW_ROOM, REOPEN_PREFIX, resumeBanner, resumeToolChoice, sessionEntryState, sortModelOptions, spawnReason, spawnRequest, startRoomChoices, toolKey, worktreeOption } from '../../spawn-model.js';
+import { modelChoice } from '../../model-choice.js';
 import { relativeTime, absoluteTime } from '../../time.js';
 import { MachineStore } from './machine-store.js';
 import { captureError } from '../../telemetry.js';
@@ -248,7 +249,7 @@ export class SpawnStore {
   // The model list follows the tool; the person's own pick for this tool, else the model the start names, else the harness's default stays.
   rebuildModels() {
     const tool = this.tool.peek();
-    const models = sortModelOptions((tool?.models || []).map(model => ({ value: typeof model === 'string' ? model : model.id, label: typeof model === 'string' ? model : model.label || model.id, note: model.note || '', default: !!model.default, effort_levels: levelsOf(model) })));
+    const models = sortModelOptions((tool?.models || []).map(model => { const value = typeof model === 'string' ? model : model.id; const choice = modelChoice(value, model.label, tool.tool, model.note); return { value, label: model.label || value, text: choice.text, title: choice.title, note: model.note || '', default: !!model.default, effort_levels: levelsOf(model) }; }));
     const preferred = (tool?.models || []).find(model => model.default);
     const chosen = chooseModel(models, { picked: this.pickedModel, toolKey: toolKey(tool), named: this.resume.peek()?.model, preferred: preferred?.id });
     batch(() => {

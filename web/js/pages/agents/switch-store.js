@@ -3,6 +3,7 @@ import { rights } from '../../api.js';
 import { agentLabel } from '../../sender-identity.js';
 import { harnessName } from '../../harness-version.js';
 import { hintParts, sortModelOptions, switchModel, switchReason, switchStart, switchUnchanged } from '../../spawn-model.js';
+import { modelChoice } from '../../model-choice.js';
 import { MachineStore } from './machine-store.js';
 
 // The Switch dialog: one opening, for one agent, at a time. Each opening, catalog read and call carries a number and says nothing once a newer
@@ -25,9 +26,9 @@ export class SwitchStore {
     this.tool = computed(() => this.toolIndex.value < 0 ? null : this.catalog.value[this.toolIndex.value] || null);
     this.models = computed(() => {
       const tool = this.tool.value, agent = this.agent();
-      const models = (tool?.models || []).map(model => ({ value: model.id, label: model.label || model.id, note: model.note || '', default: !!model.default }));
+      const models = (tool?.models || []).map(model => { const choice = modelChoice(model.id, model.label, tool.tool, model.note); return { value: model.id, label: model.label || model.id, text: choice.text, title: choice.title, note: model.note || '', default: !!model.default }; });
       if (agent?.model && tool?.launcher_id && tool.launcher_id === agent.launcher_id && this.machine.id.value === agent.machine_id && !models.some(model => model.value === agent.model)) {
-        models.push({ value: agent.model, label: `${agent.model} (unavailable)`, note: 'No longer offered by this harness', unavailable: true });
+        models.push({ value: agent.model, label: `${agent.model} (unavailable)`, text: `${modelChoice(agent.model, agent.model, tool.tool).text} (unavailable)`, title: 'No longer offered by this harness', note: 'No longer offered by this harness', unavailable: true });
       }
       return sortModelOptions(models);
     });

@@ -209,8 +209,20 @@ func changedModelIDs(before, after []store.HarnessModel) ([]string, []string) {
 
 func syncHarnessModels(listed []store.HarnessModel, candidates []detectedModel, endpointProblems map[string]string) ([]store.HarnessModel, int, int, int) {
 	offered := make(map[string]bool, len(candidates))
+	counts := make(map[string]int, len(candidates))
+	labels := make(map[string]string, len(candidates))
 	for _, candidate := range candidates {
 		offered[candidate.Slug] = true
+		if candidate.Unreachable == "" {
+			counts[candidate.Label]++
+			labels[candidate.Slug] = candidate.Label
+		}
+	}
+	choiceLabel := func(slug, label string) string {
+		if counts[label] > 1 && strings.Contains(slug, "/") && utf8.RuneCountInString(slug) <= 80 {
+			return slug
+		}
+		return label
 	}
 	next := make([]store.HarnessModel, 0, len(listed))
 	seen := make(map[string]bool, len(listed))
@@ -220,6 +232,9 @@ func syncHarnessModels(listed []store.HarnessModel, candidates []detectedModel, 
 		if model.Source == "detected" && !offered[model.Slug] && (!hasProvider || endpointProblems[providerID] == "") {
 			removed++
 			continue
+		}
+		if label, ok := labels[model.Slug]; ok && model.Source == "detected" && (model.Label == label || model.Label == model.Slug) {
+			model.Label = choiceLabel(model.Slug, label)
 		}
 		next = append(next, model)
 		seen[model.Slug] = true
@@ -233,7 +248,7 @@ func syncHarnessModels(listed []store.HarnessModel, candidates []detectedModel, 
 			skipped++
 			continue
 		}
-		next = append(next, store.HarnessModel{Slug: candidate.Slug, Label: candidate.Label, Note: candidate.Note, Source: "detected"})
+		next = append(next, store.HarnessModel{Slug: candidate.Slug, Label: choiceLabel(candidate.Slug, candidate.Label), Note: candidate.Note, Source: "detected"})
 		seen[candidate.Slug] = true
 		added++
 	}

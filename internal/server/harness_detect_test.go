@@ -43,6 +43,27 @@ func TestSyncHarnessModelsKeepsManualAndReassignsDefault(t *testing.T) {
 	}
 }
 
+func TestSyncHarnessModelsDisambiguatesDetectedNames(t *testing.T) {
+	t.Parallel()
+	listed := []store.HarnessModel{
+		{Slug: "cloud/flash", Label: "Flash", Source: "detected", Default: true},
+		{Slug: "local/flash", Label: "My local model", Source: "detected"},
+	}
+	candidates := []detectedModel{
+		{ModelCandidate: protocol.ModelCandidate{Slug: "cloud/flash", Label: "Flash"}},
+		{ModelCandidate: protocol.ModelCandidate{Slug: "local/flash", Label: "Flash"}},
+		{ModelCandidate: protocol.ModelCandidate{Slug: "cloud/other", Label: "Other"}},
+	}
+	got, _, _, _ := syncHarnessModels(listed, candidates, nil)
+	if len(got) != 3 || got[0].Label != "cloud/flash" || got[1].Label != "My local model" || got[2].Label != "Other" {
+		t.Fatalf("detected names and saved edit: %+v", got)
+	}
+	fresh, _, _, _ := syncHarnessModels(nil, candidates, nil)
+	if len(fresh) != 3 || fresh[0].Label != "cloud/flash" || fresh[1].Label != "local/flash" || fresh[2].Label != "Other" {
+		t.Fatalf("new detected names: %+v", fresh)
+	}
+}
+
 func TestParseAnthropicModelsKeepsCurrentOnes(t *testing.T) {
 	t.Parallel()
 	source, err := os.ReadFile(filepath.Join("testdata", "anthropic_models_excerpt.go.txt"))

@@ -1,4 +1,5 @@
-import { html, useLayoutEffect } from '../../ui.js';
+import { html, useLayoutEffect, useState } from '../../ui.js';
+import { modelChoice } from '../../model-choice.js';
 import { IconButton } from '../../components/icon-button.js';
 import { SessionFlags, SessionMain } from '../claude-sessions/rows.js';
 
@@ -15,6 +16,10 @@ function Row({ store, session, preset, roles, locked }) {
 // The role boxes are left to the browser and read when the import starts.
 export function ImportDialog({ store }) {
   const locked = store.running.value, tools = store.tools.value, tool = tools[Number(store.harness.value)];
+  const [query, setQuery] = useState('');
+  const needle = query.trim().toLocaleLowerCase();
+  const models = (tool?.models || []).filter(model => !needle || model.id === store.model.value ||
+    [modelChoice(model.id, model.label, tool.tool).text, model.label, model.note].some(value => String(value || '').toLocaleLowerCase().includes(needle)));
   useLayoutEffect(() => {
     const dialog = store.dialog;
     const cancel = event => { if (store.running.peek()) event.preventDefault(); };
@@ -32,7 +37,7 @@ export function ImportDialog({ store }) {
     <div class="cc-import-pickers">
       <label>Machine<select id="cc-import-machine" value=${store.machine.value} disabled=${locked} onChange=${event => store.selectMachine(event.currentTarget.value)}>${store.machines.value.map(machine => html`<option value=${machine.id} disabled=${machine.disabled}>${machine.label}</option>`)}</select></label>
       <label>Harness<select id="cc-import-harness" value=${store.harness.value} disabled=${locked} onChange=${event => store.selectHarness(event.currentTarget.value)}>${tools.map((item, index) => html`<option value=${String(index)}>${item.label || 'Claude Code'}</option>`)}</select></label>
-      <label>Model<select id="cc-import-model" value=${store.model.value} disabled=${locked} onChange=${event => { store.model.value = event.currentTarget.value; }}>${(tool?.models || []).map(model => html`<option value=${model.id}>${model.label || model.id}</option>`)}</select></label></div>
+      <label>Model<input id="cc-import-model-filter" type="search" aria-label="Filter import models" placeholder="Filter models…" value=${query} onInput=${event => setQuery(event.currentTarget.value)} /><select id="cc-import-model" value=${store.model.value} disabled=${locked} onChange=${event => { store.model.value = event.currentTarget.value; }}>${models.map(model => html`<option value=${model.id} title=${modelChoice(model.id, model.label, tool.tool, model.note).title}>${modelChoice(model.id, model.label, tool.tool).text}</option>`)}</select></label></div>
     <div class="cc-import-bar"><${IconButton} id="cc-import-all" name="select-all" label="Select all or none" onClick=${() => store.selectAll()} /><p id="cc-import-status" class="cc-sessions-status" role="status">${store.status.value}</p></div>
     <div id="cc-import-list" class="cc-sessions-list">${store.sessions.value.map((session, index) => html`<${Row} key=${session.id} store=${store} session=${session} preset=${store.presets.value[index]} roles=${store.roles.value} locked=${locked} />`)}</div>
     <p id="cc-import-error" class="error" role="alert">${store.error.value}</p>

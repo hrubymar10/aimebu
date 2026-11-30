@@ -209,6 +209,7 @@ export function ModelsPanel({ machineID, harness, draft, setDraft, roles, defaul
                 <span class="harness-model-default-text">${model.default ? 'Default' : ''}</span>
               </label>
               <code class="harness-model-slug">${model.slug}</code>
+              ${models.filter(other => other.slug !== model.slug && other.label && other.label === model.label).map(other => html`<span class="harness-model-duplicate" key=${other.slug}>${`label also used by ${other.slug}`}</span>`)}
               ${shown.reasons[model.slug] && html`<span class="harness-model-pinned">${`(shown: ${shown.reasons[model.slug]})`}</span>`}
               <${IconButton} name="trash" label=${model.default && models.length > 1 ? `${model.slug} is the default model: make another one the default before removing it` : `Remove ${model.slug}`} danger className="harness-model-remove" disabled=${model.default && models.length > 1} onClick=${() => edit(list => removeModel(list, model.slug))} />
             </div>

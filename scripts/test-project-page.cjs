@@ -709,9 +709,11 @@ async function main() {
     // Flow D: the advisor step preselects a stronger model than the leader's, follows the leader's harness until touched, and sends `advisor`.
     {
       const auto = base(); auto['GET /api/projects/p1/team-flow'] = { key: '', rev: 0, review_pending: true };
+      auto['GET /api/machines?project_id=p1'] = { machines: [{ id: 'm1', name: 'Box', approved: true, connected: true, project_allowed: true }, { id: 'm2', name: 'Remote', approved: true, connected: true, project_allowed: true }], remote_machines_enabled: true };
       auto['GET /api/rooms/r1/agent-name'] = { name: 'ada' }; auto['GET /api/rooms/r1/agent-name?exclude=ada'] = { name: 'bea' }; auto['GET /api/rooms/r1/agent-name?exclude=zed'] = { name: 'cy' };
       auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'advisor', inherited: false, global_agents: [], default_agents: [{ launcher_id: 'l1', model: 'strong' }], pick_mode: 'in_turn' }];
       auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'strong', label: 'Strong' }, { id: 'fast', label: 'Fast', default: true }] }] };
+      auto['GET /api/spawn-catalog?machine_id=m2'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l2', label: 'Claude', available: true, models: [{ id: 'fast', label: 'Fast', default: true }] }] };
       const page = await mount({ auto });
       await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
@@ -736,6 +738,7 @@ async function main() {
       assert.equal(await page.$eval('#team-flow-home select[name=model]', node => node.value), 'strong', 'the advisor preselects its role default');
       assert.equal(await page.$eval('#team-flow-home .team-setup-hint', node => node.textContent), "Pick a stronger model than the leader's.");
       await next('Workers and reviewers');
+      assert.deepEqual(await page.$$eval('#team-flow-home .team-setup-defaults .spawn-default-controls > select:first-child option', nodes => nodes.slice(0, 2).map(node => node.textContent)), ['Claude · anthropic/strong — Box', 'Claude · anthropic/fast — Box'], 'two machines stay visible in default option text');
       await next('Project settings');
       assert.equal(await page.$eval('#team-flow-home .team-setup-limit-hint', node => node.textContent), 'Leader and advisor are not counted.');
       await page.evaluate(() => { delete window.__auto['POST /api/projects/p1/team-setup/preview']; });
@@ -1012,6 +1015,17 @@ async function main() {
       await page.close();
     }
     // Default agents per role: choosing Custom shows the picker, saving sends the list, and a failed save says why.
+    {
+      const auto = { ...base(), 'GET /api/spawn-catalog?machine_id=m1': { tools: [{ tool: 'pi', variant: 'native', launcher_id: 'l1', label: 'Pi', available: true,
+        models: [{ id: 'cloud/flash', label: 'Flash', default: true }, { id: 'local/flash', label: 'Flash' }] }] } };
+      const page = await mount({ auto });
+      await ready(page);
+      await page.select('.project-role-default:nth-child(1) select', 'custom');
+      await page.$eval('.project-role-default:nth-child(1) [aria-label="Add default agent"]', el => el.click());
+      assert.deepEqual(await page.$$eval('.project-role-default:nth-child(1) .spawn-default-controls > select:first-child option', rows => rows.map(row => [row.textContent, row.title])),
+        [['Pi · cloud/flash', 'Flash · Box'], ['Pi · local/flash', 'Flash · Box']], 'project defaults distinguish providers');
+      await page.close();
+    }
     {
       const page = await mount({ auto: { ...base(), 'PUT /api/projects/p1/role-spawn-defaults/worker': { inherited: false }, 'PUT /api/projects/p1/role-spawn-defaults/leader': rule(403, { message: 'Not yours' }) } });
       await ready(page);

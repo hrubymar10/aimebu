@@ -268,7 +268,7 @@ export function switchModel(tool, agent, machineID) {
 }
 
 const modelCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-export const sortModelOptions = models => [...models].sort((a, b) => Number(!!b.default) - Number(!!a.default) || modelCollator.compare(a.label || a.value, b.label || b.value) || modelCollator.compare(a.value, b.value));
+export const sortModelOptions = models => [...models].sort((a, b) => Number(!!b.default) - Number(!!a.default) || modelCollator.compare(a.text || a.label || a.value, b.text || b.label || b.value) || modelCollator.compare(a.value, b.value));
 
 // Whether the pick is the agent as it already is, which is not a switch.
 export const switchUnchanged = ({ tool, model, agent, machineID }) => tool?.tool === agent?.tool && tool?.variant === agent?.variant && model === agent?.model && (!agent?.machine_id || machineID === agent.machine_id);

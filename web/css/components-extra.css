@@ -1153,7 +1153,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .harness-model-filter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
 .harness-model-search { flex: 1 1 200px; margin: 0; }
 .harness-model-filter select { flex: 0 1 220px; min-width: 0; height: 34px; padding: 0 var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: 0.85rem; }
-.harness-model-count, .harness-model-pinned, .harness-model-empty { color: var(--text-muted); font-size: 0.8rem; }
+.harness-model-count, .harness-model-pinned, .harness-model-duplicate, .harness-model-empty { color: var(--text-muted); font-size: 0.8rem; }
 .harness-model-count:empty { display: none; }
 .harness-model-pinned { flex: 0 0 auto; font-size: var(--font-sm); }
 .harness-model-empty { display: flex; align-items: center; gap: var(--space-4); }

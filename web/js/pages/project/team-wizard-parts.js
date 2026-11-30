@@ -3,6 +3,7 @@ import { request } from '../../api.js';
 import { ModelPicker } from '../agents/model-picker.js';
 import { IconButton } from '../../components/icon-button.js';
 import { confirmDialog } from '../../dialogs.js';
+import { modelChoice } from '../../model-choice.js';
 
 // Pieces of the team-flow wizard that carry no wizard state: choices of machine/tool/model, the pickers, and the switch-mode banners,
 // recommendations, kept-agent rows, summary and progress. The wizard itself is team-setup-page.js.
@@ -66,7 +67,7 @@ export function TargetPicker({ label, prefix, options, value, onChange, withName
       ${machines.map(item => html`<option key=${item.value} value=${item.value}>${item.label}</option>`)}</select></label>
     <label>Tool<select aria-label=${`${label} tool`} value=${tool?.value || ''} onChange=${event => change(options.find(option => option.machine_id === machine?.value && option.launcher_id === event.currentTarget.value && option.default_model) || options.find(option => option.machine_id === machine?.value && option.launcher_id === event.currentTarget.value))}>
       ${tools.map(item => html`<option key=${item.value} value=${item.value}>${item.label}</option>`)}</select></label>
-    <${ModelPicker} prefix=${prefix} models=${models.map(item => ({ value: item.model, label: item.model_label }))} value=${value?.model || ''} onChange=${model => change(models.find(item => item.model === model))} />
+    <${ModelPicker} prefix=${prefix} models=${models.map(item => ({ value: item.model, label: modelChoice(item.model, item.model_label, item.tool).text, title: `${modelChoice(item.model, item.model_label, item.tool).title} · ${item.machine_name}` }))} value=${value?.model || ''} onChange=${model => change(models.find(item => item.model === model))} />
   </fieldset>`;
 }
 

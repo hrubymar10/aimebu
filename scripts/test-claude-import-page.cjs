@@ -28,12 +28,12 @@ async function main() {
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
   // `held` names the source calls to hold; the machine list answers the /api/machines request by rule.
-  const mount = async ({ held = [], sessions = 3, machines = null } = {}) => {
+  const mount = async ({ held = [], sessions = 3, machines = null, catalog = null } = {}) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await page.goto(`${origin}/fixture.html`);
-    await page.evaluate(async ({ held, sessions, machines }) => {
+    await page.evaluate(async ({ held, sessions, machines, catalog }) => {
       window.__calls = []; window.__waiting = {};
       window.fetch = async input => {
         window.__calls.push(['machines', String(input)]);
@@ -48,19 +48,28 @@ async function main() {
       const list = Array.from({ length: sessions }, (_, index) => ({ id: `aaaaaaaa-0000-4000-8000-00000000000${index + 1}`, title: `Session ${index + 1}`, cwd: '/p', modified_at: '2026-10-24T10:00:00Z', size: 100 }));
       const source = {
         roles: wrap('roles', async () => [{ role_key: 'worker', label: 'Worker' }, { role_key: 'reviewer', label: 'Reviewer' }, { role_key: 'leader', label: 'Leader', cap_is_lead: true }]),
-        catalog: wrap('catalog', async machine => ({ tools: [{ tool: 'claude', variant: 'native', launcher_id: `l_${machine}`, containerized: false, available: true, label: 'Claude Code', models: [{ id: 'opus', label: 'Opus' }, { id: 'haiku', label: 'Haiku', default: true }] }] })),
+        catalog: wrap('catalog', async machine => catalog || ({ tools: [{ tool: 'claude', variant: 'native', launcher_id: `l_${machine}`, containerized: false, available: true, label: 'Claude Code', models: [{ id: 'opus', label: 'Opus' }, { id: 'haiku', label: 'Haiku', default: true }] }] })),
         claudeSessions: wrap('sessions', async () => ({ sessions: list })),
         spawn: wrap('spawn', async (room, params) => ({ slug: `copy-${params.resume_session.slice(-1)}` })),
       };
       window.__release = name => (window.__waiting[name] || []).shift()?.();
       const { ClaudeSessionImport } = await import('/js/pages/claude-import/page.js');
       window.__import = new ClaudeSessionImport(source);
-    }, { held, sessions, machines });
+    }, { held, sessions, machines, catalog });
     return page;
   };
   const names = page => page.evaluate(() => window.__calls.map(call => call[0]));
   const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
   try {
+    {
+      const page = await mount({ catalog: { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l_m1', available: true,
+        models: [{ id: 'cloud/flash', label: 'Flash', default: true }, { id: 'local/flash', label: 'Flash' }] }] } });
+      await page.evaluate(() => window.__import.open({ projectID: 'p1', homeRoomID: 'home' }));
+      await page.waitForFunction(() => document.querySelectorAll('#cc-import-model option').length === 2);
+      assert.deepEqual(await page.$$eval('#cc-import-model option', rows => rows.map(row => [row.textContent, row.title])),
+        [['cloud/flash', 'Flash'], ['local/flash', 'Flash']], 'import distinguishes matching friendly labels');
+      await page.close();
+    }
     // The dialog opens on the host machine with the native harness, the default model and the sessions with preset roles.
     {
       const page = await mount();
