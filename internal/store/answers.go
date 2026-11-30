@@ -387,8 +387,16 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 				item.Room, turn.agentID, agentProject).Scan(&foreignPeer); err != nil {
 				return "", "", err
 			}
+			// An agent that is not in the chat falls through to the membership check below, which says so.
+			var isMember bool
 			if foreignPeer {
-				*dropped = append(*dropped, droppedMessage{i, "not_member", outsideProjectDetail})
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL)`,
+					item.Room, turn.agentID).Scan(&isMember); err != nil {
+					return "", "", err
+				}
+			}
+			if foreignPeer && isMember {
+				*dropped = append(*dropped, droppedMessage{i, "not_member", crossChatTurnDetail})
 				continue
 			}
 		}
@@ -802,6 +810,12 @@ const partialHeldNotePrefix = "Part of your previous reply was held: "
 
 // The reasons a message's target is refused, each a sentence of its own; a room of another project also names the missing membership.
 const notMemberDetail = "The agent is not a member of this room."
+
+// crossChatTurnDetail is the reason for a final answer that targets a chat with an agent of another project from a turn woken in a
+// different room: the agent is a member, and the turn's own room is what rules the post out.
+const crossChatTurnDetail = "This private chat includes an agent of another project, and this turn was woken in a different room, so a final answer cannot go there. " +
+	"Use the `dm_agent` tool to reach that chat."
+
 const outsideProjectDetail = "This room is outside the agent's project. " + notMemberDetail
 
 // heldDetail makes a held-answer reason safe to put in a note the room can read: a parser error quotes what the agent wrote (a field name, a
@@ -1046,6 +1060,8 @@ func writeHeldMessages(b *strings.Builder, held []HeldMessage, agentOnly bool) {
 		switch {
 		case agentOnly:
 			b.WriteString(" Send it to that agent with the `dm_agent` tool. If that tool refuses the target, ask your lead or dispatcher to relay it; keep private text out of this room.")
+		case h.Error == crossChatTurnDetail:
+			b.WriteString(" Send it with the `dm_agent` tool; keep private text out of the room that woke this turn.")
 		case h.Error == outsideProjectDetail:
 			b.WriteString(" This room is in another project; to reach an agent there use the `dm_agent` tool, and to reach a person use your own project's rooms.")
 		case h.Reason == "room_closed":

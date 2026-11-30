@@ -1396,7 +1396,7 @@ was made from: a turn served from a room of the agent's project, or from a chat
 whose other agent members all belong to that project (its people are members of
 it, or the instance owner), may run commands in the
 agent's checkout, while a chat with an agent of another project (a cross-project
-lead-to-lead chat included) is refused with what is wrong and what to do — the
+lead-to-lead chat included) is refused (`scope_mismatch`, 403 `forbidden`) with what is wrong and what to do: run the command with a room of the agent's own project (the refusal names the destination: the `room_id` given, or by default the room that woke the turn) — the
 scope is the agent and its checkout, not the room's project, and one project's
 output never lands in another project's room. `list_commands`, `command_log` and
 `cancel_command` list, read and end them; at most two run at a time per agent.

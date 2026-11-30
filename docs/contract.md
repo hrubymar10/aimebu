@@ -1457,8 +1457,13 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   chat, and the refusal says to name the room with #room in the message. Each
   refusal reason is one sentence:
   "This room is outside the agent's project.", "The agent is not a member of
-  this room." (a room of another project gets both) and "This room is closing
-  or closed." A partial hold raises **no** inbox item while its author can
+  this room." (a room of another project gets both), "This room is closing
+  or closed." and, for a cross-project agent chat the agent is a member of
+  that the turn was not woken in, "This private chat includes an agent of
+  another project, and this turn was woken in a different room, so a final
+  answer cannot go there. Use the `dm_agent` tool to reach that chat." (an
+  agent that is not a member of that chat gets the membership sentence
+  instead). A partial hold raises **no** inbox item while its author can
   receive the held-reply note; if the author has left that room, the failure
   reaches people instead. An open originating room gets a
   system row "<agent> reply was only partly delivered: message 2 of 2
@@ -1470,7 +1475,9 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   original reply remains in the author's session. For a room
   outside the project, "This room is in another project; to reach an agent
   there use the `dm_agent` tool, and to reach a person use your own project's
-  rooms."; for a closed room, to use an open room of the project; otherwise,
+  rooms."; for the cross-project chat reason, to send it with the `dm_agent`
+  tool and keep private text out of the room that woke the turn; for a closed
+  room, to use an open room of the project; otherwise,
   to send it to a room of the project the agent is a member of. A partial or
   whole hold in a turn that was itself woken by a held-reply note raises a
   delivery-failure card instead of another note, so a repair cannot loop. A replay of

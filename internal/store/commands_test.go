@@ -334,6 +334,9 @@ func TestCommandFromACrossProjectChatIsRefused(t *testing.T) {
 	cross := f.open(t, f.worker1, f.lead2) // worker1 of p1, lead2 of p2
 	if err := run(cross.ID); !errors.Is(err, ErrScopeMismatch) || !strings.Contains(err.Error(), "another project's agent") {
 		t.Fatalf("a cross-project chat must be refused with why: %v", err)
+	} else if strings.Contains(err.Error(), "this turn was woken in a chat") || !strings.Contains(err.Error(), "the room_id you passed, or the room this turn was woken in") {
+		// The check is on the destination, which an explicit room_id sets, so the text must not claim where the turn was woken.
+		t.Fatalf("the refusal must name the destination, not assert the turn's room: %v", err)
 	}
 	withOwner := f.open(t, f.worker1, f.lead1)
 	f.join(t, withOwner.ID, f.owner) // the instance owner, a member of no project

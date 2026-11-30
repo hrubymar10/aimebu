@@ -209,7 +209,7 @@ func (s *Store) CommandRoomScope(ctx context.Context, projectID, roomID string) 
 			return err
 		}
 		if foreign > 0 {
-			return fmt.Errorf("%w: run commands from a room of your own project; this chat includes another project's agent", ErrScopeMismatch)
+			return fmt.Errorf("%w: run commands from a room of your own project (the room_id you passed, or the room this turn was woken in, is a chat that includes another project's agent)", ErrScopeMismatch)
 		}
 		return nil
 	}
@@ -252,7 +252,7 @@ func (tx *Tx) CreateCommandJob(job CommandJob) (CommandJob, error) {
 			return CommandJob{}, err
 		}
 		if foreign > 0 {
-			return CommandJob{}, fmt.Errorf("%w: run commands from a room of your own project; this chat includes another project's agent", ErrScopeMismatch)
+			return CommandJob{}, fmt.Errorf("%w: run commands from a room of your own project (the room_id you passed, or the room this turn was woken in, is a chat that includes another project's agent)", ErrScopeMismatch)
 		}
 		roomProject = job.ProjectID
 	}

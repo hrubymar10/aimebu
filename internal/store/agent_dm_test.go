@@ -415,6 +415,41 @@ func TestAgentDMTurnMayReportIntoItsOwnProjectOnly(t *testing.T) {
 	}
 }
 
+// A held final answer names its real reason: the agent is a member of a cross-project chat, so a turn woken in another room is refused
+// for its own scope and pointed at dm_agent, while an agent that is not a member still gets the membership reason.
+func TestCrossChatHoldReasonNamesTurnScope(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	room := f.open(t, f.lead1, f.worker2)
+	second := f.open(t, f.worker2, f.worker1)
+	post := func(id string) string { return `{"messages":[{"room":"` + id + `","body":"hello"}]}` }
+	for name, tc := range map[string]struct {
+		from  Room
+		agent Agent
+		to    Room
+		want  string
+	}{
+		"woken in the home room, member of the chat": {f.task2, f.worker2, room, crossChatTurnDetail},
+		"woken in another chat, member of both":      {room, f.worker2, second, crossChatTurnDetail},
+		"woken in the chat itself":                   {room, f.worker2, room, ""},
+		"not a member of the chat":                   {f.task1, f.worker1, room, notMemberDetail},
+	} {
+		got := f.answer(t, tc.agent, tc.from.ID, post(tc.to.ID))
+		if tc.want == "" {
+			if got.Result != "committed" {
+				t.Errorf("%s: %+v", name, got)
+			}
+			continue
+		}
+		if got.Result != "held" || got.Error != tc.want {
+			t.Errorf("%s: result=%q error=%q want %q", name, got.Result, got.Error, tc.want)
+		}
+		if strings.Contains(got.Error, "outside the agent's project") && tc.want == crossChatTurnDetail {
+			t.Errorf("%s: wrong reason %q", name, got.Error)
+		}
+	}
+}
+
 // Project memory is the agent's own project's: a chat with an agent of another project shows neither side's project facts to the other,
 // and what is said in the chat never reaches recall or the memory feed.
 func TestAgentDMKeepsProjectMemoryApart(t *testing.T) {
