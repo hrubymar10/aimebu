@@ -119,7 +119,10 @@ as the `go` line in [`go.mod`](go.mod) (an older Go downloads the right one by
 itself). Docker is needed for harness-docker launchers, `make test-web`, and
 `make e2e`. The e2e target builds an isolated scratch server with Go on the
 host and drives Chromium, Firefox and WebKit inside a digest-pinned Playwright
-image. A local Docker layer installs the matching Playwright package inside
+image. A standalone run takes the shared test lock exclusively. When the host
+is itself a container, the driver uses its routed IPv4 address for the browser
+container to reach the scratch server; AIMEBU_E2E_DOCKER_HOST overrides it.
+A local Docker layer installs the matching Playwright package inside
 that image and is cached by its Dockerfile content; no host `node_modules` are
 needed. The separate workflow runs by manual dispatch until its first green
 run; then its `master` push trigger can be enabled.

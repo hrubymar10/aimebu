@@ -16,6 +16,8 @@
 #     the whole compatibility story: the old exclusive callers need no new protocol, and this script's --exclusive needs none either;
 #   - `--exclusive` takes an exclusive flock on the lock file, which the kernel only grants when no shared holder and no other exclusive
 #     holder is left, that is, when every slot is free and no old-style caller holds the lock;
+#   - an exclusive holder exports AIMEBU_TEST_LOCK_HELD=exclusive to its children; nested calls with that marker reuse the hold without
+#     queuing. A slot holder cannot request an exclusive hold from inside itself;
 #   - with AIMEBU_TEST_LOCK_PRIORITY=1 the ticket is named so that it sorts before every normal ticket: the caller queues ahead of the normal
 #     waiters (never ahead of the current holders, which it cannot preempt), and priority callers stay first come first served among
 #     themselves. It is for release gates only, and the wait line says "priority lane";
@@ -51,6 +53,10 @@ fi
 if [ $# -eq 0 ]; then
 	echo "usage: scripts/test-lock.sh [--exclusive] <command> [args...]" >&2
 	exit 2
+fi
+if [ "${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then
+	"$@"
+	exit $?
 fi
 SLOTS=${AIMEBU_TEST_LOCK_SLOTS:-3}
 case $SLOTS in ''|*[!0-9]*)
@@ -377,7 +383,11 @@ if [ "$mode" = excl ]; then
 	flock 6
 	mv -f "$HOLDER.$id" "$HOLDER"
 fi
-if [ "$mode" = slot ]; then export AIMEBU_TEST_LOCK_HELD=slot; fi
+if [ "$mode" = slot ]; then
+	export AIMEBU_TEST_LOCK_HELD=slot
+else
+	export AIMEBU_TEST_LOCK_HELD=exclusive
+fi
 # A run that starts inside quiet hours gets one line saying why, then the
 # lowest active core cap. The final -p flag wins over an earlier GOFLAGS -p.
 if [ -n "$quiet_on" ]; then

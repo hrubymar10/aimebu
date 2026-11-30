@@ -64,8 +64,8 @@ fmt: ## Format Go source
 fmt-check: ## Fail if Go source is unformatted
 	@test -z "$$(gofmt -l cmd internal scripts)" || { gofmt -l cmd internal scripts; exit 1; }
 
-# The upgrade and browser runs need the whole machine. The gate already holds
-# the exclusive lock and sets this marker for its child lanes.
+# The upgrade and browser runs need the whole machine. Every exclusive hold
+# sets this marker for its children, including the gate's child lanes.
 test-full: ## Run every test in CI, under one exclusive lock
 	@if [ "$${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then \
 		make test-full-locked; \
@@ -135,8 +135,8 @@ test-web: ## Run the browser-free web unit tests (vm over the module source), in
 # end, and the exit status is still non-zero when anything failed (see CONTRIBUTING.md, "Which test command to run").
 # The UI tests start a scratch server and UI_JOBS Chromium instances at once and need the whole machine, so the recipe takes the shared test
 # lock's exclusive mode: scripts/test-lock.sh --exclusive waits until every slot is free (AGENTS.md, "Tests and commits"). The one exception is
-# the gate: it holds the lock once around both of its lanes and marks their children AIMEBU_TEST_LOCK_HELD=exclusive, and only the gate sets
-# that marker — a standalone `make test-ui` always locks, and the gate's ui lanes skip the lock they are already inside (a second exclusive
+# the gate: it holds the lock once around both of its lanes. The exclusive holder marks its children
+# AIMEBU_TEST_LOCK_HELD=exclusive — a standalone `make test-ui` always locks, and the gate's ui lanes skip the lock they are already inside (a second exclusive
 # flock on the same file from inside the hold would wait for the outer one and hang).
 test-ui: ## Run Chromium smoke against a scratch server, then the Preact page tests (UI_JOBS=n runs n at once)
 	@if [ "$${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then \
@@ -148,7 +148,11 @@ test-ui: ## Run Chromium smoke against a scratch server, then the Preact page te
 e2e: ## Smoke-test the scratch app in Chromium, Firefox and WebKit inside Docker
 	@command -v docker >/dev/null 2>&1 || { echo "make e2e: Docker is required: install Docker and start its daemon" >&2; exit 1; }
 	@docker info >/dev/null 2>&1 || { echo "make e2e: Docker daemon is not reachable: start Docker" >&2; exit 1; }
-	go run ./scripts/e2e/driver
+	@if [ "$${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then \
+		go run ./scripts/e2e/driver; \
+	else \
+		scripts/test-lock.sh --exclusive go run ./scripts/e2e/driver; \
+	fi
 
 gate: ## The full gate: test-full and test-ui (GATE_UI_RUNS times, default 2) as two lanes side by side
 	@sh scripts/gate.sh

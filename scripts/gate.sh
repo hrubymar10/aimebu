@@ -4,7 +4,7 @@
 # asks for two green runs on the tip that is pushed). Each lane writes its own log under tmp/ and prints its tail when it ends; the gate is
 # green only when both lanes are. Both lanes need the whole machine — the UI lane's Chromium jobs and scratch server, the full lane's sharded
 # -race runs and Docker build — so the gate takes the lock once, exclusively (scripts/test-lock.sh --exclusive), and marks its children
-# AIMEBU_TEST_LOCK_HELD=exclusive: only the gate sets that marker, the test-full and test-ui recipes skip their own lock when it is set (a second exclusive
+# AIMEBU_TEST_LOCK_HELD=exclusive: every exclusive hold sets that marker, and the test-full and test-ui recipes skip their own lock when it is set (a second exclusive
 # flock on the same file from inside the hold would wait for the outer one and hang), and a standalone `make test-ui` still takes the lock
 # itself. The lanes share nothing (every test owns its ports and temporary directories), so they only compete for CPU: the whole gate takes
 # about as long as the UI lane alone.
@@ -20,8 +20,8 @@ started=$(date +%s)
 LOCK_RUNS=$runs LOCK_FULL_LOG=$full_log LOCK_UI_LOG=$ui_log \
 sh scripts/test-lock.sh --exclusive sh -c '
 	set -u
-	# The marker is exported here, inside the one exclusive hold, so only this hold and the lanes below see it: the test-ui recipe skips its
-	# own lock (AIMEBU_TEST_LOCK_HELD, see the Makefile), and nothing outside the gate — the caller shell, another make run — ever sees it.
+	# The exclusive lock exports the marker to its child; keep it explicit for the gate lanes. Only this hold and its lanes see it: the test-ui
+	# recipe skips its own lock (AIMEBU_TEST_LOCK_HELD, see the Makefile), and the caller shell and other make runs do not see it.
 	export AIMEBU_TEST_LOCK_HELD=exclusive
 	( s=$(date +%s); make test-full > "$LOCK_FULL_LOG" 2>&1; code=$?; echo "lane test-full: exit $code in $(( $(date +%s) - s ))s" >> "$LOCK_FULL_LOG"; exit $code ) &
 	full_pid=$!

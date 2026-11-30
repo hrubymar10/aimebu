@@ -30,7 +30,9 @@ For JSON, always import `github.com/goccy/go-json` (package `json`), never
 
 Never commit a red tree. No CI-only tests: `make test-full` runs every test CI
 runs, including the previous-release upgrade smoke, release archive and
-standalone checks, and three-browser `make e2e`. Docker is required for the web
+standalone checks, and three-browser `make e2e`. Standalone `make e2e` holds the
+test lock exclusively; the gate's lock marker lets its child reuse the hold.
+Docker is required for the web
 and e2e tests; an unavailable Docker daemon fails the run. The macOS CI job is
 the one platform-lane exception: it repeats a subset of the Go race tests on
 another OS; the Linux suite still contains those tests. Test in proportion
@@ -52,7 +54,7 @@ served across the slots, and prints who holds each slot and your position
 while it waits. Whole-machine runs — `make test-full`, `make test-ui`, `make gate`,
 and anything that needs every core — take the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free.
-Run `make test-full`, `make gate` and `make test-ui` directly: they take the lock
+Run `make test-full`, `make gate`, `make test-ui` and `make e2e` directly: they take the lock
 themselves and must not be wrapped in `scripts/test-lock.sh`.
 Quiet hours: `AIMEBU_TEST_LOCK_QUIET` accepts semicolon-separated schedules
 `[days ]HH:MM-HH:MM[/cores]`, for example
@@ -74,11 +76,13 @@ per machine. New agent turns and `run_command` jobs receive the saved values
 without a supervisor restart. Explicit variables in the supervisor's launch
 environment take precedence, and the Machines page shows that override.
 `make gate` takes one such hold around both of its lanes, which then run
-side by side inside it: the gate marks its children
-`AIMEBU_TEST_LOCK_HELD=exclusive` (only the gate sets it), and the
-`test-full` and `test-ui` recipes skip their own lock when the marker is set,
-so standalone runs still lock. The gate runs upgrade smoke and e2e once in its
-`test-full` lane; its UI lane contains only `test-ui`.
+side by side inside it. Every exclusive hold exports
+`AIMEBU_TEST_LOCK_HELD=exclusive` to its children, so nested lock calls reuse
+the hold; the `test-full` and `test-ui` recipes also skip their own lock when
+the marker is set. Standalone runs still lock. A slot holder cannot start a
+nested exclusive hold. Do not export the marker by hand without an exclusive
+hold: child lock calls would run unlocked. The gate runs upgrade smoke and e2e
+once in its `test-full` lane; its UI lane contains only `test-ui`.
 Plain `flock /tmp/aimebu-test.lock <command>` still works, on the same lock,
 and so does the test-lock script of an older checkout: both hold the lock
 file exclusively, so they exclude every slot and every exclusive run, and

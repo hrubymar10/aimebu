@@ -72,4 +72,5 @@ if PATH="$tmp/bin" "$make_bin" -C "$root" e2e > "$tmp/docker.log" 2>&1; then
     echo 'e2e passed without Docker' >&2; exit 1
 fi
 grep -F 'Docker is required' "$tmp/docker.log" >/dev/null || { cat "$tmp/docker.log" >&2; exit 1; }
+sh "$root/scripts/test-test-full-lock.sh"
 echo 'full-suite wiring, upgrade cleanup, and Docker prerequisite: passed'

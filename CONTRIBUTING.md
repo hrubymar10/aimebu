@@ -245,12 +245,13 @@ and anything that needs every core — takes the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free,
 and while it waits every new queued caller waits behind it, so it cannot be
 starved by later slot holders. `make gate` takes one such hold around both
-of its lanes. Run `make test-full`, `make gate` and `make test-ui` directly; they take the lock
+of its lanes. Run `make test-full`, `make gate`, `make test-ui` and `make e2e` directly; they take the lock
 themselves and must not be wrapped in `scripts/test-lock.sh`. The gate's
-two lanes run side by side inside that hold: the gate marks its
-children `AIMEBU_TEST_LOCK_HELD=exclusive` (only the gate sets it), and the
-`test-full` and `test-ui` recipes skip their own lock when the marker is set,
-so standalone runs still lock. Plain `flock /tmp/aimebu-test.lock <command>`
+two lanes run side by side inside that hold. Every exclusive hold exports
+`AIMEBU_TEST_LOCK_HELD=exclusive` to its children, so nested lock calls reuse
+the hold; the `test-full` and `test-ui` recipes skip their own lock when the
+marker is set. Standalone runs still lock. A slot holder cannot start a nested
+exclusive hold. Plain `flock /tmp/aimebu-test.lock <command>`
 and the test-lock script of an older checkout still work: both hold the lock
 file exclusively, so they exclude every slot and every exclusive run, and
 the other way round; a plain flock just stays unfair and shows an unknown

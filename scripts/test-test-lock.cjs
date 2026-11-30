@@ -197,6 +197,25 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   assert.equal(nested.status, 2, 'a nested exclusive attempt is a usage error');
   assert.match(nested.stderr, /nested test lock: this command takes the exclusive lock itself \(for example make gate\); run it without scripts\/test-lock\.sh/);
 
+  // An exclusive holder passes its marker to children. Either kind of nested
+  // request reuses that hold without creating a second lock or queue.
+  const exclusiveEnv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'exclusive-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'exclusive-queue') };
+  const exportsExclusive = spawnSync('sh', [script, '--exclusive', 'sh', '-c', 'printf "%s\\n" "$AIMEBU_TEST_LOCK_HELD"'],
+    { env: exclusiveEnv, encoding: 'utf8', timeout: 3000 });
+  assert.equal(exportsExclusive.status, 0, 'the exclusive command completes');
+  assert.equal(exportsExclusive.stdout, 'exclusive\n', 'the exclusive hold exports its marker');
+  for (const mode of [[], ['--exclusive']]) {
+    const bypassEnv = { ...env, AIMEBU_TEST_LOCK_HELD: 'exclusive',
+      AIMEBU_TEST_LOCK: path.join(work, `bypass-${mode.length}-lock`),
+      AIMEBU_TEST_QUEUE: path.join(work, `bypass-${mode.length}-queue`) };
+    const bypass = spawnSync('sh', [script, ...mode, 'echo', 'nested-ran'],
+      { env: bypassEnv, encoding: 'utf8', timeout: 3000 });
+    assert.equal(bypass.status, 0, 'a nested request completes');
+    assert.equal(bypass.stdout, 'nested-ran\n');
+    assert.equal(fs.existsSync(bypassEnv.AIMEBU_TEST_LOCK), false, 'a nested request does not take a lock');
+    assert.equal(fs.existsSync(bypassEnv.AIMEBU_TEST_QUEUE), false, 'a nested request does not join a queue');
+  }
+
   // Three slots are the default: three commands hold the lock at once, a fourth queues behind all of them and says so.
   const denv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'dlock'), AIMEBU_TEST_QUEUE: path.join(work, 'dqueue') };
   delete denv.AIMEBU_TEST_LOCK_SLOTS;

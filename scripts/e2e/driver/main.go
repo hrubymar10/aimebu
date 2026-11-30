@@ -156,12 +156,38 @@ func browserCommand() []string {
 
 func dockerHostGateway() (string, error) {
 	value := os.Getenv("AIMEBU_E2E_DOCKER_HOST")
-	if value == "" {
+	if value != "" {
+		return deriveDockerHost(value, false, "")
+	}
+	if _, err := os.Stat("/.dockerenv"); os.IsNotExist(err) {
+		return "host-gateway", nil
+	} else if err != nil {
+		return "", fmt.Errorf("check container environment: %w", err)
+	}
+	// A UDP dial chooses the IPv4 interface for the container's default route
+	// without sending a packet. Docker uses this address to reach the server.
+	connection, err := net.Dial("udp4", "192.0.2.1:80")
+	if err != nil {
+		return "", fmt.Errorf("determine container IPv4 address: %w", err)
+	}
+	defer connection.Close()
+	return deriveDockerHost("", true, connection.LocalAddr().(*net.UDPAddr).IP.String())
+}
+
+func deriveDockerHost(explicit string, inContainer bool, routeIP string) (string, error) {
+	if explicit == "" && !inContainer {
 		return "host-gateway", nil
 	}
+	value := explicit
+	if value == "" {
+		value = routeIP
+	}
 	ip := net.ParseIP(value)
-	if ip == nil || ip.To4() == nil {
-		return "", fmt.Errorf("AIMEBU_E2E_DOCKER_HOST must be an IPv4 address")
+	if ip == nil || ip.To4() == nil || ip.IsUnspecified() || ip.IsLoopback() {
+		if explicit != "" {
+			return "", fmt.Errorf("AIMEBU_E2E_DOCKER_HOST must be a usable IPv4 address")
+		}
+		return "", fmt.Errorf("cannot determine a usable container IPv4 address; set AIMEBU_E2E_DOCKER_HOST")
 	}
 	return ip.String(), nil
 }
