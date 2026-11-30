@@ -2325,6 +2325,11 @@ CREATE TABLE IF NOT EXISTS machine_quiet_hours (
   schedules_json TEXT NOT NULL DEFAULT '[]',
   time_zone TEXT NOT NULL DEFAULT ''
 );
+`}, {158, `
+-- Codex app-server warm mode is on for everyone now, within the shared warm
+-- window (agents_warm_idle_seconds, 0 is off). The opt-in setting is gone:
+-- delete its stored value, idempotently.
+DELETE FROM global_setting WHERE key='codex_warm_enabled';
 `}} // Attachment paths, machine scope and effort columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.

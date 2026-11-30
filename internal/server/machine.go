@@ -1156,7 +1156,9 @@ func (s *Server) Dispatch(ctx context.Context, delivery protocol.Delivery) error
 	if err != nil {
 		return err
 	}
-	delivery.CodexWarmEnabled = s.codexWarmOn.Load()
+	// Codex warms within the shared window now; the flag stays on the
+	// frames only so a supervisor of the previous build, which still gates on it, keeps warm too.
+	delivery.CodexWarmEnabled = true
 	keep, err := s.keepAliveConfig(ctx)
 	if err != nil {
 		return err

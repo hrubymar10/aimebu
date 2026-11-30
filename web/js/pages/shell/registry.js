@@ -86,7 +86,6 @@ export const SETTINGS = [
   { anchor: 'agent-reviewer-enabled', category: 'isolation', group: 'Agents', name: 'Reviewer agents', description: 'Allow new reviewer agents by default.', keywords: ['review', 'default'] },
   { anchor: 'agent-docker-only', category: 'isolation', group: 'Agents', name: 'Only run agents in docker', description: 'Refuse agents that would run directly on a machine.', keywords: ['container', 'sandbox', 'security', 'isolate'] },
   { anchor: 'agent-warm-idle', category: 'isolation', group: 'Agents', name: 'Keep agents warm (minutes)', description: 'How long an idle agent stays running.', keywords: ['idle', 'timeout', 'warm'] },
-  { anchor: 'agent-codex-warm', category: 'isolation', group: 'Agents', name: 'Codex warm (experimental)', description: 'Keep Codex agents running between turns.', keywords: ['experimental', 'idle'] },
   { anchor: 'roles-list', category: 'roles', group: 'Roles', name: 'Roles', description: 'Add, edit or remove the roles an agent can hold.', keywords: ['role', 'leader', 'worker', 'reviewer', 'cardinality', 'extends', 'emoji', 'instructions'] },
   { anchor: 'prompt-scope', category: 'prompts', group: 'Prompt scope', name: 'Scope', description: 'Whose prompts you are looking at: global or a project.', keywords: ['global', 'project', 'override'] },
   { anchor: 'prompt-inline-plan', category: 'prompts', group: 'Inline plans', name: 'Inline plans', description: 'Whether the lead always attaches the full plan under a visual plan.', keywords: ['plan', 'visual plan', 'lead'] },

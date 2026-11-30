@@ -614,12 +614,12 @@ type agentWarm struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// agentWarmState uses the supervisor's report for tools whose warm mode is on.
+// agentWarmState uses the supervisor's report for the tools that keep a process warm.
 func (s *Server) agentWarmState(card store.AgentCard) *agentWarm {
 	if card.Desired != "active" {
 		return nil
 	}
-	if card.Tool != "claude" && (card.Tool != "codex" || !s.codexWarmOn.Load()) {
+	if card.Tool != "claude" && card.Tool != "codex" {
 		return &agentWarm{State: "na"}
 	}
 	machine, err := s.machineForID(card.MachineID)

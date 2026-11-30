@@ -75,10 +75,10 @@ func TestMachineQuietHoursValidationStorageAndReplay(t *testing.T) {
 	if err != nil || q.Schedules == nil || len(q.Schedules) != 0 {
 		t.Fatalf("empty schedules: %+v %v", q, err)
 	}
-	if migrations[len(migrations)-1].version != 157 {
-		t.Fatal("the quiet-hours migration is no longer the tip")
+	if migrations[len(migrations)-2].version != 157 {
+		t.Fatal("the quiet-hours migration is no longer second to the tip")
 	}
-	if _, err := s.db.Exec(migrations[len(migrations)-1].sql); err != nil {
+	if _, err := s.db.Exec(migrations[len(migrations)-2].sql); err != nil {
 		t.Fatalf("migration replay: %v", err)
 	}
 }

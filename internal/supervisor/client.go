@@ -156,10 +156,9 @@ type Client struct {
 	// waits for them too, or it would close the socket between a turn's release and its exit (see runTurnRestartable).
 	unreported atomic.Int64
 	// Warm keeps an agent's harness process up for an idle window after a turn (see warm.go); the zero value is off.
-	Warm             WarmConfig
-	codexWarmEnabled bool
-	warmWarnings     map[string]string               // last warm refusal per agent, guarded by mu
-	warmRefusals     map[string]protocol.WarmRefusal // last safe card reason per agent, guarded by mu
+	Warm         WarmConfig
+	warmWarnings map[string]string               // last warm refusal per agent, guarded by mu
+	warmRefusals map[string]protocol.WarmRefusal // last safe card reason per agent, guarded by mu
 	// FreeMemory reports free and total memory for the warm memory guard; nil reads the system's (tests set it).
 	FreeMemory func() (free, total int64, err error)
 	// FreeDockerMemory reports the containers' use and the Docker host's total for the guard; nil asks docker (tests set it).
@@ -908,7 +907,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		case protocol.AgentSettingsFrame:
 			// Ending idle processes can take their grace: not on the loop that reads frames. A panic in it is reported
 			// (when telemetry is on) and raised again, so the process dies as it always did (telemetry.Go).
-			telemetry.Go(ctx, func() { c.applyAgentSettings(frame.WarmIdleSeconds, frame.CodexWarmEnabled, frame.KeepAliveByTool) })
+			telemetry.Go(ctx, func() { c.applyAgentSettings(frame.WarmIdleSeconds, frame.KeepAliveByTool) })
 		case protocol.KeepAliveScopeAckFrame, protocol.WarmClaimAckFrame:
 			c.keepAliveScopeAcked(frame.ReqID) // both are answers to a request waiting by its id
 		case protocol.TelemetryConfig:
@@ -1415,7 +1414,6 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	// was asked, its end) and the adapter writes what the harness's event stream says in between.
 	closeConversation := c.openConversation(delivery, &spec)
 	c.applyWarmIdle(delivery.WarmIdleSeconds)
-	c.setCodexWarmEnabled(delivery.CodexWarmEnabled)
 	c.keepAliveRemember(spec, delivery.KeepAliveSettings, cred, sharesHome)
 	var sinkWriter io.Writer
 	if sink != nil {

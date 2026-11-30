@@ -51,7 +51,6 @@ type Server struct {
 	socketForceWait time.Duration // tests shorten the post-deadline join; zero uses five seconds
 	// turnInterruptWait is how long a turn_interrupt frame's answer is waited for; tests shorten it, zero uses turnInterruptAnswerWait.
 	turnInterruptWait time.Duration
-	codexWarmOn       atomic.Bool
 	localOnce         sync.Once // localHandler: the handler the agent MCP endpoint reuses
 	localMux          http.Handler
 	localBuilds       atomic.Int64 // how many times localHandler built it (a test reads it)
@@ -205,9 +204,6 @@ func New(db *store.Store) *Server {
 	s.Auth.ActivityHook = s.Presence.Touch
 	if db != nil {
 		db.SetHostLogin(s.hostLogin)
-		if value, _, err := db.GlobalSettingValue(context.Background(), codexWarmEnabledKey); err == nil {
-			s.codexWarmOn.Store(value == "1")
-		}
 	}
 	return s
 }

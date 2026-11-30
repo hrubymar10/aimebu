@@ -387,7 +387,8 @@ func (s *Server) sendAgentSettings(ctx context.Context, c *machineConn) {
 	if err != nil {
 		return
 	}
-	frame := protocol.Frame{V: protocol.Version, Type: protocol.AgentSettingsFrame, WarmIdleSeconds: warm, CodexWarmEnabled: s.codexWarmOn.Load(), KeepAliveByTool: map[string]protocol.KeepAliveSettings{}}
+	// CodexWarmEnabled is always true now: it is sent for a supervisor of the previous build, which still gates on it.
+	frame := protocol.Frame{V: protocol.Version, Type: protocol.AgentSettingsFrame, WarmIdleSeconds: warm, CodexWarmEnabled: true, KeepAliveByTool: map[string]protocol.KeepAliveSettings{}}
 	for _, tool := range []string{"claude", "codex"} {
 		frame.KeepAliveByTool[tool] = *keep.settingsFor(tool)
 	}

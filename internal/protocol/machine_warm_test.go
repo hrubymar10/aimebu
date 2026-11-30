@@ -26,7 +26,8 @@ func TestDeliveryCarriesTheWarmWindow(t *testing.T) {
 	}
 }
 
-func TestDeliveryCarriesCodexWarmOptIn(t *testing.T) {
+// The Codex warm flag still round trips: the server sends it always true for a supervisor of the previous build, and an older server's false must not break the current one's decode.
+func TestDeliveryCarriesTheCodexWarmCompatFlag(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		raw, err := json.Marshal(DeliverFrame(Delivery{AgentID: "agt", TurnID: "turn", CodexWarmEnabled: enabled}))
 		if err != nil {
@@ -37,7 +38,7 @@ func TestDeliveryCarriesCodexWarmOptIn(t *testing.T) {
 			t.Fatal(err)
 		}
 		if frame.Delivery().CodexWarmEnabled != enabled {
-			t.Fatalf("opt-in %t lost in %s", enabled, raw)
+			t.Fatalf("flag %t lost in %s", enabled, raw)
 		}
 	}
 }

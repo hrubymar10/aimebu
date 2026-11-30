@@ -176,17 +176,17 @@ func TestCodexLauncherWithoutHomeReportsWarmLimitation(t *testing.T) {
 	if err != nil || !row.Available || row.CodexHome != "" || !strings.Contains(row.FeatureProblem, "codex_home") {
 		t.Fatalf("missing home was not shown on available launcher: %+v %v", row, err)
 	}
-	c := &Client{Launchers: []protocol.LauncherRow{row}, Warm: WarmConfig{Idle: time.Minute}}
+	c := &Client{Launchers: []protocol.LauncherRow{row}}
 	if got := c.launcherRows()[0].FeatureProblem; got != "" {
-		t.Fatalf("warm-off launcher reported a warm limitation: %q", got)
+		t.Fatalf("a supervisor without a warm window reported a warm limitation: %q", got)
 	}
-	c.setCodexWarmEnabled(true)
+	c.Warm.Idle = time.Minute
 	if got := c.launcherRows()[0].FeatureProblem; !strings.Contains(got, "codex_home") {
-		t.Fatalf("warm-on launcher hid missing home: %q", got)
+		t.Fatalf("a warm window set hid the missing home: %q", got)
 	}
-	c.setCodexWarmEnabled(false)
+	c.Warm.Idle = 0
 	if got := c.launcherRows()[0].FeatureProblem; got != "" {
-		t.Fatalf("turning warm off retained the limitation: %q", got)
+		t.Fatalf("turning the window off retained the limitation: %q", got)
 	}
 }
 
@@ -207,7 +207,7 @@ func TestCodexDockerHomeReprobeAllowsNextTurnWarm(t *testing.T) {
 		t.Fatal(err)
 	}
 	def := protocol.LauncherDefinition{ID: "mln_codex", Tool: "codex", Name: "docker", Command: command, Enabled: true, Containerized: true, Toolbox: true}
-	c := &Client{Adapter: adapter.NewMulti(codex.NewDocker()), Warm: WarmConfig{Idle: time.Minute}, codexWarmEnabled: true, harnessProbeDir: root}
+	c := &Client{Adapter: adapter.NewMulti(codex.NewDocker()), Warm: WarmConfig{Idle: time.Minute}, harnessProbeDir: root}
 	if err := c.setLauncher(def); err != nil {
 		t.Fatal(err)
 	}

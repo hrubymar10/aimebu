@@ -1180,7 +1180,7 @@ async function main() {
     await show(page, 'r1', [agent('c1', 'codexwarm', { tool: 'codex', warm: { state: 'warm', sleeps_at: soon } }),
       agent('c2', 'codexsleep', { tool: 'codex', warm: { state: 'sleeping', reason: 'Codex host config key "features" changes turn behavior' } })]);
     assert.match((await read('c2')).tooltip, /last warm attempt: Codex host config key "features" changes turn behavior/);
-    assert.equal((await read('c1')).kind, 'warm', 'an opted-in Codex process gets the warm ring');
+    assert.equal((await read('c1')).kind, 'warm', 'a Codex process gets the warm ring');
     assert.equal((await read('c2')).kind, 'cold', 'a sleeping Codex process gets the cold dot');
     assert.match((await read('c1')).tooltip, /^Online \u00b7 warm, the next answer skips the start/);
     assert.equal(await page.$eval('[data-agent-id=c2] .agent-activity', node => node.textContent), '');

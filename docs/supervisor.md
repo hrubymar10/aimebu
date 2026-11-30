@@ -1016,10 +1016,8 @@ supervisor sends the harness a tiny **ping** shortly before the cache would expi
 `agent_settings` frame (`warm_idle_seconds`) only when the owner has saved one (a saved 0 is sent and means
 off); with none saved the field is absent and the supervisor works to its own (`AIMEBU_WARM_IDLE`, a Go
 duration, 0 is off, unset or unreadable is 5 minutes). A supervisor applies a window before the turn, and
-turning it off ends every idle process at once. Codex app-server warm mode
-also needs the owner's `codex_warm_enabled` opt-in (off by default); turning that
-off retires idle Codex processes while cold Codex turns and keep-alive pings
-continue. It says the window it works to in its `warm_state` report
+turning it off ends every idle process at once. Codex app-server warm mode uses
+the same window as Claude Code; there is no separate switch for it. It says the window it works to in its `warm_state` report
 (`idle_seconds`), and a card's warm or sleeping follows that and nothing else: a live idle process is "warm"; no
 process is "sleeping" only when the supervisor says it works to a window above 0; before its first report the card stays cold, while a report
 without `idle_seconds` is unknown (the card's `warm.state` is `unknown`) and the card says neither warm nor sleeping. So a supervisor started with
@@ -1041,18 +1039,18 @@ while it works again is reported by that turn's exit, not twice. The web treats 
 replaces (an agent's activity, the refresh of its card) and refreshes a card on `warm_process_ended`, so
 the warm or sleeping state follows the process without polling.
 
-*What the owner sees.* Every agent's card has one status dot, and for an idle Claude agent, or an opted-in Codex agent, it says whether the process is warm: green without a ring is online and cold (the
+*What the owner sees.* Every agent's card has one status dot, and for an idle Claude or Codex agent, it says whether the process is warm: green without a ring is online and cold (the
 next answer starts the agent), green with a ring that pulses (as v1's presence dot did; a ring only under reduced motion) is online and warm, red is offline, and orange is a state
 that is not plain online or offline: a paused or waiting agent (its tooltip says which), or a Claude agent whose warm state is `unknown`. The dot's tooltip says it in words
 ("Online · warm, the next answer skips the start (≈4 min left)", "Online · cold…", "Offline", "State unknown"), and the same sentence is there for a screen reader. A working
-agent whose live warm process is working keeps the pulsing ring and says “Online · warm · working”; a working agent without a reported warm process is green. During `interrupting`, `lost`, and other observed states besides `idle` or `in_turn`, the card does not present a warm state. An idle agent on a harness without a warm process (every harness except Claude and opted-in Codex) shows a neutral dot and “Warm n/a”, with a tooltip explaining that the harness does not keep its process warm. The members panel's people have the same 8px dot. It reads the card's `warm` field, refreshed when a
+agent whose live warm process is working keeps the pulsing ring and says “Online · warm · working”; a working agent without a reported warm process is green. During `interrupting`, `lost`, and other observed states besides `idle` or `in_turn`, the card does not present a warm state. An idle agent on a harness without a warm process (every harness except Claude and Codex) shows a neutral dot and “Warm n/a”, with a tooltip explaining that the harness does not keep its process warm. The members panel's people have the same 8px dot. It reads the card's `warm` field, refreshed when a
 process starts or ends, with no polling of its own (the minutes follow the panel's clock). The server emits `agent_warm_working` when a supervisor first reports the process busy, prompting the card to refresh during the turn.
 
 A supervisor that keeps processes warm sends the server a `warm_state` frame (at
 connect, and whenever the picture changes: a process goes idle, is taken for a turn, ends). A turn's settled `warm_state` is sent before its `process` frame, so the card refreshed by turn completion immediately sees the idle process. The report lists the agents with a
 live process (idle until when, or working), `refusals` with each agent's last classified reason a turn ran cold,
 the counts started and reused since it started, the memory of
-the warm processes it runs itself, and what every running container uses. An idle Claude or opted-in Codex agent's card says
+the warm processes it runs itself, and what every running container uses. An idle Claude or Codex agent's card says
 "Warm · sleeps in N min" or "Sleeping" (`warm` on the card: `state` warm or sleeping, `sleeps_at`; absent when
 the window is off or does not apply to the agent), and the machine's card in Settings → Agents → Machines says how many
 agents are warm and what the processes use (`warm` on the machine row). The memory is **not per agent**: the
@@ -1065,7 +1063,7 @@ Codex needs `codex_home_shared` and `stop_on_signal` from harness-docker, and
 the launcher's cached feature probe must report the running container's
 absolute `codex_home=` path. The Codex probe has its own 10-second deadline;
 missing, failed, or timed-out answers keep warm mode off for that launcher.
-When warm mode is on and the probe answers without `codex_home=`, Settings
+When a warm window is set and the probe answers without `codex_home=`, Settings
 and Doctor show that the container may be stopped or the launcher may be too
 old; the feature output cannot tell which case applies. The warning clears when a
 later probe reports the home.

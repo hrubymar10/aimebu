@@ -75,6 +75,8 @@ once. See [the contract](contract.md) (global memory).
 
 ## Smaller changes
 
+- Codex warm mode is on for everyone: it uses the shared **Keep agents warm (minutes)** window like Claude Code, and the Codex warm (experimental) switch is gone. The migration deletes the stored setting, and `PUT /api/agent-isolation` accepts and ignores a `codex_warm_enabled` field so an older client keeps working. The only off switch is a window of 0; without token auto-refresh or an API key a Codex agent still runs cold (see [Supervisor](supervisor.md)).
+
 - Starting, pausing and stopping an agent, reacting to a message as an agent, and opening an attachment now refuse a caller who may not before
   doing any work, and answer the same for something that does not exist as for something they may not see.
 - A person may have at most 20 unsent attachment uploads, 100 MB together; a draft opens only for its uploader.

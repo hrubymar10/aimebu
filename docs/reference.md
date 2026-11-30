@@ -867,11 +867,10 @@ for running turns. After the grace (5 minutes unless you set another) the turns
 still running are interrupted and continue by themselves on the new supervisor.
 Long commands started with `run_command` are not cut and keep the old
 supervisor up until they end. 0 waits for the turns without limit.
-Settings → Agents → Agent isolation has an owner-only Codex warm (experimental) switch,
-off by default. An opted-in Codex agent works with a ChatGPT subscription once
+A Codex agent warms within the same Keep agents
+warm window as Claude Code; there is no separate switch for it. It works with a ChatGPT subscription once
 token auto-refresh is on (Settings → Server → Accounts & usage), or with an API key; otherwise it
-runs cold. An eligible agent can keep its process ready for the same Keep agents
-warm window as Claude Code; its card shows warm or sleeping from the
+runs cold. Its card shows warm or sleeping from the
 supervisor's report. Full credentials with a refresh token run cold.
 The New project button (+) sits to the right of the Filter rooms box. The room header
 shows the room kind glyph and a member-count chip, with the full count in its

@@ -277,7 +277,8 @@ type Frame struct {
 	// off). It is sent only when the owner has saved one: without it the supervisor uses its own (AIMEBU_WARM_IDLE, else five minutes). A supervisor
 	// that does not know the field ignores it.
 	WarmIdleSeconds *int `json:"warm_idle_seconds,omitempty"`
-	// CodexWarmEnabled is the owner's explicit opt-in for Codex app-server warm mode.
+	// CodexWarmEnabled is sent always true: Codex warms within the shared window, and the field only keeps a supervisor of the previous build
+	// (which still gates Codex warm on it) working after a server upgrade. The current supervisor ignores it.
 	CodexWarmEnabled bool `json:"codex_warm_enabled,omitempty"`
 	// KeepAliveSettings, on a delivery: see Delivery.KeepAliveSettings.
 	KeepAliveSettings *KeepAliveSettings `json:"keep_alive,omitempty"`
@@ -587,7 +588,8 @@ type Delivery struct {
 	// DockerOnly: see Frame.DockerOnly.
 	DockerOnly bool `json:"docker_only,omitempty"`
 	// WarmIdleSeconds: see Frame.WarmIdleSeconds.
-	WarmIdleSeconds  *int `json:"warm_idle_seconds,omitempty"`
+	WarmIdleSeconds *int `json:"warm_idle_seconds,omitempty"`
+	// CodexWarmEnabled: see Frame.CodexWarmEnabled (always true; the current supervisor ignores it).
 	CodexWarmEnabled bool `json:"codex_warm_enabled,omitempty"`
 	// KeepAliveSettings is the instance's cache keep-alive setting for this agent's tool; nil means the server has none, and the supervisor does not ping.
 	KeepAliveSettings *KeepAliveSettings `json:"keep_alive,omitempty"`

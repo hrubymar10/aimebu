@@ -425,8 +425,8 @@ The Claude and Codex adapters implement `adapter.WarmAdapter`. Claude: it can ke
 --input-format stream-json --output-format stream-json` process up between turns, so a
 turn that follows another soon after is written to the live process instead of starting
 a process and resuming the session. The supervisor decides when a process starts and
-ends; the adapter feeds the turns. The warm window defaults to five minutes;
-Codex additionally requires the owner to enable `codex_warm_enabled`.
+ends; the adapter feeds the turns. Both use the same warm window (`Keep agents warm
+(minutes)`; 0 turns warm off for every agent).
 
 - `WarmFingerprint(spec)` hashes everything a warm process is started with (command,
   arguments, environment with the agent key only as a hash, directory) and leaves out which
@@ -971,7 +971,7 @@ that has the feature prints `forward_env` and exits before it touches Docker, an
 prints a version. The latter is refused with a message to update harness-docker. The supervisor also runs the probe once
 when it inspects such a launcher in a project folder of the machine and reports the answer with the launcher row
 (`features`, and `feature_problem` when the probe failed or the launcher is too old). For Docker Codex, a missing
-`codex_home=` also appears as `feature_problem` while warm mode is on; it may mean a stopped container or an old
+`codex_home=` also appears as `feature_problem` while a warm window is set; it may mean a stopped container or an old
 launcher and clears once a later probe finds the home. `GET /api/machines/{id}/launchers` passes the field on and
 `aimebu doctor --live` reads it. The row stays available; preflight refuses a turn only when a required feature is
 missing. The opt-in live canary

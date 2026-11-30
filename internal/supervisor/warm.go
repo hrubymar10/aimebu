@@ -645,37 +645,6 @@ func (c *Client) RetireWarmTool(tool, reason string) bool {
 	return pingsEnded && !failed.Load()
 }
 
-// setCodexWarmEnabled applies the owner's opt-in. Turning it off retires
-// Codex app-server processes without holding back ordinary cold keep-alive
-// pings, which are controlled by a separate setting.
-func (c *Client) setCodexWarmEnabled(enabled bool) {
-	c.mu.Lock()
-	wasEnabled := c.codexWarmEnabled
-	c.codexWarmEnabled = enabled
-	pool := c.warmPool
-	c.mu.Unlock()
-	if enabled != wasEnabled {
-		c.reportLauncherStatus()
-	}
-	if enabled || !wasEnabled || pool == nil {
-		return
-	}
-	for _, slot := range pool.existing() {
-		slot.mu.Lock()
-		if slot.busy != nil && slot.busy.tool == "codex" {
-			slot.busy.retire = true
-		}
-		if slot.idle != nil && slot.idle.tool == "codex" {
-			_ = c.retireSlot(slot, "Codex warm mode was turned off", false, warmCloseGrace)
-		} else if slot.stuck != nil && slot.stuck.tool == "codex" {
-			if !c.clearStuck(slot) {
-				nudgeStuck(slot)
-			}
-		}
-		slot.mu.Unlock()
-	}
-}
-
 func (c *Client) reportWarmRefusal(spec adapter.TurnSpec, cred credentials, action string, err error) {
 	if errors.Is(err, adapter.ErrNoWarm) && err.Error() == adapter.ErrNoWarm.Error() {
 		return // ordinary cold-only turns have no refusal reason to report
@@ -1019,15 +988,6 @@ func (c *Client) startTurn(ctx context.Context, spec adapter.TurnSpec, sink io.W
 		}
 	}
 	cfg := c.warmCfg()
-	c.mu.Lock()
-	codexWarm := c.codexWarmEnabled
-	c.mu.Unlock()
-	if spec.Agent.Tool == "codex" && !codexWarm {
-		if !c.retireWarm(spec.Agent.ID, "Codex warm mode is off") {
-			return nil, errWarmUnconfirmed
-		}
-		return c.Adapter.Start(ctx, spec)
-	}
 	warm, ok := c.Adapter.(adapter.WarmAdapter)
 	if cfg.Idle <= 0 || !ok {
 		if !c.retireWarm(spec.Agent.ID, "warm mode is off") {
@@ -1356,7 +1316,7 @@ func (c *Client) warmTurnEnded(turn adapter.Turn, exit adapter.ExitInfo) (kept b
 // ended cleanly, the process is alive and not past its lifetime. The caller holds the slot's lock.
 func (c *Client) warmKeepable(pool *warmPool, entry *warmEntry, exit adapter.ExitInfo) bool {
 	c.mu.Lock()
-	active := c.desired[entry.agentID].Desired == "active" && !c.stopping && (entry.tool != "codex" || c.codexWarmEnabled)
+	active := c.desired[entry.agentID].Desired == "active" && !c.stopping
 	c.mu.Unlock()
 	cfg := c.warmCfg()
 	return cfg.Idle > 0 && active && !entry.retire && exit.TerminalEvent && exit.ExitCode == 0 && !exit.CancelIntent &&

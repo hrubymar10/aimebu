@@ -305,25 +305,26 @@ func TestWarmIdleSettingIsOwnerOnly(t *testing.T) {
 	}
 }
 
-func TestCodexWarmModeRequiresOwnerOptIn(t *testing.T) {
+func TestCodexWarmSettingIsAcceptedAndIgnored(t *testing.T) {
 	t.Parallel()
 	w := newAdminWorld(t)
-	if code, body := w.json(t, w.viewer, "GET", "/api/agent-isolation", nil); code != 200 || body["codex_warm_enabled"] != false {
-		t.Fatalf("default Codex warm setting: %d %+v", code, body)
+	if code, body := w.json(t, w.viewer, "GET", "/api/agent-isolation", nil); code != 200 {
+		t.Fatalf("GET agent-isolation: %d", code)
+	} else if _, ok := body["codex_warm_enabled"]; ok {
+		t.Fatalf("the removed setting is still in the response: %+v", body)
 	}
-	if value, _, err := w.f.srv.Store.GlobalSettingValue(t.Context(), codexWarmEnabledKey); err != nil || value != "0" {
-		t.Fatalf("migration did not keep Codex cold by default: %q %v", value, err)
+	if _, ok, err := w.f.srv.Store.GlobalSettingValue(t.Context(), "codex_warm_enabled"); err != nil || ok {
+		t.Fatalf("the stored opt-in is gone: %t %v", ok, err)
 	}
-	for _, who := range []adminActor{w.admin, w.pOwner, w.oper, w.viewer} {
-		if code := w.call(t, who, "PUT", "/api/agent-isolation", map[string]bool{"codex_warm_enabled": true}); code != 403 {
-			t.Fatalf("%s enabled Codex warm mode: %d", who.name, code)
-		}
+	// A client that still sends the old field is not refused; its value changes nothing.
+	if code := w.call(t, w.owner, "PUT", "/api/agent-isolation", map[string]bool{"codex_warm_enabled": false}); code != 200 {
+		t.Fatalf("the owner's old client was refused: %d", code)
 	}
-	if code, body := w.json(t, w.owner, "PUT", "/api/agent-isolation", map[string]bool{"codex_warm_enabled": true}); code != 200 || body["codex_warm_enabled"] != true {
-		t.Fatalf("owner opt-in: %d %+v", code, body)
+	if _, ok, err := w.f.srv.Store.GlobalSettingValue(t.Context(), "codex_warm_enabled"); err != nil || ok {
+		t.Fatalf("the ignored field was stored anyway: %t %v", ok, err)
 	}
-	if value, _, err := w.f.srv.Store.GlobalSettingValue(t.Context(), codexWarmEnabledKey); err != nil || value != "1" {
-		t.Fatalf("saved opt-in: %q %v", value, err)
+	if code := w.call(t, w.admin, "PUT", "/api/agent-isolation", map[string]bool{"codex_warm_enabled": true}); code != 200 {
+		t.Fatalf("a body of only the ignored field was refused: %d", code)
 	}
 }
 

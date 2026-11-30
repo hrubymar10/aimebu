@@ -1171,43 +1171,38 @@ func TestMultiWarmAuthPathFollowsTheImplementation(t *testing.T) {
 	}
 }
 
-func TestCodexWarmNeedsOptInAndRetiresWhenDisabled(t *testing.T) {
+func TestCodexWarmNeedsNoOptIn(t *testing.T) {
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
 	codex := func(spec *adapter.TurnSpec) { spec.Agent.Tool, spec.Agent.Model = "codex", "gpt-6-sol" }
 	h.run("agt_a", codex)
-	if h.f.cold != 1 || h.f.started != 0 || h.idle("agt_a") {
-		t.Fatalf("default-off Codex: cold=%d warm=%d", h.f.cold, h.f.started)
-	}
-	h.c.setCodexWarmEnabled(true)
-	h.run("agt_a", codex)
-	if h.f.started != 1 || !h.idle("agt_a") {
-		t.Fatalf("opted-in Codex: cold=%d warm=%d", h.f.cold, h.f.started)
-	}
-	h.c.setCodexWarmEnabled(false)
-	if h.idle("agt_a") || h.f.sessions[0].Alive() {
-		t.Fatal("disabled Codex kept an idle app-server")
+	if h.f.cold != 0 || h.f.started != 1 || !h.idle("agt_a") {
+		t.Fatalf("Codex warms without an opt-in: cold=%d warm=%d", h.f.cold, h.f.started)
 	}
 }
 
-func TestRepeatedCodexWarmOffDoesNotWaitForAnotherSlot(t *testing.T) {
+func TestUnchangedWarmWindowDoesNotWaitForAnotherSlot(t *testing.T) {
 	h := newWarmHarness(t)
 	slot := h.c.pool().slot("agt_other")
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
 	done := make(chan struct{})
-	go func() { h.c.setCodexWarmEnabled(false); close(done) }()
+	go func() {
+		five := 300
+		h.c.applyWarmIdle(nil)   // a delivery without the setting: the window does not change
+		h.c.applyWarmIdle(&five) // the same window the supervisor already works to
+		close(done)
+	}()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("an unchanged off setting waited for an unrelated warm slot")
+		t.Fatal("an unchanged window waited for an unrelated warm slot")
 	}
 }
 
 func TestWrappedWarmRefusalLogsOncePerCredentialStamp(t *testing.T) {
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
-	h.c.setCodexWarmEnabled(true)
 	h.f.fingerprintErr = fmt.Errorf("%w: token-only credentials required", adapter.ErrNoWarm)
 	codexTurn := func(spec *adapter.TurnSpec) { spec.Agent.Tool = "codex" }
 	h.run("agt_a", codexTurn)
@@ -1238,7 +1233,6 @@ func TestWrappedWarmRefusalLogsOncePerCredentialStamp(t *testing.T) {
 func TestWarmRefusalClearsOnDifferentTurnAndStop(t *testing.T) {
 	h := newWarmHarness(t)
 	h.spawn("agt_a")
-	h.c.setCodexWarmEnabled(true)
 	codexTurn := func(spec *adapter.TurnSpec) { spec.Agent.Tool = "codex" }
 	h.f.fingerprintErr = fmt.Errorf("%w: %s", adapter.ErrNoWarm, strings.Repeat("界", 245))
 	h.run("agt_a", codexTurn)
@@ -1909,7 +1903,6 @@ func TestWarmWindowComesWithTheDelivery(t *testing.T) {
 // An account switch retires the idle warm processes of one tool only, and answers false while one cannot be confirmed gone.
 func TestWarmRetireByTool(t *testing.T) {
 	h := newWarmHarness(t)
-	h.c.setCodexWarmEnabled(true)
 	h.spawn("agt_claude")
 	h.spawn("agt_codex")
 	h.run("agt_claude", nil)

@@ -492,7 +492,7 @@ func (c *Client) maybeReprobeCodexHome(row protocol.LauncherRow) {
 		return
 	}
 	c.mu.Lock()
-	if c.Warm.Idle <= 0 || !c.codexWarmEnabled {
+	if c.Warm.Idle <= 0 {
 		c.mu.Unlock()
 		return
 	}
@@ -563,8 +563,9 @@ func (c *Client) launcherRows() []protocol.LauncherRow {
 	return rows
 }
 
-// The missing home matters only while Codex warm mode is active. Keep the
-// raw probe result in the cache so a later opt-in can expose the limitation.
+// The missing home matters only while a warm window is set. Keep the
+// raw probe result in the cache so the row can expose the limitation again
+// when the window is set.
 func (c *Client) launcherRowForReport(row protocol.LauncherRow) protocol.LauncherRow {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -572,7 +573,7 @@ func (c *Client) launcherRowForReport(row protocol.LauncherRow) protocol.Launche
 }
 
 func (c *Client) launcherRowForReportLocked(row protocol.LauncherRow) protocol.LauncherRow {
-	if row.FeatureProblem == codexHomeMissingProblem && (!c.codexWarmEnabled || c.Warm.Idle <= 0) {
+	if row.FeatureProblem == codexHomeMissingProblem && c.Warm.Idle <= 0 {
 		row.FeatureProblem = ""
 	}
 	return row

@@ -717,13 +717,12 @@ func (c *Client) sendKeepAliveReport(report protocol.KeepAliveReport) {
 }
 
 // applyAgentSettings takes the instance's settings from an agent_settings frame, for the agents that are idle and so get no delivery to carry them: the
-// warm window (off ends every idle process, as a delivery's does), and each tool's keep-alive. An agent whose tool's interval is now zero is forgotten
+// warm window (off ends every idle process, as a delivery's does) and each tool's keep-alive. An agent whose tool's interval is now zero is forgotten
 // (a ping that runs is ended); the others keep their entry with the new settings and their timer is armed again from their last real turn, so a
 // shorter interval takes effect at once and a longer one is not cut short by the old timer. It ends processes, so it must not run on the loop that
 // reads frames.
-func (c *Client) applyAgentSettings(warmIdle *int, codexWarmEnabled bool, byTool map[string]protocol.KeepAliveSettings) {
+func (c *Client) applyAgentSettings(warmIdle *int, byTool map[string]protocol.KeepAliveSettings) {
 	c.applyWarmIdle(warmIdle)
-	c.setCodexWarmEnabled(codexWarmEnabled)
 	if byTool == nil {
 		return
 	}
