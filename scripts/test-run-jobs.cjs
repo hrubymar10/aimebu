@@ -8,18 +8,20 @@ const { spawnSync } = require('node:child_process');
 
 const runner = path.join(__dirname, 'run-jobs.cjs');
 const work = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'run-jobs-test-'));
-const run = (args, listLines) => {
+const run = (args, listLines, logFile = log) => {
   const list = path.join(work, `list-${Math.random().toString(36).slice(2)}.txt`);
   fs.writeFileSync(list, `${listLines.join('\n')}\n`);
-  const result = spawnSync(process.execPath, [runner, '--label', 't', ...args, list], { encoding: 'utf8', cwd: work });
+  const result = spawnSync(process.execPath, [runner, '--label', 't', ...args, list], { encoding: 'utf8', cwd: work, env: { ...process.env, RUNJOBS_TEST_LOG: logFile } });
   return { status: result.status, out: result.stdout + result.stderr };
 };
 // A job is a shell command; a script that writes a line to a shared log shows the order, and `node -e` keeps the quoting simple.
 const job = code => `node -e ${JSON.stringify(code)}`;
 const log = path.join(work, 'log.txt');
-const note = name => job(`require('fs').appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(name)} + '\\n')`);
-const lines = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []);
-const reset = () => fs.rmSync(log, { force: true });
+// The log path travels in the environment, never in the command text: a job's command must not carry a path whose random name can
+// contain an --only substring and so make the filter match every job (scripts/run-jobs.cjs filters with command.includes).
+const note = name => job(`require('fs').appendFileSync(process.env.RUNJOBS_TEST_LOG, ${JSON.stringify(name)} + '\\n')`);
+const lines = (file = log) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : []);
+const reset = (file = log) => fs.rmSync(file, { force: true });
 
 // All pass: one line each, the counts, exit 0, and the jobs are named from their script.
 {
@@ -101,7 +103,7 @@ const reset = () => fs.rmSync(log, { force: true });
   assert.deepEqual(lines(), ['jb', 'jd']);
   reset();
   assert.equal(run(['-j', '1', '--only', 'jc'], all).status, 0);
-  assert.deepEqual(lines(), ['jc']);
+  assert.deepEqual(lines(), ['jc'], `--only jc ran ${lines().join(' ') || 'nothing'} instead of just jc`);
   const report = path.join(work, 'report-%p.json');
   const { status, out } = run(['-j', '2', '--report', report], [note('x'), job('process.exit(5)')]);
   assert.equal(status, 1);
@@ -110,6 +112,20 @@ const reset = () => fs.rmSync(log, { force: true });
   const data = JSON.parse(fs.readFileSync(path.join(work, written[0]), 'utf8'));
   assert.deepEqual(data.results.map(result => result.status).sort(), ['fail', 'ok']);
   assert.equal(data.results.find(result => result.status === 'fail').exit, 5);
+}
+
+// --only matches the job's own text, not an accidental path: a work directory whose name contains the filter must not widen the filter.
+// This used to flake: the random temporary work name could contain the filter substring, and each job's command embedded its path, so
+// every command matched and all five jobs ran. The regression case pins the log under a directory named after the filter on purpose.
+{
+  const tricky = path.join(work, 'jc');
+  fs.mkdirSync(tricky, { recursive: true });
+  const trickyLog = path.join(tricky, 'log.txt');
+  reset(trickyLog);
+  const { status, out } = run(['-j', '1', '--only', 'jc'], ['ja', 'jb', 'jc', 'jd', 'je'].map(note), trickyLog);
+  assert.equal(status, 0, out);
+  assert.match(out, /\b1 job,/, `--only jc must keep only the jc job:\n${out}`);
+  assert.deepEqual(lines(trickyLog), ['jc'], `--only jc ran ${lines(trickyLog).join(' ') || 'nothing'} instead of just jc`);
 }
 
 // Bad input is refused with a message, not a stack trace.
