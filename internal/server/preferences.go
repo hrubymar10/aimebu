@@ -8,7 +8,7 @@ import (
 // userPrefNames are the personal interface preferences the server keeps per user. Layout state that belongs to one device
 // (panel widths, collapsed rooms) stays in the browser.
 var userPrefNames = map[string]bool{"theme": true, "inbox_muted": true, "inbox_sound": true, "inbox_volume": true,
-	"system_events": true, "debug_inspector": true, "markdown_mode": true, "composer_formatting": true, "sidebar_sort": true, "sidebar_project_order": true,
+	"system_events": true, "debug_inspector": true, "markdown_mode": true, "composer_formatting": true, "sidebar_sort": true, "sidebar_project_order": true, "sidebar_dm_section": true,
 	"harness_setup_skipped": true, "notification_banner_dismissed": true,
 	"notification_text": true, "sidebar_preview": true}
 
@@ -20,7 +20,7 @@ var retiredPreferences = map[string]bool{"harness_layout": true, "thread_order":
 // userPrefMax is how long a value may be; most are a word or a number, the manual project order is a list of ids.
 const userPrefMaxDefault = 256
 
-var userPrefMax = map[string]int{"sidebar_project_order": 4096}
+var userPrefMax = map[string]int{"sidebar_project_order": 32768}
 
 func userPrefLimit(name string) int {
 	if limit, ok := userPrefMax[name]; ok {
@@ -40,7 +40,7 @@ func (s *Server) preferencesGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // PUT /api/me/preferences {"preferences": {name: value}}: stores the given preferences and returns all of them. Unknown names and
-// values over their limit (256 bytes; 4096 for the manual project order) are refused as a whole; retired names are dropped.
+// values over their limit (256 bytes; 32768 for the manual project order) are refused as a whole; retired names are dropped.
 func (s *Server) preferencesPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Preferences map[string]string `json:"preferences"`
@@ -70,6 +70,10 @@ func (s *Server) preferencesPut(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(value) > userPrefLimit(name) {
 			apiError(w, 400, "invalid_preferences", "the value of "+name+" is too long")
+			return
+		}
+		if name == "sidebar_dm_section" && value != "0" && value != "1" {
+			apiError(w, 400, "invalid_preferences", "sidebar_dm_section must be 0 or 1")
 			return
 		}
 	}

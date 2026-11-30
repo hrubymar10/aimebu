@@ -1173,12 +1173,12 @@ async function main() {
   {
     const page = await mount();
     const menu = () => page.evaluate(() => ({ hidden: document.querySelector('#rooms-sort-menu').hidden, expanded: document.querySelector('#rooms-sort').getAttribute('aria-expanded'), focus: document.activeElement.dataset.sort || document.activeElement.id,
-      checked: [...document.querySelectorAll('.sort-item')].map(item => item.getAttribute('aria-checked')) }));
+      checked: [...document.querySelectorAll('.sort-item[data-sort]')].map(item => item.getAttribute('aria-checked')) }));
     assert.deepEqual([(await menu()).hidden, (await menu()).expanded, (await menu()).checked], [true, 'false', ['false', 'false', 'true']]);
     await page.$eval('#rooms-sort', node => node.click());
     assert.deepEqual(await menu(), { hidden: false, expanded: 'true', focus: 'manual', checked: ['false', 'false', 'true'] });
     await page.keyboard.press('ArrowDown');
-    assert.equal((await menu()).focus, 'name');
+    assert.equal((await menu()).focus, '', 'arrow down moves from the selected sort to the checkbox');
     await page.keyboard.press('ArrowUp'); await page.keyboard.press('ArrowUp');
     assert.equal((await menu()).focus, 'activity');
     await page.keyboard.press('Escape');
@@ -1202,6 +1202,89 @@ async function main() {
     })), [[false, true], [false, true]], 'recent sort shows only the new-room action on project rows');
     await page.focus('[data-room-id=rm_ah] .room-item-name'); await page.keyboard.press('Tab');
     assert.deepEqual(await page.evaluate(() => [document.activeElement.classList.contains('add-room'), document.activeElement.getAttribute('aria-label')]), [true, 'New task room under Alpha'], 'keyboard focus reaches the new-room action without a menu button');
+    await page.close();
+  }
+
+  // The checkbox defaults on; off puts chats in the same top-level order in each mode, including drag and new-chat placement.
+  {
+    const page = await mount({ auto: answerAll({ 'PUT /api/me/preferences': { preferences: {} } }) });
+    const top = () => page.$$eval('#projects > .room-group', nodes => nodes.map(node => node.dataset.roomId));
+    const choice = async name => { await page.$eval('#rooms-sort', node => node.click()); await page.$eval(`.sort-item[data-sort=${name}]`, node => node.click()); };
+    assert.equal(await page.$eval('[data-dm-section]', node => `${node.getAttribute('role')}:${node.getAttribute('aria-checked')}`), 'menuitemcheckbox:true');
+    assert.equal(await page.$eval('.direct-rooms h3', node => node.textContent), 'Direct messages');
+    await page.$eval('#rooms-sort', node => node.click());
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement.hasAttribute('data-dm-section')), true, 'the checkbox is in the arrow-key cycle');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.$eval('[data-dm-section]', node => node.getAttribute('aria-checked')), 'false');
+    assert.equal(await page.$('.direct-rooms h3'), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem('aimebu2.ui.sidebar_dm_section.usr_me')), '0');
+    assert.deepEqual(await page.evaluate(() => window.__requests.filter(item => item.method === 'PUT' && item.body?.preferences?.sidebar_dm_section).map(item => item.body.preferences.sidebar_dm_section)), ['0']);
+    assert.deepEqual((await top()).slice(0, 2), ['rm_dm', 'rm_chat'], 'unknown direct messages lead manual order, newest first');
+    const drag = (type, id, y) => page.evaluate((type, id, y) => { const row = document.querySelector(`[data-room-id=${id}] > .room-item`), box = row.getBoundingClientRect(); window.__transfer ||= new DataTransfer(); row.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: window.__transfer, clientY: box.top + box.height * y })); }, type, id, y);
+    await drag('dragstart', 'rm_dm', 0.5); await drag('dragover', 'rm_bh', 0.9); await drag('drop', 'rm_bh', 0.9);
+    assert.deepEqual(await top(), ['rm_chat', 'rm_ah', 'rm_bh', 'rm_dm'], 'a direct message can be dragged among projects');
+    await page.evaluate(() => { window.__sidebar.store.keep({ id: 'rm_newchat', project_id: 'prj_a', title: 'zoe', kind: 'dm', lifecycle: 'open', last_activity_at: '2026-01-09T10:00:00Z' }); window.__sidebar.store.touch(); });
+    assert.equal((await top())[0], 'rm_newchat', 'a new direct message leads manual order');
+    await page.evaluate(async () => { window.__sidebar.reset(); await window.__sidebar.load(); });
+    assert.equal(await page.$eval('[data-dm-section]', node => node.getAttribute('aria-checked')), 'false', 'the choice survives a list reload');
+    await choice('name');
+    assert.deepEqual(await top(), ['rm_dm', 'rm_chat', 'rm_ah', 'rm_bh'], 'name sorting uses direct-message titles');
+    await choice('activity');
+    assert.deepEqual(await top(), ['rm_dm', 'rm_ah', 'rm_bh', 'rm_chat'], 'activity sorting uses direct-message activity');
+    await choice('manual');
+    assert.equal(await page.$eval('[data-room-id=rm_dm] .project-menu-btn', node => node.getAttribute('aria-label')), 'ada actions', 'manual controls remain available for keyboard and touch');
+    await page.close();
+  }
+
+  // The list and the move controls agree when chat arrival order differs from activity order.
+  {
+    const auto = answerAll({ 'PUT /api/me/preferences': { preferences: {} } });
+    auto['GET /api/projects/prj_a/rooms'] = [room('rm_older', 'prj_a', 'older', { kind: 'dm', last_activity_at: '2026-01-07T10:00:00Z' }), ...rooms().prj_a];
+    const page = await mount({ auto });
+    const top = () => page.$$eval('#projects > .room-group', nodes => nodes.map(node => node.dataset.roomId));
+    await page.evaluate(() => window.__sidebar.store.setSplitDMs(false));
+    assert.deepEqual((await top()).slice(0, 2), ['rm_dm', 'rm_older'], 'newest unsaved chat leads despite later insertion');
+    assert.deepEqual((await page.evaluate(() => window.__sidebar.store.topLevel())).slice(0, 2), ['rm_dm', 'rm_older'], 'move controls use the displayed order');
+    await page.evaluate(() => window.__sidebar.store.moveProject('rm_older', -1));
+    assert.deepEqual((await top()).slice(0, 2), ['rm_older', 'rm_dm'], 'Move up swaps the adjacent chats');
+    await page.close();
+  }
+
+  // Changes to visible rows leave archived projects and chats hidden by the split choice at their saved positions.
+  {
+    const page = await mount({ auto: answerAll({ 'PUT /api/me/preferences': { preferences: {} } }) });
+    const state = () => page.evaluate(() => window.__sidebar.store.manual.peek());
+    await page.evaluate(() => { const store = window.__sidebar.store; store.manual.value = ['prj_a', 'prj_c', 'prj_b']; store.setSplitDMs(false); store.setSort('name'); store.setSort('manual'); });
+    assert.equal((await state())[1], 'prj_c', 'choosing manual in mixed mode keeps the archived project in its slot');
+    await page.evaluate(() => { const store = window.__sidebar.store; store.manual.value = ['prj_a', 'prj_c', 'prj_b']; store.moveProject('prj_b', -1); });
+    assert.equal((await state())[1], 'prj_c', 'moving in mixed mode leaves the archived project in its slot');
+    await page.evaluate(() => { const store = window.__sidebar.store; store.manual.value = ['prj_a', 'rm_dm', 'prj_b', 'rm_chat', 'prj_c']; store.setSplitDMs(true); store.moveProject('prj_b', -1); });
+    assert.deepEqual(await state(), ['prj_b', 'rm_dm', 'prj_a', 'rm_chat', 'prj_c'], 'moving in split mode keeps saved chat ids in their slots');
+    await page.evaluate(() => window.__sidebar.store.setSplitDMs(false));
+    assert.deepEqual((await page.$$eval('#projects > .room-group', nodes => nodes.map(node => node.dataset.roomId))).slice(0, 4), ['rm_bh', 'rm_dm', 'rm_ah', 'rm_chat'], 'saved chats return to their mixed positions');
+    await page.close();
+  }
+
+  // Filtered chats have no move controls: a move cannot silently swap with a row the filter hides.
+  {
+    const page = await mount({ auto: answerAll({ 'PUT /api/me/preferences': { preferences: {} } }) });
+    await page.evaluate(() => { const store = window.__sidebar.store; store.setSplitDMs(false); store.setFilter('ada'); });
+    assert.equal(await page.$('[data-room-id=rm_dm] .project-menu-btn'), null, 'a filtered direct message has no move menu');
+    await page.close();
+  }
+
+  // Open chats of archived projects are absent from the mixed list and from move targets.
+  {
+    const auto = answerAll({ 'PUT /api/me/preferences': { preferences: {} } });
+    auto['GET /api/projects/prj_c/rooms'] = [...rooms().prj_c, room('rm_archived_chat', 'prj_c', 'archived chat', { kind: 'dm' })];
+    const page = await mount({ auto });
+    const top = () => page.$$eval('#projects > .room-group', nodes => nodes.map(node => node.dataset.roomId));
+    await page.evaluate(() => { const store = window.__sidebar.store; store.manual.value = ['rm_dm', 'rm_archived_chat', 'prj_a', 'prj_b', 'rm_chat', 'prj_c']; store.setSplitDMs(false); });
+    assert.deepEqual((await top()).slice(0, 2), ['rm_dm', 'rm_ah']);
+    assert.equal((await page.evaluate(() => window.__sidebar.store.topLevel())).includes('rm_archived_chat'), false, 'archived chat is not a move target');
+    await page.evaluate(() => window.__sidebar.store.moveProject('rm_dm', 1));
+    assert.deepEqual((await top()).slice(0, 2), ['rm_ah', 'rm_dm'], 'Move down swaps with the next visible row');
     await page.close();
   }
 

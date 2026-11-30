@@ -9138,8 +9138,10 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
       const rootX = await listPage.$$eval('#projects > .room-group', nodes => nodes.filter(node => node.querySelector(':scope > .room-item .room-item-icon')?.dataset.roomType === 'home').map(node => Math.round(node.querySelector(':scope > .room-item .room-item-name').getBoundingClientRect().left)));
       assert.equal(new Set(rootX).size, 1, `project names do not start at the same x: ${rootX}`);
       // The sort button: by name, by latest activity, manual. Rooms inside a project follow the sort.
-      const sortState = () => listPage.evaluate(() => ({ expanded: document.querySelector('#rooms-sort').getAttribute('aria-expanded'), hidden: document.querySelector('#rooms-sort-menu').hidden, checked: [...document.querySelectorAll('#rooms-sort-menu .sort-item')].filter(item => item.getAttribute('aria-checked') === 'true').map(item => item.dataset.sort), roles: [...document.querySelectorAll('#rooms-sort-menu .sort-item')].map(item => item.getAttribute('role')) }));
-      assert.deepEqual(await sortState(), { expanded: 'false', hidden: true, checked: ['manual'], roles: ['menuitemradio', 'menuitemradio', 'menuitemradio'] });
+      const sortState = () => listPage.evaluate(() => ({ expanded: document.querySelector('#rooms-sort').getAttribute('aria-expanded'), hidden: document.querySelector('#rooms-sort-menu').hidden, checked: [...document.querySelectorAll('#rooms-sort-menu .sort-item[data-sort]')].filter(item => item.getAttribute('aria-checked') === 'true').map(item => item.dataset.sort), roles: [...document.querySelectorAll('#rooms-sort-menu .sort-item[data-sort]')].map(item => item.getAttribute('role')),
+        // The direct-message section choice sits below the orders as a checkbox item, on by default.
+        dmSection: (item => item && [item.getAttribute('role'), item.getAttribute('aria-checked')])(document.querySelector('#rooms-sort-menu .sort-item[data-dm-section]')) }));
+      assert.deepEqual(await sortState(), { expanded: 'false', hidden: true, checked: ['manual'], roles: ['menuitemradio', 'menuitemradio', 'menuitemradio'], dmSection: ['menuitemcheckbox', 'true'] });
       assert.equal(await listPage.$eval('#rooms-sort', el => !!el.title && !!el.getAttribute('aria-label') && !!el.querySelector('.icon-mask')), true, 'the sort button is an icon with a tooltip and a name');
       await api('POST', `/api/rooms/${beta.id}/messages`, { body: 'Beta is newest of the second project' });
       await new Promise(resolve => setTimeout(resolve, 1100)); // activity times have one-second resolution
@@ -9225,7 +9227,9 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
       await listPage.focus('#rooms-sort'); await listPage.keyboard.press('Enter');
       await listPage.waitForFunction(() => !document.querySelector('#rooms-sort-menu').hidden && document.activeElement?.classList.contains('sort-item'));
       await listPage.keyboard.press('ArrowDown');
-      assert.equal(await listPage.evaluate(() => document.activeElement.dataset.sort), 'name', 'ArrowDown from the last order (manual, the selected one) wraps to the first');
+      assert.equal(await listPage.evaluate(() => document.activeElement.hasAttribute('data-dm-section')), true, 'ArrowDown from the last order (manual, the selected one) moves to the direct-message section item');
+      await listPage.keyboard.press('ArrowDown');
+      assert.equal(await listPage.evaluate(() => document.activeElement.dataset.sort), 'name', 'ArrowDown from the last item wraps to the first order');
       await listPage.keyboard.press('Escape');
       await listPage.waitForFunction(() => document.querySelector('#rooms-sort-menu').hidden && document.activeElement?.id === 'rooms-sort');
       await setSort('manual');

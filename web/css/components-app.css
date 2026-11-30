@@ -51,6 +51,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .agent-chat-offer { display: flex; align-items: center; }
 .direct-rooms { margin-top: var(--space-7); border-top: 1px solid var(--border); padding-top: var(--space-4); }
 .direct-rooms h3 { margin: var(--space-2) var(--space-4) var(--space-4); color: var(--text-muted); font-size: 9.8px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.direct-rooms-mixed { border: 0; padding: 0; }
 /* The mask alone is an inline-block on the anonymous baseline of a 10px button in a 14px-root line box, so its baseline sits above the
    box's centre and the arrow drew high. Flex centring is measured from the box, not a baseline. */
 .reopen-room { display: inline-flex; align-items: center; justify-content: center; padding: 3px 5px; color: var(--accent); font-size: var(--font-xs); }
@@ -825,6 +826,8 @@ body:has(.import-v1-dialog[open]) #app-view { visibility: hidden; }
 .sort-item:hover, .sort-item:focus-visible { background: var(--bg-hover); }
 .sort-item .icon-mask { visibility: hidden; flex: 0 0 auto; }
 .sort-item.is-selected .icon-mask { visibility: visible; }
+.sort-separator { height: 1px; margin: var(--space-2) var(--space-3); background: var(--border); }
+[data-dm-section] { max-width: 270px; white-space: normal; }
 .room-view-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); margin: 0 0 14px; }
 .room-view-actions button { border: 1px solid var(--border); }
 /* Message expiry: expired messages stay readable (the chat shows everything); they are dimmed, carry an

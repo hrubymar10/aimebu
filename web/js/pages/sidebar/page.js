@@ -94,7 +94,7 @@ export class Sidebar {
     const menu = this.sortMenu = document.createElement('div'); menu.className = 'sort-menu'; menu.id = 'rooms-sort-menu'; menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', 'Sort rooms'); menu.hidden = true;
     button.setAttribute('aria-controls', menu.id);
     button.after(menu);
-    this.menuPage = mountPreactPage(menu, () => html`<${SortMenu} store=${this.store} onPick=${key => { this.store.setSort(key); this.closeSortMenu(true); }} />`);
+    this.menuPage = mountPreactPage(menu, () => html`<${SortMenu} store=${this.store} onPick=${key => { this.store.setSort(key); this.closeSortMenu(true); }} onToggle=${() => { this.store.setSplitDMs(!this.store.splitDMs.peek()); this.closeSortMenu(true); }} />`);
     button.onclick = () => { if (menu.hidden) this.openSortMenu(); else this.closeSortMenu(true); };
     this.onOutside = event => { if (!menu.hidden && !menu.contains(event.target) && !button.contains(event.target)) this.closeSortMenu(false); };
     document.addEventListener('click', this.onOutside);

@@ -59,10 +59,29 @@ func TestUserPreferencesArePerUserAndValidated(t *testing.T) {
 	}
 }
 
+func TestDirectMessageSectionPreferenceIsPerUser(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	cookie, csrf := registerSecondUser(t, f, "second")
+	resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"sidebar_dm_section": "0"}}, true)
+	if got := prefsOf(t, resp.Body, json.NewDecoder(resp.Body).Decode); resp.StatusCode != 200 || got["sidebar_dm_section"] != "0" {
+		t.Fatalf("saved preference: status=%d value=%v", resp.StatusCode, got)
+	}
+	other := f.requestAs(t, cookie, csrf, "GET", "/api/me/preferences", nil)
+	if got := prefsOf(t, other.Body, json.NewDecoder(other.Body).Decode); got["sidebar_dm_section"] != "" {
+		t.Fatalf("other person's preference: %v", got)
+	}
+	bad := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"sidebar_dm_section": "sometimes"}}, true)
+	bad.Body.Close()
+	if bad.StatusCode != 400 {
+		t.Fatalf("invalid value status=%d", bad.StatusCode)
+	}
+}
+
 func TestTheManualProjectOrderMayBeLongerThanOtherPreferences(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	order := strings.Repeat("prj_01ABCDEFGHJKMNPQRSTVWXYZ00,", 100) // 3000 bytes: 100 project ids
+	order := strings.Repeat("prj_01ABCDEFGHJKMNPQRSTVWXYZ00,", 500) // 15000 bytes: 500 project ids
 	resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"sidebar_sort": "manual", "sidebar_project_order": order}}, true)
 	if resp.StatusCode != 200 {
 		t.Fatalf("a long project order: %d", resp.StatusCode)
@@ -72,7 +91,7 @@ func TestTheManualProjectOrderMayBeLongerThanOtherPreferences(t *testing.T) {
 		t.Fatalf("stored: %v", got)
 	}
 	for name, body := range map[string]map[string]string{
-		"an over-long order": {"sidebar_project_order": strings.Repeat("x", 4097)},
+		"an over-long order": {"sidebar_project_order": strings.Repeat("x", 32769)},
 		"an over-long sort":  {"sidebar_sort": strings.Repeat("x", 257)},
 	} {
 		resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": body}, true)

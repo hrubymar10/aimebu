@@ -9,8 +9,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'sidebar', 'model.js'), 'utf8');
 const context = {};
 vm.createContext(context);
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { SORTS, DEFAULT_SORT, orderProjects, orderRooms, manualSequence, moveProject, placeProject, projectActivity };', context);
-const { SORTS, DEFAULT_SORT, orderProjects, orderRooms, manualSequence, moveProject, placeProject, projectActivity } = context.api;
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { SORTS, DEFAULT_SORT, orderProjects, orderRooms, manualSequence, moveProject, placeProject, projectActivity, mergeTopLevelOrder };', context);
+const { SORTS, DEFAULT_SORT, orderProjects, orderRooms, manualSequence, moveProject, placeProject, projectActivity, mergeTopLevelOrder } = context.api;
 const ids = list => Array.from(list, item => item.id ?? item);
 
 assert.deepEqual(Array.from(SORTS, ([key]) => key), ['name', 'activity', 'manual']);
@@ -60,4 +60,7 @@ const moved = Array.from(moveProject(projects, [], 'c', -1));
 assert.deepEqual(ids(orderProjects(projects, rooms, 'manual', moved)), ['b', 'c', 'a', 'd']);
 // A carried order that lists only some projects (the pins of an older version) puts them first; the rest follow in creation order.
 assert.deepEqual(ids(orderProjects(projects, rooms, 'manual', ['d', 'c'])), ['d', 'c', 'b', 'a']);
+// A large carried order drops deleted rows on edit, while known hidden and archived ids retain their saved slots.
+const stale = Array.from({ length: 1100 }, (_, i) => `gone_${i}`);
+assert.deepEqual(Array.from(mergeTopLevelOrder([...stale, 'archived', 'hidden_dm', 'a'], ['b', 'a'], new Set(['archived', 'hidden_dm', 'a', 'b']))), ['archived', 'hidden_dm', 'b', 'a']);
 console.log('sidebar order test passed');

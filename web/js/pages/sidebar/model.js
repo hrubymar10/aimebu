@@ -3,9 +3,10 @@
 //
 // Projects are ordered by the chosen sort: name, latest activity, or the person's own manual order (nothing is pinned). Rooms inside
 // a project follow the same sort, except that a project's home room always leads and "manual" leaves them in the order the server
-// lists them (only projects can be moved).
-export const SORTS = [['name', 'By name'], ['activity', 'By latest activity'], ['manual', 'Manual (drag projects)']];
+// lists them. When direct messages share the list, they use the same top-level order and can also be moved.
+export const SORTS = [['name', 'By name'], ['activity', 'By latest activity'], ['manual', 'Manual']];
 export const DEFAULT_SORT = 'manual';
+export const DEFAULT_DM_SECTION = true;
 
 const byName = (a, b) => String(a.name ?? a.title ?? '').localeCompare(String(b.name ?? b.title ?? ''), undefined, { numeric: true, sensitivity: 'base' });
 const latest = (a, b) => String(b.last_activity_at || '').localeCompare(String(a.last_activity_at || ''));
@@ -70,6 +71,35 @@ export function placeProject(projects, manual, id, targetID, after) {
   const sequence = manualSequence(projects, manual).filter(other => other !== id);
   sequence.splice(sequence.indexOf(targetID) + (after ? 1 : 0), 0, id);
   return sequence;
+}
+
+// The shared top-level order uses project ids and direct-message room ids. New chats lead a manual list; new projects retain their existing place at the end.
+export function orderTopLevel(projects, direct, rooms, sort, manual = []) {
+  const items = [...projects, ...direct];
+  if (sort === 'name') return items.sort(byName);
+  if (sort === 'activity') return items.sort((a, b) => latest({ last_activity_at: a.kind === 'dm' ? a.last_activity_at : projectActivity(a, rooms) }, { last_activity_at: b.kind === 'dm' ? b.last_activity_at : projectActivity(b, rooms) }) || byName(a, b));
+  const rank = rankOf(manual), newChats = direct.filter(room => !manual.includes(room.id)).sort(activityOrder);
+  const newChatRank = new Map(newChats.map((room, index) => [room.id, index - newChats.length]));
+  const original = new Map(items.map((item, index) => [item.id, index]));
+  return items.sort((a, b) => {
+    const position = item => newChatRank.has(item.id) ? newChatRank.get(item.id) : rank(item.id);
+    return position(a) - position(b) || original.get(a.id) - original.get(b.id);
+  });
+}
+
+// An edit covers only the rows currently shown. Keep known hidden and archived ids in place, but drop deleted rows.
+export function mergeTopLevelOrder(previous, visible, known) {
+  const shown = new Set(visible);
+  let index = 0;
+  const merged = previous.filter(id => known.has(id)).map(id => shown.has(id) ? visible[index++] : id);
+  return [...merged, ...visible.slice(index)];
+}
+
+export function placeTopLevel(sequence, id, targetID, after) {
+  if (!sequence.includes(id) || !sequence.includes(targetID) || id === targetID) return sequence;
+  const next = sequence.filter(other => other !== id);
+  next.splice(next.indexOf(targetID) + Number(after), 0, id);
+  return next;
 }
 
 // The unread badge of a room row. Only a project's home room and a direct message carry one, and each counts only its own unread messages, folded
@@ -228,6 +258,7 @@ function tailOf(project, all, archiveFilter) {
 // Every row is a view: { room, nest, chip, controls, children, tail, collapsible, collapsed, unread, mention }.
 export function treeOf(state) {
   const { projects, rooms, filter, sort, manual, collapsed, active, archiveFilter, offers } = state;
+  const splitDMs = state.splitDMs !== false;
   // The open room counts as read, unless the person marked it unread (`held`): then it shows its count and dot like any other until they leave it.
   const counted = countedActive(active, state.held);
   // While the lists are still arriving (`pending`: projects with no list yet), a project is drawn as a placeholder in its place, and the projects that
@@ -285,8 +316,9 @@ export function treeOf(state) {
     return view(room, { chip: many, nest, tail, ...extra });
   };
   const sections = [];
-  const ordered = orderProjects(live, all, sort, manual);
+  const ordered = splitDMs ? orderProjects(live, all, sort, manual) : orderTopLevel(live, direct, all, sort, manual);
   for (const [index, project] of ordered.entries()) {
+    if (project.kind === 'dm') { sections.push({ ...leafView(project, counted, many), controls: sort === 'manual' && !filtering ? { first: index === 0, last: index === ordered.length - 1 } : null }); continue; }
     if (pending.has(project.id) && !filtering) { sections.push({ placeholder: true, project }); continue; }
     const roots = orderRooms(ordinary.filter(room => room.project_id === project.id && (filtering || !displayParentID(room))), sort);
     for (const room of roots) sections.push(place(room, !filtering, room.kind === 'home' && !filtering ? { controls: { first: index === 0, last: index === ordered.length - 1 } } : {}));
@@ -304,7 +336,7 @@ export function treeOf(state) {
   }
   const text = filter.trim().toLocaleLowerCase();
   const joinable = (offers || []).filter(offer => !text || (offer.title || '').toLocaleLowerCase().includes(text));
-  return { filtering, many, sections, noMatch: filtering && !shown.length && !pending.size ? `No rooms match “${filter.trim()}”.` : '', archived: archivedShown, direct, offers: joinable, collapsible, nested, holdsActive, closedProjects: live.filter(project => !all.some(room => room.project_id === project.id && room.lifecycle === 'closed' && !room.hidden && room.kind !== 'dm')).map(project => project.id) };
+  return { filtering, many, sections, noMatch: filtering && !shown.length && !pending.size ? `No rooms match “${filter.trim()}”.` : '', archived: archivedShown, direct: splitDMs ? direct : [], offers: joinable, collapsible, nested, holdsActive, closedProjects: live.filter(project => !all.some(room => room.project_id === project.id && room.lifecycle === 'closed' && !room.hidden && room.kind !== 'dm')).map(project => project.id) };
 }
 
 // A row with nothing under it (the rooms of a tail, an archived project's rooms, a direct message). `counted` is the room that counts as read for

@@ -27,12 +27,13 @@ function Chevron({ direction }) {
 const clearMarks = () => document.querySelectorAll('.drop-before, .drop-after').forEach(node => node.classList.remove('drop-before', 'drop-after'));
 
 function dragHandlers(room, store) {
-  const same = () => { const from = store.dragging && store.projects.get(store.dragging), to = store.projects.get(room.project_id); return from && to && from.id !== to.id && store.sort.peek() === 'manual'; };
+  const target = room.kind === 'dm' ? room.id : room.project_id;
+  const same = () => store.dragging && store.dragging !== target && store.sort.peek() === 'manual' && (!store.splitDMs.peek() || (store.projects.has(store.dragging) && store.projects.has(target)));
   const after = (event, row) => event.clientY > row.getBoundingClientRect().top + row.getBoundingClientRect().height / 2;
   return {
     onDragStart: event => {
       if (store.sort.peek() !== 'manual') { event.preventDefault(); return; }
-      store.dragging = room.project_id; event.dataTransfer?.setData('text/plain', room.project_id);
+      store.dragging = target; event.dataTransfer?.setData('text/plain', target);
       if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
       event.currentTarget.classList.add('dragging');
     },
@@ -43,7 +44,7 @@ function dragHandlers(room, store) {
       if (!same()) return;
       event.preventDefault();
       const below = after(event, event.currentTarget), id = store.dragging; clearMarks(); store.dragging = null;
-      store.dropProject(id, room.project_id, below);
+      store.dropProject(id, target, below);
     },
   };
 }
@@ -59,6 +60,7 @@ function arm(event, store) {
 // The menu is a real menu: Escape or a click elsewhere closes it, the arrows
 // move between its items, and it is reachable by keyboard and touch because the button is always on the row's tab order while the row is hovered/focused.
 function ProjectMenu({ project, room, controls, manual, store, onAdd, disabled }) {
+  const id = room.kind === 'dm' ? room.id : project.id, name = room.kind === 'dm' ? room.title : project.name;
   const [open, setOpen] = useState(false), box = useRef(null);
   useEffect(() => {
     if (!open) return undefined;
@@ -76,11 +78,11 @@ function ProjectMenu({ project, room, controls, manual, store, onAdd, disabled }
     else if (event.key === 'ArrowUp' && items.length) { event.preventDefault(); items[(index - 1 + items.length) % items.length].focus(); }
   };
   return html`<span class=${open ? 'project-menu is-open' : 'project-menu'} ref=${box} onKeyDown=${keys}>
-    <button type="button" class=${manual ? 'row-btn project-move project-menu-btn project-grip' : 'row-btn project-move project-menu-btn'} title=${manual ? `${project.name} actions (drag to move)` : `${project.name} actions`} aria-label=${`${project.name} actions`} aria-haspopup="menu" aria-expanded=${String(open)} onPointerDown=${event => { if (manual && event.pointerType !== 'touch') arm(event, store); }} onClick=${() => setOpen(!open)}><span class="icon-mask icon-mask-menu" aria-hidden="true"></span></button>
-    ${open && html`<div class="project-menu-list" role="menu" aria-label=${`${project.name} actions`}>
-      <button type="button" class="row-btn project-menu-item project-menu-add" role="menuitem" disabled=${disabled} onClick=${pick(onAdd)}>New room</button>
-      ${manual && html`<button type="button" class="row-btn project-menu-item project-menu-up" role="menuitem" disabled=${controls.first} onClick=${pick(() => store.moveProject(project.id, -1))}>Move up</button>
-      <button type="button" class="row-btn project-menu-item project-menu-down" role="menuitem" disabled=${controls.last} onClick=${pick(() => store.moveProject(project.id, 1))}>Move down</button>`}
+    <button type="button" class=${manual ? 'row-btn project-move project-menu-btn project-grip' : 'row-btn project-move project-menu-btn'} title=${manual ? `${name} actions (drag to move)` : `${name} actions`} aria-label=${`${name} actions`} aria-haspopup="menu" aria-expanded=${String(open)} onPointerDown=${event => { if (manual && event.pointerType !== 'touch') arm(event, store); }} onClick=${() => setOpen(!open)}><span class="icon-mask icon-mask-menu" aria-hidden="true"></span></button>
+    ${open && html`<div class="project-menu-list" role="menu" aria-label=${`${name} actions`}>
+      ${room.kind !== 'dm' && html`<button type="button" class="row-btn project-menu-item project-menu-add" role="menuitem" disabled=${disabled} onClick=${pick(onAdd)}>New room</button>`}
+      ${manual && html`<button type="button" class="row-btn project-menu-item project-menu-up" role="menuitem" disabled=${controls.first} onClick=${pick(() => store.moveProject(id, -1))}>Move up</button>
+      <button type="button" class="row-btn project-menu-item project-menu-down" role="menuitem" disabled=${controls.last} onClick=${pick(() => store.moveProject(id, 1))}>Move down</button>`}
     </div>`}</span>`;
 }
 
@@ -99,7 +101,7 @@ export async function newRoomDialog(store, room) {
 function Row({ view, store, ctx, preview, onToggle }) {
   const { room } = view, project = store.projects.get(room.project_id), [reopening, setReopening] = useState(false);
   const archivedProject = !!project?.archived_at, projectName = project?.name || '';
-  const controls = room.kind === 'home' && project && view.controls ? view.controls : null, manual = ctx.sort === 'manual';
+  const controls = ((room.kind === 'home' && project) || (room.kind === 'dm' && !ctx.splitDMs)) && view.controls ? view.controls : null, manual = ctx.sort === 'manual';
   const affected = store.health.get(room.id) || [], quiet = roomSilenced(room),
     attention = room.kind === 'home' ? ctx.projectAttention.get(room.project_id) || 0 : room.attention_count || 0,
     members = room.member_count || 0;
@@ -205,9 +207,9 @@ function FilterBox({ store, button }) {
 
 export function SidebarList({ store, projectButton }) {
   store.version.value;
-  const shown = store.shown.value, sort = store.sort.value, active = store.active.value, filter = store.filter.value, manual = store.manual.value, held = store.held.value;
+  const shown = store.shown.value, sort = store.sort.value, splitDMs = store.splitDMs.value, active = store.active.value, filter = store.filter.value, manual = store.manual.value, held = store.held.value;
   const counted = countedActive(active, held);
-  const build = () => treeOf({ projects: store.projects, rooms: store.rooms, filter, sort, manual, collapsed: store.collapsedRooms, active, held, archiveFilter: store.archiveFilter, offers: store.joinable,
+  const build = () => treeOf({ projects: store.projects, rooms: store.rooms, filter, sort, manual, splitDMs, collapsed: store.collapsedRooms, active, held, archiveFilter: store.archiveFilter, offers: store.joinable,
     pending: store.pending, provisional: store.holdFolds, seen: store.seenRooms, expected: store.focusRoom() });
   if (shown) store.revealActive(active);
   let tree = shown ? build() : null;
@@ -231,7 +233,7 @@ export function SidebarList({ store, projectButton }) {
     if (!room || room.kind === 'dm' || !room.attention_count) continue;
     projectAttention.set(room.project_id, (projectAttention.get(room.project_id) || 0) + room.attention_count);
   }
-  const ctx = { sort, active, counted, previewAll: loadPreviewAll(), filtering: !!tree?.filtering, projectAttention, statusCounts: store.projectStatus };
+  const ctx = { sort, splitDMs, active, counted, previewAll: loadPreviewAll(), filtering: !!tree?.filtering, projectAttention, statusCounts: store.projectStatus };
   useLayoutEffect(() => {
     if (!tree) return;
     store.collapsible.value = tree.collapsible;
@@ -245,6 +247,6 @@ export function SidebarList({ store, projectButton }) {
     ${tree.sections.map(section => section.placeholder ? html`<${Placeholder} key=${`placeholder:${section.project.id}`} project=${section.project} preview=${ctx.previewAll} />` : section.tailOnly ? html`<${Tail} key=${`${section.node.kind}:${section.node.project.id}`} node=${section.node} store=${store} ctx=${ctx} />` : html`<${Group} key=${section.room.id} view=${section} store=${store} ctx=${ctx} />`)}
     ${tree.noMatch && html`<p class="rooms-empty">${tree.noMatch}</p>`}
     ${tree.archived.length > 0 && html`<${Fold} id="archived-projects" className="archived-projects" open=${tree.filtering ? true : !!store.folds.get('archived-projects')} store=${store} summary=${`Archived projects (${tree.archived.length})`} heading>${tree.archived.map(({ project, rooms }) => html`<${ArchivedProject} key=${project.id} project=${project} rooms=${rooms} store=${store} ctx=${ctx} filtering=${tree.filtering} />`)}<//>`}
-    <div class="direct-rooms"><h3>Direct messages</h3>${store.chatsFailed && html`<${ChatsError} store=${store} />`}${tree.direct.map(room => html`<${Group} key=${room.id} view=${leafView(room, counted, tree.many)} store=${store} ctx=${ctx} />`)}
-      ${tree.offers.length > 0 && html`<${Fold} id="offers" className="agent-chat-offers" open=${offersOpen} store=${store} summary=${`Agent chats you can join (${tree.offers.length})`}>${tree.offers.map(offer => html`<${Offer} key=${offer.id} offer=${offer} store=${store} />`)}<//>`}</div>`;
+    ${(splitDMs || store.chatsFailed || tree.offers.length > 0) && html`<div class=${splitDMs ? 'direct-rooms' : 'direct-rooms direct-rooms-mixed'}>${splitDMs && html`<h3>Direct messages</h3>`}${store.chatsFailed && html`<${ChatsError} store=${store} />`}${tree.direct.map(room => html`<${Group} key=${room.id} view=${leafView(room, counted, tree.many)} store=${store} ctx=${ctx} />`)}
+      ${tree.offers.length > 0 && html`<${Fold} id="offers" className="agent-chat-offers" open=${offersOpen} store=${store} summary=${`Agent chats you can join (${tree.offers.length})`}>${tree.offers.map(offer => html`<${Offer} key=${offer.id} offer=${offer} store=${store} />`)}<//>`}</div>`}`;
 }

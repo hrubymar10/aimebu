@@ -16,7 +16,7 @@ const { loadPreferences, savePreference, PREFERENCE_KEYS, PREFERENCE_LIMITS, set
 
 (async () => {
   assert.ok('sidebar_sort' in PREFERENCE_KEYS && 'sidebar_project_order' in PREFERENCE_KEYS);
-  assert.equal(PREFERENCE_LIMITS.sidebar_project_order, 4096);
+  assert.equal(PREFERENCE_LIMITS.sidebar_project_order, 32768);
   // Nothing is sent before sign-in, nor for a name the server does not know.
   const sent = [];
   const gates = [];
@@ -90,5 +90,38 @@ const { loadPreferences, savePreference, PREFERENCE_KEYS, PREFERENCE_LIMITS, set
   wanted = false; sent[0].done(); await out; await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(sent.length, 1, 'a queued save its caller no longer wants is not sent');
   await dropped;
+  // A failed save keeps the newer local order across sign-in and retries it before applying the older server copy.
+  setSession('user4');
+  const cache = new Map();
+  const storage = { getItem: key => cache.has(key) ? cache.get(key) : null, setItem: (key, value) => cache.set(key, value), removeItem: key => cache.delete(key) };
+  const orderKey = PREFERENCE_KEYS.sidebar_project_order('user4');
+  storage.setItem(orderKey, '["new","old"]');
+  await loadPreferences('user4', { send: async () => ({ preferences: { sidebar_project_order: '["old","new"]' } }), storage });
+  storage.setItem(orderKey, '["new","old"]');
+  await savePreference('sidebar_project_order', '["new","old"]', { send: async () => { throw new Error('offline'); }, storage });
+  assert.equal(storage.getItem('aimebu2.ui.pending.sidebar_project_order.user4'), '["new","old"]');
+  const stale = async (url, options) => options ? Promise.reject(new Error('offline')) : { preferences: { sidebar_project_order: '["old","new"]' } };
+  await loadPreferences('user4', { send: stale, storage });
+  assert.equal(storage.getItem(orderKey), '["new","old"]', 'a failed retry does not overwrite the local move');
+  const retried = [];
+  const fresh = async (url, options) => { if (options) retried.push(options.body.preferences); return { preferences: { sidebar_project_order: '["old","new"]' } }; };
+  const loaded = await loadPreferences('user4', { send: fresh, storage });
+  assert.deepEqual(JSON.parse(JSON.stringify(retried)), [{ sidebar_project_order: '["new","old"]' }]);
+  assert.equal(loaded.sidebar_project_order, '["new","old"]');
+  assert.equal(storage.getItem('aimebu2.ui.pending.sidebar_project_order.user4'), null);
+  // Choosing the default sound removes its cache key; a failed save must still retry that explicit value.
+  const soundKey = PREFERENCE_KEYS.inbox_sound('user4');
+  storage.removeItem(soundKey);
+  await savePreference('inbox_sound', 'builtin:chime', { send: async () => { throw new Error('offline'); }, storage });
+  assert.equal(storage.getItem('aimebu2.ui.pending.inbox_sound.user4'), 'builtin:chime');
+  const soundCalls = [];
+  const soundSend = async (url, options) => {
+    if (options) { soundCalls.push(options.body.preferences); return { preferences: {} }; }
+    return { preferences: { inbox_sound: 'custom:old', sidebar_project_order: '["new","old"]' } };
+  };
+  const sounds = await loadPreferences('user4', { send: soundSend, storage });
+  assert.deepEqual(JSON.parse(JSON.stringify(soundCalls)), [{ inbox_sound: 'builtin:chime' }]);
+  assert.equal(sounds.inbox_sound, 'builtin:chime');
+  assert.equal(storage.getItem(soundKey), 'builtin:chime');
   console.log('preferences test passed');
 })().catch(error => { console.error(error); process.exit(1); });

@@ -2,7 +2,7 @@ import { batch, signal } from '../../ui.js';
 import { request, currentUser } from '../../api.js';
 import { savePreference } from '../../preferences.js';
 import { noticeDialog } from '../../dialogs.js';
-import { AGENT_CHAT_PROJECT, DEFAULT_SORT, ReadMarker, SORTS, memoProjectStatusCounts, moveProject, orderProjects, placeProject } from './model.js';
+import { AGENT_CHAT_PROJECT, DEFAULT_SORT, DEFAULT_DM_SECTION, ReadMarker, SORTS, memoProjectStatusCounts, mergeTopLevelOrder, orderProjects, orderTopLevel, placeTopLevel } from './model.js';
 
 const collapsedKey = 'aimebu2.rooms.collapsed';
 // The roots this browser has already shown with children. A root is folded the first time it is seen (a project starts collapsed), after which
@@ -10,12 +10,13 @@ const collapsedKey = 'aimebu2.rooms.collapsed';
 const seenKey = 'aimebu2.rooms.seen';
 // The sort and the manual project order are the person's own preferences (they follow them across devices); the browser keeps a cache under these
 // keys, filled from the server at sign-in (see preferences.js).
-const sortKey = () => `aimebu2.ui.sidebar_sort.${currentUser}`, orderKey = () => `aimebu2.ui.sidebar_project_order.${currentUser}`;
+const sortKey = () => `aimebu2.ui.sidebar_sort.${currentUser}`, orderKey = () => `aimebu2.ui.sidebar_project_order.${currentUser}`, splitKey = () => `aimebu2.ui.sidebar_dm_section.${currentUser}`;
 // Whether every room row shows its last message ('1'), or only the room that is open does (the default).
 const previewKey = () => `aimebu2.ui.sidebar_preview.${currentUser}`;
 export const loadPreviewAll = () => { try { return localStorage.getItem(previewKey()) === '1'; } catch { return false; } };
 function loadSort() { try { const value = localStorage.getItem(sortKey()); return SORTS.some(([key]) => key === value) ? value : DEFAULT_SORT; } catch { return DEFAULT_SORT; } }
 function loadManual() { try { const list = JSON.parse(localStorage.getItem(orderKey()) || '[]'); return Array.isArray(list) ? list.filter(id => typeof id === 'string') : []; } catch { return []; } }
+function loadSplitDMs() { try { return localStorage.getItem(splitKey()) !== '0'; } catch { return DEFAULT_DM_SECTION; } }
 function loadSeen() { try { const list = JSON.parse(localStorage.getItem(seenKey) || '[]'); return new Set(Array.isArray(list) ? list.filter(id => typeof id === 'string') : []); } catch { return new Set(); } }
 function loadCollapsed() { try { const list = JSON.parse(localStorage.getItem(collapsedKey) || '[]'); return new Set(Array.isArray(list) ? list.filter(id => typeof id === 'string') : []); } catch { return new Set(); } }
 
@@ -31,7 +32,7 @@ export class SidebarStore {
     this.projectStatus = new Map(); this.statusTimers = new Map();
     this.version = signal(0);
     this.shown = signal(false); this.collapsible = signal(new Set()); this.seenHealth = new Set();
-    this.filter = signal(''); this.sort = signal(DEFAULT_SORT); this.manual = signal([]); this.active = signal('');
+    this.filter = signal(''); this.sort = signal(DEFAULT_SORT); this.manual = signal([]); this.splitDMs = signal(DEFAULT_DM_SECTION); this.active = signal('');
     // The open room the person marked unread: it is not marked read again, and it shows its count, until they leave it or mark it read.
     this.held = signal('');
     this.collapsedRooms = loadCollapsed(); this.seenRooms = loadSeen(); this.revealedFor = '';
@@ -155,7 +156,7 @@ export class SidebarStore {
     const generation = this.generation;
     let projects, chats = null, chatsTicket = 0;
     // The order first: the streamed list is drawn in it from the start.
-    batch(() => { this.sort.value = loadSort(); this.manual.value = loadManual(); });
+    batch(() => { this.sort.value = loadSort(); this.manual.value = loadManual(); this.splitDMs.value = loadSplitDMs(); });
     const streaming = this.sort.peek() !== 'activity';
     try {
       // The chats between agents belong to no project, so they come from their own list (a failure there leaves the project rooms usable).
@@ -390,14 +391,40 @@ export class SidebarStore {
     return savePreference(name, value, { live: () => this.owns(generation) && this.saves.get(name) === ticket });
   }
 
-  setManual(order) { this.manual.value = order; try { localStorage.setItem(orderKey(), JSON.stringify(order)); } catch { /* private mode */ } this.persist('sidebar_project_order', JSON.stringify(order)); }
-  moveProject(id, delta) { this.setManual(moveProject([...this.projects.values()], this.manual.peek(), id, delta)); }
-  dropProject(id, targetID, after) { this.setManual(placeProject([...this.projects.values()], this.manual.peek(), id, targetID, after)); }
+  setManual(order) {
+    const next = mergeTopLevelOrder(this.manual.peek(), order, this.knownTopLevel());
+    this.manual.value = next;
+    try { localStorage.setItem(orderKey(), JSON.stringify(next)); } catch { /* private mode */ }
+    this.persist('sidebar_project_order', JSON.stringify(next));
+  }
+  knownTopLevel() {
+    return new Set([...this.projects.keys(), ...[...this.rooms.values()].filter(room => room.kind === 'dm' && room.lifecycle !== 'closed').map(room => room.id)]);
+  }
+  topLevel() {
+    const projects = [...this.projects.values()], rooms = [...this.rooms.values()];
+    return (this.splitDMs.peek() ? orderProjects(projects, rooms, 'manual', this.manual.peek())
+      : orderTopLevel(projects.filter(project => !project.archived_at), rooms.filter(room => room.kind === 'dm' && !room.hidden && room.lifecycle !== 'closed' && !this.projects.get(room.project_id)?.archived_at), rooms, 'manual', this.manual.peek())).map(item => item.id);
+  }
+  moveProject(id, delta) {
+    const sequence = this.topLevel(), target = sequence[sequence.indexOf(id) + delta];
+    if (target) this.setManual(placeTopLevel(sequence, id, target, delta > 0));
+  }
+  dropProject(id, targetID, after) {
+    this.setManual(placeTopLevel(this.topLevel(), id, targetID, after));
+  }
+
+  setSplitDMs(value) {
+    this.splitDMs.value = !!value;
+    try { localStorage.setItem(splitKey(), value ? '1' : '0'); } catch { /* private mode */ }
+    this.persist('sidebar_dm_section', value ? '1' : '0');
+  }
 
   setSort(sort) {
     if (!SORTS.some(([key]) => key === sort)) return;
     // Manual keeps the order the list shows now, so choosing it after another sort starts from what the person sees.
-    if (sort === 'manual' && this.sort.peek() !== 'manual') this.manual.value = orderProjects([...this.projects.values()], [...this.rooms.values()], this.sort.peek(), this.manual.peek()).map(project => project.id);
+    if (sort === 'manual' && this.sort.peek() !== 'manual') this.manual.value = mergeTopLevelOrder(this.manual.peek(), (this.splitDMs.peek()
+      ? orderProjects([...this.projects.values()], [...this.rooms.values()], this.sort.peek(), this.manual.peek())
+      : orderTopLevel([...this.projects.values()].filter(project => !project.archived_at), [...this.rooms.values()].filter(room => room.kind === 'dm' && !room.hidden && room.lifecycle !== 'closed' && !this.projects.get(room.project_id)?.archived_at), [...this.rooms.values()], this.sort.peek(), this.manual.peek())).map(item => item.id), this.knownTopLevel());
     this.sort.value = sort;
     try { localStorage.setItem(sortKey(), sort); if (sort === 'manual') localStorage.setItem(orderKey(), JSON.stringify(this.manual.peek())); } catch { /* private mode */ }
     this.persist('sidebar_sort', sort); if (sort === 'manual') this.persist('sidebar_project_order', JSON.stringify(this.manual.peek()));
