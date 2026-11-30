@@ -575,7 +575,10 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 	var absent []absentMention
 	addressed := false
 	judged := map[string]bool{}
+	absentMatched := map[string]bool{}
 	for _, token := range proseMentions(body) {
+		// A token may also be a person's login. Only a found agent claims it;
+		// an absent agent leaves it for the person scan below.
 		if groupTag(token) != "" {
 			continue
 		}
@@ -590,15 +593,16 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 		if err != nil {
 			return "", "", err
 		}
-		judged[token] = true
 		var member bool
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL)`, roomID, id).Scan(&member); err != nil {
 			return "", "", err
 		}
 		if member {
+			judged[token] = true
 			addressed = true
 			continue
 		}
+		absentMatched[token] = true
 		absent = append(absent, absentMention{token, id})
 	}
 	// The person and unresolved-ID scan reads the spans, so it can exempt an
@@ -649,7 +653,11 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 				return err
 			}
 			if !found {
-				unresolved = append(unresolved, "@"+token)
+				// A project agent already claimed this token by slug or ID.
+				// Its absent-room guidance runs after the person scan.
+				if !absentMatched[token] {
+					unresolved = append(unresolved, "@"+token)
+				}
 				return nil
 			}
 			if addressable[strings.ToLower(userID)] {
@@ -671,21 +679,33 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 					continue
 				}
 				var known int
-				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM user WHERE lower(id)=?)`, token).Scan(&known); err != nil {
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM user u JOIN membership mb ON mb.project_id=? AND mb.user_id=u.id WHERE lower(u.id)=?)`, projectID, token).Scan(&known); err != nil {
 					return "", "", err
 				}
-				if known == 0 {
-					inRole, err := roomRoleKey(token)
-					if err != nil {
-						return "", "", err
-					}
-					if inRole {
-						addressed = true
-						continue
-					}
-					if err := fallThrough(token); err != nil {
-						return "", "", err
-					}
+				if known != 0 {
+					outsidePeople = append(outsidePeople, token)
+					continue
+				}
+				// A user from another project is a known entity, but is not
+				// addressable here. Treat its ID like its login: plain text.
+				// A stored ID still takes precedence over a same-named role.
+				var foreign int
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM user WHERE lower(id)=?)`, token).Scan(&foreign); err != nil {
+					return "", "", err
+				}
+				if foreign != 0 {
+					continue
+				}
+				inRole, err := roomRoleKey(token)
+				if err != nil {
+					return "", "", err
+				}
+				if inRole {
+					addressed = true
+					continue
+				}
+				if err := fallThrough(token); err != nil {
+					return "", "", err
 				}
 			case strings.HasPrefix(token, "agt_"):
 				var known int
@@ -778,7 +798,7 @@ func (tx *Tx) missedAnswerMention(roomID, projectID, authorID, body string) (mis
 		return miss, warning, nil
 	}
 	absent = unshared
-	if addressed {
+	if addressed || personAddressed {
 		return "", fmt.Sprintf("@%s is outside the target room and was not notified", absent[0].token), nil
 	}
 	missing := absent[0]

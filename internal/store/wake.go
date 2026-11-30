@@ -564,8 +564,11 @@ func ignoredMentions(body string) []MentionTrace {
 	}
 	seen := map[string]bool{}
 	out := []MentionTrace{}
-	for _, match := range mentionPattern.FindAllStringSubmatch(body, -1) {
-		name := strings.TrimRight(strings.ToLower(match[1]), "-_")
+	for _, match := range mentionPattern.FindAllStringSubmatchIndex(body, -1) {
+		if !mentionStartsToken(body, match[0]) {
+			continue
+		}
+		name := strings.TrimRight(strings.ToLower(body[match[2]:match[3]]), "-_")
 		if live[name] || seen[name] {
 			continue
 		}
@@ -778,8 +781,11 @@ func groupTag(token string) string {
 func proseMentions(body string) []string {
 	seen := map[string]bool{}
 	var mentions []string
-	for _, match := range mentionPattern.FindAllStringSubmatch(liveProse(body), -1) {
-		name := strings.TrimRight(strings.ToLower(match[1]), "-_")
+	for _, span := range proseMentionSpans(body) {
+		if !mentionStartsToken(body, span.Start) {
+			continue
+		}
+		name := span.Token
 		if !seen[name] {
 			seen[name] = true
 			mentions = append(mentions, name)

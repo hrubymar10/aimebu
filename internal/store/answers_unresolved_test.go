@@ -33,9 +33,8 @@ func TestUnresolvedIDMentionHoldsTheAnswer(t *testing.T) {
 	}
 }
 
-// A known id that is simply not addressable here is not a typo: a disabled
-// member's id and another project's agent id are left alone.
-func TestKnownEntityMentionsAreNotRejected(t *testing.T) {
+// A known person outside the room follows the same rule when named by ID.
+func TestKnownPersonIDOutsideRoomIsHeld(t *testing.T) {
 	s, f := answerFixture(t, false)
 	ctx := context.Background()
 	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at,disabled_at) VALUES ('usr_ghost','ghost','hash','{}','now','now')`); err != nil {
@@ -58,9 +57,52 @@ func TestKnownEntityMentionsAreNotRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		miss, warning, err := tx.missedAnswerMention(f.room.ID, f.project.ID, f.agent.ID, "@"+foreign.ID)
+		if miss != "" || warning != "" {
+			t.Errorf("known foreign agent ID should pass: miss=%q warning=%q", miss, warning)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"@usr_ghost is away, @%s works elsewhere"}]}`, f.room.ID, foreign.ID)
 	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
-	if err != nil || receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
+	if err != nil || receipt.Result != "held" || !strings.Contains(receipt.Error, "@usr_ghost names a person who cannot read this room") {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+}
+
+// A person from another project is known to the server but is not a person
+// this project can address. Its ID and login must have the same outcome.
+func TestForeignPersonIDAndLoginArePlainText(t *testing.T) {
+	for _, mention := range []string{"@usr_foreign", "@foreign"} {
+		t.Run(mention, func(t *testing.T) {
+			s, f := answerFixture(t, false)
+			if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at,disabled_at) VALUES ('usr_foreign','foreign','hash','{}','now',NULL)`); err != nil {
+				t.Fatal(err)
+			}
+			raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":%q}]}`, f.room.ID, mention+" has no membership here")
+			receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+			if err != nil || receipt.Result != "committed" || len(receipt.Warnings) != 0 {
+				t.Fatalf("receipt=%+v err=%v", receipt, err)
+			}
+		})
+	}
+}
+
+func TestPresentPersonLoginSharedWithAbsentAgent(t *testing.T) {
+	s, f := answerFixture(t, false)
+	peer, err := s.CreateAgent(context.Background(), Agent{Slug: "alias", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-alias", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET slug='owner' WHERE id=?`, peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"@owner please look"}]}`, f.room.ID)
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+	if err != nil || receipt.Result != "committed" || len(receipt.Warnings) != 1 || !strings.Contains(receipt.Warnings[0], "@owner is outside the target room") {
 		t.Fatalf("receipt=%+v err=%v", receipt, err)
 	}
 }
@@ -133,6 +175,15 @@ func TestOutsidePersonMentionFollowsTheAbsentAgentRule(t *testing.T) {
 		raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"@owner done; @ghost helped"}]}`, f.room.ID)
 		receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
 		if err != nil || receipt.Result != "committed" || len(receipt.Warnings) != 1 || !strings.Contains(receipt.Warnings[0], "@ghost is outside the target room") {
+			t.Fatalf("receipt=%+v err=%v", receipt, err)
+		}
+	})
+	t.Run("known ID warns beside a present addressee", func(t *testing.T) {
+		s, f := answerFixture(t, false)
+		seedGhost(t, s, f.project.ID)
+		raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"@owner done; @usr_ghost helped"}]}`, f.room.ID)
+		receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+		if err != nil || receipt.Result != "committed" || len(receipt.Warnings) != 1 || !strings.Contains(receipt.Warnings[0], "@usr_ghost is outside the target room") {
 			t.Fatalf("receipt=%+v err=%v", receipt, err)
 		}
 	})

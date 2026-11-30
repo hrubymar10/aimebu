@@ -99,6 +99,18 @@ func TestMissedAgentMentionHoldsWholeAnswerAndWakesAuthor(t *testing.T) {
 	}
 }
 
+func TestRoleHitKeepsAbsentAgentWarning(t *testing.T) {
+	s, f := answerFixture(t, false)
+	if _, err := s.CreateAgent(context.Background(), Agent{Slug: "peer", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-peer", CreatedBy: "usr_test"}); err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"@worker done; @peer should see this"}]}`, f.room.ID)
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+	if err != nil || receipt.Result != "committed" || len(receipt.Warnings) != 1 || !strings.Contains(receipt.Warnings[0], "@peer is outside the target room") {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+}
+
 func TestMissedMentionForwardsOneMessageThroughSharedRoutingRoom(t *testing.T) {
 	s, f := answerFixture(t, false)
 	ctx := context.Background()
@@ -247,6 +259,35 @@ func TestMixedAgentMentionsCommitWithWarning(t *testing.T) {
 	messages, err := s.ListMessagesAfter(ctx, f.room.ID, 0)
 	if err != nil || len(messages) != 2 || messages[1].AuthorKind != "agent" {
 		t.Fatalf("committed message: %+v %v", messages, err)
+	}
+}
+
+func TestAbsentPrefixedAgentSlugKeepsAbsentAgentRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		result     string
+	}{
+		{"sole mention", "@agt_bot please review", "held"},
+		{"beside present addressee", "@owner done; @agt_bot helped", "committed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := answerFixture(t, false)
+			if _, err := s.CreateAgent(context.Background(), Agent{Slug: "agt_bot", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-bot", CreatedBy: "usr_test"}); err != nil {
+				t.Fatal(err)
+			}
+			raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":%q}]}`, f.room.ID, tc.body)
+			receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+			if err != nil || receipt.Result != tc.result {
+				t.Fatalf("receipt=%+v err=%v", receipt, err)
+			}
+			if tc.result == "held" {
+				if !strings.Contains(receipt.Error, "@agt_bot refers to agent") || !strings.Contains(receipt.Error, "dm_agent or retry with force:true") {
+					t.Fatalf("absent-agent guidance: %+v", receipt)
+				}
+			} else if len(receipt.Warnings) != 1 || !strings.Contains(receipt.Warnings[0], "@agt_bot is outside the target room") {
+				t.Fatalf("absent-agent warning: %+v", receipt)
+			}
+		})
 	}
 }
 

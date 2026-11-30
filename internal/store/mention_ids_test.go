@@ -825,3 +825,21 @@ func TestPersonMentionSkipsEmailDomains(t *testing.T) {
 		t.Fatalf("the mention was not stored by ID: %q", stored)
 	}
 }
+
+func TestPersonMentionPunctuationAndCaseStorage(t *testing.T) {
+	s, _ := testStore(t, Options{})
+	mentionSeed(t, s)
+	room := mentionRoom(t, s, "task", "punctuation")
+	for _, tc := range []struct{ body, want string }{
+		{"@pia,", "@usr_pia,"},
+		{"(@Pia)", "(@usr_pia)"},
+		{"é@pia", "é@pia"},
+		{"@épia", "@épia"},
+		{"a@pia", "a@pia"},
+	} {
+		message := mentionPersonMessage(t, s, room.ID, tc.body)
+		if got := storedBody(t, s, message.ID); got != tc.want {
+			t.Errorf("%q stored as %q, want %q", tc.body, got, tc.want)
+		}
+	}
+}

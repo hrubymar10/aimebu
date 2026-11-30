@@ -59,6 +59,11 @@ func TestResolverGoldenTargets(t *testing.T) {
 	}{
 		{"@ada hi", nil, map[string]string{"agt_ada": "mention"}},
 		{"@ADA hi", nil, map[string]string{"agt_ada": "mention"}},
+		{"@ada,", nil, map[string]string{"agt_ada": "mention"}},
+		{"(@ada)", nil, map[string]string{"agt_ada": "mention"}},
+		{"a@ada", nil, map[string]string{}},
+		{"é@ada", nil, map[string]string{}},
+		{"@éada", nil, map[string]string{}},
 		{"@ada- hi", nil, map[string]string{"agt_ada": "mention"}},
 		{"@ada_ hi", nil, map[string]string{"agt_ada": "mention"}},
 		{"@agt_ada full", nil, map[string]string{"agt_ada": "mention"}},
@@ -253,6 +258,14 @@ func TestIgnoredMentionsOnlyReportTokensThatWouldHaveReachedSomeone(t *testing.T
 	}
 	if reviewer.Outcome != "ignored" || len(reviewer.WouldReach) != 1 || reviewer.WouldReach[0].ID != "agt_bob1" {
 		t.Errorf("an escaped role mention should say who it would have reached: %+v", reviewer)
+	}
+}
+
+func TestEmailDomainDoesNotAppearAsIgnoredMention(t *testing.T) {
+	t.Parallel()
+	targets, traces := traceFor(t, "user@ada")
+	if len(targets) != 0 || len(traces) != 0 {
+		t.Fatalf("email domain was treated as a mention: targets=%v traces=%v", targets, traces)
 	}
 }
 
