@@ -255,7 +255,12 @@ exclusive hold. Plain `flock /tmp/aimebu-test.lock <command>`
 and the test-lock script of an older checkout still work: both hold the lock
 file exclusively, so they exclude every slot and every exclusive run, and
 the other way round; a plain flock just stays unfair and shows an unknown
-holder. Tickets are owned by a flock, not a pid, so the queue works across PID namespaces and containers on a shared `/tmp`.
+holder. macOS has no `flock(1)`: there the script takes the same `flock(2)`
+locks through python3 (`fcntl.flock`), so the queue, the fairness, the slot
+count and the stale-lock rule behave exactly as with the real command, and
+with neither `flock` nor a working `python3` on PATH it fails fast with a
+message instead of looping.
+Tickets are owned by a flock, not a pid, so the queue works across PID namespaces and containers on a shared `/tmp`.
 A release gate (the squashed-tip `make gate`) may set `AIMEBU_TEST_LOCK_PRIORITY=1`: it then queues ahead of every normal waiter, though never ahead of the holders that already run, priority callers stay first come first served among themselves, and the wait line reads "(position N, priority lane, held by …)". Normal test runs must not set it; a priority lane everyone uses is no lane.
 Quiet hours: `AIMEBU_TEST_LOCK_QUIET='22:00-09:00;Mon-Fri 09:00-18:00/4'`
 is a semicolon-separated list of `[days ]HH:MM-HH:MM[/cores]` schedules.

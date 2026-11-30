@@ -86,7 +86,12 @@ once in its `test-full` lane; its UI lane contains only `test-ui`.
 Plain `flock /tmp/aimebu-test.lock <command>` still works, on the same lock,
 and so does the test-lock script of an older checkout: both hold the lock
 file exclusively, so they exclude every slot and every exclusive run, and
-the other way round — but a plain flock is not fair and shows nothing. Run
+the other way round — but a plain flock is not fair and shows nothing.
+macOS has no `flock(1)`; there the script takes the same `flock(2)` locks
+through python3 (`fcntl.flock`), so the queue, the fairness, the slot count
+and the stale-lock rule behave exactly as with the real command, and with
+neither `flock` nor a working `python3` on PATH it fails fast with a message
+instead of looping. Run
 anything under `scripts/test-lock.sh` that may queue or take minutes through
 the agent's run_command tool, not inside one turn. A quick build, vet, gofmt
 and the guard regex need no lock. Use an

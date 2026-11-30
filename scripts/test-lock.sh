@@ -31,7 +31,12 @@
 #   - a waiter that has waited AIMEBU_TEST_LOCK_WARN seconds (default 600) is told once, on stderr, to take long waits through the aimebu
 #     run_command tool, which wakes the agent when the command ends, instead of waiting inside a turn;
 #   - the exclusive holder writes a small metadata file (its command line and start time) next to the tickets and keeps a flock on it while it
-#     runs, so a metadata file nobody holds (a crashed holder, or a plain-flock holder after it) is not believed.
+#     runs, so a metadata file nobody holds (a crashed holder, or a plain-flock holder after it) is not believed;
+#   - macOS has no flock(1). Where the command is missing, the same locks go through python3's fcntl.flock (the same flock(2) syscalls, and
+#     macOS, Linux and CI runners all ship a working python3): the same file, the same kernel locks, so the fairness, the slot count, the
+#     stale-ticket rule and the plain-flock compatibility behave exactly as with the real command. With no usable interpreter on PATH the
+#     script fails fast with a message instead of looping forever on "flock: command not found". AIMEBU_TEST_LOCK_NO_FLOCK=1 forces the
+#     fallback even where flock exists (test-only, like AIMEBU_TEST_LOCK_NOW).
 #
 # The queue directory is world-writable and sticky like /tmp, so callers running as different users can share it.
 # usage: scripts/test-lock.sh [--exclusive] <command> [args...]
@@ -67,6 +72,85 @@ esac
 	echo "test-lock: AIMEBU_TEST_LOCK_SLOTS must be 1 or more, not '$SLOTS'" >&2
 	exit 2
 }
+# The lock mechanism: flock(1) where it exists (Linux, busybox). macOS ships no flock(1), so there the same flock(2) locks go through
+# python3's fcntl, which keeps every rule above unchanged (same kernel locks on the same files). With no usable interpreter on PATH the script
+# fails fast, before it creates anything, instead of running unlocked or looping on "flock: command not found". AIMEBU_TEST_LOCK_NO_FLOCK=1
+# forces the fallback where flock exists (test-only, like AIMEBU_TEST_LOCK_NOW).
+if [ "${AIMEBU_TEST_LOCK_NO_FLOCK:-}" = 1 ] || ! command -v flock >/dev/null 2>&1; then
+	# The probe must answer within a few seconds, without stdin, and prove fcntl really works: /usr/bin/python3 on macOS is a shim that may sit
+	# on a Command Line Tools install dialog instead of running, and a fake or alternate interpreter may exit 0 for any arguments. A hung,
+	# failing, or fcntl-less python3 counts as no python3 and takes the fail-fast path below. timeout/gtimeout bounds the probe where they
+	# exist; the background-and-kill fallback bounds it everywhere else (macOS has neither). A proof file only the working interpreter writes
+	# separates "a python3 answered" from "something on PATH exited 0".
+	_probe() {
+		_pf=${TMPDIR:-/tmp}/.test-lock-probe.$$.ok
+		rm -f "$_pf"
+		if command -v timeout >/dev/null 2>&1; then
+			timeout 5 python3 -c "import fcntl; open('${_pf}', 'w').write('ok')" </dev/null >/dev/null 2>&1
+		elif command -v gtimeout >/dev/null 2>&1; then
+			gtimeout 5 python3 -c "import fcntl; open('${_pf}', 'w').write('ok')" </dev/null >/dev/null 2>&1
+		else
+			python3 -c "import fcntl; open('${_pf}', 'w').write('ok')" </dev/null >/dev/null 2>&1 &
+			_p=$!
+			# The watchdog's stdio goes to /dev/null: killing the subshell below leaves its `sleep 5` running, and a sleep that still held the
+			# caller's stdout and stderr would keep a pipe reader waiting for up to five seconds.
+			( sleep 5; kill -9 "$_p" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+			_k=$!
+			wait "$_p" 2>/dev/null
+			kill "$_k" 2>/dev/null
+			wait "$_k" 2>/dev/null
+		fi
+		[ "$(cat "$_pf" 2>/dev/null)" = ok ]
+		_r=$?
+		rm -f "$_pf"
+		return $_r
+	}
+	if ! command -v python3 >/dev/null 2>&1 || ! _probe; then
+		echo "test-lock: no lock mechanism: neither flock(1) nor a working python3 is on PATH; install one of them and retry (on macOS: 'brew install flock', or install the Xcode command line tools with 'xcode-select --install' for python3)" >&2
+		exit 2
+	fi
+	flock() {
+		# The forms this script uses, through the same fcntl.flock syscalls the real command would make: flock [-s] [-n|-u] FD holds (or tests,
+		# or drops) the lock on an inherited descriptor, and flock -n FILE COMMAND runs COMMAND under a non-blocking exclusive lock on FILE.
+		_fl=
+		while :; do
+			case $1 in
+			-[nsu]) _fl="$_fl${1#-}"; shift ;;
+			-*) echo "test-lock: the python3 fallback supports only flock [-s] [-n|-u] FD and flock -n FILE COMMAND, not '$1'" >&2; return 2 ;;
+			*) break ;;
+			esac
+		done
+		case $# in
+		1)
+			python3 -c '
+import fcntl, sys
+flags, fd = sys.argv[1], int(sys.argv[2])
+if "u" in flags:
+	fcntl.flock(fd, fcntl.LOCK_UN)
+	sys.exit(0)
+op = (fcntl.LOCK_SH if "s" in flags else fcntl.LOCK_EX) | (fcntl.LOCK_NB if "n" in flags else 0)
+try:
+	fcntl.flock(fd, op)
+except OSError:
+	sys.exit(1)
+' "$_fl" "$1" ;;
+		*)
+			case $_fl in n) ;; *) echo "test-lock: the python3 fallback supports only 'flock -n FILE COMMAND' for the file form" >&2; return 2 ;; esac
+			_fl_file=$1
+			shift
+			python3 -c '
+import fcntl, subprocess, sys
+f = open(sys.argv[1], "ab")
+try:
+	fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+	sys.exit(1)
+r = subprocess.run(sys.argv[2:])
+sys.exit(128 - r.returncode if r.returncode < 0 else r.returncode)
+' "$_fl_file" "$@" ;;
+		esac
+	}
+fi
 LOCK=${AIMEBU_TEST_LOCK:-/tmp/aimebu-test.lock}
 QUEUE=${AIMEBU_TEST_QUEUE:-/tmp/aimebu-test.queue}
 SLOTDIR=$QUEUE/slots

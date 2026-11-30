@@ -108,8 +108,9 @@ func TestChangedMachineScheduleReachesTestLockInAgentCommand(t *testing.T) {
 	}
 	// The live frame reaches the supervisor before its next command frame on
 	// this connection. The script's own lock and queue live in the scratch folder.
-	// Server tests hide host tools on PATH; the lock script needs the system
-	// flock binary, so expose standard tool directories to this scratch job.
+	// Server tests hide host tools on PATH; the lock script needs a lock mechanism
+	// on PATH (flock(1), or its python3 fallback where flock is missing, as on
+	// macOS), so expose standard tool directories to this scratch job.
 	cmd := "PATH=/usr/bin:/bin AIMEBU_TEST_LOCK=./test.lock AIMEBU_TEST_QUEUE=./test.queue sh scripts/test-lock.sh env"
 	resp = f.toolPost(t, "/api/agent/commands", key, "quiet-command", map[string]any{"cmd": cmd, "room_id": f.room.ID})
 	data, _ := io.ReadAll(resp.Body)

@@ -41,3 +41,11 @@ jobs:
           export XDG_CONFIG_HOME="$iso/home/.config" XDG_DATA_HOME="$iso/home/.local/share" XDG_CACHE_HOME="$iso/home/.cache"
           export AIMEBU_SENTRY_DSN=off
           go test -race -timeout 45m ./internal/supervisor ./cmd/aimebu ./internal/adapter/...
+      - name: The shared test lock without flock (the python3 fallback), with an isolated home
+        run: |
+          # macOS runners have no flock(1), exactly the machine this lane exists for: the script must take its python3 fcntl.flock fallback and the
+          # lock test must pass under it. An isolated home keeps the test away from real state, like the race tests above.
+          iso="$(mktemp -d "$RUNNER_TEMP/aimebu-test-lock.XXXXXX")"
+          mkdir -p "$iso/home" "$iso/tmp"
+          export HOME="$iso/home" TMPDIR="$iso/tmp"
+          sh scripts/test-lock.sh node scripts/test-test-lock.cjs

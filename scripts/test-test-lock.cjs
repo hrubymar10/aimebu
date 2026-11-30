@@ -1,6 +1,8 @@
 // scripts/test-lock.sh: the shared test lock lets up to N commands hold it at once (N defaults to 3, AIMEBU_TEST_LOCK_SLOTS overrides it),
 // first come first served across the slots, shows who holds each slot, and has an --exclusive mode that waits for all N slots. Plain `flock`
 // and the script of an older checkout hold the lock file exclusively, so they exclude every slot and every exclusive run, in both directions.
+// macOS has no flock(1): there, and wherever AIMEBU_TEST_LOCK_NO_FLOCK=1 forces it, the script takes the same flock(2) locks through
+// python3's fcntl, so every case here still proves the same thing. With neither flock nor a working python3 on PATH the script fails fast.
 // Every case uses its own lock and queue under a temp directory, never the real /tmp/aimebu-test.lock.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -12,6 +14,14 @@ const work = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'test-lock-t
 const script = path.join(__dirname, 'test-lock.sh');
 const env = { PATH: process.env.PATH, HOME: work, AIMEBU_TEST_LOCK: path.join(work, 'lock'), AIMEBU_TEST_QUEUE: path.join(work, 'queue'),
   AIMEBU_TEST_LOCK_SLOTS: '1', AIMEBU_TEST_LOCK_POLL: '0.1', AIMEBU_TEST_LOCK_REPORT: '60' };
+const hasFlock = spawnSync('sh', ['-c', 'command -v flock >/dev/null 2>&1']).status === 0;
+const hasFallback = spawnSync('sh', ['-c', 'command -v python3 >/dev/null 2>&1 && python3 -c "import fcntl" >/dev/null 2>&1']).status === 0;
+// An exclusive flock(2) holder of FILE that runs CMD ARGS until it is killed: the real flock(1) where it exists, otherwise the same syscall
+// through python3's fcntl (the script's macOS fallback) — the kernel lock is the same thing either way, so the holder proves the same exclusion.
+const holdExcl = (file, cmd, args, opts = {}) => hasFlock
+  ? spawn('flock', [file, cmd, ...args], { env: opts.env || env })
+  : spawn('python3', ['-c', 'import fcntl, subprocess, sys\nf = open(sys.argv[1], "ab")\nfcntl.flock(f, fcntl.LOCK_EX)\nr = subprocess.run(sys.argv[2:])\nsys.exit(128 - r.returncode if r.returncode < 0 else r.returncode)',
+      file, cmd, ...args], { env: opts.env || env });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const lockRun = (cmd, args = [], opts = {}) => {
   const runEnv = opts.env || env;
@@ -23,7 +33,11 @@ const lockRun = (cmd, args = [], opts = {}) => {
   run.done = new Promise(r => child.on('close', code => r(code)));
   return run;
 };
-const flockN = (lock = env.AIMEBU_TEST_LOCK) => spawnSync('flock', ['-n', lock, 'true'], { env }).status;
+// flockN probes whether anybody holds an exclusive flock(2) on the lock file: through the real flock(1) when it exists, otherwise through
+// python3's fcntl, which locks the same kernel object — so the probe proves the same thing on both paths.
+const flockN = (lock = env.AIMEBU_TEST_LOCK) => hasFlock
+  ? spawnSync('flock', ['-n', lock, 'true'], { env }).status
+  : spawnSync('python3', ['-c', 'import fcntl, sys\nf = open(sys.argv[1], "ab")\ntry:\n\tfcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept OSError:\n\tsys.exit(1)\nsys.exit(0)', lock], { env }).status;
 const order = path.join(work, 'order');
 // A holder that runs until a release file appears, so no case depends on how fast the machine is.
 const until = file => `while [ ! -e ${file} ]; do sleep 0.1; done`;
@@ -145,9 +159,9 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   // ahead in the queue, so the script waits for it, and goes once the owner (and so its lock) is gone.
   const foreign = path.join(q, '000000000002.ticket');
   fs.writeFileSync(foreign, 'pid=2999999\nid=foreign\nsince=2000-01-01T00:00:00Z\ncmd=other container\n');
-  const owner = spawn('flock', [foreign, 'sh', '-c', until(path.join(work, 'rel2'))], { env });
+  const owner = holdExcl(foreign, 'sh', ['-c', until(path.join(work, 'rel2'))]);
   // The foreign holder is only live once it holds the ticket's flock; a probe that can take the lock means it has not yet.
-  await waitFor(() => spawnSync('flock', ['-n', foreign, 'true'], { env }).status === 1, 'the foreign ticket is flocked');
+  await waitFor(() => flockN(foreign) === 1, 'the foreign ticket is flocked');
   const behindForeign = lockRun('echo', ['after-foreign']);
   await waitFor(() => behindForeign.err.includes('waiting for the test lock'), 'the waiter reports');
   await sleep(500);
@@ -175,7 +189,7 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   // Plain flock on the same lock excludes the script, and the script excludes plain flock: a plain hold is exclusive, so it takes the whole
   // machine. A holder file nobody holds a lock on is dropped, not believed: a plain flock holder is an unknown holder, whatever a stale file says.
   fs.writeFileSync(path.join(q, 'holder'), 'id=old\nsince=2000-01-01T00:00:00Z\ncmd=crashed run\n');
-  const plain = spawn('flock', [env.AIMEBU_TEST_LOCK, 'sh', '-c', until(path.join(work, 'rel4'))], { env });
+  const plain = holdExcl(env.AIMEBU_TEST_LOCK, 'sh', ['-c', until(path.join(work, 'rel4'))]);
   await waitFor(() => flockN() === 1, 'the plain flock holder holds the lock');
   const behind = lockRun('echo', ['after-plain']);
   await waitFor(() => behind.err.includes('waiting for the test lock'), 'the waiter reports');
@@ -214,6 +228,95 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
     assert.equal(bypass.stdout, 'nested-ran\n');
     assert.equal(fs.existsSync(bypassEnv.AIMEBU_TEST_LOCK), false, 'a nested request does not take a lock');
     assert.equal(fs.existsSync(bypassEnv.AIMEBU_TEST_QUEUE), false, 'a nested request does not join a queue');
+  }
+
+  // macOS has no flock(1): with AIMEBU_TEST_LOCK_NO_FLOCK=1 (test-only, like AIMEBU_TEST_LOCK_NOW) the script locks through python3's fcntl.flock (flock(2))
+  // instead, and everything else behaves the same — the wait lines and positions, the ticket order across the slots, the slot count, and the
+  // exclusion of a plain flock(2) holder, which is the same kernel lock the probe takes. Skipped where python3 is missing (the flock path is the
+  // only mechanism there, as in the web-test container).
+  if (hasFallback) {
+    const fenv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'nflock-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'nflock-queue'), AIMEBU_TEST_LOCK_NO_FLOCK: '1' };
+    const nfHolder = lockRun('sh', ['-c', `echo nf-holder-started; ${until(path.join(work, 'rel-nf'))}`], { env: fenv });
+    await waitFor(() => nfHolder.out.includes('nf-holder-started'), 'the fallback holder is running');
+    assert.equal(flockN(fenv.AIMEBU_TEST_LOCK), 1, 'the fallback hold excludes a plain flock(2) probe');
+    const nfWaiters = [];
+    for (const name of ['n1', 'n2', 'n3']) {
+      nfWaiters.push(lockRun('sh', ['-c', `echo ${name} >> ${order}-nf; sleep 0.2`], { env: fenv }));
+      await waitFor(() => nfWaiters[nfWaiters.length - 1].err.includes('waiting for the test lock'), `${name} reports`);
+    }
+    assert.match(nfWaiters[2].err, /position 3, held by 1 of 1 slots:/, 'the fallback queue reports positions like the flock path');
+    fs.writeFileSync(path.join(work, 'rel-nf'), '');
+    assert.deepEqual(await Promise.all([nfHolder.done, ...nfWaiters.map(w => w.done)]), [0, 0, 0, 0]);
+    assert.deepEqual(fs.readFileSync(`${order}-nf`, 'utf8').split('\n').filter(Boolean), ['n1', 'n2', 'n3'], 'served in ticket order under the fallback');
+    // The slot count holds under the fallback too: two holders at once here, a third queues behind both.
+    const f2env = { ...fenv, AIMEBU_TEST_LOCK: path.join(work, 'nflock2-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'nflock2-queue'), AIMEBU_TEST_LOCK_SLOTS: '2' };
+    const two = together(['b1', 'b2'], path.join(work, 'started-nf')).map(cmd => lockRun('sh', ['-c', cmd], { env: f2env }));
+    await waitFor(() => fs.existsSync(path.join(work, 'started-nf')) && fs.readFileSync(path.join(work, 'started-nf'), 'utf8').split('\n').filter(Boolean).length === 2, 'two fallback holders run at once');
+    const third = lockRun('echo', ['third-ran'], { env: f2env });
+    await waitFor(() => third.err.includes('waiting for the test lock'), 'the third reports');
+    assert.match(third.err, /position 1, held by 2 of 2 slots:/);
+    for (let i = 0; i < 2; i++) fs.writeFileSync(path.join(work, 'started-nf.rel' + i), '');
+    assert.deepEqual(await Promise.all([...two.map(t => t.done), third.done]), [0, 0, 0]);
+    assert.equal(third.out, 'third-ran\n');
+  } else console.log('test-lock: no working python3 here, skipped the no-flock fallback cases');
+
+  // With neither flock nor a working python3 on PATH the script fails fast, before it creates anything, instead of looping forever on
+  // "flock: command not found": the message says what to install. On macOS without the command line tools the last command line tools can
+  // never exist, and no bare 'flock: command not found' line is printed.
+  const ffq = path.join(work, 'never-queue');
+  const nowhere = spawnSync('/bin/sh', [script, 'true'], { env: { ...env, PATH: '/nonexistent', AIMEBU_TEST_QUEUE: ffq }, encoding: 'utf8' });
+  assert.equal(nowhere.status, 2, 'no lock mechanism is a usage error');
+  assert.match(nowhere.stderr, /no lock mechanism: neither flock\(1\) nor a working python3 is on PATH/, 'the failure names what is missing');
+  assert.match(nowhere.stderr, /xcode-select --install|brew install flock/, 'the failure says how to install a mechanism');
+  assert.doesNotMatch(nowhere.stderr, /flock: command not found/, 'the old looping failure never appears');
+  assert.equal(fs.existsSync(ffq), false, 'the failure happens before the queue is created');
+
+  // macOS's /usr/bin/python3 is a shim that may sit on a Command Line Tools install dialog instead of running: a python3 on PATH that never
+  // answers must be detected as no python3 within seconds, not hung on. A fake on the PATH that sleeps forever proves the probe is bounded.
+  // NO_FLOCK=1 forces the fallback branch, which macOS enters anyway because it has no flock(1); without it Linux would use its real flock
+  // and never probe python3.
+  if (hasFallback) {
+    const sleepBin = path.join(work, 'sleepbin');
+    fs.mkdirSync(sleepBin);
+    fs.writeFileSync(path.join(sleepBin, 'python3'), '#!/bin/sh\nsleep 60\n');
+    fs.chmodSync(path.join(sleepBin, 'python3'), 0o755);
+    const hangQ = path.join(work, 'hang-queue');
+    const hangStart = Date.now();
+    const hang = spawnSync('/bin/sh', [script, 'true'], { env: { ...env, PATH: `${sleepBin}:${env.PATH}`, AIMEBU_TEST_QUEUE: hangQ, AIMEBU_TEST_LOCK_NO_FLOCK: '1' }, encoding: 'utf8', timeout: 30000 });
+    assert.equal(hang.error, undefined, 'a hung python3 shim does not hang the lock script');
+    assert.equal(hang.status, 2, 'a hung python3 is counted as no python3');
+    assert.match(hang.stderr, /no lock mechanism: neither flock\(1\) nor a working python3 is on PATH/, 'a hung shim takes the fail-fast path');
+    assert.ok(Date.now() - hangStart < 20000, `the hung shim is detected within seconds, took ${Date.now() - hangStart} ms`);
+    assert.equal(fs.existsSync(hangQ), false, 'nothing is created when the probe hangs');
+
+    // A python3 that runs but has no fcntl (a stripped or alternate interpreter) is also no python3.
+    const nofcntlBin = path.join(work, 'nofcntlbin');
+    fs.mkdirSync(nofcntlBin);
+    fs.writeFileSync(path.join(nofcntlBin, 'python3'), '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(path.join(nofcntlBin, 'python3'), 0o755);
+    const nofQ = path.join(work, 'nofcntl-queue');
+    const nof = spawnSync('/bin/sh', [script, 'true'], { env: { ...env, PATH: `${nofcntlBin}:${env.PATH}`, AIMEBU_TEST_QUEUE: nofQ, AIMEBU_TEST_LOCK_NO_FLOCK: '1' }, encoding: 'utf8', timeout: 30000 });
+    assert.equal(nof.status, 2, 'a python3 without fcntl is counted as no python3');
+    assert.match(nof.stderr, /no lock mechanism: neither flock\(1\) nor a working python3 is on PATH/, 'the fcntl-less interpreter takes the fail-fast path');
+    assert.equal(fs.existsSync(nofQ), false, 'nothing is created when fcntl is missing');
+
+    // Without timeout and gtimeout (macOS has neither) the probe bounds python3 with a background watchdog. That watchdog must not keep the
+    // caller's stdout and stderr open: a caller that reads the script's output through a pipe (CI, run_command) waits for every holder of the
+    // pipe, so an orphaned `sleep 5` would delay the end of every fallback call by up to five seconds.
+    const bare = path.join(work, 'nobounds');
+    fs.mkdirSync(bare);
+    for (const dir of ['/usr/bin', '/bin', '/usr/local/bin']) {
+      for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+        if (name === 'timeout' || name === 'gtimeout' || fs.existsSync(path.join(bare, name))) continue;
+        try { fs.symlinkSync(path.join(dir, name), path.join(bare, name)); } catch {}
+      }
+    }
+    const promptStart = Date.now();
+    const prompt = spawnSync('/bin/sh', [script, 'echo', 'prompt-ran'], { env: { ...env, PATH: bare, AIMEBU_TEST_LOCK: path.join(work, 'prompt-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'prompt-queue'), AIMEBU_TEST_LOCK_NO_FLOCK: '1' }, encoding: 'utf8', timeout: 30000 });
+    const promptMs = Date.now() - promptStart;
+    assert.equal(prompt.status, 0, `the fallback call with no timeout command succeeds: ${prompt.stderr}`);
+    assert.equal(prompt.stdout, 'prompt-ran\n');
+    assert.ok(promptMs < 2000, `a fallback call returns promptly through a pipe, took ${promptMs} ms (an orphaned watchdog sleep holds the pipe)`);
   }
 
   // Three slots are the default: three commands hold the lock at once, a fourth queues behind all of them and says so.
@@ -385,6 +488,8 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
     }
   }
   if (oldShow && oldShow.status === 0) {
+    if (!hasFlock) console.log('test-lock: no flock here, skipped the old-script case (the old checkout itself needs the flock binary)');
+    else {
     const oldScript = path.join(work, 'old-test-lock.sh');
     fs.writeFileSync(oldScript, oldShow.stdout);
     const oldHolder = spawn('sh', [oldScript, 'sh', '-c', until(path.join(work, 'rel-old'))], { env });
@@ -413,6 +518,7 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
     await waitFor(() => oldOut === 'old-ran\n', 'the old script runs once the slot frees');
     assert.equal(await oldWaiterDone, 0);
     assert.equal(await newHolder.done, 0);
+    }
   } else console.log('test-lock: no git here, skipped the old-script case');
 
   // Quiet hours: AIMEBU_TEST_LOCK_QUIET=22:00-09:00, with the injected clock AIMEBU_TEST_LOCK_NOW (a file this test moves, since an env
