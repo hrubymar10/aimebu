@@ -113,6 +113,121 @@ async function main() {
   };
   const count = (page, method, requestPath) => page.evaluate((method, requestPath) => window.__requests.filter(request => request.method === method && request.path.startsWith(requestPath)).length, method, requestPath);
   const calls = page => page.evaluate(() => window.__calls.splice(0));
+  // The layout choice is personal, while the address bar can temporarily override it.
+  for (const variant of ['asis', 'a', 'b', 'c']) {
+    const page = await mount();
+    await page.evaluate(value => {
+      localStorage.setItem('aimebu2.ui.sidebar_layout.usr_me', value);
+      document.dispatchEvent(new CustomEvent('aimebu:sidebar-layout'));
+    }, variant);
+    await page.waitForFunction(value => document.querySelector('#projects')?.dataset.sidebarLayout === value, {}, variant);
+    assert.equal(await page.$eval('#projects', node => node.dataset.sidebarLayout), variant);
+    if (variant !== 'asis') {
+      const selector = variant === 'c' ? '.activity-project > summary' : '[data-room-id="rm_ah"] > .room-item';
+      const height = await page.$eval(selector, node => Math.round(node.getBoundingClientRect().height));
+      assert.ok(height <= 34, `${variant} project row is compact: ${height}px`);
+    }
+    assert.equal(await page.evaluate(() => window.__sidebar.rooms.size), 13, `${variant} retains the same rooms`);
+    const attentionMark = await page.$eval('[data-room-id="rm_ah"] > .room-item .room-item-attention', node => ({ icon: !!node.querySelector('.icon-mask.icon-mask-bell[aria-hidden="true"]'), count: node.textContent.trim(), emoji: node.textContent.includes('🔔') }));
+    assert.deepEqual(attentionMark, { icon: true, count: '2', emoji: false }, `${variant} shows the existing bell SVG and a text count`);
+    if (variant === 'asis') {
+      assert.equal(await page.$eval('[data-room-id="rm_ah"] > .room-item', node => node.className), 'room-item has-attention project-draggable', 'the released project row keeps its structural classes');
+      assert.ok(await page.$('[data-room-id="rm_ah"].room-group > .room-item .room-collapse'), 'the released project row keeps its fold button');
+      assert.ok(await page.$('[data-room-id="rm_dm"] > .room-item .room-item-unread'), 'the released direct-message row keeps its unread badge');
+      assert.equal(await page.$eval('#rooms-fold', button => button.hidden), false, 'the released collapse-all button remains visible');
+      await page.evaluate(() => window.__sidebar.setActive('rm_api'));
+      await page.waitForSelector('[data-room-id="rm_api"] .room-item-preview');
+      assert.equal(await page.$eval('[data-room-id="rm_api"] > .room-item', node => node.className), 'room-item active has-attention', 'the released room row keeps its structural classes');
+    }
+    if (variant === 'a') {
+      const badge = await page.$('[data-room-id="rm_api"] .room-item-unread');
+      assert.ok(badge, `A keeps the unread badge: ${await page.$eval('#projects', node => node.innerHTML.slice(0, 2500))}`);
+      assert.equal(await badge.evaluate(node => node.textContent), '12');
+    }
+    if (variant === 'b') {
+      assert.equal(await page.$$eval('.sidebar-project-rail .rail-project', nodes => nodes.length), 2);
+      await page.$eval('.sidebar-project-rail .rail-project:nth-child(2)', node => node.click());
+      await page.waitForSelector('[data-room-id="rm_bh"] > .room-item');
+      assert.equal(await page.$('[data-room-id="rm_ah"]'), null, 'the rail selects one project at a time');
+      await page.evaluate(() => { window.__sidebar.store.active.value = 'rm_bh'; window.__sidebar.store.setFilter('api-work'); });
+      await settle(page);
+      assert.ok(await page.$('.sidebar-project-list [data-room-id="rm_api"]'), 'matching rooms remain visible when the active project does not match');
+      assert.equal(await page.$eval('.sidebar-project-list .rail-heading', node => node.textContent), 'Alpha', 'a filtered rail chooses a visible project');
+    }
+    if (variant === 'c') {
+      assert.ok(await page.$('.sidebar-now [data-now-room-id="rm_api"]'), 'unread rooms appear in Now');
+      assert.equal(await page.$eval('.activity-project', node => node.open), false, 'the rest starts folded');
+      assert.equal(await page.$('#rooms-fold').then(node => node.evaluate(button => button.hidden)), true, 'C hides the project collapse control');
+      assert.equal(await page.$('.sidebar-rest .room-collapse'), null, 'C uses details rather than room chevrons');
+      await page.evaluate(() => { window.__sidebar.collapsedRooms.add('rm_ah'); window.__sidebar.render(); });
+      await page.waitForSelector('.sidebar-now [data-now-room-id="rm_api"]');
+      assert.ok(await page.$('.sidebar-now [data-now-room-id="rm_api"]'), 'Now retains unread children when their project is folded');
+      await page.evaluate(() => window.__sidebar.store.setFilter('api-work'));
+      await page.waitForFunction(() => document.querySelector('.activity-project')?.open);
+      assert.ok(await page.$('.sidebar-rest [data-room-id="rm_api"]'), 'filter opens the matching project');
+      assert.equal(await page.$('.sidebar-now [data-room-id="rm_api"]'), null, 'Now uses a distinct attribute from the project-list row');
+    }
+    if (variant !== 'asis') {
+      await page.evaluate(() => {
+        const store = window.__sidebar.store;
+        store.setFilter(''); store.health.set('rm_ah', [{ name: 'agent', flags: [{ code: 'stuck' }] }]);
+        store.projectStatus.set('prj_a', { needs: 1, waiting: 0, working: 1 }); store.touch();
+      });
+      if (variant === 'c') await page.$eval('.activity-project > summary', node => node.click());
+      if (variant === 'b') await page.$eval('.sidebar-project-rail .rail-project:first-child', node => node.click());
+      await page.waitForSelector('.sidebar-rest [data-room-id="rm_ah"] .room-health, .sidebar-project-list [data-room-id="rm_ah"] .room-health, #projects.sidebar-layout-a [data-room-id="rm_ah"] .room-health');
+      const badges = await page.$eval('[data-room-id="rm_ah"] > .room-item', node => ['.room-health', '.room-item-attention'].map(selector => { const badge = node.querySelector(selector), box = badge?.getBoundingClientRect(); return !!badge && !badge.hidden && box.width > 0 && box.height > 0; }));
+      assert.deepEqual(badges, [true, true], `${variant} keeps home health and attention badges`);
+    }
+    await page.evaluate(() => { const store = window.__sidebar.store; store.setFilter('api-work'); store.collapsedRooms.delete('rm_ah'); store.touch(); });
+    await settle(page);
+    if (variant === 'c') await page.waitForFunction(() => document.querySelector('.activity-project')?.open);
+    assert.ok(await page.$('[data-room-id="rm_api"]'), `${variant} keeps the filter match`);
+    assert.equal(await page.$('[data-room-id="rm_bg"]'), null, `${variant} removes nonmatching rooms`);
+    if (variant === 'b') {
+      await page.evaluate(() => window.__sidebar.store.setFilter('nothing-matches-this'));
+      await settle(page);
+      assert.ok(await page.$('.rooms-empty'), 'B shows the no-match state');
+    }
+    await page.evaluate(() => { const store = window.__sidebar.store; store.setFilter(''); store.collapsedRooms.delete('rm_ah'); store.touch(); });
+    if (variant === 'c') await page.$eval('.activity-project > summary', node => node.click());
+    if (variant === 'b') await page.$eval('.sidebar-project-rail .rail-project:first-child', node => node.click());
+    await page.$eval('[data-room-id="rm_api"] .room-item-name', button => button.focus());
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('add-room') && document.activeElement?.getAttribute('aria-label') === 'New task room under api-work'), true, `${variant} Tab reaches this room's add action`);
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('Tab');
+    await page.keyboard.up('Shift');
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('room-item-name')), true, `${variant} Shift+Tab returns to the room name`);
+    await calls(page);
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await calls(page), [['select', 'rm_api', '']], `${variant} Enter opens exactly this room`);
+    if (variant !== 'a') {
+      await page.evaluate(() => { history.replaceState(null, '', '?sidebar=a'); document.dispatchEvent(new CustomEvent('aimebu:sidebar-layout')); });
+      await page.waitForFunction(() => document.querySelector('#projects')?.dataset.sidebarLayout === 'a');
+    }
+    await page.close();
+  }
+  for (const variant of ['a', 'b', 'c']) {
+    const page = await mount({ touch: [390, 844] });
+    await page.evaluate(value => { localStorage.setItem('aimebu2.ui.sidebar_layout.usr_me', value); document.dispatchEvent(new CustomEvent('aimebu:sidebar-layout')); window.__sidebar.store.collapsedRooms.delete('rm_ah'); window.__sidebar.render(); }, variant);
+    await page.waitForFunction(value => document.querySelector('#projects')?.dataset.sidebarLayout === value, {}, variant);
+    if (variant === 'c') await page.$eval('.activity-project > summary', node => node.click());
+    const rowHeight = await page.$eval('[data-room-id="rm_api"] > .room-item', node => node.getBoundingClientRect().height);
+    assert.ok(rowHeight >= 40, `${variant} touch rows remain at least 40 px: ${rowHeight}`);
+    if (variant === 'b') {
+      const railSize = await page.$eval('.rail-project', node => ({ width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height }));
+      assert.ok(railSize.width >= 44 && railSize.height >= 44, `B touch rail buttons remain at least 44 px: ${JSON.stringify(railSize)}`);
+    }
+    await page.close();
+  }
+  {
+    const page = await mount();
+    await page.evaluate(() => { localStorage.setItem('aimebu2.ui.sidebar_layout.usr_me', 'x'); document.dispatchEvent(new CustomEvent('aimebu:sidebar-layout')); });
+    await page.waitForFunction(() => document.querySelector('#projects')?.dataset.sidebarLayout === 'asis');
+    assert.equal(await page.$eval('#projects', node => node.dataset.sidebarLayout), 'asis', 'unknown stored layout falls back to the current list');
+    await page.close();
+  }
   // The house and fold chevron share the row's vertical centre, including when
   // a status line or a message preview makes the project row taller.
   for (const [device, touch] of [['desktop', null], ['touch', [390, 844]]]) {
@@ -432,7 +547,7 @@ async function main() {
     assert.deepEqual(await bells(), ['', '', ''], 'a hidden room cannot put an untraceable bell on its project');
     await page.evaluate(() => { const rooms = window.__sidebar.rooms; rooms.get('rm_hid').attention_count = 0; rooms.get('rm_old').attention_count = 2; window.__sidebar.store.touch(); });
     await page.waitForFunction(() => !!document.querySelector('[data-room-id=rm_old] > .room-item .room-item-attention'));
-    assert.deepEqual(await bells(), ['🔔 2', '', '🔔 2'], 'an actionable archived item marks its own room and the project');
+    assert.deepEqual(await bells(), ['2', '', '2'], 'an actionable archived item marks its own room and the project');
     await page.evaluate(() => { const rooms = window.__sidebar.rooms; rooms.get('rm_old').attention_count = 0; rooms.get('rm_api').attention_count = 2; window.__sidebar.store.touch(); });
     // The reopen button's icon is centred in its frame (the mask is an inline-block on the anonymous baseline of a 10px line in a
     // 14px-root line box; the button draws as flex, so its centring is measured, not a baseline offset).
@@ -757,13 +872,13 @@ async function main() {
     const page = await mount({ auto: answerAll({ 'GET /api/projects/prj_a/rooms': list }) });
     const badges = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-room-id]')].map(group => { const badge = group.querySelector(':scope > .room-item .room-item-unread'), bell = group.querySelector(':scope > .room-item .room-item-attention'); return [group.dataset.roomId, [badge ? badge.textContent : '', bell ? bell.textContent.trim() : '']]; })));
     const folded = await badges(); // the project starts folded
-    assert.deepEqual(folded.rm_ah, ['21', '🔔 3'], 'a folded home row counts only its own unread messages, not the rooms under it');
+    assert.deepEqual(folded.rm_ah, ['21', '3'], 'a folded home row counts only its own unread messages, not the rooms under it');
     await page.$eval('[data-room-id=rm_ah] > .room-item > .room-collapse', node => node.click());
     const open = await badges();
-    assert.deepEqual(open.rm_ah, ['21', '🔔 3'], 'the home row shows the same count expanded');
+    assert.deepEqual(open.rm_ah, ['21', '3'], 'the home row shows the same count expanded');
     for (const id of ['rm_gen', 'rm_api', 'rm_notes', 'rm_mute']) assert.equal(open[id][0], '', `${id}: a child room shows no unread bubble`);
-    assert.equal(open.rm_api[1], '🔔 2', 'an item waiting on the person keeps the child room bell');
-    assert.deepEqual(open.rm_deep, ['', '🔔 1'], 'a room at depth 2 shows no bubble and keeps its bell');
+    assert.equal(open.rm_api[1], '2', 'an item waiting on the person keeps the child room bell');
+    assert.deepEqual(open.rm_deep, ['', '1'], 'a room at depth 2 shows no bubble and keeps its bell');
     assert.equal(open.rm_dm[0], '2', 'a direct message keeps its bubble');
     await page.$eval('[data-room-id=rm_gen] > .room-item > .room-collapse', node => node.click());
     const gen = await badges();
@@ -1072,8 +1187,8 @@ async function main() {
   // reset while a mark is out lets it go and sends nothing for the old room.
   {
     const onlyBell = await mount({ auto: answerAll({ 'GET /api/projects/prj_a/rooms': rooms().prj_a.map(item => item.id === 'rm_api' ? { ...item, unread_count: 0, attention_count: 1 } : item) }) });
-    assert.equal(await onlyBell.$eval('[data-room-id=rm_api] .room-item-attention', node => node.textContent.trim()), '🔔 1');
-    assert.equal(await onlyBell.$eval('[data-room-id=rm_ah] .room-item-attention', node => node.textContent.trim()), '🔔 1', 'the home room includes child attention');
+    assert.equal(await onlyBell.$eval('[data-room-id=rm_api] .room-item-attention', node => node.textContent.trim()), '1');
+    assert.equal(await onlyBell.$eval('[data-room-id=rm_ah] .room-item-attention', node => node.textContent.trim()), '1', 'the home room includes child attention');
     await onlyBell.evaluate(() => { window.__shown = { rm_api: 40 }; window.__sidebar.setActive('rm_api'); window.__sidebar.markSeen(window.__sidebar.rooms.get('rm_api')); });
     const read = await waitRequest(onlyBell, 'POST', '/api/rooms/rm_api/read');
     await answer(onlyBell, read, 200, { unread_count: 0, read_cursor: 40, attention_count: 0 }); await settle(onlyBell);
@@ -1839,7 +1954,7 @@ async function main() {
       rm_wait: ['Waiting', 'waiting', 'Waiting for a person: an item needs an answer'], rm_bell: ['Waiting', 'waiting', 'Waiting for a person: an item needs an answer'],
       rm_close: ['Closing…', 'closing', 'This room is closing'], rm_res: ['Done', 'done', 'Quiet: no agent is working here'], rm_resnew: ['Idle', 'idle', 'Nothing is running in this room'] });
     // The warning and bell badges stay.
-    assert.equal((await view('rm_bell')).bell, '🔔 2', 'the bell badge stays beside the status');
+    assert.equal((await view('rm_bell')).bell, '2', 'the bell badge stays beside the status');
     assert.equal(await page.$eval('[data-room-id=rm_work] .room-health, [data-room-id=rm_bell] .room-item-attention', node => !!node), true);
     // A status is a bordered word in the current colour, legible in every theme; high contrast has no colour left to carry it.
     await page.evaluate(() => document.querySelectorAll('.room-group.collapsed').forEach(group => group.classList.remove('collapsed'))); // nested rows of a folded home are not drawn

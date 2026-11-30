@@ -3304,6 +3304,9 @@
 }
 
 .room-item-attention {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   font-size: 0.65rem;
   font-weight: 700;
   color: #e3a008;
@@ -3315,6 +3318,7 @@
   min-width: 18px;
   text-align: center;
 }
+.room-item-attention .icon-mask { width: 11px; height: 11px; flex: none; }
 
 /* ── Notification settings ──────────────────────────────────────── */
 

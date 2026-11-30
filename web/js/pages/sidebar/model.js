@@ -104,7 +104,7 @@ export function placeTopLevel(sequence, id, targetID, after) {
 
 // The unread badge of a room row. Only a project's home room and a direct message carry one, and each counts only its own unread messages, folded
 // or not (no sum over the rooms nested under a home row). Every other room, at any depth (general, routing, advice, task and research rooms),
-// shows none: what happens there is told by its status and by the 🔔 of the Inbox items that wait on the person. The open room counts as read.
+// shows none: what happens there is told by its status and by the bell badge of Inbox items that wait on the person. The open room counts as read.
 export const tracksStatus = room => room.kind === 'task' && room.purpose !== 'general' && room.team_flow_room_key !== 'routing';
 export function roomUnread(room, activeID) {
   if (room.id === activeID || room.lifecycle === 'closed') return 0;

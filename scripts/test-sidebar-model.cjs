@@ -217,7 +217,7 @@ assert.equal(unreadOf({ kind: 'dm' }), 9, 'a direct message counts every unread 
 assert.equal(unreadOf({ kind: 'home' }), 9, 'a home room counts its own unread messages');
 assert.equal(unreadOf({ kind: 'home', lifecycle: 'closed' }), 0);
 assert.equal(unreadOf({ kind: 'home' }, 'r'), 0, 'the open room is read');
-// An addressed message in a task child adds nothing to the folded home: the child keeps its 🔔 (attention_count), which this model does not touch.
+// An addressed message in a task child adds nothing to the folded home: the child keeps its bell badge (attention_count), which this model does not touch.
 tree = treeOf(state([room('home', 'a', { kind: 'home', unread_count: 2 }), room('t1', 'a', { parent_id: 'home', purpose: 'task', unread_count: 20, unread_addressed: 1 }),
   room('g', 'a', { parent_id: 'home', unread_count: 3 })], { collapsed: new Set(['home']) }));
 assert.equal(tree.sections[0].unread, 2, 'the folded home shows only its own 2');

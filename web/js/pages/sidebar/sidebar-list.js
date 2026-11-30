@@ -5,6 +5,7 @@ import { roomSilenced, mutedNow } from '../../room-notify.js';
 import { countedActive, leafView, roomStatus, roomType, tracksStatus, treeOf } from './model.js';
 import { loadPreviewAll } from './store.js';
 import { ProjectStatus } from './project-status.js';
+import { layoutUnread, sidebarLayout } from './layout.js';
 
 const CHEVRONS = { down: '6 9 12 15 18 9', right: '9 18 15 12 9 6' };
 
@@ -106,7 +107,9 @@ function Row({ view, store, ctx, preview, onToggle }) {
     attention = room.kind === 'home' ? ctx.projectAttention.get(room.project_id) || 0 : room.attention_count || 0,
     members = room.member_count || 0;
   const isActive = ctx.active === room.id, type = roomType(room), status = roomStatus(room), counted = !tracksStatus(room);
-  const classes = ['room-item', isActive ? 'active' : '', room.kind === 'dm' ? 'dm' : '', view.unread > 0 ? 'has-unread' : '', attention > 0 ? 'has-attention' : '', room.lifecycle === 'closed' ? 'archived' : '', room.lifecycle === 'closing' ? 'closing' : '', controls && manual ? 'project-draggable' : ''].filter(Boolean).join(' ');
+  const compact = ctx.layout !== 'asis';
+  const unread = layoutUnread(room, view.unread, ctx.layout, ctx.counted);
+  const classes = ['room-item', isActive ? 'active' : '', room.kind === 'dm' ? 'dm' : '', unread > 0 ? 'has-unread' : '', attention > 0 ? 'has-attention' : '', room.lifecycle === 'closed' ? 'archived' : '', room.lifecycle === 'closing' ? 'closing' : '', controls && manual ? 'project-draggable' : ''].filter(Boolean).join(' ');
   const select = () => store.onSelect(store.rooms.get(room.id) || room);
   const label = `${view.collapsible && view.folded ? 'Expand' : 'Collapse'} ${room.title}`;
   const add = () => newRoomDialog(store, room);
@@ -116,36 +119,37 @@ function Row({ view, store, ctx, preview, onToggle }) {
   const hasProjectStatus = statusCounts && statusCounts.needs + statusCounts.waiting + statusCounts.working > 0;
   const memberBadge = counted && room.kind !== 'home' && html`<span class="room-item-count" role="img" aria-label=${`${members} ${members === 1 ? 'member' : 'members'}`} title=${`${members} ${members === 1 ? 'member' : 'members'}`}>${String(members)}</span>`;
   const healthBadge = (affected.length > 0 || store.seenHealth.has(room.id)) && html`<span class="room-health" hidden=${!affected.length} title=${affected.map(agent => `${agent.name}: ${agent.flags.map(flag => flag.code.replaceAll('_', ' ')).join(', ')}`).join('\n')}>${`⚠ ${affected.length}`}</span>`;
-  const attentionBadge = attention > 0 && html`<span class="room-item-attention" role="img" title=${`${attention} waiting for you`} aria-label=${`${attention} items need your attention`}>${`🔔 ${attention}`}</span>`;
+  const attentionBadge = attention > 0 && html`<span class="room-item-attention" role="img" title=${`${attention} waiting for you`} aria-label=${`${attention} items need your attention`}><span class="icon-mask icon-mask-bell" aria-hidden="true"></span>${attention}</span>`;
   const row = html`<div class=${classes} onClick=${event => { if (!event.target.closest('button, input, select, a')) select(); }} ...${drag}>
-    ${view.collapsible ? html`<button type="button" class="row-btn branch room-collapse" title=${label} aria-label=${label} aria-expanded=${String(!view.folded)} onClick=${onToggle || (() => store.toggleCollapsed(room.id))}><${Chevron} direction=${view.folded ? 'right' : 'down'} /></button>` : view.nest && html`<span class="branch-spacer" aria-hidden="true"></span>`}
-    <span class="room-item-icon-group"><span class=${`room-item-icon room-type-${type.key}`} data-room-type=${type.key} role="img" aria-label=${type.label} title=${type.label}><span class=${`icon-mask icon-mask-${type.icon}`} aria-hidden="true"></span></span></span>
+    ${view.collapsible && ctx.layout !== 'c' ? html`<button type="button" class="row-btn branch room-collapse" title=${label} aria-label=${label} aria-expanded=${String(!view.folded)} onClick=${onToggle || (() => store.toggleCollapsed(room.id))}><${Chevron} direction=${view.folded ? 'right' : 'down'} /></button>` : (view.nest || view.collapsible) && html`<span class="branch-spacer" aria-hidden="true"></span>`}
+    <span class="room-item-icon-group"><span class=${`room-item-icon room-type-${type.key}`} data-room-type=${type.key} role="img" aria-label=${type.label} title=${type.label}>${compact && room.kind === 'home' ? (projectName.trim().slice(0, 1).toLocaleUpperCase() || '•') : compact && room.kind === 'dm' ? room.title.split(/\s*(?:&|·|,)\s*/).slice(0, 2).map(name => name.trim()[0]?.toLocaleUpperCase() || '').join('') : html`<span class=${`icon-mask icon-mask-${type.icon}`} aria-hidden="true"></span>`}</span></span>
     <div class="room-item-info"><div class="room-item-top"><span class="room-name-line">
-    <button type="button" class="row-btn room-item-name" aria-current=${isActive ? 'true' : undefined} title=${`${room.title} · ${members} ${members === 1 ? 'member' : 'members'}`} onClick=${select}>${room.title}</button>
+    <button type="button" class="row-btn room-item-name" aria-current=${isActive ? 'true' : undefined} title=${`${room.title} · ${members} ${members === 1 ? 'member' : 'members'}`} onClick=${select}>${compact && room.kind === 'dm' ? room.title.replace(/\s*&\s*/g, ' · ') : room.title}</button>
     <span class="room-item-actions-slot"><span class="room-item-actions">${controls && manual && html`<${ProjectMenu} project=${project} room=${room} controls=${controls} manual=${manual} store=${store} onAdd=${add} disabled=${archivedProject || (!!room.lifecycle && room.lifecycle !== 'open')} />`}
     <${GlyphButton} name="plus" label=${`New task room under ${room.title}`} className="row-btn add-room" disabled=${(!!room.lifecycle && room.lifecycle !== 'open') || archivedProject} hidden=${room.kind === 'dm' || room.lifecycle === 'closed' || archivedProject} onClick=${add} /></span></span>
     ${view.chip && projectName && !(room.kind === 'home' && room.title.trim().toLowerCase() === projectName.trim().toLowerCase()) && html`<span class=${ctx.filtering ? 'room-project room-project-needed' : 'room-project'} title=${`Project ${projectName}`}>${projectName}</span>`}
-    ${!hasProjectStatus && memberBadge}
+    ${!hasProjectStatus && !compact && memberBadge}
     </span>
     ${room.restricted && html`<span class="room-restricted" role="img" aria-label="Restricted room" title="Restricted room"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" /><path d="M5 7V5a3 3 0 0 1 6 0v2" /></svg></span>`}
-    ${!hasProjectStatus && healthBadge}
+    ${(compact || !hasProjectStatus) && healthBadge}
     ${quiet && html`<span class="room-muted" role="img" title=${mutedNow(room) ? `Muted until ${new Date(room.muted_until).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : 'Notifications are off for this room'} aria-label=${mutedNow(room) ? `Muted until ${new Date(room.muted_until).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : 'Notifications are off for this room'}><span class="icon-mask icon-mask-bell-disabled" aria-hidden="true"></span></span>`}
     ${status ? html`<span class=${`room-state room-status room-status-${status.key}`} role="img" title=${status.title} aria-label=${`${status.label}: ${status.title}`}>${status.label}</span>` : room.lifecycle === 'closing' && html`<span class="room-state">Closing…</span>`}
-    ${!hasProjectStatus && attentionBadge}
+    ${compact && hasProjectStatus && html`<span class="compact-project-status" role="img" aria-label=${`${statusCounts.working} working, ${statusCounts.waiting} waiting, ${statusCounts.needs} need attention`}>${statusCounts.needs ? `${statusCounts.needs} need` : statusCounts.working ? `${statusCounts.working} working` : `${statusCounts.waiting} waiting`}</span>`}
+    ${(compact || !hasProjectStatus) && attentionBadge}
     ${view.mention && html`<span class="room-item-mention" role="img" title="You were mentioned" aria-label="You were mentioned"></span>`}
-    ${view.unread > 0 && html`<span class="room-item-unread" role="img" title=${`${view.unread} unread ${view.unread === 1 ? 'message' : 'messages'}`} aria-label=${`${view.unread} unread messages`}>${String(view.unread)}</span>`}
-    </div>${hasProjectStatus && html`<div class="project-status-line"><${ProjectStatus} counts=${statusCounts} id=${`project-status-${room.id}`} projectName=${projectName} folded=${view.folded} onOpen=${target => { if (!statusCounts.needs && !statusCounts.waiting) { select(); return; } if (view.folded) store.toggleCollapsed(room.id); if (target) store.onSelect(store.rooms.get(target.id) || target); }} /><span class="project-badge-group">${healthBadge}${memberBadge}${attentionBadge}</span></div>`}${preview && html`<div class="room-item-preview">${previewText(room.last_message_body) || (room.user_message_count > 0 ? '📎 Attachment' : room.message_count > 0 ? 'Only system messages' : 'No messages yet')}</div>`}</div>
+    ${unread > 0 && html`<span class="room-item-unread" role="img" title=${`${unread} unread ${unread === 1 ? 'message' : 'messages'}`} aria-label=${`${unread} unread messages`}>${String(unread)}</span>`}
+    </div>${hasProjectStatus && !compact && html`<div class="project-status-line"><${ProjectStatus} counts=${statusCounts} id=${`project-status-${room.id}`} projectName=${projectName} folded=${view.folded} onOpen=${target => { if (!statusCounts.needs && !statusCounts.waiting) { select(); return; } if (view.folded) store.toggleCollapsed(room.id); if (target) store.onSelect(store.rooms.get(target.id) || target); }} /><span class="project-badge-group">${healthBadge}${memberBadge}${attentionBadge}</span></div>`}${(compact ? unread > 0 : preview) && html`<div class="room-item-preview">${previewText(room.last_message_body) || (room.user_message_count > 0 ? '📎 Attachment' : room.message_count > 0 ? 'Only system messages' : 'No messages yet')}</div>`}</div>
     ${room.lifecycle === 'closed' && !archivedProject && html`<${GlyphButton} name="reopen" label=${`Reopen ${room.title}`} className="row-btn reopen-room" disabled=${reopening} onClick=${reopen} />`}</div>`;
   return row;
 }
 
-function Group({ view, store, ctx, className = '', onToggle }) {
+function Group({ view, store, ctx, className = '', onToggle, now = false }) {
   const { room } = view;
   const preview = room.id === ctx.active || ctx.previewAll;
   const rooms = view.children.map(child => html`<${Group} key=${child.room.id} view=${child} store=${store} ctx=${ctx} />`);
   if (view.divider > 0) rooms.splice(view.divider, 0, html`<div key="system-divider" class="room-divider" role="separator"></div>`);
   const kids = [...rooms, ...view.tail.map(node => html`<${Tail} key=${`${node.kind}:${node.project.id}`} node=${node} store=${store} ctx=${ctx} />`)];
-  return html`<div class=${`room-group${view.folded ? ' collapsed' : ''}${className ? ` ${className}` : ''}`} data-room-id=${room.id}><${Row} view=${view} store=${store} ctx=${ctx} preview=${preview} onToggle=${onToggle} />${kids.length > 0 && html`<div class="room-children">${kids}</div>`}</div>`;
+  return html`<div class=${`room-group${view.folded ? ' collapsed' : ''}${className ? ` ${className}` : ''}`} data-room-id=${now ? undefined : room.id} data-now-room-id=${now ? room.id : undefined}><${Row} view=${view} store=${store} ctx=${ctx} preview=${preview} onToggle=${onToggle} />${kids.length > 0 && html`<div class="room-children">${kids}</div>`}</div>`;
 }
 
 // A project whose rooms have not arrived: its name where its row will be, the same height as the folded row that replaces it.
@@ -208,8 +212,10 @@ function FilterBox({ store, button }) {
 export function SidebarList({ store, projectButton }) {
   store.version.value;
   const shown = store.shown.value, sort = store.sort.value, splitDMs = store.splitDMs.value, active = store.active.value, filter = store.filter.value, manual = store.manual.value, held = store.held.value;
-  const counted = countedActive(active, held);
-  const build = () => treeOf({ projects: store.projects, rooms: store.rooms, filter, sort, manual, splitDMs, collapsed: store.collapsedRooms, active, held, archiveFilter: store.archiveFilter, offers: store.joinable,
+  const counted = countedActive(active, held), layout = sidebarLayout();
+  const [railProject, setRailProject] = useState('');
+  const visibleSplitDMs = layout === 'b' || layout === 'c' ? true : splitDMs;
+  const build = () => treeOf({ projects: store.projects, rooms: store.rooms, filter, sort, manual, splitDMs: visibleSplitDMs, collapsed: layout === 'c' ? new Set() : store.collapsedRooms, active, held, archiveFilter: store.archiveFilter, offers: store.joinable,
     pending: store.pending, provisional: store.holdFolds, seen: store.seenRooms, expected: store.focusRoom() });
   if (shown) store.revealActive(active);
   let tree = shown ? build() : null;
@@ -233,20 +239,49 @@ export function SidebarList({ store, projectButton }) {
     if (!room || room.kind === 'dm' || !room.attention_count) continue;
     projectAttention.set(room.project_id, (projectAttention.get(room.project_id) || 0) + room.attention_count);
   }
-  const ctx = { sort, splitDMs, active, counted, previewAll: loadPreviewAll(), filtering: !!tree?.filtering, projectAttention, statusCounts: store.projectStatus };
+  const ctx = { sort, splitDMs: visibleSplitDMs, active, counted, layout, previewAll: loadPreviewAll(), filtering: !!tree?.filtering, projectAttention, statusCounts: store.projectStatus };
   useLayoutEffect(() => {
     if (!tree) return;
-    store.collapsible.value = tree.collapsible;
+    const container = document.querySelector('#projects');
+    if (container) { container.classList.remove('sidebar-layout-asis', 'sidebar-layout-a', 'sidebar-layout-b', 'sidebar-layout-c'); container.classList.add(`sidebar-layout-${layout}`); container.dataset.sidebarLayout = layout; }
+    // C's project details own folding; the room-tree controls have no effect there.
+    store.collapsible.value = layout === 'c' ? new Set() : tree.collapsible;
+    const collapseAll = document.querySelector('#rooms-fold');
+    if (collapseAll) collapseAll.hidden = layout === 'c';
     for (const id of tree.closedProjects) store.dropArchive(id);
     store.scheduleMuteEnd();
   });
   if (!tree) return null;
   const text = filter.trim().toLocaleLowerCase();
   const offersOpen = text ? true : !!store.folds.get('offers');
+  const renderSection = section => section.placeholder ? html`<${Placeholder} key=${`placeholder:${section.project.id}`} project=${section.project} preview=${ctx.previewAll} />` : section.tailOnly ? html`<${Tail} key=${`${section.node.kind}:${section.node.project.id}`} node=${section.node} store=${store} ctx=${ctx} />` : html`<${Group} key=${section.room.id} view=${section} store=${store} ctx=${ctx} />`;
+  const sectionProject = section => section.room?.project_id || section.project?.id || section.node?.project?.id;
+  const projects = [...new Set(tree.sections.map(sectionProject))].map(id => store.projects.get(id)).filter(project => project && !project.archived_at);
+  const activeProject = store.rooms.get(active)?.project_id;
+  const selectedProject = projects.some(project => project.id === railProject) ? railProject : projects.some(project => project.id === activeProject) ? activeProject : projects[0]?.id;
+  const list = layout === 'b' ? html`<div class="sidebar-rail-layout"><nav class="sidebar-project-rail" aria-label="Projects">${projects.map(project => {
+    const rooms = [...store.rooms.values()].filter(room => room.project_id === project.id && !room.hidden && room.lifecycle !== 'closed');
+    const unread = rooms.some(room => room.unread_count > 0), working = rooms.some(room => roomStatus(room)?.key === 'working');
+    return html`<button type="button" key=${project.id} class=${selectedProject === project.id ? 'row-btn rail-project selected' : 'row-btn rail-project'} aria-label=${`Show ${project.name} rooms${unread ? ', unread messages' : ''}${working ? ', agents working' : ''}`} title=${project.name} aria-current=${selectedProject === project.id ? 'true' : undefined} onClick=${() => setRailProject(project.id)}><span>${project.name.trim().slice(0, 1).toLocaleUpperCase()}</span>${unread && html`<i class="rail-unread" aria-hidden="true"></i>`}${working && html`<i class="rail-working" aria-hidden="true"></i>`}</button>`;
+  })}</nav><div class="sidebar-project-list"><h3 class="rail-heading">${store.projects.get(selectedProject)?.name || ''}</h3>${tree.sections.filter(section => sectionProject(section) === selectedProject).map(renderSection)}</div></div>` : layout === 'c' ? html`<${ActivityList} tree=${tree} store=${store} ctx=${ctx} renderSection=${renderSection} projects=${projects} sectionProject=${sectionProject} />` : tree.sections.map(renderSection);
   return html`<${FilterBox} store=${store} button=${projectButton} />
-    ${tree.sections.map(section => section.placeholder ? html`<${Placeholder} key=${`placeholder:${section.project.id}`} project=${section.project} preview=${ctx.previewAll} />` : section.tailOnly ? html`<${Tail} key=${`${section.node.kind}:${section.node.project.id}`} node=${section.node} store=${store} ctx=${ctx} />` : html`<${Group} key=${section.room.id} view=${section} store=${store} ctx=${ctx} />`)}
+    ${list}
     ${tree.noMatch && html`<p class="rooms-empty">${tree.noMatch}</p>`}
     ${tree.archived.length > 0 && html`<${Fold} id="archived-projects" className="archived-projects" open=${tree.filtering ? true : !!store.folds.get('archived-projects')} store=${store} summary=${`Archived projects (${tree.archived.length})`} heading>${tree.archived.map(({ project, rooms }) => html`<${ArchivedProject} key=${project.id} project=${project} rooms=${rooms} store=${store} ctx=${ctx} filtering=${tree.filtering} />`)}<//>`}
-    ${(splitDMs || store.chatsFailed || tree.offers.length > 0) && html`<div class=${splitDMs ? 'direct-rooms' : 'direct-rooms direct-rooms-mixed'}>${splitDMs && html`<h3>Direct messages</h3>`}${store.chatsFailed && html`<${ChatsError} store=${store} />`}${tree.direct.map(room => html`<${Group} key=${room.id} view=${leafView(room, counted, tree.many)} store=${store} ctx=${ctx} />`)}
+    ${(visibleSplitDMs || store.chatsFailed || tree.offers.length > 0) && html`<div class=${visibleSplitDMs ? 'direct-rooms' : 'direct-rooms direct-rooms-mixed'}>${visibleSplitDMs && html`<h3>Direct messages</h3>`}${store.chatsFailed && html`<${ChatsError} store=${store} />`}${tree.direct.map(room => html`<${Group} key=${room.id} view=${leafView(room, counted, tree.many)} store=${store} ctx=${ctx} />`)}
       ${tree.offers.length > 0 && html`<${Fold} id="offers" className="agent-chat-offers" open=${offersOpen} store=${store} summary=${`Agent chats you can join (${tree.offers.length})`}>${tree.offers.map(offer => html`<${Offer} key=${offer.id} offer=${offer} store=${store} />`)}<//>`}</div>`}`;
+}
+
+function ActivityList({ tree, store, ctx, renderSection, projects, sectionProject }) {
+  const urgent = [];
+  const visit = view => {
+    const room = view.room;
+    if (room && (layoutUnread(room, view.unread, ctx.layout, ctx.counted) > 0 || room.attention_count > 0 || roomStatus(room)?.key === 'working')) urgent.push(view);
+    for (const child of view.children || []) visit(child);
+  };
+  for (const section of tree.sections) if (section.room) visit(section);
+  for (const room of tree.direct) visit(leafView(room, ctx.counted));
+  urgent.sort((a, b) => (b.room.last_activity_at || '').localeCompare(a.room.last_activity_at || ''));
+  return html`<section class="sidebar-now" aria-label="Now"><h3>Now</h3>${urgent.map(view => html`<${Group} key=${`now:${view.room.id}`} view=${{ ...view, children: [], tail: [], collapsible: false }} store=${store} ctx=${ctx} now />`)}</section>
+    <section class="sidebar-rest" aria-label="All projects"><h3>Projects</h3>${projects.map(project => html`<details key=${project.id} class="activity-project" open=${ctx.filtering}><summary>${project.name}</summary>${tree.sections.filter(section => sectionProject(section) === project.id).map(renderSection)}</details>`)}</section>`;
 }
