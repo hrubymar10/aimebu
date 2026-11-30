@@ -137,6 +137,35 @@ func (s *Store) RemoveRoom(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		// The cascade below clears agent.home_room_id; each agent whose home
+		// this was keeps a marker event, so a later resume of one of them can
+		// name the real reason instead of a bare transition refusal.
+		if kind != "dm" {
+			homeRows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM agent WHERE home_room_id=?`, id)
+			if err != nil {
+				return err
+			}
+			var homed []string
+			for homeRows.Next() {
+				var agentID string
+				if err := homeRows.Scan(&agentID); err != nil {
+					homeRows.Close()
+					return err
+				}
+				homed = append(homed, agentID)
+			}
+			err = homeRows.Err()
+			homeRows.Close()
+			if err != nil {
+				return err
+			}
+			for _, agentID := range homed {
+				if _, err := tx.AppendEvent(Event{Kind: "agent_home_room_removed", ProjectID: projectID, AgentID: agentID,
+					PayloadJSON: payloadJSON(map[string]string{"agent_id": agentID, "room_id": id})}); err != nil {
+					return err
+				}
+			}
+		}
 		if err := tx.deleteCascade(graph, "room", "id=?", []any{id}, 0); err != nil {
 			return err
 		}

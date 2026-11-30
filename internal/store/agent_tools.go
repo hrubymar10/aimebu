@@ -13,7 +13,8 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
-var ErrResumeClosedRoom = errors.New("resume_room_closed")
+var ErrResumeRoomGone = errors.New("resume_room_gone")
+var ErrResumeWorktreeGone = errors.New("resume_worktree_gone")
 var ErrRoomClosingByPerson = errors.New("room_closing_by_person")
 var ErrRoomClosingActorUnknown = errors.New("room_closing_actor_unknown")
 
@@ -22,13 +23,14 @@ var ErrRoomClosingActorUnknown = errors.New("room_closing_actor_unknown")
 // cannot leave a closing room open.
 func (tx *Tx) ResumeAgentAsTool(agentID, actorID, reason string) (AgentCard, []AgentCard, error) {
 	var projectID, roomID, roleKey, desired, observed, lifecycle, kind, parentLifecycle string
+	var homeRoom sql.NullString
 	var rev int64
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,COALESCE(a.home_room_id,''),r.role_key,a.desired,a.observed,a.desired_rev,
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.home_room_id,r.role_key,a.desired,a.observed,a.desired_rev,
 		COALESCE(room.lifecycle,''),COALESCE(room.kind,''),COALESCE(parent.lifecycle,'open')
 		FROM agent a JOIN role r ON r.id=a.role_id LEFT JOIN room ON room.id=a.home_room_id
 		LEFT JOIN room parent ON parent.id=room.parent_id
 		WHERE a.id=? AND a.revoked_at IS NULL`, agentID).
-		Scan(&projectID, &roomID, &roleKey, &desired, &observed, &rev, &lifecycle, &kind, &parentLifecycle)
+		Scan(&projectID, &homeRoom, &roleKey, &desired, &observed, &rev, &lifecycle, &kind, &parentLifecycle)
 	if err != nil {
 		return AgentCard{}, nil, err
 	}
@@ -39,13 +41,28 @@ func (tx *Tx) ResumeAgentAsTool(agentID, actorID, reason string) (AgentCard, []A
 	if actorProject != projectID {
 		return AgentCard{}, nil, sql.ErrNoRows
 	}
-	if kind != "task" || roomID == "" || roleKey == "leader" || roleKey == "dispatcher" {
+	// A worker with no home room cannot rejoin anything. A removal cleared
+	// the pointer through the foreign-key cascade, so a marker event names
+	// the real reason; without one the agent never had a home here.
+	if !homeRoom.Valid || homeRoom.String == "" {
+		var marked bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE agent_id=? AND kind='agent_home_room_removed')`, agentID).
+			Scan(&marked); err != nil {
+			return AgentCard{}, nil, err
+		}
+		if marked {
+			return AgentCard{}, nil, ErrResumeRoomGone
+		}
 		return AgentCard{}, nil, ErrInvalidTransition
 	}
-	if lifecycle == "closed" {
-		return AgentCard{}, nil, ErrResumeClosedRoom
+	roomID = homeRoom.String
+	if lifecycle == "" {
+		return AgentCard{}, nil, ErrResumeRoomGone
 	}
-	if lifecycle != "open" && lifecycle != "closing" || desired != "stopped" || observed != "stopped" {
+	if kind != "task" || roleKey == "leader" || roleKey == "dispatcher" {
+		return AgentCard{}, nil, ErrInvalidTransition
+	}
+	if lifecycle != "open" && lifecycle != "closing" && lifecycle != "closed" || desired != "stopped" || observed != "stopped" {
 		return AgentCard{}, nil, ErrInvalidTransition
 	}
 	if parentLifecycle != "open" {
@@ -58,7 +75,22 @@ func (tx *Tx) ResumeAgentAsTool(agentID, actorID, reason string) (AgentCard, []A
 		return AgentCard{}, nil, err
 	}
 	var restored []AgentCard
-	if lifecycle == "closing" {
+	if lifecycle == "closing" || lifecycle == "closed" {
+		// A worker whose checkout is the room worktree that was removed has
+		// no folder to return to. A detached agent worktree is not this
+		// case: the detach re-points the worker to its room's checkout.
+		var treeState, treePath, checkoutPath sql.NullString
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT c.canonical_path,
+				(SELECT state FROM room_worktree WHERE room_id=?),
+				(SELECT i.canonical_path FROM room_worktree_instance i WHERE i.room_id=? AND i.machine_id=a.machine_id)
+				FROM agent a JOIN checkout c ON c.id=a.checkout_id WHERE a.id=?`, roomID, roomID, agentID).
+			Scan(&checkoutPath, &treeState, &treePath); err != nil {
+			return AgentCard{}, nil, err
+		}
+		if treeState.Valid && treeState.String == "removed" && treePath.Valid && checkoutPath.Valid &&
+			treePath.String != "" && treePath.String == checkoutPath.String {
+			return AgentCard{}, nil, ErrResumeWorktreeGone
+		}
 		var closingActorKind sql.NullString
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT json_extract(payload_json,'$.actor_kind') FROM event
 			WHERE room_id=? AND kind='room_closing' ORDER BY seq DESC LIMIT 1`, roomID).Scan(&closingActorKind)
@@ -79,9 +111,21 @@ func (tx *Tx) ResumeAgentAsTool(agentID, actorID, reason string) (AgentCard, []A
 		if err != nil {
 			return AgentCard{}, nil, err
 		}
-		if _, err := tx.AppendEvent(Event{Kind: "room_close_cancelled", ProjectID: projectID, RoomID: roomID,
-			PayloadJSON: payloadJSON(map[string]string{"room_id": roomID, "actor_id": actorID})}); err != nil {
-			return AgentCard{}, nil, err
+		if lifecycle == "closing" {
+			if _, err := tx.AppendEvent(Event{Kind: "room_close_cancelled", ProjectID: projectID, RoomID: roomID,
+				PayloadJSON: payloadJSON(map[string]string{"room_id": roomID, "actor_id": actorID})}); err != nil {
+				return AgentCard{}, nil, err
+			}
+		} else {
+			// A closed room gets no automatic lead, so a lead that arrived or
+			// was backfilled meanwhile is put in now, like a person's reopen.
+			if err := tx.joinLeadsToRoom(roomID, projectID); err != nil {
+				return AgentCard{}, nil, err
+			}
+			if _, err := tx.AppendEvent(Event{Kind: "room_reopened", ProjectID: projectID, RoomID: roomID,
+				PayloadJSON: payloadJSON(map[string]string{"room_id": roomID, "actor_id": actorID, "reason": strings.TrimSpace(reason)})}); err != nil {
+				return AgentCard{}, nil, err
+			}
 		}
 	}
 	if err := tx.AddMember(roomID, "agent", agentID); err != nil {

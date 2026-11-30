@@ -1370,11 +1370,26 @@ their supervisor; see [the adapter guide](adapter.md)). Its HTTP routes use the 
 reads and mutations to that agent's project; only an active lead, or an
 active coordinator the flow lets manage agents (the dispatcher in the
 leader-dispatcher flow), can manage rooms, schedules or agents. The
-coordinator can close a completed worker's task room to stop its workers.
+coordinator can close a completed worker's task room to stop its workers; the
+close holds a 30-second grace period before the room fully closes (the close
+answer carries the room's fields with `grace_seconds` and `closes_at` (the
+end of the grace period at the latest); a
+replay of an answer stored by an older version carries neither). A room that
+is the home room of an active lead or dispatcher of the project — or, with
+cascade, of a descendant room that would close in the same request — is
+refused with 409 `lead_home_room`, naming that agent; the room stays open.
 `resume_agent` restarts a stopped worker in that room with its previous
-worktree and harness session while the room is open or closing. Resuming
-during the closing grace period cancels the closure; once fully closed,
-reopen the room first. A reaction does not stop an agent. The
+worktree and harness session while the room is open, closing or closed.
+Resuming during the closing grace period cancels the closure; once the room
+has fully closed, resuming reopens it in the same call and records who
+reopened it and why in the room history. A closure a person started is never
+cancelled: the resume answers 409 `room_closing_by_person`, and a person can
+reopen the room. A room whose row was removed, or whose worktree was removed
+while the worker's own checkout is that worktree, cannot be resumed;
+the error names the reason and says to spawn a new worker (a detached agent
+worktree re-points the worker to its room's checkout, so resuming still
+works). A reaction does not
+stop an agent. The
 coordinator may `dm_agent` only agents of its own project that it manages;
 any other active agent may `dm_agent` only its own project's lead or dispatcher;
 only an active lead can start a private chat across projects, and then only with

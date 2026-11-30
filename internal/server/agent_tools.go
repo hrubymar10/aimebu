@@ -405,7 +405,7 @@ func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {
 func (s *Server) agentToolResume(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
 	if (!caller.IsLead && !caller.CanManage) || caller.Desired != "active" {
-		apiError(w, http.StatusForbidden, "forbidden", "active lead or flow coordinator required")
+		apiError(w, http.StatusForbidden, "forbidden", "only an active lead or the flow coordinator can resume agents; ask one of them")
 		return
 	}
 	var req agentResumeRequest
@@ -455,12 +455,14 @@ func (s *Server) agentToolResume(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, errRemoteMachinesDisabled) {
 			apiError(w, http.StatusConflict, "remote_machines_disabled", err.Error())
-		} else if errors.Is(err, store.ErrResumeClosedRoom) {
-			apiError(w, http.StatusConflict, "room_closed", "reopen the room first")
+		} else if errors.Is(err, store.ErrResumeRoomGone) {
+			apiError(w, http.StatusConflict, "room_removed", "the agent's task room no longer exists; spawn a new worker")
+		} else if errors.Is(err, store.ErrResumeWorktreeGone) {
+			apiError(w, http.StatusConflict, "room_worktree_removed", "the room's worktree was removed, so the worker has no checkout to return to; spawn a new worker")
 		} else if errors.Is(err, store.ErrRoomClosingByPerson) {
-			apiError(w, http.StatusConflict, "room_closing_by_person", "a person is closing this room; ask them to reopen it after it closes")
+			apiError(w, http.StatusConflict, "room_closing_by_person", "a person closed this room; ask them in your home room to reopen it, or spawn a new worker")
 		} else if errors.Is(err, store.ErrRoomClosingActorUnknown) {
-			apiError(w, http.StatusConflict, "room_closing_actor_unknown", "room closure has no recorded actor; reopen the room after it closes")
+			apiError(w, http.StatusConflict, "room_closing_actor_unknown", "room closure has no recorded actor; ask a person to reopen the room")
 		} else if errors.Is(err, sql.ErrNoRows) {
 			apiError(w, http.StatusNotFound, "not_found", "agent not found")
 		} else {

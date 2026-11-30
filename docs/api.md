@@ -360,7 +360,7 @@ and reconnects the event stream from its last seen `seq`.
 | GET | `/api/agent/rooms` | active or not-accepting agent key | rooms where the caller is an active member, including archived rooms; no message previews |
 | GET/POST | `/api/agent/rooms/{room}/schedules` | joined agent key; POST requires active lead, schedule fields above and `Idempotency-Key` | list or create schedules in a joined task room or the project home room |
 | POST | `/api/agent/rooms` | active lead key; `{title,parent_id?,worktree?:{enabled,base_ref?}}` and `Idempotency-Key` | create task room beneath the home room by default (also in the dispatcher flow) or a joined parent, join the lead, and post one parent-room system notice |
-| POST | `/api/agent/rooms/{room}/close` | active lead key; `{lifecycle_rev,cascade?}` and `Idempotency-Key` | begin the ordinary closing grace period for a joined task room; parent-room notice and agent actor audit |
+| POST | `/api/agent/rooms/{room}/close` | active lead key; `{lifecycle_rev,cascade?}` and `Idempotency-Key` | 202 with the room's fields at the top level plus `grace_seconds` and `closes_at` (the end of the grace period at the latest, when `closing` becomes `closed`); begins the ordinary closing grace period for a joined task room; parent-room notice and agent actor audit; 409 `lead_home_room` when the room is, or with cascade contains as a descendant, the home room of an active lead or dispatcher of the project |
 | GET | `/api/agent/usage-left` | agent key | project live-agent and spawn-rate headroom plus provider session/weekly percent left and reset time; provider status is `unknown` when no snapshot is available |
 | POST | `/api/agent/commands` | agent key; `{cmd,cwd?,timeout_seconds?,label?,room_id?}` and `Idempotency-Key` | `run_command`: start one long command outside the caller's turn, under the supervisor in the agent's own checkout (`cwd` stays inside it; timeout defaults to 3600 s, cap 21600 s). The room (where the completion note goes) defaults to the room the caller's current turn runs in; that room may be one of the agent's project or a chat whose other agent members all belong to that project (its people are members of it, or the instance owner) — the command always runs in the agent's own checkout, the room only decides where the note goes — and the caller must be a member of it. A chat with an agent of another project is refused (`403 forbidden`: "run commands from a room of your own project (the room_id you passed, or the room this turn was woken in, is a chat that includes another project's agent)", the note would move one project's output into another's), and so is any other room of another project (`403 forbidden` naming what is wrong and what to do). `cwd` is cleaned and refused when it leaves the checkout (`..`, `./..`, `a/../..`: `400 invalid_command`). 201 returns the job once the machine confirmed the start (already `done` for a command that ended first). When the machine was asked but did not answer (timeout, disconnect), the answer is 202 with the job still `queued`, `start_unconfirmed: true` and a `warning`: it may be running, its end still wakes the agent, and the machine's next hello or the unconfirmed-job sweep (after 60 s, once the request can no longer be answered, and after 10 minutes in any case) settles it (`running`, or `failed` when it never started; a later start or end from the machine still corrects that). At most two run per agent (`409 command_limit`), and a machine whose supervisor predates commands answers `errCommandUnsupported`; a Docker agent's command on a supervisor that does not report `supports_container_commands` is refused (`409 command_refused`, update aimebu on that machine) rather than run on the host; a containerized launcher (or a `docker`-variant agent's Docker harness) runs the command in the agent's container through harness-docker's command mode; one without the `run_command` feature is refused with the update to make (`409 command_refused`, the job recorded `failed`, nothing woken), and so is one whose launcher is not on the machine. A container on an image from before command runs makes the launcher refuse after the start: the job ends `failed` with "rebuild the harness image" and wakes the agent; a Docker kill the launcher cannot confirm ends `cancelled_unconfirmed` ([supervisor](supervisor.md#commands-outside-a-turn)). Keyed replay returns the first job |
 | GET | `/api/agent/commands` | agent key | `list_commands`: the caller's own jobs (running and finished), newest first: state, exit code, duration, log path |
@@ -1059,22 +1059,43 @@ posts one system notice in the parent room. Its response carries the room's
 real `member_count`, which includes the creating agent. `close_room` accepts a
 task room the agent belongs to or created, or a chat between agents the agent is a member of (the chat belongs to no project, so the project check does not apply to it), and uses the same
 `lifecycle_rev`, child-room check, cascade option, grace period and control
-delivery as human archive. Stopping an agent (`stop_agent`, or the stops a
+delivery as human archive. Its answer carries the room's fields at the top
+level plus the grace: `grace_seconds` (30, `RoomCloseGrace`) and `closes_at`,
+the end of the grace period at the latest: a room with no running turn and
+no resumable worker closes on the next sweep before that, unless a running
+turn or a resumable worker holds the close or `resume_agent` cancels it; an
+idempotent replay of an answer stored by an older version carries neither
+grace field. A room that is the home room of an active lead or dispatcher of
+the project — or, with `cascade`, of a descendant room that would close in
+the same request — is refused with 409 `lead_home_room`, naming that agent:
+closing it would stop the agent, and a stopped lead or dispatcher cannot be
+resumed, so the room stays open; a worker's home room in a task room stays
+closable. Stopping an agent (`stop_agent`, or the stops a
 room close makes) is allowed for a role the flow's spawn rules let the actor
 target, and also for an agent the actor spawned or whose home room it
 created, so a leader keeps control of its own pre-switch rooms and workers
 after a switch to the dispatcher flow; otherwise 409 `team_flow_rule`.
 Closing a task room stops its active workers and posts a room system note.
 `resume_agent` reactivates a stopped worker in its task room, preserving the
-worktree and harness session. It cancels an agent-started closing room's closure
-and restores coworkers paused by that closure whom it can manage; a fully
-closed room must be reopened first. When the agent's folder needs a boundary
+worktree and harness session. It reopens the room in the same call when the
+room is closing or closed, recording who reopened it and why in the room's
+history (`room_close_cancelled` while closing, `room_reopened` once closed,
+with the actor and the reason), and restores coworkers paused by that closure
+whom it can manage; a `closing` room becomes `open` and a `closed` room is
+reopened. When the agent's folder needs a boundary
 approval, it returns `status: "pending_approval"` and `approval_id`; the
 `agent_resumed` event is emitted after approval activates the agent. It returns
-409 `room_closing_by_person` if a person started the closure, or 409
-`room_closing_actor_unknown` if the closing event has no recorded actor.
-Coworkers the resuming agent cannot manage stay paused, and a system note names
-them. Reactions do not stop agents.
+409 `room_closing_by_person` if a person started the closure — while the room
+is closing and after it has closed, until a person reopens it; the message
+names what the agent can do (ask the person in the home room to reopen it, or
+spawn a new worker) — or
+409 `room_closing_actor_unknown` if the closing event has no recorded actor. A room whose row was removed answers 409 `room_removed`, and one whose worktree
+was removed answers 409 `room_worktree_removed` (only when the worker's own
+checkout is that removed worktree; a detached agent worktree re-points the
+worker to its room's checkout, so resuming still works); both name the reason
+and say
+to spawn a new worker. Coworkers the resuming agent cannot manage stay paused,
+and a system note names them. Reactions do not stop agents.
 `GET|POST /api/agent/rooms/{room}/schedules` (`list_schedules`,
 `create_schedule`) and `DELETE /api/agent/rooms/{room}/schedules/{id}`
 (`delete_schedule`, 200 `{deleted}`) require membership of a task or home room

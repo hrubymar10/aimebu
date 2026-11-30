@@ -113,7 +113,7 @@ var catalog = []tool{
 		"body":        map[string]string{"type": "string"},
 		"request_key": map[string]string{"type": "string"},
 	}, "required": []string{"target_user", "body", "request_key"}}},
-	{"close_room", "Active lead, or the flow's coordinator (the dispatcher). Archive a task room you belong to or created using its lifecycle_rev; closure includes the normal grace period. Close children first or set cascade. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+	{"close_room", "Active lead, or the flow's coordinator (the dispatcher). Archive a task room you belong to or created using its lifecycle_rev; closure includes a 30-second grace period, and the answer carries grace_seconds and closes_at, the end of the grace period at the latest (a room with nothing holding the close closes sooner, and resume_agent can still cancel or reopen in that window and after it). A room that is an active lead's or dispatcher's home room — or, with cascade, a descendant room that is one — is refused (409 lead_home_room, naming the agent). Close children first or set cascade. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
 		"room_id": map[string]string{"type": "string"}, "lifecycle_rev": map[string]string{"type": "integer"},
 		"cascade": map[string]string{"type": "boolean"}, "request_key": map[string]string{"type": "string"},
 	}, "required": []string{"room_id", "lifecycle_rev", "request_key"}}},
@@ -167,7 +167,7 @@ var catalog = []tool{
 		"agent_id": map[string]string{"type": "string"}, "rev": map[string]string{"type": "integer"},
 		"request_key": map[string]string{"type": "string", "description": "Stable idempotency key for this stop request"},
 	}, "required": []string{"agent_id", "rev", "request_key"}}},
-	{"resume_agent", "Active lead, or the flow's coordinator (the dispatcher). Resume a stopped worker in its task room while the room is open or closing. Resuming during closure cancels it. The worker retains its worktree and harness session; brief or mention it after resuming. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+	{"resume_agent", "Active lead, or the flow's coordinator (the dispatcher). Resume a stopped worker in its task room while the room is open, closing, or closed. Resuming cancels the closure and reopens the room in the same call (a closure a person started is never cancelled; the refusal says to ask a person). The worker retains its worktree and harness session; if the room row or its worktree was removed, the error says to spawn a new worker instead. Brief or mention it after resuming. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
 		"agent_id": map[string]string{"type": "string"}, "reason": map[string]string{"type": "string"},
 		"request_key": map[string]string{"type": "string", "description": "Stable idempotency key for this resume request"},
 	}, "required": []string{"agent_id", "request_key"}}},

@@ -16,6 +16,16 @@ var ErrHomeRoom = errors.New("home_room")
 var ErrFlowRoom = errors.New("flow_room")
 var ErrOpenChildren = errors.New("open_children")
 
+// LeadHomeRoomError refuses a close of a room that is an active lead's or
+// dispatcher's home room: the close would stop that agent, and a stopped one
+// cannot be resumed. Slugs names the agents the room would strand.
+type LeadHomeRoomError struct{ Slugs []string }
+
+func (e *LeadHomeRoomError) Error() string {
+	return "this room cannot be closed while it is " + strings.Join(e.Slugs, ", ") +
+		"'s home room (an active lead or dispatcher whose resume would be refused)"
+}
+
 type RoomCloseFailure struct {
 	RoomID string
 	Err    error
@@ -332,6 +342,51 @@ func (tx *Tx) CloseTaskRoomAsTool(id, actor string, rev int64, cascade bool) (Ro
 	if flowKey != "" {
 		return Room{}, nil, ErrFlowRoom
 	}
+	// Closing stops every agent whose home room is the requested room or,
+	// with cascade, one of its descendants. A stopped worker can be resumed,
+	// but a stopped lead or dispatcher cannot (ResumeAgentAsTool refuses
+	// those roles), so a close would strand it: the refusal names the agents
+	// and their rooms. A person closing is unaffected.
+	type homeLead struct{ slug, role, roomID string }
+	var leadQuery *sql.Rows
+	var leadErr error
+	if cascade {
+		leadQuery, leadErr = tx.tx.QueryContext(tx.ctx, `WITH RECURSIVE descendants(id) AS (
+			SELECT id FROM room WHERE id=? UNION ALL
+			SELECT r.id FROM room r JOIN descendants d ON r.parent_id=d.id
+		) SELECT a.slug,ro.role_key,d.id FROM agent a JOIN role ro ON ro.id=a.role_id
+		JOIN descendants d ON d.id=a.home_room_id
+		WHERE a.project_id=? AND a.revoked_at IS NULL AND a.desired<>'stopped'
+		AND ro.role_key IN ('leader','dispatcher') ORDER BY a.slug,d.id`, id, projectID)
+	} else {
+		leadQuery, leadErr = tx.tx.QueryContext(tx.ctx, `SELECT a.slug,ro.role_key,? FROM agent a JOIN role ro ON ro.id=a.role_id
+		WHERE a.home_room_id=? AND a.project_id=? AND a.revoked_at IS NULL AND a.desired<>'stopped'
+		AND ro.role_key IN ('leader','dispatcher') ORDER BY a.slug`, id, id, projectID)
+	}
+	if leadErr != nil {
+		return Room{}, nil, leadErr
+	}
+	var leadHomes []homeLead
+	for leadQuery.Next() {
+		var item homeLead
+		if err := leadQuery.Scan(&item.slug, &item.role, &item.roomID); err != nil {
+			leadQuery.Close()
+			return Room{}, nil, err
+		}
+		leadHomes = append(leadHomes, item)
+	}
+	leadErr = leadQuery.Err()
+	leadQuery.Close()
+	if leadErr != nil {
+		return Room{}, nil, leadErr
+	}
+	if len(leadHomes) > 0 {
+		slugs := make([]string, 0, len(leadHomes))
+		for _, item := range leadHomes {
+			slugs = append(slugs, item.slug)
+		}
+		return Room{}, nil, &LeadHomeRoomError{Slugs: slugs}
+	}
 	controls, err := tx.beginRoomClose(id, actor, rev, cascade)
 	if err != nil {
 		return Room{}, nil, err
@@ -486,6 +541,24 @@ func (s *Store) RoomCloseRetryAfter(ctx context.Context, id string, grace time.D
 		seconds = 1
 	}
 	return seconds, nil
+}
+
+// RoomCloseDeadline reports when a closing room becomes closed: the start of
+// its latest close plus the grace period. found is false when the room has no
+// close-start event (an open or never-closed room).
+func (tx *Tx) RoomCloseDeadline(roomID string, grace time.Duration) (time.Time, bool, error) {
+	var started string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT created_at FROM event WHERE room_id=? AND kind='room_closing' ORDER BY seq DESC LIMIT 1`, roomID).Scan(&started); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return time.Time{}, false, nil
+		}
+		return time.Time{}, false, err
+	}
+	begin, err := time.Parse(timestampLayout, started)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return begin.Add(grace), true, nil
 }
 
 // AdvanceRoomClosures is safe to repeat after a restart. The close-start event

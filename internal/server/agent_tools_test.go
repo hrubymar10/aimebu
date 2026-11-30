@@ -90,7 +90,7 @@ func (f *fixture) toolPost(t *testing.T, path, key, requestKey string, body any)
 	return resp
 }
 
-func TestResumeAgentToolKeepsIdentityAndRefusesClosedRoom(t *testing.T) {
+func TestResumeAgentToolKeepsIdentityAndRefusesAPersonClosedRoom(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
@@ -122,9 +122,13 @@ func TestResumeAgentToolKeepsIdentityAndRefusesClosedRoom(t *testing.T) {
 	}
 	path := "/api/agent/agents/" + worker.ID + "/resume"
 	resp := f.toolPost(t, path, workerKey, "worker-resume", map[string]string{})
+	var workerRefusal map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&workerRefusal); err != nil {
+		t.Fatal(err)
+	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("worker resume status=%d", resp.StatusCode)
+	if resp.StatusCode != http.StatusForbidden || workerRefusal["message"] != "only an active lead or the flow coordinator can resume agents; ask one of them" {
+		t.Fatalf("worker resume status=%d body=%v", resp.StatusCode, workerRefusal)
 	}
 	stop := f.toolPost(t, "/api/agent/agents/"+worker.ID+"/stop", leadKey, "resume-stop-1", map[string]any{"rev": 0})
 	stop.Body.Close()
@@ -187,14 +191,18 @@ func TestResumeAgentToolKeepsIdentityAndRefusesClosedRoom(t *testing.T) {
 	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
 		t.Fatalf("close failed: %v failures=%v", err, failures)
 	}
-	resp = f.toolPost(t, path, leadKey, "resume-closed", map[string]string{})
+	resp = f.toolPost(t, path, leadKey, "resume-person-closed", map[string]string{})
 	defer resp.Body.Close()
 	var failure map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusConflict || !strings.Contains(fmt.Sprint(failure), "reopen the room first") {
+	if resp.StatusCode != http.StatusConflict || failure["error"] != "room_closing_by_person" || failure["message"] != "a person closed this room; ask them in your home room to reopen it, or spawn a new worker" {
 		t.Fatalf("closed room resume status=%d body=%v", resp.StatusCode, failure)
+	}
+	room, err := f.db.RoomByID(t.Context(), f.room.ID)
+	if err != nil || room.Lifecycle != "closed" {
+		t.Fatalf("person-closed room changed: %+v err=%v", room, err)
 	}
 }
 
@@ -241,12 +249,27 @@ func TestResumeAgentToolRefusesPersonStartedClosure(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusConflict || failure["error"] != "room_closing_by_person" || failure["message"] != "a person is closing this room; ask them to reopen it after it closes" {
+	if resp.StatusCode != http.StatusConflict || failure["error"] != "room_closing_by_person" || failure["message"] != "a person closed this room; ask them in your home room to reopen it, or spawn a new worker" {
 		t.Fatalf("resume status=%d failure=%v", resp.StatusCode, failure)
 	}
 	room, err := f.db.RoomByID(t.Context(), f.room.ID)
 	if err != nil || room.Lifecycle != "closing" {
 		t.Fatalf("person closure changed: %+v err=%v", room, err)
+	}
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("close failed: %v failures=%v", err, failures)
+	}
+	resp = f.toolPost(t, "/api/agent/agents/"+worker.ID+"/resume", leadKey, "person-closed-resume", map[string]string{})
+	var closedFailure map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&closedFailure); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || closedFailure["error"] != "room_closing_by_person" || closedFailure["message"] != "a person closed this room; ask them in your home room to reopen it, or spawn a new worker" {
+		t.Fatalf("closed resume status=%d failure=%v", resp.StatusCode, closedFailure)
+	}
+	if room, err := f.db.RoomByID(t.Context(), f.room.ID); err != nil || room.Lifecycle != "closed" {
+		t.Fatalf("person-closed room changed: %+v err=%v", room, err)
 	}
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
 		_, err := tx.Exec(`DELETE FROM event WHERE room_id=? AND kind='room_closing'`, f.room.ID)
@@ -262,11 +285,11 @@ func TestResumeAgentToolRefusesPersonStartedClosure(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
 			t.Fatal(err)
 		}
-		if resp.StatusCode != http.StatusConflict || failure["error"] != "room_closing_actor_unknown" || failure["message"] != "room closure has no recorded actor; reopen the room after it closes" {
+		if resp.StatusCode != http.StatusConflict || failure["error"] != "room_closing_actor_unknown" || failure["message"] != "room closure has no recorded actor; ask a person to reopen the room" {
 			t.Fatalf("unknown actor status=%d failure=%v", resp.StatusCode, failure)
 		}
 		room, err := f.db.RoomByID(t.Context(), f.room.ID)
-		if err != nil || room.Lifecycle != "closing" {
+		if err != nil || room.Lifecycle != "closed" {
 			t.Fatalf("unknown actor changed closure: %+v err=%v", room, err)
 		}
 	}
@@ -1302,5 +1325,127 @@ func TestAgentToolStopNoticesTheLeadUnlessTheLeadStopped(t *testing.T) {
 	}
 	if got := stoppedNotes(); got != 1 {
 		t.Fatalf("the lead's own stop left %d worker_stopped notes, want none new", got)
+	}
+}
+
+// seatLeadInHome moves a lead's home room to the project home, so a close of
+// the task room does not pause the lead itself before its workers.
+func seatLeadInHome(t *testing.T, f *fixture, leadID string) {
+	t.Helper()
+	rooms, err := f.db.RoomsForProject(t.Context(), f.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range rooms {
+		if room.Kind == "home" {
+			if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+				_, err := tx.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, room.ID, leadID)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatal("no home room")
+}
+
+func TestResumeAgentToolReopensAClosedRoom(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "reopenlead")
+	worker, _ := f.createToolAgentNamed(t, "role_worker_default", "reopenworker")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE checkout SET canonical_path=? WHERE id='chk_tools'`, filepath.Join(f.project.Folder, "reopen"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seatLeadInHome(t, f, lead.ID)
+	if _, _, err := f.db.BeginRoomClose(t.Context(), f.room.ID, lead.ID, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("close failed: %v failures=%v", err, failures)
+	}
+	resp := f.toolPost(t, "/api/agent/agents/"+worker.ID+"/resume", leadKey, "reopen-resume", map[string]string{"reason": "continue the task"})
+	defer resp.Body.Close()
+	var card store.AgentCard
+	if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || card.ID != worker.ID || card.Desired != "active" || card.RoomID != f.room.ID {
+		t.Fatalf("resume status=%d card=%+v", resp.StatusCode, card)
+	}
+	room, err := f.db.RoomByID(t.Context(), f.room.ID)
+	if err != nil || room.Lifecycle != "open" || room.ClosedAt != "" {
+		t.Fatalf("room after resume=%+v err=%v", room, err)
+	}
+}
+
+func TestResumeAgentToolRefusesARemovedRoomAndWorktree(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "goneroomlead")
+	worker, _ := f.createToolAgentNamed(t, "role_worker_default", "goneroomworker")
+	// A worker with no home room cannot rejoin anything.
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET home_room_id=NULL,desired='stopped',observed='stopped' WHERE id=?`, worker.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.toolPost(t, "/api/agent/agents/"+worker.ID+"/resume", leadKey, "gone-room-resume", map[string]string{})
+	var failure map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || failure["error"] != "invalid_transition" {
+		t.Fatalf("no home room resume status=%d failure=%v", resp.StatusCode, failure)
+	}
+
+	f2 := newFixture(t)
+	f2.seed()
+	lead2, leadKey2 := f2.createToolAgentNamed(t, "role_leader_default", "gonetrelead")
+	worker2, _ := f2.createToolAgentNamed(t, "role_worker_default", "gonetreworker")
+	if err := f2.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE checkout SET canonical_path=? WHERE id='chk_tools'`, filepath.Join(f2.project.Folder, "gonetree"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seatLeadInHome(t, f2, lead2.ID)
+	if _, _, err := f2.db.BeginRoomClose(t.Context(), f2.room.ID, lead2.ID, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, failures, err := f2.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("close failed: %v failures=%v", err, failures)
+	}
+	if err := f2.db.Tx(t.Context(), func(tx *store.Tx) error {
+		// The worker sits in the room's worktree, which was removed.
+		if _, err := tx.Exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at)
+			VALUES (?,'abc123def456abc123def456abc123def456abc1','gone-branch','gone','removed',datetime('now'),datetime('now'))`, f2.room.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,updated_at)
+			SELECT ?,(SELECT machine_id FROM agent WHERE id=?),(SELECT canonical_path FROM checkout WHERE id='chk_tools'),'removed',datetime('now')`, f2.room.ID, worker2.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f2.toolPost(t, "/api/agent/agents/"+worker2.ID+"/resume", leadKey2, "gone-tree-resume", map[string]string{})
+	var treeFailure map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&treeFailure); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || treeFailure["error"] != "room_worktree_removed" || treeFailure["message"] != "the room's worktree was removed, so the worker has no checkout to return to; spawn a new worker" {
+		t.Fatalf("removed worktree resume status=%d failure=%v", resp.StatusCode, treeFailure)
+	}
+	if room, err := f2.db.RoomByID(t.Context(), f2.room.ID); err != nil || room.Lifecycle != "closed" {
+		t.Fatalf("refused resume changed the room: %+v err=%v", room, err)
 	}
 }

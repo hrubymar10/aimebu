@@ -3,6 +3,7 @@ package server
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
@@ -90,13 +91,31 @@ func TestLeadRoomToolsCreateListAndClose(t *testing.T) {
 		t.Fatalf("worker closed room: %d", resp.StatusCode)
 	}
 	resp = f.toolPost(t, "/api/agent/rooms/"+room.ID+"/close", key, "close-1", map[string]any{"lifecycle_rev": 0})
-	var closing store.Room
+	var closing struct {
+		store.Room
+		GraceSeconds *int   `json:"grace_seconds"`
+		ClosesAt     string `json:"closes_at"`
+		Controls     []any  `json:"controls"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&closing); err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 202 || closing.Lifecycle != "closing" || closing.LifecycleRev != 1 {
-		t.Fatalf("close status=%d room=%+v", resp.StatusCode, closing)
+	if resp.StatusCode != 202 || closing.Room.Lifecycle != "closing" || closing.Room.LifecycleRev != 1 {
+		t.Fatalf("close status=%d room=%+v", resp.StatusCode, closing.Room)
+	}
+	if closing.Controls != nil {
+		t.Fatalf("close answer carries controls: %+v", closing.Controls)
+	}
+	if closing.GraceSeconds == nil || *closing.GraceSeconds != 30 {
+		t.Fatalf("close grace seconds=%v", closing.GraceSeconds)
+	}
+	deadline, err := time.Parse(time.RFC3339, closing.ClosesAt)
+	if err != nil {
+		t.Fatalf("close closes_at=%q err=%v", closing.ClosesAt, err)
+	}
+	if remaining := time.Until(deadline); remaining <= 0 || remaining > 31*time.Second {
+		t.Fatalf("close closes_at not within the grace period: %v", remaining)
 	}
 	resp = f.toolPost(t, "/api/agent/rooms/"+room.ID+"/close", key, "close-1", map[string]any{"lifecycle_rev": 0})
 	resp.Body.Close()
@@ -156,5 +175,105 @@ func TestLeadCreateSubroomRequiresParentMembership(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 201 || child.ParentID != f.room.ID || child.CreatedBy != lead.ID {
 		t.Fatalf("child status=%d room=%+v", resp.StatusCode, child)
+	}
+}
+
+func TestCloseRoomToolRefusesAnActiveLeadHomeRoom(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	// The fixture joins the agent to the task room first, so the lead's home
+	// room is the room it tries to close: the close would stop the lead
+	// itself, and a stopped lead cannot be resumed.
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "selfclosinglead")
+	resp := f.toolPost(t, "/api/agent/rooms/"+f.room.ID+"/close", leadKey, "own-home-close", map[string]any{"lifecycle_rev": 0})
+	var failure map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 409 || failure["error"] != "lead_home_room" || failure["message"] != "this room cannot be closed while it is selfclosinglead's home room (an active lead or dispatcher whose resume would be refused)" {
+		t.Fatalf("lead home room close status=%d failure=%v", resp.StatusCode, failure)
+	}
+	room, err := f.db.RoomByID(t.Context(), f.room.ID)
+	if err != nil || room.Lifecycle != "open" {
+		t.Fatalf("refused close changed the room: %+v err=%v", room, err)
+	}
+	_ = lead
+}
+
+func TestCloseRoomToolReplaysAnOldFormatStoredRow(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "oldrowlead")
+	_, _ = f.createToolAgentNamed(t, "role_worker_default", "oldrowworker")
+	seatLeadInHome(t, f, lead.ID)
+	resp := f.toolPost(t, "/api/agent/rooms/"+f.room.ID+"/close", leadKey, "old-row-close", map[string]any{"lifecycle_rev": 0})
+	resp.Body.Close()
+	if resp.StatusCode != 202 {
+		t.Fatalf("close status=%d", resp.StatusCode)
+	}
+	// Replace the stored blob with the nested shape an older build wrote.
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE request_key SET result_json=? WHERE actor_kind='agent' AND kind='room_close'`,
+			`{"room":{"id":"`+f.room.ID+`","lifecycle":"closing","lifecycle_rev":1},"controls":[]}`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.toolPost(t, "/api/agent/rooms/"+f.room.ID+"/close", leadKey, "old-row-close", map[string]any{"lifecycle_rev": 0})
+	defer resp.Body.Close()
+	var replay struct {
+		store.Room
+		GraceSeconds *int `json:"grace_seconds"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&replay); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 202 || replay.ID != f.room.ID || replay.Lifecycle != "closing" || replay.LifecycleRev != 1 {
+		t.Fatalf("old-format replay status=%d room=%+v", resp.StatusCode, replay.Room)
+	}
+	if replay.GraceSeconds != nil {
+		t.Fatalf("old-format replay carries grace: %v", *replay.GraceSeconds)
+	}
+}
+
+func TestCloseRoomToolCascadeRefusesALeadHomeChild(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "cascadelead")
+	_, _ = f.createToolAgentNamed(t, "role_worker_default", "cascadeworker")
+	seatLeadInHome(t, f, lead.ID)
+	// A child task room is the home room of a second lead.
+	child, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, ParentID: f.room.ID, Kind: "task", Title: "child", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead2, _ := f.createToolAgentNamed(t, "role_leader_default", "childlead")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, child.ID, lead2.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A cascade close refuses: the child's active lead would be stopped by
+	// its own home room closing, and cannot be resumed.
+	resp := f.toolPost(t, "/api/agent/rooms/"+f.room.ID+"/close", leadKey, "cascade-yes", map[string]any{"lifecycle_rev": 0, "cascade": true})
+	var failure map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 409 || failure["error"] != "lead_home_room" || failure["message"] != "this room cannot be closed while it is childlead's home room (an active lead or dispatcher whose resume would be refused)" {
+		t.Fatalf("cascade close status=%d failure=%v", resp.StatusCode, failure)
+	}
+	room, err := f.db.RoomByID(t.Context(), f.room.ID)
+	if err != nil || room.Lifecycle != "open" {
+		t.Fatalf("refused cascade changed the room: %+v err=%v", room, err)
+	}
+	if childRoom, err := f.db.RoomByID(t.Context(), child.ID); err != nil || childRoom.Lifecycle != "open" {
+		t.Fatalf("refused cascade changed the child: %+v err=%v", childRoom, err)
 	}
 }

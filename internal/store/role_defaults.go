@@ -223,7 +223,7 @@ var currentLeadRoleBody = leadRoleBody + "\n\n" + spawnApprovalRuleLead
 var currentDispatcherRoleBody = dispatcherRoleBody + "\n\n" + spawnApprovalRuleDispatcher
 var finalDispatcherRoleBody = currentDispatcherRoleBody + "\n\n" + researcherRuleDispatcher + "\n\n" + dispatcherRuleDuties
 
-const resumeWorkerRule = "When a worker's done handoff is verified (gate green, work pinned or on master), close its room; the worker stops automatically. To continue the same task later, use `resume_agent` on that worker before the room is fully closed, then brief or @mention it, instead of spawning a replacement."
+const resumeWorkerRule = "When a worker's done handoff is verified (gate green, work pinned or on master), close its room; the worker stops automatically. To continue the same task later, use `resume_agent` on that worker — it reopens the closed room in the same call — then brief or @mention it, instead of spawning a replacement."
 
 // dispatcherPoolRule keeps the pool decision with the dispatcher (A18-1): spawns come from the role's pool, and a replacement needs a
 // concrete failure, reported to the leader — not a preference for another model or a slow start. It follows the shipped dispatcher body
