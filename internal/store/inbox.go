@@ -97,11 +97,12 @@ const inboxHiddenSQL = `(i.kind IN ('question','approval') AND r.kind<>'home' AN
 // A closed room's items never show: nothing in it can be acted on, and closing settles them (the usage kinds belong to the project, not the room).
 // A recovery still open there is one the settle pass left on purpose (a lost turn with no proof its process is gone): only a person can accept that
 // risk, so it stays visible.
-const inboxWhereSQL = `WHERE i.state='open' AND i.lead_due_at IS NULL AND i.kind IN ('question','approval','recovery','delivery_failed','usage_info','usage_limit','pool_change')
+var inboxWhereSQL = `WHERE i.state='open' AND i.lead_due_at IS NULL AND i.kind IN ('question','approval','recovery','delivery_failed','usage_info','usage_limit','pool_change')
         AND (r.lifecycle<>'closed' OR i.kind IN ('usage_info','usage_limit','recovery','pool_change'))` + inboxVisibleSQL
-const inboxCountWhereSQL = inboxWhereSQL + ` AND NOT ` + inboxHiddenSQL
-const inboxSupersededWhereSQL = `WHERE (i.state='superseded' OR i.state='withdrawn' AND ` + reanswerableListSQL + `) AND i.lead_due_at IS NULL AND i.kind IN ('question','approval') AND i.requester_kind='agent'` + inboxVisibleSQL
-const inboxVisibleSQL = `
+var inboxCountWhereSQL = inboxWhereSQL + ` AND NOT ` + inboxHiddenSQL
+var inboxSupersededWhereSQL = `WHERE (i.state='superseded' OR i.state='withdrawn' AND ` + reanswerableListSQL + `) AND i.lead_due_at IS NULL AND i.kind IN ('question','approval') AND i.requester_kind='agent'` + inboxVisibleSQL
+var inboxVisibleSQL = `
+		AND ` + agentChatPeopleSQL("member.user_id", chatItems) + `
 		AND (member.role IN ('owner','operator') OR i.kind='pool_change' OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit')))
 		AND (i.kind!='approval' OR member.role='owner' OR r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + `)
 		AND (i.kind!='pool_change' OR member.role='owner' OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL

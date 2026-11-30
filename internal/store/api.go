@@ -472,7 +472,7 @@ func (s *Store) EventBounds(ctx context.Context) (min, max int64, err error) {
 }
 
 // eventVisible is the one rule for who may see an event, shared by the live
-// stream and the system-events history. It takes eight user-ID arguments after
+// stream and the system-events history. It takes eventVisibleUsers user-ID arguments (eventVisibleArgs builds them) after
 // the membership join's own: the private-chat membership check, the owner
 // check, the removed-project and removed-chat checks (their removal events name
 // the people they are for after their rows are gone), then two for a
@@ -488,18 +488,32 @@ func (s *Store) EventBounds(ctx context.Context) (min, max int64, err error) {
 //
 // A person-scoped event (read_cursor_moved: that person's own read cursor
 // moved) is also limited to the person its payload names, whoever else could
-// see the room; the seventh (last) user-ID argument is for that.
-const eventVisible = `(((m.user_id IS NOT NULL AND (r.kind IS NULL OR (r.kind!='dm' AND (r.restricted=0 OR m.role IN ('owner','operator'))) OR EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) OR (m.role IN ('owner','operator') AND e.kind IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND EXISTS (SELECT 1 FROM inbox_item i WHERE i.id=json_extract(e.payload_json,'$.inbox_item_id') AND i.kind='recovery')))) OR (COALESCE(e.project_id,'')='' AND e.kind NOT IN ('auth_session_created','auth_session_revoked','user_password_rehashed','auth_sessions_revoked','user_password_changed') AND EXISTS (SELECT 1 FROM user viewer WHERE viewer.id=? AND (viewer.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1) OR (e.kind='update_status' AND viewer.admin=1 AND viewer.disabled_at IS NULL))))
+// see the room; the seventh user-ID argument is for that. The last one is for the gate on every event of a chat between agents (the final AND):
+// an event that carries the room of such a chat is for the people who have a footing in that chat (the one rule, agentChatPeopleSQL), whatever its
+// kind and whatever the clauses above say about its project, so a new kind is covered the day it is written.
+const eventVisibleUsers = 9
+
+// eventVisibleArgs is the user-ID arguments eventVisible takes, so no caller counts them by hand.
+func eventVisibleArgs(userID string) []any {
+	args := make([]any, eventVisibleUsers)
+	for i := range args {
+		args[i] = userID
+	}
+	return args
+}
+
+var eventVisible = `(((m.user_id IS NOT NULL AND (r.kind IS NULL OR (r.kind!='dm' AND (r.restricted=0 OR m.role IN ('owner','operator'))) OR EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) OR (m.role IN ('owner','operator') AND e.kind IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND EXISTS (SELECT 1 FROM inbox_item i WHERE i.id=json_extract(e.payload_json,'$.inbox_item_id') AND i.kind='recovery')))) OR (COALESCE(e.project_id,'')='' AND e.kind NOT IN ('auth_session_created','auth_session_revoked','user_password_rehashed','auth_sessions_revoked','user_password_changed') AND EXISTS (SELECT 1 FROM user viewer WHERE viewer.id=? AND (viewer.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1) OR (e.kind='update_status' AND viewer.admin=1 AND viewer.disabled_at IS NULL))))
 	OR (e.kind='project_removed' AND e.project_id IS NULL AND EXISTS (SELECT 1 FROM json_each(e.payload_json,'$.user_ids') WHERE value=?))
 	OR (e.kind='room_removed' AND e.project_id=` + agentDMProjectSQL + ` AND EXISTS (SELECT 1 FROM json_each(e.payload_json,'$.user_ids') WHERE value=?))
 	OR (r.project_id=` + agentDMProjectSQL + ` AND EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND ` + agentDMEligibleSQL + `)
-	OR (r.project_id=` + agentDMProjectSQL + ` AND e.kind='room_created' AND ` + agentDMEligibleSQL + `)) AND (e.kind<>'read_cursor_moved' OR json_extract(e.payload_json,'$.user_id')=?))`
+	OR (r.project_id=` + agentDMProjectSQL + ` AND e.kind='room_created' AND ` + agentDMEligibleSQL + `)) AND (e.kind<>'read_cursor_moved' OR json_extract(e.payload_json,'$.user_id')=?)
+	AND (r.id IS NULL OR r.project_id<>` + agentDMProjectSQL + ` OR ` + agentDMEligibleSQL + `))`
 
 func (s *Store) EventsAfter(ctx context.Context, userID string, after, through int64) ([]Event, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT e.id,e.seq,e.kind,COALESCE(e.project_id,''),COALESCE(e.room_id,''),COALESCE(e.agent_id,''),COALESCE(e.turn_id,''),e.payload_json,e.created_at FROM event e LEFT JOIN membership m ON m.project_id=e.project_id AND m.user_id=? LEFT JOIN room r ON r.id=e.room_id WHERE e.seq>? AND e.seq<=? AND `+eventVisible+` ORDER BY e.seq`, userID, after, through, userID, userID, userID, userID, userID, userID, userID, userID)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT e.id,e.seq,e.kind,COALESCE(e.project_id,''),COALESCE(e.room_id,''),COALESCE(e.agent_id,''),COALESCE(e.turn_id,''),e.payload_json,e.created_at FROM event e LEFT JOIN membership m ON m.project_id=e.project_id AND m.user_id=? LEFT JOIN room r ON r.id=e.room_id WHERE e.seq>? AND e.seq<=? AND `+eventVisible+` ORDER BY e.seq`, append([]any{userID, after, through}, eventVisibleArgs(userID)...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -522,7 +536,7 @@ func (s *Store) EventsBatchAfter(ctx context.Context, userID string, after, thro
 	if limit < 1 || limit > 5000 {
 		return nil, errors.New("invalid event batch limit")
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT e.id,e.seq,e.kind,COALESCE(e.project_id,''),COALESCE(e.room_id,''),COALESCE(e.agent_id,''),COALESCE(e.turn_id,''),e.payload_json,e.created_at FROM event e LEFT JOIN membership m ON m.project_id=e.project_id AND m.user_id=? LEFT JOIN room r ON r.id=e.room_id WHERE e.seq>? AND e.seq<=? AND `+eventVisible+` ORDER BY e.seq LIMIT ?`, userID, after, through, userID, userID, userID, userID, userID, userID, userID, userID, limit)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT e.id,e.seq,e.kind,COALESCE(e.project_id,''),COALESCE(e.room_id,''),COALESCE(e.agent_id,''),COALESCE(e.turn_id,''),e.payload_json,e.created_at FROM event e LEFT JOIN membership m ON m.project_id=e.project_id AND m.user_id=? LEFT JOIN room r ON r.id=e.room_id WHERE e.seq>? AND e.seq<=? AND `+eventVisible+` ORDER BY e.seq LIMIT ?`, append(append([]any{userID, after, through}, eventVisibleArgs(userID)...), limit)...)
 	if err != nil {
 		return nil, err
 	}

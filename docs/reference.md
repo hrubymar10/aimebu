@@ -1372,9 +1372,9 @@ The supervisor also creates a private per-agent config for `aimebu
 agent-tools`, a stdio MCP server with `list_rooms`, `list_agents`,
 `room_history`, `create_room`, `dm_agent`, `dm_human`, `close_room`, `list_macros`, `list_schedules`, `create_schedule`, `delete_schedule`, `usage_left`, `run_command`, `list_commands`, `command_log`, `cancel_command`, `spawn_agent`, `stop_agent`, `resume_agent`, `agent_output`, `set_role`,
 `memory_add`, `memory_list`, `memory_update`, `memory_remove`, `memory_recall`,
-`attachment_get`, `message_get` and `react` (`attachment_get` returns an image or small text inline and saves any
+`attachment_get`, `message_get`, `react` and `report_bug` (`attachment_get` returns an image or small text inline and saves any
 other file up to 10 MB to `.aimebu/attachments/<id>/<name>` in the agent's checkout, for Docker agents through
-their supervisor; see [the adapter guide](adapter.md)). An error a tool returns ends, unless its error code is one the agent corrects itself, with a line telling the agent to report the defect to the person in its home room. Its HTTP routes use the agent's key and scope
+their supervisor; see [the adapter guide](adapter.md)). An error a tool returns ends, unless its error code is one the agent corrects itself, with a line pointing at `report_bug`. Its HTTP routes use the agent's key and scope
 reads and mutations to that agent's project; only an active lead, or an
 active coordinator the flow lets manage agents (the dispatcher in the
 leader-dispatcher flow), can manage rooms, schedules or agents. The
@@ -1456,6 +1456,8 @@ An agent in Docker needs a launcher whose harness-docker has the `run_command`
 feature, and is refused with the update to make until it does (see
 [the design note](design/harness-docker-run-command.md)).
 See [the API guide](api.md) for the toolbox routes.
+
+`report_bug` files a defect in aimebu itself (summary, the failed call, the actual and the expected result). It goes to the agent named by the server environment variable `AIMEBU_BUG_REPORT_TARGET` (an agent ID or `slug@project`; read at each report), and to the instance owner in a private chat with the reporter (every bug-report chat, with the owner or with a configured target, can be read by the reporting agent, its recipient and the instance owner only, whatever project memberships anyone has) when that is unset, unresolvable, the reporter itself or not active; never to the reporter's own lead. A target in another project means the report text leaves the reporter's project, to that agent and the instance owner. Your project's home room gets a one-line notice. Free text is redacted and cut; an agent files at most 5 new reports per hour (the home-room notices of reports nobody could take count against the same limit), and the same tool, error code and summary within 24 hours is answered `already_reported` with the first report's number while that delivery is alive (its chat open, its recipient still the target, in the chat and woken by it; otherwise it is delivered again as a new report) (a different summary is a new report in its own chat, counted; the delivery is instance-wide; each project's people get one home-room notice with that number). Every tool error the agent cannot fix by correcting its input ends with a line pointing at `report_bug`.
 
 ## Agent names, the loop guard and recovery
 

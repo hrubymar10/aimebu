@@ -46,17 +46,14 @@ func agentDMKey(a, b string) string {
 // firstUserSQL is the instance owner: the first account.
 const firstUserSQL = `(SELECT id FROM user ORDER BY created_at,id LIMIT 1)`
 
-// agentDMEligibleSQL says (for the room as r and the user as one placeholder) that a person still has a footing in a chat between agents:
-// they are the instance owner or belong, at any role, to the project of at least one agent still in the chat. Membership of the room alone
-// is not enough, so someone removed from every involved project stops seeing it without anyone editing the room.
-const agentDMEligibleSQL = `EXISTS (SELECT 1 FROM user ux WHERE ux.id=? AND ux.disabled_at IS NULL AND (ux.id=` + firstUserSQL + `
-	OR EXISTS (SELECT 1 FROM room_member am JOIN agent ag ON ag.id=am.member_id JOIN membership mb ON mb.project_id=ag.project_id AND mb.user_id=ux.id
-		WHERE am.room_id=r.id AND am.member_kind='agent' AND am.left_at IS NULL)))`
+// agentDMEligibleSQL says (for the room as r and the user as one placeholder) that a person still has a footing in a chat between agents, for
+// reading it: the instance owner, or somebody who belongs, at any role, to the project of at least one agent still in the chat (membership of
+// the room alone is not enough, so someone removed from every involved project stops seeing it without anyone editing the room), except a
+// bug-report chat, which is the instance owner's alone. It is one use of agentChatPeopleSQL (chat_people.go), the rule every reader asks.
+var agentDMEligibleSQL = agentChatPeopleSQL("?", chatRead)
 
-// agentDMWriterSQL is agentDMEligibleSQL for writing: the instance owner or an owner or operator of an agent's project (a viewer reads).
-const agentDMWriterSQL = `EXISTS (SELECT 1 FROM user ux WHERE ux.id=? AND ux.disabled_at IS NULL AND (ux.id=` + firstUserSQL + `
-	OR EXISTS (SELECT 1 FROM room_member am JOIN agent ag ON ag.id=am.member_id JOIN membership mb ON mb.project_id=ag.project_id AND mb.user_id=ux.id AND mb.role IN ('owner','operator')
-		WHERE am.room_id=r.id AND am.member_kind='agent' AND am.left_at IS NULL)))`
+// agentDMWriterSQL is the same rule for writing: the instance owner or an owner or operator of an agent's project (a viewer reads).
+var agentDMWriterSQL = agentChatPeopleSQL("?", chatWrite)
 
 // userReaches reports whether a person may direct work at a project: the instance owner, or an owner or operator of it. A viewer does
 // not (a chat started there makes its agent work and spend).

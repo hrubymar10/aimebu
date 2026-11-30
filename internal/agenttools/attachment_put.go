@@ -20,6 +20,78 @@ func UploadAttachmentBytes(ctx context.Context, serverURL, key, roomID, name str
 	if len(data) == 0 || len(data) > MaxAttachmentBytes {
 		return nil, errors.New("nonempty file up to 10 MB required")
 	}
+	req, err := attachmentUploadRequest(ctx, serverURL, key, roomID, name, data)
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return nil, errors.New(hintlessFailure(resp.StatusCode, answer))
+	}
+	if len(answer) > 1<<20 {
+		return nil, errors.New("upload response exceeds 1 MB")
+	}
+	return answer, nil
+}
+
+func (s Server) putFromFile(ctx context.Context, roomID, path string) any {
+	data, name, err := ReadAttachmentForPut(s.Workdir, s.Workdir, path)
+	if err != nil {
+		return toolResult(err.Error(), true)
+	}
+	answer, err := s.uploadAttachmentBytes(ctx, roomID, name, data)
+	if err != nil {
+		return toolResult(err.Error(), true)
+	}
+	return toolResult(string(answer), false)
+}
+
+// uploadAttachmentBytes is UploadAttachmentBytes with the Server's own httpFailure, so a refused upload carries the tool's name in the report_bug hint.
+func (s Server) uploadAttachmentBytes(ctx context.Context, roomID, name string, data []byte) ([]byte, error) {
+	req, err := attachmentUploadRequest(ctx, s.URL, s.Key, roomID, name, data)
+	if err != nil {
+		return nil, err
+	}
+	client := s.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return nil, errors.New(s.httpFailure("attachment_put", resp.StatusCode, answer))
+	}
+	if len(answer) > 1<<20 {
+		return nil, errors.New("upload response exceeds 1 MB")
+	}
+	return answer, nil
+}
+
+// hintlessFailure is the plain HTTP-failure text without the report_bug hint, for the shared sender a test or an external caller uses.
+func hintlessFailure(status int, body []byte) string {
+	return fmt.Sprintf("HTTP %d: %s", status, body)
+}
+
+// attachmentUploadRequest builds the multipart upload request of UploadAttachmentBytes.
+func attachmentUploadRequest(ctx context.Context, serverURL, key, roomID, name string, data []byte) (*http.Request, error) {
 	var payload bytes.Buffer
 	writer := multipart.NewWriter(&payload)
 	part, err := writer.CreateFormFile("file", name)
@@ -38,37 +110,7 @@ func UploadAttachmentBytes(ctx context.Context, serverURL, key, roomID, name str
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusCreated {
-		return nil, errors.New(httpFailure(resp.StatusCode, answer))
-	}
-	if len(answer) > 1<<20 {
-		return nil, errors.New("upload response exceeds 1 MB")
-	}
-	return answer, nil
-}
-
-func (s Server) putFromFile(ctx context.Context, roomID, path string) any {
-	data, name, err := ReadAttachmentForPut(s.Workdir, s.Workdir, path)
-	if err != nil {
-		return toolResult(err.Error(), true)
-	}
-	answer, err := UploadAttachmentBytes(ctx, s.URL, s.Key, roomID, name, data, s.Client)
-	if err != nil {
-		return toolResult(err.Error(), true)
-	}
-	return toolResult(string(answer), false)
+	return req, nil
 }
 
 // ReadAttachmentForPut reads a regular file through an OS root. OpenRoot confines

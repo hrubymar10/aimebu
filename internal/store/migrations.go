@@ -2400,6 +2400,30 @@ WHERE kind='task'
 -- the context (nil when the configuration names none, or the launch could not read it); the card falls back to the threshold
 -- learned from the agent's last observed compaction, then to the model window, and says which of the three it used.
 -- The column is added by ensureUsageThresholdColumn, so a replayed migration skips it when a database already has it.
+`}, {164, `
+-- report_bug (ported from held/a21-report-bug-r12-91c8bcdc, renumbered to 164 after a22-K's 163): one row per accepted bug report, which the per-agent rate limit counts and the deduplication looks up (dedup_key is the
+-- tool, error code and the hash of the normalised summary, each part empty when absent). message_id and message_no point at the report as delivered.
+-- kind 'notice' is a project's one home-room notice about a report already delivered for another project: it is not a report for the deduplication but counts against the per-agent rate limit.
+-- summary_hash is the hash of the normalised summary, room_id and delivered_to name the chat and the recipient of the report. wake_skipped is 1
+-- when the report was written but its agent recipient was not woken (the chat was over its hourly agent-turn limit): such a delivery is not alive.
+CREATE TABLE IF NOT EXISTS bug_report (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agent(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+  dedup_key TEXT NOT NULL,
+  tool TEXT NOT NULL DEFAULT '',
+  code TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  message_no INTEGER NOT NULL DEFAULT 0,
+  summary_hash TEXT NOT NULL DEFAULT '',
+  room_id TEXT NOT NULL DEFAULT '',
+  delivered_to TEXT NOT NULL DEFAULT '',
+  wake_skipped INTEGER NOT NULL DEFAULT 0 CHECK (wake_skipped IN (0,1)),
+  kind TEXT NOT NULL DEFAULT 'report' CHECK (kind IN ('report','notice')),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS bug_report_agent ON bug_report(agent_id, created_at);
+CREATE INDEX IF NOT EXISTS bug_report_dedup ON bug_report(dedup_key, created_at);
 `}} // Attachment paths, machine scope and effort columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.

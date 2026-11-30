@@ -19,7 +19,8 @@ var ErrRoomNotClosed = errors.New("room_not_closed")
 
 // DMRemovalAllowed permits a chat's human member who still belongs to its project,
 // or an administrator who belongs to that project. An agent chat admits an
-// owner or administrator who belongs to either agent's project.
+// owner or administrator who belongs to either agent's project, and the instance owner: agentChatPeopleSQL (chat_people.go), where a bug-report
+// chat is the instance owner's alone.
 func (s *Store) DMRemovalAllowed(ctx context.Context, roomID, actor string) (bool, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return false, err
@@ -34,10 +35,7 @@ func dmRemovalAllowed(ctx context.Context, q singleRowQuerier, roomID, actor str
 			(r.project_id!=`+agentDMProjectSQL+` AND EXISTS (SELECT 1 FROM membership p WHERE p.project_id=r.project_id AND p.user_id=u.id)
 				AND (u.id=`+firstUserSQL+` OR u.admin=1 OR EXISTS (SELECT 1 FROM room_member m
 					WHERE m.room_id=r.id AND m.member_kind='user' AND m.member_id=u.id AND m.left_at IS NULL)))
-			OR (r.project_id=`+agentDMProjectSQL+` AND EXISTS (SELECT 1 FROM room_member m
-				JOIN agent a ON a.id=m.member_id JOIN membership p ON p.project_id=a.project_id
-				WHERE m.room_id=r.id AND m.member_kind='agent' AND m.left_at IS NULL
-				AND p.user_id=u.id AND (p.role='owner' OR u.id=`+firstUserSQL+` OR u.admin=1)))))`, actor, roomID).Scan(&allowed)
+			OR (r.project_id=`+agentDMProjectSQL+` AND `+agentChatPeopleSQL("u.id", chatRemove)+`)))`, actor, roomID).Scan(&allowed)
 	return allowed, err
 }
 
@@ -87,24 +85,8 @@ func (s *Store) RemoveRoom(ctx context.Context, id string) error {
 		}
 		var audience []string
 		if projectID == AgentDMProjectID {
-			rows, err := tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT u.id FROM user u WHERE u.disabled_at IS NULL AND (u.id=`+firstUserSQL+`
-				OR EXISTS (SELECT 1 FROM room_member m JOIN agent a ON a.id=m.member_id
-					JOIN membership p ON p.project_id=a.project_id AND p.user_id=u.id
-					WHERE m.room_id=? AND m.member_kind='agent' AND m.left_at IS NULL))`, id)
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var userID string
-				if err := rows.Scan(&userID); err != nil {
-					rows.Close()
-					return err
-				}
-				audience = append(audience, userID)
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
+			var err error
+			if audience, err = tx.agentChatAudience(id); err != nil {
 				return err
 			}
 		}
