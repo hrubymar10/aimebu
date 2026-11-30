@@ -67,6 +67,10 @@ func (s *Server) exportRoom(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if err := s.Store.DisplayMessagesForUser(r.Context(), userID(r), messages); err != nil {
+		fail(w, err)
+		return
+	}
 	names := &exportNames{ctx: r.Context(), store: s.Store, project: project.Name, byID: map[string]string{}}
 	numbers := map[string]int64{}  // message id -> number, to name the message a reply answers (one small entry per message)
 	var snippets map[string]string // Markdown only: a line of each message, to quote it in the replies to it
@@ -171,6 +175,9 @@ func (s *Server) exportRoom(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if messages, err = page(r.Context(), room.ID, after, size); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		if err := s.Store.DisplayMessagesForUser(r.Context(), userID(r), messages); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 	}

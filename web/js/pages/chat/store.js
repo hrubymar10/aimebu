@@ -5,6 +5,21 @@ import { retention } from '../../retention.js';
 import { answerEligible, liveArrival, liveRoute, messageSnippet, overCap, threadCount, trimCap } from './model.js';
 import { captureError } from '../../telemetry.js';
 
+// Message bodies are immutable. A later read can have better display names or
+// answer state than an earlier response; an edit timestamp also orders copies
+// from servers that support edits.
+function newerMessageCopy(current, incoming) {
+  const currentEdit = current.edited_at || current.updated_at || '';
+  const incomingEdit = incoming.edited_at || incoming.updated_at || '';
+  if (currentEdit !== incomingEdit) return incomingEdit > currentEdit;
+  const rawIDs = body => (body.match(/@(agt|usr)_[a-z0-9_]+/gi) || []).length;
+  const before = rawIDs(current.body || ''), after = rawIDs(incoming.body || '');
+  if (before !== after) return after < before;
+  if (!current.answer_state && incoming.answer_state) return true;
+  return (incoming.mentions?.length || 0) + (incoming.entities?.length || 0) >
+    (current.mentions?.length || 0) + (current.entities?.length || 0);
+}
+
 // The room's messages and the calls that load them; `host` draws. A call says nothing and starts nothing once its generation or the store is gone.
 export class ChatStore {
   constructor(host) {
@@ -284,7 +299,17 @@ export class ChatStore {
       this.serverThreadCounts.set(rootID, Math.max(this.serverThreadCounts.get(rootID) || 0, message.thread_count));
       this.updateThreadCount(rootID);
     }
-    if (!this.messages.has(message.id)) {
+    const current = this.messages.get(message.id);
+    if (current && newerMessageCopy(current, message)) {
+      this.messages.set(message.id, message);
+      this.rows = this.rows.map(row => row.id === message.id ? message : row);
+      this.threadEntries = this.threadEntries.map(entry => entry.id === message.id ? message : entry);
+      this.noteAuthor(message);
+      if (message.reply_to) this.quotes.set(message.id, this.quoteFor(message));
+      if (this.rowIDs.has(message.id)) this.host.listUpdate();
+      if (this.threadEntryIDs.has(message.id)) this.host.threadUpdate();
+    }
+    if (!current) {
       this.noteAuthor(message);
       this.messages.set(message.id, message);
       // Keep reply authors for older messages that have no durable Inbox state. A newer reply does not resolve a structured Inbox request.

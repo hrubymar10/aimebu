@@ -564,6 +564,9 @@ type Message struct {
 	// filled by the read paths (displayMentions); a stored body keeps the IDs themselves. Empty when the body stores no
 	// agent-ID mention.
 	Mentions []MentionRef `json:"mentions,omitempty"`
+	// displayMentions sets this after rendering so a later person response pass does not reinterpret unresolved IDs and replace Mentions.
+	// A rendered message must never get its Body reset and be re-rendered (the guard would skip it and raw mention ids would reach the reader).
+	mentionsRendered bool
 	// Entities carries the room references the stored body mentions (`#room_<id>` tokens) for a human reader: one
 	// {id,name,kind:"room"} entry per distinct id in body order, the title only when the reader may see the room. Filled
 	// by RoomRefsForUser on the user-facing read paths; a stored body keeps the ids, and an agent-facing read carries the

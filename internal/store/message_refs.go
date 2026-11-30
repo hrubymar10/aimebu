@@ -219,7 +219,11 @@ func (s *Store) ReferencedMessageForUser(ctx context.Context, userID, sourceID s
 	if err != nil {
 		return out, err
 	}
-	return AgentMessage{No: no, Available: true, RoomID: targetRoom, Room: title, From: authorLabel(ctx, s.db, authorKind, authorID), Body: body, CreatedAt: created}, nil
+	shown := []Message{{RoomID: targetRoom, Body: body}}
+	if err := s.DisplayMessagesForUser(ctx, userID, shown); err != nil {
+		return out, err
+	}
+	return AgentMessage{No: no, Available: true, RoomID: targetRoom, Room: title, From: authorLabel(ctx, s.db, authorKind, authorID), Body: shown[0].Body, CreatedAt: created}, nil
 }
 
 // referencedMessages resolves the "#N" references in what a delivery shows the agent into its context, so the agent does not have to ask:

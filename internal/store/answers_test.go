@@ -185,10 +185,14 @@ func TestMissedMentionForwardsOneMessageThroughSharedRoutingRoom(t *testing.T) {
 	if got, err := s.AgentMessageByNo(ctx, third.ID, f.project.ID, reportNo); err != nil || got.Available {
 		t.Fatalf("shared-room third agent read pointer target=%+v %v", got, err)
 	}
+	storedCitationBody := "done: @" + f.agent.ID
+	if _, err := s.db.Exec(`UPDATE message SET body=? WHERE id=?`, storedCitationBody, receipt.MessageIDs[0]); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := s.ReferencedMessageForUser(ctx, "usr_viewer_pointer", pointers[0].ID, reportNo); err != nil || got.Available {
 		t.Fatalf("viewer read pointer target=%+v %v", got, err)
 	}
-	if got, err := s.ReferencedMessageForUser(ctx, "usr_answers", pointers[0].ID, reportNo); err != nil || !got.Available {
+	if got, err := s.ReferencedMessageForUser(ctx, "usr_answers", pointers[0].ID, reportNo); err != nil || !got.Available || got.Body != "done: @"+f.agent.Slug {
 		t.Fatalf("owner lost pointer oversight=%+v %v", got, err)
 	}
 	if got, err := s.AgentMessageByNo(ctx, peer.ID, f.project.ID, secret.No); err != nil || got.Available {

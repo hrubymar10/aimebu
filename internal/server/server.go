@@ -884,7 +884,21 @@ func messageView(m store.Message) map[string]any {
 	if len(m.Entities) > 0 {
 		view["entities"] = m.Entities
 	}
+	if len(m.Mentions) > 0 {
+		view["mentions"] = m.Mentions
+	}
 	return view
+}
+
+func (s *Server) personMessageViews(ctx context.Context, userID string, messages []store.Message) ([]map[string]any, error) {
+	if err := s.Store.DisplayMessagesForUser(ctx, userID, messages); err != nil {
+		return nil, err
+	}
+	views := make([]map[string]any, len(messages))
+	for i, message := range messages {
+		views[i] = messageView(message)
+	}
+	return views, nil
 }
 func userID(r *http.Request) string { id, _ := auth.UserIDFromContext(r.Context()); return id }
 func fail(w http.ResponseWriter, err error) {
@@ -1749,9 +1763,8 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		if messages == nil {
 			messages = []store.Message{}
 		}
-		// The room references a body mentions are named for this reader only: a room
-		// the reader may not see stays unnamed (#private-room in the web).
-		if err := s.Store.RoomRefsForUser(r.Context(), userID(r), messages); err != nil {
+		views, err := s.personMessageViews(r.Context(), userID(r), messages)
+		if err != nil {
 			fail(w, err)
 			return
 		}
@@ -1784,9 +1797,8 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		views := make([]map[string]any, 0, len(messages))
-		for _, message := range messages {
-			view := messageView(message)
+		for i, message := range messages {
+			view := views[i]
 			if preview, ok := previews[message.ReplyTo]; ok && message.ReplyTo != "" {
 				view["reply_preview"] = preview
 			}
@@ -1804,7 +1816,6 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 				rootID = message.ID
 			}
 			view["thread_count"] = threadCounts[rootID]
-			views = append(views, view)
 		}
 		writeJSON(w, 200, views)
 		return
@@ -1872,13 +1883,12 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 			m.AuthorName = author.Login
 		}
 	}
-	// The room references the saved body mentions are named for the author the way the
-	// room list will show them.
-	if err := s.Store.RoomRefsForUser(r.Context(), userID(r), []store.Message{m}); err != nil {
+	views, err := s.personMessageViews(r.Context(), userID(r), []store.Message{m})
+	if err != nil {
 		fail(w, err)
 		return
 	}
-	view := messageView(m)
+	view := views[0]
 	if m.ReplyTo != "" {
 		// The message is saved: failing now would make a retry post it twice. A reply without its preview is quoted from the page instead.
 		if previews, err := s.Store.ReplyPreviewsForMessages(r.Context(), room.ID, []store.Message{m}); err != nil {
@@ -1955,7 +1965,12 @@ func (s *Server) answerInbox(w http.ResponseWriter, r *http.Request) {
 			message.AuthorName = author.Login
 		}
 	}
-	writeJSON(w, status, messageView(message))
+	views, err := s.personMessageViews(r.Context(), userID(r), []store.Message{message})
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, status, views[0])
 }
 func (s *Server) reactions(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("message")

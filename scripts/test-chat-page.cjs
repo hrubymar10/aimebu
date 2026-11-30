@@ -53,8 +53,9 @@ function installServer() {
       const message = { id: `${parts[2]}_m${seq}`, seq, no: seq, room_id: parts[2], author_kind: 'user', author_id: 'usr_me', author_name: 'me', body: body.body, created_at: new Date().toISOString(), reply_to: body.reply_to || '', thread_root: '' };
       // as the server derives it: a reply belongs to its parent's conversation (the parent's root, or the parent itself)
       const parent = body.reply_to && room.messages.find(item => item.id === body.reply_to); if (parent) message.thread_root = parent.thread_root || parent.id;
+      if (window.__mentionResponse && body.body.includes('@harbor')) message.body = body.body.replace('@harbor', '@agt_harbor').replace('@ivy', '@usr_ivy');
       room.messages.push(message); window.__posted.push(body);
-      return ok(message);
+      return ok(window.__mentionResponse ? { ...message, body: body.body } : message);
     }
     if (method === 'POST' && parts[1] === 'rooms' && parts[3] === 'attachments') { window.__uploads = (window.__uploads || 0) + 1; return ok({ id: `att_${window.__uploads}`, name: `file${window.__uploads}.txt`, mime: 'text/plain', url: `/files/${window.__uploads}`, size: 5 }); }
     if (method === 'DELETE' && parts[1] === 'rooms' && parts[3] === 'attachments') return { status: 204, body: null };
@@ -724,6 +725,32 @@ async function main() {
     await page.close();
   }
 
+  // A canonical send response is visible immediately; a later read may improve an earlier copy, but an older copy cannot undo it.
+  {
+    const page = await mount();
+    await page.evaluate(() => { window.__mentionResponse = true; });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await typeDraft(page, '@harbor and @ivy please read'); await submit(page); await page.evaluate(() => window.__sending); await settle(page);
+    assert.equal((await posts(page)).at(-1).body, '@harbor and @ivy please read', 'the composer sends readable mention names');
+    const body = () => page.$eval('[data-message-id=rm_a_m131] .chat-msg-body', node => node.textContent);
+    assert.equal(await body(), '@harbor and @ivy please read', 'the sent message shows names without a reload');
+    await page.evaluate(() => {
+      const store = window.__chat.store, first = store.messages.get('rm_a_m131');
+      store.add({ ...first, body: '@agt_harbor and @usr_ivy please read' });
+    });
+    assert.equal(await body(), '@harbor and @ivy please read', 'an older raw copy does not replace the displayed names');
+    await page.evaluate(() => {
+      const store = window.__chat.store, first = store.messages.get('rm_a_m131');
+      store.add({ ...first, body: '@harbor and @ivy please read again', edited_at: '2026-01-10T12:00:00Z' });
+    });
+    assert.equal(await body(), '@harbor and @ivy please read again', 'a newer server copy replaces the row');
+    await page.evaluate(() => {
+      const store = window.__chat.store, first = store.messages.get('rm_a_m131');
+      store.add({ ...first, body: '@harbor and @ivy please read', edited_at: '2026-01-10T11:00:00Z' });
+    });
+    assert.equal(await body(), '@harbor and @ivy please read again', 'an older edit cannot overwrite the newer copy');
+    await page.close();
+  }
   // Sending: the text goes to the open room and the draft empties, the reply chip goes, the message is drawn at the bottom; a failure keeps the draft and
   // says why in the composer.
   {

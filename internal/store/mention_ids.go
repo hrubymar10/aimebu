@@ -486,7 +486,7 @@ func displayMentions(ctx context.Context, q rowQuerier, messages []Message) erro
 	}
 	prepared := make([]preparedMessage, len(messages))
 	for i, message := range messages {
-		if message.Body == "" {
+		if message.mentionsRendered || message.Body == "" {
 			continue
 		}
 		spans := proseMentionSpans(message.Body)
@@ -501,6 +501,9 @@ func displayMentions(ctx context.Context, q rowQuerier, messages []Message) erro
 		prepared[i].spans = spans
 	}
 	if len(ids) == 0 && len(userIDs) == 0 {
+		for i := range messages {
+			messages[i].mentionsRendered = true
+		}
 		return nil
 	}
 	logins, err := userLoginsByIDs(ctx, q, userIDs)
@@ -525,6 +528,10 @@ func displayMentions(ctx context.Context, q rowQuerier, messages []Message) erro
 	}
 	for i := range messages {
 		message := &messages[i]
+		if message.mentionsRendered {
+			continue
+		}
+		message.mentionsRendered = true
 		if message.Body == "" {
 			continue
 		}
@@ -589,6 +596,15 @@ func displayMentions(ctx context.Context, q rowQuerier, messages []Message) erro
 		}
 	}
 	return nil
+}
+
+// DisplayMessagesForUser prepares saved messages for a person's response.
+// The message values are changed in memory; their stored bodies keep member IDs.
+func (s *Store) DisplayMessagesForUser(ctx context.Context, userID string, messages []Message) error {
+	if err := displayMentions(ctx, s.readDB, messages); err != nil {
+		return err
+	}
+	return s.RoomRefsForUser(ctx, userID, messages)
 }
 
 // MentionEntity is one entry of an agent-facing entities table: an id the
