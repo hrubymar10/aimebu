@@ -2364,11 +2364,22 @@ CLI takes that same lock before opening the database to snapshot it.
   you_are:{id,name,role,harness,model},
   team_roster:[{id,name,role,observed,harness?,model?}],
   team_roster_more?:string, referenced_messages?:[{no, available, room_id?, room?, project?, from?, body?, created_at?}],
+  quiet_hours?:{active, schedule, until, core_limit},
   knowledge?:{project_memory_enabled, project_memory[], user_profiles[],
   agent_shared_notes[], task_notes[]},
   control_changes?, recovery_evidence?, correction_error?}, desired_rev,
   allowed_tools?, agent:{id, tool, variant, model, provider},
-  native_session?, native_session_started?, import_legacy_session?}` — rooms in context list every current open agent room membership, including restricted rooms, with its title and kind; they are information, not grants. Closed rooms are omitted. In the dispatcher flow, the leader's role body names the live routing room title and ID. For pi agents on gemma models `knowledge` is trimmed to a
+  native_session?, native_session_started?, import_legacy_session?}` — rooms in context list every current open agent room membership, including restricted rooms, with its title and kind; they are information, not grants. Closed rooms are omitted. In the dispatcher flow, the leader's role body names the live routing room title and ID. `quiet_hours` is present only when a
+  saved row of the agent's machine is active at the dispatch instant:
+  `{active:true, schedule, until, core_limit}`, evaluated from the machine's
+  SAVED rows by the same rules `scripts/test-lock.sh` applies (a window
+  belongs to the day it starts, the lowest active core limit wins, an empty
+  day list disables the row); an explicit quiet-hours variable in the
+  supervisor's own environment takes precedence in what the lock enforces,
+  so a field may disagree with it until the override is removed (disclosed
+  on the machine row); `schedule` is
+  the row in the 24-hour display form, `until` the window's end as RFC 3339
+  in the machine's zone. For pi agents on gemma models `knowledge` is trimmed to a
   shared 2048-byte budget of record bodies; later records are dropped. The
   `team_roster` lists every non-revoked agent of the recipient's project with
   `desired=active` who belongs to an open room the recipient is a member of,

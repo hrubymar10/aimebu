@@ -23,7 +23,10 @@ const (
 	// owedWork keeps a turn from ending silently while work is still running. It is not an override slot: a harness job that outlives the
 	// turn is lost work, whatever an owner's wording.
 	owedWork = `Harness background jobs (a background shell command, a Monitor or another watcher) do not wake you when they finish and die with your process when the turn ends: run a long command with the aimebu run_command tool, which wakes you with its exit code. Run any command that may wait in a queue or take longer than a few minutes (tests, builds, gates) through run_command; never wait for it inside a turn. Never end a turn with an empty messages array while you still owe work or a report; a turn that was addressed to you and ends without a message is announced in the room and wakes whoever addressed you.`
-	tail     = `A lead with a completed review should publish the home-room summary before any further task-room status. Other free text is always available.`
+	// quietHours is the machine's quiet-hours guidance, fixed text next to context.quiet_hours (the machine's current state). Not an
+	// override slot: it must read the same everywhere, because it says what the lock and the supervisor enforce regardless of wording.
+	quietHours = `Quiet hours are enforced by scripts/test-lock.sh and the supervisor. Keep working; run tests through the lock; do not pause work for the time of day; exclusive whole-machine runs wait by themselves.`
+	tail       = `A lead with a completed review should publish the home-room summary before any further task-room status. Other free text is always available.`
 )
 
 // Sentences shared by some adapters.
@@ -128,7 +131,7 @@ func BuildWith(d Deltas, overrides map[string]string) string {
 	if d.Role != "" {
 		parts = append(parts, d.Role)
 	}
-	parts = append(parts, attachmentsLead+" "+d.Attachments, sentence("retry_notice", retryNotice), d.Output, HandoffOutcome, sentence("inbox_ask", inboxAsk), sentence("mentions", mentions), d.Ack, owedWork, sentence("human_reply", humanReply), sentence("tail", tail), d.Closing)
+	parts = append(parts, attachmentsLead+" "+d.Attachments, sentence("retry_notice", retryNotice), d.Output, HandoffOutcome, sentence("inbox_ask", inboxAsk), sentence("mentions", mentions), d.Ack, owedWork, quietHours, sentence("human_reply", humanReply), sentence("tail", tail), d.Closing)
 	return strings.Join(parts, " ")
 }
 

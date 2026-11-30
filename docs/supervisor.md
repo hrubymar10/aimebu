@@ -56,6 +56,15 @@ a restart. An explicit variable in the supervisor's own launch environment
 takes precedence for that variable; the machine row and editor disclose it.
 An older supervisor receives no `quiet_hours_config` frame and must be
 upgraded to apply the setting.
+Every new turn's context also carries the machine's quiet-hours state
+(`quiet_hours`: `{active, schedule, until, core_limit}`, evaluated from the
+saved schedules at dispatch, absent when no row is active), and the prompts
+say what it means: quiet hours are enforced by `scripts/test-lock.sh` and
+the supervisor, agents keep working and run tests through the lock, and
+exclusive whole-machine runs wait by themselves (see [the
+adapters](adapter.md)). An explicit quiet-hours variable in the supervisor's
+own environment takes precedence in enforcement, but the context evaluates
+the saved setting: the Machines row discloses the override.
 The environment string is a semicolon-separated list of
 `[days ]HH:MM-HH:MM[/cores]` entries. A bare window means every day and two
 cores; `Fri 22:00-06:00/4` remains active into Saturday morning. Overlap

@@ -116,6 +116,37 @@ then `log -5`, each with a 5 s limit) never runs inside the dispatch: the
 dispatch reads a 30 s cache and a missing or stale entry starts a background
 refresh, so a room's first dispatch carries nothing and a lookup that fails is
 silent. Remote machines carry nothing.
+A turn whose agent runs on a machine with saved quiet-hours schedules carries
+`quiet_hours`: `{active, schedule, until, core_limit}`, evaluated from the
+machine's saved schedules and zone (`internal/quiet`) at dispatch time.
+`active` is true inside any window; `schedule` is the matching row in the
+24-hour display form (the active row with the lowest core limit, e.g.
+`Mon-Fri 09:00-18:00/4` or `22:00-09:00`); `until` is the end of the current
+window as RFC 3339 in the machine's zone, empty when inactive; `core_limit`
+is the lowest active limit, or 0 when inactive. A machine with no saved
+schedules, or one whose every row is disabled (an empty day list disables a
+row, the same rule the lock's serializer and the Machines editor follow),
+carries nothing: the field appears only when a row is actually active. The
+evaluation uses the machine's saved IANA zone; a machine that saves none
+carries the field only when it is the host machine (whose zone the server
+knows as its own local zone) — a remote machine without a saved zone gets no
+field, because the server cannot know which zone its lock enforces in. A
+dispatch evaluates the state at its own pinned instant — so a saved change
+reaches the next turn without a supervisor restart, and the field follows
+the same row rules `scripts/test-lock.sh` enforces (an empty day list is off
+for both). One exception, documented for the owner in the Machines editor:
+an explicit quiet-hours variable in the supervisor's launch environment
+takes precedence in enforcement (the lock applies it) while the context
+evaluates the saved setting — the server keeps the override in the
+machine's connection state (`hello`'s `quiet_window_override` /
+`quiet_zone_override` and their values) and the Machines page shows it, but
+it does not reach the dispatch path; a machine run with such an override
+gets a context that may disagree with its lock until the override is
+removed. The prompts tell the agent what quiet hours mean
+(a fixed sentence next to the field, not an overridable slot): quiet hours
+are enforced by `scripts/test-lock.sh` and the supervisor, the agent keeps
+working, runs tests through the lock, does not pause work for the time of
+day, and exclusive whole-machine runs wait by themselves.
 The context's `role_body` and `knowledge` blocks are the same from turn to turn,
 and the harness session keeps what an earlier turn delivered in its own
 context, so a wake whose session already holds the current text carries a short

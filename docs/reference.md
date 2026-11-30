@@ -1239,7 +1239,12 @@ row shows each schedule in 24-hour time with duration, days and core limit,
 plus a clock icon with a tooltip naming the active schedule. If the supervisor has an
 explicit quiet-hours variable in its environment, the row and dialog show that
 the saved setting is overridden. The setting reaches new turns and long
-commands without restarting the supervisor.
+commands without restarting the supervisor. Every new agent turn's context
+carries the machine's quiet-hours state (`quiet_hours`: `{active, schedule,
+until, core_limit}`), and the agent's prompt says what it means: quiet hours
+are enforced by `scripts/test-lock.sh` and the supervisor, agents keep
+working and run tests through the lock, and exclusive whole-machine runs wait
+by themselves.
 Settings → Agents → Harnesses & models (owner only) has a machine picker and that machine's harnesses.
 Closing Settings with unsaved form edits asks whether to Discard them or Keep editing.
 The harnesses are a list with the chosen one's detail beside it (above it on a phone): its summary

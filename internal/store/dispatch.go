@@ -169,6 +169,12 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			if overrides != nil {
 				contextData["prompt_overrides"] = overrides
 			}
+			// Every new turn carries the machine's quiet-hours state, the
+			// special ones included (a continuation, correction, handoff or
+			// recovery turn is a turn like any other to the lock).
+			if quiet := tx.machineQuietHoursState(machineID); quiet != nil {
+				contextData["quiet_hours"] = quiet
+			}
 			specialNotes := []protocol.DeliveryNote{}
 			originalBodies := map[string]string{}
 			if handoffTurn {
@@ -574,6 +580,9 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		}
 		if drift := s.baseDriftContext(tx, roomID, machineID); drift != nil {
 			contextData["worktree_base_drift"] = drift
+		}
+		if quiet := tx.machineQuietHoursState(machineID); quiet != nil {
+			contextData["quiet_hours"] = quiet
 		}
 		var startMode string
 		var nativeStarted sql.NullString
