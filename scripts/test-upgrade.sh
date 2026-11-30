@@ -17,6 +17,7 @@ else
     git rev-parse -q --verify "refs/tags/$source^{commit}" >/dev/null || { echo 'old tag not found' >&2; exit 2; }
 fi
 root=$(git rev-parse --show-toplevel)
+here=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
 git -C "$root" rev-parse -q --verify "$ref^{commit}" >/dev/null || { echo 'new ref not found' >&2; exit 2; }
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/aimebu-upgrade-test.XXXXXXXX")
 oldtree=
@@ -53,7 +54,7 @@ if [ "$mode" = upgrade ]; then
     oldrev=$(git -C "$root" rev-parse --short=12 "refs/tags/$source^{commit}")
     (cd "$oldtree" && go build -ldflags "-X 'main.version=aimebu v2 upgrade-old $oldrev'" -o "$tmp/aimebu-old" ./cmd/aimebu)
     echo 'PASS old tag build'
-    node "$root/scripts/upgrade-smoke.cjs" "$tmp/aimebu-old" "$tmp/aimebu-new" "$tmp/scratch"
+    (cd "$here/.." && go run ./scripts/upgradesmoke "$tmp/aimebu-old" "$tmp/aimebu-new" "$tmp/scratch")
 else
-    node "$root/scripts/test-upgrade-backup.cjs" "$tmp/aimebu-new" "$source" "$tmp"
+    (cd "$here/.." && go run ./scripts/upgradebackup "$tmp/aimebu-new" "$source" "$tmp")
 fi

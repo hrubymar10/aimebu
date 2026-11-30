@@ -33,7 +33,9 @@ runs, including the previous-release upgrade smoke, release archive and
 standalone checks, and three-browser `make e2e`. Standalone `make e2e` holds the
 test lock exclusively; the gate's lock marker lets its child reuse the hold.
 Docker is required for the web
-and e2e tests; an unavailable Docker daemon fails the run. The macOS CI job is
+and e2e tests; an unavailable Docker daemon fails the run. `make test-full` needs no node on the host (macOS has
+none): the web tests run in the pinned node image and the upgrade, backup and release checks are Go programs
+(`go run ./scripts/<name>`) that run the binaries natively. The gate's UI lane (`make test-ui`) still uses the host's node and Chromium. The macOS CI job is
 the one platform-lane exception: it repeats a subset of the Go race tests on
 another OS; the Linux suite still contains those tests. Test in proportion
 while iterating: run `go test -race` on the changed packages, `make test-web`, and the

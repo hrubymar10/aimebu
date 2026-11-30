@@ -13,10 +13,14 @@ stops working, fix this file in the same commit as the change that broke it.
   and sqlite libraries, go-toml, esbuild and the telemetry set; `air` is a
   `make dev` tool only); ask before adding, removing or updating any other.
 - **Docker**, for `make test-web`, `make test-full` and `make e2e`: the web unit tests run in a pinned `node`
-  image (see "The web tests in Docker" below), so a machine needs no node of its own for them.
+  image (see "The web tests in Docker" below), so a machine needs no node of its own for them. The
+  upgrade smoke, the backup restore check and the release checks are Go programs (`go run ./scripts/<name>`),
+  so `make test-full` needs no host node either: Docker, Go, make, git, a POSIX shell and, where the test
+  lock has no `flock(1)` (macOS), python3.
   `WEB_TEST_RUNNER=local` runs them with a local **Node.js** instead (a current release; the tests are
   plain `node` scripts with no `npm install` step and no `package.json`, verified on Node 24). The
-  browser scripts (`make test-ui`, the audits) always use the local node. Nothing the `Makefile` reads when it
+  browser scripts (`make test-ui`, the audits) always use the local node, so the gate's UI lane needs
+  it and Chromium. Nothing the `Makefile` reads when it
   starts may need node (not even to count CPUs, which is `getconf`, then `sysctl`, then 1): a machine without
   node must be able to run `make test-full`, and `scripts/gotestprogress/makefile_test.go` checks that with a
   PATH that has no node.

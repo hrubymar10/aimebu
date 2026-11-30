@@ -42,7 +42,7 @@ and test the service on a real Mac and Linuxbrew host before public use.
 
 Before publishing an upgrade, run the real-binary supervisor swap check with
 the previous and candidate binaries:
-`sh scripts/test-lock.sh node scripts/upgrade-smoke.cjs OLD_BINARY NEW_BINARY SCRATCH_DIR`.
+`sh scripts/test-lock.sh go run ./scripts/upgradesmoke OLD_BINARY NEW_BINARY SCRATCH_DIR`.
 The tracked script holds a turn and a command across replacement, then checks
 their results, the instance journals, and `doctor`.
 
@@ -66,12 +66,11 @@ The script uses a temporary `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and
 smoke test, and removes its worktrees and data on exit. The smoke fails if the
 seed, the upgrade, `doctor`, the schema at head or the event counts do not
 check out; `make test-full` runs it locally too.
-CI uses the runner's default Node: `scripts/upgrade-smoke.cjs` only needs
-the global `fetch` (lines 53 and 119), `AbortSignal.timeout` (line 119) and
-`node:` built-in modules (lines 5 to 10), all in Node 18 and later, and the
-release workflow already runs the standalone check (`scripts/standalonecheck`, Go) the same way. The
-"Node 24" above is the version the web test image pins, not a floor for this
-job. `make test-release` builds and renders its formula from a temporary
+The upgrade smoke, the backup restore check, the release archive check, the standalone check and the formula renderer
+are Go programs (`scripts/upgradesmoke`, `upgradebackup`, `releasecheck`, `standalonecheck`, `renderhomebrew`), run
+with `go run`: they need no node, so `make test-full` and `make gate`'s full lane work on a machine without it (macOS has
+none). The binaries under test run natively on the host OS. The web unit tests still run in Docker (`make test-web`), and
+the UI lane of the gate (`make test-ui`) still uses the host's node and Chromium. `make test-release` builds and renders its formula from a temporary
 directory and leaves `dist/` alone; `RELEASE_VERIFY_ONLY=1` checks existing
 files in `dist/`. `make test-full`
 also runs those release and standalone checks in a clean disposable checkout,
@@ -90,7 +89,7 @@ messages, agents and an attachment across the upgrade, including a turn and
 command held while the supervisor drains. For a backup archive, run
 `scripts/test-lock.sh sh scripts/test-upgrade.sh --from-backup /path/to/backup.tar.gz HEAD`;
 the restore and server start use a disposable data root. The route needs Go,
-Node 24 (`scripts/upgrade-smoke.cjs` and its stand-in launcher are Node).
+nothing else: `scripts/upgradesmoke` and `scripts/upgradebackup` are Go programs, and the stand-in launcher is the smoke binary itself.
 
 The formula runs `opt_bin/"aimebu"` in the foreground under `brew services`.
 It keeps a HEAD build from source as a second route; only that route requires
@@ -335,7 +334,7 @@ then closes the database; the local supervisor's turns keep running. A Homebrew 
 
 Before a release that changes supervisor startup, run the real-binary upgrade
 smoke with the previous and candidate binaries:
-`scripts/test-lock.sh node scripts/upgrade-smoke.cjs OLD_BINARY NEW_BINARY SCRATCH_DIR`.
+`scripts/test-lock.sh go run ./scripts/upgradesmoke OLD_BINARY NEW_BINARY SCRATCH_DIR`.
 The script creates an isolated server and stub Claude harness below the given
 scratch directory, holds a turn and native command across the server upgrade,
 and checks the replacement supervisor, replies, command exit, journals, and

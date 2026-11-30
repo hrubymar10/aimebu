@@ -34,8 +34,13 @@ after_release=$(git -C "$root" worktree list --porcelain | grep -c '^worktree ')
 [ "$before_release" = "$after_release" ] || { echo 'release left a worktree' >&2; exit 1; }
 
 mkdir "$tmp/bin" "$tmp/repo"
+# A go that builds an empty file, and runs the upgrade driver as a stub: `go run ./scripts/upgradesmoke OLD NEW SCRATCH`.
 cat > "$tmp/bin/go" <<'SH'
 #!/bin/sh
+if [ "$1" = run ]; then
+    [ "$2" = ./scripts/upgradesmoke ] && [ -f "$3" ] && [ -f "$4" ] && [ -d "$5" ] || exit 2
+    exit "${SMOKE_EXIT:-0}"
+fi
 [ "$1" = build ] || exit 2
 while [ "$#" -gt 0 ]; do
     if [ "$1" = -o ]; then : > "$2"; exit 0; fi
@@ -43,10 +48,11 @@ while [ "$#" -gt 0 ]; do
 done
 exit 2
 SH
+# Nothing in the upgrade path may start node: this stub fails any call (the owner's macOS has none).
 cat > "$tmp/bin/node" <<'SH'
 #!/bin/sh
-[ -f "$2" ] && [ -f "$3" ] && [ -d "$4" ] || exit 2
-exit "${SMOKE_EXIT:-0}"
+echo 'the upgrade smoke started a host node' >&2
+exit 99
 SH
 chmod +x "$tmp/bin/go" "$tmp/bin/node"
 (
@@ -73,4 +79,26 @@ if PATH="$tmp/bin" "$make_bin" -C "$root" e2e > "$tmp/docker.log" 2>&1; then
 fi
 grep -F 'Docker is required' "$tmp/docker.log" >/dev/null || { cat "$tmp/docker.log" >&2; exit 1; }
 sh "$root/scripts/test-test-full-lock.sh"
+
+# The lock-nesting check without setsid must not trust a python3 that only claims to work: one that exits 0 doing nothing, and one that hangs,
+# must both end in the fail-fast message, the hanging one within the probe's bound (five seconds, plus the time the shell needs).
+mkdir "$tmp/probe-bin"
+for tool in sh make mktemp cp chmod cat grep sleep kill rm mkdir dirname env date head cut tr timeout gtimeout; do
+    found=$(command -v "$tool" 2>/dev/null || true)
+    case "$found" in /*) ln -s "$found" "$tmp/probe-bin/$tool" ;; esac
+done
+for fake in idle hang; do
+    rm -f "$tmp/probe-bin/python3"
+    case "$fake" in
+    idle) printf '#!/bin/sh\nexit 0\n' > "$tmp/probe-bin/python3" ;;
+    hang) printf '#!/bin/sh\nexec sleep 60\n' > "$tmp/probe-bin/python3" ;;
+    esac
+    chmod +x "$tmp/probe-bin/python3"
+    started=$(date +%s)
+    if PATH="$tmp/probe-bin" "$tmp/probe-bin/sh" "$root/scripts/test-test-full-lock.sh" > "$tmp/probe-$fake.log" 2>&1; then
+        echo "lock nesting accepted a $fake python3 without setsid" >&2; exit 1
+    fi
+    grep -F 'needs setsid or a working python3' "$tmp/probe-$fake.log" >/dev/null || { cat "$tmp/probe-$fake.log" >&2; echo "no fail-fast message with a $fake python3" >&2; exit 1; }
+    [ $(( $(date +%s) - started )) -le 15 ] || { echo "the $fake python3 probe was not bounded" >&2; exit 1; }
+done
 echo 'full-suite wiring, upgrade cleanup, and Docker prerequisite: passed'
