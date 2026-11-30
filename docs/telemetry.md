@@ -34,7 +34,7 @@ Other variables (all optional):
 |---|---|---|
 | `AIMEBU_SENTRY_DSN` | A DSN, or `off`/empty to disable; overrides Settings. | unset |
 | `AIMEBU_SENTRY_ENV` | The Sentry environment name. A normal server run (including `bin/aimebu server`) reports `production`; `make dev` sets `development` itself, and also sets the DSN to `off` (a sandbox run never reports unless `AIMEBU_DEV_SENTRY_DSN` is set explicitly). | `production` |
-| `AIMEBU_SENTRY_TRACES_SAMPLE_RATE` | Share of requests traced (server) and of page loads traced (browser), 0 to 1. Settings → Server → Telemetry shows the value in effect. | `0.1` |
+| `AIMEBU_SENTRY_TRACES_SAMPLE_RATE` | Share of requests traced (server) and of page loads traced (browser), 0 to 1. Polling reads on the server (see Volume) are traced at 1% instead, never above this rate. Settings → Server → Telemetry shows the value in effect. | `0.1` |
 
 A DSN must be https (http only for a Sentry on this machine: localhost, 127.x, ::1); anything else is refused. A rate outside 0 to 1 (or not a number) is reported on stderr and the process runs with telemetry **off**; it never refuses to start
 over it. The server says `telemetry on: ...` at startup when it is on. The release is the build's version (`aimebu version`, the same
@@ -164,7 +164,25 @@ API: `GET`/`PUT /api/me/telemetry` (`{send_name}`) and `POST /api/me/telemetry/f
 
 The free Sentry plan counts spans (5 million a month), so the number of spans per use is bounded by what is traced, not by how many requests: a tenth of the requests and page loads is traced by
 default (`AIMEBU_SENTRY_TRACES_SAMPLE_RATE` changes the share), a request carries at most 50 database spans, a sampled page load is a handful of spans, and the files of the app are not traced at all. Settings → Server → Telemetry
-shows these numbers read-only (`GET /api/telemetry/settings` carries `traces_sample_rate` and `max_db_spans`); the rate is the server's environment's to change.
+shows these numbers read-only (`GET /api/telemetry/settings` carries `traces_sample_rate`, `polling_traces_sample_rate` and `max_db_spans`); the rate is the server's environment's to change.
+
+**Polling reads are sampled apart.** The web UI repeats a few reads (`GET /api/rooms/{room}/agents`, `GET /api/rooms/{room}/members`, `GET /api/inbox`,
+`GET /api/limit-guard`, `GET /api/projects/{project}/rooms`), and over 14 days they were most of the server's transactions, each with up to 50 database spans.
+The server's sampler (`internal/telemetry/sampler.go`) traces them at `telemetry.PollingTracesSampleRate` (1%; never above `AIMEBU_SENTRY_TRACES_SAMPLE_RATE`;
+there is no setting for it). It decides from the method and path when the request starts, because the route is only known after the mux matched it.
+A `GET` of an unknown API path, which the catch-all route `GET /` answers with a 404, is thinned the same way when it ends (the pages, and the
+referenced-message read, which is dispatched ahead of the mux, keep the configured rate). Every other request, a mutation on a polling
+path included, keeps the configured rate; a parent's decision on a distributed trace is honoured; and errors, panics and 5xx reports do not go through the
+sampler, so they are sent whatever the trace decision. The browser needs no such rule: its transactions are page loads and navigations, and a polling
+request is only a span inside one of them.
+
+**Why the UI polls them.** The room's agents and members are read again on every agent event of the open room (`web/js/pages/agents/page.js` `sourceChanged`,
+fed by `web/js/agent-source.js` `onEvent` for `agent_*`, `turn_*`, `answer_*`, `supervisor_*`, `provider_*`, `command_*`, `activity` and `warm_process_ended`
+events, at most one read pair per 500 ms), and on a 30 s background tick (`web/js/app.js`, `setInterval` with `refreshInBackground('agents')`). Each read
+of the agents (`web/js/pages/agents/store.js` `refresh`) also read the members (`refreshHumans`), although an agent event cannot change who is in the room.
+Those reads now skip the members: a person joining, leaving or coming online has its own events (`room_member_joined`, `room_member_left`,
+`human_presence_changed`), which read the members, and the 30 s tick and a room change still read both. The inbox, limit-guard and project room list are
+read on their own events and on session start and resync (`web/js/app.js`); they stay as they are.
 - **No Session Replay.** The vendored browser bundle is the tracing-only one and contains no Replay code, so it cannot be turned on by a setting. A
   recording of the screen would carry link targets, names in attributes and page URLs that the SDK offers no hook to scrub, so it is left out until
   that can be done (see `web/vendor/README.md`).

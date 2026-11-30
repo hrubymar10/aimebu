@@ -93,6 +93,7 @@ export function TelemetryPage({ onDirty = () => {} }) {
     ${known && html`
       <${SettingsGroup} label="Volume"><dl class=${`settings-facts${muted}`} id="telemetry-facts" aria-label="Volume">
         <dt>Trace sample rate</dt><dd id="telemetry-sample-rate">${sampleRate(view.traces_sample_rate)} of server requests and of page loads. A server setting changes it.</dd>
+        <dt>Polling reads</dt><dd id="telemetry-polling-rate">${sampleRate(view.polling_traces_sample_rate)} of the reads the app repeats (a room's agents and members, the inbox, the limit guard, a project's rooms), never above the rate above. The rest, changes included, keep the rate above; a slow polling read is not sampled more.</dd>
         <dt>Database spans</dt><dd id="telemetry-db-spans">At most ${view.max_db_spans} per request; the rest are counted on the request, not traced.</dd>
         <dt>Server file loads</dt><dd id="telemetry-static-files">Not traced: the scripts, styles and icons the server hands out are not requests of their own; the API and the pages are.</dd>
         <dt>Browser file loads</dt><dd id="telemetry-resource-spans">Not traced: no span per script, stylesheet or image, and a page load keeps only its request and response phases.</dd>

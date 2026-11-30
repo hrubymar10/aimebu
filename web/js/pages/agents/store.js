@@ -34,7 +34,7 @@ export class AgentsStore {
   setRoomFacts(room) {
     const changed = this.cardsRoomID !== room.id;
     if (changed) {
-      this.generation++; this.cardsRoomID = room.id;
+      this.generation++; this.cardsRoomID = room.id; this.humansWanted = false;
       this.clear();
       this.onCards();
       this.onChange?.([]);
@@ -47,8 +47,12 @@ export class AgentsStore {
 
   reset() { this.generation++; this.room = null; this.cardsRoomID = null; this.clear(); }
 
-  async refresh() {
+  // `humans: false` leaves the members read out: an agent event says nothing about who is in the room (a person joining, leaving or coming online has
+  // its own event, see refreshPresence), and the members list was most of the server's polling reads.
+  // A read that a newer one supersedes (an agent event during a room's first load) hands its wish for the members to the newer one: `humansWanted`.
+  async refresh({ humans = true } = {}) {
     if (!this.alive || !this.room) return;
+    if (humans) this.humansWanted = true;
     const generation = this.generation, roomID = this.room.id, ticket = ++this.listTicket;
     const list = await this.source.list(roomID);
     // Two reads for the same room can finish in either order: only the newest may draw.
@@ -60,7 +64,7 @@ export class AgentsStore {
     if (id && !this.agents.peek().has(id)) this.closeProfile();
     else if (id && Date.now() - this.profileLoadedAt > PROFILE_MAX_AGE_MS) this.loadProfile(id);
     this.onChange?.(list);
-    this.refreshHumans(roomID, generation);
+    if (this.humansWanted) { this.humansWanted = false; this.refreshHumans(roomID, generation); }
   }
 
   // The people in the room come from the members list (the agents already come from the agent source).

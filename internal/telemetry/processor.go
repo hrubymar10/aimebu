@@ -23,12 +23,13 @@ const (
 // conversion is here: spans are held per trace until the local root ends, then sent as one transaction.
 type spanProcessor struct {
 	hub  *sentry.Hub
+	base float64 // the configured trace sample rate, for keepThinned
 	mu   sync.Mutex
 	open map[oteltrace.TraceID][]*sentry.Span
 }
 
-func newSpanProcessor(hub *sentry.Hub) *spanProcessor {
-	return &spanProcessor{hub: hub, open: make(map[oteltrace.TraceID][]*sentry.Span)}
+func newSpanProcessor(hub *sentry.Hub, base float64) *spanProcessor {
+	return &spanProcessor{hub: hub, base: base, open: make(map[oteltrace.TraceID][]*sentry.Span)}
 }
 
 func (*spanProcessor) OnStart(context.Context, trace.ReadWriteSpan) {}
@@ -55,10 +56,17 @@ func (p *spanProcessor) OnEnd(span trace.ReadOnlySpan) {
 	delete(p.open, traceID)
 	p.mu.Unlock()
 	var user sentry.User
+	thin := false
 	for _, attribute := range span.Attributes() {
+		if string(attribute.Key) == thinKey && attribute.Value.AsBool() {
+			thin = true
+		}
 		if string(attribute.Key) == UserKey {
 			user = sentry.User{ID: trimUserID(attribute.Value.AsString())}
 		}
+	}
+	if thin && !keepThinned(p.base, traceID) {
+		return // see thinnedGET
 	}
 	event := &sentry.Event{
 		Type: "transaction", Transaction: span.Name(), Level: sentry.LevelInfo, Platform: "go",
@@ -86,6 +94,9 @@ func convert(span trace.ReadOnlySpan) *sentry.Span {
 		}
 		if string(attribute.Key) == UserKey {
 			continue // goes to the transaction's user, not into the data
+		}
+		if string(attribute.Key) == pollingKey || string(attribute.Key) == thinKey {
+			continue // the sampler's input, not data of the request
 		}
 		out.Data[string(attribute.Key)] = attribute.Value.AsInterface()
 	}

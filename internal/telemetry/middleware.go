@@ -101,7 +101,7 @@ func Middleware(h http.Handler) http.Handler {
 		if !streaming && tracedPath(r.URL.Path) {
 			// Named by the route pattern once the mux has matched it; the raw path never goes in (it can hold names a person chose).
 			ctx, span = t.tracer.Start(ctx, r.Method+" (unrouted)", trace.WithSpanKind(trace.SpanKindServer),
-				trace.WithAttributes(attribute.String(OpKey, "http.server"), attribute.String("http.request.method", r.Method)))
+				trace.WithAttributes(attribute.String(OpKey, "http.server"), attribute.String("http.request.method", r.Method), attribute.Bool(pollingKey, pollingRequest(r.Method, r.URL.Path))))
 		}
 		slot := &userSlot{}
 		ctx = context.WithValue(ctx, userSlotKey{}, slot)
@@ -122,7 +122,8 @@ func Middleware(h http.Handler) http.Handler {
 				status = http.StatusInternalServerError
 			}
 			if span != nil {
-				span.SetAttributes(attribute.String("http.route", route), attribute.Int("http.response.status_code", status))
+				span.SetAttributes(attribute.String("http.route", route), attribute.Int("http.response.status_code", status),
+					attribute.Bool(thinKey, thinnedGET(r.Method, r.URL.Path, request.Pattern)))
 				if id := slot.get(); id != "" {
 					span.SetAttributes(attribute.String(UserKey, trimUserID(id)))
 				}

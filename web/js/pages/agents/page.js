@@ -142,8 +142,8 @@ export class AgentsPanel {
     this.spawnDialog.close(); this.switchDialog.close();
     document.dispatchEvent(new CustomEvent('aimebu:open-settings', { detail: { section: 'harnesses', machineID } }));
   }
-  refresh() { return this.store.refresh(); }
-  // A person came online or went offline: the members on show are read again (app.js calls this on `human_presence_changed`).
+  refresh(options) { return this.store.refresh(options); }
+  // A person came online or went offline, or joined or left the room: the members on show are read again (app.js calls this on those events).
   refreshPresence() { return this.store.refreshPresence(); }
   async pollSwitches() {
     if (this.switchPollBusy || !this.room) return;
@@ -164,13 +164,13 @@ export class AgentsPanel {
     catch (error) { this.error.textContent = error.message; }
   }
   // The event stream carries every agent event of every room and project (a turn queued, started, finished, a ping), and a refresh reads the room's agents and
-  // members. So an event only counts when it is about this room or one of its agents, and the reads it asks for are coalesced: one runs at once, and any number
+  // members (an agent event reads the agents only: the people have their own events). So an event only counts when it is about this room or one of its agents, and the reads it asks for are coalesced: one runs at once, and any number
   // of events during it or within the next RESYNC_MS ask for exactly one more. (Each event used to start its own pair of reads.)
   sourceChanged(event) {
     if (event?.room_id && this.room && event.room_id !== this.room.id && !(event.agent_id && this.cards.has(event.agent_id))) return undefined;
     if (this.refreshBusy) { this.refreshAgain = true; return undefined; }
     this.refreshBusy = true; this.refreshAgain = false;
-    return this.refresh().finally(() => {
+    return this.refresh({ humans: false }).finally(() => {
       this.refreshTimer = setTimeout(() => { this.refreshTimer = 0; this.refreshBusy = false; if (this.refreshAgain) { this.refreshAgain = false; void this.sourceChanged(); } }, RESYNC_MS);
     });
   }

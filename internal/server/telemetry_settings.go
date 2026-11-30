@@ -62,7 +62,9 @@ type telemetryView struct {
 	// What bounds the volume, shown read-only: the share of requests (server) and page loads (browser) that are traced, which
 	// AIMEBU_SENTRY_TRACES_SAMPLE_RATE overrides, and how many database statements of one request get a span.
 	TracesSampleRate float64 `json:"traces_sample_rate"`
-	MaxDBSpans       int     `json:"max_db_spans"`
+	// The polling reads (a room's agents and members, the inbox, the limit guard, a project's rooms) are traced at this lower share of requests.
+	PollingTracesSampleRate float64 `json:"polling_traces_sample_rate"`
+	MaxDBSpans              int     `json:"max_db_spans"`
 }
 
 func (s *Server) telemetryView(ctx context.Context) (telemetryView, error) {
@@ -76,7 +78,7 @@ func (s *Server) telemetryView(ctx context.Context) (telemetryView, error) {
 		rate = config.TracesSampleRate
 	}
 	return telemetryView{Enabled: stored.EnabledOrDefault(), DSN: stored.DSNOrDefault(), DefaultDSN: telemetry.DefaultDSN, Prompted: stored.Prompted, EnvLocked: envSet, Active: telemetry.Current() != nil,
-		TracesSampleRate: rate, MaxDBSpans: telemetry.MaxDBSpans}, nil
+		TracesSampleRate: rate, PollingTracesSampleRate: telemetry.PollingRate(rate), MaxDBSpans: telemetry.MaxDBSpans}, nil
 }
 
 // telemetrySettings answers GET and PUT /api/telemetry/settings for the owner and admins. PUT takes any of enabled, dsn and prompted.

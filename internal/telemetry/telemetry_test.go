@@ -41,6 +41,13 @@ func (c *captureTransport) sent() []*sentry.Event {
 	return append([]*sentry.Event(nil), c.events...)
 }
 
+// routed serves h under a mux pattern, so the middleware names (and samples) the request by its route.
+func routed(pattern string, h http.HandlerFunc) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc(pattern, h)
+	return mux
+}
+
 func startTest(t *testing.T) (*Telemetry, *captureTransport) {
 	t.Helper()
 	transport := &captureTransport{}
@@ -396,7 +403,7 @@ func TestSQLSpansRecordQueryAndRowsNeverValues(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE t(a TEXT)`); err != nil {
 		t.Fatal(err)
 	}
-	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Middleware(routed("GET /api/db", func(w http.ResponseWriter, r *http.Request) {
 		for _, value := range []string{"alpha-secret", "beta-secret"} {
 			if _, err := db.ExecContext(r.Context(), `INSERT INTO t(a) VALUES (?)`, value); err != nil {
 				t.Error(err)
@@ -484,7 +491,7 @@ func TestSQLSpansPerRequestAreCapped(t *testing.T) {
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	const calls = 200
-	Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	Middleware(routed("GET /api/many", func(w http.ResponseWriter, r *http.Request) {
 		for i := 0; i < calls; i++ {
 			rows, err := db.QueryContext(r.Context(), `SELECT ?`, i)
 			if err != nil {
@@ -495,7 +502,7 @@ func TestSQLSpansPerRequestAreCapped(t *testing.T) {
 		}
 	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/many", nil))
 	// A quiet request carries no counters.
-	Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	Middleware(routed("GET /api/few", func(w http.ResponseWriter, r *http.Request) {
 		rows, _ := db.QueryContext(r.Context(), `SELECT 1`)
 		_ = rows.Close()
 	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/few", nil))

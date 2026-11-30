@@ -76,8 +76,8 @@ func Init(cfg Config, transport sentry.Transport) (*Telemetry, error) {
 	}
 	hub := sentry.NewHub(client, sentry.NewScope())
 	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.TracesSampleRate))),
-		sdktrace.WithSpanProcessor(newSpanProcessor(hub)),
+		sdktrace.WithSampler(sdktrace.ParentBased(newRouteSampler(cfg.TracesSampleRate))),
+		sdktrace.WithSpanProcessor(newSpanProcessor(hub, cfg.TracesSampleRate)),
 	)
 	t := &Telemetry{cfg: cfg, scrub: scrub, hub: hub, provider: provider, tracer: provider.Tracer("aimebu")}
 	if old := current.Swap(t); old != nil {

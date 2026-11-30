@@ -145,6 +145,28 @@ async function main() {
     const called = [...new Set([...fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8').matchAll(/\bagents\.(\w+)\(/g)].map(match => match[1]))];
     const missing = await page.evaluate(names => names.filter(name => typeof window.__panel[name] !== 'function'), called);
     assert.deepEqual(missing, [], 'every method app.js calls on the agents panel exists');
+    // An agent event reads the agents and leaves the members alone: who is in the room has events of its own (presence, join, leave).
+    const membersBefore = await count(page, 'GET', '/api/rooms/r1/members');
+    await page.evaluate(() => { void window.__panel.source.changed({ kind: 'turn_finished', agent_id: 'a1', room_id: 'r1', payload_json: '{}' }); });
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [agent('a1', 'ada')]);
+    await settle(page); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 700)));
+    assert.equal(await count(page, 'GET', '/api/rooms/r1/members'), membersBefore, 'an agent event does not read the members');
+    await page.close();
+  }
+
+  // An agent event that arrives while a room is still loading supersedes the first list read; the members of the room are still read.
+  {
+    const page = await mount();
+    await page.evaluate(room => { window.__loading = window.__panel.setRoom(room); }, room('r1'));
+    const first = await waitRequest(page, 'GET', '/api/rooms/r1/agents');
+    await page.evaluate(() => { void window.__panel.source.changed({ kind: 'turn_finished', agent_id: 'a1', room_id: 'r1', payload_json: '{}' }); });
+    await page.waitForFunction(() => window.__requests.filter(request => request.path === '/api/rooms/r1/agents').length === 2);
+    await answer(page, first, 200, [agent('a1', 'ada')]);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [agent('a1', 'ada')]);
+    await page.evaluate(() => window.__loading);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
+    await settle(page);
+    assert.deepEqual((await humans(page)).map(human => human[0]), ['usr_me', 'usr_bob'], 'the members are read although an agent event superseded the room load');
     await page.close();
   }
 
@@ -255,8 +277,8 @@ async function main() {
     else {
       await page.evaluate(() => { window.__event = window.__panel.source.onEvent({ agent_id: 'a1', kind: 'agent_activity', payload_json: JSON.stringify({ summary: 'event summary' }), created_at: '2026-01-01T10:05:00Z' }); });
       await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, next.map(item => ({ ...item, room_id: 'r1' })));
-      await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
       await page.evaluate(() => window.__event); await settle(page);
+      assert.equal(await count(page, 'GET', '/api/rooms/r1/members'), 1, 'an agent event reads no members (only the first load did)');
     }
     assert.deepEqual(await cards(page), [['a1', 'ada', 'idle'], ['a2', 'bert', 'paused']], source);
     const kept = await page.evaluate(() => ({ same: document.querySelector('[data-agent-id=a1]') === window.__node && document.querySelector('[data-agent-id=a2]') === window.__other,
@@ -444,7 +466,10 @@ async function main() {
     const control = await waitRequest(page, 'POST', '/api/agents/a1/control');
     assert.deepEqual(await page.evaluate(index => window.__requests[index].body, control), { desired: 'not_accepting', rev: 4 });
     await answer(page, control, 200, agent('a1', 'ada', { desired: 'not_accepting', desired_rev: 5 }));
-    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [agent('a1', 'ada', { desired: 'not_accepting', desired_rev: 5, recovery_block: true })]);
+    // The control's answer is an agent event (a read of the agents, no members), then the control's own read follows (agents, then members).
+    const changed = [agent('a1', 'ada', { desired: 'not_accepting', desired_rev: 5, recovery_block: true })];
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, changed);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, changed);
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
     await settle(page);
     assert.deepEqual(await cards(page), [['a1', 'ada', 'paused']]);
@@ -947,7 +972,7 @@ async function main() {
     assert.equal(await roomReads(), readsBefore, 'events about another room\'s agents read nothing');
     await page.evaluate(async () => { const source = window.__panel.source; const events = []; for (let i = 0; i < 60; i++) events.push(source.onEvent({ agent_id: 'a1', room_id: 'r1', kind: 'turn_recorded', payload_json: '{}', created_at: '2026-01-01T10:05:00Z' })); await Promise.all(events); await new Promise(resolve => setTimeout(resolve, 900)); });
     const burst = (await roomReads()) - readsBefore;
-    assert.ok(burst >= 2 && burst <= 4, `60 events about this room read the agents and members once, and once more after: ${burst} reads`);
+    assert.ok(burst >= 2 && burst <= 4, `60 events about this room read the agents once, and once more after: ${burst} reads`);
     await page.close();
     // The hover buttons follow the agent's state: an active one has Pause and Stop; one being stopped (stop asked, or the harness interrupting) has only a Stop that is
     // already in effect (it cannot be started yet); a stopped one has Start (reactivate) instead of both; a paused one has Resume (the same action) in place of its disabled Pause, and Stop. One word per action: Start for a stopped agent, Resume for a paused one, never "Reactivate".
@@ -1071,7 +1096,9 @@ async function main() {
     await ask('a2');
     await page.$eval('.app-dialog-ok', node => node.click());
     await answer(page, await waitRequest(page, 'DELETE', '/api/agents/a2'), 200, { agent_id: 'a2', slug: 'bert', worktree: {} });
-    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [agent('a1', 'ada'), agent('a3', 'cleo', { desired: 'stopped', observed: 'stopped' })].map(item => ({ ...item, room_id: 'r1' })));
+    const left = [agent('a1', 'ada'), agent('a3', 'cleo', { desired: 'stopped', observed: 'stopped' })].map(item => ({ ...item, room_id: 'r1' }));
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, left); // the removal's event reads the agents
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, left); // then the panel's own read, which reads the members too
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people); await settle(page);
     assert.deepEqual((await cards(page)).map(row => row[0]), ['a1', 'a3']);
     // A refusal is said on the panel and the card stays.

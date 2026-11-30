@@ -658,6 +658,7 @@ async function signedIn(session) {
         if (event.kind === 'message_created') notifications.message(payload, sidebar.rooms.get(event.room_id), sidebar.projects, currentUser, chat.room?.id === event.room_id && document.visibilityState === 'visible' && document.hasFocus());
         await sidebar.refreshProject(event.project_id);
         if (!active()) return;
+        if (event.kind !== 'message_created' && chat.room?.id === event.room_id) agents.refreshPresence(); // the member list on show follows who is in the room
         if (chat.room?.id === event.room_id) {
           chat.setRoomFacts(sidebar.rooms.get(event.room_id) || chat.room);
           if (event.kind === 'message_created') await chat.fetchMessage(payload.message_id);
@@ -667,7 +668,7 @@ async function signedIn(session) {
       else if ((TURN_STATE_EVENTS.has(event.kind) || event.kind === 'command_started' || event.kind === 'command_finished') && event.project_id && (!event.room_id || sidebar.rooms.get(event.room_id)?.kind === 'task')) sidebar.scheduleRefresh(event.project_id);
       else if (event.kind === 'reaction_changed' && chat.nodes.has(payload.message_id)) await chat.refreshReactions(payload.message_id);
       else if (event.kind === 'human_presence_changed') agents.refreshPresence();
-      if ((event.kind === 'project_member_changed' || event.kind === 'user_invite_redeemed') && chat.room && chat.room.project_id === event.project_id) chat.loadMentionLogins(chat.room, true);
+      if ((event.kind === 'project_member_changed' || event.kind === 'user_invite_redeemed') && chat.room && chat.room.project_id === event.project_id) { chat.loadMentionLogins(chat.room, true); if (event.kind === 'project_member_changed') agents.refreshPresence(); } // a role change shows on the open member cards
       if (!active()) return;
       if (event.room_id && event.room_id === chat.room?.id && ['room_read_changed', 'message_created', 'turn_recorded', 'turn_process_exit', 'turn_finished'].includes(event.kind)) receipts.schedule();
       if (event.kind.startsWith('inbox_item_')) { await inbox.source.changed?.(); if (active() && event.project_id) await sidebar.refreshProject(event.project_id); }
