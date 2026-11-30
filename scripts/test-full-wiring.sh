@@ -12,7 +12,7 @@ for check in 'go vet ./...' 'test-upgrade.sh' 'go run ./scripts/e2e/driver' 'tes
     grep -F "$check" "$tmp/plan" >/dev/null || { echo "test-full omits $check" >&2; exit 1; }
 done
 make -C "$root" -n test-release > "$tmp/release-plan"
-for check in 'test-release-build.cjs' 'test-standalone.cjs'; do
+for check in 'scripts/releasecheck' 'scripts/standalonecheck'; do
     grep -F "$check" "$tmp/release-plan" >/dev/null || { echo "test-release omits $check" >&2; exit 1; }
 done
 

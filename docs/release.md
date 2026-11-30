@@ -29,8 +29,8 @@ The local equivalents are:
 
 ```sh
 bash scripts/release-build.sh v2.0.0-alpha.15
-node scripts/render-homebrew.cjs v2.0.0-alpha.15 /tmp/aimebu.rb
-sh scripts/test-lock.sh node scripts/test-standalone.cjs dist/aimebu
+go run ./scripts/renderhomebrew v2.0.0-alpha.15 /tmp/aimebu.rb
+sh scripts/test-lock.sh go run ./scripts/standalonecheck dist/aimebu
 ```
 
 Before the last command, extract the matching host archive into `dist/`:
@@ -69,7 +69,7 @@ check out; `make test-full` runs it locally too.
 CI uses the runner's default Node: `scripts/upgrade-smoke.cjs` only needs
 the global `fetch` (lines 53 and 119), `AbortSignal.timeout` (line 119) and
 `node:` built-in modules (lines 5 to 10), all in Node 18 and later, and the
-release workflow already runs `scripts/test-standalone.cjs` the same way. The
+release workflow already runs the standalone check (`scripts/standalonecheck`, Go) the same way. The
 "Node 24" above is the version the web test image pins, not a floor for this
 job. `make test-release` builds and renders its formula from a temporary
 directory and leaves `dist/` alone; `RELEASE_VERIFY_ONLY=1` checks existing

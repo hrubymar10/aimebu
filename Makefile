@@ -88,12 +88,12 @@ test-upgrade: ## Smoke an upgrade from the previous release tag to HEAD
 test-release: ## Check release archives and the standalone server
 	@set -e; tag=$${RELEASE_TAG:-$$(sh scripts/previous-tag.sh HEAD)}; \
 		if [ "$${RELEASE_VERIFY_ONLY:-0}" = 1 ]; then \
-			node scripts/test-release-build.cjs "$$tag" --verify-only; \
-			node scripts/test-standalone.cjs dist/aimebu; \
+			go run ./scripts/releasecheck "$$tag" --verify-only; \
+			go run ./scripts/standalonecheck dist/aimebu; \
 		else \
 			scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
-			AIMEBU_RELEASE_DIST="$$scratch" node scripts/test-release-build.cjs "$$tag"; \
-			node scripts/test-standalone.cjs "$$scratch/aimebu"; \
+			AIMEBU_RELEASE_DIST="$$scratch" go run ./scripts/releasecheck "$$tag"; \
+			go run ./scripts/standalonecheck "$$scratch/aimebu"; \
 		fi
 
 test-release-scratch: ## Check the default release recipe in a clean checkout
