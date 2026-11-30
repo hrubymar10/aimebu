@@ -106,6 +106,10 @@ starting with `OLLAMA_`, `OPENAI_`, `ANTHROPIC_`, `MISTRAL_`, `GEMINI_`,
 `XAI_`, `OPENROUTER_`, `OPENCODE_`, `AZURE_`, `AWS_`, `GOOGLE_`, or `GCP_`.
 An explicitly set `AIMEBU_LIVE_*` variable opts that process into a live run:
 the helper keeps its credentials, but still redirects HOME and XDG homes.
+It also removes `AIMEBU_TEST_LOCK_QUIET`, `AIMEBU_TEST_LOCK_QUIET_TZ` and
+`AIMEBU_TEST_LOCK_HELD`, in a live run too: the test lock has already applied
+them, and a run_command environment carries them, so a test must not inherit
+them (a test that needs one sets it itself).
 Ordinary tests needing a login set a fixture value themselves. The helper
 preserves the effective Go cache paths, PATH, and the temporary root.
 Write substantive commit messages through a shell heredoc. Before committing,

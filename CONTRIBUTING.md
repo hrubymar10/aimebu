@@ -289,7 +289,11 @@ starting with `OLLAMA_`, `OPENAI_`, `ANTHROPIC_`, `MISTRAL_`, `GEMINI_`,
 `XAI_`, `OPENROUTER_`, `OPENCODE_`, `AZURE_`, `AWS_`, `GOOGLE_`, or `GCP_`.
 An explicitly set `AIMEBU_LIVE_*` variable opts that process into a live run
 and keeps its credential variables; HOME and XDG homes still point to the
-temporary root. Ordinary tests that need a credential set a fixture value.
+temporary root. The helper also removes `AIMEBU_TEST_LOCK_QUIET`,
+`AIMEBU_TEST_LOCK_QUIET_TZ` and `AIMEBU_TEST_LOCK_HELD`, in a live run too: the
+test lock has already applied them and a run_command environment carries them,
+so a test must not inherit them (a test that needs one sets it itself).
+Ordinary tests that need a credential set a fixture value.
 The helper preserves PATH, TMPDIR, and the effective Go cache paths. The
 `internal/testenv` guard fails when a package has tests but its TestMain does
 not call `testenv.Main` or `testenv.Isolate`. Tests in the
