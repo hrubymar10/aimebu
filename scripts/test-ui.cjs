@@ -4423,24 +4423,26 @@ async function main() {
       await touch.waitForFunction(() => document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)').length >= 2);
       assert.equal(await touch.evaluate(() => matchMedia('(hover: none) and (pointer: coarse)').matches), true, 'the page emulates a touch screen');
       const state = () => touch.evaluate(() => { const rows = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')]; return rows.map(row => [row.classList.contains('actions-open'), getComputedStyle(row.querySelector('.message-actions')).opacity]); });
-      const settle = () => new Promise(resolve => setTimeout(resolve, 350)); // past the opacity transition
+      const settle = () => new Promise(resolve => setTimeout(resolve, 350));
+      // The one wait for every touch assertion on the actions: poll until the first two rows' class and computed opacity match the expected state (the
+      // opacity is transitioned, so a fixed sleep can lose the race on a loaded machine), capped at 3 s; a state that never arrives fails on the assert below.
+      const expectState = async (expected, message) => { await touch.waitForFunction(expected => { const rows = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')].slice(0, 2); return rows.length === expected.length && rows.every((row, i) => row.classList.contains('actions-open') === expected[i][0] && getComputedStyle(row.querySelector('.message-actions')).opacity === expected[i][1]); }, { timeout: 3000 }, expected).catch(() => {}); assert.deepEqual((await state()).slice(0, 2), expected, message); };
       // Taps land on the empty right end of a line, never on a mention or a link.
-      const tapMessage = async index => { const point = await touch.evaluate(index => { const row = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')][index]; row.scrollIntoView({ block: 'center' }); const box = (row.querySelector('.chat-msg-body') || row).getBoundingClientRect(); return { x: box.right - 6, y: box.y + box.height / 2 }; }, index); await touch.touchscreen.tap(point.x, point.y); await settle(); };
-      await settle();
-      assert.deepEqual((await state()).slice(0, 2), [[false, '0'], [false, '0']], 'on touch the actions are hidden by default');
+      const tapMessage = async index => { const point = await touch.evaluate(index => { const row = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')][index]; row.scrollIntoView({ block: 'center' }); const box = (row.querySelector('.chat-msg-body') || row).getBoundingClientRect(); return { x: box.right - 6, y: box.y + box.height / 2 }; }, index); await touch.touchscreen.tap(point.x, point.y); };
+      await expectState([[false, '0'], [false, '0']], 'on touch the actions are hidden by default');
       await tapMessage(0);
-      assert.deepEqual((await state()).slice(0, 2), [[true, '1'], [false, '0']], 'a tap on a message shows its actions');
+      await expectState([[true, '1'], [false, '0']], 'a tap on a message shows its actions');
       // On a tablet the toolbar keeps the desktop and v1 place, at the top of the message, not under it as on a phone.
       assert.deepEqual(await touch.evaluate(() => { const row = document.querySelector('#messages .chat-msg.actions-open'), bar = row.querySelector('.message-actions').getBoundingClientRect(), box = row.querySelector('.chat-msg-bubble').getBoundingClientRect(); return [getComputedStyle(row.querySelector('.message-actions')).position, bar.top < box.top + box.height / 2, row.classList.contains('self') || bar.bottom <= box.top + 1]; }), ['absolute', true, true], 'on a tablet the message actions sit at the top of the message, above the text of someone else\'s message (an own one has them beside it)');
       await tapMessage(1);
-      assert.deepEqual((await state()).slice(0, 2), [[false, '0'], [true, '1']], 'a tap on another message moves them');
+      await expectState([[false, '0'], [true, '1']], 'a tap on another message moves them');
       await touch.evaluate(() => document.querySelector('#messages .chat-msg.actions-open .message-find')?.click());
       assert.equal(await touch.evaluate(() => document.querySelectorAll('#messages .chat-msg.actions-open').length), 1, 'using an action does not hide it'); await touch.keyboard.press('Escape');
-      await touch.touchscreen.tap(...await touch.evaluate(() => { const box = document.querySelector('#room-title').getBoundingClientRect(); return [box.x + 5, box.y + box.height / 2]; })); await settle();
-      assert.deepEqual((await state()).slice(0, 2), [[false, '0'], [false, '0']], 'a tap on empty space hides them');
-      await tapMessage(0); assert.equal((await state())[0][0], true);
-      await touch.keyboard.press('Escape'); await settle();
-      assert.deepEqual((await state()).slice(0, 2), [[false, '0'], [false, '0']], 'Escape hides them');
+      await touch.touchscreen.tap(...await touch.evaluate(() => { const box = document.querySelector('#room-title').getBoundingClientRect(); return [box.x + 5, box.y + box.height / 2]; }));
+      await expectState([[false, '0'], [false, '0']], 'a tap on empty space hides them');
+      await tapMessage(0); await expectState([[true, '1'], [false, '0']], 'a tap on a message shows its actions again');
+      await touch.keyboard.press('Escape');
+      await expectState([[false, '0'], [false, '0']], 'Escape hides them');
       // The composer is one row (attach, emoji, Aa, the input, send); focus does not show the format row, Aa does, and it scrolls instead of being cut off; the room title keeps a width.
       const bar = () => touch.evaluate(() => { const t = document.querySelector('#composer .composer-toolbar'), tools = document.querySelector('#composer .composer-tools'), title = document.querySelector('#room-title').getBoundingClientRect(); return { shown: !!t && getComputedStyle(t).display !== 'none' && t.getClientRects().length > 0, oneRow: tools ? tools.getBoundingClientRect().height <= 44 : null, scrolls: tools ? getComputedStyle(tools).overflowX === 'auto' : null, titleWidth: Math.round(title.width), controls: getComputedStyle(document.querySelector('.room-controls')).display }; });
       await touch.evaluate(() => document.activeElement?.blur()); await settle();
