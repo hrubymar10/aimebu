@@ -49,3 +49,18 @@ assert.equal(context.api.approveWarning({ name: 'Box', key_fingerprint: 'a1b2c3d
   'Approve Box? Its key fingerprint is a1b2c3d4e5f60718. Approve only when the person who ran the pairing command quotes the same fingerprint.',
   'a fingerprint is shown even without a recorded redeem origin');
 console.log('machines model: approve warning ok');
+
+// The row summary uses an unambiguous 24-hour clock for every saved schedule.
+const quietSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'machines', 'quiet-hours.js'), 'utf8');
+const quietContext = vm.createContext({ Date, Intl, Map });
+vm.runInContext(quietSource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') + '\nglobalThis.summary = quietScheduleSummary; globalThis.summaries = quietScheduleSummaries;', quietContext);
+const summary = row => quietContext.summary(row);
+assert.equal(summary({ days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], window: '00:00-09:00', cores: 2 }), '00:00-09:00 · 9 h · every day · 2 cores');
+assert.equal(summary({ days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'], window: '22:00-09:00', cores: 4 }), '22:00-09:00 · 11 h · Mon-Fri · 4 cores');
+assert.equal(summary({ days: ['Mon', 'Wed'], window: '09:30-12:00', cores: 3 }), '09:30-12:00 · 2.5 h · Mon, Wed · 3 cores');
+const rows = [
+  { days: ['Mon'], window: '22:00-09:00', cores: 3 },
+  { days: ['Tue'], window: '12:00-14:00', cores: 2 },
+];
+assert.deepEqual(Array.from(quietContext.summaries({ quiet_hours: { schedules: rows } })), rows.map(summary));
+console.log('machines model: quiet summaries ok');

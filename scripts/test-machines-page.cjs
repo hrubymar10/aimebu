@@ -405,9 +405,11 @@ async function main() {
       const quiet = { schedules: [row], time_zone: 'UTC' };
       const page = await mount({ auto: { [MACHINES]: { machines: [{ ...host, quiet_hours: quiet, effective_quiet_hours: quiet, quiet_window_override: true, quiet_window_value: `${row.window}/4` }] } } });
       await cards(page);
+      assert.equal(await page.$eval('.machine-card .machine-quiet-summary', el => el.textContent), `${row.window} · 0.05 h · every day · 4 cores`);
       assert.deepEqual(await page.$eval('.machine-quiet-active', el => [el.getAttribute('role'), el.getAttribute('aria-label'), el.title, !!el.querySelector('svg')]), ['img', `Quiet hours active: Every day ${row.window}, 4 cores`, `Quiet hours active: Every day ${row.window}, 4 cores`, true]);
       await page.$eval('.machine-quiet-edit', el => el.click());
       await page.waitForFunction(() => document.querySelector('#machine-quiet-title')?.closest('dialog')?.open);
+      assert.equal(await page.$eval('.machine-quiet-row .machine-quiet-summary', el => el.textContent), `${row.window} · 0.05 h · every day · 4 cores`);
       assert.match(await page.$eval('#machine-quiet-title + form .machine-quiet-override', el => el.textContent), /supervisor's environment overrides the schedules/);
       assert.match(await page.$eval('.machine-quiet-next', el => el.textContent), /Current window ends/);
       await page.$eval('.machine-quiet-add', el => el.click());

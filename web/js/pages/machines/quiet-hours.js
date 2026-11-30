@@ -55,6 +55,22 @@ export function quietScheduleLabel(row) {
   return `${days} ${row.window}, ${row.cores || 2} cores`;
 }
 
+// Keep the schedule itself in 24-hour time even when the browser's clock is 12-hour.
+export function quietScheduleSummary(row) {
+  const window = readWindow(row.window);
+  const duration = window ? (window[1] - window[0] + 1440) % 1440 : 0;
+  const hours = Number((duration / 60).toFixed(2));
+  const days = row.days || [];
+  const indexes = days.map(day => DAYS.indexOf(day)).sort((a, b) => a - b);
+  const contiguous = indexes.length > 1 && indexes.every((index, position) => position === 0 || index === indexes[position - 1] + 1);
+  const dayText = days.length === 7 ? 'every day' : contiguous ? `${DAYS[indexes[0]]}-${DAYS[indexes[indexes.length - 1]]}` : days.join(', ') || 'no days';
+  return `${row.window} · ${hours} h · ${dayText} · ${row.cores || 2} cores`;
+}
+
+export function quietScheduleSummaries(machine) {
+  return effective(machine).schedules.map(quietScheduleSummary);
+}
+
 export function nextQuietWindow(machine, now = new Date()) {
   const setting = effective(machine);
   if (!setting.schedules?.some(row => row.days?.length && readWindow(row.window)?.[0] !== readWindow(row.window)?.[1])) return 'Off';
@@ -99,6 +115,7 @@ export function QuietHoursDialog({ store, dialog }) {
           <label>End<input type="time" required value=${row.window.split('-')[1] || ''} onInput=${event => store.updateQuietTime(index, 1, event.currentTarget.value)} /></label>
           <label>Cores<input type="number" min="1" step="1" required value=${row.cores} onInput=${event => store.updateQuiet(index, { cores: Number(event.currentTarget.value) })} /></label>
         </div>
+        <p class="settings-desc machine-quiet-summary">${quietScheduleSummary(row)}</p>
         <button type="button" class="btn machine-quiet-remove" aria-label=${`Remove schedule ${index + 1}`} onClick=${() => store.removeQuiet(index)}>Remove</button>
       </fieldset>`)}</div>
       <button type="button" class="btn machine-quiet-add" onClick=${() => store.addQuiet()}>Add schedule</button>

@@ -1235,7 +1235,8 @@ There is one IANA zone per machine; the dialog uses the browser's zone when
 the first schedule is set and shows the next start and end in that zone. A
 window crossing midnight belongs to its start day; the lowest core limit
 wins when schedules overlap. An empty list turns quiet hours off. The machine
-row shows a clock icon with a tooltip naming the active schedule. If the supervisor has an
+row shows each schedule in 24-hour time with duration, days and core limit,
+plus a clock icon with a tooltip naming the active schedule. If the supervisor has an
 explicit quiet-hours variable in its environment, the row and dialog show that
 the saved setting is overridden. The setting reaches new turns and long
 commands without restarting the supervisor.

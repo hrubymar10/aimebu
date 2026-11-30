@@ -3,7 +3,7 @@ import { confirmDialog } from '../../dialogs.js';
 import { IconButton } from '../../components/icon-button.js';
 import { cardView, instanceView } from './model.js';
 import { absoluteTime } from '../../time.js';
-import { activeQuietSchedule, quietScheduleLabel } from './quiet-hours.js';
+import { activeQuietSchedule, quietScheduleLabel, quietScheduleSummaries } from './quiet-hours.js';
 
 const updateHelp = 'Update: install the server\'s version on this machine and start `aimebu supervisor` again (or restart its service); the old instance retires.';
 const sideBySide = 'https://github.com/hrubymar10/aimebu/blob/master/docs/supervisor.md#side-by-side';
@@ -36,6 +36,7 @@ function MachineCard({ store, machine }) {
     </div>
     <p class="settings-desc">${machine.scope_mode === 'listed' ? `Allowed projects: ${machine.allowed_project_ids?.length || 0}` : 'Allowed projects: All'}</p>
     ${!machine.revoked_at && html`<button type="button" class="btn machine-quiet-edit" onClick=${() => store.openQuiet(machine)}>Quiet hours</button>`}
+    ${!machine.revoked_at && quietScheduleSummaries(machine).map(summary => html`<p class="settings-desc machine-quiet-summary">${summary}</p>`)}
     ${(machine.quiet_window_override || machine.quiet_zone_override) && html`<p class="settings-desc machine-quiet-override">Quiet hours setting overridden by supervisor environment.</p>`}
     ${!machine.revoked_at && html`<button type="button" class="btn machine-scope-edit" onClick=${() => store.openScope(machine)}>Projects & availability</button>`}
     ${store.scopeMachine.value === machine.id && html`<div class="settings-group machine-scope-editor" role="group" aria-label=${`Projects allowed on ${machine.name}`}>
