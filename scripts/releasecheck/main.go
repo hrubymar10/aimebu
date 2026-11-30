@@ -67,6 +67,44 @@ func run(root, command string, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
+// checkArchive verifies that one release archive contains exactly the expected
+// executable entry and returns its content. The error names any unexpected
+// entry, for example the AppleDouble ._aimebu sidecar bsdtar adds on macOS for
+// a staged binary carrying extended attributes, so a failing archive can be
+// diagnosed without unpacking it by hand.
+func checkArchive(name, path string) ([]byte, error) {
+	names, content, modes, err := unpack(path)
+	if err != nil {
+		return nil, fmt.Errorf("bad archive %s: %v", name, err)
+	}
+	var extra []string
+	for _, entry := range names {
+		if entry != "aimebu" {
+			extra = append(extra, entry)
+		}
+	}
+	if len(names) != 1 || names[0] != "aimebu" {
+		if len(extra) > 0 {
+			return nil, fmt.Errorf("bad archive contents: %s: unexpected entries %q", name, extra)
+		}
+		return nil, fmt.Errorf("bad archive contents: %s: entries %q", name, names)
+	}
+	if modes["aimebu"]&0o111 == 0 {
+		return nil, fmt.Errorf("binary is not executable: %s", name)
+	}
+	magic := content["aimebu"]
+	if len(magic) > 4 {
+		magic = magic[:4]
+	}
+	if strings.Contains(name, "_linux_") && !bytes.Equal(magic, []byte{0x7f, 0x45, 0x4c, 0x46}) {
+		return nil, fmt.Errorf("not ELF: %s", name)
+	}
+	if strings.Contains(name, "_darwin_") && hex.EncodeToString(magic) != "cffaedfe" && hex.EncodeToString(magic) != "feedfacf" {
+		return nil, fmt.Errorf("not Mach-O: %s", name)
+	}
+	return content["aimebu"], nil
+}
+
 // unpack reads a .tar.gz and returns its entry names, the content of each entry and its mode.
 func unpack(archive string) (names []string, content map[string][]byte, modes map[string]os.FileMode, err error) {
 	file, err := os.Open(archive)
@@ -173,28 +211,12 @@ func check(tag string, verifyOnly bool) error {
 		if hex.EncodeToString(sum[:]) != checksums[name] {
 			return fmt.Errorf("checksum mismatch: %s", name)
 		}
-		names, content, modes, err := unpack(archive)
+		content, err := checkArchive(name, archive)
 		if err != nil {
-			return fmt.Errorf("bad archive %s: %v", name, err)
-		}
-		if len(names) != 1 || names[0] != "aimebu" {
-			return fmt.Errorf("bad archive contents: %s", name)
-		}
-		if modes["aimebu"]&0o111 == 0 {
-			return fmt.Errorf("binary is not executable: %s", name)
-		}
-		magic := content["aimebu"]
-		if len(magic) > 4 {
-			magic = magic[:4]
-		}
-		if strings.Contains(name, "_linux_") && !bytes.Equal(magic, []byte{0x7f, 0x45, 0x4c, 0x46}) {
-			return fmt.Errorf("not ELF: %s", name)
-		}
-		if strings.Contains(name, "_darwin_") && hex.EncodeToString(magic) != "cffaedfe" && hex.EncodeToString(magic) != "feedfacf" {
-			return fmt.Errorf("not Mach-O: %s", name)
+			return err
 		}
 		if name == hostName {
-			hostBinary = content["aimebu"]
+			hostBinary = content
 		}
 	}
 	if hostBinary != nil {

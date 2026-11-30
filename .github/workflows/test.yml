@@ -40,7 +40,10 @@ jobs:
           export HOME="$iso/home" CODEX_HOME="$iso/codex" CLAUDE_CONFIG_DIR="$iso/claude" AIMEBU_CONFIG_DIR="$iso/config" TMPDIR="$iso/tmp"
           export XDG_CONFIG_HOME="$iso/home/.config" XDG_DATA_HOME="$iso/home/.local/share" XDG_CACHE_HOME="$iso/home/.cache"
           export AIMEBU_SENTRY_DSN=off
-          go test -race -timeout 45m ./internal/supervisor ./cmd/aimebu ./internal/adapter/...
+          # internal/releasearchive gives the staged release file an extended
+          # attribute and checks the archive stays metadata-free: that only bites
+          # on macOS (the AppleDouble regression), so it runs in this lane.
+          go test -race -timeout 45m ./internal/supervisor ./cmd/aimebu ./internal/adapter/... ./internal/releasearchive ./scripts/releasecheck
       - name: The shared test lock without flock (the python3 fallback), with an isolated home
         run: |
           # macOS runners have no flock(1), exactly the machine this lane exists for: the script must take its python3 fcntl.flock fallback and the

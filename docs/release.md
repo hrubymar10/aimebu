@@ -13,8 +13,14 @@ the installed machine.
 To publish, make an annotated `vMAJOR.MINOR.PATCH` tag, optionally with an
 `-alpha.N`, `-beta.N`, or `-rc.N` suffix, and push it. The tag workflow builds
 four CGo-free archives (macOS and Linux, arm64 and amd64) with the same
-`-X main.version=aimebu <tag>` override used by `bin/aimebu`. It creates a
-GitHub release if none exists, marks alpha, beta and rc tags as prereleases (so an rc never becomes the Latest release), and
+`-X main.version=aimebu <tag>` override used by `bin/aimebu`. The recipe writes each archive
+with the Go packer `go run ./scripts/releasepack` (`internal/releasearchive`, standard-library
+`archive/tar` and `compress/gzip`) instead of `tar`: every tar header is fixed
+(regular file, mode 0755, uid and gid 0, empty owner names, epoch mtime, USTAR), so the
+archives are deterministic and can never carry host metadata such as the AppleDouble
+`._aimebu` entries bsdtar adds on macOS when the staged binary carries extended attributes
+like `com.apple.provenance`. `scripts/releasecheck` fails, naming the offending entries, if
+an archive ever contains anything but the single `aimebu` entry. It creates a GitHub release if none exists, marks alpha, beta and rc tags as prereleases (so an rc never becomes the Latest release), and
 uploads the archives and `checksums.txt`. For an existing release it replaces
 the assets. The `homebrew-tap` concurrency group allows one running tap update
 and one pending update. If a third arrives, it cancels the older pending run.
