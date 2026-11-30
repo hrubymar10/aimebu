@@ -2,3 +2,6 @@ tmp/
 /aimebu
 /aimebu-*
 /dist/
+
+# Scratch roots of the test scripts that run in Docker (copy-in fixtures; see CONTRIBUTING.md).
+/.tmp/
