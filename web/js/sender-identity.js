@@ -46,26 +46,6 @@ export function senderIdentity(message, agent) {
   return { icon, alt: harness, title, dot, kind };
 }
 
-// Create the icon + dot elements once; applySenderIdentity updates them in place
-// so a liveness change never re-renders the message.
-export const SENDER_PRESENCE_ROOT = { tag: 'span', class: 'msg-sender-presence' };
-
-export function createSenderPresence() {
-  const wrap = document.createElement(SENDER_PRESENCE_ROOT.tag); wrap.className = SENDER_PRESENCE_ROOT.class;
-  fillSenderPresence(wrap);
-  return wrap;
-}
-
-export function fillSenderPresence(wrap) {
-  wrap.replaceChildren();
-  const icon = document.createElement('img'); icon.className = 'msg-sender-icon'; icon.width = 14; icon.height = 14;
-  const dot = document.createElement('span'); dot.className = 'msg-sender-dot';
-  wrap.append(icon, dot);
-}
-
-export function applySenderIdentity(wrap, identity) {
-  const icon = wrap.querySelector('.msg-sender-icon'), dot = wrap.querySelector('.msg-sender-dot');
-  icon.src = identity.icon; icon.alt = identity.alt; icon.title = identity.title;
-  dot.hidden = !identity.dot;
-  if (identity.dot) { dot.className = `msg-sender-dot ${identity.dot.cls}`; dot.title = identity.dot.title; }
-}
+// The presence (harness icon + liveness dot) is drawn by the row components
+// (pages/chat/rows.js) straight from senderIdentity(): a node Preact owns is
+// never written by other code, so the old create/fill/apply helpers are gone.

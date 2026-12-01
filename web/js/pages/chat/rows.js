@@ -1,15 +1,17 @@
 import { html, Component, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from '../../ui.js';
 import { teamFlowSource } from '../../team-flow-source.js';
 import { EXPIRED_HOURGLASS } from '../../usage-expiry.js';
-import { clearMessageActions, drawMessageActions, messageActionsProps } from '../../message-actions.js';
+import { clearMessageActions, drawMessageActions, messageActionsProps, messageActionsBuilt, actionsBuiltVersion } from '../../message-actions.js';
 import { stampTime } from '../../time.js';
 import { handoffOutcome, treeLayout } from './model.js';
-import { applySenderIdentity, fillSenderPresence, SENDER_PRESENCE_ROOT } from '../../sender-identity.js';
 import { fillVisualPlan, hasVisualPlan, VISUAL_PLAN_ROOT } from '../../visual-plan.js';
 import { AnswerControls, AnswerHistory } from '../../components/answer-controls.js';
 import { copyText } from '../../markdown.js';
 import { highlightMentions } from '../../mentions.js';
 import { renderRoomRefs } from '../../room-refs.js';
+import { Receipts } from '../../read-receipts.js';
+import { usageOpenID } from '../../message-usage.js';
+import { openActionsID } from '../../message-actions.js';
 
 export const rowRenders = { count: 0, thread: 0, main: 0 };
 
@@ -25,12 +27,10 @@ export class Row extends Component {
   }
 }
 
-const usageButton = (view, message) => message.usage && html`<button type="button" class="row-btn quiet-glyph chat-msg-usage-toggle" title=${view.usageTitle} aria-label=${view.usageTitle} aria-haspopup="dialog" aria-expanded="false"><span class="icon-mask icon-mask-chart-column" aria-hidden="true"></span></button>`;
+const usageButton = (view, message, kind) => message.usage && html`<button type="button" class="row-btn quiet-glyph chat-msg-usage-toggle" title=${view.usageTitle} aria-label=${view.usageTitle} aria-haspopup="dialog" aria-expanded=${String(usageOpenID.value === `${kind}:${message.id}`)}><span class="icon-mask icon-mask-chart-column" aria-hidden="true"></span></button>`;
 
 function Presence({ identity }) {
-  const root = useRef(null);
-  useLayoutEffect(() => { if (!root.current.firstChild) fillSenderPresence(root.current); applySenderIdentity(root.current, identity); }, [identity.icon, identity.alt, identity.title, identity.dot?.cls, identity.dot?.title]);
-  return html`<${SENDER_PRESENCE_ROOT.tag} class=${SENDER_PRESENCE_ROOT.class} ref=${root} />`;
+  return html`<span class="msg-sender-presence"><img class="msg-sender-icon" src=${identity.icon} alt=${identity.alt} title=${identity.title} width="14" height="14" /><span class=${identity.dot ? `msg-sender-dot ${identity.dot.cls}` : 'msg-sender-dot'} title=${identity.dot?.title} hidden=${!identity.dot} /></span>`;
 }
 
 function Stamp({ createdAt }) {
@@ -48,7 +48,7 @@ function OutcomeBadge({ message }) {
 }
 
 // The header line of a message, in the list and in the thread panel alike: sender, (bell), #number, bug, time.
-export function MessageMeta({ message, view }) {
+export function MessageMeta({ message, view, kind }) {
   const author = view.author;
   return html`<div class="chat-msg-header"><span class="chat-msg-from">
     ${message.author_kind !== 'system' && html`<${Presence} identity=${author.identity} />`}
@@ -58,7 +58,7 @@ export function MessageMeta({ message, view }) {
   ${message.needs_attention && html`<span class="chat-msg-attention-icon" role="img" title="Needs human attention" aria-label="Needs human attention"><span class="icon-mask icon-mask-bell" aria-hidden="true"></span></span>`}
   <${OutcomeBadge} message=${message} />
   <button type="button" class="row-btn quiet-glyph chat-msg-id" title="Click to copy">${`#${message.no}`}</button>
-  ${usageButton(view, message)}
+  ${usageButton(view, message, kind)}
   ${view.canDebug && html`<button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>`}
   ${view.expired && html`<${ExpiredMark} />`}<${Stamp} createdAt=${message.created_at} /></div>`;
 }
@@ -109,9 +109,9 @@ export function AnswerSlot({ message, view, host, listed = '' }) {
 }
 
 export function ThreadEntry({ message, view, host, tree }) {
-  return html`<${Row} kind="thread" message=${message} view=${view} host=${host}>${() => html`<article class=${[view.articleClass, 'thread-entry', view.needsAttention ? 'needs-attention' : ''].filter(Boolean).join(' ')} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} data-tree=${String(tree.shown)} style=${`--tree-levels:${tree.shown}`}>
+  return html`<${Row} kind="thread" message=${message} view=${view} host=${host}>${() => html`<article class=${[view.articleClass, 'thread-entry', view.needsAttention ? 'needs-attention' : '', openActionsID.value === `thread:${message.id}` ? 'actions-open' : ''].filter(Boolean).join(' ')} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} data-tree=${String(tree.shown)} style=${`--tree-levels:${tree.shown}`}>
     <${TreeGutter} tree=${tree} host=${host} message=${message} />
-    <${MessageMeta} message=${message} view=${view} /><div class="chat-msg-bubble">${view.quote && html`<${Quote} quote=${view.quote} />`}<${Body} message=${message} view=${view} host=${host} /><${ReferencedMessages} message=${message} /><${Plan} message=${message} /><${Actions} message=${message} host=${host} label=${view.threadLabel} /><${Pills} pills=${view.pills} /></div><${AnswerSlot} message=${message} view=${view} host=${host} listed="" />
+    <${MessageMeta} message=${message} view=${view} kind="thread" /><div class="chat-msg-bubble">${view.quote && html`<${Quote} quote=${view.quote} />`}<${Body} message=${message} view=${view} host=${host} /><${ReferencedMessages} message=${message} /><${Plan} message=${message} /><${Actions} message=${message} host=${host} label=${view.threadLabel} /><${Pills} pills=${view.pills} /></div><${AnswerSlot} message=${message} view=${view} host=${host} listed="" />
   </article>`}<//>`;
 }
 
@@ -127,8 +127,15 @@ function TreeGutter({ tree, host, message }) {
   <//>`;
 }
 
+// A scroll correction belongs to the one update that carried it. The page's props are merged, so a stale `restore` would stay and run again on every
+// later render (a selection signal re-renders the list): it is run once per function.
+function useRestoreOnce(restore) {
+  const done = useRef(null);
+  useLayoutEffect(() => { if (restore && done.current !== restore) { done.current = restore; restore(); } });
+}
+
 export function ThreadList({ entries = [], host, viewOf, restore }) {
-  useLayoutEffect(() => { restore?.(); });
+  useRestoreOnce(restore);
   // The conversation as `tree` prints it: the rows depth first, each with its guide lines.
   const { order, info } = treeLayout(entries);
   return order.map(message => {
@@ -144,7 +151,10 @@ function Actions({ message, host, label, thread }) {
   // The toolbar is its own Preact root (message-actions.js): the placeholder until the row is reached (Chat.wakeActions), then the buttons, which follow the message and label.
   useLayoutEffect(() => { drawMessageActions(root.current, { chat: host, message, label, thread }); }, [message, label]);
   useLayoutEffect(() => () => clearMessageActions(root.current), []);
-  return html`<${props.tag} class=${props.class} role=${props.role} aria-label=${props['aria-label']} ref=${root} />`;
+  // data-built says the real toolbar is in the bar (the stylesheet keeps an unmade one invisible by it); its state is message-actions.js',
+  // read again whenever a bar's made state changed (the version signal also subscribes this component to it).
+  actionsBuiltVersion.value;
+  return html`<${props.tag} class=${props.class} role=${props.role} aria-label=${props['aria-label']} data-built=${messageActionsBuilt(root.current) ? '1' : null} ref=${root} />`;
 }
 
 const Pills = ({ pills }) => pills.length > 0 && html`<span class="reaction-pills">${pills.map(pill => html`<button type="button" class="row-btn reaction-pill" title=${pill.title} aria-pressed=${String(pill.pressed)} data-emoji=${pill.emoji}>${`${pill.emoji} ${pill.count}`}</button>`)}</span>`;
@@ -211,22 +221,23 @@ function SystemRow({ message, view, host, classes, register }) {
   const preview = String(content.body || '').trim().split('\n', 1)[0];
   return html`<article class=${classes} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} ref=${register}>
     <div class="chat-msg-system-row">${long ? html`<${SystemMessagePopup} message=${content} view=${view} host=${host} title="System message" preview=${preview} link=${true} />` : html`<${NoticeBody} message=${content} view=${view} host=${host} />`}${view.expired && html`<${ExpiredMark} />`}<${Stamp} createdAt=${message.created_at} />${view.canDebug && html`<button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>`}</div>
-    <${Plan} message=${message} />
+    <${Plan} message=${message} />${view.receipts?.length ? html`<${Receipts} receipts=${view.receipts} />` : null}
   </article>`;
 }
 
 export function MessageRow({ message, view, host }) {
   const register = useCallback(element => host.registerNode(message.id, element), [message.id]);
-  const classes = [view.articleClass, view.needsAttention ? 'needs-attention' : '', view.expired ? 'chat-msg-expired' : '', view.boundary ? 'expiry-boundary' : ''].filter(Boolean).join(' ');
+  const classes = [view.articleClass, view.needsAttention ? 'needs-attention' : '', view.expired ? 'chat-msg-expired' : '', view.boundary ? 'expiry-boundary' : '', openActionsID.value === `main:${message.id}` ? 'actions-open' : ''].filter(Boolean).join(' ');
   return html`<${Row} kind="main" message=${message} view=${view} host=${host}>${() => message.author_kind === 'system' ? html`<${SystemRow} message=${message} view=${view} host=${host} classes=${classes} register=${register} />` : html`<${Fragment}><article class=${classes} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} ref=${register}>
     ${view.boundary && html`<span class="expiry-label">Older AI chatter won't reach agents automatically</span>`}
-    <${MessageMeta} message=${message} view=${view} />
+    <${MessageMeta} message=${message} view=${view} kind="main" />
     <div class="chat-msg-bubble">${view.quote && html`<${Quote} quote=${view.quote} />`}<${Body} message=${message} view=${view} host=${host} /><${ReferencedMessages} message=${message} /><${Plan} message=${message} /><${Actions} message=${message} host=${host} label=${view.threadLabel} /><${Pills} pills=${view.pills} />${!view.chip.hidden && html`<button type="button" class="row-btn thread-chip" title="Open the replies" aria-label=${view.chip.label}>${view.chip.text}</button>`}</div>
     <${AnswerSlot} message=${message} view=${view} host=${host} listed=${/\bself\b/.test(view.articleClass || '') ? ' answer-row answer-row-self' : ' answer-row'} />
+    <${Receipts} receipts=${view.receipts} />
   </article><//>`}<//>`;
 }
 
 export function MessageList({ entries = [], host, viewOf, restore }) {
-  useLayoutEffect(() => { restore?.(); });
+  useRestoreOnce(restore);
   return entries.map(message => html`<${MessageRow} key=${message.id} message=${message} view=${viewOf(message)} host=${host} />`);
 }

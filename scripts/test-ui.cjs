@@ -1278,6 +1278,7 @@ async function main() {
       chat.store.add({ ...base, id: 'u1', seq: 961, no: 961, author_kind: 'agent', author_id: 'live', usage: { turn_id: 'turn_1', index: 2, count: 3, tokens_in: 1200, tokens_out: 34, tokens_cache_read: 5000, cost: 0.0042, model: 'claude-haiku-4-5', partial: true } });
       const usageButton = chat.list.querySelector('[data-message-id="u1"] .chat-msg-usage-toggle');
       out.usageButton = { present: !!usageButton, title: usageButton?.title, label: usageButton?.getAttribute('aria-label'), glyph: !!usageButton?.querySelector('.icon-mask-chart-column'), text: usageButton?.textContent, withoutUsage: !chat.list.querySelector('[data-message-id="i1"] .chat-msg-usage-toggle') };
+      const roomMenu = document.querySelector('#room-menu'); // the popover shares <body> with the room menu's host: opening and closing it must leave that menu alone
       usageButton.click(); await new Promise(resolve => setTimeout(resolve, 50));
       const usagePopover = document.querySelector('.usage-popover');
       out.usagePopover = usagePopover && { rows: [...usagePopover.querySelectorAll('dt')].map((dt, i) => [dt.textContent, usagePopover.querySelectorAll('dd')[i].textContent]), inputTitle: usagePopover.querySelectorAll('dd')[1].title, notes: [...usagePopover.querySelectorAll('.usage-popover-note')].map(note => note.textContent).join(' '), focused: document.activeElement === usagePopover, expanded: usageButton.getAttribute('aria-expanded'), role: usagePopover.getAttribute('role'), inside: (() => { const box = usagePopover.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth && box.width > 100; })() };
@@ -1285,12 +1286,14 @@ async function main() {
       out.usageClosed = { gone: !document.querySelector('.usage-popover'), focusBack: document.activeElement === usageButton, expanded: usageButton.getAttribute('aria-expanded') };
       usageButton.click(); usageButton.click(); await new Promise(resolve => setTimeout(resolve, 50));
       out.usageToggled = !document.querySelector('.usage-popover');
+      out.roomMenuKept = !!roomMenu && document.querySelector('#room-menu') === roomMenu;
       chat.list.remove(); return out;
     });
     assert.match(identityHeader.quotes[0][0], /^↪ #77 \S+: quoted text$/, 'a parent outside the loaded window is quoted from the preview');
     assert.equal(identityHeader.quotes[0][1], 'Go to #77');
     assert.deepEqual(identityHeader.usageButton, { present: true, title: 'Usage: 6,200 in (1,200 uncached, 5,000 cache read) \u00b7 34 out \u00b7 $0.0042 (partial) (turn of 3 messages)', label: 'Usage: 6,200 in (1,200 uncached, 5,000 cache read) \u00b7 34 out \u00b7 $0.0042 (partial) (turn of 3 messages)', glyph: true, text: '', withoutUsage: true });
     assert.deepEqual(identityHeader.usagePopover.rows, [['Model', 'claude-haiku-4-5'], ['Input', '6,200'], ['Output', '34'], ['Cache read', '5,000'], ['Cache written', '\u2014'], ['Cost (estimate)', '$0.0042']], 'the popover lists every figure, a dash for the one nobody reported');
+    assert.equal(identityHeader.roomMenuKept, true, 'opening and closing the usage popover leaves the room menu (a sibling in <body>) in place');
     assert.equal(identityHeader.usagePopover.inputTitle, '6,200 in (1,200 uncached, 5,000 cache read)');
     assert.deepEqual([identityHeader.usagePopover.focused, identityHeader.usagePopover.expanded, identityHeader.usagePopover.role, identityHeader.usagePopover.inside], [true, 'true', 'dialog', true]);
     assert.match(identityHeader.usagePopover.notes, /wrote 3 messages; this is 2 of 3.*floor/, 'the popover says it is 2 of 3 and partial');
@@ -1990,7 +1993,7 @@ async function main() {
     await second.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'Nested task' && document.querySelector('.chat-msg-body')?.textContent === 'First message');
     const id = await first.$eval('.chat-msg', el => el.dataset.messageId);
     await first.mouse.move(2, 2);
-    assert.equal(await first.$eval('.chat-msg:first-child .message-actions', el => !el.dataset.built && el.querySelectorAll('button:not(.message-actions-wake)').length === 0 && getComputedStyle(el).width === '1px'), true, 'the message actions are not even made until the message is hovered or focused');
+    assert.equal(await first.$eval('.chat-msg:first-child .message-actions', el => !!el.querySelector(':scope > .message-actions-wake') && el.querySelectorAll('button:not(.message-actions-wake)').length === 0 && getComputedStyle(el).width === '1px'), true, 'the message actions are not even made until the message is hovered or focused');
     await first.hover('.chat-msg:first-child');
     await first.waitForFunction(() => getComputedStyle(document.querySelector('.chat-msg:first-child .message-actions')).opacity === '1');
     // An own message keeps its toolbar at the top-right corner of the message, over its top edge, like everyone else's: it covers the right
@@ -8302,9 +8305,11 @@ async function main() {
       // The server versions module URLs (?v=…); the probe must share the app's api.js instance for currentUser.
       const version = new URL(document.querySelector('script[type=module]').src).search;
       const { setSession } = await import(`/js/api.js${version}`); setSession({ id: 'usr_me' });
-      const { ReadReceipts } = await import(`/js/read-receipts.js${version}`);
+      const { ReadReceipts, Receipts } = await import(`/js/read-receipts.js${version}`);
+      const { html, render } = await import(`/js/ui.js${version}`);
       const list = document.createElement('div'); document.body.append(list);
-      const chat = { list, room: { id: 'receipt-room' }, messages: new Map(), nodes: new Map() };
+      // The chat hands the strips to the rows, which draw them last (rows.js); the probe's rows are bare articles, so it draws the same component into each.
+      const chat = { list, room: { id: 'receipt-room' }, messages: new Map(), nodes: new Map(), receiptsChanged(byMessage, sigs) { this.receiptSigs = sigs; for (const [id, node] of this.nodes) render(byMessage.get(id)?.length ? html`<${Receipts} receipts=${byMessage.get(id)} />` : null, node); } };
       for (const [id, seq, author] of [['m1', 1, 'usr_me'], ['m2', 2, 'agt_a'], ['m3', 3, 'usr_me']]) {
         const node = document.createElement('article'); node.className = 'chat-msg'; list.append(node);
         chat.nodes.set(id, node); chat.messages.set(id, { id, seq, author_id: author });
@@ -8328,7 +8333,11 @@ async function main() {
         const strips = id => [...chat.nodes.get(id).querySelectorAll(':scope > .message-receipts .receipt-avatar')].map(el => el.title);
         // The markers sit at the message's right edge, whoever wrote it, 22px each.
         const edge = id => { const node = chat.nodes.get(id), avatars = node.querySelectorAll(':scope > .message-receipts .receipt-avatar'), last = avatars[avatars.length - 1].getBoundingClientRect(), box = node.getBoundingClientRect(), cs = getComputedStyle(node); return { gap: Math.round(box.right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth) - last.right), size: Math.round(last.width) }; };
-        return { m1: strips('m1'), m2: strips('m2'), m3: strips('m3'), label: chat.nodes.get('m3').querySelector('.message-receipts')?.getAttribute('aria-label'), edge2: edge('m2'), edge3: edge('m3') };
+        // Opening the same room again clears the chat's receipt state and draws fresh rows (chat.js beginOpen/reset): the strips come back with the next read.
+        chat.receiptSigs = new Map(); for (const node of chat.nodes.values()) render(null, node);
+        const emptied = strips('m2'); await receipts.refresh();
+        const reopened = { emptied, m2: strips('m2'), m3: strips('m3') };
+        return { reopened, m1: strips('m1'), m2: strips('m2'), m3: strips('m3'), label: chat.nodes.get('m3').querySelector('.message-receipts')?.getAttribute('aria-label'), edge2: edge('m2'), edge3: edge('m3') };
       } finally { window.fetch = originalFetch; list.remove(); }
     });
     for (const width of [1440, 390]) {
@@ -8354,6 +8363,8 @@ async function main() {
       if (theme) assert.equal(look.border, look.outline, 'high contrast outlines the circle in the theme\'s outline colour');
     }
     await receiptsContext.close();
+    assert.deepEqual(receiptStrips.reopened, { emptied: [], m2: ['Seen by you', 'Seen by ada'], m3: ['Seen by me'] }, 'the strips come back when the same room is opened again');
+    delete receiptStrips.reopened;
     assert.deepEqual(receiptStrips, { m1: [], m2: ['Seen by you', 'Seen by ada'], m3: ['Seen by me'], label: 'Seen by me', edge2: { gap: 2, size: 22 }, edge3: { gap: 2, size: 22 } }, 'read receipts mark every member (humans, agents and the viewer) on the newest message at or before their position, their own messages included');
     const archiveContext = await browser.createBrowserContext();
     const archivePage = await archiveContext.newPage();

@@ -1,4 +1,4 @@
-import { html, h, render, useState, useRef } from './ui.js';
+import { html, h, render, useState, useRef, signal } from './ui.js';
 import { openEmojiPicker } from './emoji-picker-lazy.js';
 import { openContextMenu } from './components/context-menu.js';
 import { messageMenu } from './pages/chat/message-menu.js';
@@ -45,18 +45,21 @@ function MoreButton({ chat, message, thread }) {
 // Touch: a tap on a message selects it and shows its actions (the .actions-open class, see components-app.css); a tap on another message, on
 // empty space or Escape hides them. Taps on links, mentions, buttons (reactions, the actions themselves, attachments, copy) and
 // while text is selected do nothing here, and a tap on a button in another message only hides the open one.
+// The class itself is the rows' (pages/chat/rows.js read `openActionsID`): a node Preact owns is never written by other code,
+// so the selection is only named here.
 const TAPPABLE = 'button, a, summary, details, input, textarea, select, label, .mention, [role=button], [role=menu]';
-let selectedMessage = null;
-function clearSelectedMessage() { selectedMessage?.classList.remove('actions-open'); selectedMessage = null; }
+export const openActionsID = signal(''); // 'main:<id>' or 'thread:<id>': the row selected, in its own list
+let selectedEl = null;
+function clearSelectedMessage() { openActionsID.value = ''; selectedEl = null; }
 document.addEventListener('click', event => {
   if (!matchMedia('(hover: none)').matches) return;
-  if (selectedMessage && !selectedMessage.isConnected) selectedMessage = null;
+  if (selectedEl && !selectedEl.isConnected) { selectedEl = null; openActionsID.value = ''; }
   const message = event.target.closest?.('.chat-msg:not(.chat-msg-system), .thread-entry');
   if (!message) { clearSelectedMessage(); return; }
-  if (event.target.closest(TAPPABLE)) { if (message !== selectedMessage) clearSelectedMessage(); return; }
+  if (event.target.closest(TAPPABLE)) { if (message !== selectedEl) clearSelectedMessage(); return; }
   if (getSelection()?.toString()) return;
-  if (message === selectedMessage) { clearSelectedMessage(); return; }
-  clearSelectedMessage(); selectedMessage = message; message.classList.add('actions-open');
+  if (message === selectedEl) { clearSelectedMessage(); return; }
+  clearSelectedMessage(); selectedEl = message; openActionsID.value = `${message.classList.contains('thread-entry') ? 'thread' : 'main'}:${message.dataset.messageId || ''}`; // a thread root has a row in each list; the tap selects the one tapped
 });
 document.addEventListener('keydown', event => { if (event.key === 'Escape') clearSelectedMessage(); });
 
@@ -84,16 +87,25 @@ const Placeholder = () => html`<button type="button" class="row-btn message-acti
 // about 30 DOM nodes a row, which on a room of 100 rows was more than half of the page. `bar` is the row's empty .message-actions element, owned by
 // the row; its contents are a Preact root of their own, drawn here at once (so a caller reads the buttons back) and cleared when the row goes.
 const toolbars = new WeakMap();
+// Bumped whenever a bar's made state changes: rows.js reads it to render the bar's data-built (the stylesheet keeps an unmade toolbar
+// invisible by that attribute), so no code writes an attribute onto a node the rows own.
+const builtVersion = signal(0);
 function draw(bar) {
   const state = toolbars.get(bar); if (!state) return;
-  if (state.built) bar.dataset.built = '1'; else delete bar.dataset.built;
+  if (state.drawn === state.built) { render(state.built ? html`<${Toolbar} chat=${state.chat} message=${state.message} label=${state.label} thread=${state.thread} />` : html`<${Placeholder} />`, bar); return; }
+  state.drawn = state.built;
   render(state.built ? html`<${Toolbar} chat=${state.chat} message=${state.message} label=${state.label} thread=${state.thread} />` : html`<${Placeholder} />`, bar);
+  builtVersion.value++;
 }
+// Whether the row's real toolbar (not the placeholder) is in the bar.
+export const messageActionsBuilt = bar => !!toolbars.get(bar)?.built;
+// The version of the made states across bars, for rows.js to re-read messageActionsBuilt on.
+export const actionsBuiltVersion = builtVersion;
 // Draws a row's toolbar (the placeholder, or the made toolbar when the row's was already made); called again when the row's message or label changes.
 export function drawMessageActions(bar, { chat, message, label, thread = !!bar.closest('.thread-panel') }) {
   const state = toolbars.get(bar) || {}; toolbars.set(bar, Object.assign(state, { chat, message, label, thread })); draw(bar);
 }
-export function clearMessageActions(bar) { toolbars.delete(bar); render(null, bar); delete bar.dataset.built; }
+export function clearMessageActions(bar) { toolbars.delete(bar); render(null, bar); }
 export function wakeMessageActions(chat, bar, message) {
   const state = toolbars.get(bar); if (!state || state.built) return false;
   state.built = true; state.chat = chat; state.message = message; draw(bar);

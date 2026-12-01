@@ -20,7 +20,7 @@ import { enterSends } from './enter-key.js';
 import { closeEmojiPicker, openEmojiPicker } from './emoji-picker-lazy.js';
 import { LiveAnnouncer } from './live-region.js';
 import { ComposerFormatting } from './composer.js';
-import { wakeMessageActions, releaseMessageActions } from './message-actions.js';
+import { wakeMessageActions, releaseMessageActions, messageActionsBuilt, openActionsID } from './message-actions.js';
 import { bindContextMenu } from './components/context-menu.js';
 import { messageMenu } from './pages/chat/message-menu.js';
 import { promptDialog } from './dialogs.js';
@@ -152,6 +152,7 @@ export class Chat {
     this.announcer.reset();
     if (this.room?.id !== room.id) { this.renderPending(); if (this.recall) this.recall.index = null; }
     closeMessageUsage(); this.room = room; this.syncEmpty(); this.setRoomFacts(room); this.error.textContent = ''; this.notice.clear(); this.threadNotice.clear();
+    this.receiptsByMessage = new Map(); this.receiptSigs = new Map(); // the old room's strips never carried over: the rows are new
     this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; this.latestButton.hidden = true; this.updateLatestLabel(); this.setReply(null);
     for (const button of document.querySelectorAll('.room-controls button')) button.disabled = false;
     this.setRoomFacts(room);
@@ -184,6 +185,7 @@ export class Chat {
     this.store.reset(); if (this.recall) this.recall.index = null; this.announcer.reset();
     this.room = null; this.syncEmpty(); this.panel.reset();
     this.error.textContent = ''; this.notice.clear(); this.threadNotice.clear(); this.agents.clear(); this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; this.latestButton.hidden = true; this.updateLatestLabel(); this.closeBlocked?.clear(); this.worktree = null;
+    this.receiptsByMessage = new Map(); this.receiptSigs = new Map();
     this.setReply(null); this.closeThread(); this.renderPending(); this.draft.value = ''; this.recall.index = null; this.resizeDraft();
     this.lightbox.close();
     this.quickCommands.reset(); this.macroAutocomplete.reset(); this.mentionAutocomplete.reset(); this.threadMentionAutocomplete.reset(); this.emojiAutocomplete.reset(); this.threadEmojiAutocomplete.reset(); this.roomRefAutocomplete?.reset(); this.threadRoomRefAutocomplete?.reset(); closeEmojiPicker(false); this.mentionIndex = null; this.mentionLogins = []; this.mentionLoginsRoom = ''; this.mentionLoginsAt = 0; this.mentionLoginsSeq = (this.mentionLoginsSeq || 0) + 1; this.roomRefIndex = null; this.roomRefSignature = ''; this.roomOrdinals = new Map(); this.roomOrdinalKey = '';
@@ -265,11 +267,11 @@ export class Chat {
   wakeActions(event, container) {
     const target = event.target;
     const row = target.closest?.('article.chat-msg, article.thread-entry'); if (!row || !container.contains(row)) return;
-    const bar = row.querySelector('.message-actions'); if (!bar || bar.dataset.built) return;
+    const bar = row.querySelector('.message-actions'); if (!bar || messageActionsBuilt(bar)) return;
     const message = this.entryMessage(row.dataset.messageId); if (!message) return;
     wakeMessageActions(this, bar, message);
     this.enterActions(event, bar);
-    const live = (this.liveActions ||= []).filter(item => item.isConnected && item !== bar && item.dataset.built);
+    const live = (this.liveActions ||= []).filter(item => item.isConnected && item !== bar && messageActionsBuilt(item));
     live.push(bar);
     // Only the three most recent stay made; an older one that still holds the focus, the pointer or an open pop-up stays too, and is looked at again next time.
     const older = live.slice(0, Math.max(0, live.length - 3)), kept = older.filter(item => !releaseMessageActions(item));
@@ -298,7 +300,7 @@ export class Chat {
     if (is('mention')) { this.openMention(control.textContent); return; }
     if (is('chat-msg-id')) this.copyNumber(control, message);
     else if (is('chat-msg-debug-toggle')) this.debugCallback?.(message);
-    else if (is('chat-msg-usage-toggle')) toggleMessageUsage(control, message.usage);
+    else if (is('chat-msg-usage-toggle')) toggleMessageUsage(control, message);
     else if (is('quote')) this.jumpToMessage(message.reply_to);
     else if (is('image-thumb')) { const full = this.lightbox.querySelector('img'); full.src = control.dataset.url; this.lightbox.showModal(); }
     else if (is('thread-chip')) this.openConversation(message);
@@ -638,6 +640,11 @@ export class Chat {
     this.roomOrdinalKey = ordinalSignature;
   }
   registerNode(id, element) { if (element) this.nodes.set(id, element); else this.nodes.delete(id); }
+  // read-receipts.js hands the per-message strips over and asks for the rows whose strip changed to be drawn again.
+  receiptsChanged(byMessage, sigs) {
+    this.receiptsByMessage = byMessage; this.receiptSigs = sigs;
+    this.listUpdate();
+  }
   // The line a reply quotes, as the row shows it: the author named by the same rule as a message header (authorName), looked up now so a name that became known later shows.
   quoteView(message) {
     if (!message.reply_to) return null;
@@ -663,9 +670,11 @@ export class Chat {
       const count = threadCount(this.threadCounts, this.serverThreadCounts, message.id);
       view.chip = threadChip(count); view.threadLabel = this.threadLabel(message.id);
       view.expired = this.expiry.expired.has(message.id); view.boundary = this.expiry.divider === message.id;
-      extra += `|${count}|${view.expired}|${view.boundary}`;
+      // The "Seen by" strip (read-receipts.js computes it; the row renders it). Its signature is part of the draw key, so a row is drawn again only when its strip changed.
+      view.receipts = this.receiptsByMessage?.get(message.id);
+      extra += `|${count}|${view.expired}|${view.boundary}|${this.receiptSigs?.get(message.id) ?? ''}`;
     }
-    view.key = `${this.agentSigs?.get(this.authorAgent(message)?.id ?? message.author_id) ?? ''}|${bodyKey}|${answer.key}|${canDebug}${extra}`;
+    view.key = `${this.agentSigs?.get(this.authorAgent(message)?.id ?? message.author_id) ?? ''}|${bodyKey}|${answer.key}|${canDebug}${extra}|${openActionsID.value === `${main ? 'main' : 'thread'}:${message.id}` ? 'open' : ''}`;
     return view;
   }
   answerView(message) {

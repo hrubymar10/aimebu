@@ -2220,7 +2220,7 @@ async function main() {
   if (ROWS) {
     const page = await mount();
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
-    const built = () => page.evaluate(() => [...document.querySelectorAll('#messages .message-actions')].filter(bar => bar.dataset.built).map(bar => bar.closest('.chat-msg').dataset.messageId));
+    const built = () => page.evaluate(() => [...document.querySelectorAll('#messages .message-actions')].filter(bar => !bar.querySelector(':scope > .message-actions-wake')).map(bar => bar.closest('.chat-msg').dataset.messageId));
     const rowsNow = await page.evaluate(() => document.querySelectorAll('#messages > article.chat-msg[data-message-id]').length);
     assert.deepEqual([rowsNow > 5, await built(), await page.evaluate(() => document.querySelectorAll('#messages .message-actions button:not(.message-actions-wake)').length)], [true, [], 0], 'no row has a toolbar before it is reached');
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#messages .message-actions')).width), '1px', 'and an unmade toolbar is not drawn, only its hidden "Message actions" button is left');
@@ -2693,15 +2693,14 @@ async function main() {
     {
       const page = await mount();
       const same = await page.evaluate(async () => {
-        const plan = await import('/js/visual-plan.js'), sender = await import('/js/sender-identity.js');
+        const plan = await import('/js/visual-plan.js'); // the sender presence is rendered by its row now (no builder + fill pair to compare)
         const make = ({ tag, class: className, ...attributes }, fill) => { const root = document.createElement(tag); root.className = className; for (const [name, value] of Object.entries(attributes)) root.setAttribute(name, value); fill(root); return root.outerHTML; };
         const message = { id: 'm1', no: 7, visual_plan: [{ type: 'markdown', title: 'Plan', data: { markdown: 'Plan **text**' } }], appendix_pages: [{ title: 'Page', body: 'Body' }], proposed_answers: ['Proceed', 'Hold'], open_questions: [{ question: 'Scope?', options: ['Small', 'Large'] }] };
         return [
           [plan.renderVisualPlan(message).outerHTML, make(plan.VISUAL_PLAN_ROOT, root => plan.fillVisualPlan(root, message))],
-          [sender.createSenderPresence().outerHTML, make(sender.SENDER_PRESENCE_ROOT, root => sender.fillSenderPresence(root))],
         ].map(([built, filled]) => built === filled);
       });
-      assert.deepEqual(same, [true, true], 'each leaf equals its root plus fill');
+      assert.deepEqual(same, [true], 'each leaf equals its root plus fill');
       await page.close();
     }
     // a pick of several files stops once the room has changed
@@ -3373,6 +3372,46 @@ async function main() {
     const state = await page.evaluate(() => [!!document.querySelector('#app-dialog')?.open, window.__jumpFromDialog, document.querySelector('#app-dialog .error')?.textContent]);
     assert.deepEqual(state, [true, null, 'Enter a message number.'], 'a link without a message number keeps the dialog open with its error and does not jump');
     await page.$eval('#app-dialog .app-dialog-cancel', node => node.click());
+    await page.close();
+  }
+
+  // A thread root has a row in the room's list and one in the thread panel: a selection or an open popover belongs to the row that was used, and a
+  // selection read by the lists never replays an old scroll correction.
+  {
+    const page = await mount({ openPage: 100 });
+    await page.evaluate(() => {
+      const list = window.__data.rooms.rm_a.messages;
+      list.find(message => message.id === 'rm_a_m120').usage = { turn_id: 'turn_1', index: 1, count: 1, tokens_in: 10, tokens_out: 2, model: 'm' };
+      list.push({ id: 'rm_a_t1', seq: 131, no: 131, room_id: 'rm_a', author_kind: 'user', author_id: 'usr_me', author_name: 'me', body: 'a reply', created_at: '2026-01-10T12:00:00Z', reply_to: 'rm_a_m120', thread_root: 'rm_a_m120' });
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => { window.__open = window.__chat.openThread(window.__chat.messages.get('rm_a_m120')); }); await page.evaluate(() => window.__open); await settle(page);
+    const rootRows = () => page.evaluate(() => ({ main: !!document.querySelector('#messages [data-message-id=rm_a_m120]'), thread: !!document.querySelector('#thread-messages [data-message-id=rm_a_m120]') }));
+    assert.deepEqual(await rootRows(), { main: true, thread: true }, 'the thread root is in both lists');
+    // The selection (touch tap) names one row.
+    const open = which => page.evaluate(async which => {
+      const { openActionsID } = await import('/js/message-actions.js'); openActionsID.value = which ? `${which}:rm_a_m120` : '';
+      await new Promise(resolve => setTimeout(resolve, 80));
+      return { main: document.querySelector('#messages [data-message-id=rm_a_m120]').classList.contains('actions-open'), thread: document.querySelector('#thread-messages [data-message-id=rm_a_m120]').classList.contains('actions-open') };
+    }, which);
+    assert.deepEqual(await open('thread'), { main: false, thread: true }, 'selecting the root in the thread panel leaves the room list row alone');
+    assert.deepEqual(await open('main'), { main: true, thread: false }, 'selecting it in the room list leaves the thread panel entry alone');
+    // A scroll correction runs once: selecting a row afterwards must not replay it.
+    const replays = await page.evaluate(async () => {
+      const { openActionsID } = await import('/js/message-actions.js'); let calls = 0;
+      window.__chat.listView.update({ restore: () => { calls++; } }); await new Promise(resolve => setTimeout(resolve, 80));
+      const first = calls; openActionsID.value = 'main:rm_a_m1'; await new Promise(resolve => setTimeout(resolve, 80)); openActionsID.value = ''; await new Promise(resolve => setTimeout(resolve, 80));
+      return [first, calls];
+    });
+    assert.deepEqual(replays, [1, 1], 'a selection re-renders the list without running the last scroll correction again');
+    await open('');
+    // The usage popover opened from one row marks only that row's button.
+    const expanded = () => page.evaluate(() => ({ main: document.querySelector('#messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle').getAttribute('aria-expanded'), thread: document.querySelector('#thread-messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle').getAttribute('aria-expanded') }));
+    await page.$eval('#thread-messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle', node => node.click()); await settle(page);
+    assert.deepEqual(await expanded(), { main: 'false', thread: 'true' }, 'opening the usage popover from the thread panel marks only that button');
+    await page.keyboard.press('Escape'); await settle(page);
+    await page.$eval('#messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle', node => node.click()); await settle(page);
+    assert.deepEqual(await expanded(), { main: 'true', thread: 'false' }, 'opening it from the room list marks only that button');
     await page.close();
   }
 
