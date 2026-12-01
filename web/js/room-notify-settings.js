@@ -1,52 +1,60 @@
 // Room settings → Notifications: how this room speaks to the signed-in person (the level), and a mute that ends by itself. Both are the
 // person's own and live on the server with the rest of their view of the room, so they follow them to other devices.
-import { iconGlyph } from './icon-button.js';
+import { html, render } from './ui.js';
+import { mountHost } from './pages/mount-host.js';
 import { NOTIFY_LEVELS, MUTE_CHOICES, muteUntil, mutedNow } from './room-notify.js';
 
-const node = (tag, className = '', text = '') => { const el = document.createElement(tag); if (className) el.className = className; if (text) el.textContent = text; return el; };
+function NotifySection({ room, level, muted, busy, saved, levelValue, muteValue, onLevel, onMute }) {
+  return html`<h3 id="room-notify-title"><span class="icon-mask icon-mask-bell" aria-hidden="true"></span> Notifications</h3>
+    <label>Notify me about <select id="room-notify-level" aria-describedby="room-notify-help" disabled=${busy} value=${levelValue} onChange=${event => onLevel(event.currentTarget.value)}>
+      ${NOTIFY_LEVELS.map(item => html`<option key=${item.value} value=${item.value}>${item.label}</option>`)}
+    </select></label>
+    <p class="settings-intro" id="room-notify-help">${room ? level.help : ''}</p>
+    <label>Mute <select id="room-notify-mute" disabled=${busy} value=${muteValue} onChange=${event => onMute(event.currentTarget.value)}>
+      ${room && muted && html`<option value="keep">Muted until ${new Date(room.muted_until).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</option>`}
+      ${room && html`<option value="off">${muted ? 'Unmute' : 'Not muted'}</option>`}
+      ${room && MUTE_CHOICES.map(({ value, label }) => html`<option key=${value} value=${value}>${label}</option>`)}
+    </select></label>
+    <p class="room-notify-status" role="status">${saved ? 'Saved.' : ''}</p>`;
+}
 
 export class RoomNotifySettings {
   // `save(field, value)` stores one preference of the room and answers whether it worked; `current()` is the room as the list knows it.
   constructor(before, save, current) {
     this.save = save; this.current = current; this.requestID = 0;
-    this.section = node('section', 'room-notify-setting'); this.section.setAttribute('aria-labelledby', 'room-notify-title');
-    const heading = node('h3'); heading.id = 'room-notify-title'; heading.append(iconGlyph('bell'), ' Notifications');
-    this.level = node('select'); this.level.id = 'room-notify-level';
-    for (const { value, label } of NOTIFY_LEVELS) { const option = node('option', '', label); option.value = value; this.level.append(option); }
-    this.mute = node('select'); this.mute.id = 'room-notify-mute';
-    this.help = node('p', 'settings-intro'); this.help.id = 'room-notify-help';
-    this.status = node('p', 'room-notify-status'); this.status.setAttribute('role', 'status');
-    const levelLabel = node('label', '', 'Notify me about '); levelLabel.append(this.level);
-    const muteLabel = node('label', '', 'Mute '); muteLabel.append(this.mute);
-    this.level.setAttribute('aria-describedby', 'room-notify-help');
-    this.section.append(heading, levelLabel, this.help, muteLabel, this.status);
-    before.before(this.section);
-    this.level.onchange = () => this.change('notify', this.level.value);
-    this.mute.onchange = () => {
-      if (this.mute.value === 'keep') return;
-      const until = this.mute.value === 'off' ? null : muteUntil(this.mute.value);
-      this.change('muted_until', until ? until.toISOString() : '');
-    };
+    this.section = mountHost({ tag: 'section', className: 'room-notify-setting', labelledBy: 'room-notify-title', before }).node;
+    this.room = null; this.busy = false; this.saved = false; this.pending = null;
+    this.draw();
   }
   // Shows the room's current settings; a mute that is running is the first choice of the mute list, so it reads as what is in force.
   render(room = this.current()) {
     if (!room) return;
-    const level = NOTIFY_LEVELS.find(item => item.value === room.notify) || NOTIFY_LEVELS[0];
-    this.level.value = level.value; this.help.textContent = level.help;
-    this.mute.replaceChildren();
-    const muted = mutedNow(room);
-    if (muted) this.mute.append(Object.assign(node('option', '', `Muted until ${new Date(room.muted_until).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`), { value: 'keep' }));
-    this.mute.append(Object.assign(node('option', '', muted ? 'Unmute' : 'Not muted'), { value: 'off' }));
-    for (const { value, label } of MUTE_CHOICES) this.mute.append(Object.assign(node('option', '', label), { value }));
-    this.mute.value = muted ? 'keep' : 'off';
+    this.room = room; this.draw();
   }
-  async change(field, value) {
+  async change(field, value, optionValue = value) {
     const requestID = ++this.requestID;
-    this.level.disabled = this.mute.disabled = true; this.status.textContent = '';
+    this.busy = true; this.saved = false; this.pending = { field, optionValue }; this.draw();
     const done = await this.save(field, value);
     if (requestID !== this.requestID) return;
-    this.level.disabled = this.mute.disabled = false;
+    this.busy = false; this.saved = done; this.pending = null;
+    // The answer's room comes from current(), as the hand-built code re-rendered from it; the room may have been left while the save was
+    // under way (current() null), and then the selects are still drawn again, re-enabled, as it re-enabled them directly.
     this.render();
-    this.status.textContent = done ? 'Saved.' : '';
+    if (!this.current()) this.draw();
+  }
+  changeMute(optionValue) {
+    if (optionValue === 'keep') return;
+    const until = optionValue === 'off' ? null : muteUntil(optionValue);
+    this.change('muted_until', until ? until.toISOString() : '', optionValue);
+  }
+  // A synchronous render on every change, so what a call changed is on the page when it returns; while a save is under way the selects keep
+  // the choice that started it, as the hand-built selects did.
+  draw() {
+    const room = this.room, level = NOTIFY_LEVELS.find(item => item.value === room?.notify) || NOTIFY_LEVELS[0];
+    const muted = room ? mutedNow(room) : false;
+    const levelValue = this.busy && this.pending.field === 'notify' ? this.pending.optionValue : level.value;
+    const muteValue = this.busy && this.pending.field === 'muted_until' ? this.pending.optionValue : (muted ? 'keep' : 'off');
+    render(html`<${NotifySection} room=${room} level=${level} muted=${muted} busy=${this.busy} saved=${this.saved} levelValue=${levelValue} muteValue=${muteValue}
+      onLevel=${value => this.change('notify', value)} onMute=${optionValue => this.changeMute(optionValue)} />`, this.section);
   }
 }

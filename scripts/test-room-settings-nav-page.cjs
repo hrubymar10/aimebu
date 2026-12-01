@@ -89,6 +89,16 @@ async function main() {
     assert.deepEqual([(await state()).hash, (await state()).open], [`#${home.id}`, false], 'Back from the first level closes it and the room is in the address again');
     // The close button from a deep level walks the entries back the same way; Escape closes too.
     await click('#room-info'); await click('#room-info-members-tab'); await click('#room-info-notifications-tab');
+    // A save of the notify level that completes with the room gone (the room is left while the save is under way) re-enables the two
+    // selects as the hand-built settings did, and the pending choice gives way to what the room as the list knows it says.
+    await page.evaluate(() => { document.querySelector('#room-notify-level').value = 'mentions'; document.querySelector('#room-notify-level').dispatchEvent(new Event('change', { bubbles: true })); });
+    await click('#room-info-close'); // the room is left (the page goes away) before the save answers
+    await page.waitForFunction(id => location.hash === `#${id}`, {}, home.id);
+    await settle();
+    await click('#room-info'); await click('#room-info-notifications-tab');
+    await page.waitForFunction(() => document.querySelector('#room-notify-level').disabled === false, {}, );
+    assert.equal(await page.$eval('#room-notify-level', node => node.disabled), false, 'a save answered with no room re-enables the selects');
+    assert.equal(await page.$eval('#room-notify-mute', node => node.disabled), false, 'a save answered with no room re-enables the mute');
     await click('#room-info-close');
     await page.waitForFunction(id => location.hash === `#${id}`, {}, home.id);
     assert.equal((await state()).open, false);
@@ -218,6 +228,37 @@ async function main() {
     await click('#room-info-nav-close');
     await page.waitForFunction(id => location.hash === `#${id}`, {}, home.id);
     assert.equal((await state()).open, false);
+
+    // A save that answers with no room (the room was left while the save was under way) still re-enables the two selects, as the
+    // hand-built settings re-enabled them directly; the section keeps the tree it drew.
+    const modulePage = await server.open({ width: 900, height: 700 });
+    await gotoPage(modulePage, server.origin);
+    const state2 = await modulePage.evaluate(async () => {
+      const before = document.createElement('p'); document.body.append(before);
+      const { RoomNotifySettings } = await import('/js/room-notify-settings.js');
+      const room = { notify: 'default', muted_until: '' };
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      const panel = new RoomNotifySettings(before, () => gate, () => null);
+      panel.render(room);
+      const level = () => panel.section.querySelector('#room-notify-level'), mute = () => panel.section.querySelector('#room-notify-mute');
+      const mid = { disabledBefore: [level().disabled, mute().disabled] };
+      let failure = null;
+      const pending = panel.change('notify', 'mentions').catch(error => { failure = String(error); });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const inFlight = [level().disabled, mute().disabled, level().value, failure === undefined ? null : failure, panel.busy, panel.pending && panel.pending.field];
+      release(true);
+      await pending;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const done = { disabledAfter: [level().disabled, mute().disabled], status: panel.section.querySelector('.room-notify-status').textContent, sectionStillThere: panel.section.isConnected };
+      return { mid, inFlight, done };
+    });
+    assert.deepEqual(state2.mid.disabledBefore, [false, false], 'the selects start enabled');
+    assert.deepEqual(state2.inFlight, [true, true, 'mentions', null, true, 'notify'], 'the selects lock while the save is out and show the pending choice');
+    assert.deepEqual(state2.done.disabledAfter, [false, false], 'the answer with no room re-enables both selects');
+    assert.equal(state2.done.status, 'Saved.', 'the status says the save went through');
+    assert.equal(state2.done.sectionStillThere, true, 'the section keeps its tree');
+    await modulePage.close();
 
     assert.deepEqual(server.errors, [], `the page reported errors: ${server.errors.join(' | ')}`);
     console.log('room settings nav page: ok');
