@@ -2,6 +2,7 @@
 // the version in its name, and the app works from it (sign in, a room, a message, the Settings, Room settings and Spawn dialogs) without a page error.
 // A second server with AIMEBU_WEB_BUNDLE=off proves the switch: its page loads the modules and not the bundle. The tests of the app's own modules
 // (test-ui, the fixture page tests) run on modules, because they reach into module instances a bundle does not have.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -17,7 +18,7 @@ async function load(server, label) {
   const requests = [], every = [], responses = new Map();
   page.on('request', request => { const pathname = new URL(request.url()).pathname; requests.push(pathname); every.push(pathname); });
   page.on('response', response => responses.set(new URL(response.url()).pathname, response));
-  await page.goto(server.origin);
+  await gotoPage(page, server.origin);
   await page.waitForSelector('#login-view:not([hidden])');
   await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
   await page.$eval('#login-form', form => form.requestSubmit());

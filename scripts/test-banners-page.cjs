@@ -2,6 +2,7 @@
 // call draws at once. Their rules are in scripts/test-update-banner.cjs and scripts/test-notification-banner.cjs (vm); the update bar's reload
 // rules in scripts/test-events-page.cjs. web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -32,7 +33,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
 
     // The notification banner sits right after the room header and the update banner right after it (app.js anchors it on `.bar`, which exists as
     // soon as the banner is constructed); both hidden, labelled regions with icon buttons (a tooltip and a name each, no text).

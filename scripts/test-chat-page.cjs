@@ -2,6 +2,7 @@
 // answers it or answered by a small in-page server. web/ is served as is with its import map and markup, without app.js; no Go server. It runs
 // unchanged against the page that replaced the hand-written chat. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -111,7 +112,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) { errors.push(message.text()); if (process.env.DEBUG_ERRORS) console.error('CONSOLE', message.text().slice(0, 400)); } });
     await page.setViewport(viewport);
     await page.evaluateOnNewDocument((plain, openPage) => { try { localStorage.clear(); if (plain) localStorage.setItem('aimebu2.composer.formatting', 'off'); } catch {} if (openPage) window.__openPageSize = openPage; }, plain, openPage);
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installServer);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
     await page.evaluate((rooms) => { for (const [id, count] of Object.entries(rooms)) window.__seed(id, count); }, rooms);

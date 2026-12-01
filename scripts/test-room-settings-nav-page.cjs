@@ -2,6 +2,7 @@
 // (#room/<id>/settings/<category>[/<sub>], and #project/<id>/settings/... for the project's categories of a home room), Back and Forward walk the levels, a link
 // opens the dialog where it points, search finds a setting in a category nobody opened, a phone stacks the levels with a back arrow, and closing and reopening at
 // once never loses the dialog. A task room has no project categories; a home room has no Leave & remove. Part of `make test-ui`.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -14,7 +15,7 @@ async function main() {
   try {
     const context = await server.context();
     const page = await server.open({ width: 1280, height: 900, context });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());
@@ -142,7 +143,7 @@ async function main() {
     // A link opens the dialog where it points, once the room is open, and closing it does not leave the app: the entry becomes the room's.
     for (const [hash, category, open] of [[`${room_(task.id)}/notifications`, 'notifications', '#room-notify-level'], [`${project_}/limits`, 'limits', '#project-usage-limit'], [`${project_}`, 'details', '#project-details']]) {
       const linked = await server.open({ width: 1280, height: 900, context });
-      await linked.goto(`${server.origin}/${hash}`);
+      await gotoPage(linked, `${server.origin}/${hash}`);
       await linked.waitForSelector('#app-view:not([hidden])');
       await linked.waitForFunction(() => document.querySelector('#room-info-dialog').open);
       await settle(linked);
@@ -157,7 +158,7 @@ async function main() {
     // A plain room link is still a room, and a link for a project category in a task room opens the room's dialog at what exists.
     {
       const plain = await server.open({ width: 1280, height: 900, context });
-      await plain.goto(`${server.origin}/#${task.id}`);
+      await gotoPage(plain, `${server.origin}/#${task.id}`);
       await plain.waitForSelector('#app-view:not([hidden])'); await settle(plain);
       assert.deepEqual([await plain.evaluate(() => document.querySelector('#room-info-dialog').open), await plain.evaluate(() => document.querySelector('#room-title').textContent)], [false, 'A task'], 'a room address opens the room, not its settings');
       await plain.close();
@@ -166,7 +167,7 @@ async function main() {
     // A Forward entry for another room's settings must not leave that stale address over the room now on screen.
     {
       const routed = await server.open({ width: 1280, height: 900, context });
-      await routed.goto(`${server.origin}/#${task.id}`);
+      await gotoPage(routed, `${server.origin}/#${task.id}`);
       await routed.waitForSelector('#app-view:not([hidden])');
       await routed.waitForFunction(id => document.querySelector('#room-title').textContent === 'A task' && location.hash === `#${id}`, {}, task.id);
       await click('#room-info', routed);

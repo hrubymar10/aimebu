@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { chromiumPath } = require('./chromium-path.cjs');
+const { PAGE_DEFAULT_TIMEOUT_MS } = require('./page-goto.cjs');
 let puppeteer;
 try { puppeteer = require('puppeteer-core'); } catch { puppeteer = require('/usr/local/lib/node_modules/puppeteer-core'); }
 
@@ -35,7 +36,7 @@ for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
   const open = async ({ width = 1280, height = 900, reduced = true, context } = {}) => {
-    const page = await (context || browser).newPage(); page.setDefaultTimeout(30000);
+    const page = await (context || browser).newPage(); page.setDefaultTimeout(PAGE_DEFAULT_TIMEOUT_MS);
     await page.evaluateOnNewDocument(() => { try { Object.defineProperty(Notification, 'permission', { configurable: true, get: () => 'denied' }); localStorage.setItem('aimebu2.composer.formatting', 'off'); } catch { /* not available */ } });
     if (reduced) await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
     await page.setViewport({ width, height });

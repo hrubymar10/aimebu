@@ -1,6 +1,7 @@
 // A render error inside a page's ErrorBoundary is reported to Sentry (tag `source` = render) while reporting runs, once per cause, and the page it wraps is gone
 // from the screen as before. Chromium on web/ served statically, with a stand-in for the SDK. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -26,7 +27,7 @@ async function main() {
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   try {
     const page = await browser.newPage();
-    await page.goto(`http://127.0.0.1:${server.address().port}/fixture.html`);
+    await gotoPage(page, `http://127.0.0.1:${server.address().port}/fixture.html`);
     const result = await page.evaluate(async () => {
       const { html, render } = await import('/js/ui.js');
       const { ErrorBoundary } = await import('/js/components/error-boundary.js');

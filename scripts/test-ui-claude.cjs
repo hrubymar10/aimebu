@@ -1,4 +1,5 @@
 // The Spawn dialog's "Continue a Claude Code session" picker, over a fixture Claude home: the sessions of the project's folder with their flags, finding one by id, picking one and what the dialog then says.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -21,7 +22,7 @@ async function main() {
       return project.id || project.project?.id;
     }, gitRoot);
     const homeRoomID = await first.evaluate(async projectID => (await (await fetch(`/api/projects/${projectID}/rooms`)).json()).find(room => room.kind === 'home').id, actualProjectID);
-    await first.goto(`${origin}/#${encodeURIComponent(homeRoomID)}`);
+    await gotoPage(first, `${origin}/#${encodeURIComponent(homeRoomID)}`);
     await first.reload(); // a hash-only navigation stays in the old document, whose room list predates the new project
     await appReady(first);
     await first.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'UI smoke', { timeout: 60000 });

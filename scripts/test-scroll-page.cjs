@@ -2,6 +2,7 @@
 // while the reader is there, and leaves a reader who scrolled up where they are. The rows are tall (markdown, a code block, a picture that
 // loads late), so the list is long and its height settles after the rows are drawn; the distance from the bottom is read once the list has been
 // still for several frames. Part of `make test-ui`.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -15,7 +16,7 @@ async function main() {
   const server = await scratch();
   try {
     const page = await server.open({ width: 1280, height: 800, context: await server.context() });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());

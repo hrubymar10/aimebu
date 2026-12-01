@@ -1,3 +1,4 @@
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -17,7 +18,7 @@ async function main() {
   const { tempRoot, tmp, gitRoot, testHome, seedBinary, APP_READY_TIMEOUT, appReadyFolded, appReady, freePort, waitDump, waitRoomRow, installFixtureChat, child, browser, supervisor, createBrowserContext, a, b, first, second, origin, port, domClick, reachRow, projectMenuAct, iconOnlyReport, disableRandomUUID, answerDialogs, login, setChecked, settingsNav, openSettings, closeRoomInfo, openProjectSettings, settingsTab, welcomeState, settled, iconState, assertIcon, assertFinished, skipHarnessOffer } = ctx;
   try {
     {
-      await first.goto(origin);
+      await gotoPage(first, origin);
       await first.locator('#login-form [name=login]').fill('owner'); await first.locator('#login-form [name=password]').fill('test-password-123'); await first.locator('#login-form button').click();
       await first.waitForSelector('#welcome-view', { timeout: 30000 });
       assert.deepEqual(await first.evaluate(() => ({ stage: document.querySelector('#welcome-view').dataset.stage, inert: document.querySelector('#welcome-continue').inert, app: document.querySelector('#app-view').hidden })), { stage: 'logo', inert: true, app: true }, 'the welcome starts with the logo alone and the app behind it');
@@ -1587,7 +1588,7 @@ async function main() {
       new MutationObserver(check).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
       document.addEventListener('DOMContentLoaded', check);
     });
-    await returning.goto(origin);
+    await gotoPage(returning, origin);
     await appReady(returning);
     assert.equal(await returning.evaluate(() => window.__loginWasVisible), false, 'login form flashed during authenticated load');
     await returning.close();
@@ -1948,7 +1949,7 @@ async function main() {
       assert.deepEqual([nested.hidden, nested.shown.length, nested.title], [false, 1, 'Nested task'], 'a task room shows its project above the title');
       const narrowPage = await a.newPage();
       await narrowPage.emulate({ viewport: { width: 390, height: 780, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' });
-      await narrowPage.goto(`${origin}/#${roomID}`); await appReady(narrowPage);
+      await gotoPage(narrowPage, `${origin}/#${roomID}`); await appReady(narrowPage);
       await narrowPage.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'Nested task');
       const narrow = await narrowPage.evaluate(() => ({ shown: [...document.querySelectorAll('#room-crumbs .room-crumb')].filter(node => node.getClientRects().length).map(node => node.textContent), titleWidth: Math.round(document.querySelector('#room-title').getBoundingClientRect().width), overflow: (node => node.scrollWidth > node.clientWidth + 1)(document.querySelector('.room-heading')) }));
       await narrowPage.close();
@@ -2817,7 +2818,7 @@ async function main() {
     assert.equal(await first.$eval(`${deliveryCard} .inbox-evidence`, el => el.textContent.includes('reply was held')), true);
     assert.equal(await first.$$eval(`${deliveryCard} .inbox-decisions button`, els => els.length), 0);
     const heldPage = await a.newPage();
-    await heldPage.goto(`${origin}/?mock_delivery=1`);
+    await gotoPage(heldPage, `${origin}/?mock_delivery=1`);
     await appReady(heldPage);
     await heldPage.waitForFunction(() => document.querySelector('[data-inbox-id="mock_delivery"] .inbox-evidence')?.textContent === 'The target room was closed.');
     assert.equal(await heldPage.$eval('[data-inbox-id="mock_delivery"] .inbox-preview', el => el.textContent), 'The requested review is ready.');
@@ -2828,7 +2829,7 @@ async function main() {
     await domClick(heldPage, '[data-inbox-id="mock_delivery"] button:last-child');
     await heldPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
     const quotaPage = await a.newPage();
-    await quotaPage.goto(`${origin}/?mock_provider_limit=1`);
+    await gotoPage(quotaPage, `${origin}/?mock_provider_limit=1`);
     await appReady(quotaPage);
     await quotaPage.waitForFunction(() => document.querySelector('[data-inbox-id="mock_provider_limit"] .btn-primary')?.textContent === 'Retry now');
     await domClick(quotaPage, '#inbox-toggle');
@@ -2836,7 +2837,7 @@ async function main() {
     await quotaPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
     await quotaPage.close();
     const usageAlertPage = await a.newPage();
-    await usageAlertPage.goto(`${origin}/?mock_usage_alert=1`);
+    await gotoPage(usageAlertPage, `${origin}/?mock_usage_alert=1`);
     await appReady(usageAlertPage);
     await usageAlertPage.waitForFunction(() => document.querySelector('[data-inbox-id="mock_usage_alert"] .btn-primary')?.textContent === 'Open Usages');
     await domClick(usageAlertPage, '#inbox-toggle');
@@ -2851,7 +2852,7 @@ async function main() {
     assert.equal(await usageAlertPage.evaluate(() => !!document.querySelector('#settings-dialog')?.open), false, 'Open Usages leaves Settings closed');
     await usageAlertPage.close();
     const dismissedUsagePage = await a.newPage();
-    await dismissedUsagePage.goto(`${origin}/?mock_usage_alert=1`);
+    await gotoPage(dismissedUsagePage, `${origin}/?mock_usage_alert=1`);
     await appReady(dismissedUsagePage);
     await domClick(dismissedUsagePage, '#inbox-toggle');
     await domClick(dismissedUsagePage, '[data-inbox-id="mock_usage_alert"] .btn-icon[aria-label="Dismiss usage alert"]');
@@ -2979,7 +2980,7 @@ async function main() {
     {
       // usages_updated is a transient frame: ignored before `ready`, then handed to onUsagesUpdated.
       const probeContext = await browser.createBrowserContext(), probe = await probeContext.newPage();
-      await probe.goto(origin);
+      await gotoPage(probe, origin);
       const pushFrames = await probe.evaluate(async () => {
         const { EventStream } = await import('/js/events.js');
         const original = window.WebSocket; const sockets = [];
@@ -3019,7 +3020,7 @@ async function main() {
           // find it, refuses a wrong one with a clear error, and accepts the one in the file.
           {
             const plain = await setupContext.newPage();
-            await plain.goto(setupOrigin);
+            await gotoPage(plain, setupOrigin);
             await plain.waitForSelector('#welcome-view');
             await plain.$eval('#welcome-view', view => view.click()); await plain.waitForSelector('#welcome-continue:not([hidden])'); await plain.click('#welcome-continue');
             await plain.waitForSelector('#setup-token-view:not([hidden])');
@@ -3039,7 +3040,7 @@ async function main() {
             await plain.close();
           }
           const setupPage = await setupContext.newPage();
-          await setupPage.goto(`${setupOrigin}/setup#token=${setupToken}`);
+          await gotoPage(setupPage, `${setupOrigin}/setup#token=${setupToken}`);
           await setupPage.waitForSelector('#welcome-view');
           assert.equal(await setupPage.$eval('#setup-view', view => view.hidden), true, 'the form must wait behind the welcome');
           await setupPage.$eval('#welcome-view', view => view.click()); await setupPage.waitForSelector('#welcome-continue:not([hidden])'); await setupPage.click('#welcome-continue');
@@ -3255,7 +3256,7 @@ async function main() {
           const hiddenOnboarding = page => page.$eval('#onboarding-view', view => view.hidden);
           const freshSignIn = async () => {
             const context = await browser.createBrowserContext(); const page = await context.newPage();
-            await page.goto(setupOrigin);
+            await gotoPage(page, setupOrigin);
             await page.locator('#login-form [name=login]').fill('Boss'); await page.locator('#login-form [name=password]').fill('a-long-enough-password'); await page.locator('#login-form button').click();
             await page.waitForSelector('#app-view:not([hidden]):not([aria-busy])', { timeout: APP_READY_TIMEOUT });
             return { context, page };
@@ -4289,7 +4290,7 @@ async function main() {
         let release; const held = new Promise(resolve => { release = resolve; }); let requested = 0;
         await cold.setRequestInterception(true);
         cold.on('request', request => { if (request.url().endsWith('/vendor/gemoji/emoji.json')) { requested++; held.then(() => request.continue()); } else request.continue(); });
-        await cold.goto(`${origin}/?mock_agents=1&mock_inbox=1&mock_held=1${roomHash}`); await appReady(cold);
+        await gotoPage(cold, `${origin}/?mock_agents=1&mock_inbox=1&mock_held=1${roomHash}`); await appReady(cold);
         await cold.waitForSelector('#composer textarea:not([disabled])');
         await cold.focus('#composer textarea'); await cold.keyboard.type(typed);
         assert.equal(await cold.$eval('#composer textarea', el => el.value), typed, 'nothing converts while the data is loading'); assert.ok(requested >= 1, 'the data was requested');
@@ -4357,7 +4358,7 @@ async function main() {
     // On a phone the bottom tab bar replaces the header's side-panel expand buttons.
     {
       const phone = await agentContext.newPage(); await phone.emulate({ viewport: { width: 390, height: 780, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' });
-      await phone.goto(`${origin}/?mock_agents=1&mock_inbox=1&mock_held=1${await agentPage.evaluate(() => location.hash)}`); await appReady(phone);
+      await gotoPage(phone, `${origin}/?mock_agents=1&mock_inbox=1&mock_held=1${await agentPage.evaluate(() => location.hash)}`); await appReady(phone);
       await phone.evaluate(() => { document.querySelector('#app-view').classList.add('chat-open', 'rooms-collapsed'); document.querySelector('.chat').classList.add('agents-collapsed'); });
       assert.deepEqual(await phone.evaluate(() => ({ tabs: getComputedStyle(document.querySelector('.mobile-tabs')).display, expand: [...document.querySelectorAll('.chat > header > .edge-expand')].map(el => getComputedStyle(el).display) })), { tabs: 'flex', expand: ['none', 'none'] }, 'the header repeats the bottom bar on a phone');
       await phone.close(); await agentPage.bringToFront();
@@ -4406,7 +4407,7 @@ async function main() {
       // highlight.js is fetched only for a block that names a language, and then only that language's grammar.
       const lazy = await agentContext.newPage(); await lazy.setViewport({ width: 1100, height: 720 });
       const fetched = []; lazy.on('request', request => { if (request.url().includes('/vendor/highlight/')) fetched.push(new URL(request.url()).pathname.replace('/vendor/highlight/', '')); });
-      await lazy.goto(`${origin}/?mock_agents=1&mock_inbox=1&mock_held=1`); await appReady(lazy);
+      await gotoPage(lazy, `${origin}/?mock_agents=1&mock_inbox=1&mock_held=1`); await appReady(lazy);
       await lazy.evaluate(async () => { const { renderMarkdown } = await import('/js/markdown.js'); const host = document.createElement('div'); host.append(renderMarkdown('```\nplain\n```\n\n```diff\n-a\n+b\n```\n\n```nonsense\nx\n```')); document.body.append(host); await new Promise(resolve => setTimeout(resolve, 400)); });
       assert.deepEqual(fetched, [], 'plain, diff and unknown blocks load no highlight.js');
       await lazy.evaluate(async () => { const { renderMarkdown } = await import('/js/markdown.js'); const host = document.createElement('div'); host.append(renderMarkdown('```py\nprint(1)\n```')); document.body.append(host); for (let i = 0; i < 100 && !host.querySelector('.hljs-built_in, .hljs-title'); i++) await new Promise(resolve => setTimeout(resolve, 50)); });
@@ -4419,7 +4420,7 @@ async function main() {
       const touch = await agentContext.newPage();
       await touch.emulate({ viewport: { width: 744, height: 1000, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' });
       await touch.evaluateOnNewDocument(() => { try { localStorage.setItem('aimebu2.composer.formatting', 'on'); } catch {} });
-      await touch.goto(`${origin}/?mock_agents=1&mock_inbox=1&mock_held=1${roomHash}`); await appReady(touch);
+      await gotoPage(touch, `${origin}/?mock_agents=1&mock_inbox=1&mock_held=1${roomHash}`); await appReady(touch);
       await touch.waitForFunction(() => document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)').length >= 2);
       assert.equal(await touch.evaluate(() => matchMedia('(hover: none) and (pointer: coarse)').matches), true, 'the page emulates a touch screen');
       const state = () => touch.evaluate(() => { const rows = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')]; return rows.map(row => [row.classList.contains('actions-open'), getComputedStyle(row.querySelector('.message-actions')).opacity]); });
@@ -5669,13 +5670,13 @@ async function main() {
     if (!(await first.$eval('.chat', el => el.classList.contains('agents-collapsed')))) await first.click('#edge-agents');
     assert.deepEqual(await first.evaluate(() => [localStorage.getItem('aimebu_left_collapsed'), localStorage.getItem('aimebu_right_collapsed')]), ['true', 'true']);
     const restored = await a.newPage(); await restored.setViewport({ width: 1100, height: 720 });
-    await restored.goto(origin);
+    await gotoPage(restored, origin);
     await appReady(restored);
     assert.equal(await restored.evaluate(() => document.querySelector('#app-view').classList.contains('rooms-collapsed') && document.querySelector('.chat').classList.contains('agents-collapsed')), true, 'panel collapse was not restored on a fresh page');
     await restored.close();
     // With no stored choice a narrow window (701-900px) starts with the rooms column collapsed, without storing that; a stored choice wins.
     {
-      const roomsCollapsedAt = async width => { const narrow = await a.newPage(); await narrow.setViewport({ width, height: 720 }); await narrow.goto(origin); await appReady(narrow); const result = await narrow.evaluate(() => [document.querySelector('#app-view').classList.contains('rooms-collapsed'), localStorage.getItem('aimebu_left_collapsed')]); await narrow.close(); return result; };
+      const roomsCollapsedAt = async width => { const narrow = await a.newPage(); await narrow.setViewport({ width, height: 720 }); await gotoPage(narrow, origin); await appReady(narrow); const result = await narrow.evaluate(() => [document.querySelector('#app-view').classList.contains('rooms-collapsed'), localStorage.getItem('aimebu_left_collapsed')]); await narrow.close(); return result; };
       await first.evaluate(() => localStorage.removeItem('aimebu_left_collapsed'));
       assert.deepEqual(await roomsCollapsedAt(800), [true, null], 'a narrow window starts with the rooms column collapsed, and the default is not stored');
       assert.deepEqual(await roomsCollapsedAt(1100), [false, null], 'a wide window starts with it expanded');
@@ -7639,7 +7640,7 @@ async function main() {
     });
     const pageErrors = []; invitedPage.on('pageerror', error => pageErrors.push(error.message));
     const unauthorised = []; invitedPage.on('response', response => { if (response.status() === 401) unauthorised.push(response.url()); });
-    await invitedPage.goto(inviteLink);
+    await gotoPage(invitedPage, inviteLink);
     await invitedPage.waitForSelector('.invite-entry:not([hidden])');
     assert.deepEqual(unauthorised, [], 'a signed-out page load causes no 401 (each is a console error)');
     // The invitation is one card that says what it is for; the sign-in card is not stacked under it.
@@ -7676,7 +7677,7 @@ async function main() {
       assert.equal(made.status, 201);
       const resetToken = await mint({ kind: 'reset', target_user_id: (await made.json()).user_id });
       const resetContext = await browser.createBrowserContext(), resetPage = await resetContext.newPage();
-      await resetPage.goto(`${origin}/#invite=${resetToken}`);
+      await gotoPage(resetPage, `${origin}/#invite=${resetToken}`);
       await resetPage.waitForSelector('.invite-entry:not([hidden])');
       assert.deepEqual(await resetPage.evaluate(() => ({ lead: document.querySelector('.invite-lead').textContent, login: document.querySelector('.invite-entry [name=login]').value, readOnly: document.querySelector('.invite-entry [name=login]').readOnly,
         submit: document.querySelector('.invite-entry button[type=submit]').textContent, signIn: document.querySelector('#login-form').hidden })),
@@ -7819,7 +7820,7 @@ async function main() {
       assert.equal((await asOwner('DELETE', `/api/projects/${actualProjectID}/members/${nobodyID}`)).status, 204);
       assert.equal((await asOwner('PUT', `/api/users/${nobodyID}/admin`, { admin: true })).status, 204);
       const nobodyContext = await browser.createBrowserContext(), nobodyPage = await nobodyContext.newPage();
-      await nobodyPage.goto(origin);
+      await gotoPage(nobodyPage, origin);
       await nobodyPage.locator('#login-form [name=login]').fill('nobody'); await nobodyPage.locator('#login-form [name=password]').fill('a secure password'); await nobodyPage.locator('#login-form button').click();
       await appReady(nobodyPage);
       assert.equal(await nobodyPage.$eval('#startup-status', el => el.hidden), true, 'an admin sign-in finishes its startup checks');
@@ -8209,7 +8210,7 @@ async function main() {
     // own session handling and the first write failed with "invalid CSRF token".
     const awayContext = await browser.createBrowserContext();
     const awayPage = await awayContext.newPage();
-    await awayPage.goto(origin);
+    await gotoPage(awayPage, origin);
     const awayRoomID = await awayPage.evaluate(async projectID => {
       const login = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: 'owner', password: 'test-password-123' }) });
       if (!login.ok) throw new Error(`second owner sign-in failed: ${login.status}`);
@@ -8238,7 +8239,7 @@ async function main() {
     assert.equal(awayRoom.unread, '', `same-user sign-in left room unread: ${JSON.stringify(awayRoom)}`);
     const probeContext = await browser.createBrowserContext();
     const probePage = await probeContext.newPage();
-    await probePage.goto(origin);
+    await gotoPage(probePage, origin);
     await probePage.waitForSelector('#login-view:not([hidden])');
     const resyncUnread = await probePage.evaluate(async () => {
       const { setSession } = await import('/js/api.js'); setSession({ id: 'snapshot-probe-user' });
@@ -8269,7 +8270,7 @@ async function main() {
     assert.deepEqual(resyncUnread, { oldUnread: 0, newUnread: 1 }, 'live snapshot keeps a newly discovered DM unread');
     const receiptsContext = await browser.createBrowserContext();
     const receiptsPage = await receiptsContext.newPage();
-    await receiptsPage.goto(origin);
+    await gotoPage(receiptsPage, origin);
     // The app's own session check clears the session when it fails, so wait for it before faking a user.
     await receiptsPage.waitForSelector('#login-view:not([hidden])');
     const receiptStrips = await receiptsPage.evaluate(async () => {
@@ -8331,7 +8332,7 @@ async function main() {
     assert.deepEqual(receiptStrips, { m1: [], m2: ['Seen by you', 'Seen by ada'], m3: ['Seen by me'], label: 'Seen by me', edge2: { gap: 2, size: 22 }, edge3: { gap: 2, size: 22 } }, 'read receipts mark every member (humans, agents and the viewer) on the newest message at or before their position, their own messages included');
     const archiveContext = await browser.createBrowserContext();
     const archivePage = await archiveContext.newPage();
-    await archivePage.goto(origin);
+    await gotoPage(archivePage, origin);
     const archiveReset = await archivePage.evaluate(async () => {
       const { Sidebar } = await import('/js/pages/sidebar/page.js');
       const project = { id: 'archive-reset-probe', name: 'Archive reset probe' };
@@ -8389,7 +8390,7 @@ with con:
       const fetch = window.fetch;
       window.fetch = (input, init) => { if (init?.method === 'POST' && /\/read$/.test(String(input))) window.__readPosts.push(String(input)); return fetch(input, init); };
     });
-    await perfPage.goto(`${origin}/#${perfRoomID}`);
+    await gotoPage(perfPage, `${origin}/#${perfRoomID}`);
     await perfPage.locator('#login-form [name=login]').fill('owner');
     await perfPage.locator('#login-form [name=password]').fill('test-password-123');
     const perfStart = Date.now();
@@ -8717,7 +8718,7 @@ with con:
     const liveContext = await browser.createBrowserContext();
     const livePage = await liveContext.newPage();
     await livePage.evaluateOnNewDocument(() => { window.__liveCap = 40; window.__exposeChat = true; });
-    await livePage.goto(`${origin}/#${liveRoomID}`);
+    await gotoPage(livePage, `${origin}/#${liveRoomID}`);
     await livePage.locator('#login-form [name=login]').fill('owner');
     await livePage.locator('#login-form [name=password]').fill('test-password-123');
     await livePage.locator('#login-form button').click();
@@ -8839,7 +8840,7 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
         return originalFetch(input, options);
       };
     });
-    await largePage.goto(`${origin}/#${largeRoomID}`);
+    await gotoPage(largePage, `${origin}/#${largeRoomID}`);
     await largePage.locator('#login-form [name=login]').fill('owner');
     await largePage.locator('#login-form [name=password]').fill('test-password-123');
     const largeStart = Date.now();
@@ -9036,7 +9037,7 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
         const syncHome = (await api('GET', `/api/projects/${syncProject.id}/rooms`)).find(room => room.kind === 'home');
         const quiet = await api('POST', `/api/projects/${syncProject.id}/rooms`, { title: 'Quiet', parent_id: syncHome.id, worktree: { enabled: false, base_ref: '' } });
         await api('POST', `/api/rooms/${syncHome.id}/messages`, { body: 'Read in both tabs' });
-        await pageB.goto(`${origin}#${quiet.id}`); await appReady(pageB);
+        await gotoPage(pageB, `${origin}#${quiet.id}`); await appReady(pageB);
         await pageB.waitForFunction(id => !!document.querySelector(`[data-room-id="${id}"] .room-item-name`), {}, syncHome.id);
         const bubble = () => pageB.evaluate(id => document.querySelector(`[data-room-id="${id}"] > .room-item .room-item-unread`)?.textContent || '', syncHome.id);
         assert.equal(await bubble(), '', 'the home room starts read in the second tab');
@@ -9353,7 +9354,7 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
       const homeRoomID = await first.evaluate(async project => (await (await fetch(`/api/projects/${project}/rooms`)).json()).find(room => room.kind === 'home').id, actualProjectID);
       const homeSeed = spawnSync(seedBinary, [path.join(tmp, 'server', 'aimebu.sqlite'), actualProjectID, homeRoomID, id, 'legacy']);
       if (homeSeed.status !== 0) throw new Error(`legacy home seed failed: ${homeSeed.stderr}`);
-      await first.goto(`${origin}/#${homeRoomID}`); await first.reload();
+      await gotoPage(first, `${origin}/#${homeRoomID}`); await first.reload();
       await first.waitForSelector('#app-view:not([hidden])', { timeout: APP_READY_TIMEOUT });
       await first.waitForFunction(room => location.hash.slice(1) === room, {}, homeRoomID);
       await first.waitForSelector('.chat-msg-from-name[data-sender-kind="historical"]');

@@ -3,6 +3,7 @@
 // with every lazy chunk gone; what was queued for a chunk that arrives after the session ended does not show in the next one; and Back to a settings
 // address before the Settings chunk is loaded opens it; and the Harnesses offer of a sign-in (a card that arrives after the page is ready, once the
 // Onboarding chunk is fetched) is announced as settled on #app-view, so a script that clears the card does not race it.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -13,7 +14,7 @@ const { scratch, OWNER } = require('./scratch-server.cjs');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function signIn(page, origin) {
-  await page.goto(origin);
+  await gotoPage(page, origin);
   await page.waitForSelector('#login-view:not([hidden])');
   await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
   await page.$eval('#login-form', form => form.requestSubmit());
@@ -93,7 +94,7 @@ async function main() {
     setup.on('request', request => { // (this server has an owner, so its own /setup is a 404: the page is served there as the setup of a new server would be)
       if (new URL(request.url()).pathname === '/setup') request.respond({ status: 200, contentType: 'text/html', body: html });
       else if (lazyChunk(request.url())) request.respond({ status: 404, contentType: 'text/plain', body: 'not found' }); else request.continue(); });
-    await setup.goto(server.origin + '/setup');
+    await gotoPage(setup, server.origin + '/setup');
     await setup.waitForFunction(() => !document.querySelector('#boot-view').hidden && !document.querySelector('#boot-retry').hidden, { timeout: 8000 });
     assert.match(await setup.$eval('#boot-status', node => node.textContent), /Could not load/);
     await setup.close();
@@ -124,7 +125,7 @@ async function main() {
     const ownerChunks = new Set();
     offer.on('request', request => { if (lazyChunk(request.url())) ownerChunks.add(request.url()); });
     offer.on('request', request => { if (lazyChunk(request.url())) setTimeout(() => request.continue().catch(() => {}), 3000); else request.continue(); });
-    await offer.goto(server.origin);
+    await gotoPage(offer, server.origin);
     await offer.waitForSelector('#login-view:not([hidden])');
     await offer.type('#login-form [name=login]', OWNER.login); await offer.type('#login-form [name=password]', OWNER.password);
     await offer.$eval('#login-form', form => form.requestSubmit());
@@ -153,9 +154,9 @@ async function main() {
     const other = await server.open({ width: 1280, height: 900, context: await server.context() });
     const memberChunks = [];
     other.on('request', request => { if (lazyChunk(request.url())) memberChunks.push(request.url()); });
-    await other.goto(server.origin);
+    await gotoPage(other, server.origin);
     assert.equal((await server.signIn(other, member)).status, 200, 'the member signs in');
-    await other.goto(server.origin);
+    await gotoPage(other, server.origin);
     await other.waitForSelector('#app-view:not([hidden]):not([aria-busy])', { timeout: 20000 });
     await other.waitForSelector('#app-view[data-harness-offer=settled]', { timeout: 20000 });
     await sleep(500);

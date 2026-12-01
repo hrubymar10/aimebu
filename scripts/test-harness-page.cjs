@@ -1,6 +1,7 @@
 // The Preact Harnesses page in Chromium, with every request held until the test answers it, so the order of answers is chosen.
 // web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -53,7 +54,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, { 'GET /api/machines': machines, 'GET /api/roles': [], 'GET /api/machines/mch_a/launchers': { launchers: launchers.mch_a, activity: [] }, 'GET /api/machines/mch_b/launchers': { launchers: launchers.mch_b, activity: [] }, ...auto });
     await page.evaluate(async (wanted, owner) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner, admin: true });
@@ -653,7 +654,7 @@ async function main() {
       const created = launcher('mch_a', 'a3', { tool: 'pi' });
       const page = await browser.newPage();
       page.on('pageerror', error => errors.push(error.message));
-      await page.goto(`${origin}/fixture.html`);
+      await gotoPage(page, `${origin}/fixture.html`);
       await page.evaluate(installFetch, {
         'GET /api/machines': machines, 'GET /api/roles': [],
         'GET /api/machines/mch_a/launchers': { launchers: [ready], activity: [] },

@@ -2,6 +2,7 @@
 // served as is with its import map and markup, without app.js; no Go server. It runs unchanged against the pages that replaced the hand-written
 // dialogs. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -62,7 +63,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
     await page.evaluate(async ({ module, admin, current, withCard }) => {

@@ -2,6 +2,7 @@
 // /api/buildinfo carries no `sentry`; with a DSN (pointing at a local stand-in for Sentry) the SDK loads, an error reaches the stand-in, and
 // nothing in what it receives holds a query string, a token or a message body. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -14,10 +15,10 @@ const SDK = '/vendor/sentry/bundle.tracing.min.js';
 
 async function visit(server, page, requests) {
   page.on('request', request => requests.push(new URL(request.url()).pathname));
-  await page.goto(server.origin);
+  await gotoPage(page, server.origin);
   await page.waitForSelector('#login-view:not([hidden])');
   await server.signIn(page);
-  await page.goto(server.origin);
+  await gotoPage(page, server.origin);
   await page.waitForFunction(() => document.querySelector('#build-version')?.textContent !== 'v2', { timeout: 30000 });
 }
 
@@ -196,10 +197,10 @@ async function popup() {
   const server = await scratch({ env: { AIMEBU_SENTRY_DSN: null } }); // the variable is unset: Settings decide, and nothing is reported before the popup is answered
   try {
     const page = await server.open();
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await server.signIn(page);
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#welcome-continue:not([inert])'); await page.click('#welcome-continue');
     await page.waitForSelector('#app-dialog[open]', { timeout: 30000 });
     const dialog = await page.evaluate(() => ({ title: document.querySelector('#app-dialog-title').textContent, text: document.querySelector('.app-dialog-message').textContent,
@@ -389,10 +390,10 @@ async function member() {
     const redeemed = await fetch(`${server.origin}/api/invites/redeem`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: invite.token, login, password }) });
     assert.equal(redeemed.status, 201, 'the member account is made');
     const page = await server.open({ width: 1280, height: 900, context: await server.context() });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     assert.equal((await server.signIn(page, { login, password })).status, 200);
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#app-view:not([hidden])', { timeout: 30000 });
     assert.equal(await page.evaluate(() => !!document.querySelector('#app-dialog[open]')), false, 'a member is never asked about the owner\'s telemetry popup');
     await page.evaluate(() => document.querySelector('#settings-toggle').click());

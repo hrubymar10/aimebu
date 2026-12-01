@@ -33,6 +33,15 @@ const reset = (file = log) => fs.rmSync(file, { force: true });
   assert.match(out, /finished in [\d.]+s: 3 ok, 0 failed/);
 }
 
+// A passing job stays quiet, except for the `page-goto:` retry lines of scripts/page-goto.cjs, which must show in the console.
+{
+  reset();
+  const { status, out } = run(['-j', '1'], [job("console.log('noise'); console.error('page-goto: navigation to http://x/ timed out; retrying once')")]);
+  assert.equal(status, 0, out);
+  assert.match(out, /^    page-goto: navigation to http:\/\/x\/ timed out; retrying once$/m);
+  assert.doesNotMatch(out, /^\s*noise$/m);
+}
+
 // A failing job prints everything it wrote, and no new job starts after it (the one already running finishes).
 {
   reset();

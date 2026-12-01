@@ -2,6 +2,7 @@
 // real header buttons. web/ is served as is with its import map and markup, without app.js; no Go server. It runs unchanged against the page that
 // replaced the hand-written menu. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -33,7 +34,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     await page.setViewport({ width, height: 800 });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; document.querySelector('.chat').style.display = 'flex'; });
     // The header buttons the menu mirrors: three shown (one disabled), one hidden, and the room settings button beside the title.
     await page.evaluate(() => {

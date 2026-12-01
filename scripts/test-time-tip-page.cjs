@@ -3,6 +3,7 @@
 // deadlines that only detect a hang: the test asserts that the state occurred, never how long it took. web/ is served as is; no Go server.
 // Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -38,7 +39,7 @@ async function main() {
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   try {
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.waitForFunction(() => window.__ready);
     const touch = (type, id = 'stamp') => page.evaluate((type, id) => {
       const el = document.getElementById(id), r = el.getBoundingClientRect();

@@ -1,5 +1,6 @@
 // Comparison images of the room lists on an isolated scratch server.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -42,9 +43,9 @@ async function main() {
     context = await server.context();
     for (const layout of ['asis', 'a', 'b', 'c']) for (const theme of ['dark', 'high-contrast-dark']) {
       const page = await server.open({ width: 1280, height: 900, context });
-      await page.goto(server.origin);
+      await gotoPage(page, server.origin);
       if (layout === 'asis' && theme === 'dark') await server.signIn(page);
-      await page.goto(`${server.origin}?sidebar=${layout}`);
+      await gotoPage(page, `${server.origin}?sidebar=${layout}`);
       await page.waitForFunction(() => document.querySelector('#welcome-continue') || !document.querySelector('#app-view').hidden, { timeout: 60000 });
       if (await page.$('#welcome-continue')) { await page.waitForSelector('#welcome-continue:not([inert])'); await page.click('#welcome-continue'); }
       await page.waitForSelector('#app-view:not([hidden])', { timeout: 60000 });

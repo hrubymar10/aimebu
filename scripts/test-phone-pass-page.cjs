@@ -2,6 +2,7 @@
 // message instead of hiding its columns, touch controls are 40px tall, the composer's corner "Aa" does not show through a panel above it, and the
 // code-block copy icon is visible in the light themes. web/ is served as is; no Go server. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -37,7 +38,7 @@ async function main() {
   try {
     const page = await browser.newPage();
     await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the page is a touch page');
     const measure = await page.evaluate(() => {
       const box = selector => document.querySelector(selector).getBoundingClientRect();

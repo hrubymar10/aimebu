@@ -1,6 +1,7 @@
 // The project's settings form (the home room's settings) and the room's agent control and usage in Chromium, with requests held until the
 // test answers them or answered by rule. web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -74,7 +75,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
     await page.evaluate(async ({ role, admin, archived, folderInUse, held, load, settings, rooms }) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner: admin, admin });

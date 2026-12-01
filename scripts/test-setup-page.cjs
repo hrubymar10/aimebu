@@ -1,6 +1,7 @@
 // First-run owner setup against an owner-less scratch server: the welcome, the setup token (typed, or from a /setup#token= link; right,
 // wrong and throttled), the Create owner form and its checks, the theme step, and what the server holds afterwards. Each flow that creates the
 // owner gets a server of its own, since there is only one first run. `AUTH_BINARY` shares a built binary.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { scratch, MODULES } = require('./scratch-server.cjs');
@@ -13,7 +14,7 @@ const status = page => page.evaluate(async () => (await fetch('/api/setup/status
 const tokenOf = async page => fs.readFileSync((await status(page)).token_path, 'utf8').trim();
 const requests = (page, pattern) => { const seen = []; page.on('request', request => { if (pattern.test(request.url())) seen.push({ method: request.method(), body: request.postData() }); }); return seen; };
 const views = page => page.evaluate(() => Object.fromEntries(['#welcome-view', '#setup-token-view', '#setup-view', '#theme-view', '#app-view', '#login-view'].map(id => [id.slice(1), !!document.querySelector(id) && !document.querySelector(id).hidden])));
-const toWelcome = async server => { const page = await server.open({ context: await server.context() }); await page.goto(`${server.origin}/setup`); await page.waitForSelector('#welcome-continue:not([inert])'); return page; };
+const toWelcome = async server => { const page = await server.open({ context: await server.context() }); await gotoPage(page, `${server.origin}/setup`); await page.waitForSelector('#welcome-continue:not([inert])'); return page; };
 const pass = async page => { await page.click('#welcome-continue'); await page.waitForSelector('#setup-token-view:not([hidden])'); };
 
 async function withServer(run) {
@@ -53,9 +54,9 @@ async function main() {
 
   // a link with the token skips the step; a wrong one lands on the step with the value in and the reason
   await withServer(async server => {
-    const probe = await server.open({ context: await server.context() }); await probe.goto(`${server.origin}/setup`); const token = await tokenOf(probe); await probe.close();
+    const probe = await server.open({ context: await server.context() }); await gotoPage(probe, `${server.origin}/setup`); const token = await tokenOf(probe); await probe.close();
     const wrongLink = await server.open({ context: await server.context() });
-    await wrongLink.goto(`${server.origin}/setup#token=nope`); await wrongLink.waitForSelector('#welcome-continue:not([inert])'); await wrongLink.click('#welcome-continue');
+    await gotoPage(wrongLink, `${server.origin}/setup#token=nope`); await wrongLink.waitForSelector('#welcome-continue:not([inert])'); await wrongLink.click('#welcome-continue');
     await wrongLink.waitForSelector('#setup-token-view:not([hidden])');
     const wrong = await wrongLink.evaluate(() => [document.querySelector('#setup-token-form [name=token]').value, document.querySelector('#setup-token-error').textContent]);
     assert.equal(wrong[0], 'nope'); assert.equal(wrong[1], WRONG_TOKEN, 'a wrong linked token shows why');
@@ -63,7 +64,7 @@ async function main() {
     await wrongLink.close();
     const page = await server.open({ context: await server.context() });
     const checks = requests(page, /\/api\/setup\/token$/);
-    await page.goto(`${server.origin}/setup#token=${encodeURIComponent(token)}`); await page.waitForSelector('#welcome-continue:not([inert])'); await page.click('#welcome-continue');
+    await gotoPage(page, `${server.origin}/setup#token=${encodeURIComponent(token)}`); await page.waitForSelector('#welcome-continue:not([inert])'); await page.click('#welcome-continue');
     await page.waitForSelector('#setup-view:not([hidden])');
     assert.deepEqual([checks.length, (await views(page))['setup-token-view']], [1, false], 'a right linked token is checked once and the token step is skipped');
     assert.equal(await page.evaluate(() => location.href), `${server.origin}/setup`, 'the token is gone from the address once the page has read it');
@@ -171,7 +172,7 @@ async function main() {
       if (/\/js\/app\.js$/.test(url.pathname)) { request.abort(); return; }
       if (/^\/api\/(setup|welcome|me\/preferences)/.test(url.pathname) && !(url.pathname === '/api/setup/status' && request.method() === 'GET')) { seen.push(`${request.method()} ${url.pathname}`); held.push({ url: url.pathname, method: request.method(), request }); } else request.continue();
     });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     const answer = (entry, status, body) => entry.request.respond({ status, contentType: 'application/json', body: JSON.stringify(body) });
     const settle = () => new Promise(resolve => setTimeout(resolve, 150));
     const pending = async count => { for (let i = 0; i < 200 && held.length < count; i++) await new Promise(resolve => setTimeout(resolve, 25)); assert.equal(held.length, count, `expected ${count} held requests, saw ${held.length}: ${seen.join(', ')}`); };

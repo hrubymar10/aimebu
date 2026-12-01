@@ -2,6 +2,7 @@
 // web/ is served as is with its import map; no Go server (the API's own behaviour is tested in internal/server/me_sessions_test.go).
 // Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -50,7 +51,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && !/status of (4|5)\d\d/.test(message.text())) errors.push(message.text()); });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
     await page.evaluate(async () => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1' });

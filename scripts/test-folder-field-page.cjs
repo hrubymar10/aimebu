@@ -1,6 +1,7 @@
 // The Workspace folder field (web/js/folder-field.js) in Chromium against the real New project dialog markup and styles of web/ (no app.js, no Go server): it is
 // empty until the person asks for their home folder with the house button at its left edge. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -39,7 +40,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     await page.setViewport({ width: 900, height: 700 });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(async home => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner: true, admin: true, host_home: home });
       const { attachFolderField } = await import('/js/folder-field.js');

@@ -104,7 +104,11 @@ async function main() {
         const ms = Date.now() - begin, ok = code === 0 && !timedOut;
         results[index] = { name, command, status: ok ? 'ok' : timedOut ? 'timeout' : 'fail', seconds: Number((ms / 1000).toFixed(1)), exit: code, signal, output: output.length > 20000 ? `...${output.slice(-20000)}` : output };
         finished++;
-        if (ok) console.log(`[${options.label} ${pad(index + 1, width)}/${total}] ok     ${name} (${seconds(ms)}s)  [${finished}/${total} done]`);
+        if (ok) {
+          console.log(`[${options.label} ${pad(index + 1, width)}/${total}] ok     ${name} (${seconds(ms)}s)  [${finished}/${total} done]`);
+          // A passing job's output stays quiet, except the navigation retries of scripts/page-goto.cjs: a retry that worked must still show.
+          for (const line of output.split('\n')) if (line.startsWith('page-goto:')) console.log(`    ${line}`);
+        }
         else {
           console.log(`[${options.label} ${pad(index + 1, width)}/${total}] ${timedOut ? 'TIMEOUT' : 'FAIL'}   ${name} (${seconds(ms)}s)  [exit ${code}${signal ? `, ${signal}` : ''}]`);
           console.log(output.replace(/\n$/, '').split('\n').map(line => `    ${line}`).join('\n'));

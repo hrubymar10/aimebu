@@ -2,6 +2,7 @@
 // its key whole, the list of harnesses is a column, and a select cut by its column says so with an ellipsis. The sections' own markup is what their pages draw
 // (their tests check the class names); this checks what the styles do with it. web/ is served as is; no Go server. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -39,7 +40,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     await page.setViewport({ width: 390, height: 844 });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(sections => {
       const dialog = document.querySelector('#settings-dialog');
       dialog.setAttribute('open', ''); dialog.dataset.view = 'section';

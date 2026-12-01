@@ -1,6 +1,7 @@
 // The whole app with the network down. Work nobody waits for (the agents refresh on its timer) must not leave an unhandled rejection, and is done again
 // when the event stream is live; a room a person clicks while the link is down says so in words instead of failing silently; a refusal the server
 // gives (a real error) is not swallowed. A scratch server and a real page: only the network is cut, through the browser's own offline mode.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -20,7 +21,7 @@ const { scratch, OWNER } = require('./scratch-server.cjs');
       window.fetch = (input, options) => { window.__fetches.push(new URL(typeof input === 'string' ? input : input.url, location.href).pathname); return fetchNow(input, options); };
       window.addEventListener('unhandledrejection', event => { const reason = event.reason; window.__rejections.push(`${reason && reason.name}: ${reason && reason.message}`); });
     });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());

@@ -1,6 +1,7 @@
 // First-project onboarding against a scratch server: the owner's first sign-in lands on "Create your first project", then the harness step
 // (no harness yet), skipping it, the last step, and the harness step offered alone when a project exists and no harness does. `AUTH_BINARY`
 // shares a built binary.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,7 +13,7 @@ const shown = page => page.evaluate(() => ({ root: !document.querySelector('#onb
 const prefs = async owner => ((await owner('/api/me/preferences')).body || {}).preferences || (await owner('/api/me/preferences')).body || {};
 
 async function signInAndEnter(page, origin) {
-  await page.goto(origin);
+  await gotoPage(page, origin);
   await page.waitForSelector('#login-view:not([hidden])');
   await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
   await page.$eval('#login-form', form => form.requestSubmit());

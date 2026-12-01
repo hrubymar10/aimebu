@@ -2,6 +2,7 @@
 // role defaults, the role order and pick mode, the sync with Settings → Roles, the stale-save refusal and the phone width; and, with
 // SHOTS_DIR set, a screenshot on a desktop and a phone viewport. `make test-ui` runs the smoke; this file runs on its own too:
 //   SHOTS_DIR=/some/dir node scripts/harness-settings.cjs
+const { gotoPage, PAGE_DEFAULT_TIMEOUT_MS } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -39,7 +40,7 @@ for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED
   try {
     supervisor = spawn(binary, ['supervisor'], { env: { ...env, AIMEBU_URL: origin }, stdio: ['ignore', 'ignore', 'ignore'] });
     browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
-    page = await browser.newPage(); page.setDefaultTimeout(60000);
+    page = await browser.newPage(); page.setDefaultTimeout(PAGE_DEFAULT_TIMEOUT_MS);
     await page.evaluateOnNewDocument(() => { try { Object.defineProperty(Notification, 'permission', { configurable: true, get: () => 'denied' }); localStorage.setItem('aimebu2.composer.formatting', 'off'); } catch { /* not available */ } });
     await page.setViewport({ width: 1280, height: 900 });
     page.on('response', response => {
@@ -49,7 +50,7 @@ for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED
     });
     page.on('pageerror', error => pageErrors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
-    await page.goto(origin);
+    await gotoPage(page, origin);
     // Seed through the API as the owner: three harnesses with models, and role defaults on two roles.
     const seed = await page.evaluate(async () => {
       const json = { 'Content-Type': 'application/json' };
@@ -89,7 +90,7 @@ for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED
     assert.equal(await putRole('worker', [{ launcher_id: seed.codex.id, model: 'gpt-6-sol' }, { launcher_id: seed.claude.id, model: 'sonnet' }]), 200);
     assert.equal(await putRole('reviewer', [{ launcher_id: seed.claude.id, model: 'opus' }], 'randomly'), 200);
     // B is opened once through its address; the browser keeps the choice for the reloads below.
-    await page.goto(origin);
+    await gotoPage(page, origin);
     await page.waitForSelector('#app-view:not([hidden]):not([aria-busy]), #welcome-view', { timeout: 90000 });
     if (await page.$('#welcome-view')) { await page.$eval('#welcome-view', view => view.click()); await page.waitForSelector('#welcome-continue:not([hidden])'); await page.click('#welcome-continue'); }
     await page.waitForSelector('#app-view:not([hidden]):not([aria-busy])', { timeout: 90000 });

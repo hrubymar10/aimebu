@@ -5,6 +5,7 @@
 //   LATENCY_MS=50 CPU_RATE=4 change the emulation.
 // Chrome DevTools Protocol: 4x CPU slowdown and 50 ms of latency on every request by default, so the difference between the sizes is not lost in the noise.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -36,10 +37,10 @@ async function main() {
     for (const size of sizes) {
       const page = await server.open({ width: 1280, height: 900, context: await server.context() }); // a fresh browser context: signed out, empty caches
       await page.evaluateOnNewDocument(size => { window.__openPageSize = size; }, size);
-      await page.goto(server.origin);
+      await gotoPage(page, server.origin);
       await page.waitForSelector('#login-view:not([hidden])');
       await server.signIn(page);
-      await page.goto(server.origin);
+      await gotoPage(page, server.origin);
       await page.waitForFunction(() => document.querySelector('#welcome-continue') || !document.querySelector('#app-view').hidden);
       if (await page.$('#welcome-continue')) { await page.waitForSelector('#welcome-continue:not([inert])'); await page.click('#welcome-continue'); }
       await page.waitForSelector('#app-view:not([hidden])');

@@ -2,6 +2,7 @@
 // (v1's orange in the dark theme, its blue in the light one), a primary button and Send are v1's green, a plain button is the tertiary-filled outlined one, the read-receipt avatars take the cyan outline, and what
 // v2 added (the top-bar badge, the composer's emoji and format buttons, the health chip) is set in that palette and stays readable (4.5:1).
 // `AUTH_BINARY` shares a built binary.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const { scratch, OWNER } = require('./scratch-server.cjs');
 
@@ -9,7 +10,7 @@ async function main() {
   const server = await scratch();
   try {
     const page = await server.open({ width: 1280, height: 900, context: await server.context() });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());

@@ -1,6 +1,7 @@
 // Settings in the real app on a scratch server: the sections are drawn when they are selected and taken out of the page when the dialog closes, so
 // a closed Settings leaves the page as it was before the first open, however often and through however many sections it was opened. A section
 // holding unsaved edits (typed text in General's message window or in Usages, or a form that reports it) keeps its page. Part of `make test-ui`.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const { scratch, OWNER } = require('./scratch-server.cjs');
 
@@ -10,7 +11,7 @@ async function main() {
   const server = await scratch({ env: { AIMEBU_EMBEDDED_SUPERVISOR: '1' } });
   try {
     const page = await server.open({ width: 1280, height: 900, context: await server.context() });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());

@@ -1,5 +1,6 @@
 // The v1 import wizard against a scratch server whose config dir holds a small v1 backup (scripts/v1-fixture.cjs): sign in, walk all seven steps,
 // reload on the summary (it must run the dry run again, not sit on "Checking…"), import, and check what came across. `AUTH_BINARY` shares a binary.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,7 +11,7 @@ const DIALOG = '.import-v1-dialog';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function signIn(page, origin) {
-  await page.goto(origin);
+  await gotoPage(page, origin);
   await page.waitForFunction(() => document.querySelector('#welcome-continue') || document.querySelector('#login-view:not([hidden])') || document.querySelector(".import-v1-dialog[open]"));
   if (await page.$('#login-view:not([hidden])')) {
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);

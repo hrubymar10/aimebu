@@ -3,6 +3,7 @@
 //   node scripts/perf-sidebar-paint.cjs [runs]        (default 7)
 // first = the first row or placeholder of the list is in the page; rooms = the first project drawn with its own rooms; complete = every project shows its own rooms (no placeholder left).
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -25,7 +26,7 @@ async function main() {
     }
     const context = await server.context();
     const page = await server.open({ width: 1280, height: 900, context });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await server.signIn(page);
     await page.evaluateOnNewDocument(() => {
@@ -42,7 +43,7 @@ async function main() {
       new MutationObserver(look).observe(document, { childList: true, subtree: true });
     });
     // The owner's first sign-in shows the welcome once: dismiss it before anything is timed.
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#welcome-continue');
     await page.waitForSelector('#welcome-continue:not([inert])'); await page.click('#welcome-continue');
     await page.waitForFunction(() => document.querySelectorAll('#projects > .room-group').length > 0);
@@ -51,7 +52,7 @@ async function main() {
     await client.send('Network.emulateNetworkConditions', { offline: false, latency: LATENCY_MS, downloadThroughput: -1, uploadThroughput: -1 });
     const results = [];
     for (let run = -1; run < runs; run++) { // the first load warms the cache and is not counted
-      await page.goto(server.origin, { waitUntil: 'load' });
+      await gotoPage(page, server.origin, { waitUntil: 'load' });
       await page.waitForFunction(() => window.__paint.complete > 0, { timeout: 60000 }).catch(async error => { throw new Error(`${error.message}\n${JSON.stringify(await page.evaluate(() => ({ paint: window.__paint, welcome: !!document.querySelector('#welcome-continue'), app: document.querySelector('#app-view')?.hidden, rows: document.querySelectorAll('#projects > .room-group').length, text: document.body.innerText.slice(0, 200) })))}`); });
       const paint = await page.evaluate(() => ({ ...window.__paint, rows: document.querySelectorAll('#projects > .room-group').length }));
       if (run >= 0) results.push(paint);

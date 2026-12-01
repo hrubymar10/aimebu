@@ -2,6 +2,7 @@
 // project, a server and its supervisor, a Chromium with two signed-out browser contexts (`first`, `second`) and the helpers that drive them. A script
 // calls start() and gets everything it needs in one object, and close() when it is done. Each process has its own ports and its own temporary directory,
 // so any number of parts can run side by side.
+const { gotoPage, PAGE_DEFAULT_TIMEOUT_MS } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -143,7 +144,7 @@ async function start() {
     const createBrowserContext = browser.createBrowserContext.bind(browser);
     browser.createBrowserContext = async (...args) => { const context = await createBrowserContext(...args); const newPage = context.newPage.bind(context); context.newPage = async (...pageArgs) => prepare(await newPage(...pageArgs)); return context; };
     // Puppeteer's 30 s default is tight when other runs share the machine; a real failure still fails, just later.
-    browser.on('targetcreated', async target => { try { (await target.page())?.setDefaultTimeout(60000); } catch {} });
+    browser.on('targetcreated', async target => { try { (await target.page())?.setDefaultTimeout(PAGE_DEFAULT_TIMEOUT_MS); } catch {} });
     const a = await browser.createBrowserContext(), b = await browser.createBrowserContext();
     const first = await a.newPage(), second = await b.newPage();
     // Room settings and the agent card move while their content loads, so a pointer click can land where the button was a
@@ -235,7 +236,7 @@ async function start() {
       await page.evaluate(install).catch(() => {});
     }
     await answerDialogs(first, text => (text.includes('New task room under') ? { accept: true, values: { title: 'Nested task' } } : text.includes('Go to message') ? { accept: true, values: { value: jumpSeq } } : text.includes('Base branch or ref') ? { accept: true, values: { value: '' } } : { accept: true, values: { title: 'Nested task', value: 'Nested task' } }));
-    async function login(page, url = origin) { await page.goto(url); await page.locator('#login-form [name=login]').fill('owner'); await page.locator('#login-form [name=password]').fill('test-password-123'); await page.locator('#login-form button').click();
+    async function login(page, url = origin) { await gotoPage(page, url); await page.locator('#login-form [name=login]').fill('owner'); await page.locator('#login-form [name=password]').fill('test-password-123'); await page.locator('#login-form button').click();
       // A database nobody has signed in to yet shows the owner the welcome first (the servers other than the main one start that way): skip it.
       await page.waitForSelector('#welcome-view, #app-view:not([hidden]):not([aria-busy])', { timeout: APP_READY_TIMEOUT });
       if (await page.$('#welcome-view')) { await page.$eval('#welcome-view', view => view.click()); await page.waitForSelector('#welcome-continue:not([hidden])'); await page.click('#welcome-continue'); }
@@ -322,7 +323,7 @@ async function start() {
     const skipHarnessOffer = async (base, loginName = 'owner', password = 'test-password-123') => {
       const context = await browser.createBrowserContext(); const page = await context.newPage();
       try {
-        await page.goto(base);
+        await gotoPage(page, base);
         assert.deepEqual(await page.evaluate(async (login, secret) => {
           const signedIn = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, password: secret }) });
           const { csrf_token } = await signedIn.json();

@@ -2,6 +2,7 @@
 // (what happened, which agent, which room, how long ago) with the detail behind a click or Enter, a start/stop/pause is one row naming who did it, and the bell's
 // badge counts only what is shown. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -43,7 +44,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     await page.setViewport({ width: 1100, height: 800 });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
     await page.evaluate(async history => {
       window.__urls = [];

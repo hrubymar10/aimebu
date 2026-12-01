@@ -2,6 +2,7 @@
 // that guards its closing, a drag that starts inside and ends outside, and a dialog that is not modal. web/ is served as is; no Go server.
 // Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -39,7 +40,7 @@ async function main() {
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   try {
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.waitForFunction(() => window.__ready);
     const open = id => page.evaluate(id => { const dialog = document.querySelector(id); dialog.showModal(); }, id);
     const isOpen = id => page.evaluate(id => document.querySelector(id).open, id);

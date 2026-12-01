@@ -1,6 +1,7 @@
 // A session that is gone (revoked, expired, the database replaced under an open tab): the first 401 on a call made while signed in sends the page to
 // sign-in, as signing out does; nothing polls after that, and the rejection that reaches a caller nobody waits for is not an unhandled error.
 // Against a scratch server: the page's cookie is dropped, so the server answers 401 from then on. `AUTH_BINARY` shares a built binary.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const { scratch, OWNER, MODULES } = require('./scratch-server.cjs');
 
@@ -13,7 +14,7 @@ async function main() {
     await page.evaluateOnNewDocument(() => { globalThis.__backgroundTickMs = 300; }); // the 30 s polling tick, shortened
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     let apiCalls = []; page.on('request', request => { const path = new URL(request.url()).pathname; if (path.startsWith('/api/')) apiCalls.push(`${request.method()} ${path}`); });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());

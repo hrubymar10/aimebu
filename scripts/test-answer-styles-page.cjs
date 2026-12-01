@@ -1,5 +1,6 @@
 // Render the four question states in Chromium, check the answered receipt's shape against the unanswered buttons in four themes (ANSWER_SHOTS_DIR keeps screenshots).
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -27,7 +28,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     await page.setViewport({ width: 1000, height: 700 });
-    await page.goto(`http://127.0.0.1:${server.address().port}/fixture.html`);
+    await gotoPage(page, `http://127.0.0.1:${server.address().port}/fixture.html`);
     await page.evaluate(async () => {
       document.querySelector('#boot-view').style.display = 'none';
       document.querySelector('#app-view').style.display = 'none';

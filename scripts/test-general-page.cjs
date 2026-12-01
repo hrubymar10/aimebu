@@ -2,6 +2,7 @@
 // choosing writes (the page, the browser's storage, the server) and the order of answers, which the test chooses by holding requests.
 // web/ is served as is with its import map; no Go server. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -34,7 +35,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-    await page.goto(`${origin}/fixture.html${query}`);
+    await gotoPage(page, `${origin}/fixture.html${query}`);
     await page.evaluate(async (stored, auto, rights) => {
       localStorage.clear();
       for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);

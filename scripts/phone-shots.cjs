@@ -2,6 +2,7 @@
 // `make test-ui` (it reports, it asserts nothing).
 //   node scripts/phone-shots.cjs <out-dir> [only-substring]
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -58,13 +59,13 @@ async function main() {
       const page = await server.open({ width: size[0], height: size[1], context, reduced: true });
       await page.setViewport({ width: size[0], height: size[1], isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       // sign-in
-      await page.goto(server.origin);
+      await gotoPage(page, server.origin);
       await page.waitForSelector('#login-view:not([hidden])');
       await frame(page, '01-signin', size, theme);
       const session = (await server.signIn(page)).body;
       await server.api(page, '/api/me/preferences', { method: 'PUT', body: { preferences: { theme } } }); // the theme is a saved preference of the account
       await page.evaluate((id, theme) => { localStorage.setItem('aimebu2.ui.last-user', id); localStorage.setItem('aimebu2.ui.theme.' + id, theme); }, session.user_id, theme);
-      await page.goto(server.origin);
+      await gotoPage(page, server.origin);
       await page.waitForFunction(() => document.querySelector('#welcome-continue') || !document.querySelector('#app-view').hidden, { timeout: 30000 });
       if (await page.$('#welcome-continue')) { await frame(page, '02-welcome', size, theme); await page.waitForSelector('#welcome-continue:not([inert])'); await page.click('#welcome-continue'); }
       // The first-run steps in front of the app (set up a harness, ...) are screens too; each is skipped in turn.

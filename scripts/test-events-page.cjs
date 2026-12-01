@@ -1,6 +1,7 @@
 // The browser's event stream (web/js/events.js) and the update bar (web/js/pages/banners/), against a fake socket in a page of a scratch server:
 // a socket that goes quiet is replaced when the server promised heartbeats, one that never promised any is left alone, a page woken after a long
 // sleep checks its socket at once, and a reconnect to a different build asks for a reload. Part of `make test-ui`.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -12,7 +13,7 @@ async function main() {
   const server = await scratch({ env: MODULES });
   try {
     const page = await server.open({ width: 1000, height: 700, context: await server.context() });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     const result = await page.evaluate(async () => {
       const { EventStream } = await import('/js/events.js');
       const { UpdateBar, reloadIsSafe } = await import('/js/pages/banners/page.js');
@@ -201,7 +202,7 @@ async function main() {
     {
       const app = await server.open({ width: 1280, height: 900, context: await server.context() });
       await app.evaluateOnNewDocument(() => { window.__exposeChat = true; try { localStorage.setItem('aimebu2.composer.formatting', 'on'); } catch { /* storage off */ } });
-      await app.goto(server.origin);
+      await gotoPage(app, server.origin);
       await app.waitForSelector('#login-view:not([hidden])');
       await app.type('#login-form [name=login]', OWNER.login); await app.type('#login-form [name=password]', OWNER.password);
       await app.$eval('#login-form', form => form.requestSubmit());
@@ -257,7 +258,7 @@ async function main() {
     // A sign-in from an address that is not a valid escape sequence (#%E0) opens the app like any other: the address names no room.
     {
       const bad = await server.open({ width: 1000, height: 700, context: await server.context() });
-      await bad.goto(`${server.origin}/#%E0`);
+      await gotoPage(bad, `${server.origin}/#%E0`);
       await bad.waitForSelector('#login-view:not([hidden])');
       await bad.type('#login-form [name=login]', OWNER.login); await bad.type('#login-form [name=password]', OWNER.password);
       await bad.$eval('#login-form', form => form.requestSubmit());

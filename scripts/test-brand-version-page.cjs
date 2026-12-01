@@ -2,6 +2,7 @@
 // remembered in localStorage across a reload; at the widths where the version always shows (a desktop window, a touch tablet from 744px up) the button
 // is disabled and the version is plain. The bar keeps its height and does not spill at any of the widths. `AUTH_BINARY` shares a built binary.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const { scratch, OWNER, MODULES } = require('./scratch-server.cjs');
 
@@ -11,7 +12,7 @@ async function main() {
   const server = await scratch({ env: MODULES });
   try {
     const page = await server.open({ width: 390, height: 844, context: await server.context() });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());
@@ -109,9 +110,9 @@ async function main() {
     // A separate context: isMobile and hasTouch stay on in this page's emulation for the phone and tablet widths above, and a touch window keeps the 53px
     // bar (the desktop 43px rule needs a window that is not a touch screen). The 1280px width check above still covers the toggle being off there.
     const desktop = await server.open({ width: 1280, height: 900, context: await server.context() });
-    await desktop.goto(server.origin);
+    await gotoPage(desktop, server.origin);
     await server.signIn(desktop); // a fresh context has no session: sign in through the API in this context
-    await desktop.goto(server.origin);
+    await gotoPage(desktop, server.origin);
     await desktop.waitForSelector(APP);
     await desktop.waitForSelector('#app-view:not([hidden]):not([aria-busy])', { timeout: 90000 });
     await desktop.waitForFunction(() => !document.querySelector('#build-version').textContent.match(/^v2$/), { timeout: 15000 }).catch(() => {});

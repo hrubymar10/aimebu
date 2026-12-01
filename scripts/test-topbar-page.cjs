@@ -1,6 +1,7 @@
 // The top bar's overflow menu against a scratch server: on a narrow screen the Events, Health, Memory and Sign out buttons are offered in a
 // "more" menu whose items forward to the real buttons. Opening, focus, the arrow keys, Escape, a click outside, forwarding, the health mark,
 // hidden and badge mirroring, and signing out through it. `AUTH_BINARY` shares a built binary.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const { scratch, OWNER, MODULES } = require('./scratch-server.cjs');
 
@@ -12,7 +13,7 @@ async function main() {
   const server = await scratch({ env: MODULES });
   try {
     const page = await server.open({ width: 390, height: 844, context: await server.context() });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());

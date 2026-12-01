@@ -1,5 +1,6 @@
 // Sign-in and the invitation card against a scratch server: the sign-in form, the card a link opens (a new account, a password reset, a link
 // that is no good), the way between the two, the dialog a signed-in person gets for a link, and sign-out. `AUTH_BINARY` shares a built binary.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -23,7 +24,7 @@ async function main() {
     const project = await owner('/api/projects', { method: 'POST', body: { name: 'Signin Project', folder } });
     assert.equal(project.status, 201, `project: ${JSON.stringify(project)}`);
     const projectID = project.body.id || project.body.project?.id;
-    const signedOut = async () => { const page = await server.open({ context: await server.context() }); await page.goto(origin); return page; };
+    const signedOut = async () => { const page = await server.open({ context: await server.context() }); await gotoPage(page, origin); return page; };
     const loginPosts = page => { const posts = []; page.on('request', request => { if (request.method() === 'POST' && /\/api\/login$/.test(request.url())) posts.push(request.postData()); }); return posts; };
     const state = page => page.evaluate(() => ({
       login: !document.querySelector('#login-view').hidden, app: !document.querySelector('#app-view').hidden, boot: !document.querySelector('#boot-view').hidden,
@@ -144,7 +145,7 @@ async function main() {
       const invite = await owner('/api/invites', { method: 'POST', body: { project_id: projectID, role: 'operator' } });
       assert.equal(invite.status, 201, JSON.stringify(invite));
       const page = await server.open({ context: await server.context() });
-      await page.goto(`${origin}/#invite=${encodeURIComponent(invite.body.token)}`);
+      await gotoPage(page, `${origin}/#invite=${encodeURIComponent(invite.body.token)}`);
       await page.waitForSelector('.invite-entry:not([hidden])');
       const card = await page.evaluate(() => ({ lead: document.querySelector('.invite-lead').textContent, submit: document.querySelector('.invite-entry button[type=submit]').textContent, switch: document.querySelector('.invite-switch').textContent, switchHidden: document.querySelector('.invite-switch').hidden, form: document.querySelector('#login-form').hidden, label: document.querySelector('.invite-login').firstChild.textContent, readOnly: document.querySelector('.invite-entry [name=login]').readOnly }));
       assert.deepEqual(card, { lead: 'You are invited to Signin Project as an operator. Choose a login and a password to create your account.', submit: 'Create account and sign in', switch: 'I already have an account', switchHidden: false, form: true, label: 'Login', readOnly: false });
@@ -166,7 +167,7 @@ async function main() {
       const reset = await owner('/api/invites', { method: 'POST', body: { kind: 'reset', target_user_id: target.id } });
       assert.equal(reset.status, 201, JSON.stringify(reset));
       const again = await server.open({ context: await server.context() });
-      await again.goto(`${origin}/#invite=${encodeURIComponent(reset.body.token)}`);
+      await gotoPage(again, `${origin}/#invite=${encodeURIComponent(reset.body.token)}`);
       await again.waitForSelector('.invite-entry:not([hidden])');
       const resetCard = await again.evaluate(() => ({ lead: document.querySelector('.invite-lead').textContent, submit: document.querySelector('.invite-entry button[type=submit]').textContent, switchHidden: document.querySelector('.invite-switch').hidden, label: document.querySelector('.invite-login').firstChild.textContent, login: document.querySelector('.invite-entry [name=login]').value, readOnly: document.querySelector('.invite-entry [name=login]').readOnly }));
       assert.deepEqual(resetCard, { lead: 'Choose a new password for newcomer.', submit: 'Set password and sign in', switchHidden: true, label: 'Account', login: 'newcomer', readOnly: true });
@@ -180,7 +181,7 @@ async function main() {
     // a link that is no good, and the way back to sign-in
     {
       const page = await server.open({ context: await server.context() });
-      await page.goto(`${origin}/#invite=not-a-real-token`);
+      await gotoPage(page, `${origin}/#invite=not-a-real-token`);
       await page.waitForSelector('.invite-entry:not([hidden])');
       const bad = await page.evaluate(() => ({ lead: document.querySelector('.invite-lead').textContent, labels: [...document.querySelectorAll('.invite-entry label')].every(label => label.hidden), submit: document.querySelector('.invite-entry button[type=submit]').hidden, switch: document.querySelector('.invite-switch').textContent }));
       assert.deepEqual(bad, { lead: 'This invitation is not valid: it was already used, it expired, or the person who made it can no longer invite.', labels: true, submit: true, switch: 'Sign in' });
@@ -195,7 +196,7 @@ async function main() {
       const second = await owner('/api/projects', { method: 'POST', body: { name: 'Other Project', folder: other } });
       const invite = await owner('/api/invites', { method: 'POST', body: { project_id: second.body.id || second.body.project?.id, role: 'viewer' } });
       const page = await server.open({ context: await server.context() });
-      await page.goto(`${origin}/#invite=${encodeURIComponent(invite.body.token)}`);
+      await gotoPage(page, `${origin}/#invite=${encodeURIComponent(invite.body.token)}`);
       await page.waitForSelector('.invite-entry:not([hidden])');
       await page.click('.invite-switch');
       assert.deepEqual(await page.evaluate(() => [document.querySelector('.invite-entry').hidden, document.querySelector('#login-form').hidden, document.querySelector('.invite-back').hidden]), [true, false, false], 'the card gives way to sign-in, with a way back');
@@ -247,7 +248,7 @@ async function main() {
       await page.close();
       const invite = await owner('/api/invites', { method: 'POST', body: { project_id: projectID, role: 'viewer' } });
       const card = await server.open({ context: await server.context() });
-      await card.goto(`${origin}/#invite=${encodeURIComponent(invite.body.token)}`);
+      await gotoPage(card, `${origin}/#invite=${encodeURIComponent(invite.body.token)}`);
       await card.waitForSelector('.invite-entry:not([hidden])');
       const redeems = redeemsOf(card);
       await card.type('.invite-entry [name=login]', 'twice'); await card.type('.invite-entry [name=password]', 'a-long-password-3');

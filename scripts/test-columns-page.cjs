@@ -2,6 +2,7 @@
 // dragging, the clamps (each column's range and the room the chat keeps), the keyboard, persistence across a reload, a double click that resets, the
 // handles' absence on a phone and beside a collapsed column, and a window that shrinks under a wide column. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -32,7 +33,7 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     await page.setViewport({ width, height });
     if (fresh) await page.evaluateOnNewDocument(() => { if (!sessionStorage.getItem('kept')) { try { localStorage.clear(); } catch {} sessionStorage.setItem('kept', '1'); } });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(async hold => {
       document.querySelector('#app-view').hidden = false;
       for (const view of ['#boot-view', '#login-view', '#onboarding-view', '#welcome-view']) { const node = document.querySelector(view); if (node) node.hidden = true; }

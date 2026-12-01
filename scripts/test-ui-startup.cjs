@@ -1,4 +1,5 @@
 // The smoke's start-up and v1-import-offer checks: a dropped event stream and a replaced server, a held or stalled start, a refused or late import status, a closed import. Each one drives a browser context of its own against the server, so it needs only a signed-in owner.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -15,7 +16,7 @@ async function main() {
     await login(first);
     const replayContext = await browser.createBrowserContext();
     const replayPage = await replayContext.newPage(); await replayPage.setViewport({ width: 1280, height: 800 });
-    await replayPage.goto(origin);
+    await gotoPage(replayPage, origin);
     const replayRetry = await replayPage.evaluate(async () => {
       const { EventStream } = await import('/js/events.js');
       const original = window.WebSocket;
@@ -67,7 +68,7 @@ async function main() {
         ? new Promise(resolve => { window.__releaseImportCheck = () => originalFetch(input, options).then(resolve); })
         : originalFetch(input, options);
     });
-    await startupPage.goto(origin);
+    await gotoPage(startupPage, origin);
     await startupPage.locator('#login-form [name=login]').fill('owner');
     await startupPage.locator('#login-form [name=password]').fill('test-password-123');
     await startupPage.click('#login-form button');
@@ -96,7 +97,7 @@ async function main() {
       window.fetch = (input, options) => String(input) === '/api/import-v1/status'
         ? new Promise(() => {}) : originalFetch(input, options);
     });
-    await stalledPage.goto(origin);
+    await gotoPage(stalledPage, origin);
     await stalledPage.locator('#login-form [name=login]').fill('owner');
     await stalledPage.locator('#login-form [name=password]').fill('test-password-123');
     await domClick(stalledPage, '#login-form button');
@@ -123,7 +124,7 @@ async function main() {
         return originalFetch(input, options);
       };
     });
-    await slowPage.goto(origin);
+    await gotoPage(slowPage, origin);
     await slowPage.locator('#login-form [name=login]').fill('owner');
     await slowPage.locator('#login-form [name=password]').fill('test-password-123');
     await domClick(slowPage, '#login-form button');
@@ -142,7 +143,7 @@ async function main() {
         ? Promise.resolve(new Response(JSON.stringify({ message: 'Session expired' }), { status: 401, headers: { 'Content-Type': 'application/json' } }))
         : originalFetch(input, options);
     });
-    await deniedPage.goto(origin);
+    await gotoPage(deniedPage, origin);
     await deniedPage.locator('#login-form [name=login]').fill('owner');
     await deniedPage.locator('#login-form [name=password]').fill('test-password-123');
     await deniedPage.click('#login-form button');
@@ -159,7 +160,7 @@ async function main() {
         ? new Promise(resolve => { window.__releaseStuckSnapshot = () => originalFetch(input, options).then(resolve); })
         : originalFetch(input, options);
     });
-    await preStreamPage.goto(origin);
+    await gotoPage(preStreamPage, origin);
     await preStreamPage.locator('#login-form [name=login]').fill('owner');
     await preStreamPage.locator('#login-form [name=password]').fill('test-password-123');
     await domClick(preStreamPage, '#login-form button');
@@ -180,7 +181,7 @@ async function main() {
         ? new Promise((resolve, reject) => { window.__failStuckSnapshot = () => reject(new Error('held snapshot failed')); })
         : originalFetch(input, options);
     });
-    await failedPreStreamPage.goto(origin);
+    await gotoPage(failedPreStreamPage, origin);
     await failedPreStreamPage.locator('#login-form [name=login]').fill('owner');
     await failedPreStreamPage.locator('#login-form [name=password]').fill('test-password-123');
     await domClick(failedPreStreamPage, '#login-form button');
@@ -204,7 +205,7 @@ async function main() {
         return originalFetch(input, options);
       };
     });
-    await latePage.goto(origin);
+    await gotoPage(latePage, origin);
     await latePage.locator('#login-form [name=login]').fill('owner');
     await latePage.locator('#login-form [name=password]').fill('test-password-123');
     await domClick(latePage, '#login-form button');

@@ -1,6 +1,7 @@
 // The emoji picker in the real app, on a scratch server: it is one shared, virtual grid. Opening it draws a screenful of cells (not the 1,900 of the
 // database), every emoji is still reachable by scrolling, the tabs and the search, the keyboard walks across rows that are not drawn yet, it opens
 // beside its button inside the viewport, and opening and closing it again and again leaves no cells behind. Part of `make test-ui`.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -12,7 +13,7 @@ async function main() {
   const server = await scratch();
   try {
     const page = await server.open({ width: 1280, height: 900, context: await server.context() });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());

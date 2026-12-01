@@ -1,6 +1,7 @@
 // Settings navigation in the real app on a scratch server: every level has its own address (#settings/<section>/<category>[/<sub>]), the browser's Back and
 // Forward walk the levels, a link opens Settings where it points (and closing it never leaves the app), a phone stacks the levels with a back arrow, and the room
 // the person was in comes back in the address when Settings closes (a fresh server has no room, so that address is empty). Part of `make test-ui`.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const { scratch, OWNER } = require('./scratch-server.cjs');
 
@@ -9,7 +10,7 @@ async function main() {
   try {
     const context = await server.context();
     const page = await server.open({ width: 1280, height: 900, context });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());
@@ -73,7 +74,7 @@ async function main() {
     // A link opens Settings where it points, with no room entry behind it, and closing it does not leave the app: the entry becomes the room's.
     {
       const linked = await server.open({ width: 1280, height: 900, context });
-      await linked.goto(`${server.origin}/#settings/agents/prompts`);
+      await gotoPage(linked, `${server.origin}/#settings/agents/prompts`);
       await linked.waitForSelector('#app-view:not([hidden])');
       await linked.waitForFunction(() => document.querySelector('#settings-dialog').open);
       await settle(linked);
@@ -91,7 +92,7 @@ async function main() {
     // A link that names nothing real opens at the nearest level that exists; one for a room is not Settings.
     {
       const odd = await server.open({ width: 1280, height: 900, context });
-      await odd.goto(`${server.origin}/#settings/server/roles`);
+      await gotoPage(odd, `${server.origin}/#settings/server/roles`);
       await odd.waitForFunction(() => document.querySelector('#settings-dialog').open);
       await settle(odd);
       assert.deepEqual([(await state(odd)).category, (await state(odd)).view], ['users', 'list'], 'a category under the wrong section opens the section (its first category on a wide screen)');

@@ -1,6 +1,7 @@
 // Quick reactions and the picker's two leading sections in the real app, on a scratch server: the toolbar's three emoji (defaults, one click reacts, the next removes,
 // tooltip and name), Settings -> Chat choosing them with the picker (kept on the server), the picker's section order (Frequently used is hidden while empty, then
 // Getting work done in its fixed order, then the categories, the two new tabs with an SVG icon) and the phone menu. Part of `make test-ui`.
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -12,7 +13,7 @@ async function main() {
   const server = await scratch();
   try {
     const page = await server.open({ width: 1280, height: 900, context: await server.context() });
-    await page.goto(server.origin);
+    await gotoPage(page, server.origin);
     await page.waitForSelector('#login-view:not([hidden])');
     await page.type('#login-form [name=login]', OWNER.login); await page.type('#login-form [name=password]', OWNER.password);
     await page.$eval('#login-form', form => form.requestSubmit());
@@ -95,7 +96,7 @@ async function main() {
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelector('#pref-quick-reaction-1')?.textContent === '🚀');
     assert.deepEqual((await call('/api/me/quick-reactions', 'GET')).body.emoji, ['🚀', '🆗', '👍']);
-    await page.goto(server.origin); await page.waitForSelector('#app-view:not([hidden])'); // a fresh address: Settings has one of its own, a reload would reopen it
+    await gotoPage(page, server.origin); await page.waitForSelector('#app-view:not([hidden])'); // a fresh address: Settings has one of its own, a reload would reopen it
     await page.waitForSelector(`[data-room-id="${home.id}"] .room-item-name`);
     await page.evaluate(id => document.querySelector(`[data-room-id="${id}"] .room-item-name`).click(), home.id);
     await page.waitForSelector(MSG); await page.mouse.move(2, 2); await page.hover(MSG);

@@ -2,6 +2,7 @@
 // answered by rule. web/ is served as is with its import map and markup, without app.js; no Go server. It runs unchanged against the page
 // that replaced the hand-written panel. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -50,7 +51,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
     await page.evaluate(async ({ module, owner, role }) => {
@@ -817,6 +818,7 @@ async function main() {
     await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
     await page.$eval('[data-agent-id=a1] .agent-logs', node => node.click());
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation'), 200, { text: '2026-11-23T10:00:00Z assistant x\n', truncated: false }); await settle(page);
+    await page.waitForSelector('#agent-log-dialog .agent-log-head'); // the dialog's head is drawn after the answer settles; under load the measure ran before it
     const box = await page.$eval('#agent-log-dialog', node => { const rect = node.getBoundingClientRect(), head = node.querySelector('.agent-log-head'); const tops = new Set([...head.querySelectorAll('input, button')].map(item => Math.round(item.getBoundingClientRect().top)));
       return { left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height), rows: tops.size, sideways: node.scrollWidth > node.clientWidth + 1 }; });
     assert.deepEqual([box.left, box.top, box.width, box.height, box.sideways], [0, 0, 390, 780, false], `full screen: ${JSON.stringify(box)}`);

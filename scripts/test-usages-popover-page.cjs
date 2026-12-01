@@ -2,6 +2,7 @@
 // reads the same limits and the refresh button is off for them with the reason as its tooltip, and an admin's read never asks for the switcher or the credential tokens
 // as a requirement (they are the owner's). web/ is served as is; no Go server. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -30,7 +31,7 @@ async function main() {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
-    await page.goto(`${origin}/fixture.html`);
+    await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(async owner => {
       const { MockUsagesSource } = await import('/js/usages-source.js');
       const { UsagesPopover } = await import('/js/usages-popover.js');

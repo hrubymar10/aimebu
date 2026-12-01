@@ -2,6 +2,7 @@
 // Chromium with every request held until the test answers it or answered by rule, and the event stream a socket that answers ready at once.
 // web/ is served as is with its import map and markup; app.js itself runs, against a mocked server. Part of `make test-ui`.
 'use strict';
+const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -100,7 +101,7 @@ async function main() {
     page.on('pageerror', error => errors.push(`pageerror: ${error.message}`));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(`console: ${message.text()}`); });
     await page.evaluateOnNewDocument(bootMocks, startupRules(extra), { lastRoom });
-    await page.goto(`${origin}/fixture.html${hash}`);
+    await gotoPage(page, `${origin}/fixture.html${hash}`);
     // The page is up when the startup status is gone (ready) and the app view is shown.
     await page.waitForFunction(() => !document.querySelector('#app-view').hidden && document.querySelector('#startup-status').hidden, { timeout: 20000 });
     return page;
