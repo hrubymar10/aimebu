@@ -13,6 +13,8 @@ export class InboxStore {
     this.openUsages = signal(null);
     // The usage snapshot a usage alert card draws its window from; `usageList` (set by the app) reads it, and it is read only while a usage alert is open.
     this.usages = signal(null);
+    // The id of the card a jump asked to highlight, or '' (the row reads it for its `message-flash` class).
+    this.flashID = signal('');
     this.usageList = null; this.usageSeq = 0;
     this.keys = new Map();
     this.requestSeq = 0;
@@ -133,6 +135,16 @@ export class InboxStore {
     if (!this.owns(generation)) { if (this.alive) this.bulkBusy.value = false; return; }
     this.bulkBusy.value = false;
     await this.refresh({ notify: false });
+  }
+
+  // Highlights one card for the flash animation's length; a repeat on the same card restarts the animation (a frame without the class first).
+  // Per call a timer of its own, the previous one left running: the second of two flashes within 1.5 s ends at the FIRST
+  // timer's deadline, as the hand-patched code did (app.js removed the class, forced a reflow, re-added it and set a
+  // timer that removed it, never clearing the previous one). The restart frame stays.
+  flash(id) {
+    if (this.flashID.peek() === id) { this.flashID.value = ''; requestAnimationFrame(() => { if (this.alive) this.flashID.value = id; }); }
+    else this.flashID.value = id;
+    setTimeout(() => { if (this.flashID.peek() === id) this.flashID.value = ''; }, 1500);
   }
 
   destroy() { this.alive = false; this.requestSeq++; this.generation++; }

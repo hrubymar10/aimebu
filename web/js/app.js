@@ -211,10 +211,7 @@ const agents = new AgentsPanel(createAgentSource(), async agent => {
   const item = inbox.items?.find(entry => entry.id === agent.recovery_inbox_id || (entry.agent_id === agent.id && entry.kind === 'recovery'));
   if (item) requestAnimationFrame(() => {
     if (generation !== sessionGeneration || inbox.view.hidden) return;
-    const card = document.querySelector(`[data-inbox-id="${CSS.escape(item.id)}"]`);
-    card?.scrollIntoView({ block: 'center' });
-    card?.classList.remove('message-flash');
-    if (card) { void card.offsetWidth; card.classList.add('message-flash'); setTimeout(() => card.classList.remove('message-flash'), 1500); }
+    inbox.focusItem(item.id);
   });
 }, cards => chat.setAgents(cards), async agent => {
   const generation = sessionGeneration;

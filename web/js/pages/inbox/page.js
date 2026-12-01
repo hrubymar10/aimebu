@@ -53,5 +53,11 @@ export class Inbox {
   setRoom(room) { this.activeRoom = room?.id; }
   setError(message) { this.store.setError(message); }
 
+  // Brings one card into view and flashes it (the recovery and health jumps): the scroll is the adapter's, the flash the store's signal the row reads.
+  focusItem(id) {
+    this.view.querySelector(`[data-inbox-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' });
+    this.store.flash(id);
+  }
+
   destroy() { this.unsubscribe?.(); this.stopCount(); this.store.destroy(); this.page.destroy(); }
 }

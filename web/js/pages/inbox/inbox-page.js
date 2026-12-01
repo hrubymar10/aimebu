@@ -56,7 +56,7 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   const head = html`${kind === 'delivery_failed' ? html`<small class="inbox-kind-error">${KIND_LABELS[kind]}</small>` : html`<small>${KIND_LABELS[kind] || kind}</small>`}
     ${(kind === 'recovery' || kind === 'delivery_failed') && closed && html`<small class="inbox-archived">${item.room_lifecycle === 'closing' ? 'Room is being archived' : 'In archived room'}</small>`}
     <${Raw} item=${item} pending=${pending} /><h3>${question.title}</h3>${question.body && html`<${QuestionBody} source=${question.body} />`}`;
-  const wrap = body => html`<article class="inbox-card" data-inbox-id=${item.id} data-rev=${String(item.rev)} data-question=${item.question || ''} data-room-lifecycle=${item.room_lifecycle || ''} data-pending=${pending ? 'true' : undefined}>${head}${body}</article>`;
+  const wrap = body => html`<article class=${['inbox-card', store.flashID.value === item.id ? 'message-flash' : ''].filter(Boolean).join(' ')} data-inbox-id=${item.id} data-rev=${String(item.rev)} data-question=${item.question || ''} data-room-lifecycle=${item.room_lifecycle || ''} data-pending=${pending ? 'true' : undefined}>${head}${body}</article>`;
   if (kind === 'usage_alert') {
     return wrap(html`${item.window && html`<${UsageChart} item=${item} store=${store} />`}${rights.owner && openUsages && button('Open Usages', () => openUsages(item), 'btn btn-primary')}<${IconButton} name="close" label="Dismiss usage alert" disabled=${pending} onClick=${() => store.dismiss(item)} />`);
   }
