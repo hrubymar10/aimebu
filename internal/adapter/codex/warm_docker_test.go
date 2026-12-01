@@ -175,7 +175,6 @@ func TestWarmDockerDeclinesHostTurnOverrides(t *testing.T) {
 		"developer_instructions":   `developer_instructions = "different instructions"`,
 		"instructions_file":        `instructions_file = "/tmp/extra.md"`,
 		"notify":                   `notify = ["echo", "turn"]`,
-		"otel":                     `[otel]` + "\nexporter = 'otlp-http'\n",
 		"hide_agent_reasoning":     `hide_agent_reasoning = true`,
 		"model_verbosity":          `model_verbosity = "high"`,
 		"web_search":               `web_search = "live"`,

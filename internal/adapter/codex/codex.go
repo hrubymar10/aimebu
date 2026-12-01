@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,6 +134,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	args := []string{"-C", visibleCheckout}
 	var agentKey []string
 	var forwardNames []string // the names a Docker launcher hands the harness by name, beside the key (none natively)
+	var otelEnv []string      // the host otel headers, for a container by name, never in the argument list
 	if a.variant() == "native" && spec.Mode == adapter.ModeNormal && spec.AgentTools != nil {
 		// The private config names the variable (env_vars), and the key itself is only in this process's environment.
 		agentKey = []string{adapter.AgentKeyEnv + "=" + spec.AgentTools.Key}
@@ -151,6 +153,26 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		if !spec.IsolateUserMCP {
 			for _, override := range userDockerOverrides() {
 				args = append(args, "-c", override)
+			}
+		}
+		// The person's own telemetry: --ignore-user-config would drop it, so
+		// the [otel] table is rebuilt as overrides, with loopback endpoints
+		// rewritten to the address the container reaches the host on and the
+		// header values in an environment variable instead of the argument
+		// list. A table that cannot be carried whole is carried not at all:
+		// a partial one could point telemetry at the wrong place.
+		if table, ok := a.otelForTurn(spec); ok {
+			otelArgs, otelHeaders, err := otelDockerCodexArgs(table)
+			if err != nil {
+				log.Printf("codex: the [otel] table of the host config is not carried: %v", err)
+			} else {
+				args = append(args, otelArgs...)
+				for variable, value := range otelHeaders {
+					forwardNames = append(forwardNames, variable)
+					otelEnv = append(otelEnv, variable+"="+value)
+				}
+				sort.Strings(otelEnv)
+				sort.Strings(forwardNames)
 			}
 		}
 		args = append(args, "-c", `mcp_servers.aimebu={command="true",enabled=false}`, "-c", config)
@@ -202,6 +224,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	cmd.Env = adapter.AppendForwardEnv(adapter.LauncherEnv(cmd.Env, spec.LauncherEnvRefs), forwardNames...)
 	cmd.Env = append(cmd.Env, agentKey...)
+	cmd.Env = append(cmd.Env, otelEnv...)
 	cmd.Env = adapter.QuietEnv(cmd.Env, a.variant() == "docker")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
@@ -385,6 +408,13 @@ func (a *Adapter) prepareRuntime(spec adapter.TurnSpec, own userMCP) (string, er
 	if own.tables != "" {
 		// The person's own MCP servers, next to aimebu's entry, which is the only one under that name (see user_mcp.go).
 		config = append(config, []byte("\n# the person's own MCP servers, copied from their Codex config\n"+own.tables)...)
+	}
+	if fragment := a.otelNativeFragment(spec); fragment != "" {
+		// The person's own [otel] table: a native turn runs with this private
+		// CODEX_HOME, so without the copy their collector would never see a
+		// native turn's telemetry. Header values stay in this 0600 file, out
+		// of the process list.
+		config = append(config, []byte("\n# the person's own telemetry settings, copied from their Codex config\n"+fragment)...)
 	}
 	configPath := filepath.Join(dir, "config.toml")
 	if existing, err := os.ReadFile(configPath); err == nil && string(existing) == string(config) {

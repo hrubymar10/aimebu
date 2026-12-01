@@ -30,7 +30,7 @@ var warmDockerDenyKeys = map[string]bool{
 	"forced_login_method": true, "instructions": true, "model_auto_compact_token_limit": true,
 	"model_auto_compact_token_limit_scope": true, "model_context_window": true, "model_reasoning_summary": true,
 	"model_verbosity": true, "review_model": true, "service_tier": true, "tools": true, "web_search": true,
-	"notify": true, "otel": true, "hide_agent_reasoning": true, "instructions_file": true,
+	"notify": true, "hide_agent_reasoning": true, "instructions_file": true,
 	"project_doc_fallback_filenames": true, "project_doc_max_bytes": true,
 	"openai_base_url": true, "default_permissions": true, "permissions": true,
 	"agents": true, "skills": true, "hooks": true,
@@ -120,6 +120,21 @@ func warmDockerConfig(spec adapter.TurnSpec) ([]byte, []string, error) {
 				return nil, nil, fmt.Errorf("%w: Codex host config key %q is not a reasoning effort", adapter.ErrNoWarm, key)
 			}
 			// The app-server's model/list default is sent on every turn/start.
+		case "otel":
+			// A warm app-server reads the mounted config.toml, so the host
+			// [otel] table applies as written and the person's collector sees
+			// the warm turns' telemetry. Only a loopback endpoint has to be
+			// rewritten: the container's loopback is not the host's. Header
+			// values stay in the mounted file, out of the argument list.
+			table, ok := doc[key].(map[string]any)
+			if !ok {
+				return nil, nil, fmt.Errorf("%w: Codex host config key %q is not a table", adapter.ErrNoWarm, key)
+			}
+			rewrites, err := otelWarmDockerArgs(table)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: Codex host config key %q cannot be given to a container safely: %v", adapter.ErrNoWarm, key, err)
+			}
+			neutral = append(neutral, rewrites...)
 		case "features":
 			features, ok := doc[key].(map[string]any)
 			if !ok {

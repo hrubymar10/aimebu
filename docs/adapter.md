@@ -578,7 +578,9 @@ keys (`cli_auth_credentials_store`, `mcp_oauth_credentials_store`) are allowed
 only when set to `file`. App-server `model/list` supplies the model's default
 reasoning effort; every `turn/start` sends it explicitly. If that default is
 absent, both native and Docker warm mode fall back cold and name the missing
-default in the refusal. Host `personality` can remain because Codex 0.169 no
+default in the refusal — except when the agent has an effort preference: the
+preference wins on every `turn/start` anyway, so the lookup is skipped and the
+preference is used as the turn's effort directly. Host `personality` can remain because Codex 0.169 no
 longer uses its former styles. The known `js_repl`, `plugins`, and `remote_plugin` features are
 reset to their cold defaults (`false`, `true`, and `true`). Host plugin entries
 are disabled individually with `plugins.<id>.enabled=false` overrides,
@@ -597,8 +599,38 @@ Provider/account (`model_provider`, `model_providers`, `profile`, `profiles`,
 `shell_environment_policy`), instruction and prompt settings
 (`developer_instructions`, `instructions`, instruction files, compaction),
 tool settings (`tools`, `web_search`, `notify`, `features.*`, `experimental_*`),
-output settings, and telemetry settings (`analytics`, `otel`) are checked
-explicitly. Additional known `config.toml` inputs for agents, skills, hooks,
+output settings, and the `analytics` telemetry setting are checked
+explicitly. A host `otel` table is carried, not refused, so the person's
+collector sees every turn kind's telemetry: a native turn (cold and warm
+alike) runs with a private `CODEX_HOME` whose generated config.toml carries a
+copy of the host `[otel]` table; a cold Docker turn runs
+`--ignore-user-config`, so the adapter rebuilds the table as `-c otel.*`
+overrides with loopback endpoints rewritten to `host.docker.internal` (the way
+an MCP server address is rewritten for a container) and header values in the
+per-signal variables `OTEL_EXPORTER_OTLP_TRACES_HEADERS` and
+`OTEL_EXPORTER_OTLP_METRICS_HEADERS` (verified against the installed Codex:
+a value set on one reaches only that signal's exporter requests, so one
+exporter's credentials never reach the other's collector), forwarded into the
+container by name, never in an argument list; a warm Docker app-server reads
+the mounted config.toml, so only its loopback endpoints are overridden and a
+`headers` table under it is never made into an argument. A table that cannot
+be carried whole keeps the old behaviour: the cold Docker turn carries no
+telemetry and a warm turn falls back cold. That is the case for a key whose
+path segment cannot be given on a command line, a value that is not a table, a
+`headers` value that is not a table of strings, a header value that contains a
+comma (the variables are comma-separated `name=value` lists, so a comma would
+split a value into another entry), headers under the legacy `exporter` field
+(which has no signal to give them to), an exporter value outside the known
+variants (`none`, `statsig`, `otlp-http`, `otlp-grpc`, verified against the
+installed binary's own error message), and an `otlp-http` entry without a
+string endpoint or a known protocol (`binary`, `json`): unlike a config.toml,
+which Codex reads with a warning and defaults, an invalid `-c` value kills the
+process at startup. The installed Codex exports on a
+batch timer of about ten seconds and at shutdown, and its exported logs and
+spans carry `conversation.id` and `turn.id`, so turns stay distinguishable;
+closing an idle warm process that carries otel waits up to 15 seconds for the
+exporter's flush before it signals the process, while a close during a turn
+(an interrupt) keeps the caller's grace. Additional known `config.toml` inputs for agents, skills, hooks,
 environment context, permissions, model catalogs, and output limits also
 force cold turns. A test classifies the Codex source's `ConfigToml` fields;
 the app-server schema test rejects newly added, unclassified keys while

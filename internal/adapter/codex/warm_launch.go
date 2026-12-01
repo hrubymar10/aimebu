@@ -27,6 +27,7 @@ type warmLaunch struct {
 	key                                              string
 	authPath                                         string
 	containerized                                    bool
+	otel                                             bool // the launch carries the host [otel] telemetry settings
 }
 
 // prepareWarm uses the same private Codex home and bridge configuration as
@@ -111,6 +112,9 @@ func (a *Adapter) prepareWarm(spec adapter.TurnSpec) (warmLaunch, error) {
 		if spec.AgentTools != nil {
 			l.key = adapter.AgentKeyEnv + "=" + spec.AgentTools.Key
 		}
+	}
+	if _, ok := a.otelForTurn(spec); ok {
+		l.otel = true
 	}
 	l.args = append(l.args, "app-server")
 	l.args = adapter.LauncherArgs(spec, l.args)
@@ -214,7 +218,7 @@ func (a *Adapter) StartWarm(ctx context.Context, spec adapter.TurnSpec) (adapter
 		endRead = nil
 	}
 	w := newWarmSession(cmd, stdin, l.fingerprint(), l.runtimeDir, l.visibleCheckout, l.authPath,
-		l.containerized, adapter.JoinWriters(spec.StderrSink, a.stderrCapture), a.stdoutCapture)
+		l.containerized, l.otel, adapter.JoinWriters(spec.StderrSink, a.stderrCapture), a.stdoutCapture)
 	w.container = container
 	go w.read(stdout, stderr)
 	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -236,7 +240,15 @@ func (a *Adapter) StartWarm(ctx context.Context, spec adapter.TurnSpec) (adapter
 		err = w.notify("initialized", map[string]any{})
 	}
 	if err == nil {
-		w.defaultEffort, err = w.modelDefaultEffort(initCtx, spec.Agent.Model)
+		if spec.Agent.Effort != nil {
+			// The preference wins on every turn/start (warm_turn.go), so the
+			// model/list default is never sent: an agent with an effort needs
+			// no list round-trip, and a model the installed Codex cannot
+			// describe offline still warms.
+			w.defaultEffort = *spec.Agent.Effort
+		} else {
+			w.defaultEffort, err = w.modelDefaultEffort(initCtx, spec.Agent.Model)
+		}
 	}
 	if err != nil {
 		_ = w.Close(2 * time.Second)

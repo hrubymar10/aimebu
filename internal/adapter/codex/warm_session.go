@@ -29,6 +29,7 @@ type codexWarmSession struct {
 	fp, runtimeDir, cwd, authPath string
 	initialAuth                   codexWarmAuth
 	containerized                 bool
+	otel                          bool                       // the launch carries the host [otel] telemetry settings: the close waits for the exporter's flush
 	container                     *adapter.ContainerIdentity // which container the launcher started the process in (nil: it was not asked)
 	capture, stdoutCapture        io.Writer
 	exited                        chan struct{}
@@ -50,6 +51,12 @@ type codexWarmSession struct {
 
 var containerTermGrace = adapter.ContainerLauncherTermGrace
 var containerReportedTermGrace = adapter.ContainerReportedTermGrace
+
+// otelFlushGrace bounds how long closing a warm process that carries the host
+// [otel] settings waits for Codex's exporter to flush before the process is
+// signalled. The installed Codex exports on a batch timer of about ten seconds
+// and at shutdown, so the grace covers one batch window plus the export.
+const otelFlushGrace = 15 * time.Second
 
 func (w *codexWarmSession) modelDefaultEffort(ctx context.Context, model string) (string, error) {
 	params := map[string]any{"includeHidden": true}
@@ -78,10 +85,10 @@ func (w *codexWarmSession) modelDefaultEffort(ctx context.Context, model string)
 }
 
 func newWarmSession(cmd *exec.Cmd, stdin io.WriteCloser, fp, runtimeDir, cwd, authPath string,
-	containerized bool, capture, stdoutCapture io.Writer) *codexWarmSession {
+	containerized, otel bool, capture, stdoutCapture io.Writer) *codexWarmSession {
 	initial, _ := readCodexWarmAuth(authPath)
 	return &codexWarmSession{cmd: cmd, stdin: stdin, fp: fp, runtimeDir: runtimeDir, authPath: authPath, initialAuth: initial,
-		cwd: cwd, containerized: containerized, capture: capture, stdoutCapture: stdoutCapture,
+		cwd: cwd, containerized: containerized, otel: otel, capture: capture, stdoutCapture: stdoutCapture,
 		exited: make(chan struct{}), pending: make(map[int64]chan rpcReply)}
 }
 
@@ -351,6 +358,23 @@ func (w *codexWarmSession) EndEvidence() string {
 func (w *codexWarmSession) ContainerToken() string { return w.container.Token() }
 func (w *codexWarmSession) EndReportEnabled() bool { return w.container.ReportEnabled() }
 func (w *codexWarmSession) Close(grace time.Duration) error {
+	idle := true
+	if w.otel {
+		// Every other access of cur holds mu; Close can run while a turn is
+		// being fed or another retire is closing, so read it under mu too.
+		w.mu.Lock()
+		idle = w.cur == nil
+		w.mu.Unlock()
+	}
+	if w.otel && idle {
+		// The exporter Codex runs flushes on a batch timer and at shutdown;
+		// closing stdin starts the graceful shutdown, so give an idle process
+		// room to flush the last turn's telemetry before it is signalled. A
+		// process that exits sooner is not waited for longer. A close while a
+		// turn is running (an interrupt) keeps the caller's grace: the turn's
+		// end must not wait for an exporter's batch window (F009).
+		grace = max(grace, otelFlushGrace)
+	}
 	_ = w.stdin.Close()
 	if !w.waitEnd(grace) {
 		w.mu.Lock()
