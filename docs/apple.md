@@ -1,25 +1,25 @@
 # The Apple app (iOS, iPadOS, macOS)
 
-`apple/aimebu.xcodeproj` is a small native shell around the web UI: one SwiftUI multi-platform target (iPhone, iPad, native macOS; not
+`xcode/aimebu.xcodeproj` is a small native shell around the web UI: one SwiftUI multi-platform target (iPhone, iPad, native macOS; not
 Catalyst), bundle ID `cz.hrubymar10.aimebu`, iOS 17+ and macOS 14+. It shows the server's own page in a `WKWebView`, adds local
 notifications and the notification sound, and pins the server's TLS certificate. It has no sign-in of its own and stores no password. It
 uses system frameworks only, and needs no paid developer account: notifications are local, there is no APNs.
 
 ## Building in Xcode
 
-1. Open `apple/aimebu.xcodeproj` in Xcode 16 or later.
+1. Open `xcode/aimebu.xcodeproj` in Xcode 16 or later.
 2. Pick the scheme `aimebu`, and a destination: iPhone 17 Pro Max, iPad mini (A20 Pro), or My Mac.
-3. Run (Cmd+R). Tests: Cmd+U (the unhosted `aimebuTests` target covers address normalisation, certificate pins, the trust decision, notification routing and download policy; it compiles the pure-logic sources in `apple/Shared/` itself, so a test run starts no app, shows no UI and touches no Keychain unless `AIMEBU_KEYCHAIN_TESTS=1`).
+3. Run (Cmd+R). Tests: Cmd+U (the unhosted `aimebuTests` target covers address normalisation, certificate pins, the trust decision, notification routing and download policy; it compiles the pure-logic sources in `xcode/Shared/` itself, so a test run starts no app, shows no UI and touches no Keychain unless `AIMEBU_KEYCHAIN_TESTS=1`).
 
 On the command line (no signing team is set; the project signs ad hoc, "to run locally"):
 
 ```bash
-xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=macOS' build
-xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' build
-xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPad mini (A20 Pro)' build
-xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=macOS' test
-xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' test
-xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPad mini (A20 Pro)' test
+xcodebuild -project xcode/aimebu.xcodeproj -scheme aimebu -destination 'platform=macOS' build
+xcodebuild -project xcode/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' build
+xcodebuild -project xcode/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPad mini (A20 Pro)' build
+xcodebuild -project xcode/aimebu.xcodeproj -scheme aimebu -destination 'platform=macOS' test
+xcodebuild -project xcode/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' test
+xcodebuild -project xcode/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPad mini (A20 Pro)' test
 ```
 
 To run on a real iPhone or iPad, choose your own team in the target's Signing settings; nothing else changes.
@@ -39,13 +39,13 @@ app trusts on first use only what the system does not:
   leaf certificate. Compare it with the server's (`openssl x509 -noout -fingerprint -sha256 -in cert.pem`), then choose **Trust and pin**.
 - The pin is kept per host in the Keychain and stays authoritative while it exists: a later connection must show exactly the pinned
   certificate, even when the system would trust a different one. The web view and the check use the same rule (one decision,
-  `decideTrust` in `apple/Shared/TrustDecision.swift`).
+  `decideTrust` in `xcode/Shared/TrustDecision.swift`).
 - For a pinned host the fingerprint match is the whole check: the host name is not checked, because the pin names the exact leaf certificate you confirmed (which is stronger than a name check, and a name check would refuse the self-signed LAN-IP certificates the pin exists for). A certificate the system trusts for a host without a pin is checked by the system as usual, host name included.
 - A different certificate is refused, with a message naming both fingerprints. If you replaced the server's certificate on purpose, open
   **Settings → Pinned certificate → Reset pin**, then connect again; a certificate the system trusts then connects at once, any other
   asks for its fingerprint again.
 - Plain `http://` is for a LAN only: the app's App Transport Security setting allows local networking
-  (`NSAllowsLocalNetworking`, `apple/aimebu/Info.plist`) and nothing else; there is no global exception. An `http://` address on the
+  (`NSAllowsLocalNetworking`, `xcode/aimebu/Info.plist`) and nothing else; there is no global exception. An `http://` address on the
   internet is refused by the system.
 - A LAN host name the server does not know answers `421`; reach it by IP address or list the name in `AIMEBU_ALLOWED_HOSTS`
   ([host names](tls.md#host-names)).
