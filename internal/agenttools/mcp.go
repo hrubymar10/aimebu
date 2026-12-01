@@ -279,6 +279,31 @@ func writeRPC(w *bufio.Writer, id, result, rpcError any) error {
 	return w.Flush()
 }
 
+// selfCorrectCodes are the error codes of the server's answers that tell the agent to fix its own input or its own state (a bad field, a missing
+// argument, a malformed answer, a stale revision, a request key reused with a different request): a call corrected, or left alone, ends them, so
+// they never carry the error hint. not_found and invalid_transition are deliberately not here: both have hidden real defects, so they keep the
+// hint. The class is the code the error path already carries in the JSON body of every non-2xx answer ({"error":code,...}), never the message
+// text; any other code, an answer without one, and every 5xx is not self-correctable and carries the hint.
+var selfCorrectCodes = map[string]bool{
+	"invalid_request": true, "invalid_answer": true, "invalid_attachment": true, "invalid_scope": true, "invalid_kind": true,
+	"stale_rev": true, "idempotency_conflict": true,
+}
+
+// httpFailure is the text of a non-2xx answer as the agent reads it: "HTTP <status>: <body>", and, unless the answer's code is one the agent
+// corrects itself (selfCorrectCodes), one more line telling the agent to report the defect to the person in its home room instead of working
+// around it. Every HTTP failure of every tool goes through it.
+func httpFailure(status int, data []byte) string {
+	text := fmt.Sprintf("HTTP %d: %s", status, data)
+	var parsed struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(data, &parsed)
+	if selfCorrectCodes[parsed.Error] {
+		return text
+	}
+	return strings.TrimRight(text, "\n") + "\n" + answer.ErrorHint
+}
+
 func toolResult(body string, failed bool) any {
 	return map[string]any{"content": []map[string]string{{"type": "text", "text": body}}, "isError": failed}
 }
@@ -726,7 +751,7 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 				if len(body) > 1<<20 {
 					return toolResult("tool response exceeds 1 MB", true)
 				}
-				lastHTTPError = fmt.Sprintf("HTTP %d: %s", http.StatusServiceUnavailable, body)
+				lastHTTPError = httpFailure(http.StatusServiceUnavailable, body)
 			} else if err == nil || !retryableConnectionError(err) {
 				break
 			}
@@ -776,7 +801,7 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		return toolResult(err.Error(), true)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return toolResult(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, data), true)
+		return toolResult(httpFailure(resp.StatusCode, data), true)
 	}
 	if name == "attachment_get" {
 		return s.attachmentResult(ctx, client, getString("attachment_id"), resp.Header, data, saveAttachmentFile)

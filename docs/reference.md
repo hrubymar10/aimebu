@@ -1376,7 +1376,7 @@ agent-tools`, a stdio MCP server with `list_rooms`, `list_agents`,
 `memory_add`, `memory_list`, `memory_update`, `memory_remove`, `memory_recall`,
 `attachment_get`, `message_get` and `react` (`attachment_get` returns an image or small text inline and saves any
 other file up to 10 MB to `.aimebu/attachments/<id>/<name>` in the agent's checkout, for Docker agents through
-their supervisor; see [the adapter guide](adapter.md)). Its HTTP routes use the agent's key and scope
+their supervisor; see [the adapter guide](adapter.md)). An error a tool returns ends, unless its error code is one the agent corrects itself, with a line telling the agent to report the defect to the person in its home room. Its HTTP routes use the agent's key and scope
 reads and mutations to that agent's project; only an active lead, or an
 active coordinator the flow lets manage agents (the dispatcher in the
 leader-dispatcher flow), can manage rooms, schedules or agents. The

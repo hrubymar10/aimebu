@@ -1068,8 +1068,21 @@ func (tx *Tx) partialHeldNote(turn answerTurn, receipt AnswerReceipt) (bool, err
 	b.WriteString(partialHeldNotePrefix)
 	b.WriteString("the other messages were delivered and must not be sent again. Not delivered:")
 	writeHeldMessages(&b, receipt.HeldMessages, false)
+	writeErrorHint(&b, receipt.HeldMessages)
 	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), OnlyTargets: []string{turn.agentID}})
 	return err == nil, err
+}
+
+// writeErrorHint ends a held-answer note with the error hint when a message was refused for a reason the agent cannot repair by
+// correcting its answer (a room it may not post in, a closed room). The class is the held reason, never the text: an invalid_answer or a
+// missed_mention is the agent's to fix and gets no hint.
+func writeErrorHint(b *strings.Builder, held []HeldMessage) {
+	for _, h := range held {
+		if h.Reason != "invalid_answer" && h.Reason != "missed_mention" {
+			b.WriteString("\n" + answer.ErrorHint)
+			return
+		}
+	}
 }
 
 // writeHeldMessages lists refused messages without copying their text into
@@ -1212,6 +1225,7 @@ func (tx *Tx) undeliverableAgentNote(turn answerTurn, input AnswerInput, dropped
 	b.WriteString(heldReplyNotePrefix)
 	b.WriteString("a message to another agent was not delivered, and no person was asked about it. Send it again to that agent with the `dm_agent` tool. Not delivered:")
 	writeHeldMessages(&b, held, true)
+	writeErrorHint(&b, held)
 	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), OnlyTargets: []string{turn.agentID}})
 	return err == nil, err
 }
