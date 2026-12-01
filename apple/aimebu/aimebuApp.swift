@@ -1,0 +1,34 @@
+import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
+
+@main
+struct aimebuApp: App {
+    @StateObject private var model = AppModel()
+
+    init() { NotificationCoordinator.shared.install() }
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView(model: model)
+        }
+        #if os(macOS)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { model.openSettings() }.keyboardShortcut(",", modifiers: .command)
+                Button("Server…") { model.showSettings = true }.keyboardShortcut(",", modifiers: [.command, .shift])
+            }
+            // Cmd+W closes the page's open dialog (or the server sheet) first, and the window only when nothing was open.
+            CommandGroup(replacing: .saveItem) {
+                Button("Close") {
+                    Task {
+                        if await !model.closeTopModal() { NSApp.keyWindow?.performClose(nil) }
+                    }
+                }
+                .keyboardShortcut("w", modifiers: .command)
+            }
+        }
+        #endif
+    }
+}

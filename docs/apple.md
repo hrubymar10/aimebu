@@ -1,0 +1,85 @@
+# The Apple app (iOS, iPadOS, macOS)
+
+`apple/aimebu.xcodeproj` is a small native shell around the web UI: one SwiftUI multi-platform target (iPhone, iPad, native macOS; not
+Catalyst), bundle ID `cz.hrubymar10.aimebu`, iOS 17+ and macOS 14+. It shows the server's own page in a `WKWebView`, adds local
+notifications and the notification sound, and pins the server's TLS certificate. It has no sign-in of its own and stores no password. It
+uses system frameworks only, and needs no paid developer account: notifications are local, there is no APNs.
+
+## Building in Xcode
+
+1. Open `apple/aimebu.xcodeproj` in Xcode 16 or later.
+2. Pick the scheme `aimebu`, and a destination: iPhone 17 Pro Max, iPad mini (A20 Pro), or My Mac.
+3. Run (Cmd+R). Tests: Cmd+U (the unhosted `aimebuTests` target covers address normalisation, certificate pins, notification routing and download policy; it compiles the pure-logic sources in `apple/Shared/` itself, so a test run starts no app, shows no UI and touches no Keychain unless `AIMEBU_KEYCHAIN_TESTS=1`).
+
+On the command line (no signing team is set; the project signs ad hoc, "to run locally"):
+
+```bash
+xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=macOS' build
+xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' build
+xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPad mini (A20 Pro)' build
+xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=macOS' test
+xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' test
+xcodebuild -project apple/aimebu.xcodeproj -scheme aimebu -destination 'platform=iOS Simulator,name=iPad mini (A20 Pro)' test
+```
+
+To run on a real iPhone or iPad, choose your own team in the target's Signing settings; nothing else changes.
+
+## First connection and the fingerprint
+
+The first run asks for the server address (`https://host:9996`; a bare `host:9996` means https). The app then asks the server
+`GET /api/setup/status`, which needs no login (`internal/server/server.go:218`, [API](api.md)), to see that an aimebu answers.
+
+aimebu serves HTTPS with a certificate and key its operator supplies (`AIMEBU_TLS_CERT` / `AIMEBU_TLS_KEY`; it creates none:
+[HTTPS](tls.md), `cmd/aimebu/tls.go:63`), so it is often self-signed and the system does not trust it. The app therefore trusts on first
+use:
+
+- On the first connection to a host it shows the SHA-256 fingerprint of the server's leaf certificate. Compare it with the server's
+  (`openssl x509 -noout -fingerprint -sha256 -in cert.pem`), then choose **Trust and pin**.
+- The pin is kept per host in the Keychain. A later connection must show the same certificate; the web view and the check use the same
+  rule.
+- A different certificate is refused, with a message naming both fingerprints. If you replaced the server's certificate on purpose, open
+  **Settings → Pinned certificate → Reset pin**, then connect again and confirm the new fingerprint.
+- Plain `http://` is for a LAN only: the app's App Transport Security setting allows local networking
+  (`NSAllowsLocalNetworking`, `apple/aimebu/Info.plist`) and nothing else; there is no global exception. An `http://` address on the
+  internet is refused by the system.
+- A LAN host name the server does not know answers `421`; reach it by IP address or list the name in `AIMEBU_ALLOWED_HOSTS`
+  ([host names](tls.md#host-names)).
+
+Signing in is the web page's normal login. Its cookie stays in the app's persistent web data; **Settings → Forget this server and sign
+out** removes it. If the page cannot load, an overlay offers **Settings** and **Retry**.
+
+## Shortcuts
+
+- Cmd+, opens the page's Settings (the shell's server settings while the page is not loaded). Cmd+Shift+, opens the shell's server
+  settings (the macOS menu item **Server…**).
+- Cmd+W closes the open dialog or sheet; on macOS it closes the window only when nothing was open. Esc closes the topmost dialog.
+
+## What the page tells the app (the bridge)
+
+The app loads `https://host/?native=ios|ipados|macos`. In that mode (`web/js/native-bridge.js`) the page marks `<body>` with
+`native` and `native-<platform>`, never uses the browser Notification API or its audio element, and posts to
+`window.webkit.messageHandlers`:
+
+| Handler | Body | The app |
+| --- | --- | --- |
+| `notify` | `{title, body, room, msg_id?, tag?}` | shows a local notification, in the foreground too; tapping it opens its room and jumps to the message when present |
+| `sound` | `{sound_id, volume}` | plays the bundled sound (`builtin:chime/ding/beep/knock`; an upload plays the chime) |
+
+A missing handler does nothing and raises no JavaScript error. The page's browser-notification bar and permission button never appear in the app. The app calls `window.aimebuNativeOpenSettings()` (it opens Settings only with a signed-in session) and
+`window.aimebuNativeCloseModal()` (it closes the dialog on top) for its menu items, `Cmd+,` being the page's own shortcut, and `window.aimebuNativeOpenRoom(roomID, messageID)` after a notification tap.
+The room request waits for the workspace to load on a cold start. Without `?native=` the page behaves exactly as in a browser.
+On iOS and iPadOS the web view extends to the screen edges; native mode adds `viewport-fit=cover` and applies the system insets to the
+top bar, bottom tabs and side panels. Browser and macOS layout is unchanged.
+
+The web page's image attachments keep their in-page viewer. File attachments and room exports download through WebKit: macOS asks where
+to save with a save panel; iOS and iPadOS open the system share sheet after the download completes, where the file can be saved or shared.
+
+## Limits, and where APNs would plug in
+
+Notifications are local: the page raises them while its connection to the server is open. On iOS the system suspends the app soon after
+it leaves the screen and the WebSocket closes, so **in the background the iOS app does not notify**; macOS keeps running and does. A
+
+For background delivery on iOS the server would push through APNs (a paid developer account and an APNs key): register a device token
+from `AppDelegate` (`UIApplication.registerForRemoteNotifications`), send it to a new server endpoint that stores it per person, and have
+the server send a push where it now raises an inbox item or a message that addresses someone. Nothing of that exists here; the `notify`
+handler would stay for the foreground.
