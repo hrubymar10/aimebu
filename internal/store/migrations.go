@@ -2344,6 +2344,39 @@ INSERT INTO scope_control_failure_new(scope_kind,scope_id,agent_id,action,error,
   SELECT scope_kind,scope_id,agent_id,action,error,attempted_at FROM scope_control_failure;
 DROP TABLE scope_control_failure;
 ALTER TABLE scope_control_failure_new RENAME TO scope_control_failure;
+`}, {160, `
+-- A lead's or dispatcher's home room follows its seat in the role's flow room: the project home room for a lead, the flow's keyed
+-- routing room for a dispatcher, overriding a task-room home or none, never another flow room. Earlier versions left the home to the
+-- first non-DM join, which could make a task room the home or leave it NULL. This migration applies the seat rule to existing seats:
+-- a live coordinator actively seated in its flow room is re-homed there. Stopped and revoked coordinators are skipped (a stopped
+-- lead's name frees after 24 hours with its home room closed, internal/store/name_clash.go, and re-homing it could re-hold that name).
+-- Only an active membership row is a seat: a seat a person removed (left_at set, for example by a flow switch away) is not restored,
+-- and the migration seats nobody, so no removed seat comes back. A worker's home never moves. A rerun changes nothing: the new home is
+-- the flow room itself, which the override condition (a task-room home or none) no longer matches.
+UPDATE agent SET home_room_id=(
+  SELECT m.room_id FROM room_member m JOIN room r ON r.id=m.room_id
+  WHERE m.member_kind='agent' AND m.member_id=agent.id AND m.left_at IS NULL
+    AND r.kind='home' AND r.lifecycle='open'
+  ORDER BY r.created_at,r.id LIMIT 1)
+WHERE agent.revoked_at IS NULL AND agent.desired<>'stopped'
+  AND EXISTS (SELECT 1 FROM role ro WHERE ro.id=agent.role_id AND ro.cap_is_lead=1)
+  AND EXISTS (SELECT 1 FROM room_member m JOIN room r ON r.id=m.room_id
+      WHERE m.member_kind='agent' AND m.member_id=agent.id AND m.left_at IS NULL AND r.kind='home' AND r.lifecycle='open')
+  AND (agent.home_room_id IS NULL
+       OR (COALESCE((SELECT r.team_flow_room_key FROM room r WHERE r.id=agent.home_room_id),'')=''
+           AND (SELECT r.kind FROM room r WHERE r.id=agent.home_room_id)='task'));
+UPDATE agent SET home_room_id=(
+  SELECT m.room_id FROM room_member m JOIN room r ON r.id=m.room_id
+  WHERE m.member_kind='agent' AND m.member_id=agent.id AND m.left_at IS NULL
+    AND r.team_flow_room_key='routing' AND r.lifecycle='open'
+  ORDER BY r.created_at,r.id LIMIT 1)
+WHERE agent.revoked_at IS NULL AND agent.desired<>'stopped'
+  AND EXISTS (SELECT 1 FROM role ro WHERE ro.id=agent.role_id AND ro.role_key='dispatcher')
+  AND EXISTS (SELECT 1 FROM room_member m JOIN room r ON r.id=m.room_id
+      WHERE m.member_kind='agent' AND m.member_id=agent.id AND m.left_at IS NULL AND r.team_flow_room_key='routing' AND r.lifecycle='open')
+  AND (agent.home_room_id IS NULL
+       OR (COALESCE((SELECT r.team_flow_room_key FROM room r WHERE r.id=agent.home_room_id),'')=''
+           AND (SELECT r.kind FROM room r WHERE r.id=agent.home_room_id)='task'));
 `}} // Attachment paths, machine scope and effort columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.

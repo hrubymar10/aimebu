@@ -182,10 +182,18 @@ func TestCloseRoomToolRefusesAnActiveLeadHomeRoom(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
-	// The fixture joins the agent to the task room first, so the lead's home
-	// room is the room it tries to close: the close would stop the lead
-	// itself, and a stopped lead cannot be resumed.
+	// The join rule no longer adopts a room for a lead: its home is set at
+	// spawn (the project home room) or by direct repair, so the fixture seats
+	// the lead in the task room it tries to close directly (the sibling
+	// close tests do the same). The close would stop the lead itself, and a
+	// stopped lead cannot be resumed.
 	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "selfclosinglead")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, f.room.ID, lead.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	resp := f.toolPost(t, "/api/agent/rooms/"+f.room.ID+"/close", leadKey, "own-home-close", map[string]any{"lifecycle_rev": 0})
 	var failure map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {

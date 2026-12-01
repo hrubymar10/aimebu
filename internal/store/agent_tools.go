@@ -450,6 +450,25 @@ func (tx *Tx) SetAgentRoleAsTool(agentID, actorID, roleKey string, rev int64) (A
 	if _, err := tx.Exec(`UPDATE agent SET role_id=?,desired_rev=desired_rev+1 WHERE id=?`, newRoleID, agentID); err != nil {
 		return AgentCard{}, err
 	}
+	// The role change only replaces the role. The membership layer owns the home: a worker promoted to dispatcher that already holds an
+	// active seat in the flow's keyed routing room applies the seat rule through Tx.setFlowRoomHome and takes that room as home (never
+	// overriding another flow room); without a seat the agent keeps its current home until one exists (a flow apply or an explicit seat
+	// through AddMember), and until then the lead_home_room guard in close_room keeps a coordinator's task-room home from being closed
+	// under it.
+	if roleKey == "dispatcher" {
+		var routingID string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT m.room_id FROM room_member m JOIN room r ON r.id=m.room_id
+			WHERE m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL
+				AND r.project_id=? AND r.team_flow_room_key='routing' AND r.lifecycle='open'
+			ORDER BY r.created_at,r.id LIMIT 1`, agentID, projectID).Scan(&routingID)
+		if err == nil {
+			if err := tx.setFlowRoomHome(routingID, agentID); err != nil {
+				return AgentCard{}, err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return AgentCard{}, err
+		}
+	}
 	if _, err := tx.AppendEvent(Event{Kind: "agent_role_changed", ProjectID: projectID, RoomID: roomID, AgentID: agentID,
 		PayloadJSON: payloadJSON(map[string]string{"actor_id": actorID, "old_role": oldRoleKey, "role": roleKey})}); err != nil {
 		return AgentCard{}, err

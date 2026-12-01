@@ -1394,7 +1394,12 @@ func (tx *Tx) flowMigrationJoinTaskRooms(projectID, departingID, leaderID string
 	for _, roomID := range ids {
 		// A migration handoff grants the leader access to the departing
 		// agent's task context even when the target flow normally delegates
-		// task-room membership to a dispatcher.
+		// task-room membership to a dispatcher. The SELECT above (this
+		// function, team_flow_migration.go) filters r.kind='task' AND
+		// r.team_flow_room_key NOT IN ('routing','advice','general') AND
+		// r.title<>GeneralRoomTitle, so a flow room can never be among the
+		// ids: no flow seat is granted here, so the seat rule deliberately
+		// does not apply (no addMemberOnly routing).
 		if _, err := tx.Exec(`INSERT INTO room_member(room_id,member_kind,member_id,joined_at,auto)
 			SELECT ?,'agent',?,?,1 WHERE NOT EXISTS (SELECT 1 FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL)`,
 			roomID, leaderID, timestamp(), roomID, leaderID); err != nil {

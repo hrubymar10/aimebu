@@ -501,6 +501,16 @@ stays in task rooms.
 Flow-created `routing` and `general` rooms sit beneath the project's home
 room in the sidebar. Existing flow rooms at the project root are moved beneath
 the home room when the database upgrades.
+A lead's or dispatcher's home room follows its seat: whenever a lead or
+dispatcher is seated in its role's flow room, that room becomes its home — the
+project home room for a lead and the flow's routing room (the room the flow
+stores with the `routing` key, whatever its title) for a dispatcher — replacing
+a task-room home or none, never another flow room. A worker's home comes from
+the first non-DM room it joins. A database upgrade applied the same rule to
+existing seats. A coordinator that was never seated in its flow room keeps no
+home: with a NULL home it is skipped by bulk control, and once stopped it still
+holds its name (a NULL home is treated as open, so the 24-hour name-free rule
+never fires) — accepted, since a stopped coordinator cannot be resumed anyway.
 Owners and operators see restricted rooms in the sidebar with a lock icon.
 Initial A/B/C setup also has a keyed team-setup API that commits the flow,
 project settings, role defaults, and the initial leader (plus dispatcher for

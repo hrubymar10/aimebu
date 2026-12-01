@@ -393,6 +393,22 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 			return AgentCard{}, err
 		}
 	}
+	// A spawned dispatcher is seated in the flow's routing room when the project has one (resolved by its stored key, never by the
+	// title), so room bulk control selects it (home AND membership) however the flow would have joined it. The seat is an ordinary
+	// membership, so a person's message in routing wakes the dispatcher, matching team setup. The membership layer owns the home:
+	// seating sets it, and a project without the room yet leaves the home to the first seat. A lead's home follows the same rule from
+	// its join into the project home room (joinLeadToProjectRooms, below); no own home logic here.
+	if in.RoleKey == "dispatcher" {
+		var routingID string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND team_flow_room_key='routing' AND lifecycle='open' ORDER BY created_at,id LIMIT 1`, projectID).Scan(&routingID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return AgentCard{}, err
+		}
+		if routingID != "" {
+			if err := tx.AddMember(routingID, "agent", agent.ID); err != nil {
+				return AgentCard{}, err
+			}
+		}
+	}
 	allowed, err := tx.boundaryAllowed(projectID, agent.ID, in.MachineID, in.Path)
 	if err != nil {
 		return AgentCard{}, err

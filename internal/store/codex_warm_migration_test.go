@@ -9,10 +9,15 @@ import (
 // The delete is idempotent, and it leaves every other setting alone.
 func TestCodexWarmMigrationDropsTheOptIn(t *testing.T) {
 	s, _ := testStore(t, Options{})
-	if migrations[len(migrations)-2].version != 158 {
-		t.Fatal("the Codex warm migration is no longer second to the tip")
+	var sql string
+	for _, migration := range migrations {
+		if migration.version == 158 {
+			sql = migration.sql
+		}
 	}
-	sql := migrations[len(migrations)-2].sql
+	if sql == "" {
+		t.Fatal("migration 158 is gone from the list")
+	}
 	if err := s.SetGlobalSettingValue(context.Background(), "codex_warm_enabled", "1"); err != nil {
 		t.Fatal(err)
 	}

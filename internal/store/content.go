@@ -401,6 +401,36 @@ func (tx *Tx) AddMember(roomID, kind, memberID string) error {
 	return nil
 }
 
+// setFlowRoomHome applies the seat rule: a lead seated in a project home room and a dispatcher seated in the flow's keyed routing room
+// take that room as their home, overriding a task-room home or none, never another flow room (the home room, routing, general or advice
+// keys stay). Idempotent: a home already in a flow room no longer matches the override condition.
+func (tx *Tx) setFlowRoomHome(roomID, memberID string) error {
+	// The seat rule, live coordinators only: a lead seated in a project home room and a dispatcher seated in the flow's keyed routing
+	// room take that room as their home, overriding a task-room home or none, never another flow room (a home with a flow key, or the
+	// home kind, stays). The eligibility (revoked_at IS NULL, desired<>'stopped') lives here, in one place, so every caller gets it: a
+	// stopped coordinator is not re-homed into an open flow room by a flow apply's auto-join, which would hold its name again and give
+	// it a home that cannot be closed (the same eligibility as migration 160 and reseatExistingFlowRoomSeats).
+	if _, err := tx.Exec(`UPDATE agent SET home_room_id=? WHERE id=?
+		AND revoked_at IS NULL AND desired<>'stopped'
+		AND EXISTS (SELECT 1 FROM agent a JOIN role ro ON ro.id=a.role_id
+			WHERE a.id=?
+				AND ((ro.cap_is_lead=1 AND (SELECT kind FROM room WHERE id=?)='home')
+					OR (ro.role_key='dispatcher' AND (SELECT COALESCE(team_flow_room_key,'') FROM room WHERE id=?)='routing'))
+				AND (a.home_room_id IS NULL
+					OR (COALESCE((SELECT r.team_flow_room_key FROM room r WHERE r.id=a.home_room_id),'')=''
+						AND (SELECT r.kind FROM room r WHERE r.id=a.home_room_id)='task')))`,
+		roomID, memberID, memberID, roomID, roomID); err != nil {
+		return err
+	}
+	// A worker keeps the first-non-DM-join rule: its first non-DM room becomes its home while it has none. A lead or dispatcher never
+	// adopts a room this way; only the seat rule above homes them.
+	_, err := tx.Exec(`UPDATE agent SET home_room_id=? WHERE id=? AND home_room_id IS NULL
+		AND (SELECT kind FROM room WHERE id=?)!='dm'
+		AND NOT EXISTS (SELECT 1 FROM agent a JOIN role ro ON ro.id=a.role_id WHERE a.id=?
+			AND (ro.cap_is_lead=1 OR ro.role_key='dispatcher'))`, roomID, memberID, roomID, memberID)
+	return err
+}
+
 // addMemberOnly is AddMember without the lead's follow-up joins (those use it, so they cannot call each other). An automatic join (auto) is
 // the lead being put into a project room it was not asked into: it is quiet (no join event, nothing un-hidden for anyone) and the member
 // is marked so that it is not woken by every unaddressed human message (see queueMessageWakes). Joining on purpose a room the lead is
@@ -426,6 +456,13 @@ func (tx *Tx) addMemberOnly(roomID, kind, memberID string, auto bool) error {
 			if !allowed {
 				return ErrTeamFlowRule
 			}
+		}
+		// Whenever a lead or dispatcher is seated in its role's flow room, that room becomes its home: the project home room for a lead
+		// and the flow's keyed routing room for a dispatcher (never by title), overriding a task-room home or none, never another flow
+		// room. Every seat goes through here (spawn, flow apply, role change, resume, any direct AddMember, ordinary or automatic), so no
+		// separate path needs its own home logic; a worker keeps the first-non-DM-join rule.
+		if err := tx.setFlowRoomHome(roomID, memberID); err != nil {
+			return err
 		}
 	}
 	var already, wasAuto int
@@ -469,12 +506,6 @@ func (tx *Tx) addMemberOnly(roomID, kind, memberID string, auto bool) error {
 	}
 	if _, err := tx.Exec(`UPDATE room_view_preference SET hidden=0 WHERE room_id=? AND hidden=1`, roomID); err != nil {
 		return err
-	}
-	if kind == "agent" {
-		if _, err := tx.Exec(`UPDATE agent SET home_room_id=? WHERE id=? AND home_room_id IS NULL
-			AND (SELECT kind FROM room WHERE id=?)!='dm'`, roomID, memberID, roomID); err != nil {
-			return err
-		}
 	}
 	_, err := tx.AppendEvent(Event{Kind: "room_member_joined", ProjectID: projectID, RoomID: roomID,
 		PayloadJSON: payloadJSON(map[string]string{"member_kind": kind, "member_id": memberID})})

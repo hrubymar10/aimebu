@@ -634,8 +634,13 @@ Roles, agents
   launch_path (default empty), removed_slug (default empty, migration 93),
   stopped_at? (migration 137), created_by, created_at) — **one role per agent**: one agent cannot hold
   different roles in different rooms; `@role` resolves to room members whose
-  agent role matches; `home_room_id` is set on the first non-DM agent join and
-  limits room bulk control to that agent's current home membership; `generation`
+  agent role matches; `home_room_id` follows the seat: whenever a lead or
+  dispatcher is seated in its role's flow room, that room becomes its home —
+  the project home room for a lead and the flow's routing room for a
+  dispatcher, replacing a task-room home or none, never another flow room. A
+  worker's home comes from its first non-DM agent join; a database upgrade
+  applied the same rule to existing seats. It limits room bulk control to
+  that agent's current home membership; `generation`
   is a **session** counter; `launch_path` (migration 87) is the spelling of the
   checkout's folder a Claude Code session was saved under (a link to it), when it
   differs from the canonical `checkout.canonical_path`: the harness is started

@@ -1449,3 +1449,42 @@ func TestResumeAgentToolRefusesARemovedRoomAndWorktree(t *testing.T) {
 		t.Fatalf("refused resume changed the room: %+v err=%v", room, err)
 	}
 }
+
+// A role change only replaces the role: promoting a worker to dispatcher keeps its task-room home until it is seated in the routing
+// room, and a demotion keeps whatever home it has; there is no refusal when the project has no open routing room.
+func TestSetRolePromotionKeepsHome(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "rolepromoter")
+	worker, _ := f.createToolAgentNamed(t, "role_worker_default", "rolepromoted")
+	resp := f.toolPost(t, "/api/agent/agents/"+worker.ID+"/role", leadKey, "promote-disp", map[string]any{"role_key": "dispatcher", "rev": 0})
+	var card store.AgentCard
+	if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || card.RoleKey != "dispatcher" {
+		t.Fatalf("promotion without a routing room status=%d card=%+v", resp.StatusCode, card)
+	}
+	var home string
+	if err := f.db.DoctorReadDB().QueryRowContext(t.Context(), `SELECT COALESCE(home_room_id,'') FROM agent WHERE id=?`, worker.ID).Scan(&home); err != nil || home != f.room.ID {
+		t.Fatalf("promoted dispatcher home=%q err=%v, want the task room %q", home, err, f.room.ID)
+	}
+	var rev int64
+	if err := f.db.DoctorReadDB().QueryRowContext(t.Context(), `SELECT desired_rev FROM agent WHERE id=?`, worker.ID).Scan(&rev); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.toolPost(t, "/api/agent/agents/"+worker.ID+"/role", leadKey, "demote-worker", map[string]any{"role_key": "worker", "rev": rev})
+	if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || card.RoleKey != "worker" {
+		t.Fatalf("demotion status=%d card=%+v", resp.StatusCode, card)
+	}
+	if err := f.db.DoctorReadDB().QueryRowContext(t.Context(), `SELECT COALESCE(home_room_id,'') FROM agent WHERE id=?`, worker.ID).Scan(&home); err != nil || home != f.room.ID {
+		t.Fatalf("demoted worker home=%q err=%v, want the task room %q", home, err, f.room.ID)
+	}
+	_ = lead
+}

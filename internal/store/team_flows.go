@@ -512,7 +512,45 @@ func (s *Store) ApplyTeamFlow(ctx context.Context, projectID, userID, key string
 }
 
 // applyTeamFlow runs inside the caller's transaction so initial setup can
-// commit the flow, defaults, settings, and agents together.
+// commit the flow, defaults, settings, and agents together. When it keys an
+// ordinary existing room as a flow room, it applies the seat rule to the
+// agents already seated there through reseatExistingFlowRoomSeats (below).
+
+// reseatExistingFlowRoomSeats applies the seat rule (Tx.setFlowRoomHome) to every live agent of the project already actively seated in
+// a room the flow just keyed: the seat already exists, so no join fires and the seat rule would otherwise never run for it. The same
+// eligibility as migration 160: not revoked, not stopped. The home room itself is not keyed by the flow (its key is empty), so the seat
+// rule's own checks decide whether a seat is a coordinator's flow seat.
+func (tx *Tx) reseatExistingFlowRoomSeats(roomID, projectID string) error {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.member_id FROM room_member m JOIN agent a ON a.id=m.member_id
+		JOIN role ro ON ro.id=a.role_id
+		WHERE m.room_id=? AND m.member_kind='agent' AND m.left_at IS NULL
+			AND a.project_id=? AND a.revoked_at IS NULL AND a.desired<>'stopped'
+			AND (ro.cap_is_lead=1 OR ro.role_key='dispatcher')`, roomID, projectID)
+	if err != nil {
+		return err
+	}
+	var seated []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		seated = append(seated, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, id := range seated {
+		if err := tx.setFlowRoomHome(roomID, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (tx *Tx) applyTeamFlow(projectID, userID, key string, rev int64, removals []FlowRemoval) (TeamFlowApplied, error) {
 	var out TeamFlowApplied
 	err := func() error {
@@ -565,6 +603,12 @@ func (tx *Tx) applyTeamFlow(projectID, userID, key string, rev int64, removals [
 			}
 			if id != "" {
 				if _, err := tx.Exec(`UPDATE room SET team_flow_room_key=?,restricted=restricted OR ?,purpose=CASE WHEN ? THEN 'general' ELSE purpose END WHERE id=?`, spec.Key, spec.Restricted, flowRoomIsGeneral(spec.Key), id); err != nil {
+					return err
+				}
+				// Keying an existing room makes it the flow room of the role it now belongs to: every live agent already seated there
+				// applies the seat rule (Tx.setFlowRoomHome), so a dispatcher seated in a room the apply turns into the keyed routing
+				// room is re-homed there instead of keeping a task-room home that bulk control would miss.
+				if err := tx.reseatExistingFlowRoomSeats(id, projectID); err != nil {
 					return err
 				}
 				continue
