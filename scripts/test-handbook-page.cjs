@@ -57,7 +57,7 @@ async function main() {
     });
     assert.equal(await page.$eval('#room-handbook', node => node.hidden), true, 'task rooms have no project handbook button');
     await page.evaluate(() => window.__handbook.setRoom({ id: 'home', project_id: 'p1', kind: 'home' }));
-    assert.deepEqual(await page.$eval('#room-handbook', node => [node.hidden, node.previousElementSibling.id]), [false, 'room-info'], 'the book button sits next to room settings on home');
+    assert.deepEqual(await page.$eval('#room-handbook', node => [node.hidden, node.parentElement.previousElementSibling.id]), [false, 'room-info'], 'the book button sits next to room settings on home');
     await page.$eval('#room-handbook', node => node.click());
     await page.waitForFunction(() => document.querySelector('#project-handbook .handbook-section strong')?.textContent === 'Alpha');
     const view = await page.evaluate(() => ({ title: document.querySelector('#project-handbook-title').textContent, sections: [...document.querySelectorAll('#project-handbook .handbook-section h4')].map(node => node.textContent), writes: document.querySelectorAll('#project-handbook :is(input, textarea, [contenteditable])').length, icon: getComputedStyle(document.querySelector('#room-handbook .icon-mask')).maskImage }));

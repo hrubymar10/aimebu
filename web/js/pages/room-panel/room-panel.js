@@ -1,4 +1,4 @@
-import { html, useLayoutEffect, useRef } from '../../ui.js';
+import { Fragment, html, useLayoutEffect, useRef } from '../../ui.js';
 import { IconButton } from '../../components/icon-button.js';
 import { copyText } from '../../markdown.js';
 import { canLeave, facts, lifecycleControl, notesView, removeControl } from './model.js';
@@ -7,6 +7,27 @@ export function RenameForm({ store }) {
   const input = useRef(null), status = store.renameStatus.value, epoch = store.renameEpoch.value;
   useLayoutEffect(() => { const room = store.room.peek(); if (input.current && room) input.current.value = room.title; }, [epoch]);
   return html`<label for="room-rename-title">Title</label><div class="room-rename-row"><input id="room-rename-title" name="title" maxlength="80" autocomplete="off" required aria-describedby="room-rename-status" ref=${input} onInput=${() => store.clearRenameStatus()} /><${IconButton} id="room-rename-save" type="submit" name="check" label="Save title" disabled=${store.renameBusy.value} /></div><p id="room-rename-status" class=${status.error ? 'room-rename-status error' : 'room-rename-status'} role="status">${status.text}</p>`;
+}
+
+// The room's status beside the member count in the header ("Archived", "Project archived"): there only while there is one to say.
+export function MembersStatus({ status }) { return status ? html`<span class="room-header-status">${status}</span>` : null; }
+
+// The path beside the title (project › room › …): buttons to those rooms, each with the whole path as its tooltip. On a narrow header the style
+// sheet shrinks all but the last crumb to an ellipsis.
+export function Crumbs({ path, roomTitle, onOpen }) {
+  if (!path || path.length === 0) return null;
+  const tip = path.map(item => item.label).concat(roomTitle).join(' › ');
+  return path.map((crumb, index) => html`<${Fragment} key=${crumb.roomID || `crumb-${index}`}>
+    <button type="button" class="room-crumb" title=${tip} disabled=${!crumb.roomID} onClick=${() => onOpen?.(crumb.roomID)}>${crumb.label}</button>
+    <span class="room-crumb-sep" aria-hidden="true">›</span>
+  <//>`);
+}
+
+// The link from a home room's usage to the project's (a task room has no project settings of its own).
+export function RoomUsageLink({ hidden, onNavigate }) {
+  return html`<div id="room-usage-link" class="room-usage-link" hidden=${hidden}>
+    <${IconButton} name="chart-column" label="Project usage" className="room-usage-project" id="room-usage-project" onClick=${onNavigate} />
+  </div>`;
 }
 
 export function RoomFacts({ store }) {

@@ -1,20 +1,18 @@
-import { html, effect, signal, untracked } from '../../ui.js';
+import { html, effect, render, signal, untracked } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
+import { mountHost, clearHost } from '../mount-host.js';
 import { rights } from '../../api.js';
 import { RoomNotifySettings } from '../../room-notify-settings.js';
 import { SchedulesPanel } from './schedules.js';
 import { RoomMembers } from '../members/page.js';
 import { RoomScopeControl, RoomUsage } from '../project/room-panels.js';
-import { InfoError, MemorySection, NotesSection, RenameForm, RoomActions, RoomFacts, ViewActions, WorktreeSection } from './room-panel.js';
+import { Crumbs, InfoError, MemorySection, MembersStatus, NotesSection, RenameForm, RoomActions, RoomFacts, RoomUsageLink, ViewActions, WorktreeSection } from './room-panel.js';
 import { canRename, headerStatus, kindIcon, membersLabel, notesView, roomFacts, roomPath } from './model.js';
 import { RoomPanelStore } from './store.js';
 import { SettingsShell } from '../shell/page.js';
 import { SettingsAddress } from '../shell/address.js';
 import { reveal } from '../shell/highlight.js';
 import { ROOM_REGISTRY, settingsAddress, addressFor } from '../shell/room-registry.js';
-import { iconButton } from '../../icon-button.js';
-
-const section = (className, label) => { const node = document.createElement('section'); node.className = className; if (label) node.setAttribute('aria-labelledby', label); return node; };
 
 // The room's header and its settings dialog. The header's elements and the dialog's frame stay in index.html (other code reads them) and are written
 // from here alone; the parts of the dialog that change with the room are Preact roots in containers this page empties first. `chat` gives the
@@ -31,10 +29,13 @@ export class RoomPanel {
       chatError: text => { chat.error.textContent = text; }, infoOpen: () => this.infoDialog.open, closeInfo: () => this.requestClose(), unwound: () => this.address.unwinding, closeExport: () => this.exportDialog.close(),
     };
     this.store = new RoomPanelStore(host);
-    this.worktreeSection = section('room-worktree'); this.notesSection = section('room-notes', 'room-notes-title'); this.memorySection = section('room-memory-setting');
+    this.worktreeHost = mountHost({ tag: 'section', className: 'room-worktree' });
+    this.notesHost = mountHost({ tag: 'section', className: 'room-notes', labelledBy: 'room-notes-title' });
+    this.memoryHost = mountHost({ tag: 'section', className: 'room-memory-setting' });
+    this.worktreeSection = this.worktreeHost.node; this.notesSection = this.notesHost.node; this.memorySection = this.memoryHost.node;
     const error = document.querySelector('#room-info-error');
     this.projectSection.before(document.querySelector('#room-usage'), this.worktreeSection, this.notesSection, this.memorySection);
-    const mount = (container, view) => { container.replaceChildren(); return mountPreactPage(container, view); };
+    const mount = (container, view) => { clearHost(container); return mountPreactPage(container, view); };
     const store = this.store;
     this.roots = [
       mount(this.renameForm, () => html`<${RenameForm} store=${store} />`),
@@ -52,8 +53,8 @@ export class RoomPanel {
     this.schedules = new SchedulesPanel(document.querySelector('#room-schedules'));
     this.memberList = new RoomMembers(document.querySelector('#room-member-list'));
     this.roomUsage = new RoomUsage(document.querySelector('#room-usage'));
-    this.usageLink = this.projectUsageLink();
-    document.querySelector('#room-usage').before(this.usageLink);
+    this.usageHost = mountHost({ before: document.querySelector('#room-usage'), attrs: { style: 'display: contents' } });
+    this.usagePage = mountPreactPage(this.usageHost.node, props => html`<${RoomUsageLink} ...${props} onNavigate=${() => this.address.navigate(this.pathOf({ section: 'project', category: 'limits', sub: 'usage' }))} />`);
     this.shellSetup();
     document.querySelector('#room-info').onclick = () => this.show();
     this.onInfoClose = () => { if (!this.infoDialog.open) { chat.projectSettings?.release(this.projectSection); this.afterClose(); } };
@@ -92,16 +93,15 @@ export class RoomPanel {
       listPath: () => this.pathOf({ section: this.shell.store.route.value.section, category: '', sub: '' }), requestClose: () => this.requestClose(),
       currentRoom: () => this.chat.room?.id || '', ready: () => true,
     }, 'aimebuRoomSettings');
+    // The header's status ("Archived") is a component in a host that takes no box of its own, beside the member count; the crumbs are a
+    // component drawn into the nav itself, whose buttons stay its direct children.
+    this.statusHost = mountHost({ parent: document.querySelector('#room-members'), attrs: { style: 'display: contents' } });
+    this.statusPage = mountPreactPage(this.statusHost.node, props => html`<${MembersStatus} ...${props} />`);
+    this.crumbsPage = mountPreactPage(document.querySelector('#room-crumbs'), props => html`<${Crumbs} ...${props} onOpen=${roomID => this.chat.openCrumb?.(roomID)} />`);
   }
 
   // The link from a room's usage to the project's (a home room only: a task room has no project settings of its own).
-  projectUsageLink() {
-    const node = document.createElement('div'); node.id = 'room-usage-link'; node.className = 'room-usage-link'; node.hidden = true;
-    const button = iconButton('chart-column', 'Project usage', { className: 'room-usage-project' }); button.id = 'room-usage-project';
-    button.onclick = () => this.address.navigate(this.pathOf({ section: 'project', category: 'limits', sub: 'usage' }));
-    node.append(button);
-    return node;
-  }
+  showUsage(hidden) { this.usagePage.update({ hidden }); }
 
   // What the viewer may see follows the room (its kind, its lifecycle, the viewer's role) and, in a home room, the project's lifecycle once it has loaded.
   watchFacts() {
@@ -111,7 +111,7 @@ export class RoomPanel {
       const settings = this.chat.projectSettings, loaded = !!room && !!settings && settings.store.project.value?.id === room.project_id;
       const project = room?.kind === 'home' && loaded ? settings.store.lifecycle() : null;
       this.facts.value = roomFacts(room, { renamable, role: room ? this.chat.projectRole?.(room.project_id) : '', worktreeHidden: worktree.hidden, project });
-      untracked(() => { this.shell.store.settle(); this.usageLink.hidden = !this.facts.value.home; });
+      untracked(() => { this.shell.store.settle(); this.showUsage(!this.facts.value.home); });
     });
   }
 
@@ -183,22 +183,20 @@ export class RoomPanel {
     return effect(() => {
       this.store.version.value;
       const room = this.store.room.value;
-      if (!room) { title.textContent = 'Choose a room'; document.querySelector('#room-restricted')?.setAttribute('hidden', ''); icon.hidden = true; members.hidden = true; crumbs.replaceChildren(); crumbs.hidden = true; return; }
+      if (!room) { title.textContent = 'Choose a room'; document.querySelector('#room-restricted')?.setAttribute('hidden', ''); icon.hidden = true; members.hidden = true; crumbs.hidden = true; this.crumbsPage.update({ path: [], roomTitle: '' }); return; }
       this.crumbs(crumbs, room);
       title.textContent = room.title; // a rename by someone else reaches here through the room list
       // A restricted room says so beside its title (the sidebar row has the same lock): the header is where a person looks to know who can read this.
       let lock = document.querySelector('#room-restricted');
       if (!lock) {
-        lock = document.createElement('span'); lock.id = 'room-restricted'; lock.className = 'room-restricted'; lock.setAttribute('role', 'img'); lock.title = 'Restricted room'; lock.setAttribute('aria-label', 'Restricted room');
-        lock.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" /><path d="M5 7V5a3 3 0 0 1 6 0v2" /></svg>';
-        title.after(lock);
+        lock = mountHost({ tag: 'span', id: 'room-restricted', className: 'room-restricted', attrs: { role: 'img', title: 'Restricted room', 'aria-label': 'Restricted room' }, after: title }).node;
+        render(html`<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" /><path d="M5 7V5a3 3 0 0 1 6 0v2" /></svg>`, lock);
       }
       lock.hidden = !room.restricted;
       const count = room.member_count || 0, status = headerStatus(room, !!this.chat.projectArchived?.(room.project_id));
       icon.textContent = kindIcon(room); icon.classList.toggle('dm', room.kind === 'dm'); icon.hidden = false;
       members.querySelector('.room-members-count').textContent = String(count);
-      members.querySelector('.room-header-status')?.remove();
-      if (status) { const node = document.createElement('span'); node.className = 'room-header-status'; node.textContent = status; members.append(node); }
+      this.statusPage.update({ status });
       const label = membersLabel(count, status);
       members.title = label; members.setAttribute('aria-label', label); members.hidden = false;
     });
@@ -208,14 +206,8 @@ export class RoomPanel {
   // sheet), and the whole path is the tooltip of each.
   crumbs(host, room) {
     const path = this.chat.roomPath ? roomPath(room, this.chat.roomPath) : [];
-    host.replaceChildren(); host.hidden = path.length === 0;
-    for (const crumb of path) {
-      const button = document.createElement('button');
-      button.type = 'button'; button.className = 'room-crumb'; button.textContent = crumb.label; button.title = path.map(item => item.label).concat(room.title).join(' › ');
-      button.disabled = !crumb.roomID; button.onclick = () => this.chat.openCrumb?.(crumb.roomID);
-      const sep = document.createElement('span'); sep.className = 'room-crumb-sep'; sep.textContent = '›'; sep.setAttribute('aria-hidden', 'true');
-      host.append(button, sep);
-    }
+    host.hidden = path.length === 0;
+    this.crumbsPage.update({ path, roomTitle: room.title });
   }
 
   setRoom(room) {
@@ -247,7 +239,7 @@ export class RoomPanel {
     this.infoDialog.setAttribute('aria-label', home ? 'Project settings' : 'Room settings');
     this.infoDialog.classList.toggle('room-info-home', home);
     this.projectSection.hidden = !home || !this.chat.projectSettings;
-    this.usageLink.hidden = !home;
+    this.showUsage(!home);
     this.facts.value = roomFacts(room, { renamable, role: this.chat.projectRole?.(room.project_id), worktreeHidden: this.store.worktree.peek().hidden, project: null });
     const resolved = this.shell.store.resolve(target || this.empty);
     if (!this.infoDialog.open) { this.infoDialog.showModal(); this.closed = false; if (!options.fromAddress) this.address.enter(this.pathOf(resolved)); }
@@ -291,6 +283,7 @@ export class RoomPanel {
     this.store.destroy();
     this.infoDialog.removeEventListener('close', this.onInfoClose); this.infoDialog.close(); this.exportDialog.close();
     this.address.destroy(); this.shell.destroy();
-    for (const node of [this.worktreeSection, this.notesSection, this.memorySection, this.usageLink]) node.remove();
+    this.statusPage.destroy(); this.statusHost.destroy(); this.crumbsPage.destroy(); this.usagePage.destroy();
+    for (const host of [this.worktreeHost, this.notesHost, this.memoryHost, this.usageHost]) host.destroy();
   }
 }
