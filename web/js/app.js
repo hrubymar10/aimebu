@@ -178,7 +178,7 @@ async function projectRemoved(projectID) {
 // A "#N" link to a message of another room: open that room on the message (the server told which room holds it).
 chat.onOpenMessage = async found => {
   const room = sidebar.rooms.get(found.room_id);
-  if (!room) { chat.error.textContent = `Message #${found.no} is in a room that is not in your list.`; return; }
+  if (!room) { chat.say(`Message #${found.no} is in a room that is not in your list.`); return; }
   await selectRoom(room, found.id);
 };
 let pageBuild = ''; // the build that served this page, as the server names it (first read at sign-in; it stays when the person signs in again)
@@ -470,7 +470,7 @@ function addressProjectHome() {
 function rememberedRoom() { try { return localStorage.getItem('aimebu2.lastRoom') || ''; } catch { return ''; } }
 async function openReferencedRoom(id, push) {
   const target = sidebar.rooms.get(id);
-  if (!target) { chat.error.textContent = 'That room is no longer available.'; if (!push && chat.room) history.replaceState(null, '', `${location.pathname}${location.search}#${encodeURIComponent(chat.room.id)}`); return false; }
+  if (!target) { chat.say('That room is no longer available.'); if (!push && chat.room) history.replaceState(null, '', `${location.pathname}${location.search}#${encodeURIComponent(chat.room.id)}`); return false; }
   const previous = chat.room, selection = roomSelectionGeneration;
   if (push) history.pushState(null, '', `${location.pathname}${location.search}#${encodeURIComponent(id)}`);
   try {
@@ -484,7 +484,7 @@ async function openReferencedRoom(id, push) {
   }
   if (!previous || chat.room?.id !== previous.id) closeOpenRoom();
   else { sidebar.setActive(previous.id); history.replaceState(null, '', `${location.pathname}${location.search}#${encodeURIComponent(previous.id)}`); }
-  chat.error.textContent = 'That room could not be opened. Try again.';
+  chat.say('That room could not be opened. Try again.');
   return false;
 }
 // A person's click on a room (the list, a breadcrumb, a notification). A room that cannot be opened because the server cannot be reached says so on the
@@ -492,7 +492,7 @@ async function openReferencedRoom(id, push) {
 function selectByPerson(room, messageID, options) {
   return selectRoom(room, messageID, options).catch(error => {
     if (!isNetworkError(error)) throw error;
-    chat.error.textContent = 'The server cannot be reached. Try again in a moment.';
+    chat.say('The server cannot be reached. Try again in a moment.');
     return false;
   });
 }

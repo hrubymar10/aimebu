@@ -257,8 +257,7 @@ export class Chat {
     const node = this.nodes.get(id), keepTop = node.getBoundingClientRect().top;
     return () => { this.list.scrollTop += node.getBoundingClientRect().top - keepTop; };
   }
-  // Other modules (app.js, the room panel) report through `chat.error.textContent = …`; the line is the frame's, so that write is a `say`.
-  get error() { const chat = this; return { get textContent() { return chat.frameView.error; }, set textContent(text) { chat.say(text); } }; }
+  // Other modules (app.js, the room panel) report the error line through `chat.say(…)`; the line is the frame's.
   say(text) { this.frameView.error = String(text ?? ''); this.paintFrame(); }
   anchorUpdate() { this.scrollAnchor?.update(); }
   showLatestButton(shown) { this.latestButton.hidden = !shown; }
