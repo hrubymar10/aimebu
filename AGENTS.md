@@ -6,6 +6,9 @@ Before changing code, read this file, README.md, and the relevant files in
 docs/. Update documentation in the same change whenever behavior, commands,
 or the public contract change. `docs/contract.md` is the implementation
 contract; changing it requires the room leader's approval.
+The web UI draws with Preact: raw DOM writes are forbidden outside the
+counted allowlist `scripts/test-dom-rule.cjs` enforces (the rule and the
+allowlist are in docs/design/frontend-preact.md, "The raw-DOM rule").
 
 ## Dependencies
 

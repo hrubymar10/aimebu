@@ -773,14 +773,14 @@ function applyRights() {
   const button = document.querySelector('#project-open'), allowed = rights.owner || rights.admin, label = allowed ? 'New project' : 'Only the owner or an admin can create projects';
   button.disabled = !allowed; button.title = label; button.setAttribute('aria-label', label);
 }
-document.querySelector('#project-open').onclick = () => newProject.open();
+document.querySelector('#project-open').addEventListener('click', () => newProject.open());
 // A call that finds the session gone (a 401 while signed in) sends the page to sign-in once, as signing out does; the timers that poll stop with the app view
 // (they only run while it is shown), and the event stream is stopped by the reset. The rejection that reaches a caller nobody waits for is not an error to report.
 onSessionLost(() => { if (appView.hidden && !currentUser) return; resetWorkspace(); clearSession(); document.title = 'aimebu'; appView.hidden = true; void signin.show(); });
 window.addEventListener('unhandledrejection', event => { if (isSessionLost(event.reason)) { event.preventDefault(); event.stopImmediatePropagation(); } });
-document.querySelector('#logout').onclick = async () => { cancelStartup(); try { await request('/api/logout', { method: 'POST' }); } finally { resetWorkspace(); clearSession(); document.title = 'aimebu'; appView.hidden = true; void signin.show(); } };
-document.querySelector('#inbox-toggle').onclick = () => { setRoomsOpen(false); agents.setMobileOpen(false); if (!inbox.view.hidden) inbox.hide(); else inbox.show(); };
-document.querySelector('#rooms-toggle').onclick = () => { inbox.hide(); if (matchMedia('(max-width: 700px)').matches) { appView.classList.add('chat-open'); setRoomsOpen(!appView.classList.contains('rooms-open')); } else { setRoomsCollapsed(!appView.classList.contains('rooms-collapsed')); } };
+document.querySelector('#logout').addEventListener('click', async () => { cancelStartup(); try { await request('/api/logout', { method: 'POST' }); } finally { resetWorkspace(); clearSession(); document.title = 'aimebu'; appView.hidden = true; void signin.show(); } });
+document.querySelector('#inbox-toggle').addEventListener('click', () => { setRoomsOpen(false); agents.setMobileOpen(false); if (!inbox.view.hidden) inbox.hide(); else inbox.show(); });
+document.querySelector('#rooms-toggle').addEventListener('click', () => { inbox.hide(); if (matchMedia('(max-width: 700px)').matches) { appView.classList.add('chat-open'); setRoomsOpen(!appView.classList.contains('rooms-open')); } else { setRoomsCollapsed(!appView.classList.contains('rooms-collapsed')); } });
 // Desktop left-panel collapse persists under the v1 localStorage key.
 // On a touch tablet (701-900px) only one side panel is open at a time; the panel one closes to make room is not remembered as a choice, but a
 // person's own expand or collapse is (see pages/agents/page.js).
@@ -798,13 +798,13 @@ document.addEventListener('side-panel-open', event => { if (event.detail === 'ag
 const storedLeft = localStorage.getItem('aimebu_left_collapsed');
 if (storedLeft === 'true') setRoomsCollapsed(true);
 else if (storedLeft === null && matchMedia('(min-width: 701px) and (max-width: 900px)').matches) setRoomsCollapsed(true, false);
-document.querySelector('#edge-rooms').onclick = () => setRoomsCollapsed(true);
-document.querySelector('#rooms-close').onclick = () => setRoomsOpen(false); // the drawer's own close, on a phone
-document.querySelector('#edge-rooms-expand').onclick = () => setRoomsCollapsed(false);
-document.querySelector('#back').onclick = () => setRoomsOpen(!appView.classList.contains('rooms-open'));
-document.querySelector('#rooms-scrim').onclick = () => setRoomsOpen(false);
+document.querySelector('#edge-rooms').addEventListener('click', () => setRoomsCollapsed(true));
+document.querySelector('#rooms-close').addEventListener('click', () => setRoomsOpen(false)); // the drawer's own close, on a phone
+document.querySelector('#edge-rooms-expand').addEventListener('click', () => setRoomsCollapsed(false));
+document.querySelector('#back').addEventListener('click', () => setRoomsOpen(!appView.classList.contains('rooms-open')));
+document.querySelector('#rooms-scrim').addEventListener('click', () => setRoomsOpen(false));
 document.addEventListener('keydown', event => { if (event.key === 'Escape') { setRoomsOpen(false); agents.setMobileOpen(false); } });
-document.querySelector('#boot-retry').onclick = () => location.reload();
+document.querySelector('#boot-retry').addEventListener('click', () => location.reload());
 try {
   // The first-run owner setup (welcome, setup token, Create owner, theme) runs on /setup, and also on / while the server has no owner and
   // is waiting for its setup token: no session exists yet, and it ends signed in as the new owner.

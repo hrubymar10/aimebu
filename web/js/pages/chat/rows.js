@@ -184,21 +184,22 @@ function NoticeBody({ message, view, host }) {
 
 function SystemMessagePopup({ message, view, host, title, preview, link = false }) {
   const dialog = useRef(null), content = useRef(null), show = useRef(null);
+  // The copy button's answer is component state, not a patched label.
+  const [copied, setCopied] = useState(null);
   useLayoutEffect(() => { host.renderBody(content.current, message); }, [message, view.bodyKey]);
   const open = event => { event.preventDefault(); dialog.current.showModal(); };
   const close = () => { dialog.current.close(); show.current.focus(); };
-  const copy = async event => {
-    const button = event.currentTarget;
-    try { await copyText(message.body || ''); button.textContent = 'Copied'; }
-    catch { button.textContent = 'Copy failed'; }
-    setTimeout(() => { if (button.isConnected) button.textContent = 'Copy'; }, 1500);
+  const copy = async () => {
+    try { await copyText(message.body || ''); setCopied('Copied'); }
+    catch { setCopied('Copy failed'); }
+    setTimeout(() => setCopied(null), 1500);
   };
   const followDialogLink = event => { if (!event.button && event.target.closest?.('a.msg-ref, .mention[role=button]')) dialog.current.close(); };
   const followDialogKey = event => { if ((event.key === 'Enter' || event.key === ' ') && event.target.closest?.('.mention[role=button]')) dialog.current.close(); };
   return html`<span class="system-popup-trigger"><span class="system-notice-preview">${preview}</span>${link
     ? html`<a href="#" class="system-popup-link" ref=${show} onClick=${open}>Show more</a>`
     : html`<button type="button" class="row-btn system-popup-show" ref=${show} onClick=${open}>Show</button>`}
-    <dialog class="system-message-dialog" aria-label=${title} ref=${dialog} onClick=${followDialogLink} onKeyDown=${followDialogKey}><header><h2>${title}</h2><button type="button" class="btn" onClick=${copy}>Copy</button><button type="button" class="btn" onClick=${close}>Close</button></header><div class=${view.raw ? 'chat-msg-body system-message-dialog-body' : 'chat-msg-body md-rendered system-message-dialog-body'} ref=${content} /></dialog>
+    <dialog class="system-message-dialog" aria-label=${title} ref=${dialog} onClick=${followDialogLink} onKeyDown=${followDialogKey}><header><h2>${title}</h2><button type="button" class="btn" onClick=${copy}>${copied || 'Copy'}</button><button type="button" class="btn" onClick=${close}>Close</button></header><div class=${view.raw ? 'chat-msg-body system-message-dialog-body' : 'chat-msg-body md-rendered system-message-dialog-body'} ref=${content} /></dialog>
   </span>`;
 }
 

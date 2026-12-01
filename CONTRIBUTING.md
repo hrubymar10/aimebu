@@ -400,8 +400,9 @@ the switch.
   (`sidebar` for rooms, `agents` for the agent cards, `members` for room
   members and profiles, `setup` and `onboarding` for first run, `mobile-tabs`,
   and so on).
-  Shared UI pieces: `icon-button.js`, `dialogs.js`, `settings-row.js`,
-  `popover-focus.js`, `dialog-focus.js`, `notice.js`, `live-region.js`.
+  Shared UI pieces: `dialogs.js`, `settings-row.js`,
+  `popover-focus.js`, `dialog-focus.js`, `notice.js`, `live-region.js`; the
+  Preact `IconButton` is `web/js/components/icon-button.js`.
   Logic that can run without a DOM (`*-format.js`, `settings-backup-format.js`,
   `preferences.js` and similar) is loaded straight into Node's `vm` by the
   `scripts/test-*.cjs` tests, so keep browser APIs out of those modules.
@@ -410,10 +411,14 @@ the switch.
   `render`, the hooks and the signals from it. A page's shared state is
   signals the page owns (see the design doc's State section). `web/js/components/` holds shared pieces
   (`IconButton`, `SettingsRow`, `SettingsGroup`: the same markup as
-  `icon-button.js` and `settings-row.js`), `web/js/hooks/` shared hooks, and
+  `settings-row.js` and the retired raw-DOM `icon-button.js`), `web/js/hooks/` shared hooks, and
   `web/js/pages/<page>/` one page each: its components, a `model.js` with the
   page's pure logic (import-free, tested in `vm`), and a `page.js` adapter that
   gives the settings shell its tab and section.
+  Raw DOM writes are forbidden outside the counted allowlist
+  `scripts/test-dom-rule.cjs` (in `WEB_TESTS`) enforces; the rule, the
+  allowlist and its pending entries are in
+  docs/design/frontend-preact.md, "The raw-DOM rule".
   Markup is written with `html` tagged templates:
   ``html`<button class="btn" onClick=${save}>Save</button>` ``. A container
   belongs to Preact or to hand-written code, never both. A Preact page keeps
@@ -493,8 +498,9 @@ the switch.
 ## UI conventions
 
 - **Icon buttons, never text buttons.** An action is an SVG icon with a
-  tooltip (`title`) and an accessible name (`aria-label`). Use `iconButton()`
-  or `setGlyph()` from `icon-button.js`, which set all three. Reuse an existing
+  tooltip (`title`) and an accessible name (`aria-label`). In Preact use the
+  shared `IconButton` (`web/js/components/icon-button.js`), which sets all
+  three. Reuse an existing
   glyph from `web/icons/` before asking for a new one. Text appears only on
   dialog actions (Cancel, OK) and in places that already use labelled buttons.
 - **In-app dialogs, never the browser's.** Do not call `confirm()`, `prompt()`
