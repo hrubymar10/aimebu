@@ -1,6 +1,7 @@
 import { savePreference } from './preferences.js';
 import { currentUser, request } from './api.js';
 import { roomSilenced, messageNotifies } from './room-notify.js';
+import { nativeMode, postNative } from './native-bridge.js';
 
 const DEFAULT_SOUND = 'builtin:chime';
 const BUILTIN_SOUNDS = ['chime', 'ding', 'beep', 'knock'];
@@ -41,8 +42,10 @@ export class InboxNotifications {
         this.audio.pause(); this.audio.currentTime = 0; this.audio.muted = false;
       }).catch(() => { this.audio.muted = false; });
     };
-    document.addEventListener('pointerdown', prime, { once: true });
-    document.addEventListener('keydown', prime, { once: true });
+    if (!nativeMode) { // the shell plays the sound itself, with no gesture to unlock it
+      document.addEventListener('pointerdown', prime, { once: true });
+      document.addEventListener('keydown', prime, { once: true });
+    }
   }
   get soundID() { return localStorage.getItem(`aimebu2:inbox-sound:${currentUser}`) || DEFAULT_SOUND; }
   set soundID(value) { if (value && value !== DEFAULT_SOUND) localStorage.setItem(`aimebu2:inbox-sound:${currentUser}`, value); else localStorage.removeItem(`aimebu2:inbox-sound:${currentUser}`); savePreference('inbox_sound', value || DEFAULT_SOUND); }
@@ -61,6 +64,7 @@ export class InboxNotifications {
     this.audio.volume = this.volume / 100;
   }
   play() {
+    if (nativeMode) { postNative('sound', { sound_id: this.soundID, volume: this.volume }); return; }
     this.sync();
     this.pending = true;
     this.audio.pause(); this.audio.currentTime = 0;
@@ -80,8 +84,10 @@ export class InboxNotifications {
       return notificationSnippet((Array.isArray(list) ? list : []).find(item => item.id === messageID)?.body);
     } catch { return ''; }
   }
-  get available() { return window.isSecureContext && 'Notification' in window; }
+  // In the native app the Notification API is never used: the shell shows the notes (see native-bridge.js).
+  get available() { return !nativeMode && window.isSecureContext && 'Notification' in window; }
   get status() {
+    if (nativeMode) return 'Notifications are shown by the aimebu app while it runs.';
     if (!window.isSecureContext) return 'Browser notifications require a secure context (HTTPS or localhost); this page cannot show them.';
     if (!('Notification' in window)) return 'Browser notifications are unavailable in this browser.';
     const words = { default: 'not asked yet', granted: 'allowed', denied: 'blocked' }[Notification.permission] || Notification.permission; // the browser's own words are "default", "granted" and "denied"
@@ -102,10 +108,11 @@ export class InboxNotifications {
     if (!this.muted) {
       this.play();
     }
-    if (!this.available || Notification.permission !== 'granted' || !document.hidden) return;
+    if (!nativeMode && (!this.available || Notification.permission !== 'granted' || !document.hidden)) return;
     for (const item of items) {
       const room = item.kind === 'usage_alert' ? 'Usages' : rooms.get(item.room_id)?.title || 'a room';
       const project = projects.get(item.project_id)?.name;
+      if (nativeMode) { postNative('notify', { title: `aimebu · ${room}`, body: `${project ? `${project} · ` : ''}${item.question || 'New inbox item'}`.slice(0, 180), room: item.room_id, tag: `aimebu-inbox-${item.id}` }); continue; }
       try {
         const note = new Notification(`aimebu · ${room}`, {
           body: `${project ? `${project} · ` : ''}${item.question || 'New inbox item'}`.slice(0, 180),
@@ -122,6 +129,7 @@ export class InboxNotifications {
   notice(item) {
     const text = item.question || 'Usage notice';
     this.onToast?.(text);
+    if (nativeMode) { postNative('notify', { title: 'aimebu · Usages', body: text.slice(0, 180), room: item.room_id, tag: `aimebu-notice-${item.id}` }); return; }
     if (!this.available || Notification.permission !== 'granted' || !document.hidden) return;
     try {
       const note = new Notification('aimebu · Usages', { body: text.slice(0, 180), icon: '/icons/icon-192.png', tag: `aimebu-notice-${item.id}`, silent: true });
@@ -139,15 +147,17 @@ export class InboxNotifications {
     this.messageClaimed.set(room.id, Date.now());
     if (watching) return;
     if (!this.muted) this.play();
-    if (!this.available || Notification.permission !== 'granted' || !document.hidden) return;
+    if (!nativeMode && (!this.available || Notification.permission !== 'granted' || !document.hidden)) return;
     const project = projects.get(room.project_id)?.name;
     const addressed = Array.isArray(message.targets) && message.targets.includes(me);
     const show = text => {
       // The text took a moment to arrive: the person may have come back to the tab, or taken the permission away, meanwhile.
+      const body = `${project ? `${project} · ` : ''}${this.showText && text || (addressed ? 'A message for you' : 'New message')}`.slice(0, 180);
+      if (nativeMode) { postNative('notify', { title: `aimebu · ${room.title || 'a room'}`, body, room: room.id, msg_id: message.message_id, tag: `aimebu-room-${room.id}` }); return; }
       if (!document.hidden || !this.available || Notification.permission !== 'granted') return;
       try {
         const note = new Notification(`aimebu · ${room.title || 'a room'}`, {
-          body: `${project ? `${project} · ` : ''}${this.showText && text || (addressed ? 'A message for you' : 'New message')}`.slice(0, 180),
+          body,
           icon: '/icons/icon-192.png',
           tag: `aimebu-room-${room.id}`,
           silent: true,

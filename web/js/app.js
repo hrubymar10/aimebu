@@ -1,3 +1,4 @@
+import { nativeMode } from './native-bridge.js';
 import './dialog-focus.js';
 import './backdrop-close.js';
 import { request, setSession, clearSession, currentUser, rights, isNetworkError, onSessionLost, isSessionLost } from './api.js';
@@ -89,6 +90,17 @@ const chat = new Chat(async room => {
 });
 const receipts = new ReadReceipts(chat);
 const sidebar = new Sidebar(document.querySelector('#projects'), (room, messageID) => selectByPerson(room, messageID));
+let nativeRoomReady = false;
+async function openPendingNativeRoom() {
+  if (!nativeRoomReady) return;
+  const pending = window.aimebuNativePendingRoom;
+  if (!pending) return;
+  window.aimebuNativePendingRoom = null;
+  const room = sidebar.rooms.get(pending.roomID);
+  if (room) await selectByPerson(room, pending.messageID || undefined);
+  else showToast('That room is no longer available.');
+}
+if (nativeMode) document.addEventListener('aimebu:native-open-room', () => { void openPendingNativeRoom(); });
 sidebar.watchPreview();
 chat.onOpenRoomRef = id => openReferencedRoom(id, true);
 // Pin and hide are set from the room settings; the room lists keep the per-user state.
@@ -311,6 +323,7 @@ settings.project.onLifecycle = async projectID => {
 settings.project.onRemoved = async projectID => { await projectRemoved(projectID); };
 settings.onRights = () => applyRights();
 document.addEventListener('aimebu:open-settings', event => settings.open(event.detail?.section || '', event.detail));
+if (nativeMode) window.aimebuNativeOpenSettings = () => { if (settings.userID) void settings.open(''); }; // the shell's menu item: like the Cmd+, shortcut, only with a session
 const importWizard = new LazyImportWizard(() => {
   const generation = sessionGeneration;
   return () => generation === sessionGeneration;
@@ -391,6 +404,7 @@ function cancelStartup() {
 }
 function resetWorkspace() {
   resetQuickReactions();
+  nativeRoomReady = false;
   delete appView.dataset.harnessOffer; // the next sign-in's offer is not yet decided
   endLazySession(); // calls queued for the session that ends (an Onboarding to show, a refresh) are dropped
   cancelStartup();
@@ -740,7 +754,7 @@ async function signedIn(session) {
   } finally {
     clearTimeout(preStreamDeadline);
     clearTimeout(startupDeadline);
-    if (startupSucceeded && startupActive()) setStartupState('ready');
+    if (startupSucceeded && startupActive()) { setStartupState('ready'); nativeRoomReady = true; void openPendingNativeRoom(); }
     // The page is ready before the Harnesses offer is decided (it asks the server, then the step's chunk is fetched): data-harness-offer="settled" says that
     // the card, if there is one, is on screen by now, so a script that clears the card on sign-in (the UI tests) does not race its arrival.
     if (startupSucceeded && startupActive()) void harnessOffer.finally(() => { if (active()) appView.dataset.harnessOffer = 'settled'; });

@@ -35,7 +35,7 @@ function setup({ muted = false, permission = 'granted', hidden = true } = {}) {
     document: { addEventListener() {}, hidden },
     window: { isSecureContext: true, Notification: FakeNotification, focus() {} },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
-    currentUser: 'me', savePreference() {},
+    currentUser: 'me', savePreference() {}, nativeMode: false, postNative() { return false; },
   };
   context.window.Notification = FakeNotification;
   vm.createContext(context);

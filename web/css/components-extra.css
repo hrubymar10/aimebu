@@ -1022,6 +1022,52 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
   .system-events-popover.popover-panel-sheet { max-height: calc(100dvh - 48px - 72px - env(safe-area-inset-bottom)); }
 }
 
+/* Only the edge-to-edge Apple web view extends behind the system bars. The shell supplies the insets through viewport-fit=cover. */
+body:is(.native-ios, .native-ipados) {
+  --native-safe-top: env(safe-area-inset-top, 0px);
+  --native-safe-left: env(safe-area-inset-left, 0px);
+  --native-safe-right: env(safe-area-inset-right, 0px);
+  --topbar-h: calc(53px + var(--native-safe-top));
+}
+body:is(.native-ios, .native-ipados) .app > .topbar {
+  height: var(--topbar-h);
+  min-height: var(--topbar-h);
+  padding-top: var(--native-safe-top);
+  padding-left: calc(16px + var(--native-safe-left));
+  padding-right: calc(16px + var(--native-safe-right));
+}
+body:is(.native-ios, .native-ipados) .sidebar { padding-left: calc(20px + var(--native-safe-left)); }
+body:is(.native-ios, .native-ipados) .agents-panel { padding-right: var(--native-safe-right); }
+@media (max-width: 700px) {
+  body:is(.native-ios, .native-ipados) { --bar-h: calc(53px + var(--native-safe-top)); }
+  body:is(.native-ios, .native-ipados) .mobile-tabs {
+    padding-left: var(--native-safe-left);
+    padding-right: var(--native-safe-right);
+  }
+}
+/* A full-screen dialog (the Settings family, on a phone) starts at the top of the screen, under the status bar: its header and its list keep clear of it. */
+@media (max-width: 700px) {
+  body:is(.native-ios, .native-ipados) dialog.settings-modal .settings-body-header { padding-top: calc(var(--space-6) + var(--native-safe-top)); }
+  body:is(.native-ios, .native-ipados) dialog.settings-modal .settings-nav { padding-top: calc(var(--space-6) + var(--native-safe-top)); }
+}
+/* The other full-screen dialogs and views (every one that fills the screen at phone width) clear the status bar the same way: the project handbook,
+   the team-flow dialog and its diagram, the open-questions dialog, the agent log, and the sign-in, setup and first-run views. */
+@media (max-width: 700px) {
+  body:is(.native-ios, .native-ipados) .handbook-header { padding-top: calc(var(--space-6) + var(--native-safe-top)); }
+  body:is(.native-ios, .native-ipados) .team-flow-modal-header { padding-top: calc(var(--space-5) + var(--native-safe-top)); }
+}
+@media (max-width: 720px) {
+  body:is(.native-ios, .native-ipados) #open-questions-dialog.open-questions-dialog > form { padding-top: calc(14px + var(--native-safe-top)); }
+}
+@media (max-width: 599px) {
+  body:is(.native-ios, .native-ipados) #agent-log-dialog .agent-log-head { padding-top: calc(var(--space-4) + var(--native-safe-top)); }
+}
+body:is(.native-ios, .native-ipados) dialog.team-flow-lightbox { padding-top: calc(24px + var(--native-safe-top)); }
+body:is(.native-ios, .native-ipados) .login { padding-top: calc(var(--space-8) + var(--native-safe-top)); }
+@media (max-width: 480px) {
+  body:is(.native-ios, .native-ipados) { --topbar-h: calc(49px + var(--native-safe-top)); --bar-h: calc(49px + var(--native-safe-top)); }
+}
+
 /* Modals sit inset on a desktop: Settings, Memory and Room settings used to run edge to edge, up over the top bar, and Room settings off the bottom of a short window. Each is now a framed
    pane with a margin all round, on its backdrop, scrolling inside. A phone keeps the full-screen pane. */
 @media (min-width: 701px) {

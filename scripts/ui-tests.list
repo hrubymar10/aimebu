@@ -16,6 +16,7 @@ node scripts/test-general-page.cjs
 node scripts/test-winter-page.cjs
 node scripts/test-notifications-page.cjs
 node scripts/test-account-page.cjs
+node scripts/test-native-bridge-page.cjs
 node scripts/test-usages-page.cjs
 node scripts/test-usages-view-page.cjs
 node scripts/test-usages-extras-page.cjs

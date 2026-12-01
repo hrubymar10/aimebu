@@ -3,6 +3,7 @@ import { SettingsGroup, SettingsRow } from '../../components/settings-row.js';
 import { IconButton } from '../../components/icon-button.js';
 import { useAlive } from '../../hooks/use-alive.js';
 import { request, upload, rights } from '../../api.js';
+import { nativeMode } from '../../native-bridge.js';
 import { volumeText, volumeFill, soundLabel, soundSize, uploadedSounds, chosenSound, soundPath, permissionView } from './model.js';
 
 // `notifications` is the shared store the inbox reads (in this browser, per person); the page reads it as it renders and writes through it,
@@ -58,7 +59,7 @@ export function NotificationsPage({ openToken, notifications }) {
   };
 
   const volume = notifications.volume;
-  const permission = permissionView(notifications.available, notifications.available ? Notification.permission : 'default');
+  const permission = nativeMode ? { disabled: true, label: 'Shown by the app' } : permissionView(notifications.available, notifications.available ? Notification.permission : 'default'); // in the app the shell shows the notes, so there is no browser permission
   return html`
     <p class="settings-intro">New items in your inbox</p>
     <${SettingsGroup} label="Inbox alerts">
@@ -101,6 +102,6 @@ export function NotificationsPage({ openToken, notifications }) {
       </div>
     <//>
     <p class="settings-intro" role="status">${status}</p>
-    <p id="notification-status" class="settings-intro" role="status" hidden=${!notifications.available && !permissionError}>${permissionError || notifications.status}</p>
+    <p id="notification-status" class="settings-intro" role="status" hidden=${!nativeMode && !notifications.available && !permissionError}>${permissionError || notifications.status}</p>
   `;
 }
