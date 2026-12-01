@@ -1,22 +1,42 @@
+import { html, render, createContext, useContext, useLayoutEffect, useRef, useState } from './ui.js';
 import { renderMarkdown } from './markdown.js';
 import { renderDiff } from './code-highlight.js';
+import { queueMermaid } from './mermaid-island.js';
+
+// A message's visual plan: its blocks (markdown, file tree, data model, endpoint, annotated code, diff, checklist, questions, diagram, canvas, prototype) and
+// the collapsed full plan. Every block is a Preact component. Three things are not Preact's and stay islands, each a node a component renders empty or as a
+// placeholder and a layout effect fills once: markdown (markdown.js builds DOM), a diff (code-highlight.js) and a diagram (mermaid-island.js).
+export { queueMermaid };
 
 const kinds = new Set(['markdown', 'file-tree', 'data-model', 'api-endpoint', 'annotated-code', 'diff', 'checklist', 'question-form', 'diagram', 'canvas', 'prototype']);
-const element = (tag, className, value) => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (value !== undefined) node.textContent = String(value);
-  return node;
-};
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const display = value => typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? String(value);
-const code = (value, className = 'visual-plan-code-block') => {
-  const pre = element('pre', className);
-  pre.append(element('code', '', display(value)));
-  return pre;
-};
-const fallback = value => code(value, 'visual-plan-raw-fallback');
-const content = (parent, value) => parent.append(renderMarkdown(String(value)));
+const Code = ({ value, className = 'visual-plan-code-block' }) => html`<pre class=${className}><code>${display(value)}</code></pre>`;
+const Fallback = ({ value }) => html`<${Code} value=${value} className="visual-plan-raw-fallback" />`;
+// markdown.js and code-highlight.js build DOM, so each host below is filled in a layout effect (the one place a ref is written), and again only when its
+// source changes; Preact renders the host with no children, so it never diffs against what those modules put in it.
+// A block whose markdown cannot be drawn shows its raw text block instead of its body (renderBlock's catch in the version before this one): the block gives
+// its Markdown hosts `onFail`, which swaps its whole body.
+const BlockFail = createContext(null);
+// The failure is kept with the source it happened to, so a new source is tried again.
+function Markdown({ source, className, rawOnFail }) {
+  const host = useRef(null), onFail = useContext(BlockFail), [failedFor, setFailedFor] = useState(null);
+  useLayoutEffect(() => {
+    try { host.current.replaceChildren(renderMarkdown(String(source))); } catch { if (onFail && !rawOnFail) onFail(); else setFailedFor(source); }
+  }, [source]);
+  return failedFor === source ? html`<div class=${className}><${Code} value=${source} className="visual-plan-raw-fallback" /></div>` : html`<div class=${className} ref=${host}></div>`;
+}
+function Diff({ text }) {
+  const code = useRef(null), [failed, setFailed] = useState(false);
+  useLayoutEffect(() => { try { renderDiff(code.current, text); } catch { setFailed(true); } }, []);
+  return failed ? html`<${Code} value=${text} className="visual-plan-code-block visual-plan-diff" />` : html`<pre class="visual-plan-code-block visual-plan-diff"><code ref=${code}></code></pre>`;
+}
+// The placeholder is the text of the diagram; mermaid-island.js swaps it for the picture a frame later.
+function Diagram({ source }) {
+  const node = useRef(null);
+  useLayoutEffect(() => { queueMermaid(node.current, source); }, []);
+  return html`<pre class="visual-plan-code-block visual-plan-mermaid-source" ref=${node}><code>${display(source)}</code></pre>`;
+}
 const dataOf = block => {
   if (!object(block)) return null;
   if (object(block.data)) return block.data;
@@ -67,214 +87,113 @@ function wellFormedData(type, data) {
   }
   return false;
 }
-const table = rows => {
-  const table = element('table', 'visual-plan-block-table');
-  const body = element('tbody');
-  rows.forEach(row => { const tr = element('tr'); row.forEach((cell, index) => tr.append(element(index === 0 ? 'th' : 'td', '', display(cell)))); body.append(tr); });
-  table.append(body); return table;
-};
+const Table = ({ rows }) => html`<table class="visual-plan-block-table"><tbody>${rows.map(row => html`<tr>${row.map((cell, index) => index === 0 ? html`<th>${display(cell)}</th>` : html`<td>${display(cell)}</td>`)}</tr>`)}</tbody></table>`;
 const percent = (value, fallback) => Number.isFinite(Number(value)) ? `${Math.max(0, Math.min(100, Number(value)))}%` : `${fallback}%`;
-const bounds = (node, spec) => {
-  node.style.left = percent(spec.x, 0); node.style.top = percent(spec.y, 0);
-  node.style.width = percent(spec.w, 20); node.style.height = percent(spec.h, 10);
-};
-
-let mermaidLoader;
-let mermaidQueue = Promise.resolve();
-function loadMermaid() {
-  if (window.mermaid) return Promise.resolve(window.mermaid);
-  if (!mermaidLoader) mermaidLoader = new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = '/vendor/mermaid.min.js';
-    script.async = true;
-    script.onload = () => window.mermaid ? resolve(window.mermaid) : reject(new Error('Mermaid did not initialize'));
-    script.onerror = () => reject(new Error('Mermaid could not load'));
-    document.head.append(script);
-  }).catch(error => { mermaidLoader = null; throw error; });
-  return mermaidLoader;
-}
-function restoreMermaidSource(node, source, error) {
-  node.classList.remove('mermaid');
-  node.classList.add('visual-plan-mermaid-source');
-  node.replaceChildren();
-  node.append(element('span', 'visual-plan-render-error', `Diagram failed to render: ${error.message || error}`));
-  node.append(element('code', '', source));
-}
-// A diagram is a picture: a `click NODE href "…"` line makes mermaid draw the node inside a live <a>, a same-tab link to any address the author
-// wrote (a phishing link under a harmless label), which the strict level allows. Every link is taken out and its drawing kept.
-function stripDiagramLinks(node) {
-  for (const link of [...node.querySelectorAll('a')]) link.replaceWith(...link.childNodes);
-}
-export function queueMermaid(node, source) {
-  requestAnimationFrame(() => {
-    if (!node.isConnected) return;
-    mermaidQueue = mermaidQueue.catch(() => {}).then(async () => {
-      const mermaid = await loadMermaid();
-      if (!node.isConnected) return;
-      const theme = /(?:^|-)dark$/.test(document.documentElement.dataset.theme || '') ? 'dark' : 'default';
-      // Labels are drawn as SVG text, never as HTML (a label's markup is not trusted, however a diagram asks), and a diagram's own %%{init}%% block may not
-      // turn that back on: `secure` lists the keys it cannot change, and htmlLabels is one of them.
-      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme, htmlLabels: false, flowchart: { htmlLabels: false },
-        secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'suppressErrorRendering', 'maxEdges', 'htmlLabels', 'flowchart', 'dompurifyConfig'] });
-      // A first render sometimes ends in mermaid's own error graphic; one retry from the original source clears that.
-      for (let attempt = 0; ; attempt++) {
-        node.classList.add('mermaid');
-        node.classList.remove('visual-plan-mermaid-source');
-        node.removeAttribute('data-processed');
-        node.textContent = source;
-        await mermaid.run({ nodes: [node] }).catch(error => { if (attempt) throw error; });
-        stripDiagramLinks(node);
-        if (node.querySelector('svg') && !node.querySelector('.error-icon, .error-text')) break;
-        if (attempt) throw new Error('invalid diagram');
-      }
-    }).catch(error => { if (node.isConnected) restoreMermaidSource(node, source, error); });
-  });
-}
-function diagram(data) {
-  const source = data.mermaid || data.source || data.text;
-  if (typeof source !== 'string' || !source.trim()) return null;
-  const node = code(source, 'visual-plan-code-block visual-plan-mermaid-source');
-  queueMermaid(node, source);
-  return node;
-}
+const bounds = spec => ({ left: percent(spec.x, 0), top: percent(spec.y, 0), width: percent(spec.w, 20), height: percent(spec.h, 10) });
 
 function fileTree(data) {
   const roots = Array.isArray(data) ? data : data.root ? [data.root] : Array.isArray(data.files) ? data.files : Array.isArray(data.children) ? data.children : [];
   if (!roots.length) return null;
-  const list = element('ul', 'visual-plan-file-tree');
-  const append = (parent, entry, depth) => {
-    if (depth > 30) return;
-    const node = typeof entry === 'string' ? { name: entry } : entry;
-    if (!object(node)) return;
-    const li = element('li'); const label = element('span', `visual-plan-file-node ${node.type === 'dir' || node.type === 'directory' || (Array.isArray(node.children) && node.children.length) ? 'dir' : 'file'}`);
-    label.append(element('span', 'visual-plan-file-name', node.name || node.path || ''));
-    if (node.note || node.status || node.description) label.append(element('span', 'visual-plan-file-note', node.note || node.status || node.description));
-    li.append(label);
-    if (Array.isArray(node.children) && node.children.length) { const children = element('ul'); node.children.forEach(child => append(children, child, depth + 1)); li.append(children); }
-    parent.append(li);
+  const entry = (item, depth) => {
+    if (depth > 30) return null;
+    const node = typeof item === 'string' ? { name: item } : item;
+    if (!object(node)) return null;
+    const kind = node.type === 'dir' || node.type === 'directory' || (Array.isArray(node.children) && node.children.length) ? 'dir' : 'file';
+    const note = node.note || node.status || node.description;
+    const children = Array.isArray(node.children) && node.children.length ? node.children.map(child => entry(child, depth + 1)).filter(Boolean) : null;
+    return html`<li><span class=${`visual-plan-file-node ${kind}`}><span class="visual-plan-file-name">${String(node.name || node.path || '')}</span>${note ? html`<span class="visual-plan-file-note">${String(note)}</span>` : null}</span>${children ? html`<ul>${children}</ul>` : null}</li>`;
   };
-  roots.forEach(root => append(list, root, 0));
-  return list.childNodes.length ? list : null;
+  const items = roots.map(root => entry(root, 0)).filter(Boolean);
+  return items.length ? html`<ul class="visual-plan-file-tree">${items}</ul>` : null;
 }
 
 function model(data) {
   const entities = data.entities || data.tables;
   if (!Array.isArray(entities) || !entities.length) return null;
-  const wrap = element('div');
-  for (const entity of entities) {
-    if (!object(entity)) return null;
-    const section = element('div', 'visual-plan-model-entity');
-    section.append(element('div', 'visual-plan-model-name', entity.name || entity.table || 'Entity'));
+  if (!entities.every(object)) return null;
+  return html`<div>${entities.map(entity => {
     const rows = Array.isArray(entity.fields) ? entity.fields.map(field => typeof field === 'string' ? [field, '', ''] : [field?.name || '', field?.type || '', field?.notes || field?.description || '']) : [];
-    section.append(table(rows)); wrap.append(section);
-  }
-  return wrap;
+    return html`<div class="visual-plan-model-entity"><div class="visual-plan-model-name">${String(entity.name || entity.table || 'Entity')}</div><${Table} rows=${rows} /></div>`;
+  })}</div>`;
 }
 
 function endpoint(data) {
   const rows = [['Method', data.method], ['Path', data.path || data.url], ['Request', data.request || data.request_body], ['Response', data.response || data.response_body], ['Notes', data.notes || data.description]].filter(row => meaningful(row[1]));
-  return rows.length ? table(rows) : null;
+  return rows.length ? html`<${Table} rows=${rows} />` : null;
 }
 
 function annotatedCode(data) {
   if (!usable(data, 'code', 'source', 'annotations')) return null;
-  const wrap = element('div'); wrap.append(code(data.code || data.source || ''));
-  if (Array.isArray(data.annotations) && data.annotations.length) {
-    const list = element('ol', 'visual-plan-annotations');
-    data.annotations.forEach(note => { const item = element('li'); if (object(note)) { if (note.line) item.append(element('span', '', `L${note.line} `)); item.append(document.createTextNode(String(note.text || note.note || ''))); } else item.textContent = String(note); list.append(item); });
-    wrap.append(list);
-  }
-  return wrap;
+  const notes = Array.isArray(data.annotations) ? data.annotations : [];
+  return html`<div><${Code} value=${data.code || data.source || ''} />${notes.length > 0 ? html`<ol class="visual-plan-annotations">${notes.map(note => html`<li>${object(note) ? html`${note.line ? html`<span>${`L${note.line} `}</span>` : null}${String(note.text || note.note || '')}` : String(note)}</li>`)}</ol>` : null}</div>`;
 }
 
 function checklist(data) {
   if (!Array.isArray(data.items) || !data.items.length) return null;
-  const wrap = element('div', 'visual-plan-checklist');
-  for (const entry of data.items) {
+  return html`<div class="visual-plan-checklist">${data.items.map(entry => {
     const item = object(entry) ? entry : { text: entry };
-    const row = element('div', 'visual-plan-check-row'), input = element('input'), label = element('span', item.checked ? 'checked' : '', item.text || item.label || '');
-    input.type = 'checkbox'; input.disabled = true; input.setAttribute('aria-label', item.text || item.label || 'Checklist item'); input.checked = Boolean(item.checked); row.append(input, label); wrap.append(row);
-  }
-  return wrap;
+    return html`<div class="visual-plan-check-row"><input type="checkbox" disabled aria-label=${String(item.text || item.label || 'Checklist item')} checked=${Boolean(item.checked)} /><span class=${item.checked ? 'checked' : null}>${String(item.text || item.label || '')}</span></div>`;
+  })}</div>`;
 }
 
 function questionForm(data) {
   if (!Array.isArray(data.questions) || !data.questions.length) return null;
-  const wrap = element('div', 'visual-plan-question-list');
-  data.questions.forEach((question, index) => {
-    if (!object(question)) return;
-    const section = element('div', 'visual-plan-question'); section.append(element('div', 'visual-plan-question-title', `Q${index + 1}. ${question.question || ''}`));
-    if (question.description) { const desc = element('div', 'visual-plan-question-desc'); content(desc, question.description); section.append(desc); }
-    const options = element('div', 'visual-plan-question-options');
-    if (Array.isArray(question.options)) question.options.forEach(option => options.append(element('span', '', option)));
-    section.append(options); wrap.append(section);
-  });
-  return wrap.childNodes.length ? wrap : null;
+  const items = data.questions.map((question, index) => !object(question) ? null : html`<div class="visual-plan-question"><div class="visual-plan-question-title">${`Q${index + 1}. ${question.question || ''}`}</div>
+    ${question.description ? html`<${Markdown} source=${question.description} className="visual-plan-question-desc" />` : null}
+    <div class="visual-plan-question-options">${Array.isArray(question.options) ? question.options.map(option => html`<span>${String(option)}</span>`) : null}</div></div>`).filter(Boolean);
+  return items.length ? html`<div class="visual-plan-question-list">${items}</div>` : null;
 }
 
 function canvas(data) {
   if (!Array.isArray(data.nodes) || !data.nodes.length) return null;
-  const wrap = element('div', 'visual-plan-canvas');
-  data.nodes.forEach(spec => { if (!object(spec)) return; const node = element('div', 'visual-plan-canvas-node', spec.label || spec.text || spec.id || ''); bounds(node, spec); wrap.append(node); });
-  return wrap.childNodes.length ? wrap : null;
+  const nodes = data.nodes.filter(object);
+  return nodes.length ? html`<div class="visual-plan-canvas">${nodes.map(spec => html`<div class="visual-plan-canvas-node" style=${bounds(spec)}>${String(spec.label || spec.text || spec.id || '')}</div>`)}</div>` : null;
 }
 
-function prototype(data) {
-  if (!Array.isArray(data.screens) || !data.screens.length) return null;
-  const wrap = element('div', 'visual-plan-prototype');
-  const tabs = element('div', 'visual-plan-prototype-tabs');
-  const panels = [];
-  const show = index => panels.forEach((panel, n) => { panel.hidden = n !== index; tabs.children[n].setAttribute('aria-pressed', String(n === index)); });
-  data.screens.forEach((screen, index) => {
-    if (!object(screen)) return;
-    const tab = element('button', 'row-btn visual-plan-prototype-tab', screen.title || screen.id || `Screen ${index + 1}`);
-    tab.type = 'button'; tab.onclick = () => show(panels.indexOf(section)); tabs.append(tab);
-    const section = element('section', 'visual-plan-prototype-screen'); section.dataset.screenId = String(screen.id || `screen-${index}`); section.append(element('strong', '', screen.title || screen.id || `Screen ${index + 1}`));
-    const stage = element('div', 'visual-plan-canvas');
-    if (Array.isArray(screen.elements)) screen.elements.forEach(spec => {
-      if (!object(spec)) return;
-      const target = data.screens.some(candidate => object(candidate) && candidate.id === spec.target);
-      const node = element(target ? 'button' : 'div', 'visual-plan-canvas-node', spec.text || spec.label || spec.id || '');
-      if (target || spec.type === 'button') node.classList.add('visual-plan-prototype-button');
-      else if (spec.type === 'input') node.classList.add('visual-plan-prototype-input');
-      if (target) { node.type = 'button'; node.onclick = () => { const next = panels.findIndex(panel => panel.dataset.screenId === String(spec.target)); if (next >= 0) show(next); }; }
-      bounds(node, spec); stage.append(node);
-    });
-    section.append(stage); panels.push(section); wrap.append(section);
-  });
-  if (!panels.length) return null;
-  wrap.prepend(tabs); show(0);
-  return wrap;
+// The screens are tabs; the shown one is the component's own state (it starts on the first, as the markup did).
+function Prototype({ data }) {
+  const [picked, show] = useState(0);
+  const screens = data.screens.map((screen, index) => object(screen) ? { screen, id: String(screen.id || `screen-${index}`), title: screen.title || screen.id || `Screen ${index + 1}` } : null).filter(Boolean);
+  const shown = Math.min(picked, screens.length - 1); // an edited prototype may have fewer screens than the one that was shown
+  return html`<div class="visual-plan-prototype">
+    <div class="visual-plan-prototype-tabs">${screens.map((item, n) => html`<button class="row-btn visual-plan-prototype-tab" type="button" aria-pressed=${String(n === shown)} onClick=${() => show(n)}>${String(item.title)}</button>`)}</div>
+    ${screens.map((item, n) => html`<section class="visual-plan-prototype-screen" data-screen-id=${item.id} hidden=${n !== shown}><strong>${String(item.title)}</strong>
+      <div class="visual-plan-canvas">${Array.isArray(item.screen.elements) ? item.screen.elements.filter(object).map(spec => {
+        const target = data.screens.some(candidate => object(candidate) && candidate.id === spec.target);
+        const kind = target || spec.type === 'button' ? ' visual-plan-prototype-button' : spec.type === 'input' ? ' visual-plan-prototype-input' : '';
+        const text = String(spec.text || spec.label || spec.id || '');
+        const next = screens.findIndex(candidate => candidate.id === String(spec.target));
+        return target ? html`<button class=${`visual-plan-canvas-node${kind}`} type="button" style=${bounds(spec)} onClick=${() => { if (next >= 0) show(next); }}>${text}</button>`
+          : html`<div class=${`visual-plan-canvas-node${kind}`} style=${bounds(spec)}>${text}</div>`;
+      }) : null}</div></section>`)}
+  </div>`;
 }
 
 function blockBody(block) {
   const data = dataOf(block);
-  if (!data || !kinds.has(block.type) || !wellFormedData(block.type, data)) return fallback(block);
+  if (!data || !kinds.has(block.type) || !wellFormedData(block.type, data)) return html`<${Fallback} value=${block} />`;
   let rendered = null;
   switch (block.type) {
-    case 'markdown': if (usable(data, 'markdown', 'text')) { rendered = element('div'); content(rendered, data.markdown || data.text); } break;
+    case 'markdown': if (usable(data, 'markdown', 'text')) rendered = html`<${Markdown} source=${data.markdown || data.text} />`; break;
     case 'file-tree': rendered = fileTree(data); break;
     case 'data-model': rendered = model(data); break;
     case 'api-endpoint': rendered = endpoint(data); break;
     case 'annotated-code': rendered = annotatedCode(data); break;
-    case 'diff': if (usable(data, 'diff', 'text')) { const text = String(data.diff || data.text); rendered = code(text, 'visual-plan-code-block visual-plan-diff'); renderDiff(rendered.querySelector('code'), text); } break;
+    case 'diff': if (usable(data, 'diff', 'text')) { const text = String(data.diff || data.text); rendered = html`<${Diff} text=${text} key=${text} />`; } break;
     case 'checklist': rendered = checklist(data); break;
     case 'question-form': rendered = questionForm(data); break;
-    case 'diagram': rendered = diagram(data); break;
+    case 'diagram': { const source = data.mermaid || data.source || data.text; if (typeof source === 'string' && source.trim()) rendered = html`<${Diagram} source=${source} key=${source} />`; break; }
     case 'canvas': rendered = canvas(data); break;
-    case 'prototype': rendered = prototype(data); break;
+    case 'prototype': rendered = Array.isArray(data.screens) && data.screens.length && data.screens.some(object) ? html`<${Prototype} data=${data} />` : null; break;
   }
-  return rendered || fallback(block);
+  return rendered || html`<${Fallback} value=${block} />`;
 }
 
-function renderBlock(block) {
-  const section = element('section', 'visual-plan-block');
-  const header = element('div', 'visual-plan-block-header');
-  header.append(element('span', 'visual-plan-block-type', object(block) ? block.type || 'block' : 'block'));
-  if (object(block) && block.title) header.append(element('span', 'visual-plan-block-title', block.title));
-  const body = element('div', 'visual-plan-block-body');
-  try { body.append(blockBody(block)); } catch { body.append(fallback(block)); }
-  section.append(header, body); return section;
+function Block({ block }) {
+  const [failedBlock, setFailedBlock] = useState(null);
+  let body;
+  try { body = failedBlock === block ? html`<${Fallback} value=${block} />` : blockBody(block); } catch { body = html`<${Fallback} value=${block} />`; }
+  return html`<section class="visual-plan-block"><div class="visual-plan-block-header"><span class="visual-plan-block-type">${String(object(block) ? block.type || 'block' : 'block')}</span>${object(block) && block.title ? html`<span class="visual-plan-block-title">${String(block.title)}</span>` : null}</div><div class="visual-plan-block-body"><${BlockFail.Provider} value=${() => setFailedBlock(block)}>${body}</${BlockFail.Provider}></div></section>`;
 }
 
 export const VISUAL_PLAN_ROOT = { tag: 'div', class: 'visual-plan' };
@@ -284,31 +203,26 @@ export function hasVisualPlan(message) {
   return !((blocks == null || (Array.isArray(blocks) && !blocks.length)) && (pages == null || (Array.isArray(pages) && !pages.length)));
 }
 
-export function renderVisualPlan(message) {
-  if (!hasVisualPlan(message)) return null;
-  const wrap = element(VISUAL_PLAN_ROOT.tag, VISUAL_PLAN_ROOT.class);
-  fillVisualPlan(wrap, message);
-  return wrap;
+// What goes inside the `.visual-plan` root: the blocks in order, then the full plan.
+export function VisualPlanBody({ message }) {
+  const blocks = message.visual_plan, pages = message.appendix_pages;
+  return html`${Array.isArray(blocks) ? [...blocks].sort((a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0)).map((block, index) => html`<${Block} block=${block} key=${index} />`) : blocks != null ? html`<${Fallback} value=${blocks} />` : null}
+    ${Array.isArray(pages) && pages.length ? html`<details class="visual-plan-block visual-plan-appendix"><summary>${`Full plan (${pages.length} page${pages.length === 1 ? '' : 's'})`}</summary>
+      <div class="visual-plan-block-body">${pages.map((page, index) => html`<section class="visual-plan-appendix-page"><h4>${String(object(page) ? page.title || `Page ${index + 1}` : `Page ${index + 1}`)}</h4>
+        ${object(page) && typeof page.body === 'string' ? html`<${Markdown} source=${page.body} className="visual-plan-appendix-body" rawOnFail=${true} />` : html`<div class="visual-plan-appendix-body"><${Fallback} value=${page} /></div>`}</section>`)}</div></details>`
+      : pages != null ? html`<${Fallback} value=${pages} />` : null}`;
 }
 
-export function fillVisualPlan(wrap, message) {
-  const blocks = message.visual_plan;
-  const pages = message.appendix_pages;
-  wrap.replaceChildren();
-  if (Array.isArray(blocks)) {
-    [...blocks].sort((a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0)).forEach(block => wrap.append(renderBlock(block)));
-  } else if (blocks != null) wrap.append(fallback(blocks));
-  if (Array.isArray(pages) && pages.length) {
-    const details = element('details', 'visual-plan-block visual-plan-appendix');
-    details.append(element('summary', '', `Full plan (${pages.length} page${pages.length === 1 ? '' : 's'})`));
-    const body = element('div', 'visual-plan-block-body');
-    pages.forEach((page, index) => {
-      const section = element('section', 'visual-plan-appendix-page');
-      section.append(element('h4', '', object(page) ? page.title || `Page ${index + 1}` : `Page ${index + 1}`));
-      const text = element('div', 'visual-plan-appendix-body');
-      if (object(page) && typeof page.body === 'string') content(text, page.body); else text.append(fallback(page));
-      section.append(text); body.append(section);
-    });
-    details.append(body); wrap.append(details);
-  } else if (pages != null) wrap.append(fallback(pages));
+export const VisualPlan = ({ message }) => html`<${VISUAL_PLAN_ROOT.tag} class=${VISUAL_PLAN_ROOT.class}><${VisualPlanBody} message=${message} /></${VISUAL_PLAN_ROOT.tag}>`;
+
+// Fills a root the caller owns (the chat row's `.visual-plan` div) with the plan. Called again with a changed message it updates in place: a diagram whose
+// source did not change keeps its picture.
+export function fillVisualPlan(wrap, message) { render(html`<${VisualPlanBody} message=${message} />`, wrap); }
+
+// The plan as a detached node (null when the message has none), for the fixtures and tests that mount it themselves. The page draws plans with fillVisualPlan.
+export function renderVisualPlan(message) {
+  if (!hasVisualPlan(message)) return null;
+  const host = new DocumentFragment();
+  render(html`<${VisualPlan} message=${message} />`, host);
+  return host.firstChild;
 }

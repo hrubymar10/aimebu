@@ -1474,6 +1474,31 @@ async function main() {
     assert.deepEqual([planParity.plan.quote, planParity.plan.copyWidth, planParity.plan.codePad, planParity.plan.stringStrong], ['pre-wrap', '22px', '34px', 'data'], 'plan blocks keep quote line breaks, get the compact code block styling, and take string data as Markdown');
     assert.deepEqual([planParity.plan.added, planParity.plan.removed, planParity.plan.diffMarked, planParity.plan.diffText], [1, 1, true, '--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n keep\n-old\n+new'], 'a plan diff block uses the diff renderer and keeps its text');
     assert.deepEqual([planParity.recovers, planParity.fails], [{ runs: 2, svg: true, failed: false }, { runs: 2, svg: false, failed: true }], 'a diagram is retried once: it recovers on the second run, and gives up after it');
+    // A plan that is filled again in place: a markdown host that cannot draw shows its raw text, a prototype keeps a screen on show, and a numeric 0 prints nothing.
+    const planEdits = await first.evaluate(async () => {
+      const { fillVisualPlan } = await import('/js/visual-plan.js');
+      const root = document.createElement('div'); document.body.append(root);
+      const real = Element.prototype.replaceChildren;
+      Element.prototype.replaceChildren = function (...nodes) { if (this.matches?.('.visual-plan-question-desc, .visual-plan-appendix-body')) throw new Error('cannot draw'); return real.apply(this, nodes); };
+      let broken;
+      try {
+        fillVisualPlan(root, { visual_plan: [{ type: 'question-form', data: { questions: [{ question: 'Pick', description: 'because **why**' }] } }], appendix_pages: [{ title: 'Page', body: 'page **body**' }] });
+        await new Promise(resolve => setTimeout(resolve, 0)); // the failure is state: the block draws its raw text on the next render
+        broken = { question: root.querySelector('.visual-plan-block-body .visual-plan-raw-fallback')?.textContent.includes('because **why**'), questionList: Boolean(root.querySelector('.visual-plan-question')),
+          appendix: root.querySelector('.visual-plan-appendix-body .visual-plan-raw-fallback')?.textContent };
+      } finally { Element.prototype.replaceChildren = real; }
+      const screens = count => ({ visual_plan: [{ type: 'prototype', data: { screens: Array.from({ length: count }, (_, i) => ({ id: `s${i}`, title: `S${i}` })) } }] });
+      fillVisualPlan(root, screens(3)); root.querySelectorAll('.visual-plan-prototype-tab')[2].click(); await new Promise(resolve => setTimeout(resolve, 0));
+      const third = [...root.querySelectorAll('.visual-plan-prototype-screen')].map(node => !node.hidden);
+      fillVisualPlan(root, screens(1)); await new Promise(resolve => setTimeout(resolve, 0));
+      const proto = { third, shown: [...root.querySelectorAll('.visual-plan-prototype-screen')].map(node => !node.hidden), pressed: [...root.querySelectorAll('.visual-plan-prototype-tab')].map(node => node.getAttribute('aria-pressed')) };
+      fillVisualPlan(root, { visual_plan: [{ type: 'annotated-code', title: 0, data: { code: 'x', annotations: [{ line: 0, text: 'a' }] } }] });
+      const zero = { header: root.querySelector('.visual-plan-block-header').textContent, note: root.querySelector('.visual-plan-annotations li').textContent };
+      root.remove(); return { broken, proto, zero };
+    });
+    assert.deepEqual(planEdits.broken, { question: true, questionList: false, appendix: 'page **body**' }, 'a markdown host that throws shows the raw text block: the whole block for a question, the page body for the full plan');
+    assert.deepEqual(planEdits.proto, { third: [false, false, true], shown: [true], pressed: ['true'] }, 'an edited prototype with fewer screens keeps one on show');
+    assert.deepEqual(planEdits.zero, { header: 'annotated-code', note: 'a' }, 'a numeric 0 line or title prints nothing');
     // A wide line in a plan diff wraps inside its block, and every line's tint spans the block's full width, short lines included.
     const wideDiff = await first.evaluate(async () => {
       const { renderVisualPlan } = await import('/js/visual-plan.js');

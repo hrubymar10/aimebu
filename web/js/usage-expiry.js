@@ -16,18 +16,19 @@ function span(seconds) {
   return seconds > 0 ? `in ${text}` : `expired ${text} ago`;
 }
 
-// expiryBadge turns a credential target row ({expires_at, seconds_left, level}) into the icon node and its tooltip,
-// or null when the row carries no expiry.
+// expiryBadge turns a credential target row ({expires_at, seconds_left, level}) into what the icon shows, or null when the row carries no expiry:
+// the span's class, its tooltip, its level (`dataset.level`, the name the markup's data-level attribute carries) and the SVG (`innerHTML`, one of the
+// constants above, never a value from the row). It is plain data; the Preact caller draws the span.
 export function expiryBadge(target) {
   if (!target?.expires_at) return null;
   const expires = new Date(target.expires_at);
   if (Number.isNaN(expires.getTime())) return null;
   const level = target.level === 'expired' || target.seconds_left <= 0 ? 'expired' : target.level === 'expiring' ? 'expiring' : 'ok';
   const left = Number.isFinite(target.seconds_left) ? target.seconds_left : Math.round((expires.getTime() - Date.now()) / 1000);
-  const node = document.createElement('span');
-  node.className = `switcher-expiry-icon${level === 'expired' ? ' switcher-expiry-icon--expired' : ''}`;
-  node.dataset.level = level;
-  node.title = `Token expires: ${expires.toISOString()} (${span(left)})`;
-  node.innerHTML = ICONS[level];
-  return node;
+  return {
+    className: `switcher-expiry-icon${level === 'expired' ? ' switcher-expiry-icon--expired' : ''}`,
+    dataset: { level },
+    title: `Token expires: ${expires.toISOString()} (${span(left)})`,
+    innerHTML: ICONS[level],
+  };
 }

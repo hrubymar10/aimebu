@@ -80,6 +80,11 @@ async function main() {
     assert.ok(await cells() < 30, 'a search draws its few results only');
     await page.hover('.emoji-picker .emoji-cell');
     assert.equal(await page.$eval('.emoji-preview-code', node => node.textContent), ':rocket:', 'the footer previews the hovered emoji (a cell made after the picker opened)');
+    // A category tab clicked during a search clears the search and lands on the category.
+    await page.click('.emoji-tab[aria-label=Flags]');
+    await page.waitForFunction(() => document.querySelector('.emoji-tab[aria-label=Flags]')?.getAttribute('aria-current') === 'true' && document.querySelector('.emoji-search').value === '');
+    assert.ok((await page.$$eval('.emoji-picker .emoji-heading', list => list.map(node => node.textContent))).includes('Flags'), 'a tab during a search jumps to its category');
+    await page.focus('.emoji-search');
     await page.$eval('.emoji-search', node => { node.value = ''; node.dispatchEvent(new Event('input', { bubbles: true })); });
     // The keyboard walks over rows that are not in the page yet.
     await page.keyboard.press('ArrowDown');
