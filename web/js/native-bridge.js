@@ -41,6 +41,7 @@ function closeTopDialog() {
 
 if (nativeMode) {
   document.body.classList.add('native', `native-${nativePlatform}`);
+  document.documentElement.classList.add('native'); // the root element too: its overscroll behaviour is the viewport's (see components-extra.css)
   // The app may deliver a cold-start tap before the workspace finishes loading. The app consumes the latest request once ready.
   window.aimebuNativeOpenRoom = (roomID, messageID) => {
     if (typeof roomID !== 'string' || !roomID) return;

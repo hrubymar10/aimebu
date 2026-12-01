@@ -1045,6 +1045,15 @@ body:is(.native-ios, .native-ipados) .agents-panel { padding-right: var(--native
     padding-right: var(--native-safe-right);
   }
 }
+/* The page is the app's whole window: the document itself never scrolls or bounces (a trackpad scroll in the macOS web view moved the whole page and showed
+   an empty strip around it), and the panes inside it scroll as they do in a browser. The viewport takes both properties from the root element. */
+html.native, body.native { overflow: hidden; overscroll-behavior: none; }
+/* The sign-in, setup and theme views (every `.login` but the first-run card, which is fixed and scrolls itself) used to rely on the document to scroll a form
+   taller than the window: each is now its own scroller, one window tall. Its content is centred with auto margins, which (unlike place-items: center) never
+   push the top of an overflowing form out of reach. */
+body.native .login { place-items: start center; }
+body.native .login > * { margin-block: auto; }
+body.native .login:not(#onboarding-view) { box-sizing: border-box; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; }
 /* A full-screen dialog (the Settings family, on a phone) starts at the top of the screen, under the status bar: its header and its list keep clear of it. */
 @media (max-width: 700px) {
   body:is(.native-ios, .native-ipados) dialog.settings-modal .settings-body-header { padding-top: calc(var(--space-6) + var(--native-safe-top)); }

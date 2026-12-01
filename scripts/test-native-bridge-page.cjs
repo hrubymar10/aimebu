@@ -15,9 +15,12 @@ const importMap = /<script type="importmap">.*?<\/script>/s.exec(fs.readFileSync
 // The page's own stylesheets, in the order index.html links them.
 const sheets = [...fs.readFileSync(path.join(root, 'index.html'), 'utf8').matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(match => `<link rel="stylesheet" href="${match[1]}">`).join('');
 const fixture = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${sheets}${importMap}</head><body><dialog id="settings-dialog"></dialog><dialog id="knowledge-dialog"></dialog></body></html>`;
+// The page's own markup and stylesheets without app.js: the app view alone, as it is on screen.
+const appFixture = fs.readFileSync(path.join(root, 'index.html'), 'utf8').replace(/<script type="module" src="\/js\/app\.js[^"]*"><\/script>/, '');
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.wav': 'audio/wav' };
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/app.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(appFixture); return; }
   if (url.pathname === '/fixture.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture); return; }
   const file = path.join(root, url.pathname);
   if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
@@ -186,6 +189,73 @@ async function main() {
       assert.ok(seen.nav >= inset, `the dialog's list (${seen.nav}px) is below the ${inset}px inset for "${query}"`);
     } else assert.ok(seen.close < 32 && seen.nav < 32, 'a browser keeps the dialog as it was');
     await page.close();
+  }
+  // The document never scrolls or bounces in the app, at phone, tablet and desktop sizes: it does not overflow, it clips what would, the wheel moves nothing but
+  // the panes inside it, and those still scroll. In a browser nothing changes (the root keeps its scrolling).
+  {
+    const size = async (query, width, height) => {
+      const page = await browser.newPage();
+      await page.setViewport({ width, height });
+      await page.evaluateOnNewDocument(install, { handlers: ['notify', 'sound'], hidden: false });
+      await page.goto(`${origin}/app.html${query}`);
+      await page.evaluate(async () => {
+        await import('/js/native-bridge.js');
+        for (const node of document.querySelectorAll('body > :not(script):not(dialog)')) node.hidden = true;
+        document.querySelector('#app-view').hidden = false;
+        document.querySelector('#app-view').classList.add('chat-open'); // on a phone the chat is a view of its own
+        await new Promise(resolve => setTimeout(resolve, 80));
+      });
+      return page;
+    };
+    const wheel = async (page, x, y, deltaX, deltaY) => { await page.mouse.move(x, y); await page.mouse.wheel({ deltaX, deltaY }); await new Promise(resolve => setTimeout(resolve, 120)); };
+    for (const query of ['?native=ios', '?native=ipados', '?native=macos']) {
+      for (const [width, height] of [[390, 844], [820, 1180], [1280, 800], [1920, 1080]]) {
+        const page = await size(query, width, height);
+        const seen = await page.evaluate(() => {
+          const root = document.scrollingElement; const style = node => getComputedStyle(node);
+          return { fits: root.scrollWidth <= root.clientWidth && root.scrollHeight <= root.clientHeight, rootStyle: [style(document.documentElement).overflowY, style(document.documentElement).overscrollBehaviorY, style(document.body).overflowY, style(document.body).overscrollBehaviorX] };
+        });
+        assert.equal(seen.fits, true, `the document does not overflow at ${width}x${height} for "${query}"`);
+        assert.deepEqual(seen.rootStyle, ['hidden', 'none', 'hidden', 'none'], `the root and body clip and do not bounce for "${query}"`);
+        // Something taller and wider than the window (what makes a page drift): the wheel still moves nothing.
+        await page.evaluate(() => { const big = document.createElement('div'); big.id = 'big'; big.style.cssText = 'position:absolute;top:0;left:0;width:5000px;height:5000px;pointer-events:none'; document.body.append(big); });
+        await wheel(page, Math.floor(width / 2), Math.floor(height / 2), 300, 400);
+        assert.deepEqual(await page.evaluate(() => [window.scrollX, window.scrollY]), [0, 0], `a wheel does not move the document at ${width}x${height} for "${query}"`);
+        await page.evaluate(() => document.querySelector('#big').remove());
+        // The panes inside still scroll.
+        const pane = await page.evaluate(() => {
+          const messages = document.querySelector('.messages'); const filler = document.createElement('div'); filler.style.cssText = 'height:4000px;flex:none'; messages.append(filler);
+          const box = messages.getBoundingClientRect();
+          return { scrollable: messages.scrollHeight > messages.clientHeight, x: Math.floor(box.left + box.width / 2), y: Math.floor(box.top + Math.min(box.height, innerHeight - box.top) / 2) };
+        });
+        assert.equal(pane.scrollable, true, 'the message pane has more to show than fits');
+        await wheel(page, pane.x, pane.y, 0, 300);
+        assert.ok(await page.evaluate(() => document.querySelector('.messages').scrollTop > 0), `the message pane still scrolls at ${width}x${height} for "${query}"`);
+        await page.close();
+      }
+    }
+    // A form taller than the window is a scroller of its own: the document is locked, so the view itself scrolls to the last field, and its top stays reachable.
+    for (const query of ['?native=ios', '?native=ipados', '?native=macos']) {
+      for (const [width, height] of [[360, 560], [820, 400]]) {
+        const page = await size(query, width, height);
+        await page.evaluate(() => {
+          const view = document.createElement('main'); view.id = 'tall-login'; view.className = 'login';
+          view.innerHTML = '<form style="height:1200px;width:min(100%,360px)"><input id="first"><div style="height:1000px"></div><input id="last"></form>';
+          for (const node of document.querySelectorAll('body > :not(script):not(dialog)')) node.hidden = true;
+          document.body.append(view);
+        });
+        const start = await page.evaluate(() => ({ top: document.querySelector('#first').getBoundingClientRect().top, scrollable: document.querySelector('#tall-login').scrollHeight > document.querySelector('#tall-login').clientHeight }));
+        assert.ok(start.top >= 0 && start.scrollable, `the tall view starts with its first field in reach and has more below at ${width}x${height} for "${query}"`);
+        await wheel(page, Math.floor(width / 2), Math.floor(height / 2), 0, 3000);
+        const end = await page.evaluate(() => { const view = document.querySelector('#tall-login'); return { scrolled: view.scrollTop, last: document.querySelector('#last').getBoundingClientRect().bottom, height: innerHeight, doc: window.scrollY }; });
+        assert.ok(end.scrolled > 0 && end.last <= end.height + 1 && end.doc === 0, `the view scrolls to its last field at ${width}x${height} for "${query}": ${JSON.stringify(end)}`);
+        await page.close();
+      }
+    }
+    // In a browser the document keeps its normal scrolling.
+    const plain = await size('', 1280, 800);
+    assert.deepEqual(await plain.evaluate(() => [getComputedStyle(document.documentElement).overscrollBehaviorY, document.documentElement.classList.contains('native')]), ['auto', false], 'a browser keeps its overscroll behaviour');
+    await plain.close();
   }
   // Every other full-screen dialog and view clears the status bar too: in the app its top padding is the browser's plus the 32px inset.
   {

@@ -26,6 +26,28 @@ struct WebShell: UIViewRepresentable {
 }
 #endif
 
+#if os(macOS)
+/// The page is the whole window and scrolls inside its own panes, so the web view itself must not rubber-band: a trackpad scroll moved the whole
+/// page and showed an empty strip around it. WebKit has no public switch for this on macOS, so every scroll view it puts inside is set to no
+/// elasticity (the page's `overscroll-behavior: none` is the main fix; this is the belt to its braces).
+final class ShellWebView: WKWebView {
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); removeElasticity() }
+    /// Walks the web view's subviews once; called when it joins a window and when a page has loaded (WebKit builds its inner views lazily), not on every layout pass.
+    func removeElasticity() { Self.removeElasticity(in: self) }
+    private static func removeElasticity(in view: NSView) {
+        for subview in view.subviews {
+            if let scroll = subview as? NSScrollView {
+                scroll.verticalScrollElasticity = .none
+                scroll.horizontalScrollElasticity = .none
+            }
+            removeElasticity(in: subview)
+        }
+    }
+}
+#else
+typealias ShellWebView = WKWebView
+#endif
+
 @MainActor
 final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
     private let model: AppModel
@@ -46,7 +68,10 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = true
         #endif
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = ShellWebView(frame: .zero, configuration: configuration)
+        #if os(iOS)
+        webView.scrollView.bounces = false // the outer view only: the panes inside the page scroll as they do in a browser
+        #endif
         webView.navigationDelegate = self
         webView.uiDelegate = self
         #if DEBUG
@@ -91,6 +116,9 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         model.loadState = .loaded
+        #if os(macOS)
+        (webView as? ShellWebView)?.removeElasticity()
+        #endif
         model.openPendingNotification()
     }
 

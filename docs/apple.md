@@ -74,7 +74,7 @@ A missing handler does nothing and raises no JavaScript error. The page's browse
 `window.aimebuNativeCloseModal()` (it closes the dialog on top) for its menu items, `Cmd+,` being the page's own shortcut, and `window.aimebuNativeOpenRoom(roomID, messageID)` after a notification tap.
 The room request waits for the workspace to load on a cold start. Without `?native=` the page behaves exactly as in a browser.
 On iOS and iPadOS the web view extends to the screen edges; native mode adds `viewport-fit=cover` and applies the system insets to the
-top bar, bottom tabs and side panels. Browser and macOS layout is unchanged.
+top bar, bottom tabs and side panels. Browser and macOS layout is unchanged. On every platform the page as a whole does not scroll or bounce (the web view's elasticity is switched off as well, as far as the API allows), so a scroll moves only the panes inside it.
 
 The web page's image attachments keep their in-page viewer. File attachments and room exports download through WebKit: macOS asks where
 to save with a save panel; iOS and iPadOS open the system share sheet after the download completes, where the file can be saved or shared.
