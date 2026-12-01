@@ -1,10 +1,17 @@
 // A small, DOM-only renderer for the message syntax used by the first web UI.
 // Source text is never parsed as HTML or assigned to innerHTML. (The one parse is code-highlight.js turning highlight.js's output
 // into DOM; it keeps only text and hljs-* spans.)
-import { setGlyph } from './icon-button.js';
 import { cells, tableSpec } from './markdown-table.js';
 import { fenceLanguage, highlightCode, isDiffLanguage, looksLikeDiff, renderDiff } from './code-highlight.js';
 function text(value) { return document.createTextNode(value); }
+// The code block's copy button is an icon, never text: the glyph is a file in /icons drawn through a mask (see .icon-mask-* in
+// components-app.css), and the button carries its tooltip and accessible name.
+function setGlyph(button, name, label) {
+  const glyph = document.createElement('span'); glyph.className = `icon-mask icon-mask-${name}`; glyph.setAttribute('aria-hidden', 'true');
+  button.replaceChildren(glyph);
+  if (label) { button.title = label; button.setAttribute('aria-label', label); }
+  return button;
+}
 
 const URL_TAIL = /[.,;:!?'"*_~]$/;
 const urlStart = (source, i) => i === 0 || /[\s(]/.test(source[i - 1]);
