@@ -56,7 +56,23 @@ func computeWindowPace(w Window, now time.Time) *Pace {
 	return p
 }
 
+// monthlyWindowDuration approximates the length of the monthly window that ends
+// at reset: one month back from the reset instant, with the day clamped to the
+// previous month's length. AddDate(0, -1, 0) alone normalizes an overflow day
+// into the following month (a reset on March 31 steps back to March 3 in a
+// non-leap year), which would report a 28-day window for a 31-day month.
 func monthlyWindowDuration(reset time.Time) int64 {
 	reset = reset.UTC()
-	return int64(reset.Sub(reset.AddDate(0, -1, 0)).Seconds())
+	year, month, _ := reset.Date()
+	prevYear, prevMonth := year, int(month)-1
+	if prevMonth < 1 {
+		prevMonth = 12
+		prevYear--
+	}
+	day := reset.Day()
+	if lastDay := time.Date(prevYear, time.Month(prevMonth)+1, 0, 0, 0, 0, 0, time.UTC).Day(); day > lastDay {
+		day = lastDay
+	}
+	prev := time.Date(prevYear, time.Month(prevMonth), day, reset.Hour(), reset.Minute(), reset.Second(), reset.Nanosecond(), time.UTC)
+	return int64(reset.Sub(prev).Seconds())
 }

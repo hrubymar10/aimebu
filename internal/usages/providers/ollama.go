@@ -33,6 +33,9 @@ const (
 	ollamaMonthlyWindowSeconds int64 = 30 * 24 * 3600
 )
 
+// ollamaNow is the clock the Ollama parsers read; tests stub it for a fixed now.
+var ollamaNow = time.Now
+
 var (
 	// if this anchor drifts, the page markup has changed since this parser was written; capture the new page and re-pin
 	ollamaPlanAnchor = regexp.MustCompile(`(?is)Cloud Usage\s*</span\s*>\s*<span[^>]*>([^<]+)</span\s*>`)
@@ -525,7 +528,7 @@ func normalizeOllamaBalance(data []byte) (Snapshot, *ErrorDetail, error) {
 					used = 0
 				}
 				window := normalizedWindow("monthly", used/allowance*100, reset, ollamaMonthlyWindowSeconds)
-				window.Pace = computeWindowPace(window, time.Now())
+				window.Pace = computeWindowPace(window, ollamaNow())
 				snap.Windows = append(snap.Windows, window)
 			}
 		}
@@ -608,7 +611,7 @@ func ollamaLegacyBalanceWindow(raw json.RawMessage, key string, durationSeconds 
 		reset = &t
 	}
 	window := normalizedWindow(key, 100-remaining, reset, durationSeconds)
-	window.Pace = computeWindowPace(window, time.Now())
+	window.Pace = computeWindowPace(window, ollamaNow())
 	return window, true, nil
 }
 
@@ -674,17 +677,17 @@ func parseOllamaSettingsHTML(data []byte) (Snapshot, *ErrorDetail, error) {
 	windows := make([]Window, 0, 3)
 	if w, ok := parseOllamaUsageBlock("session", []string{ollamaSessionAnchor, ollamaHourlyAnchor}, html, detail); ok {
 		w.WindowDurationSeconds = ollamaSessionWindowSeconds
-		w.Pace = computeWindowPace(w, time.Now())
+		w.Pace = computeWindowPace(w, ollamaNow())
 		windows = append(windows, w)
 	}
 	if w, ok := parseOllamaUsageBlock("weekly", []string{ollamaWeeklyAnchor}, html, detail); ok {
 		w.WindowDurationSeconds = ollamaWeeklyWindowSeconds
-		w.Pace = computeWindowPace(w, time.Now())
+		w.Pace = computeWindowPace(w, ollamaNow())
 		windows = append(windows, w)
 	}
 	if w, ok := parseOllamaUsageBlock("monthly", []string{ollamaMonthlyAnchor, ollamaFreeAnchor}, html, detail); ok {
 		w.WindowDurationSeconds = ollamaMonthlyWindowSeconds
-		w.Pace = computeWindowPace(w, time.Now())
+		w.Pace = computeWindowPace(w, ollamaNow())
 		windows = append(windows, w)
 	}
 	windows = orderWindows(windows, []string{"session", "weekly", "monthly"})

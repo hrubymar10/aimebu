@@ -33,6 +33,9 @@ var (
 	claudeCodeVersionCached string
 )
 
+// claudeNow is the clock the Claude usage parser reads; tests stub it for a fixed now.
+var claudeNow = time.Now
+
 // ClaudeCodeOptions overrides where the Claude Code provider reads credentials
 // and how it reaches the usage endpoint. Zero fields use the defaults:
 // <CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json, the Anthropic OAuth usage
@@ -478,7 +481,7 @@ func normalizeClaudeUsage(raw claudeUsageRaw, creds claudeCredentials) (Snapshot
 		}
 		win := normalizedWindow(key, *w.Utilization, reset, durationSec)
 		if durationSec > 0 {
-			win.Pace = computeWindowPace(win, time.Now())
+			win.Pace = computeWindowPace(win, claudeNow())
 		}
 		windows = append(windows, win)
 	}
@@ -527,9 +530,9 @@ func normalizeClaudeUsage(raw claudeUsageRaw, creds claudeCredentials) (Snapshot
 		case raw.ExtraUsage.UsedCredits != nil:
 			percent = *raw.ExtraUsage.UsedCredits / *raw.ExtraUsage.MonthlyLimit * 100
 		}
-		reset := claudeMonthlySpendReset(time.Now())
+		reset := claudeMonthlySpendReset(claudeNow())
 		spend := normalizedWindow("monthly_spend", percent, &reset, monthlyWindowDuration(reset))
-		spend.Pace = computeWindowPace(spend, time.Now())
+		spend.Pace = computeWindowPace(spend, claudeNow())
 		snap.Windows = []Window{spend}
 	}
 	if len(snap.Windows) == 0 && snap.Credits == nil {
@@ -594,7 +597,7 @@ func claudeScopedWeeklyWindows(limits []claudeLimitRaw, detail *ErrorDetail) []W
 			}
 		}
 		win := normalizedWindow(key, *limit.Percent, reset, 7*24*3600)
-		win.Pace = computeWindowPace(win, time.Now())
+		win.Pace = computeWindowPace(win, claudeNow())
 		out = append(out, win)
 	}
 	return out

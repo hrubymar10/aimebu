@@ -445,6 +445,9 @@ func TestClaudeExtraUsageAmountUsesMinorUnits(t *testing.T) {
 }
 
 func TestNormalizeClaudeUsageSupportsSpendLimitOnly(t *testing.T) {
+	oldNow := claudeNow
+	claudeNow = func() time.Time { return time.Date(2029, 12, 15, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { claudeNow = oldNow })
 	used := 763.0
 	limit := 2000.0
 	enabled := true

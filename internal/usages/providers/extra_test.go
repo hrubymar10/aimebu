@@ -168,6 +168,9 @@ func TestPortedMistralVibeAndOllamaWindows(t *testing.T) {
 	oldNow := mistralNow
 	mistralNow = func() time.Time { return time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC) }
 	t.Cleanup(func() { mistralNow = oldNow })
+	oldOllamaNow := ollamaNow
+	ollamaNow = func() time.Time { return time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { ollamaNow = oldOllamaNow })
 	raw, detail, err := decodeMistralVibeUsage([]byte(`[{"result":{"data":{"json":{"usage_percentage":28.5,"payg_enabled":true,"reset_at":"2026-07-01T00:00:00Z"}}}}]`))
 	if err != nil {
 		t.Fatalf("Mistral decode detail=%+v err=%v", detail, err)
@@ -406,6 +409,9 @@ func TestCopilotDeviceStartRefusesAVerificationAddressThatIsNotHTTPS(t *testing.
 // ── Ollama API-key balance (GET /api/balance) ───────────────────────────────
 
 func TestOllamaAPIKeyBalanceIncludedAllowanceAndPurchasedCredits(t *testing.T) {
+	oldNow := ollamaNow
+	ollamaNow = func() time.Time { return time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { ollamaNow = oldNow })
 	snap, detail, err := normalizeOllamaBalance([]byte(`{"included":{"allowance_usd":60,"balance_usd":"46.50","period":{"until":"2026-12-01T00:00:00Z"}},"purchased":{"balance_usd":12.34}}`))
 	if err != nil || detail != nil {
 		t.Fatalf("balance %+v detail=%+v err=%v", snap, detail, err)
@@ -739,6 +745,30 @@ func TestAlertTogglesPersistOnAndOff(t *testing.T) {
 	for _, key := range []string{`"alert_pace_enabled": false`, `"alert_reset_notice_enabled": false`, `"alert_expiry_enabled": false`} {
 		if !strings.Contains(string(raw), key) {
 			t.Fatalf("an off toggle must be stored: %s in %s", key, raw)
+		}
+	}
+}
+
+// monthlyWindowDuration steps back one calendar month with the day clamped to the
+// previous month's length: a reset on the 29th-31st must not overflow into the
+// month after the previous one, which would shorten a 31-day window.
+func TestMonthlyWindowDurationClampsToThePreviousMonthLength(t *testing.T) {
+	day := int64(24 * 3600)
+	cases := []struct {
+		name  string
+		reset time.Time
+		want  int64
+	}{
+		{"first of the month steps back a 30-day month", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), 30 * day},
+		{"last day of a 31-day month", time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC), 31 * day},
+		{"December into January", time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC), 31 * day},
+		{"March 31 after a non-leap February", time.Date(2027, 3, 31, 0, 0, 0, 0, time.UTC), 31 * day},
+		{"March 31 after a leap February", time.Date(2028, 3, 31, 0, 0, 0, 0, time.UTC), 31 * day},
+		{"March 30 after a non-leap February", time.Date(2027, 3, 30, 12, 0, 0, 0, time.UTC), 30 * day},
+	}
+	for _, tc := range cases {
+		if got := monthlyWindowDuration(tc.reset); got != tc.want {
+			t.Fatalf("%s: monthlyWindowDuration(%s) = %d, want %d", tc.name, tc.reset.Format(time.RFC3339), got, tc.want)
 		}
 	}
 }
