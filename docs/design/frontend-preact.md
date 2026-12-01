@@ -69,6 +69,9 @@ web/js/components/             shared pieces, the same markup as the hand-writte
                                IconButton (icon-button.js), SettingsRow and SettingsGroup (settings-row.js)
 web/js/hooks/                  shared hooks: useAlive (is the component still mounted after an await), useDirty (report
                                unsaved input to the page)
+web/js/pages/mount-host.js     the raw-DOM helper a page adapter may use: mountHost makes, places, clears (clearHost) and
+                               moves (moveHost) the host element a page or a panel mounts into
+web/js/pages/download-anchor.js the raw-DOM helper a download may use: the transient link the browser is clicked through
 web/js/pages/<page>/           one page: its components, model.js (pure logic) and page.js (the shell's adapter)
 web/js/*-source.js, *-format.js, other plain modules
                                data and pure logic, import-free, tested in Node's vm
@@ -78,6 +81,7 @@ Rules:
 
 - One rendering owner per DOM subtree. A container is Preact's (it is only ever changed through `render`) or hand-written
   code's, never both. The settings shell keeps a page's tab and its section's visibility; Preact owns the section's children.
+- A page's adapter builds no elements of its own; see the Hosts section above.
 - Props down, callbacks up. A page component owns its requests and state; leaf components show what they are given.
 - Pure logic stays out of components, in an import-free module (`pages/<page>/model.js`), so `make test-web` tests it.
 - Every async read carries a generation (machine, opening, mount), and its answer is dropped when the generation moved on.
@@ -87,6 +91,24 @@ Rules:
 - Lists are keyed by a stable id (a harness id, a model slug, a message id), never by position or status.
 - The Preact page keeps the legacy page's ids, classes, roles and text, so the same CSS styles both and `test-ui` runs the
   same checks against both.
+
+### Hosts
+
+A page's adapter builds no elements of its own. The two raw-DOM helpers in `web/js/pages/` are what an adapter may use:
+
+- `pages/mount-host.js`: `mountHost({ tag, id, className, label, labelledBy, attrs, parent, before, after })` makes the
+  host element a page or a panel mounts into, places it (after a node, before a node, or last in a parent), and answers
+  `{ node, place, destroy }`; `clearHost(node)` empties a static container before a page is mounted into it;
+  `moveHost(node, { parent, before, after })` moves an existing element between its places (a page body two dialogs
+  share, a header button a form borrows and gives back).
+- `pages/download-anchor.js`: `downloadAnchor(url, name)` is the transient link a download is clicked through.
+
+An island that must sit at an exact place in a foreign container (the folder field's list and button beside the input)
+takes its fixed shell from `mountHost` and draws everything inside it with Preact.
+
+A static check (planned in a later change) will forbid the raw-DOM APIs outside an allowlist that contains exactly
+these two files — no adapter adds a `createElement`, an `innerHTML` or an `append` of its own. Until that check lands
+this is the rule the review holds pages to; the helper files are the only imperative DOM `pages/` should gain.
 
 ### Styles
 
