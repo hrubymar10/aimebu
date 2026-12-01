@@ -170,7 +170,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .agent-context-track { flex: 1; height: 5px; overflow: hidden; border-radius: var(--radius-xs); background: var(--border); }
 .agent-context-fill { display: block; height: 100%; background: var(--accent); }
 .agent-context-value { min-width: 27px; text-align: right; font-variant-numeric: tabular-nums; }
-.chat > .messages, .chat > .send-bar, .chat > .notification-banner, .chat > .update-banner { margin-right: calc(var(--agents-w, 260px) + var(--gap, 0px)); }
+.chat > .messages, .chat > .send-bar, .chat > .notification-banner, .chat > .update-banner { margin-right: var(--col); }
+/* --col is the width the members column (and the Usages overview standing in for it) takes from the chat's right; a collapsed column and
+   a chat with no room open reserve nothing (the Usages overview, which opens without a room, keeps its place). */
+.chat { --col: calc(var(--agents-w, 260px) + var(--gap, 0px)); }
+.chat.agents-collapsed, .app.no-room .chat:not(.usages-open) { --col: 0px; }
+@media (max-width: 700px) { .chat { --col: 0px; } }
 
 .inbox-view { background: var(--bg-primary); }
 .inbox-view > header { background: var(--bg-secondary); border-color: var(--border); }
@@ -424,7 +429,7 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 .chat #agents-toggle { flex: 0 0 auto; height: 30px; }
 .thread-panel { top: 43px; }
 @media (min-width: 701px) {
-  .chat > header { margin-right: calc(var(--agents-w, 260px) + var(--gap, 0px)); }
+  .chat > header { margin-right: var(--col); }
   .chat.agents-collapsed > header { margin-right: 0; }
   .chat > header #agents-toggle { position: absolute; top: 7px; right: 8px; z-index: 3; }
   .agents-panel { top: 0; }
@@ -1902,7 +1907,7 @@ dialog:focus, dialog:focus-visible { outline: none; }
      header, the composer and the thread have fills of their own. --col is what the members column (and the gap before it) takes from the chat's right. */
   .chat { isolation: isolate; background: transparent; --col: calc(var(--agents-w, 260px) + var(--gap)); }
   .chat.agents-collapsed, .app.no-room .chat { --col: 0px; }
-  .chat.usages-open { --col: calc(var(--agents-w, 260px) + var(--gap)); }
+  .chat.usages-open, .app.no-room .chat.usages-open { --col: calc(var(--agents-w, 260px) + var(--gap)); }
   .chat::before, .chat::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; right: var(--col); border-radius: var(--panel-radius); pointer-events: none; }
   .chat::before { z-index: -1; background: var(--bg-primary); }
   .chat::after { z-index: 7; border: 1px solid var(--border); }

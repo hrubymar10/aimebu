@@ -104,6 +104,144 @@ async function main() {
     });
     assert.deepEqual(stale, { before: [null, null], answer: 'bar', first: true, cls: 'update-bar', role: 'alert', text: 'A new version is ready, reload to continue.', button: ['btn-icon update-bar-reload', 'Reload', 'Reload', true], reloads: 1 });
 
+    // The banner spans the chat panel's full width in every state: with no room selected the members column is not there (the stored
+    // open state is kept for when a room is selected again), and with a room open the banner gives the column its room back.
+    const app = await page.evaluate(async () => {
+      const main = document.createElement('main'); main.className = 'app'; main.id = 'app-view';
+      main.innerHTML = `<header class="topbar"></header><aside class="sidebar"></aside><section class="chat"><header>Room</header><div class="chat-empty"></div></section>`;
+      document.body.append(main);
+      const build = () => {
+        const bar = document.createElement('div'); bar.className = 'notification-banner'; bar.setAttribute('role', 'region');
+        bar.innerHTML = '<span class="notification-banner-text">Get a browser notification when something needs you.</span>';
+        main.querySelector('.chat').insertBefore(bar, main.querySelector('.chat > header').nextSibling);
+        return bar;
+      };
+      // A state change that turns :has() on or off is applied on a throttled style recalc, which a loaded machine delays further:
+      // poll until --col reads the same twice, 100ms apart (at most a second).
+      const measure = async () => {
+        const chat = main.querySelector('.chat'), bar = chat.querySelector('.notification-banner');
+        let col = getComputedStyle(chat).getPropertyValue('--col').trim();
+        for (let waited = 0; waited < 1000; waited += 100) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          const next = getComputedStyle(chat).getPropertyValue('--col').trim();
+          if (next === col) break;
+          col = next;
+        }
+        const first = chat.firstElementChild === chat.querySelector('header') ? chat.querySelector('header').nextElementSibling : chat.firstElementChild;
+        return { hasBar: !!bar, col, chatRight: chat && Math.round(chat.getBoundingClientRect().right), barRight: bar ? Math.round(bar.getBoundingClientRect().right) : null,
+          stripRight: first ? Math.round(first.getBoundingClientRect().right) : null, stripMargin: first ? getComputedStyle(first).marginRight : null };
+      };
+      const states = {};
+      const bar = build();
+      // no room, members column "open" (the stored state): nothing may reserve the column
+      main.classList.add('no-room');
+      main.querySelector('.chat').classList.remove('agents-collapsed');
+      states.noRoomOpen = await measure();
+      // no room, members column collapsed (the stored state says collapsed): the same, no reservation either way
+      main.querySelector('.chat').classList.add('agents-collapsed');
+      states.noRoomCollapsed = await measure();
+      // a room open, the column as it was stored (open): the banner gives the column its room back
+      main.classList.remove('no-room');
+      main.querySelector('.chat').classList.remove('agents-collapsed');
+      states.roomOpen = await measure();
+      // a room open, the column collapsed
+      main.querySelector('.chat').classList.add('agents-collapsed');
+      states.roomCollapsed = await measure();
+      // the thread panel open beside the members column (>= 1280px puts the thread at the chat's right, the members column beside it)
+      main.querySelector('.chat').classList.remove('agents-collapsed');
+      const thread = document.createElement('aside'); thread.className = 'thread-panel'; thread.id = 'x-thread';
+      main.querySelector('.chat').append(thread);
+      states.threadOpen = await measure();
+      // the sidebar collapsed (the chat keeps the members column's reservation: only the members column matters here)
+      thread.remove();
+      main.classList.add('rooms-collapsed');
+      states.sidebarCollapsed = await measure();
+      main.classList.remove('rooms-collapsed');
+      // no room with the Usages overview open: the overview stands in for the members column and keeps its room (at every width)
+      main.classList.add('no-room');
+      main.querySelector('.chat').classList.add('usages-open');
+      states.noRoomUsages = await measure();
+      main.querySelector('.chat').classList.remove('usages-open');
+      main.classList.remove('no-room');
+      return states;
+    });
+    // The thread panel beside the members column at the wide layout (1280px): the banner keeps the members column's room and stops
+    // short of the thread panel, as the fixed calc() margins did before this change; with the members column collapsed the banner
+    // reaches the panel edge (the thread is beside it). The thread-open banner has no rule of its own — it follows --col, which is
+    // the members column's reservation at this width (the pre-existing --col: 0 rule for a docked thread is in the 701-1279 block).
+    await page.setViewport({ width: 1280, height: 900 });
+    const wide = await page.evaluate(async () => {
+      const main = document.querySelector('#app-view'), chat = main.querySelector('.chat'), bar = chat.querySelector('.notification-banner');
+      let thread = chat.querySelector('.thread-panel');
+      if (!thread) { thread = document.createElement('aside'); thread.className = 'thread-panel'; thread.id = 'x-thread'; chat.append(thread); }
+      let members = chat.querySelector('.agents-panel');
+      if (!members) { members = document.createElement('aside'); members.className = 'agents-panel'; members.id = 'x-agents'; members.innerHTML = '<header><h2>Members</h2></header>'; chat.append(members); }
+      const measure = async () => {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        const header = chat.querySelector(':scope > header'), members = chat.querySelector('.agents-panel');
+        const box = el => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; };
+        return { col: getComputedStyle(chat).getPropertyValue('--col').trim(), header: box(header), banner: box(bar), members: box(members), thread: box(thread), chat: box(chat) };
+      };
+      const states = {};
+      states.threadWide = await measure();
+      chat.classList.add('agents-collapsed');
+      states.threadWideCollapsed = await measure();
+      chat.classList.remove('agents-collapsed');
+      members.remove();
+      return states;
+    });
+    await page.setViewport({ width: 800, height: 600 });
+    // A phone: the drawer takes no width.
+    await page.setViewport({ width: 390, height: 844 });
+    const phone = await page.evaluate(() => {
+      const main = document.querySelector('#app-view');
+      const chat = main.querySelector('.chat');
+      // The team-flow home panel's reservation is --col too: on a phone (drawer layout) it reserves nothing, with a room open.
+      const flow = document.createElement('div'); flow.id = 'team-flow-home';
+      chat.insertBefore(flow, chat.querySelector('header').nextSibling);
+      const flowMargin = getComputedStyle(flow).marginRight;
+      const col = getComputedStyle(chat).getPropertyValue('--col').trim();
+      flow.remove();
+      return { flowMargin, col,
+        mainExists: !!main, chatExists: !!chat, bars: chat ? chat.querySelectorAll('.notification-banner').length : -1,
+        chatHTML: chat ? chat.innerHTML.slice(0, 300) : null,
+        chatRight: chat ? Math.round(chat.getBoundingClientRect().right) : null,
+        barRight: chat && chat.querySelector('.notification-banner') ? Math.round(chat.querySelector('.notification-banner').getBoundingClientRect().right) : null };
+    });
+    await page.setViewport({ width: 2400, height: 900 });
+    const app2 = { ...app, phone };
+
+    assert.equal(app.noRoomOpen.col, '0px', 'no room: the members column reserves nothing');
+    assert.equal(app.noRoomOpen.barRight, app.noRoomOpen.chatRight, `no room, column open: the banner reaches the panel's right edge (${JSON.stringify(app.noRoomOpen)})`);
+    assert.equal(app.noRoomCollapsed.col, '0px', 'no room with the column collapsed: still nothing reserved');
+    assert.equal(app.noRoomCollapsed.barRight, app.noRoomCollapsed.chatRight, 'no room, column collapsed: the banner reaches the panel edge');
+    assert.notEqual(app.roomOpen.col, '0px', 'a room open: the members column reserves its room again');
+    assert.ok(app.roomOpen.barRight < app.roomOpen.chatRight, 'a room open with the column open: the banner leaves the members column its room');
+    assert.equal(app.roomCollapsed.col, '0px', 'a room open with the column collapsed: nothing reserved');
+    assert.equal(app.roomCollapsed.barRight, app.roomCollapsed.chatRight, 'a room open with the column collapsed: the banner reaches the panel edge');
+    // The thread panel open: below 1280px the thread takes the members column's place (the banner reaches the panel's right edge,
+    // the thread strip is beside it); at 1280px and up the thread sits beside the members column and the banner leaves both their room.
+    assert.equal(app.threadOpen.col, '0px', 'the thread open at 900px takes the column\'s place');
+    assert.equal(app.threadOpen.barRight, app.threadOpen.chatRight, 'the thread open at 900px: the banner reaches the panel edge, the thread strip beside it');
+    assert.notEqual(app.sidebarCollapsed.col, '0px', 'the sidebar collapsed leaves the members column (open from the thread state) its room');
+    assert.ok(app.sidebarCollapsed.barRight < app.sidebarCollapsed.chatRight, 'the sidebar collapsed changes nothing for the members column');
+    assert.equal(app2.phone.barRight, app2.phone.chatRight, 'on a phone the banner spans the panel');
+    // No room with the Usages overview open: the overview keeps the members column's room, so the banner stays clear of it.
+    assert.notEqual(app.noRoomUsages.col, '0px', `no room with Usages open: the overview keeps its room (${JSON.stringify(app.noRoomUsages)})`);
+    assert.ok(app.noRoomUsages.barRight < app.noRoomUsages.chatRight, 'no room with Usages open: the banner stays clear of the overview');
+    // The team-flow home panel's reservation is --col too: on a phone it resolves to 0, not the members column's fallback width.
+    assert.equal(app2.phone.col, '0px', `on a phone the chat reserves nothing for the members column (${app2.phone.col})`);
+    assert.equal(app2.phone.flowMargin, '0px', `the team-flow home panel reserves nothing on a phone (${app2.phone.flowMargin})`);
+    // The thread panel beside the members column at 1280px: the banner keeps the members column's room (its right edge stops at the
+    // members column's left edge minus the gap) and the header stops at the thread panel's left edge — the layout the fixed calc()
+    // margins gave before this change, asserted so a later change of --col cannot silently cover the members column's top.
+    assert.equal(wide.threadWide.col, 'calc(260px + 6px)', `a thread open at 1280px keeps the members column's reservation (${wide.threadWide.col})`);
+    assert.ok(Math.abs(wide.threadWide.banner.right - (wide.threadWide.members.left - 6)) <= 1, `the banner stops short of the members column beside the thread (${JSON.stringify(wide.threadWide.banner)} vs ${JSON.stringify(wide.threadWide.members)})`);
+    assert.ok(Math.abs(wide.threadWide.header.right - wide.threadWide.thread.left) <= 1, `the header stops at the thread panel (${JSON.stringify(wide.threadWide.header)} vs ${JSON.stringify(wide.threadWide.thread)})`);
+    assert.equal(wide.threadWideCollapsed.col, '0px', `the thread with the members column collapsed reserves nothing (${wide.threadWideCollapsed.col})`);
+    assert.equal(wide.threadWideCollapsed.banner.right, wide.threadWideCollapsed.chat.right, 'the thread with the members column collapsed: the banner reaches the panel edge');
+    await page.evaluate(() => document.querySelector('#app-view')?.remove());
+
     assert.deepEqual(errors, [], 'no page errors');
     console.log('banners page tests passed');
   } finally {
