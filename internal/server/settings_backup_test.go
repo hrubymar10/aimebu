@@ -393,7 +393,7 @@ func TestSettingsBackupReportsWhatCannotBeSavedAndAppliesTheRest(t *testing.T) {
 			{"role_key": "9bad", "label": "Bad", "emoji": "", "body": "z", "cardinality": "multi"},
 		},
 		"retention": map[string]int{"messages_considered_expired_after_seconds": 5},
-		"ui_prefs":  map[string]string{"theme": "dark", "not_a_pref": "x"}}
+		"ui_prefs":  map[string]string{"theme": "dark", "winter_mode": "1", "not_a_pref": "x"}}
 	status, preview := previewBackup(t, f, backup)
 	if status != 200 {
 		t.Fatalf("preview: %d", status)
@@ -407,7 +407,7 @@ func TestSettingsBackupReportsWhatCannotBeSavedAndAppliesTheRest(t *testing.T) {
 	if got := sectionOf(preview, "retention"); len(got.Invalid) != 1 {
 		t.Fatalf("retention: %+v", got)
 	}
-	if got := sectionOf(preview, "ui_prefs"); got.Overwrite != 1 || len(got.Invalid) != 1 {
+	if got := sectionOf(preview, "ui_prefs"); got.Overwrite != 2 || len(got.Invalid) != 1 {
 		t.Fatalf("ui_prefs: %+v", got)
 	}
 	resp := f.request("POST", "/api/settings-backup/apply", map[string]any{"backup": backup, "digest": preview.Digest}, true)

@@ -13,6 +13,7 @@ node scripts/test-prompts-page.cjs
 node scripts/test-macros-page.cjs
 node scripts/test-roles-page.cjs
 node scripts/test-general-page.cjs
+node scripts/test-winter-page.cjs
 node scripts/test-notifications-page.cjs
 node scripts/test-account-page.cjs
 node scripts/test-usages-page.cjs

@@ -78,6 +78,23 @@ func TestDirectMessageSectionPreferenceIsPerUser(t *testing.T) {
 	}
 }
 
+func TestWinterModePreference(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for _, value := range []string{"1", "0"} {
+		resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"winter_mode": value}}, true)
+		got := prefsOf(t, resp.Body, json.NewDecoder(resp.Body).Decode)
+		if resp.StatusCode != 200 || got["winter_mode"] != value {
+			t.Fatalf("save %q: status=%d preferences=%v", value, resp.StatusCode, got)
+		}
+	}
+	resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"winter_mode": "yes"}}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("invalid value: %d", resp.StatusCode)
+	}
+}
+
 func TestTheManualProjectOrderMayBeLongerThanOtherPreferences(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

@@ -5,6 +5,7 @@ export const THEMES = [['dark', 'Dark'], ['light', 'Light'], ['red-dark', 'Red D
 
 export const themeKey = userID => `aimebu2.ui.theme.${userID}`;
 export const previewKey = userID => `aimebu2.ui.sidebar_preview.${userID}`;
+export const winterKey = userID => `aimebu2.ui.winter_mode.${userID}`;
 
 // A saved theme that is no longer offered falls back to the default.
 export const knownTheme = value => (THEMES.some(([id]) => id === value) ? value : 'dark');

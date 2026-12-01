@@ -3,7 +3,7 @@ export const SECTION_LABELS = { macros: 'Macros', retention: 'Message expiry', q
 
 // A preference is named by what it is, not by the key this browser stores it under (some keys carry the user's id).
 export function backupPrefKeys(userID) {
-  return { theme: `aimebu2.ui.theme.${userID}`, inbox_muted: `aimebu2:inbox-muted:${userID}`, inbox_sound: `aimebu2:inbox-sound:${userID}`, inbox_volume: `aimebu2:inbox-volume:${userID}`,
+  return { theme: `aimebu2.ui.theme.${userID}`, winter_mode: `aimebu2.ui.winter_mode.${userID}`, inbox_muted: `aimebu2:inbox-muted:${userID}`, inbox_sound: `aimebu2:inbox-sound:${userID}`, inbox_volume: `aimebu2:inbox-volume:${userID}`,
     rooms_collapsed: 'aimebu2.rooms.collapsed', usages_group: 'aimebu2.usages.group', left_collapsed: 'aimebu_left_collapsed', right_collapsed: 'aimebu_right_collapsed' };
 }
 

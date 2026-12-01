@@ -15,6 +15,12 @@ const storage = initial => { const data = { ...initial }; return { getItem: key 
 
 // Keys that carry the user's id are named by what they are, so a backup moves between accounts and hosts.
 assert.equal(backupPrefKeys('usr_1').theme, 'aimebu2.ui.theme.usr_1');
+const winterSource = storage({ 'aimebu2.ui.winter_mode.usr_1': '1' });
+const winterBackup = plain(collectPrefs(winterSource, 'usr_1'));
+assert.deepEqual(winterBackup, { winter_mode: '1' }, 'the enabled choice is exported');
+const winterTarget = storage({});
+applyPrefs(winterTarget, 'usr_9', winterBackup);
+assert.equal(winterTarget.getItem('aimebu2.ui.winter_mode.usr_9'), '1', 'import restores the choice for the receiving account');
 const store = storage({ 'aimebu2.ui.theme.usr_1': 'light', 'aimebu2.usages.group': 'active', 'aimebu2.lastRoom': 'room_x', 'aimebu2.ui.theme.usr_2': 'dark', secret: 'x' });
 assert.deepEqual(plain(collectPrefs(store, 'usr_1')), { theme: 'light', usages_group: 'active' }, 'only known preferences of this user, never the last room or anything else');
 assert.deepEqual(plain(collectPrefs(storage({}), 'usr_1')), {});

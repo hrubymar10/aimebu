@@ -14,7 +14,7 @@ export const SECTIONS = [
 // says who sees the category (page by default), blocks: for a page shared by several categories (General), the ids of the blocks this category shows,
 // subs: groups inside the category, each a jump to an anchor.
 export const CATEGORIES = [
-  { id: 'appearance', section: 'personal', title: 'Appearance', icon: 'palette', page: 'general', blocks: ['settings-appearance'], description: 'Theme and the room list preview' },
+  { id: 'appearance', section: 'personal', title: 'Appearance', icon: 'palette', page: 'general', blocks: ['settings-appearance'], description: 'Theme, Winter mode and the room list preview' },
   { id: 'chat', section: 'personal', title: 'Chat', icon: 'message', page: 'general', blocks: ['chat-preferences'], description: 'System events, the debug inspector and quick reactions' },
   { id: 'notifications', section: 'personal', title: 'Notifications', icon: 'bell', page: 'notifications', description: 'Sound and browser notifications for the inbox and chat' },
   { id: 'account', section: 'personal', title: 'Account', icon: 'shield', page: 'account', description: 'Your password, and where you are signed in',
@@ -41,6 +41,7 @@ export const CATEGORIES = [
 export const SETTINGS = [
   { anchor: 'theme-select', category: 'appearance', group: 'Appearance', name: 'Theme', description: 'Colour scheme for the web UI, saved to your account.', keywords: ['dark', 'light', 'colour', 'color', 'high contrast', 'mode'] },
   { anchor: 'sidebar-preview', category: 'appearance', group: 'Appearance', name: 'Show the last message under every room', description: 'A one-line preview of the newest message under each room.', keywords: ['preview', 'room list', 'sidebar'] },
+  { anchor: 'winter-mode', category: 'appearance', group: 'Appearance', name: 'Winter mode', description: 'Show falling snowflakes unless the system requests reduced motion.', keywords: ['snow', 'flakes', 'animation', 'motion'] },
   { anchor: 'sidebar-layout', category: 'appearance', group: 'Appearance', name: 'Sidebar layout (experimental)', description: 'Choose a compact or activity focused room list.', keywords: ['sidebar', 'layout', 'rail', 'compact'] },
   { anchor: 'pref-system-events', category: 'chat', group: 'Messages', name: 'Show system events', description: 'A bell in the top bar with a feed of joins, spawns, recoveries and quota limits.', keywords: ['bell', 'events', 'feed', 'joins'] },
   { anchor: 'pref-debug-inspector', category: 'chat', group: 'Messages', name: 'Message debug inspector', description: 'A debug button on each message with its raw record.', keywords: ['debug', 'raw', 'inspect', 'developer'] },

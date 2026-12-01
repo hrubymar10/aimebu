@@ -5,7 +5,8 @@ import { agentIsolation } from '../../agent-isolation.js';
 import { chatPreferences } from '../../chat-preferences.js';
 import { mountPreactPage } from '../mount-page.js';
 import { GeneralPage } from './general-page.js';
-import { knownTheme, themeAttribute, themeKey, previewKey } from './model.js';
+import { knownTheme, themeAttribute, themeKey, previewKey, winterKey } from './model.js';
+import { setWinterMode } from '../../winter-mode.js';
 import { LAYOUTS, layoutKey } from '../sidebar/layout.js';
 
 // Settings -> General: the theme and room-preview choices, the chat switches, the message-expiry window and the settings backup. The shell
@@ -17,6 +18,7 @@ export class GeneralSettings {
     this.userID = '';
     this.theme = signal(document.documentElement.dataset.theme || 'dark');
     this.preview = signal(false);
+    this.winter = signal(false);
     this.layout = signal('asis');
     this.chat = signal({ systemEvents: true, debugInspector: false });
     this.rights = signal({ owner: false, admin: false });
@@ -35,16 +37,19 @@ export class GeneralSettings {
   // Reads what this person chose in this browser and applies the theme.
   setUser(userID) {
     this.userID = userID;
-    let theme = 'dark', preview = false, layout = 'asis';
+    let theme = 'dark', preview = false, winter = false, layout = 'asis';
     try {
       theme = localStorage.getItem(themeKey(userID)) || theme;
       preview = localStorage.getItem(previewKey(userID)) === '1';
+      winter = localStorage.getItem(winterKey(userID)) === '1';
       layout = localStorage.getItem(layoutKey(userID)) || 'asis';
       localStorage.setItem('aimebu2.ui.last-user', userID);
     } catch { /* storage is off: the defaults stand */ }
     theme = knownTheme(theme);
     this.theme.value = theme;
     this.preview.value = preview;
+    this.winter.value = winter;
+    setWinterMode(winter);
     this.layout.value = LAYOUTS.includes(layout) ? layout : 'asis';
     this.apply(theme);
     this.readChat();
@@ -72,6 +77,14 @@ export class GeneralSettings {
     try { if (this.userID) localStorage.setItem(previewKey(this.userID), value); } catch { /* the server copy is what counts */ }
     savePreference('sidebar_preview', value);
     document.dispatchEvent(new CustomEvent('aimebu:sidebar-preview'));
+  }
+
+  chooseWinter(checked) {
+    this.winter.value = checked;
+    const value = checked ? '1' : '0';
+    try { if (this.userID) localStorage.setItem(winterKey(this.userID), value); } catch { /* the server copy is what counts */ }
+    setWinterMode(checked);
+    savePreference('winter_mode', value);
   }
 
   chooseLayout(value) {

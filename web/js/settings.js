@@ -3,6 +3,7 @@ import { createProjectSettingsSource } from './project-settings-source.js';
 import { parsePath } from './pages/shell/registry.js';
 import { reportChunkFailure, lazySession } from './lazy.js';
 import { knownTheme, themeAttribute, themeKey } from './pages/general/model.js';
+import { setWinterMode } from './winter-mode.js';
 
 // The signed-in person's theme is applied at sign-in, not when General is first opened (that page is in the lazy dialog and applies it again).
 function applyStoredTheme(userID) {
@@ -66,6 +67,9 @@ export class SettingsPanel {
   setUser(userID) {
     this.userID = userID;
     applyStoredTheme(userID);
+    let winter = false;
+    try { winter = localStorage.getItem(`aimebu2.ui.winter_mode.${userID}`) === '1'; } catch { /* storage is off */ }
+    setWinterMode(winter);
     document.querySelector('#usages-toggle').hidden = false;
     if (this.dialogModule) this.dialogModule.setUser(userID);
     else if (parsePath(location.hash)) void this.load().catch(error => reportChunkFailure(error, 'settings')); // opened by a link
@@ -78,6 +82,6 @@ export class SettingsPanel {
     return dialog.open(section, options);
   }
   usagesChanged() { return this.dialogModule?.usagesChanged(); }
-  resetSession() { this.rights = null; this.dialogModule?.resetSession(); }
+  resetSession() { this.rights = null; setWinterMode(false); this.dialogModule?.resetSession(); }
   followAddress(event) { return this.dialogModule?.followAddress(event); }
 }

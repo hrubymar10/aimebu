@@ -64,7 +64,7 @@ type settingsBackup struct {
 // backupSections is the order sections are listed and applied in: teams after the roles they name.
 var backupSections = []string{"macros", "retention", "quota_switcher", "limit_guard", "roles", "ui_prefs"}
 
-var backupUIPrefNames = map[string]bool{"theme": true, "inbox_muted": true, "inbox_sound": true, "inbox_volume": true,
+var backupUIPrefNames = map[string]bool{"theme": true, "winter_mode": true, "inbox_muted": true, "inbox_sound": true, "inbox_volume": true,
 	"rooms_collapsed": true, "usages_group": true, "left_collapsed": true, "right_collapsed": true}
 
 type backupIssue struct {

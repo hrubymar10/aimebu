@@ -7,6 +7,7 @@ import { captureError } from './telemetry.js';
 // Preference name -> the browser key that caches it. Layout state of one device (collapsed panels and rooms) is deliberately not here.
 export const PREFERENCE_KEYS = {
   theme: user => `aimebu2.ui.theme.${user}`,
+  winter_mode: user => `aimebu2.ui.winter_mode.${user}`,
   inbox_muted: user => `aimebu2:inbox-muted:${user}`,
   inbox_sound: user => `aimebu2:inbox-sound:${user}`,
   inbox_volume: user => `aimebu2:inbox-volume:${user}`,
