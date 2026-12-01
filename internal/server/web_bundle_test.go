@@ -340,6 +340,9 @@ func TestAcceptsGzip(t *testing.T) {
 
 // The size ceilings count every script of the build: the entry and every chunk (the lazily fetched ones and the ones the entry imports at load), the maps
 // left out. At alpha.20 the tree measures 596,546 entry bytes, 1,178,100 bytes across scripts, and 381,383 bytes gzipped.
+// On the alpha.21 tree with the D1 pages package (the shared mount-host and download-anchor helpers, the folder field's and notify settings' islands,
+// the room panel's, handbook's and sidebar header's components) it measures 597,568 entry bytes, 1,182,064 bytes across scripts, and 383,310 gzipped:
+// +3,964 raw bytes over alpha.20, and the all-scripts ceiling goes up by the same measure (entry and gzip stay under theirs).
 // At alpha.19 the tree measures 591,319 entry bytes, 1,169,424 bytes across scripts, and 378,379 bytes gzipped.
 // At alpha.18 the tree measures 589,068 entry bytes, 1,157,777 bytes across scripts, and 374,660 bytes gzipped.
 // At alpha.17 the tree measures 590,073 entry bytes, 1,151,556 bytes across scripts, and 372,518 bytes gzipped (each file packed on its own,
@@ -350,7 +353,7 @@ func TestAcceptsGzip(t *testing.T) {
 // bytes under go1.27.3 (what a development machine had). gzipToolchainTolerance gives the gzip ceiling that much slack, so a different toolchain cannot
 // fail a tree whose bundle did not grow; a real growth of a few KB still fails (the raw ceilings carry it).
 const entryCeiling = 599_000
-const allScriptsCeiling = 1_181_500
+const allScriptsCeiling = 1_185_500
 const gzipCeiling = 384_000
 
 // gzipToolchainTolerance is the slack the gzip ceiling gets for the toolchains' differing compress/flate output, as a fraction of the ceiling (go1.26.1
