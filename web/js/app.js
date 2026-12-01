@@ -45,6 +45,7 @@ import { ColumnResize } from './column-resize.js';
 import { trackInputModality } from './input-modality.js';
 import { PresenceHeartbeat } from './presence.js';
 import { mountShellStatus } from './pages/shell/status.js';
+import { mountEmptyState } from './pages/shell/empty-state.js';
 
 initUIVariants();
 
@@ -320,15 +321,16 @@ const importWizard = new LazyImportWizard(() => {
   return () => generation === sessionGeneration;
 });
 // No room selected: the composer, members and room controls give way to a card that says what to do next.
+// The card's line and button are Preact (web/js/pages/shell/empty-state.js) in the static host of index.html.
+const emptyState = mountEmptyState(document.querySelector('#chat-empty-host'), {
+  onFirst: () => onboarding.show(),
+  onRooms: () => { if (matchMedia('(max-width: 700px)').matches) setRoomsOpen(true); else setRoomsCollapsed(false); },
+});
 function refreshEmptyState() {
   const none = !chat.room;
   appView.classList.toggle('no-room', none);
   if (!none) return;
-  const text = document.querySelector('#chat-empty-text'), action = document.querySelector('#chat-empty-action');
-  const first = sidebar.projects.size === 0;
-  text.textContent = first ? 'Create a project to give your agents a place to work.' : 'Pick a room from the list to read it and talk to its agents.';
-  action.textContent = first ? 'Create your first project' : 'Show rooms';
-  action.onclick = first ? () => onboarding.show() : () => { if (matchMedia('(max-width: 700px)').matches) setRoomsOpen(true); else setRoomsCollapsed(false); };
+  emptyState.set(sidebar.projects.size === 0);
 }
 chat.onEmptyChange = refreshEmptyState;
 async function createFirstProject({ name, folder }) {
