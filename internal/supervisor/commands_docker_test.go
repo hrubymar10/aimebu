@@ -246,6 +246,44 @@ func TestDockerCommandRunsThroughTheLauncherAndEnds(t *testing.T) {
 	}
 }
 
+func TestMappedCommandCwdRefusalDoesNotRevealHostPaths(t *testing.T) {
+	c, _, _ := commandTestClient(t)
+	launcher, _ := fakeDockerLauncher(t, []string{"run_command"}, "run")
+	row := dockerLauncherRow(launcher)
+	checkout := canonicalTempDir(t)
+	visible := "/workspace/task"
+	row.PathMaps = []protocol.LauncherPathMap{{Host: checkout, Visible: visible}}
+	c.Launchers = []protocol.LauncherRow{row}
+	outside := t.TempDir()
+	targets := map[string]string{
+		"existing": outside,
+		"missing":  filepath.Join(outside, "missing"),
+	}
+	for name, target := range targets {
+		if err := os.Symlink(target, filepath.Join(checkout, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var refusal string
+	for _, name := range []string{"existing", "missing"} {
+		result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_private_" + name, AgentID: "agt_one", Generation: 1,
+			LauncherID: "ln_docker", CheckoutPath: checkout, Cwd: filepath.Join(visible, name), Cmd: "true", TimeoutSeconds: 60})
+		if result.Result != "error" || !strings.Contains(result.Message, visible) || strings.Contains(result.Message, checkout) ||
+			strings.Contains(result.Message, outside) || strings.Contains(result.Message, targets[name]) {
+			t.Fatalf("mapped %s refusal: %+v", name, result)
+		}
+		if refusal != "" && result.Message != refusal {
+			t.Fatalf("mapped refusals differ: %q and %q", refusal, result.Message)
+		}
+		refusal = result.Message
+	}
+	native := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_native_private", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout, Cwd: filepath.Join(checkout, "existing"), Cmd: "true", TimeoutSeconds: 60})
+	if native.Result != "error" || !strings.Contains(native.Message, checkout) || !strings.Contains(native.Message, outside) {
+		t.Fatalf("native refusal lost resolved host detail: %+v", native)
+	}
+}
+
 // The feature answer is kept per launcher and binary: a second command does not ask again, a replaced launcher is asked anew.
 func TestDockerCommandFeatureProbeIsCachedPerBinary(t *testing.T) {
 	c, _, _ := commandTestClient(t)

@@ -210,6 +210,13 @@ func TestCommandCwdStaysInsideTheCheckout(t *testing.T) {
 	if err != nil || job.Cwd != "pkg" {
 		t.Fatalf("job %+v err=%v", job, err)
 	}
+	absolute := "/workspace/task"
+	job, _, err = s.CreateCommandJob(ctx, CommandJob{AgentID: worker.ID, MachineID: "mch_wake", ProjectID: project.ID, RoomID: room.ID,
+		Cmd: "ls", Cwd: absolute, CheckoutPath: "/tmp/wake"},
+		RequestKey{ActorKind: "agent", ActorID: worker.ID, Kind: "command_run", Key: "cwd-absolute", Digest: absolute})
+	if err != nil || job.Cwd != absolute {
+		t.Fatalf("absolute cwd job %+v err=%v", job, err)
+	}
 }
 
 // A fast command's end can be recorded before its start: recording the start then keeps the end, and returns the row.

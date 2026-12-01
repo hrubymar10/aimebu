@@ -1438,7 +1438,12 @@ that was used, and names the pool entries skipped because their provider's activ
 supervisor in the agent's own checkout (the same rights its Bash has there,
 with none of its keys), and when it ends the agent is woken with a note — exit
 code, duration, the tail of the output and the path to the full log in
-`<checkout>/.aimebu/commands/`. The completion note lands in the room the call
+`<checkout>/.aimebu/commands/`. Its optional `cwd` may be relative to that
+checkout or an absolute path in the view shown by `visible_cwd`; the resolved
+directory must exist inside the resolved checkout. A native refusal names the
+resolved request and compared root. A mapped launcher names only its visible
+checkout root and gives the same refusal for missing or escaping paths. The
+completion note lands in the room the call
 was made from: a turn served from a room of the agent's project, or from a chat
 whose other agent members all belong to that project (its people are members of
 it, or the instance owner), may run commands in the

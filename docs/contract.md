@@ -2306,8 +2306,7 @@ CLI takes that same lock before opening the database to snapshot it.
   `command_started` from any other instance is refused; when the named instance
   is no longer connected the start fails cleanly (`409 command_refused`) and
   the job is `failed`, never `running` on the wrong instance. The
-  supervisor runs it in its own process group in the agent's checkout (`cwd`
-  is relative to it and may not leave it), captures stdout and stderr into the
+  supervisor runs it in its own process group in the agent's checkout (`cwd` may be relative to the checkout or absolute in the agent's visible checkout view; after resolving symlinks, it must stay inside the checkout), captures stdout and stderr into the
   job's log (redacted, capped, in `<checkout>/.aimebu/commands/`), and records
   `command_start` before anything else may claim it. The wrapper writes its
   exit code beside the log before it exits. A containerized launcher (or,

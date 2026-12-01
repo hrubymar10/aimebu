@@ -50,7 +50,7 @@ these variables in its environment:
 | variable | meaning |
 |---|---|
 | `HARNESS_DOCKER_RUN_COMMAND` | the command to run, a single string for `sh -c`. Set only for this mode; when it is set the wrapper must **not** start the harness. An empty value is refused. |
-| `HARNESS_DOCKER_CWD` | a path **relative to the checkout**, the working directory of the command. Empty means the checkout itself. It may not leave the checkout (`..` is refused by aimebu before the call). The wrapper maps it through its path mapping and runs the command there. |
+| `HARNESS_DOCKER_CWD` | a path **relative to the checkout**, the working directory of the command. Empty means the checkout itself. The toolbox accepts a relative `cwd` or an absolute path in the agent's visible checkout view, then resolves it inside the checkout and passes this relative value. It may not leave the checkout (`..` is refused by aimebu before the call). The wrapper maps it through its path mapping and runs the command there. |
 | `HARNESS_DOCKER_EXIT_MARKER` | an absolute path, in the container's spelling of the checkout, of a file the **command itself** writes its exit code to before it exits (aimebu's command line does that; the wrapper needs only to make sure the path resolves inside the mounted checkout). |
 | `HARNESS_DOCKER_TIMEOUT_SECONDS` | advisory only: aimebu kills the wrapper at this wall-clock time and the wrapper may use it as a backstop. |
 

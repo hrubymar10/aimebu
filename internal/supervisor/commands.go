@@ -302,6 +302,17 @@ func (r *commandRunner) forAgent(agentID string) []string {
 	return ids
 }
 
+// commandErrorForView keeps host filesystem details in the supervisor's local
+// log when the agent sees a mapped checkout. Native agents already see those
+// paths and retain the detailed error in the response.
+func (c *Client) commandErrorForView(err error, public string, mapped bool) error {
+	if !mapped {
+		return err
+	}
+	c.reportLocal(err)
+	return errors.New(public)
+}
+
 // commandStart starts one long command outside a turn. The result frame says whether it was accepted; the end arrives later as a
 // CommandEnded frame.
 func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) protocol.Frame {
@@ -326,10 +337,9 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	if strings.TrimSpace(spec.Cwd) == "" {
 		spec.Cwd = "."
 	}
-	if filepath.IsAbs(spec.Cwd) || strings.Contains(spec.Cwd, "\x00") || !withinDir(spec.CheckoutPath, filepath.Join(spec.CheckoutPath, spec.Cwd)) {
-		return fail(errors.New("cwd must stay inside the agent's checkout"))
+	if strings.Contains(spec.Cwd, "\x00") {
+		return fail(errors.New("cwd contains a NUL byte"))
 	}
-	spec.Cwd = filepath.Clean(spec.Cwd)
 	if spec.TimeoutSeconds < 1 {
 		spec.TimeoutSeconds = 3600
 	}
@@ -348,7 +358,11 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	visible := spec.CheckoutPath
 	docker, err := c.commandLauncher(spec)
 	if err != nil {
-		return fail(err)
+		public := "the agent's Docker launcher is unavailable on this machine"
+		if spec.LauncherID == "" {
+			public = "the agent's Docker harness is unavailable on this machine"
+		}
+		return fail(c.commandErrorForView(err, public, c.commandInContainer(spec)))
 	}
 	if docker != nil {
 		probe, cancel := context.WithTimeout(ctx, commandFeatureTimeout)
@@ -365,6 +379,16 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 			visible = mapped
 		}
 	}
+	mapped := docker != nil || visible != spec.CheckoutPath
+	// A mapped or containerized agent must not learn the host checkout path or
+	// whether a symlink target exists outside its visible checkout.
+	failCwd := func(err error) protocol.Frame {
+		return fail(c.commandErrorForView(err, fmt.Sprintf("cwd must be an existing directory inside visible checkout root %q", visible), mapped))
+	}
+	spec.Cwd, err = resolveCommandCwd(spec.CheckoutPath, visible, spec.Cwd)
+	if err != nil {
+		return failCwd(err)
+	}
 	if c.runner().has(spec.JobID) {
 		return fail(errors.New("that command is already running here"))
 	}
@@ -380,7 +404,7 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	if docker == nil {
 		workRoot, workFile, err = openCommandDir(spec.CheckoutPath, spec.Cwd)
 		if err != nil {
-			return fail(err)
+			return failCwd(err)
 		}
 		defer workRoot.Close()
 		defer workFile.Close()
@@ -407,7 +431,7 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		log, err = openCommandLog(spec.LogPath)
 	}
 	if err != nil {
-		return fail(fmt.Errorf("the job log could not be opened: %w", err))
+		return fail(c.commandErrorForView(fmt.Errorf("the job log could not be opened: %w", err), "the job log could not be opened", mapped))
 	}
 	specPath := adapter.TurnSpec{CheckoutPath: spec.CheckoutPath, VisibleCheckoutPath: visible}
 	visibleLog, _ := adapter.VisiblePath(specPath, spec.LogPath)
@@ -451,11 +475,11 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		if c.commandBeforeStart != nil {
 			c.commandBeforeStart()
 		}
-		if err := verifyCommandDir(workRoot, spec.Cwd, workFile); err != nil {
+		if err := verifyCommandDir(workRoot, spec.CheckoutPath, spec.Cwd, workFile); err != nil {
 			if log != nil {
 				log.CloseTail()
 			}
-			return fail(err)
+			return failCwd(err)
 		}
 		if c.commandAfterVerify != nil {
 			c.commandAfterVerify()
@@ -470,7 +494,7 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 				if log != nil {
 					log.CloseTail()
 				}
-				return fail(err)
+				return failCwd(err)
 			}
 			cmd.Dir = real
 		}
@@ -479,7 +503,7 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		if log != nil {
 			log.CloseTail()
 		}
-		return fail(fmt.Errorf("the command could not be started: %w", err))
+		return fail(c.commandErrorForView(fmt.Errorf("the command could not be started: %w", err), "the command could not be started", mapped))
 	}
 	job := &commandJob{spec: spec, pid: cmd.Process.Pid, started: time.Now(), logPath: spec.LogPath, marker: marker, log: log,
 		container: docker != nil, detachable: detachable}
@@ -495,7 +519,7 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 			log.CloseTail()
 		}
 		if err != nil {
-			return fail(fmt.Errorf("the command's journal record could not be written: %w", err))
+			return fail(c.commandErrorForView(fmt.Errorf("the command's journal record could not be written: %w", err), "the command's journal record could not be written", mapped))
 		}
 		return fail(errors.New("that command is already journaled"))
 	}
@@ -849,6 +873,65 @@ func commandProcessAlive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
+// resolveCommandCwd translates an absolute cwd from the launcher's visible
+// checkout into the machine's checkout, then resolves both sides before
+// checking containment. The result is a relative path for either runner.
+func resolveCommandCwd(checkout, visible, requested string) (string, error) {
+	root, err := filepath.EvalSymlinks(checkout)
+	if err != nil {
+		return "", fmt.Errorf("checkout %q cannot be resolved: %w", checkout, err)
+	}
+	path := requested
+	if filepath.IsAbs(requested) {
+		// A mapped launcher shows a different absolute path to the agent.
+		// Translate only paths under that visible checkout.
+		if visible != checkout {
+			rel, relErr := filepath.Rel(visible, requested)
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("cwd %q resolves to %q outside checkout root %q (visible root %q)", requested, filepath.Clean(requested), root, visible)
+			}
+			path = filepath.Join(checkout, rel)
+		}
+	} else {
+		if !withinDir(checkout, filepath.Join(checkout, requested)) {
+			return "", fmt.Errorf("cwd %q resolves to %q outside checkout root %q", requested, filepath.Join(checkout, requested), root)
+		}
+		path = filepath.Join(checkout, requested)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("cwd %q (resolved request %q) cannot be resolved against checkout root %q: %w", requested, path, root, err)
+	}
+	if !withinDir(root, resolved) {
+		return "", fmt.Errorf("cwd %q resolves to %q outside checkout root %q", requested, resolved, root)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("cwd %q resolves to %q, which is not a directory inside checkout root %q", requested, resolved, root)
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil {
+		return "", err
+	}
+	return rel, nil
+}
+
+func commandCwdRefusal(checkout, cwd string, cause error) error {
+	root, err := filepath.EvalSymlinks(checkout)
+	if err != nil {
+		root = checkout
+	}
+	requested := cwd
+	if !filepath.IsAbs(requested) {
+		requested = filepath.Join(checkout, cwd)
+	}
+	resolved, err := filepath.EvalSymlinks(requested)
+	if err != nil {
+		resolved = filepath.Clean(requested)
+	}
+	return fmt.Errorf("cwd %q cannot be opened (resolved path %q, checkout root %q): %w", cwd, resolved, root, cause)
+}
+
 // openCommandDir pins the native cwd with an fd-relative walk (os.Root, an
 // openat walk under the hood): every component is resolved against the
 // checkout's own descriptor, so a symlink can only resolve inside the checkout
@@ -857,21 +940,18 @@ func commandProcessAlive(pid int) bool {
 func openCommandDir(checkout, cwd string) (*os.Root, *os.File, error) {
 	root, err := os.OpenRoot(checkout)
 	if err != nil {
-		return nil, nil, fmt.Errorf("the agent's checkout cannot be opened: %w", err)
+		return nil, nil, commandCwdRefusal(checkout, cwd, err)
 	}
 	dir, err := root.Open(filepath.Clean(cwd))
 	if err != nil {
 		root.Close()
-		if os.IsNotExist(err) || os.IsPermission(err) {
-			return nil, nil, fmt.Errorf("cwd %q cannot be opened: %w", cwd, err)
-		}
-		return nil, nil, fmt.Errorf("cwd must stay inside the agent's checkout (%v)", err)
+		return nil, nil, commandCwdRefusal(checkout, cwd, err)
 	}
 	info, err := dir.Stat()
 	if err != nil || !info.IsDir() {
 		dir.Close()
 		root.Close()
-		return nil, nil, errors.New("cwd must be a directory inside the agent's checkout")
+		return nil, nil, commandCwdRefusal(checkout, cwd, errors.New("cwd must be a directory inside the agent's checkout"))
 	}
 	return root, dir, nil
 }
@@ -879,19 +959,19 @@ func openCommandDir(checkout, cwd string) (*os.Root, *os.File, error) {
 // verifyCommandDir reopens the cwd through the same root and compares it with
 // the descriptor held since the first walk: a component swapped for a symlink
 // or another directory after the walk is refused.
-func verifyCommandDir(root *os.Root, cwd string, opened *os.File) error {
+func verifyCommandDir(root *os.Root, checkout, cwd string, opened *os.File) error {
 	fresh, err := root.Open(filepath.Clean(cwd))
 	if err != nil {
-		return errors.New("cwd changed or left the agent's checkout before command start")
+		return commandCwdRefusal(checkout, cwd, errors.New("cwd changed or left the agent's checkout before command start"))
 	}
 	defer fresh.Close()
 	info, err := fresh.Stat()
 	if err != nil || !info.IsDir() {
-		return errors.New("cwd changed before command start")
+		return commandCwdRefusal(checkout, cwd, errors.New("cwd changed before command start"))
 	}
 	openedInfo, err := opened.Stat()
 	if err != nil || !os.SameFile(openedInfo, info) {
-		return errors.New("cwd changed before command start")
+		return commandCwdRefusal(checkout, cwd, errors.New("cwd changed before command start"))
 	}
 	return nil
 }
@@ -941,19 +1021,19 @@ func fdDirRoot() string {
 func commandDirRealPath(checkout, dir string, pinned *os.File) (string, error) {
 	root, err := filepath.EvalSymlinks(checkout)
 	if err != nil {
-		return "", fmt.Errorf("the agent's checkout cannot be resolved before command start: %w", err)
+		return "", commandCwdRefusal(checkout, dir, err)
 	}
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil || !withinDir(root, real) {
-		return "", errors.New("cwd changed or left the agent's checkout before command start")
+		return "", commandCwdRefusal(checkout, dir, errors.New("cwd changed or left the agent's checkout before command start"))
 	}
 	info, err := os.Stat(real)
 	if err != nil || !info.IsDir() {
-		return "", errors.New("cwd changed before command start")
+		return "", commandCwdRefusal(checkout, dir, errors.New("cwd changed before command start"))
 	}
 	pinnedInfo, err := pinned.Stat()
 	if err != nil || !os.SameFile(pinnedInfo, info) {
-		return "", errors.New("cwd changed before command start")
+		return "", commandCwdRefusal(checkout, dir, errors.New("cwd changed before command start"))
 	}
 	return real, nil
 }

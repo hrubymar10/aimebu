@@ -129,10 +129,12 @@ func validateCommand(job CommandJob) (CommandJob, error) {
 	if job.Cwd == "" {
 		job.Cwd = "."
 	}
-	if !CommandCwdInside(job.Cwd) {
+	if strings.Contains(job.Cwd, "\x00") || (!filepathIsAbsolute(job.Cwd) && !CommandCwdInside(job.Cwd)) {
 		return CommandJob{}, fmt.Errorf("%w: cwd must stay inside the agent's checkout", ErrCommandInvalid)
 	}
-	job.Cwd = path.Clean(job.Cwd)
+	if !filepathIsAbsolute(job.Cwd) {
+		job.Cwd = path.Clean(job.Cwd)
+	}
 	if job.TimeoutSeconds == 0 {
 		job.TimeoutSeconds = CommandTimeoutDefault
 	}

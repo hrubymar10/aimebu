@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,52 @@ func commandTestClient(t *testing.T) (*Client, *Journal, string) {
 	c := NewClient("mch_test", "key", "http://127.0.0.1:1", j, adapter.NewFake())
 	c.OnError = func(error) {}
 	return c, j, dir
+}
+
+func TestCommandStartErrorsHideHostPathsFromMappedLauncher(t *testing.T) {
+	c, _, _ := commandTestClient(t)
+	checkout := canonicalTempDir(t)
+	visible := "/workspace/task"
+	c.Launchers = []protocol.LauncherRow{{LauncherDefinition: protocol.LauncherDefinition{
+		ID: "ln_mapped", Tool: "claude", Enabled: true,
+		PathMaps: []protocol.LauncherPathMap{{Host: checkout, Visible: visible}},
+	}}}
+	logPath := filepath.Join(checkout, "log-dir")
+	if err := os.Mkdir(logPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, launcher string
+		wantHost       bool
+	}{
+		{name: "mapped", launcher: "ln_mapped"},
+		{name: "native", wantHost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_log_" + tc.name,
+				AgentID: "agt_one", Generation: 1, LauncherID: tc.launcher, CheckoutPath: checkout,
+				Cwd: ".", Cmd: "true", LogPath: logPath, TimeoutSeconds: 60})
+			if result.Result != "error" || strings.Contains(result.Message, checkout) != tc.wantHost ||
+				!strings.Contains(result.Message, "the job log could not be opened") {
+				t.Fatalf("log-open refusal: %+v", result)
+			}
+		})
+	}
+
+	// This is the error returned by exec.Cmd.Start after a checked native cwd
+	// disappears. The view conversion is shared by the actual Start call.
+	startErr := fmt.Errorf("the command could not be started: chdir %s: no such file or directory", filepath.Join(checkout, "work"))
+	var local error
+	c.OnError = func(err error) { local = err }
+	if got := c.commandErrorForView(startErr, "the command could not be started", true).Error(); got != "the command could not be started" {
+		t.Fatalf("mapped start refusal disclosed a host path: %q", got)
+	}
+	if local == nil || !strings.Contains(local.Error(), checkout) {
+		t.Fatalf("local log lost start failure detail: %v", local)
+	}
+	if got := c.commandErrorForView(startErr, "the command could not be started", false).Error(); got != startErr.Error() {
+		t.Fatalf("native start refusal lost detail: %q", got)
+	}
 }
 
 func TestIdleExitWaitsForAdoptedCommand(t *testing.T) {
@@ -377,6 +424,85 @@ func TestCommandCwdMayNotLeaveTheCheckout(t *testing.T) {
 		t.Fatalf("a cwd inside the checkout: %+v", result)
 	}
 	waitCommandExit(t, sink)
+	result = c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_cwd_absolute", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout, Cmd: "true", Cwd: checkout, TimeoutSeconds: 60})
+	if result.Result != "ok" || result.VisibleCwd != checkout {
+		t.Fatalf("the absolute checkout cwd: %+v", result)
+	}
+	waitCommandExit(t, sink)
+}
+
+func TestResolveCommandCwdInNativeAndMappedViews(t *testing.T) {
+	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(base, "project")
+	checkout := filepath.Join(project, "task")
+	if err := os.MkdirAll(filepath.Join(checkout, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(checkout, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(checkout, "root_alias")); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(checkout, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := protocol.LauncherDefinition{PathMaps: []protocol.LauncherPathMap{{Host: project, Visible: "/workspace/project"}}}
+	mappedProject, err := launcherCheckout(definition, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mappedTask, err := launcherCheckout(definition, checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, root, visible, cwd, want string
+		refuse                         bool
+	}{
+		{"native project checkout", project, project, project, ".", false},
+		{"native task worktree", checkout, checkout, checkout, ".", false},
+		{"native subdir", checkout, checkout, filepath.Join(checkout, "sub"), "sub", false},
+		{"native alias", checkout, checkout, alias, ".", false},
+		{"native alias inside", checkout, checkout, filepath.Join(checkout, "root_alias"), ".", false},
+		{"native escape", checkout, checkout, filepath.Join(checkout, "escape"), "", true},
+		{"native dot escape", checkout, checkout, "../outside", "", true},
+		{"native missing", checkout, checkout, filepath.Join(checkout, "missing"), "", true},
+		{"mapped project checkout", project, mappedProject, mappedProject, ".", false},
+		{"mapped task worktree", checkout, mappedTask, mappedTask, ".", false},
+		{"mapped root alias", checkout, mappedTask, filepath.Join(mappedTask, "root_alias"), ".", false},
+		{"mapped subdir", checkout, mappedTask, filepath.Join(mappedTask, "sub"), "sub", false},
+		{"mapped escape", checkout, mappedTask, filepath.Join(mappedTask, "escape"), "", true},
+		{"mapped dot escape", checkout, mappedTask, filepath.Join(mappedTask, "../other"), "", true},
+		{"mapped missing", checkout, mappedTask, filepath.Join(mappedTask, "missing"), "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveCommandCwd(tc.root, tc.visible, tc.cwd)
+			if tc.refuse {
+				if err == nil || !strings.Contains(err.Error(), resolvedRoot) {
+					t.Fatalf("got %q, %v; want refusal naming root", got, err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
 }
 
 // A directory symlink in the checkout that points outside it does not carry a native command out: containment is checked on the resolved

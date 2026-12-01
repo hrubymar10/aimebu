@@ -1487,14 +1487,17 @@ instance the job names, chosen when the job is created: an instance that
 replaces it a moment later never receives the command, and the job never runs on
 one instance while another owns it. The supervisor runs a native
 one in a session of its own (a container one in its own process group), in
-the agent's own checkout (`cwd` may not leave it: it is
-cleaned first, so `..`, `./..` or `a/../..` is refused on the server and again
-on the machine; a native
-command is also checked with an fd-relative walk (`openat`-based containment):
+the agent's own checkout (`cwd` may be relative to the checkout or an absolute
+path in the view shown by `visible_cwd`. The machine maps that view to the
+checkout, resolves both the checkout and requested directory through symlinks,
+and refuses a resolved directory outside the checkout or one that does not
+exist. Relative `..`, `./..` or `a/../..` is refused on the server and again
+on the machine. A native command is also checked with an fd-relative walk
+(`openat`-based containment):
 the checkout and the cwd are resolved through a descriptor of the checkout
-itself, a cwd whose real directory lies outside the checkout is refused, and
-an absolute symlink component is refused with it. The supervisor retains an
-open descriptor for the checked directory and verifies its device, inode and
+itself, and a cwd whose real directory lies outside the checkout is refused.
+The supervisor retains an open descriptor for the checked directory and
+verifies its device, inode and
 containment immediately before starting the process. A directory swapped for
 a symlink before that final check is refused, and where a path under the fd
 directory can serve as a working directory (probed once by a real chdir in a
@@ -1504,12 +1507,11 @@ and the start. On macOS and any other platform where such a path cannot be a
 working directory, the child starts from the pathname instead, re-resolved
 through every symlink and checked against the pinned descriptor immediately
 before the start, so the window between that check and the start is the
-narrow race that remains there. A
-container
-command is not resolved on the host: the launcher is given the cwd relative to
-the checkout, and a symlink in it resolves inside the container, against the
-container's own filesystem, so it can reach nothing the agent's own container
-could not), with
+narrow race that remains there. A container command's requested cwd is mapped
+to the host checkout and resolved there
+before the launcher receives a relative cwd. The launcher then resolves that
+relative path inside the container, against its own filesystem, so it can
+reach nothing the agent's own container could not), with
 the same rights that agent's own Bash has there and nothing more: none of the
 agent's keys is in its environment. A native command's environment is an allowlist (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, every `LC_*`, `TERM`, `COLORTERM`, `TMPDIR`, `TZ`, the proxy variables in both cases, `SSL_CERT_FILE`/`SSL_CERT_DIR`, `DOCKER_HOST`/`DOCKER_CONTEXT`/`DOCKER_TLS_VERIFY`/`DOCKER_CERT_PATH`, `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOFLAGS`, `GOTOOLCHAIN`, `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GONOPROXY`, `SSH_AUTH_SOCK`, `AIMEBU_TEST_LOCK_QUIET`, `AIMEBU_TEST_LOCK_QUIET_TZ`, and `XDG_CONFIG_HOME`/`XDG_CACHE_HOME`/`XDG_DATA_HOME`/`XDG_RUNTIME_DIR`), not the supervisor's own; `AIMEBU_COMMAND_ENV_PASS=NAME1,NAME2` in the supervisor's environment adds names, except one that says it holds a secret (`*_KEY`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*CREDENTIAL*`), which is refused with a warning in the supervisor's log: provider keys, the owner's bootstrap variables and other secrets of the supervisor's process are not passed. The server clears `AIMEBU_OWNER_LOGIN` and `AIMEBU_OWNER_PASSWORD` from its own environment once it has read them, and does not pass them to the supervisor it starts. A job log is read back (`command_log`, the wake note) only when it is a regular file directly in `<checkout>/.aimebu/commands`, with neither that folder, `.aimebu`, nor the file a symlink. It is not a turn: no turn row, no usage,
 and the turn limits do not apply to it.
