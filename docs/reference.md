@@ -1426,7 +1426,7 @@ entries, with `team_roster_more` counting any remaining agents. A
 `launcher_id` names the launcher to run the agent on: it is validated like on
 the person's spawn route (an unknown one answers 409 `launcher_unavailable`)
 and counts as a harness choice for the model-approval gate, so one outside the
-role's default pool needs `approved_by` like a tool, variant or model does. The approving message must name the model, the tool and the variant the request sets, each as a separate word; a message that names only the model is refused with the missing name. A
+role's default pool needs `approved_by` like a tool, variant or model does. The approving message must name the model, the tool and the variant the request sets, each as a separate word; a message that names only the model is refused with the missing name. An unknown `role_key` is refused with 400 `unknown_role`, naming the role keys that exist. A
 lead
 choosing a different harness or model from an available
 default supplies a reason, recorded in the room. Using a default is recorded

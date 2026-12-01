@@ -334,7 +334,7 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 	// The model-approval gate: a harness choice outside the role's default pool needs a person's message as approved_by. A person's own
 	// spawn (the other route into spawnAgentRequest) is never gated and records no approval.
 	approvedBy := ""
-	if req.Tool != "" || req.Variant != "" || req.Model != "" || req.LauncherID != "" || req.ApprovedBy != "" {
+	if req.RoleKey != "" && (req.Tool != "" || req.Variant != "" || req.Model != "" || req.LauncherID != "" || req.ApprovedBy != "") {
 		inPool, err := s.spawnChoiceInPool(r.Context(), room.ProjectID, req.RoleKey, req)
 		if err != nil {
 			fail(w, err)

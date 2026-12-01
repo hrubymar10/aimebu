@@ -30,7 +30,10 @@ func readRole(w http.ResponseWriter, r *http.Request) (store.RoleDefinition, boo
 }
 
 func definitionError(w http.ResponseWriter, err error) {
+	var unknownRole *store.UnknownRoleError
 	switch {
+	case errors.As(err, &unknownRole):
+		apiError(w, 400, "unknown_role", unknownRole.Error())
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, 403, "forbidden", "insufficient permission")
 	case errors.Is(err, store.ErrStaleRev):

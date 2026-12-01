@@ -18,6 +18,21 @@ var ErrRoleOccupied = errors.New("role_occupied")
 var ErrSpawnLimit = errors.New("spawn_limit")
 var ErrIdleAgentExists = errors.New("idle_agent_exists")
 
+// UnknownRoleError is a spawn that names a role_key no live role has. It lists
+// the role keys that do exist, so the caller can correct itself; the spawn
+// routes answer it with 400 unknown_role.
+type UnknownRoleError struct {
+	RoleKey string
+	Known   []string
+}
+
+func (e *UnknownRoleError) Error() string {
+	if len(e.Known) == 0 {
+		return fmt.Sprintf("unknown role %q; no role exists", e.RoleKey)
+	}
+	return fmt.Sprintf("unknown role %q; role keys that exist: %s", e.RoleKey, strings.Join(e.Known, ", "))
+}
+
 type IdleAgentExistsError struct {
 	ID, Slug string
 }
@@ -272,6 +287,11 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	var cardinality string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id,cap_is_lead,cardinality FROM role
 		WHERE role_key=? AND deleted_at IS NULL LIMIT 1`, in.RoleKey).Scan(&roleID, &leadRole, &cardinality); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			if keys, keyErr := tx.roleKeys(); keyErr == nil {
+				return AgentCard{}, &UnknownRoleError{RoleKey: in.RoleKey, Known: keys}
+			}
+		}
 		return AgentCard{}, err
 	}
 	if actorKind == "agent" && (flowKey == "" || flowKey == "custom") && leadRole {
@@ -533,6 +553,25 @@ func spawnRequestedPayload(actorKind, actorID, agentID, approvedBy string) strin
 		payload["approved_by"] = approvedBy
 	}
 	return payloadJSON(payload)
+}
+
+// roleKeys lists the keys of every live role, in key order, for an error that
+// offers the keys a caller may use.
+func (tx *Tx) roleKeys() ([]string, error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT role_key FROM role WHERE deleted_at IS NULL ORDER BY role_key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := []string{}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
 }
 
 func (tx *Tx) authorizeSpawnActor(projectID, actorKind, actorID string, spawning bool) error {

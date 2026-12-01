@@ -100,11 +100,38 @@ func (tx *Tx) validateSpawnDefaults(items []SpawnDefaultChoice, mode string) err
 	return nil
 }
 
+// RoleKeys lists the keys of every live role, in key order. A refusal for an
+// unknown role key names these, so the caller can correct itself.
+func (s *Store) RoleKeys(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT role_key FROM role WHERE deleted_at IS NULL ORDER BY role_key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := []string{}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
 func (s *Store) RoleSpawnDefaults(ctx context.Context, projectID, roleKey string) (RoleSpawnDefaults, error) {
 	var result RoleSpawnDefaults
 	var globalJSON string
 	err := s.db.QueryRowContext(ctx, `SELECT id,role_key,label,spawn_defaults_json,spawn_pick_mode FROM role
   WHERE role_key=? AND deleted_at IS NULL`, roleKey).Scan(&result.RoleID, &result.RoleKey, &result.RoleLabel, &globalJSON, &result.GlobalMode)
+	if errors.Is(err, sql.ErrNoRows) {
+		// An unknown role key is the caller's correctable mistake, not a missing
+		// resource: name the keys that exist (400 unknown_role), not 404.
+		if keys, keyErr := s.RoleKeys(ctx); keyErr == nil {
+			return result, &UnknownRoleError{RoleKey: roleKey, Known: keys}
+		}
+		return result, err
+	}
 	if err != nil {
 		return result, err
 	}
