@@ -1,4 +1,5 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../../ui.js';
+import { moveHost } from '../mount-host.js';
 import { previewText } from '../../preview.js';
 import { formDialog } from '../../dialogs.js';
 import { roomSilenced, mutedNow } from '../../room-notify.js';
@@ -203,8 +204,8 @@ function FilterBox({ store, button }) {
   const form = useRef(null);
   useLayoutEffect(() => {
     const header = document.querySelector('.sidebar > header');
-    if (button && form.current) form.current.append(button);
-    return () => { if (button && header && button.parentElement !== header) header.insertBefore(button, header.querySelector('#edge-rooms')); };
+    if (button && form.current) moveHost(button, { parent: form.current });
+    return () => { if (button && header && button.parentElement !== header) moveHost(button, { before: header.querySelector('#edge-rooms') }); };
   }, [button]);
   return html`<form class="room-filter" ref=${form} onSubmit=${event => event.preventDefault()}><input type="text" class="room-filter-input" placeholder="Filter rooms…" autocomplete="off" aria-label="Filter rooms" value=${store.filter.value} onInput=${event => store.setFilter(event.currentTarget.value)} /></form>`;
 }

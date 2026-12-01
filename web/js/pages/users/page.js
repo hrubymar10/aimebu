@@ -1,16 +1,13 @@
 import { html } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
+import { mountHost } from '../mount-host.js';
 import { UsersPage } from './users-page.js';
 import { UsersStore } from './store.js';
 
 export class UsersSettings {
   constructor(dialog, projectContext) {
     this.store = new UsersStore(projectContext);
-    this.section = document.createElement('section');
-    this.section.id = 'settings-users';
-    this.section.className = 'settings-section';
-    this.section.hidden = true;
-    (dialog.querySelector('.settings-body') || dialog).append(this.section);
+    this.section = mountHost({ tag: 'section', id: 'settings-users', className: 'settings-section', attrs: { hidden: '' }, parent: dialog.querySelector('.settings-body') || dialog }).node;
     this.page = mountPreactPage(this.section, () => html`<${UsersPage} store=${this.store} />`);
   }
 

@@ -1,4 +1,5 @@
 import { html, render } from '../../ui.js';
+import { mountHost } from '../mount-host.js';
 import { copyText } from '../../markdown.js';
 import { NotificationBannerModel, UpdateBannerModel, UpdateBarModel } from './model.js';
 import { NotificationBannerBody, UpdateBannerBody, UpdateBarBody } from './views.js';
@@ -9,14 +10,6 @@ export { BANNER_DISMISSED_PREFERENCE, bannerWanted, reloadIsSafe, updateBannerWa
 // next bar to be placed after it), keeps its hidden state, and draws its contents with a synchronous render() on every change of the
 // controller (model.js), so what a call changed is on the page when it returns.
 
-function makeBar(doc, { id, className, role, label }) {
-  const bar = doc.createElement('div'); bar.className = className;
-  if (id) bar.id = id;
-  bar.setAttribute('role', role);
-  if (label) bar.setAttribute('aria-label', label);
-  return bar;
-}
-
 // Asks for a reload once the server is a different build. The bar is made on the first show() or stale() and put first in the body.
 export class UpdateBar {
   constructor({ doc = document, reload = () => location.reload(), hasDraft = () => false } = {}) {
@@ -24,7 +17,8 @@ export class UpdateBar {
     this.model = new UpdateBarModel({ doc, reload, hasDraft, onChange: () => this.draw() });
   }
   draw() {
-    if (!this.bar) { this.bar = makeBar(this.doc, { id: 'update-bar', className: 'update-bar', role: 'alert' }); this.doc.body.prepend(this.bar); }
+    // The bar is made on the first show() or stale() and put first in the body.
+    if (!this.bar) { this.bar = mountHost({ id: 'update-bar', className: 'update-bar', attrs: { role: 'alert' }, parent: null }).node; this.doc.body.prepend(this.bar); }
     render(html`<${UpdateBarBody} model=${this.model} />`, this.bar);
   }
   maybeReload() { this.model.maybeReload(); }
@@ -36,7 +30,7 @@ export class UpdateBar {
 export class UpdateBanner {
   constructor({ getStatus, ack, anchor = document.querySelector('.chat > header') }) {
     this.model = new UpdateBannerModel({ getStatus, ack, copy: copyText, setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: id => clearTimeout(id), onChange: () => this.draw() });
-    this.bar = makeBar(document, { className: 'update-banner', role: 'region', label: 'aimebu update' });
+    this.bar = mountHost({ className: 'update-banner', label: 'aimebu update', attrs: { role: 'region' }, parent: null }).node;
     if (anchor) anchor.after(this.bar);
     this.draw();
   }
@@ -55,7 +49,7 @@ export class UpdateBanner {
 export class NotificationBanner {
   constructor({ notifications, saveDismissed, anchor = document.querySelector('.chat > header'), permission = () => ('Notification' in window ? Notification.permission : 'denied') }) {
     this.model = new NotificationBannerModel({ notifications, saveDismissed, permission, isHidden: () => document.hidden, onChange: () => this.draw() });
-    this.bar = makeBar(document, { className: 'notification-banner', role: 'region', label: 'Browser notifications' });
+    this.bar = mountHost({ className: 'notification-banner', label: 'Browser notifications', attrs: { role: 'region' }, parent: null }).node;
     anchor.after(this.bar);
     this.draw();
   }

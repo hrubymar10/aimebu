@@ -1,4 +1,5 @@
 import { createPortal, html, useEffect, useRef, useState } from '../../ui.js';
+import { mountHost } from '../mount-host.js';
 import { lazyComponent } from '../../lazy.js';
 import { IconButton } from '../../components/icon-button.js';
 import { captureError } from '../../telemetry.js';
@@ -16,14 +17,10 @@ export function TeamFlowSettings({ flow, canEdit, project }) {
   // A change running in the background: its progress shows here, outside the wizard, until it ends and the person dismisses it.
   const [background, setBackground] = useState(null), [working, setWorking] = useState(''), [progressError, setProgressError] = useState('');
   const backgrounded = useRef(''), generationRef = useRef(0);
-  const dialog = useRef(null), settings = useRef(null), openedProject = useRef(''), restoreSettings = useRef(false);
-  if (!dialog.current) {
-    dialog.current = document.createElement('dialog');
-    dialog.current.id = 'team-flow-modal';
-    dialog.current.className = 'team-flow-modal';
-    dialog.current.setAttribute('aria-labelledby', 'team-flow-home-title');
-  }
-  useEffect(() => { const node = dialog.current; document.body.append(node); return () => { node.onclose = null; if (node.open) node.close(); node.remove(); }; }, []);
+  const dialog = useRef(null), host = useRef(null), settings = useRef(null), openedProject = useRef(''), restoreSettings = useRef(false);
+  if (!host.current) host.current = mountHost({ tag: 'dialog', id: 'team-flow-modal', className: 'team-flow-modal', labelledBy: 'team-flow-home-title', parent: null });
+  dialog.current = host.current.node;
+  useEffect(() => { const dialogHost = host.current; dialogHost.place({ parent: document.body }); const node = dialog.current; return () => { node.onclose = null; if (node.open) node.close(); dialogHost.destroy(); }; }, []);
   useEffect(() => { if (flow.projectID && dialog.current?.open && openedProject.current !== flow.projectID) dialog.current.close(); }, [flow.projectID]);
   useEffect(() => { if (open && !dialog.current?.open) dialog.current?.showModal(); }, [open]);
   useEffect(() => { generationRef.current++; backgrounded.current = ''; setBackground(null); setWorking(''); setProgressError(''); }, [flow.projectID]);

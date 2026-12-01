@@ -1,4 +1,5 @@
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../../ui.js';
+import { downloadAnchor } from '../download-anchor.js';
 import { IconButton } from '../../components/icon-button.js';
 import { AgentSummary } from './summary.js';
 import { HIGHLIGHT_MS, LINES_MAX, LINES_MIN, STREAMS, atBottom, highlightBlocks, logBlocks, matchLabel, stepMatch, streamNote, streamOf } from './log-model.js';
@@ -61,7 +62,7 @@ export function LogDialog({ store, host }) {
   // Download saves the server's answer as it came (state.raw): ANSI codes kept, every line it returned, not the labelled or cut drawing.
   const download = () => {
     const url = URL.createObjectURL(new Blob([state.raw], { type: 'text/plain;charset=utf-8' }));
-    const link = document.createElement('a'); link.href = url; link.download = `${host.agentSlug(state.agentID) || state.agentID}-${stream === 'conversation' ? 'conversation' : 'logs'}.txt`; document.body.append(link); link.click(); link.remove();
+    downloadAnchor(url, `${host.agentSlug(state.agentID) || state.agentID}-${stream === 'conversation' ? 'conversation' : 'logs'}.txt`);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   const follow = event => { setPinned(true); store.setFollow(event.currentTarget.checked); };

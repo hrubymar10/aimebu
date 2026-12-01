@@ -1,5 +1,6 @@
 import { html } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
+import { mountHost } from '../mount-host.js';
 import { TeamFlowStore } from './team-flow-store.js';
 import { lazyComponent } from '../../lazy.js';
 
@@ -16,10 +17,8 @@ export class TeamFlowHome {
       this.onSetupChange(false);
       await onApplied?.(projectID, result);
     }, canPreview: canEdit });
-    this.host = document.createElement('div');
-    this.host.id = 'team-flow-home';
-    this.host.hidden = true;
-    document.querySelector('#messages').before(this.host);
+    this.hostHandle = mountHost({ id: 'team-flow-home', attrs: { hidden: '' }, before: document.querySelector('#messages') });
+    this.host = this.hostHandle.node;
     this.page = mountPreactPage(this.host, () => html`<${TeamSetupPage} flow=${this.flow} canEditProject=${this.canEdit} projectForID=${this.projectForID} onRetry=${() => this.load(this.flow.projectID)} />`);
   }
 
@@ -47,5 +46,5 @@ export class TeamFlowHome {
 
   reset() { this.loadGeneration++; this.host.hidden = true; this.flow.reset(); this.onSetupChange(false); }
 
-  destroy() { this.flow.destroy(); this.page.destroy(); this.host.remove(); }
+  destroy() { this.flow.destroy(); this.page.destroy(); this.hostHandle.destroy(); }
 }

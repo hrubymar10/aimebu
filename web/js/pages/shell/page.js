@@ -1,5 +1,6 @@
 import { html, effect } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
+import { mountHost } from '../mount-host.js';
 import { SettingsHeader, SettingsNav, CategoryHead } from './settings-shell.js';
 import { ShellStore } from './store.js';
 
@@ -11,8 +12,7 @@ export class SettingsShell {
     this.store = new ShellStore({ users, ...store });
     onResult = onResult || (result => onSelect(this.store.registry.categoryPath(result.category)));
     const body = dialog.querySelector('.settings-body');
-    this.head = body.querySelector('.settings-cat-host') || Object.assign(document.createElement('div'), { className: 'settings-cat-host' });
-    if (!this.head.parentNode) body.insertBefore(this.head, dialog.querySelector('header').nextSibling);
+    this.head = body.querySelector('.settings-cat-host') || mountHost({ className: 'settings-cat-host', before: dialog.querySelector('header').nextSibling }).node;
     this.header = mountPreactPage(dialog.querySelector('header'), () => html`<${SettingsHeader} store=${this.store} onClose=${onClose} onBack=${onBack} />`);
     this.nav = mountPreactPage(dialog.querySelector('nav'), () => html`<${SettingsNav} store=${this.store} onNavigate=${onSelect} onClose=${onClose} onResult=${onResult} />`);
     this.catHead = mountPreactPage(this.head, () => html`<${CategoryHead} store=${this.store} onNavigate=${onSelect} />`);

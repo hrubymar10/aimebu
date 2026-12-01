@@ -1,5 +1,6 @@
 import { html } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
+import { moveHost } from '../mount-host.js';
 import { ProjectPage } from './project-page.js';
 import { ProjectStore } from './store.js';
 
@@ -22,7 +23,7 @@ export class ProjectSettings {
   mount(parent, projectID, roomID = '') {
     this.mounts = this.mounts.filter(item => item.parent !== parent);
     this.mounts.push({ parent, projectID });
-    if (this.body.parentElement !== parent) parent.append(this.body);
+    if (this.body.parentElement !== parent) moveHost(this.body, { parent });
     this.store.flow.roomID = roomID;
     this.load(projectID);
   }
@@ -31,7 +32,7 @@ export class ProjectSettings {
     const top = this.mounts.at(-1);
     this.mounts = this.mounts.filter(item => item.parent !== parent);
     const previous = this.mounts.at(-1);
-    if (top?.parent === parent && previous) { previous.parent.append(this.body); this.load(previous.projectID); }
+    if (top?.parent === parent && previous) { moveHost(this.body, { parent: previous.parent }); this.load(previous.projectID); }
   }
 
   isMountedIn(parent) { return this.body.parentElement === parent; }

@@ -2,6 +2,7 @@ import { batch, signal } from '../../ui.js';
 import { request, download } from '../../api.js';
 import { confirmDialog, promptDialog } from '../../dialogs.js';
 import { memoryValue, worktreeView } from './model.js';
+import { downloadAnchor } from '../download-anchor.js';
 
 const IDLE_WORKTREE = { hidden: true, status: '', home: false, view: null };
 
@@ -221,9 +222,8 @@ export class RoomPanelStore {
       const { blob, filename } = await download(`/api/rooms/${room.id}/export?format=${format === 'json' ? 'json' : 'markdown'}`);
       if (!this.current(call, room.id)) return;
       const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a'); anchor.href = url;
-      anchor.download = filename || `${room.title.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '') || 'room'}.${format === 'json' ? 'json' : 'md'}`;
-      anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadAnchor(url, filename || `${room.title.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '') || 'room'}.${format === 'json' ? 'json' : 'md'}`);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       this.host.closeExport();
     } catch (error) { if (this.current(call, room.id)) { this.host.chatError(error.message); this.host.closeExport(); } }
   }

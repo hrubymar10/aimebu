@@ -1,5 +1,6 @@
 import { html, effect } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
+import { clearHost } from '../mount-host.js';
 import { TopbarStore } from './store.js';
 import { MoreItems } from './components.js';
 import { MOVE_KEYS, planTuck } from './model.js';
@@ -21,7 +22,7 @@ export class TopbarMenu {
     const badges = this.targets.map(target => target.querySelector?.('.badge') || null);
     this.store = new TopbarStore({ items: sources.map((source, index) => ({ label: source.label, badge: badges[index] })), click: index => this.targets[index].click() });
     toggle.setAttribute('aria-haspopup', 'menu');
-    menu.replaceChildren();
+    clearHost(menu);
     this.page = mountPreactPage(menu, () => html`<${MoreItems} store=${this.store} root=${menu} />`, { onError: error => console.error('top bar menu:', error) });
     this.store.flush = () => this.page.update({});
     this.stops = [

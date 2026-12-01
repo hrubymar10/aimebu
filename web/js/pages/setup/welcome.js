@@ -1,5 +1,6 @@
 import { effect, html, signal, useLayoutEffect, useRef } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
+import { mountHost } from '../mount-host.js';
 import { captureError } from '../../telemetry.js';
 
 const FINISH_MS = 2900;
@@ -59,13 +60,13 @@ function Welcome({ store }) {
 
 // The first-run welcome, shown once to the owner between their first sign-in and the app. `done` resolves when Continue has been pressed.
 export function openWelcome(onContinue, { reduced = matchMedia('(prefers-reduced-motion: reduce)').matches, finishMs } = {}) {
-  const root = document.createElement('main'); root.className = 'welcome'; root.id = 'welcome-view'; root.setAttribute('aria-label', 'Welcome to aimebu');
-  document.body.append(root);
+  const rootHost = mountHost({ tag: 'main', id: 'welcome-view', className: 'welcome', label: 'Welcome to aimebu' });
+  const root = rootHost.node;
   let finished, page, stopStage;
   const done = new Promise(resolve => { finished = resolve; });
   const store = new WelcomeStore({ onContinue, reduced, finishMs, onDone: () => { destroy(); finished(); } });
   const skip = event => store.skip(event);
-  const destroy = () => { document.removeEventListener('keydown', skip); root.removeEventListener('click', skip); stopStage(); store.destroy(); page.destroy(); root.remove(); };
+  const destroy = () => { document.removeEventListener('keydown', skip); root.removeEventListener('click', skip); stopStage(); store.destroy(); page.destroy(); rootHost.destroy(); };
   stopStage = effect(() => { root.dataset.stage = store.stage.value; });
   page = mountPreactPage(root, () => html`<${Welcome} store=${store} />`, { onError: error => console.error('welcome:', error) });
   store.flush = () => page.update({});

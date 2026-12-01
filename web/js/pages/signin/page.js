@@ -1,5 +1,6 @@
 import { html, effect } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
+import { mountHost } from '../mount-host.js';
 import { SigninStore } from './store.js';
 import { inviteToken } from './model.js';
 import { SigninPage, InviteDialogBody } from './components.js';
@@ -9,8 +10,8 @@ export class Signin {
   constructor({ view, signedIn, afterReset, resync, onError, hash }) {
     this.view = view;
     this.store = new SigninStore({ signedIn, afterReset, resync, dropInviteLink: () => { if (inviteToken(location.hash.slice(1))) history.replaceState(null, '', location.pathname + location.search); }, hash });
-    this.dialog = document.createElement('dialog'); this.dialog.className = 'invite-dialog dialog-card dialog-card-primary';
-    document.body.append(this.dialog);
+    this.dialogHost = mountHost({ tag: 'dialog', className: 'invite-dialog dialog-card dialog-card-primary' });
+    this.dialog = this.dialogHost.node;
     this.dialog.addEventListener('close', () => this.store.closeDialog());
     this.pages = [mountPreactPage(view, () => html`<${SigninPage} store=${this.store} />`, { onError }), mountPreactPage(this.dialog, () => html`<${InviteDialogBody} store=${this.store} />`, { onError })];
     this.onHash = () => { void this.store.followHash(location.hash); };
@@ -26,5 +27,5 @@ export class Signin {
   hide() { this.store.hide(); }
   openDialog() { this.store.openDialog(); }
 
-  destroy() { window.removeEventListener('hashchange', this.onHash); for (const stop of this.stops) stop(); this.store.destroy(); for (const page of this.pages) page.destroy(); this.dialog.remove(); }
+  destroy() { window.removeEventListener('hashchange', this.onHash); for (const stop of this.stops) stop(); this.store.destroy(); for (const page of this.pages) page.destroy(); this.dialogHost.destroy(); }
 }

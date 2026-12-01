@@ -1,13 +1,10 @@
 import { mountPreactPage } from '../mount-page.js';
+import { mountHost } from '../mount-host.js';
 import { PromptsPage } from './prompts-page.js';
 
 export class PromptSettings {
   constructor(dialog, projectContext) {
-    this.section = document.createElement('section');
-    this.section.className = 'settings-section';
-    this.section.id = 'settings-prompts';
-    this.section.hidden = true;
-    (dialog.querySelector('.settings-body') || dialog).append(this.section);
+    this.section = mountHost({ tag: 'section', id: 'settings-prompts', className: 'settings-section', attrs: { hidden: '' }, parent: dialog.querySelector('.settings-body') || dialog }).node;
     this.page = mountPreactPage(this.section, PromptsPage);
     this.page.update({ projectContext });
   }

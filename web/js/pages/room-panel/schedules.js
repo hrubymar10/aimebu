@@ -2,6 +2,7 @@ import { html, signal, batch } from '../../ui.js';
 import { request } from '../../api.js';
 import { IconButton } from '../../components/icon-button.js';
 import { mountPreactPage } from '../mount-page.js';
+import { clearHost } from '../mount-host.js';
 
 // Convert a wall-clock entry in an explicit IANA zone to its first matching
 // instant. A missing DST minute advances to the next valid local minute.
@@ -173,7 +174,7 @@ export function RoomSchedules({ store }) {
 export class SchedulesPanel {
   constructor(root) {
     this.root = root; this.store = new SchedulesStore();
-    root.replaceChildren(); root.hidden = true;
+    clearHost(root); root.hidden = true;
     this.mount = mountPreactPage(root, () => html`<${RoomSchedules} store=${this.store} />`);
   }
   reset() { this.store.reset(); this.root.hidden = true; }

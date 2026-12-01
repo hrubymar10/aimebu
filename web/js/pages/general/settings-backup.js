@@ -3,6 +3,7 @@ import { SettingsGroup, SettingsRow } from '../../components/settings-row.js';
 import { useAlive } from '../../hooks/use-alive.js';
 import { request, currentUser } from '../../api.js';
 import { collectPrefs, applyPrefs, describeSection, SECTION_LABELS } from '../../settings-backup-format.js';
+import { downloadAnchor } from '../download-anchor.js';
 
 // What the exported file holds: the owner's carries the quota switcher and limit guard setup too, an admin's does not (the server leaves
 // them out, and only the owner can apply a file).
@@ -52,7 +53,7 @@ export function SettingsBackup({ store }) {
       const prefs = collectPrefs(localStorage, currentUser);
       if (Object.keys(prefs).length) backup.ui_prefs = prefs;
       const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
-      const link = document.createElement('a'); link.href = url; link.download = 'aimebu-settings-backup.json'; document.body.append(link); link.click(); link.remove();
+      downloadAnchor(url, 'aimebu-settings-backup.json');
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       if (alive()) setStatus('Settings exported.');
     } catch (failure) { if (alive()) setError(failure.message); }

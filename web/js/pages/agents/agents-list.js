@@ -1,4 +1,5 @@
 import { preferenceText, snapshotText, effortTooltip } from '../../effort.js';
+import { downloadAnchor } from '../download-anchor.js';
 import { html, Component, useRef, useState } from '../../ui.js';
 import { currentUser } from '../../api.js';
 import { IconButton } from '../../components/icon-button.js';
@@ -73,7 +74,7 @@ function Fact({ label, value, mono, copy, tip }) {
 function Output({ agent, state, store }) {
   const download = () => {
     const url = URL.createObjectURL(new Blob([state.text], { type: 'text/plain;charset=utf-8' }));
-    const link = document.createElement('a'); link.href = url; link.download = `${agent.slug || agent.id}-output.txt`; document.body.append(link); link.click(); link.remove();
+    downloadAnchor(url, `${agent.slug || agent.id}-output.txt`);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return html`<details class="profile-output" open=${state.open} onToggle=${event => { if (event.currentTarget.open !== state.open) store.setOutputOpen(event.currentTarget.open); }}>

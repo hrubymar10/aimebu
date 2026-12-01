@@ -1,16 +1,14 @@
 import { html } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
+import { mountHost } from '../mount-host.js';
 import { HarnessesPage } from './harnesses-page.js';
 
 // Embedded (the onboarding step) the section shows at once inside `host`, and its ids carry a prefix so they never repeat Settings'.
 export class HarnessSettings {
   constructor(dialog, { embedded = false, host = null } = {}) {
     const prefix = embedded ? 'onboarding-' : '';
-    this.section = document.createElement('section');
-    this.section.className = embedded ? 'settings-section active' : 'settings-section';
-    this.section.id = `${prefix}settings-harnesses`;
-    this.section.hidden = !embedded;
-    (embedded ? host : dialog.querySelector('.settings-body') || dialog).append(this.section);
+    this.section = mountHost({ tag: 'section', id: `${prefix}settings-harnesses`, className: embedded ? 'settings-section active' : 'settings-section',
+      attrs: { hidden: embedded ? null : '' }, parent: embedded ? host : dialog.querySelector('.settings-body') || dialog }).node;
     this.embedded = embedded;
     this.wanted = '';
     this.onReady = null;

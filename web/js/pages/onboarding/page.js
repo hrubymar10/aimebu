@@ -1,5 +1,6 @@
 import { html } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
+import { clearHost } from '../mount-host.js';
 import { confirmDialog } from '../../dialogs.js';
 import { HarnessSettings } from '../harnesses/page.js';
 import { OnboardingStore } from './store.js';
@@ -12,7 +13,7 @@ export class Onboarding {
   constructor({ create, spawn, harnessReady, canSetUp, onSkip, onReady, confirm = confirmDialog, root = document.querySelector('#onboarding-view'), pollMs }) {
     this.root = root;
     this.store = new OnboardingStore({ create, spawn, harnessReady, canSetUp, onSkip, onReady, confirm, pollMs });
-    root.replaceChildren();
+    clearHost(root);
     this.page = mountPreactPage(root, () => html`<${OnboardingPage} store=${this.store} root=${root} />`, { onError: error => console.error('onboarding:', error) });
     // The card covers the viewport (CSS) and the app behind it can neither be reached nor read while it is up.
     this.store.flush = () => { root.hidden = !this.store.open.value; const app = document.querySelector('#app-view'); if (app) app.inert = !root.hidden; this.page.update({}); };
