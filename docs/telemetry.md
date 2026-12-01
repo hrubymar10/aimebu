@@ -96,7 +96,13 @@ transport inside a test binary.
     a server connection that failed five times in a row and stayed unreachable for ten minutes: a shorter outage, and what the journal or the next
     connection delivers again (a journaled turn frame, a turn's exit, the warm state, a warm process that could not be kept for lack of a server) is only logged; an activity frame, which
     nothing replays, is only logged while the connection is down and reported when a send on a live connection fails;
-    a journal that cannot be read to replay after reconnecting is reported). Each call site names its cause with a **fixed phrase** and only that goes out; the error behind it (a
+    a journal that cannot be read to replay after reconnecting is reported). A harness start failure whose Docker daemon is not running on the
+    host is an environment condition of the machine, not a defect: on any failed start of a containerized harness, whatever the tool and whatever
+    path the failure came through, the start-failure handler checks the daemon once (`docker info`, a short limit; only when the launcher the agent
+    names is a Docker one — its launcher row decides, and the harness row's docker variant is only the default — and never on a successful start),
+    marks the error `adapter.ErrDockerUnavailable` when the daemon does not answer, and the supervisor logs it locally only; a start failure for
+    any other reason, or when the daemon answers or the check itself fails, is still reported. The Docker-down start's exit still records and sends
+    as before, and its reason text now begins `Docker daemon unavailable: ` before the original failure. Each call site names its cause with a **fixed phrase** and only that goes out; the error behind it (a
     harness's own words, a path, a name) stays in the local log. Two of them are degraded states the supervisor recovers from by itself, so they go out as warnings: a turn that produced no output for its idle
     limit (`AIMEBU_TURN_IDLE` reports `a turn stalled; killing harness`), and an idle warm process that ended by itself — the system recovers by starting a new one on the next turn. A turn killed by the
     wall-clock turn limit (`AIMEBU_TURN_MAX`, `turn exceeded the <duration> turn limit`) is not one of them: the watchdog did its job and the server continues the turn once on its own, so it is

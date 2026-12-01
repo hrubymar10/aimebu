@@ -137,6 +137,13 @@ func AppendForwardEnv(env []string, names ...string) []string {
 	return env
 }
 
+// ErrDockerUnavailable means a harness start failed because the host's Docker daemon is not running. That is an
+// environment condition of the machine, not a defect of the program, so the start failure it causes is skipped at
+// the reporting choke point by the error kind alone (never by matching the message text there). The supervisor's
+// start-failure handler marks the error when its daemon check says the daemon is down (client.go:
+// markDockerDownStart); the sentinel lives here, in the adapter package, beside the launcher concepts it names.
+var ErrDockerUnavailable = errors.New("Docker daemon unavailable")
+
 // DockerFeatureReport is the launcher's one cached probe answer. CodexHome is
 // present only when the launcher can read the running container's CODEX_HOME.
 type DockerFeatureReport struct {

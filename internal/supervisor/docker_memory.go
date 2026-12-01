@@ -43,21 +43,23 @@ func dockerOutput(args ...string) (string, error) {
 }
 
 func dockerOutputWithin(limit time.Duration, args ...string) (string, error) {
-	cmd := exec.Command("docker", args...)
+	// The context bounds the call itself: the exec package starts its kill watcher inside Start, after the process
+	// exists, so the timeout cannot race the process's creation (a Kill from a timer branch read cmd.Process while
+	// Start could still be setting it, a race the start-failure daemon probe's tests exposed).
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	done := make(chan struct{})
 	var out []byte
 	var err error
-	// A docker call that never answers is waited for by the timeout below; a panic in it would end the supervisor,
+	// A docker call that never answers is ended by the context above; a panic in it would end the supervisor,
 	// so it is reported (when telemetry is on) and raised again as always (telemetry.Go).
 	telemetry.Go(context.Background(), func() { out, err = cmd.Output(); close(done) })
-	select {
-	case <-done:
-		return string(out), err
-	case <-time.After(limit):
-		_ = cmd.Process.Kill()
-		<-done
+	<-done
+	if err != nil && ctx.Err() != nil {
 		return "", errors.New("docker did not answer in time")
 	}
+	return string(out), err
 }
 
 // parseDockerSize reads a size as `docker stats` prints it ("123.4MiB", "1.2GiB", "980kB").

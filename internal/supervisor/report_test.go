@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 type reportTransport struct {
@@ -141,6 +143,126 @@ func TestWarmIdleEndEscalatesOnRepeatsWithinAnHour(t *testing.T) {
 	if len(logged) != 5 {
 		t.Fatalf("every end still reaches the local log, got %d: %v", len(logged), logged)
 	}
+}
+
+// A failed start of a containerized harness whose Docker daemon is not running is an environment condition, not a
+// defect: the single start-failure handler checks the daemon once (only for a Docker launcher, only on a failed
+// start) and marks the error, and the reporting choke point sends nothing for it, while the local log keeps the
+// whole error. The same failure is reported when the daemon answers. A probe that cannot be asked (it hangs past
+// its short limit, or it fails for another reason) leaves the failure reported as before, and a non-Docker launcher
+// is never probed at all. The table runs every harness's Docker launcher kind, plus a containerized launcher known
+// by its launcher row rather than the harness row.
+func TestStartFailureDaemonCheckAcrossLauncherKinds(t *testing.T) {
+	rows := []struct {
+		name              string
+		tool              string
+		variant           string
+		launcherID        string
+		launcherContainer bool   // the Containerized of the launcher row, when launcherID names one
+		dockerScript      string // the fake `docker` the probe meets
+		wantReported      bool
+		wantProbed        bool
+	}{
+		// every Docker launcher kind, daemon down: not reported
+		{"claude docker, daemon down", "claude", "docker", "", false, "down", false, true},
+		{"codex docker, daemon down", "codex", "docker", "", false, "down", false, true},
+		{"pi docker, daemon down", "pi", "docker", "", false, "down", false, true},
+		{"opencode docker, daemon down", "opencode", "docker", "", false, "down", false, true},
+		{"vibe docker, daemon down", "vibe", "docker", "", false, "down", false, true},
+		// every Docker launcher kind, daemon up: reported as before
+		{"claude docker, daemon up", "claude", "docker", "", false, "up", true, true},
+		{"codex docker, daemon up", "codex", "docker", "", false, "up", true, true},
+		{"pi docker, daemon up", "pi", "docker", "", false, "up", true, true},
+		{"opencode docker, daemon up", "opencode", "docker", "", false, "up", true, true},
+		{"vibe docker, daemon up", "vibe", "docker", "", false, "up", true, true},
+		// a containerized launcher known by its launcher row, daemon down: not reported
+		{"launcher row, daemon down", "claude", "", "l1", true, "down", false, true},
+		// a non-Docker launcher is never probed: the fake docker never runs, and a daemon it would call down
+		// must not silence the report. The launcher row decides over the variant: this row is native although the
+		// harness's variant says docker (a launcher can be native under any name).
+		{"claude native, never probed", "claude", "native", "", false, "marker-down", true, false},
+		{"docker variant, native launcher row", "claude", "docker", "l-native", false, "marker-down", true, false},
+		// a probe that hangs past its short limit does not stall the handler: the failure is reported as before
+		{"pi docker, probe hangs", "pi", "docker", "", false, "hang", true, true},
+		// a probe that fails for another reason says nothing about the daemon: reported as before
+		{"pi docker, probe fails otherwise", "pi", "docker", "", false, "other", true, true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			journal, err := openJournalForTest(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal.Close() // the exit cannot be recorded, so the failure returns before any frame would be written to a connection
+			telemetry.ResetCaptured()
+			transport := startReporting(t)
+			var logged []string
+			client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
+			client.OnError = func(err error) { logged = append(logged, err.Error()) }
+			if row.launcherID != "" {
+				client.Launchers = []protocol.LauncherRow{{LauncherDefinition: protocol.LauncherDefinition{ID: row.launcherID, Containerized: row.launcherContainer}, Available: true}}
+			}
+			probeDir := fakeDockerOnPath(t, row.dockerScript)
+			began := time.Now()
+			delivery := protocol.Delivery{AgentID: "agt_x", Generation: 1, TurnID: "turn_x",
+				Agent: adapter.AgentSpec{ID: "agt_x", Tool: row.tool, Variant: row.variant, LauncherID: row.launcherID}}
+			err = client.reportStartFailure(context.Background(), nil, delivery, errors.New("exec: \"claude\": cannot run the harness: broken launcher"))
+			if err == nil {
+				t.Fatal("the exit was recorded in a closed journal")
+			}
+			if elapsed := time.Since(began); elapsed > 5*time.Second {
+				t.Fatalf("the failure handler was stalled by the daemon probe for %s", elapsed)
+			}
+			telemetry.Current().Flush(time.Second)
+			got := transport.sent()
+			if row.wantReported {
+				if len(got) != 1 || got[0].Exception[0].Value != "harness failed to start" {
+					t.Fatalf("the start failure must be reported once, by its phrase: %+v", got)
+				}
+			} else if len(got) != 0 {
+				t.Fatalf("a start failure with the daemon down must not be reported: %+v", got)
+			}
+			if len(logged) != 1 || !strings.Contains(logged[0], "broken launcher") {
+				t.Fatalf("the whole failure stays in the local log: %v", logged)
+			}
+			if !row.wantProbed {
+				if _, err := os.Stat(filepath.Join(probeDir, "probed")); err == nil {
+					t.Fatal("a non-Docker launcher's start failure must not be probed")
+				}
+			}
+		})
+	}
+}
+
+// fakeDockerOnPath writes a `docker` executable answering as script says and puts its directory first on PATH, so
+// the daemon probe the start-failure handler runs meets it. The marker script also writes a `probed` file beside
+// itself, so a test can tell the probe ran.
+func fakeDockerOnPath(t *testing.T, script string) string {
+	t.Helper()
+	dir := t.TempDir()
+	body := "#!/bin/sh\n"
+	switch script {
+	case "down":
+		body += "echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2\nexit 1\n"
+	case "up":
+		body += "echo 27.3.1\nexit 0\n"
+	case "hang":
+		// Hang inside the shell process itself: a `sleep` child would keep the stdout pipe open after the kill,
+		// and the probe's wait for the pipe's end would outlast the limit for a reason the real Docker CLI never
+		// causes (it holds the pipe itself).
+		body += "while :; do :; done\n"
+	case "other":
+		body += "echo 'some unrelated docker CLI failure' >&2\nexit 1\n"
+	case "marker-down":
+		body += "touch " + filepath.Join(dir, "probed") + "\necho 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2\nexit 1\n"
+	default:
+		t.Fatalf("unknown fake docker script %q", script)
+	}
+	if err := testenv.WriteExecutable(filepath.Join(dir, "docker"), []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
 }
 
 // The server's classified refusals are the protocol working and are not reported; any other error code is, by its code alone.

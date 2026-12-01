@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -1242,7 +1243,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	spec := adapter.TurnSpec{TurnID: delivery.TurnID, Agent: delivery.Agent, NativeSessionHandle: delivery.NativeSessionHandle,
 		NativeSessionStarted: delivery.NativeSessionStarted, ForkSession: delivery.ForkSession, CheckoutPath: delivery.CheckoutPath, LaunchPath: launchSpelling(delivery.LaunchPath, delivery.CheckoutPath),
 		Mode: delivery.Mode, ContextJSON: delivery.Context, AllowedTools: delivery.AllowedTools, Providers: delivery.Providers}
-	containerized := delivery.Agent.Variant == "docker"
+	containerized := c.deliveryContainerized(delivery)
 	sharesHome := !containerized // a Docker launcher's login is the host's file only when it says it shares the host's Claude home
 	launcherConfirmsEnd := false // a Docker launcher's process is kept warm only when its wrapper confirms the end of the session in the container
 	if delivery.Agent.LauncherID != "" {
@@ -1494,6 +1495,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 // for the other agents. Returning the error instead would drop the socket and
 // leave the turn running in the journal with no evidence of why.
 func (c *Client) reportStartFailure(ctx context.Context, conn *websocket.Conn, delivery protocol.Delivery, startErr error) error {
+	startErr = c.markDockerDownStart(delivery, startErr)
 	c.report("harness failed to start", fmt.Errorf("agent %s turn %s: harness failed to start: %w", delivery.AgentID, delivery.TurnID, startErr))
 	c.forgetTurnInterrupt(delivery.AgentID, delivery.TurnID) // an interrupt that came while it was starting has nothing left to cut
 	reason := adapter.SanitizeStderr(startErr.Error())
@@ -1507,6 +1509,60 @@ func (c *Client) reportStartFailure(ctx context.Context, conn *websocket.Conn, d
 	}
 	return c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: delivery.AgentID,
 		Generation: delivery.Generation, TurnID: delivery.TurnID, Exit: &exit})
+}
+
+// markDockerDownStart classifies a failed start of a containerized harness whose Docker daemon is not running: an
+// environment condition of the machine, not a defect. It runs here, where every harness start's failure converges
+// (the adapter's start, its launcher version and checkout preflights, a failed legacy-session copy), once, only for
+// a Docker launcher, and only on a failed start, so a successful start pays nothing. The check wraps the error in
+// adapter.ErrDockerUnavailable, which the reporting choke point (c.report) skips by the error kind; the full error
+// still goes to the local log, and the exit is recorded and sent as before — with one visible difference: for a
+// Docker-down start the exit's reason text now begins "Docker daemon unavailable: " (the wrapped error is what
+// SanitizeStderr carries), where it used to be only the original failure. Anything the check cannot say (the
+// daemon answered, it could not be asked) leaves the error as it is, and the failure is reported as before.
+func (c *Client) markDockerDownStart(delivery protocol.Delivery, startErr error) error {
+	if startErr == nil || !c.deliveryContainerized(delivery) {
+		return startErr
+	}
+	down, err := dockerDaemonDownWithin(dockerDaemonProbeLimit)
+	if err != nil || !down {
+		return startErr
+	}
+	return fmt.Errorf("%w: %w", adapter.ErrDockerUnavailable, startErr)
+}
+
+// deliveryContainerized says whether the delivery's harness runs through a Docker launcher, with the same
+// precedence handleDeliver gives the two sources (client.go:1246-1261): a launcher the agent names decides, by its
+// row's Containerized (the same value ApplyLauncher puts in the turn spec, launcher_spec.go), and the harness row's
+// docker variant is only the default when there is no launcher ID — a launcher row can be native under any name.
+func (c *Client) deliveryContainerized(delivery protocol.Delivery) bool {
+	if delivery.Agent.LauncherID != "" {
+		return c.launcherRow(delivery.Agent.LauncherID).Containerized
+	}
+	return delivery.Agent.Variant == "docker"
+}
+
+// dockerDaemonProbeLimit bounds the one Docker daemon check a failed start of a containerized harness makes: short,
+// so the failed start is settled promptly even when the Docker CLI itself does not answer.
+var dockerDaemonProbeLimit = 2 * time.Second
+
+// dockerDaemonDownText matches what the Docker CLI prints when it cannot reach the daemon. Matching here, at the
+// detection, is what makes the error kind; a report call must never match message text.
+var dockerDaemonDownText = regexp.MustCompile(`(?i)(cannot connect to the docker daemon|is the docker daemon running|docker daemon is not running)`)
+
+// dockerDaemonDownWithin asks the supervisor's own Docker CLI whether the daemon answers (docker info, the same
+// question dockerDaemonID asks). down is true only when the CLI ran and answered that the daemon is unreachable;
+// err says the check itself failed (no docker CLI on the path, another failure), which classifies nothing.
+func dockerDaemonDownWithin(limit time.Duration) (down bool, err error) {
+	_, err = dockerOutputWithin(limit, "info", "--format", "{{.ServerVersion}}")
+	if err == nil {
+		return false, nil // the daemon answered: it is up
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && dockerDaemonDownText.MatchString(string(exit.Stderr)) {
+		return true, nil
+	}
+	return false, err
 }
 
 // reportStoppedBeforeStart settles a journaled turn whose harness was never started because the agent was stopped (or the supervisor began
@@ -2220,11 +2276,16 @@ func (c *Client) agentStopped(agentID string) bool {
 // report says what went wrong: to the local log (OnError), with the whole error, and, while telemetry is on, to Sentry, once per cause, with `cause` alone: a fixed
 // phrase of the call site's. The error behind it can carry a harness's own output, a path or a name, and stays in the local log. It is the one place the supervisor's
 // own failures go through, so a failed journal write, a stalled turn or a harness that would not start no longer end in a line on stderr that nobody reads.
+// An error the detection classified as an environment condition (adapter.ErrDockerUnavailable, a Docker daemon that is not running) is not a
+// defect, so it is only logged, the same way the classified server refusals above are skipped: by the error kind, never by matching message text.
 func (c *Client) report(cause string, err error) {
 	if err == nil {
 		return
 	}
 	c.reportLocal(err)
+	if errors.Is(err, adapter.ErrDockerUnavailable) {
+		return
+	}
 	telemetry.ReportCause(context.Background(), "supervisor", cause)
 }
 
