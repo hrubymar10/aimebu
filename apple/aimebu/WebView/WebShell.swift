@@ -104,7 +104,8 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         model.loadState = .failed(model.trustIssue ?? error.localizedDescription)
     }
 
-    /// The pinned certificate is the only way past a certificate the system does not trust; any other is refused here.
+    /// A certificate the system trusts connects as usual; the pinned certificate is the only way past one it does not trust, and a pin stays
+    /// authoritative for its host. Any other is refused here (`PinPolicy.answer`, the same decision as the preflight check's).
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                  completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let answer = model.pins.answer(challenge)

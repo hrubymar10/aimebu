@@ -9,7 +9,7 @@ uses system frameworks only, and needs no paid developer account: notifications 
 
 1. Open `apple/aimebu.xcodeproj` in Xcode 16 or later.
 2. Pick the scheme `aimebu`, and a destination: iPhone 17 Pro Max, iPad mini (A20 Pro), or My Mac.
-3. Run (Cmd+R). Tests: Cmd+U (the unhosted `aimebuTests` target covers address normalisation, certificate pins, notification routing and download policy; it compiles the pure-logic sources in `apple/Shared/` itself, so a test run starts no app, shows no UI and touches no Keychain unless `AIMEBU_KEYCHAIN_TESTS=1`).
+3. Run (Cmd+R). Tests: Cmd+U (the unhosted `aimebuTests` target covers address normalisation, certificate pins, the trust decision, notification routing and download policy; it compiles the pure-logic sources in `apple/Shared/` itself, so a test run starts no app, shows no UI and touches no Keychain unless `AIMEBU_KEYCHAIN_TESTS=1`).
 
 On the command line (no signing team is set; the project signs ad hoc, "to run locally"):
 
@@ -30,15 +30,20 @@ The first run asks for the server address (`https://host:9996`; a bare `host:999
 `GET /api/setup/status`, which needs no login (`internal/server/server.go:218`, [API](api.md)), to see that an aimebu answers.
 
 aimebu serves HTTPS with a certificate and key its operator supplies (`AIMEBU_TLS_CERT` / `AIMEBU_TLS_KEY`; it creates none:
-[HTTPS](tls.md), `cmd/aimebu/tls.go:63`), so it is often self-signed and the system does not trust it. The app therefore trusts on first
-use:
+[HTTPS](tls.md), `cmd/aimebu/tls.go:63`), so it is often self-signed and the system does not trust it. The system decides first, and the
+app trusts on first use only what the system does not:
 
-- On the first connection to a host it shows the SHA-256 fingerprint of the server's leaf certificate. Compare it with the server's
-  (`openssl x509 -noout -fingerprint -sha256 -in cert.pem`), then choose **Trust and pin**.
-- The pin is kept per host in the Keychain. A later connection must show the same certificate; the web view and the check use the same
-  rule.
+- A certificate the system trusts (one a certificate authority issued, or a self-signed one you trusted in the keychain) connects with no
+  prompt and no pin.
+- On the first connection to a host whose certificate the system does not trust, the app shows the SHA-256 fingerprint of the server's
+  leaf certificate. Compare it with the server's (`openssl x509 -noout -fingerprint -sha256 -in cert.pem`), then choose **Trust and pin**.
+- The pin is kept per host in the Keychain and stays authoritative while it exists: a later connection must show exactly the pinned
+  certificate, even when the system would trust a different one. The web view and the check use the same rule (one decision,
+  `decideTrust` in `apple/Shared/TrustDecision.swift`).
+- For a pinned host the fingerprint match is the whole check: the host name is not checked, because the pin names the exact leaf certificate you confirmed (which is stronger than a name check, and a name check would refuse the self-signed LAN-IP certificates the pin exists for). A certificate the system trusts for a host without a pin is checked by the system as usual, host name included.
 - A different certificate is refused, with a message naming both fingerprints. If you replaced the server's certificate on purpose, open
-  **Settings → Pinned certificate → Reset pin**, then connect again and confirm the new fingerprint.
+  **Settings → Pinned certificate → Reset pin**, then connect again; a certificate the system trusts then connects at once, any other
+  asks for its fingerprint again.
 - Plain `http://` is for a LAN only: the app's App Transport Security setting allows local networking
   (`NSAllowsLocalNetworking`, `apple/aimebu/Info.plist`) and nothing else; there is no global exception. An `http://` address on the
   internet is refused by the system.

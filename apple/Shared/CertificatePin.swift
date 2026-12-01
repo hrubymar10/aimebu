@@ -70,8 +70,10 @@ struct TrustAnswer {
 }
 
 extension PinPolicy {
-    /// A certificate the pin matches is accepted even though the system does not trust it (aimebu serves the certificate its operator
-    /// supplies: docs/tls.md, cmd/aimebu/tls.go:63); any other is refused.
+    /// The system decides first for a host without a pin: a certificate it trusts connects with no prompt and no pin. A pin, once there is
+    /// one, stays authoritative and is compared first (see `decideTrust`). A certificate the system does not trust is accepted only when
+    /// the pin matches (aimebu serves the certificate its operator supplies: docs/tls.md, cmd/aimebu/tls.go:63); any other is refused,
+    /// and the preflight check turns an unpinned one into the fingerprint prompt.
     func answer(_ challenge: URLAuthenticationChallenge) -> TrustAnswer {
         let space = challenge.protectionSpace
         guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust else {
@@ -80,11 +82,16 @@ extension PinPolicy {
         guard let fingerprint = CertificateFingerprint.leaf(of: trust) else {
             return TrustAnswer(disposition: .cancelAuthenticationChallenge, credential: nil, decision: nil, host: space.host)
         }
-        let decision = decide(host: space.host, fingerprint: fingerprint)
-        if decision == .trusted {
-            return TrustAnswer(disposition: .useCredential, credential: URLCredential(trust: trust), decision: decision, host: space.host)
+        let decision = decideTrust(systemTrusted: SystemTrust.evaluate(trust), pinned: pinned(host: space.host), fingerprint: fingerprint)
+        switch decision {
+        case .accept:
+            // The system's own handling, as for any site: nothing of the app's is added to a certificate the system trusts.
+            return TrustAnswer(disposition: .performDefaultHandling, credential: nil, decision: decision.pinDecision, host: space.host)
+        case .acceptPinned:
+            return TrustAnswer(disposition: .useCredential, credential: URLCredential(trust: trust), decision: decision.pinDecision, host: space.host)
+        case .refuse, .askToPin:
+            return TrustAnswer(disposition: .cancelAuthenticationChallenge, credential: nil, decision: decision.pinDecision, host: space.host)
         }
-        return TrustAnswer(disposition: .cancelAuthenticationChallenge, credential: nil, decision: decision, host: space.host)
     }
 }
 

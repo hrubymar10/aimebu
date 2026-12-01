@@ -2,14 +2,14 @@ import Foundation
 
 enum PreflightResult: Equatable {
     case ok
-    /// First connection to this host over https: the person confirms this fingerprint, then it is pinned.
+    /// First connection to this host over https, with a certificate the system does not trust: the person confirms this fingerprint, then it is pinned.
     case needsConfirmation(fingerprint: String)
     case mismatch(expected: String, actual: String)
     case failed(String)
 }
 
 /// Asks the server one unauthenticated question (`GET /api/setup/status`) to see that an aimebu answers there and, over https, which
-/// certificate it shows. The pin policy decides about the certificate; nothing is sent but the request line and headers.
+/// certificate it shows. `PinPolicy.answer` decides about the certificate (a certificate the system trusts passes with no prompt); nothing is sent but the request line and headers.
 final class ServerPreflight: NSObject, URLSessionDelegate, @unchecked Sendable {
     private let policy: PinPolicy
     private let lock = NSLock()
