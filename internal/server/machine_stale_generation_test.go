@@ -50,20 +50,6 @@ func (f *fixture) dialInstanceBuild(t *testing.T, journal, build string, agents 
 
 func (f *fixture) dialRetiringInstance(t *testing.T, journal, build string, agents []protocol.HelloAgent) *websocket.Conn {
 	t.Helper()
-	for attempt := 0; ; attempt++ {
-		conn := f.dialRetiringInstanceOnce(t, journal, build, agents)
-		if conn != nil {
-			return conn
-		}
-		if attempt >= 5 {
-			t.Fatal("no hello landed in the retiring set")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-func (f *fixture) dialRetiringInstanceOnce(t *testing.T, journal, build string, agents []protocol.HelloAgent) *websocket.Conn {
-	t.Helper()
 	header := http.Header{}
 	header.Set("X-Machine-ID", f.machineID)
 	header.Set("Authorization", "Bearer "+f.machineKey)
@@ -72,7 +58,7 @@ func (f *fixture) dialRetiringInstanceOnce(t *testing.T, journal, build string, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.CloseNow() })
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: journal,
 		SupervisorVersion: build, SupervisorEnvironment: "old", SupportsRetireAtIdle: true, SupportsStopReplay: true, Agents: agents})
@@ -92,14 +78,12 @@ func (f *fixture) dialRetiringInstanceOnce(t *testing.T, journal, build string, 
 			break
 		}
 	}
-	// The server answers its ack with retire_at_idle at once; whatever else the connection carries (a frame another goroutine streamed)
-	// is read past until it comes.
-	skipCtx, skipCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer skipCancel()
+	// RetireAtIdle is the server's signal that this hello reached the retiring path. Wait for it before checking the set;
+	// a timed-out websocket read closes the connection and can remove it from the set before the check.
 	for {
-		_, raw, err = conn.Read(skipCtx)
+		_, raw, err = conn.Read(ctx)
 		if err != nil {
-			break // no retire_at_idle within the window: fine, the test that needs it asserts on the refusal instead
+			t.Fatalf("no retire_at_idle: %v", err)
 		}
 		var early protocol.Frame
 		if json.Unmarshal(raw, &early) != nil {
@@ -113,18 +97,7 @@ func (f *fixture) dialRetiringInstanceOnce(t *testing.T, journal, build string, 
 	retiring := f.srv.retiringMachines[f.machineID][journal]
 	f.srv.machineMu.Unlock()
 	if retiring == nil {
-		f.srv.machineMu.Lock()
-		var cur, ret string
-		if c := f.srv.machines[f.machineID]; c != nil {
-			cur = c.journalID + "/" + c.build
-		}
-		for j, c := range f.srv.retiringMachines[f.machineID] {
-			ret += j + "/" + c.build + " "
-		}
-		f.srv.machineMu.Unlock()
-		t.Logf("dial %s: not retiring; current=%q retiring=[%s]", journal, cur, ret)
-		_ = conn.CloseNow()
-		return nil // the machine slot had no matching current one this instant; the caller dials again
+		t.Fatal("retiring hello was acknowledged but its connection left the retiring set")
 	}
 	return conn
 }
@@ -245,8 +218,8 @@ func TestStaleGenerationFromTheActiveConnectionIsStillReported(t *testing.T) {
 }
 
 // The retiring flag is written by a newer instance's hello while the old connection's frames are being read: the stale frames and the
-// hello of the newer instance run side by side, so the race detector sees the swap the classification is for. The old connection is
-// reconnected until the newer hello wins (the second hello of the same journal replaces, not retires), then one stale frame is answered.
+// hello of the newer instance run side by side, so the race detector sees the swap the classification is for. Each old-build hello
+// waits for retire_at_idle, while each newer hello moves the prior active connection into the retiring set.
 func TestRetiringSwapRacesAStaleFrameAndReportsNothing(t *testing.T) {
 	transport := &captureTransport{}
 	telemetry.ResetCaptured()
@@ -283,21 +256,19 @@ func TestRetiringSwapRacesAStaleFrameAndReportsNothing(t *testing.T) {
 				return
 			default:
 			}
-			// The old build says hello: its connection lands in the retiring set at once, and the stale frames stream to it while the
-			// newer hello below flips its flag.
+			// The old build says hello: its connection lands in the retiring set at once, and the stale frames stream to it while a
+			// newer hello below moves the prior active connection into the retiring set.
 			oldConn := f.dialRetiringInstance(t, "journal-old-"+strconv.Itoa(i), "an older build", []protocol.HelloAgent{{AgentID: agent.ID, Generation: 1}})
 			liveMu.Lock()
 			live = append(live, oldConn)
 			liveMu.Unlock()
-			// The newer instance's hello marks the older connection retiring, and stays current for the next iteration's old hello.
+			// The newer instance's hello marks the prior active connection retiring and stays current for the next old hello.
 			conn := f.dialInstanceBuild(t, "journal-new-"+strconv.Itoa(i), "aimebu vtest", []protocol.HelloAgent{{AgentID: agent.ID, Generation: 1}})
 			liveMu.Lock()
 			live = append(live, conn)
 			liveMu.Unlock()
 		}
 	}()
-	defer wg.Wait()
-	defer close(stop)
 
 	// Frames of the agent at its current generation stream from a connection of the machine the whole time: some land on the active
 	// connection, some on one in the retiring set, while the hellos above flip the flag under the server's lock.
@@ -315,6 +286,9 @@ func TestRetiringSwapRacesAStaleFrameAndReportsNothing(t *testing.T) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+	// Keep the current connection open until the hello loop has stopped; a late old-build hello needs it to stay retiring.
+	close(stop)
+	wg.Wait()
 	liveMu.Lock()
 	for _, c := range live {
 		_ = c.CloseNow()
