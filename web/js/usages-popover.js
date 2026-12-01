@@ -4,8 +4,6 @@ import { maskName } from './usage-privacy.js';
 import { UsagesStore } from './pages/usages/store.js';
 import { UsagesView, usagesGroup, toggleUsagesGroup } from './pages/usages/usages-view.js';
 
-const element = (tag, className, value = '') => { const node = document.createElement(tag); node.className = className; node.textContent = value; return node; };
-
 // A glanceable overview of every configured provider and profile, so usage can be checked
 // without opening Settings. Like v1's panel it is view-only apart from Refresh and switching the active profile: management stays in Settings → Usages.
 // It draws the Usages page's own view (read-only) from a store of the panel's own.
@@ -33,8 +31,8 @@ export class UsagesPopover {
     this.refreshButton = this.popover.querySelector('.usages-popover-refresh');
     this.refreshButton.onclick = () => this.refresh();
     // Cooldown and failure hints from Refresh live outside the body, which a reload replaces.
-    this.status = element('p', 'usages-popover-note usages-popover-status'); this.status.setAttribute('role', 'status'); this.status.hidden = true;
-    this.popover.querySelector('header').after(this.status);
+    this.statusHost = this.popover.querySelector('#usages-popover-status-host');
+    this.statusText = ''; this.drawStatus();
     // The header's group button drives the view's one shared group-by choice.
     this.groupButton = this.popover.querySelector('.usages-popover-group');
     effect(() => this.syncGroupButton(usagesGroup.value));
@@ -43,18 +41,20 @@ export class UsagesPopover {
     document.addEventListener('keydown', event => { if (event.key === 'Escape' && !this.popover.hidden) { this.close(); this.toggle.focus(); } });
   }
   // Nothing of what was drawn stays after a sign-out: the tiles, the cached usage, switcher state and credential tokens.
-  reset() { this.store.forget(); render(null, this.body); this.ticket++; this.status.hidden = true; }
-  open() { this.syncRefresh(); this.status.hidden = true; this.popover.hidden = false; this.chat.classList.add('usages-open'); this.toggle.setAttribute('aria-expanded', 'true'); focusPopover(this.popover); return this.load(); }
+  drawStatus() { render(html`<p class="usages-popover-note usages-popover-status" role="status" hidden=${!this.statusText}>${this.statusText}</p>`, this.statusHost); this.status = this.statusHost.querySelector('.usages-popover-status'); }
+  reset() { this.store.forget(); render(null, this.body); this.ticket++; this.statusText = ''; this.drawStatus(); }
+  open() { this.syncRefresh(); this.statusText = ''; this.drawStatus(); this.popover.hidden = false; this.chat.classList.add('usages-open'); this.toggle.setAttribute('aria-expanded', 'true'); focusPopover(this.popover); return this.load(); }
   // Open the panel unless it already is (a second call must not toggle it shut); the load is refreshed either way.
   // With a target ({provider, profile}: what a usage alert names) it then scrolls to that profile's row and focuses it.
   async show(target) {
     await (this.popover.hidden ? this.open() : this.load());
-    if (target) await this.focusProfile(target);
+    const ticket = this.ticket;
+    if (target && !this.popover.hidden) await this.focusProfile(target, ticket);
   }
   // The view draws a frame after the load, so wait for the row (up to about a second) rather than assume it is there.
-  async focusProfile({ provider, profile }) {
+  async focusProfile({ provider, profile }, ticket = this.ticket) {
     for (let attempt = 0; attempt < 60; attempt++) {
-      if (this.popover.hidden) return;
+      if (this.popover.hidden || ticket !== this.ticket) return;
       const tile = [...this.body.querySelectorAll('[data-provider]')].find(node => node.dataset.provider === provider);
       const row = tile && [...tile.querySelectorAll('[data-profile]')].find(node => node.dataset.profile === maskName(profile || 'local'));
       if (row) {
@@ -73,15 +73,19 @@ export class UsagesPopover {
   syncRefresh() { const allowed = !!this.canChange(); this.refreshButton.disabled = !allowed; this.refreshButton.title = allowed ? 'Refresh usages' : 'Only the owner can refresh usages'; }
   async refresh() {
     if (this.refreshButton.disabled) return;
-    this.refreshButton.disabled = true; this.status.hidden = true;
+    const ticket = this.ticket;
+    this.refreshButton.disabled = true; this.statusText = ''; this.drawStatus();
     try {
-      await this.source.refresh();
-    } catch (error) {
-      this.status.textContent = error.status === 429 && error.retryAfter ? `Refreshed moments ago; try again in ${error.retryAfter}s` : error.message || 'Refresh failed';
-      this.status.hidden = false;
+      try { await this.source.refresh(); }
+      catch (error) {
+        if (ticket !== this.ticket) return;
+        this.statusText = error.status === 429 && error.retryAfter ? `Refreshed moments ago; try again in ${error.retryAfter}s` : error.message || 'Refresh failed';
+        this.drawStatus();
+      }
+      if (ticket !== this.ticket) return;
+      await this.load();
     }
-    try { await this.load(); }
-    finally { this.syncRefresh(); }
+    finally { if (!this.popover.hidden) this.syncRefresh(); }
   }
   // Live push from the event stream: re-read in place while the popover is open. A closed
   // popover loads fresh on its next open, so there is nothing to keep current.
@@ -96,10 +100,10 @@ export class UsagesPopover {
     try {
       await this.store.load();
       if (ticket !== this.ticket) return;
-      this.store.setError(''); this.body.querySelector('.usages-popover-note')?.remove();
+      this.store.setError('');
       render(html`<${PanelView} store=${this.store} openSettings=${() => { this.close(); this.openSettings(); }} />`, this.body);
     } catch (error) {
-      if (ticket === this.ticket) { render(null, this.body); this.body.replaceChildren(element('p', 'usages-popover-note', error.status === 403 ? 'Usage details are limited to the instance owner.' : error.message || 'Could not load usage snapshots')); }
+      if (ticket === this.ticket) { render(html`<p class="usages-popover-note">${error.status === 403 ? 'Usage details are limited to the instance owner.' : error.message || 'Could not load usage snapshots'}</p>`, this.body); }
     }
   }
   syncGroupButton(group) {

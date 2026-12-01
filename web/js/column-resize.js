@@ -1,3 +1,5 @@
+import { html, render } from './ui.js';
+
 // Drag handles in the gaps between the panels: on the inner edge of the rooms column (left) and the members column (right). The widths are CSS variables on the app element
 // (--rooms-w, --agents-w), so neither a drag nor a window resize redraws anything: the browser only lays the page out again. They are kept per
 // browser in localStorage (screen sizes differ, so they are not an account preference), clamped to a range and so that the chat keeps a minimum
@@ -24,9 +26,8 @@ export class ColumnResize {
   constructor({ app = document.querySelector('#app-view'), chat = document.querySelector('.chat'), thread = document.querySelector('#thread-panel'), storage = localStorage, gripHold = GRIP_HOLD_MS } = {}) {
     this.app = app; this.chat = chat; this.thread = thread; this.storage = storage;
     this.wanted = this.read();
-    this.handles = {}; this.ends = [];
-    for (const name of Object.keys(SPECS)) this.handles[name] = this.build(name);
-    this.app.append(this.handles.rooms); this.chat.append(this.handles.agents, this.handles.thread);
+    this.handles = {}; this.hosts = {}; this.ends = []; this.starts = {}; this.dragging = {}; this.handleState = {};
+    for (const name of Object.keys(SPECS)) this.build(name);
     window.addEventListener('resize', () => this.apply());
     // The grips show while the pointer moves over the window and for `gripHold` ms after it stops (html.col-grips; the CSS fades them).
     let gripTimer = 0, lastMove = 0;
@@ -92,38 +93,44 @@ export class ColumnResize {
   width(name) { const spec = SPECS[name], wanted = this.wanted[name] ?? spec.fallback; return Math.max(spec.min, Math.min(spec.max, wanted)); }
   effective(name) { return name === 'thread' ? this.threadWidth() : this.resolve()[name]; }
   build(name) {
-    const spec = SPECS[name], handle = document.createElement('div');
-    handle.className = `col-resizer col-resizer-${name}`; handle.setAttribute('role', 'separator'); handle.setAttribute('aria-orientation', 'vertical');
-    handle.setAttribute('aria-label', spec.label); handle.tabIndex = 0; handle.dataset.column = name;
-    let start = null;
-    handle.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || !this.shown(name)) return;
-      handle.setPointerCapture(event.pointerId); start = { x: event.clientX, width: this.effective(name) };
-      handle.classList.add('dragging'); document.documentElement.classList.add('col-resizing'); // (no preventDefault: it would also swallow the double click)
-    });
-    handle.addEventListener('pointermove', event => {
-      if (!start) return;
-      const delta = event.clientX - start.x;
-      this.set(name, start.width + (spec.side === 'left' ? delta : -delta), false);
-    });
-    const end = event => {
-      if (!start) return;
-      start = null; handle.classList.remove('dragging'); document.documentElement.classList.remove('col-resizing');
-      if (event?.pointerId !== undefined) { try { handle.releasePointerCapture(event.pointerId); } catch { /* already released */ } }
-      this.write();
-    };
-    this.ends.push(end);
-    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(type, end);
-    handle.addEventListener('dblclick', () => { delete this.wanted[name]; this.write(); this.apply(); });
-    handle.addEventListener('keydown', event => {
-      const grow = spec.side === 'left' ? 'ArrowRight' : 'ArrowLeft', shrink = spec.side === 'left' ? 'ArrowLeft' : 'ArrowRight';
-      const { min, max } = this.limits(name), now = this.effective(name);
-      let next = null;
-      if (event.key === grow) next = now + STEP; else if (event.key === shrink) next = now - STEP; else if (event.key === 'Home') next = min; else if (event.key === 'End') next = max;
-      if (next === null) return;
-      event.preventDefault(); this.set(name, next, true);
-    });
-    return handle;
+    const host = document.querySelector(`#col-resizer-${name}-host`);
+    this.hosts[name] = host;
+    this.renderHandle(name);
+    this.handles[name] = host.querySelector('.col-resizer');
+    this.ends.push(event => this.end(name, event));
+  }
+  renderHandle(name) {
+    render(html`<${ResizeHandle} owner=${this} name=${name} state=${this.handleState[name] || { hidden: true, min: 0, max: 0, value: 0 }} dragging=${!!this.dragging[name]} />`, this.hosts[name]);
+  }
+  start(name, event) {
+    if (event.button !== 0 || !this.shown(name)) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    this.starts[name] = { x: event.clientX, width: this.effective(name) };
+    this.dragging[name] = true; this.renderHandle(name);
+    document.documentElement.classList.add('col-resizing');
+  }
+  move(name, event) {
+    const start = this.starts[name]; if (!start) return;
+    const delta = event.clientX - start.x, spec = SPECS[name];
+    this.set(name, start.width + (spec.side === 'left' ? delta : -delta), false);
+  }
+  end(name, event) {
+    if (!this.starts[name]) return;
+    delete this.starts[name]; this.dragging[name] = false;
+    this.renderHandle(name);
+    document.documentElement.classList.remove('col-resizing');
+    const handle = this.handles[name];
+    if (event?.pointerId !== undefined) { try { handle.releasePointerCapture(event.pointerId); } catch { /* already released */ } }
+    this.write();
+  }
+  resetWidth(name) { delete this.wanted[name]; this.write(); this.apply(); }
+  key(name, event) {
+    const spec = SPECS[name], grow = spec.side === 'left' ? 'ArrowRight' : 'ArrowLeft', shrink = spec.side === 'left' ? 'ArrowLeft' : 'ArrowRight';
+    const { min, max } = this.limits(name), now = this.effective(name);
+    let next = null;
+    if (event.key === grow) next = now + STEP; else if (event.key === shrink) next = now - STEP; else if (event.key === 'Home') next = min; else if (event.key === 'End') next = max;
+    if (next === null) return;
+    event.preventDefault(); this.set(name, next, true);
   }
   // Asks for a width (clamped when it is drawn); `persist` writes it down at once (a key press: a drag writes when the pointer is released).
   set(name, width, persist) {
@@ -137,14 +144,17 @@ export class ColumnResize {
   apply() {
     const widths = this.resolve();
     if (this.threadOpen() && !this.phone()) this.app.style.setProperty(THREAD.variable, `${this.threadWidth()}px`); else this.app.style.removeProperty(THREAD.variable);
-    { const handle = this.handles.thread, { min, max } = this.limits('thread'), value = this.threadWidth();
-      handle.hidden = !this.shown('thread');
-      handle.setAttribute('aria-valuemin', String(min)); handle.setAttribute('aria-valuemax', String(max)); handle.setAttribute('aria-valuenow', String(value)); }
-    for (const name of Object.keys(COLUMNS)) {
-      const handle = this.handles[name], shown = this.shown(name), { min, max } = this.limits(name), value = widths[name];
-      if (this.present(name)) this.app.style.setProperty(COLUMNS[name].variable, `${value}px`); else this.app.style.removeProperty(COLUMNS[name].variable);
-      handle.hidden = !shown;
-      handle.setAttribute('aria-valuemin', String(min)); handle.setAttribute('aria-valuemax', String(max)); handle.setAttribute('aria-valuenow', String(value));
+    for (const name of Object.keys(SPECS)) {
+      const { min, max } = this.limits(name), value = name === 'thread' ? this.threadWidth() : widths[name];
+      if (name !== 'thread') {
+        if (this.present(name)) this.app.style.setProperty(COLUMNS[name].variable, `${value}px`); else this.app.style.removeProperty(COLUMNS[name].variable);
+      }
+      this.handleState[name] = { hidden: !this.shown(name), min, max, value };
+      this.renderHandle(name);
     }
   }
+}
+
+function ResizeHandle({ owner, name, state, dragging }) {
+  return html`<div class=${`col-resizer col-resizer-${name}${dragging ? ' dragging' : ''}`} role="separator" aria-orientation="vertical" aria-label=${SPECS[name].label} tabIndex="0" data-column=${name} hidden=${state.hidden} aria-valuemin=${String(state.min)} aria-valuemax=${String(state.max)} aria-valuenow=${String(state.value)} onPointerDown=${event => owner.start(name, event)} onPointerMove=${event => owner.move(name, event)} onPointerUp=${event => owner.end(name, event)} onPointerCancel=${event => owner.end(name, event)} onLostPointerCapture=${event => owner.end(name, event)} onDblClick=${() => owner.resetWidth(name)} onKeyDown=${event => owner.key(name, event)} />`;
 }

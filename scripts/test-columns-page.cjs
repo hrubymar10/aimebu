@@ -63,6 +63,11 @@ async function main() {
     assert.deepEqual(await widths(page), { rooms: 240, agents: 260, chat: 756 }, 'the columns start at their defaults');
     assert.deepEqual(await aria(page, 'rooms'), { role: 'separator', orientation: 'vertical', min: 180, max: 480, now: 240, focusable: true, label: 'Resize the rooms column' });
     assert.deepEqual(await aria(page, 'agents'), { role: 'separator', orientation: 'vertical', min: 200, max: 520, now: 260, focusable: true, label: 'Resize the members column' });
+    assert.deepEqual(await page.evaluate(() => {
+      const app = document.querySelector('#app-view'), chat = document.querySelector('.chat');
+      return { appLast: app.lastElementChild?.id, chatLast: [...chat.children].slice(-2).map(node => node.id) };
+    }), { appLast: 'col-resizer-rooms-host', chatLast: ['col-resizer-agents-host', 'col-resizer-thread-host'] },
+    'focusable separators follow the top bar and chat content in reading and Tab order');
     // Dragging grows and shrinks each column from its inner edge; nothing is written until the pointer is released.
     await drag(page, 'rooms', 60);
     assert.deepEqual([(await widths(page)).rooms, (await aria(page, 'rooms')).now], [300, 300], 'the rooms column follows the pointer to the right');
@@ -138,6 +143,24 @@ async function main() {
 
   // An open thread: at 1280px and wider it sits beside the members column, and the chat keeps its minimum beside both; narrower it takes the members
   // column's place (and the handle goes with the column). The members column's width moves the chat's margins and the thread's offset together.
+  for (const width of [1280, 1440]) {
+    const page = await mount({ width });
+    await page.evaluate(() => { document.querySelector('#thread-panel').hidden = false; });
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    const edges = () => page.evaluate(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect();
+      const thread = box('#thread-panel'), handle = box('.col-resizer-thread'), agents = box('#agents-panel'), agentHandle = box('.col-resizer-agents');
+      return { thread: thread.left, handle: handle.left + handle.width / 2, agents: agents.left, agentHandle: agentHandle.right };
+    });
+    let edge = await edges();
+    assert.ok(Math.abs(edge.thread - edge.handle) <= 1, `the thread handle follows its left edge with the members column open at ${width}px: ${JSON.stringify(edge)}`);
+    assert.ok(Math.abs(edge.agents - edge.agentHandle) <= 1, `the members handle follows its column edge at ${width}px: ${JSON.stringify(edge)}`);
+    await page.evaluate(() => { document.querySelector('.chat').classList.add('agents-collapsed'); });
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
+    edge = await edges();
+    assert.ok(Math.abs(edge.thread - edge.handle) <= 1, `the thread handle follows its left edge with the members column collapsed at ${width}px: ${JSON.stringify(edge)}`);
+    await page.close();
+  }
   {
     const page = await mount();
     await drag(page, 'agents', -140); // 400

@@ -11,7 +11,7 @@ try { puppeteer = require('puppeteer-core'); } catch { puppeteer = require('/usr
 
 const root = path.join(__dirname, '..', 'web');
 const importMap = /<script type="importmap">.*?<\/script>/s.exec(fs.readFileSync(path.join(root, 'index.html'), 'utf8'))[0];
-const fixture = `<!doctype html><html><head><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/winter-mode.css">${importMap}</head><body><section id="settings-general"></section></body></html>`;
+const fixture = `<!doctype html><html><head><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/winter-mode.css">${importMap}</head><body><section id="settings-general"></section><span id="winter-mode-host" style="display:contents"></span></body></html>`;
 const server = http.createServer((req, res) => {
   const file = path.join(root, new URL(req.url, 'http://x').pathname);
   if (req.url === '/fixture.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture); return; }

@@ -16,7 +16,7 @@ const root = path.join(__dirname, '..', 'web');
 const importMap = /<script type="importmap">.*?<\/script>/s.exec(fs.readFileSync(path.join(root, 'index.html'), 'utf8'))[0];
 const TIP = 'Mar 5, 2026, 9:07:09 AM EST';
 const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/components-extra.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head>
-<body style="padding:60px"><p>Sent <time id="stamp" datetime="2026-03-05T14:07:09Z" data-time-tip="${TIP}">5m ago</time> by someone.</p><p id="plain">Not a time</p>
+<body style="padding:60px"><p>Sent <time id="stamp" datetime="2026-03-05T14:07:09Z" data-time-tip="${TIP}">5m ago</time> by someone.</p><p id="plain">Not a time</p><span id="time-tip-host" style="display:contents"></span>
 <script type="module">import '/js/time-tip.js'; window.__ready = true;</script>
 </body></html>`;
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };

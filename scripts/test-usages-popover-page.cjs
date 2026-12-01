@@ -131,6 +131,24 @@ async function main() {
       await page.waitForSelector('.usages-popover-alt .usages-b .usages-b-tile');
       await page.close();
     }
+    // A newer load supersedes an in-flight refresh without leaving its button disabled.
+    {
+      const page = await mount(true);
+      await page.evaluate(() => window.__popover.open());
+      await page.waitForSelector('.usages-popover-body .usages-provider-tile');
+      const disabled = await page.evaluate(async () => {
+        const panel = window.__popover;
+        let release;
+        panel.source.refresh = () => new Promise(resolve => { release = resolve; });
+        const pending = panel.refresh();
+        await panel.load();
+        release();
+        await pending;
+        return panel.refreshButton.disabled;
+      });
+      assert.equal(disabled, false, 'a superseded refresh restores the button while the panel stays open');
+      await page.close();
+    }
     // Strictly read-only: a reauth_required profile gets no Install anyway in the panel; with every provider off the panel offers Open Settings.
     {
       const page = await mount(true);

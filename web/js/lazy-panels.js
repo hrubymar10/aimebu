@@ -1,3 +1,5 @@
+import { html, render } from './ui.js';
+import { IconButton } from './components/icon-button.js';
 import { Lazy, bridgeClick, whenIdle, lazySession } from './lazy.js';
 
 // What app.js holds in place of the screens that are lazily fetched chunks: Knowledge, the project handbook, Health, and Onboarding. (The sign-in page is in the entry: a signed-out page must always be able to draw.)
@@ -31,17 +33,14 @@ export class LazyKnowledge {
 export class LazyHandbook {
   constructor(projectName) {
     this.lazy = new Lazy(() => import('./pages/project/handbook-view.js').then(module => new module.HandbookView(projectName, this.button)), 'handbook');
-    this.button = document.createElement('button');
-    this.button.id = 'room-handbook'; this.button.type = 'button';
-    this.button.className = 'btn-icon quiet';
-    this.button.title = 'Project handbook'; this.button.setAttribute('aria-label', 'Project handbook');
-    this.button.innerHTML = '<span class="icon-mask icon-mask-book-open" aria-hidden="true"></span>';
-    this.button.hidden = true;
-    document.querySelector('#room-info').after(this.button);
+    this.host = document.querySelector('#room-handbook-host');
+    this.renderButton(false);
+    this.button = this.host.querySelector('#room-handbook');
     bridgeClick(this.button, this.lazy);
   }
+  renderButton(visible) { render(html`<${IconButton} name="book-open" label="Project handbook" id="room-handbook" className="quiet" hidden=${!visible} />`, this.host); }
   setRoom(room) {
-    this.button.hidden = room?.kind !== 'home';
+    this.renderButton(room?.kind === 'home');
     this.lazy.run(view => view.setRoom(room), { key: 'room', load: false });
   }
 }

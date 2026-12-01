@@ -1929,7 +1929,7 @@ html.col-grips .col-resizer::after { opacity: 1; }
 .col-resizer[hidden] { display: none; }
 .col-resizer-rooms { grid-column: 1; grid-row: 2; justify-self: end; margin-right: calc(-1 * var(--gap, 6px)); position: relative; }
 .col-resizer-agents { position: absolute; top: 0; bottom: 0; right: var(--agents-w, 260px); }
-.chat.usages-open > .col-resizer-agents, .chat.agents-collapsed > .col-resizer-agents { display: none; }
+.chat.usages-open .col-resizer-agents, .chat.agents-collapsed .col-resizer-agents { display: none; }
 html.col-resizing, html.col-resizing * { cursor: col-resize !important; user-select: none !important; }
 @media (max-width: 700px) { .col-resizer { display: none; } }
 
@@ -1979,6 +1979,6 @@ html.col-resizing, html.col-resizing * { cursor: col-resize !important; user-sel
 html.col-grips .col-resizer-thread:not(:hover, :focus-visible, .dragging)::after { opacity: 0; }
 .col-resizer-thread { position: absolute; top: 0; bottom: 0; right: calc(var(--thread-w, 420px) - var(--gap, 6px) / 2); margin-right: 0; }
 @media (min-width: 1280px) {
-  .chat:not(.agents-collapsed) > .col-resizer-thread { right: calc(var(--agents-w, 260px) + var(--gap, 0px) + var(--thread-w, 420px) - var(--gap, 6px) / 2); }
+  .chat:not(.agents-collapsed) .col-resizer-thread { right: calc(var(--agents-w, 260px) + var(--gap, 0px) + var(--thread-w, 420px) - var(--gap, 6px) / 2); }
 }
 }

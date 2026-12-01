@@ -59,7 +59,7 @@ assert.equal(describe(alert({})).details, '');
 // textContent, so it is never parsed. (Escaping here would double-escape.)
 view = describe(alert({ kind: 'expiring', detail: '<img src=x onerror=alert(1)> & "quoted"' }));
 assert.equal(view.details, '<img src=x onerror=alert(1)> & "quoted"');
-assert.match(source, /node\('div', 'system-event-details', view\.details\)/, 'the feed must render details through node(), which uses textContent');
+assert.match(source, /class=\"system-event-details\"[^>]*>\$\{view\.details\}/, 'the feed must render details as escaped Preact text');
 assert.doesNotMatch(source, /innerHTML\s*=\s*[^;]*view\.details/, 'details must never be written with innerHTML');
 
 // `kind` and `detail` must not leak into other events through detailKeys.

@@ -1,3 +1,5 @@
+import { html, render } from './ui.js';
+
 // The A/B/C... experiment switch in the top bar (up to five options). An experiment is a named question with up to three options; while one is active the pill
 // reads "UI A | B | C ... - TESTING: <name>" with the chosen option underlined, and clicking it cycles the options. With no experiment
 // active the pill is hidden and nothing here runs. The choice is kept in this browser, per experiment, and can be forced with ?ui=<experiment>:<a|b|c>.
@@ -71,16 +73,12 @@ export function initUIVariant(button = document.querySelector('#ui-variant-toggl
   button.hidden = false;
   // The options of the pill: "A | B | C ...", one per option of this experiment.
   const options = button.querySelector('.ui-variant-options');
-  if (options) {
-    options.replaceChildren(...variants.flatMap((letter, index) => {
-      const item = document.createElement('span'); item.className = `ui-variant-opt ui-variant-${letter}`; item.textContent = letter.toUpperCase();
-      if (!index) return [item];
-      const bar = document.createElement('span'); bar.setAttribute('aria-hidden', 'true'); bar.textContent = '|';
-      return [bar, item];
-    }));
-  }
+  if (options) render(variants.flatMap((letter, index) => [
+    index ? html`<span aria-hidden="true">|</span>` : null,
+    html`<span class=${`ui-variant-opt ui-variant-${letter}`}>${letter.toUpperCase()}</span>`,
+  ]), options);
   const testing = button.querySelector('.ui-variant-testing');
-  if (testing) testing.textContent = ` \u2014 TESTING: ${experiment.name}`;
+  if (testing) render(` \u2014 TESTING: ${experiment.name}`, testing);
 
   function show(next, updateURL) {
     variant = next;

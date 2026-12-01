@@ -1,3 +1,4 @@
+import { signal } from './ui.js';
 import { savePreference } from './preferences.js';
 import { currentUser } from './api.js';
 
@@ -12,7 +13,16 @@ export const chatPreferences = {
   set debugInspector(value) { try { localStorage.setItem(this.key('debug-inspector'), value ? '1' : '0'); } catch {} savePreference('debug_inspector', value ? '1' : '0'); },
 };
 
+export const chatPreferenceState = signal({ showSystemEvents: true, debugInspector: false });
+
 export function applyChatPreferences() {
+  chatPreferenceState.value = { showSystemEvents: chatPreferences.showSystemEvents, debugInspector: chatPreferences.debugInspector };
+  document.dispatchEvent(new Event('chat-preferences-change'));
+  // Standalone settings fixtures still use static controls; the live bell is owned by Preact.
+  if (document.querySelector('#system-events-toggle')?.closest('.system-events-host')) {
+    document.documentElement.dataset.debugInspector = chatPreferences.debugInspector ? 'on' : 'off';
+    return;
+  }
   document.querySelector('#system-events-toggle')?.toggleAttribute('hidden', !chatPreferences.showSystemEvents);
   if (!chatPreferences.showSystemEvents) document.querySelector('#system-events-popover')?.setAttribute('hidden', '');
   document.documentElement.dataset.debugInspector = chatPreferences.debugInspector ? 'on' : 'off';

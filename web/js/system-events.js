@@ -1,11 +1,10 @@
-import { applyChatPreferences } from './chat-preferences.js';
+import { applyChatPreferences, chatPreferenceState } from './chat-preferences.js';
 import { focusPopover, returnFocus } from './popover-focus.js';
 import { request } from './api.js';
 import { relativeTime, absoluteTime } from './time.js';
 import './time-tip.js';
 import { captureError } from './telemetry.js';
-
-function node(tag, className = '', text = '') { const item = document.createElement(tag); if (className) item.className = className; if (text) item.textContent = text; return item; }
+import { html, render, useState, createPortal } from './ui.js';
 
 const labels = {
   agent_created: 'Agent created', agent_stopped: 'Agent stopped', agent_revoked: 'Agent revoked', agent_key_rotated: 'Agent key rotated', agent_role_changed: 'Agent role changed',
@@ -139,37 +138,32 @@ const keep = 200;
 // live stream, filtered by the kind list the server returned.
 export class SystemEvents {
   constructor(names) {
-    this.names = names; this.events = []; this.unread = 0; this.ticket = 0;
-    this.toggle = node('button', 'btn-icon'); this.toggle.id = 'system-events-toggle'; this.toggle.type = 'button';
-    this.toggle.title = 'System events'; this.toggle.setAttribute('aria-label', 'System events'); this.toggle.setAttribute('aria-haspopup', 'dialog'); this.toggle.setAttribute('aria-expanded', 'false');
-    this.toggle.innerHTML = '<svg width="14" height="18" viewBox="0 0 400 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="25" stroke-linecap="round" stroke-linejoin="round" d="M222,240l92,248 -180-126 108-53m-84,0 108,53-180,126 92-248M80,318a172,172 0 1,1 240,0M130,266a100,100 0 1,1 140,0M199,144a50,50 0 1,0 2,0"/></svg>';
-    this.badge = node('span', 'badge'); this.badge.id = 'system-events-count'; this.badge.hidden = true; this.toggle.append(this.badge);
-    this.popover = node('div', 'system-events-popover popover-panel popover-panel-sheet'); this.popover.id = 'system-events-popover'; this.popover.setAttribute('role', 'dialog'); this.popover.setAttribute('aria-label', 'System events'); this.popover.hidden = true;
-    const head = node('header'); head.append(node('strong', '', 'System events'));
-    // A phone shows the panel as a sheet over the page, with no click-outside to reach: it has its own close control.
-    this.closeButton = node('button', 'btn-icon system-events-close'); this.closeButton.type = 'button'; this.closeButton.title = 'Close system events'; this.closeButton.setAttribute('aria-label', 'Close system events');
-    this.closeButton.innerHTML = '<span class="icon-mask icon-mask-close" aria-hidden="true"></span>'; this.closeButton.onclick = () => { this.close(); this.toggle.focus(); };
-    head.append(this.closeButton);
-    this.list = node('div', 'system-events-list'); this.popover.append(head, this.list);
-    const health = document.querySelector('#health-toggle');
-    health.before(this.toggle);
-    document.querySelector('.topbar').append(this.popover);
-    this.toggle.onclick = event => { event.stopPropagation(); if (this.popover.hidden) this.open(); else this.close(); };
-    // A click outside closes the panel. The More menu on a phone forwards its System events item to the bell, so a click in that menu is not outside:
-    // it would close the panel the same click just opened.
-    document.addEventListener('click', event => { if (!this.popover.hidden && !this.popover.contains(event.target) && !this.toggle.contains(event.target) && !event.target.closest?.('#more-menu')) this.close(); });
-    document.addEventListener('keydown', event => { if (event.key === 'Escape' && !this.popover.hidden) { this.close(); this.toggle.focus(); } });
+    this.names = names; this.events = []; this.unread = 0; this.ticket = 0; this.opened = false;
+    this.host = document.querySelector('#system-events-toggle');
+    this.topbar = document.querySelector('.topbar');
+    this.toggle = this.host;
+    this.toggle.addEventListener('click', event => { event.stopPropagation(); this.opened ? this.close() : this.open(); });
+    this.draw();
+    document.addEventListener('click', event => { if (this.opened && !this.popover.contains(event.target) && !this.toggle.contains(event.target) && !event.target.closest?.('#more-menu')) this.close(); });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape' && this.opened) { this.close(); this.toggle.focus(); } });
+    document.addEventListener('chat-preferences-change', () => { if (!chatPreferenceState.value.showSystemEvents && this.opened) this.close(); else this.draw(); });
     applyChatPreferences();
   }
-
-  reset() { this.ticket++; this.events = []; this.unread = 0; this.close(); this.renderBadge(); this.renderList(); }
-  setUser() { applyChatPreferences(); }
-
-  open() {
-    this.popover.hidden = false; this.toggle.setAttribute('aria-expanded', 'true');
-    this.unread = 0; this.renderBadge(); this.renderList(); focusPopover(this.popover);
+  draw() {
+    this.toggle.hidden = !chatPreferenceState.value.showSystemEvents;
+    this.toggle.setAttribute('aria-expanded', String(this.opened));
+    render(html`<${SystemEventsView} owner=${this} revision=${(this.revision = (this.revision || 0) + 1)} />`, this.host);
+    this.badge = this.host.querySelector('#system-events-count');
+    this.popover = this.topbar.querySelector('#system-events-popover');
+    this.closeButton = this.topbar.querySelector('.system-events-close');
+    this.list = this.topbar.querySelector('.system-events-list');
   }
-  close() { returnFocus(this.popover, this.toggle); this.popover.hidden = true; this.toggle.setAttribute('aria-expanded', 'false'); }
+  reset() { this.ticket++; this.events = []; this.unread = 0; this.close(); this.draw(); }
+  setUser() { this.draw(); applyChatPreferences(); }
+  open() {
+    this.opened = true; this.unread = 0; this.draw(); focusPopover(this.popover);
+  }
+  close() { returnFocus(this.popover, this.toggle); this.opened = false; this.draw(); }
 
   async load() {
     const ticket = ++this.ticket;
@@ -188,35 +182,32 @@ export class SystemEvents {
     if (this.popover.hidden) { this.unread++; this.renderBadge(); } else this.renderList();
   }
 
-  renderBadge() { this.badge.textContent = String(this.unread); this.badge.hidden = !this.unread; }
+  renderBadge() { this.draw(); }
+  renderList() { this.draw(); }
+}
 
-  // One line per event: what happened, which agent, which room, how long ago. The detail (an exit code, a reason) is behind the row: a click, Enter or Space opens it.
-  renderList() {
-    if (!this.events.length) { this.list.replaceChildren(node('p', 'system-events-empty', 'Nothing needs a look.')); return; }
-    // Identical neighbours (the same alert again and again) are one row with a count and the newest time.
-    const groups = [];
-    for (const event of this.events) {
-      const view = describeEvent(event, this.names), last = groups.at(-1);
-      if (last && last.view.text === view.text && last.view.where === view.where && last.view.details === view.details && last.event.kind === event.kind) last.count++;
-      else groups.push({ event, view, count: 1 });
-    }
-    this.list.replaceChildren(...groups.map(({ event, view, count }) => {
-      const row = node('div', 'system-event-row'); row.dataset.kind = event.kind;
-      const line = node('div', 'system-event-line');
-      const main = node('div', 'system-event-main');
-      main.append(node('span', 'system-event-text', view.text));
-      if (count > 1) { const times = node('span', 'system-event-count', `×${count}`); times.title = `${count} identical events in a row; the newest is shown`; main.append(times); }
-      if (view.where) main.append(node('span', 'system-event-where', view.where));
-      const time = node('time', 'system-event-time', relativeTime(event.created_at)); time.dateTime = event.created_at; time.dataset.timeTip = absoluteTime(event.created_at);
-      line.append(main, time); row.append(line);
-      if (view.details) {
-        const details = node('div', 'system-event-details', view.details); details.hidden = true; row.append(details);
-        row.classList.add('system-event-expandable'); row.tabIndex = 0; row.setAttribute('role', 'button'); row.setAttribute('aria-expanded', 'false');
-        const toggle = () => { details.hidden = !details.hidden; row.setAttribute('aria-expanded', String(!details.hidden)); };
-        row.addEventListener('click', toggle);
-        row.addEventListener('keydown', key => { if (key.target === row && (key.key === 'Enter' || key.key === ' ')) { key.preventDefault(); toggle(); } });
-      }
-      return row;
-    }));
+function SystemEventsView({ owner }) {
+  const groups = [];
+  for (const event of owner.events) {
+    const view = describeEvent(event, owner.names), last = groups.at(-1);
+    if (last && last.view.text === view.text && last.view.where === view.where && last.view.details === view.details && last.event.kind === event.kind) last.count++;
+    else groups.push({ event, view, count: 1 });
   }
+  return html`
+    <svg width="14" height="18" viewBox="0 0 400 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="25" stroke-linecap="round" stroke-linejoin="round" d="M222,240l92,248 -180-126 108-53m-84,0 108,53-180,126 92-248M80,318a172,172 0 1,1 240,0M130,266a100,100 0 1,1 140,0M199,144a50,50 0 1,0 2,0"/></svg>
+    <span id="system-events-count" class="badge" hidden=${!owner.unread}>${owner.unread}</span>
+  ${createPortal(html`<div id="system-events-popover" class="system-events-popover popover-panel popover-panel-sheet" role="dialog" aria-label="System events" tabIndex="-1" hidden=${!owner.opened || !chatPreferenceState.value.showSystemEvents}>
+    <header><strong>System events</strong><button class="btn-icon system-events-close" type="button" title="Close system events" aria-label="Close system events" onClick=${() => { owner.close(); owner.toggle.focus(); }}><span class="icon-mask icon-mask-close" aria-hidden="true"></span></button></header>
+    <div class="system-events-list">${groups.length ? groups.map(({ event, view, count }) => html`<${EventRow} key=${event.id} event=${event} view=${view} count=${count} />`) : html`<p class="system-events-empty">Nothing needs a look.</p>`}</div>
+  </div>`, owner.topbar)}`;
+}
+
+function EventRow({ event, view, count }) {
+  const [expanded, setExpanded] = useState(false);
+  const expandable = !!view.details;
+  const toggle = () => setExpanded(value => !value);
+  return html`<div class=${`system-event-row${expandable ? ' system-event-expandable' : ''}`} data-kind=${event.kind} role=${expandable ? 'button' : undefined} tabIndex=${expandable ? 0 : undefined} aria-expanded=${expandable ? String(expanded) : undefined} onClick=${expandable ? toggle : undefined} onKeyDown=${expandable ? key => { if (key.target === key.currentTarget && (key.key === 'Enter' || key.key === ' ')) { key.preventDefault(); toggle(); } } : undefined}>
+    <div class="system-event-line"><div class="system-event-main"><span class="system-event-text">${view.text}</span>${count > 1 && html`<span class="system-event-count" title=${`${count} identical events in a row; the newest is shown`}>×${count}</span>`}${view.where && html`<span class="system-event-where">${view.where}</span>`}</div><time class="system-event-time" dateTime=${event.created_at} data-time-tip=${absoluteTime(event.created_at)}>${relativeTime(event.created_at)}</time></div>
+    ${expandable && html`<div class="system-event-details" hidden=${!expanded}>${view.details}</div>`}
+  </div>`;
 }
