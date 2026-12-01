@@ -232,7 +232,7 @@ const agents = new AgentsPanel(createAgentSource(), async agent => {
     await sidebar.refreshProject(room.project_id);
     if (generation !== sessionGeneration) return;
     await selectRoom(sidebar.rooms.get(room.id) || room);
-  } catch (error) { if (generation === sessionGeneration) agents.error.textContent = error.message || 'Could not open private chat'; }
+  } catch (error) { if (generation === sessionGeneration) agents.setError(error.message || 'Could not open private chat'); }
 }, async human => {
   const generation = sessionGeneration;
   const projectID = chat.room?.project_id; if (!projectID) return;
@@ -242,7 +242,7 @@ const agents = new AgentsPanel(createAgentSource(), async agent => {
     await sidebar.refreshProject(room.project_id || projectID);
     if (generation !== sessionGeneration) return;
     await selectRoom(sidebar.rooms.get(room.id) || room);
-  } catch (error) { if (generation === sessionGeneration) agents.error.textContent = error.message || 'Could not open private chat'; }
+  } catch (error) { if (generation === sessionGeneration) agents.setError(error.message || 'Could not open private chat'); }
 });
 if (new URLSearchParams(location.search).has('mock_agents')) window.__mockAgentsPanel = agents;
 const health = new LazyHealth(async () => { const [{ Health }, { DiskUsage }] = await Promise.all([import('./pages/health/page.js'), import('./pages/health/disk.js')]); return new Health(sidebar, agents, async (room, agentID) => {
