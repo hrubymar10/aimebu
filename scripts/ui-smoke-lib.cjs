@@ -107,6 +107,7 @@ const installFixtureChat = page => page.evaluate(async () => {
     chat.threadEntries = []; chat.threadEntryIDs = new Set(); chat.threadBatching = false;
     if (threadList) { chat.threadList = threadList; chat.threadView = mountPreactPage(threadList, props => html`<${ThreadList} ...${props} />`); }
     chat.refreshReactions = () => {};
+    chat.frameView = { threadHeader: { title: '' }, threadPin: {}, error: '' }; chat.paintFrame = () => {}; // a fixture has no frame to draw into: the state is kept, nothing is painted
     chat.treeNewIDs = new Set(); chat.threadTreeButton = { set() {} }; // the marker of a reply inside the tree, which a fixture has no panel for
     return chat;
   };

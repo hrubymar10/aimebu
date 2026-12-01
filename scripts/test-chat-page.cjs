@@ -705,7 +705,7 @@ async function main() {
       window.__data.rooms.rm_a.messages[0].entities = [{ id: 'room_gone', name: 'Gone room', kind: 'room' }];
       window.__chat.onOpenRoomRef = async id => {
         const response = await fetch(`/api/rooms/${id}/messages?limit=100`);
-        if (!response.ok) window.__chat.error.textContent = 'That room could not be opened. Try again.';
+        if (!response.ok) window.__chat.say('That room could not be opened. Try again.');
       };
     });
     await openRoom(page, 'rm_a'); await opened(page);
@@ -2804,12 +2804,12 @@ async function main() {
     assert.deepEqual(result, { destroyed: 1, drawn: 0 }, 'a destroyed chat unmounts the message list once and draws nothing after');
     await page.close();
   }
-  // So does the pending attachments' root.
+  // So does the frame.
   if (ROWS) {
     const page = await mount();
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
     const result = await page.evaluate(() => {
-      const chat = window.__chat, root = chat.pendingView, destroy = root.destroy; let destroyed = 0;
+      const chat = window.__chat, root = chat.frame, destroy = root.destroy; let destroyed = 0;
       root.destroy = (...args) => { destroyed++; return destroy.apply(root, args); };
       chat.destroy();
       chat.pendingAttachments = [{ id: 'att_1', mime: 'image/png', url: '/x.png', name: 'x.png' }]; chat.renderPending();
@@ -3396,6 +3396,13 @@ async function main() {
     }, which);
     assert.deepEqual(await open('thread'), { main: false, thread: true }, 'selecting the root in the thread panel leaves the room list row alone');
     assert.deepEqual(await open('main'), { main: true, thread: false }, 'selecting it in the room list leaves the thread panel entry alone');
+    // The usage popover opened from one row marks only that row's button.
+    const expanded = () => page.evaluate(() => ({ main: document.querySelector('#messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle').getAttribute('aria-expanded'), thread: document.querySelector('#thread-messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle').getAttribute('aria-expanded') }));
+    await page.$eval('#thread-messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle', node => node.click()); await settle(page);
+    assert.deepEqual(await expanded(), { main: 'false', thread: 'true' }, 'opening the usage popover from the thread panel marks only that button');
+    await page.keyboard.press('Escape'); await settle(page);
+    await page.$eval('#messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle', node => node.click()); await settle(page);
+    assert.deepEqual(await expanded(), { main: 'true', thread: 'false' }, 'opening it from the room list marks only that button');
     // A scroll correction runs once: selecting a row afterwards must not replay it.
     const replays = await page.evaluate(async () => {
       const { openActionsID } = await import('/js/message-actions.js'); let calls = 0;
@@ -3405,13 +3412,8 @@ async function main() {
     });
     assert.deepEqual(replays, [1, 1], 'a selection re-renders the list without running the last scroll correction again');
     await open('');
-    // The usage popover opened from one row marks only that row's button.
-    const expanded = () => page.evaluate(() => ({ main: document.querySelector('#messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle').getAttribute('aria-expanded'), thread: document.querySelector('#thread-messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle').getAttribute('aria-expanded') }));
-    await page.$eval('#thread-messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle', node => node.click()); await settle(page);
-    assert.deepEqual(await expanded(), { main: 'false', thread: 'true' }, 'opening the usage popover from the thread panel marks only that button');
-    await page.keyboard.press('Escape'); await settle(page);
-    await page.$eval('#messages [data-message-id=rm_a_m120] .chat-msg-usage-toggle', node => node.click()); await settle(page);
-    assert.deepEqual(await expanded(), { main: 'true', thread: 'false' }, 'opening it from the room list marks only that button');
+    // A message that is not text (an error object, null) reads as text on the error line and does not break the checks that read it back.
+    assert.deepEqual(await page.evaluate(() => { const chat = window.__chat; chat.say(null); const none = document.querySelector('#chat-error').textContent; chat.say(new Error('boom')); const error = document.querySelector('#chat-error').textContent; chat.setRoomFacts(chat.room); chat.say(''); return [none, error]; }), ['', 'Error: boom'], 'the error line takes any value as text');
     await page.close();
   }
 

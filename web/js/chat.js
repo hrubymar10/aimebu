@@ -30,7 +30,7 @@ import { parseMessageJump } from './message-jump.js';
 import { expandShortcodes } from './emoji-data.js';
 import { ChatStore } from './pages/chat/store.js';
 import { MessageList, ThreadList } from './pages/chat/rows.js';
-import { PendingAttachments } from './pages/chat/message-box.js';
+import { Frame } from './pages/chat/frame.js';
 import { mountPreactPage } from './pages/mount-page.js';
 import { html, render } from './ui.js';
 import { MENTION_LOGINS_TTL_MS, answerArea, answerEligible, answersThroughInbox as answersThrough, articleClass, groupReactions, latestLabel, liveArrival as isLiveArrival, messageSnippet, newestShownSeq as shownSeq, treeLayout, newRepliesLabel, plainText, recallCandidates as ownMessages, recallStep, threadChip, threadCount, threadLabel as threadLabelOf, threadTitle } from './pages/chat/model.js';
@@ -68,12 +68,35 @@ export class Chat {
     });
     this.scrollAnchor = new ScrollAnchor(this.list, '.chat-msg');
     this.list.addEventListener('keydown', event => this.moveActionFocus(event));
-    this.chip = document.querySelector('#reply-chip'); this.chipText = this.chip.querySelector('#reply-chip-jump'); this.chipText.onclick = () => { if (this.reply) this.jumpToMessage(this.reply.id); }; this.error = document.querySelector('#chat-error'); this.nodes = new Map();
-    this.pendingNode = document.querySelector('#pending-attachments'); this.pendingNode.replaceChildren(); this.pendingView = mountPreactPage(this.pendingNode, props => html`<${PendingAttachments} ...${props} />`, { onError: error => console.error('pending attachments failed', error) }); this.attachmentInput = document.querySelector('#attachment-input');
+    this.nodes = new Map();
+    // The chat frame (reply chip, error lines, pending strips, thread panel's header and pin, lightbox) is Preact (pages/chat/frame.js):
+    // the paint-on-demand hosts sit where index.html's static frame elements were. The composer forms stay the static island hosts
+    // composer.js builds (frontend-preact.md:298), and the send bar's drag class stays a write on the bar itself.
+    this.frame = new Frame({
+      chip: document.querySelector('#reply-chip-host'),
+      error: document.querySelector('#chat-error'),
+      threadError: document.querySelector('#thread-error'),
+      pending: document.querySelector('#pending-attachments'),
+      threadPending: document.querySelector('#thread-pending-attachments'),
+      threadHeader: document.querySelector('#thread-panel-header'),
+      threadPin: document.querySelector('#thread-root-pin-host'),
+      controls: document.querySelector('#room-controls-host'),
+      lightbox: document.querySelector('#image-lightbox'),
+    });
+    this.frameView = {
+      chip: { reply: null, text: '', onJump: () => { if (this.reply) this.jumpToMessage(this.reply.id); }, onCancel: () => this.setReply(null) },
+      error: '', threadError: '',
+      pending: { attachments: [], uploads: 0, onRemove: attachment => this.store.removeAttachment(attachment) },
+      threadPending: { attachments: [], uploads: 0, onRemove: attachment => this.store.removeThreadAttachment(attachment) },
+      threadHeader: { title: 'Thread', onClose: () => this.closeThread() },
+      threadPin: { hidden: true, text: '', top: null, onClick: () => { this.threadList.scrollTop = 0; } },
+      controls: { raw: false, disabled: true, onJump: () => this.promptJump(), onRaw: () => this.toggleRaw() },
+      lightbox: { url: '', onClose: () => this.lightbox.close() },
+    };
+    this.paintFrame();
+    this.attachmentInput = document.querySelector('#attachment-input'); // the pending strip is the frame's (pages/chat/frame.js)
     this.attachmentInput.onchange = () => { this.addFiles([...this.attachmentInput.files]); this.attachmentInput.value = ''; };
     // The thread's composer offers the same attach and emoji controls, over its own list of waiting files.
-    this.threadPendingNode = document.querySelector('#thread-pending-attachments'); this.threadPendingNode.replaceChildren();
-    this.threadPendingView = mountPreactPage(this.threadPendingNode, props => html`<${PendingAttachments} ...${props} />`, { onError: error => console.error('thread pending attachments failed', error) });
     this.threadAttachmentInput = document.querySelector('#thread-attachment-input');
     this.threadAttachmentInput.onchange = () => { this.store.addThreadFiles([...this.threadAttachmentInput.files]); this.threadAttachmentInput.value = ''; };
     this.draft.addEventListener('input', () => this.resizeDraft());
@@ -90,8 +113,8 @@ export class Chat {
     this.sendBar.addEventListener('dragleave', event => { if (!this.sendBar.contains(event.relatedTarget)) this.sendBar.classList.remove('drag-attachment'); });
     this.sendBar.addEventListener('drop', event => { this.sendBar.classList.remove('drag-attachment'); if (event.dataTransfer?.files.length) { event.preventDefault(); this.addFiles([...event.dataTransfer.files]); } });
     setInterval(() => refreshRelativeTimes(this.list), 30000);
-    this.lightbox = document.querySelector('#image-lightbox'); document.querySelector('#image-lightbox-close').onclick = () => this.lightbox.close();
-    this.agents = new Map(); this.threadPanel = document.querySelector('#thread-panel'); this.threadTitle = this.threadPanel.querySelector('h2'); this.threadList = document.querySelector('#thread-messages'); this.threadForm = document.querySelector('#thread-composer'); this.threadDraft = this.threadForm.elements.body; this.threadFormatting = new ComposerFormatting(this.threadDraft);
+    this.lightbox = document.querySelector('#image-lightbox'); // the native <dialog> stays static: its showModal/close are the browser's API; the frame draws its contents
+    this.agents = new Map(); this.threadPanel = document.querySelector('#thread-panel'); this.threadList = document.querySelector('#thread-messages'); this.threadForm = document.querySelector('#thread-composer'); this.threadDraft = this.threadForm.elements.body; this.threadFormatting = new ComposerFormatting(this.threadDraft);
     this.threadOlderStatus = new Control(OlderStatus, { text: 'Loading older replies…', className: 'thread-older', hidden: true });
     this.threadLatestButton = new Control(LatestButton, { label: 'Latest replies', count: 0, className: 'thread-latest', hidden: true, onClick: () => { if (this.threadRoot) this.openThread(this.threadRoot); } });
     this.threadNewButton = new Control(LatestButton, { label: 'New replies', count: 0, className: 'thread-new', hidden: true, onClick: () => { if (this.threadRoot) this.openThread(this.threadRoot); } });
@@ -104,15 +127,12 @@ export class Chat {
     this.threadList.addEventListener('scroll', settleTree, { passive: true });
     this.threadList.addEventListener('scroll', () => { if (this.threadList.scrollTop < 80) this.loadOlderThread(); });
     // The root stays in view while the replies scroll: once its own entry is out of view, a one-line bar over the top of the list stands for it.
-    this.threadPin = document.querySelector('#thread-root-pin');
-    this.threadPin.onclick = () => { this.threadList.scrollTop = 0; };
     this.threadList.addEventListener('scroll', () => this.updateThreadPin());
     new ResizeObserver(() => this.updateThreadPin()).observe(this.threadPanel); // a resized panel or a wrapped header moves the list's top edge
     this.list.replaceChildren(); this.listView = mountPreactPage(this.list, props => html`<${MessageList} ...${props} />`, { onError: error => console.error('message list failed', error) });
     this.threadList.replaceChildren(); this.threadView = mountPreactPage(this.threadList, props => html`<${ThreadList} ...${props} />`, { onError: error => console.error('thread list failed', error) });
     this.delegateRows(this.list); this.delegateRows(this.threadList);
     this.threadForm.onsubmit = event => { event.preventDefault(); this.sendThread(); };
-    document.querySelector('#close-thread').onclick = () => this.closeThread();
     this.form.onsubmit = event => { event.preventDefault(); this.send(); };
     // ↑/↓ history of the viewer's own messages, in each composer (the room's, and the thread panel's over that conversation). The keys go through the composer's input
     // (the editor while formatting is on, the textarea otherwise), because the editor, not the textarea, has the focus and the caret.
@@ -129,11 +149,8 @@ export class Chat {
     this.threadDraft.addEventListener('keydown', event => {
       if (event.key === 'Enter' && enterSends() && !event.shiftKey && !event.isComposing && this.threadMentionAutocomplete?.popup.hidden !== false && this.threadEmojiAutocomplete?.popup.hidden !== false && this.threadRoomRefAutocomplete?.popup.hidden !== false) { event.preventDefault(); this.threadForm.requestSubmit(); }
     });
-    document.querySelector('#cancel-reply').onclick = () => this.setReply(null);
     this.raw = false;
     this.panel = new RoomPanel(this);
-    document.querySelector('#room-jump').onclick = () => this.promptJump();
-    document.querySelector('#room-raw').onclick = () => this.toggleRaw();
     this.quickCommands = new QuickCommands(this.formatting.input, () => this.archiveRoom(), () => this.spawnCallback?.(),
       () => this.canArchiveRoom(), () => this.canSpawnAgent());
     this.macroAutocomplete = new MacroAutocomplete(this.formatting.input);
@@ -142,7 +159,6 @@ export class Chat {
     this.emojiAutocomplete = new EmojiAutocomplete(this.formatting.input); this.threadEmojiAutocomplete = new EmojiAutocomplete(this.threadFormatting.input);
     this.emojiButton = document.querySelector('#emoji-button'); this.emojiButton.onclick = () => openEmojiPicker({ anchor: this.emojiButton, onPick: glyph => this.insertEmoji(glyph) });
     this.threadEmojiButton = document.querySelector('#thread-emoji-button'); this.threadEmojiButton.onclick = () => openEmojiPicker({ anchor: this.threadEmojiButton, onPick: glyph => this.insertEmoji(glyph, this.threadDraft) });
-    for (const button of document.querySelectorAll('.room-controls button')) button.disabled = true;
     retention.onChange(() => this.store.scheduleExpiry());
     setInterval(() => this.store.syncExpiry(), 30000);
     if (window.__exposeChat) window.__chat = this; // test hook: the live-cap smoke reads the per-message maps
@@ -153,10 +169,10 @@ export class Chat {
   beginOpen(room) {
     this.announcer.reset();
     if (this.room?.id !== room.id) { this.renderPending(); if (this.recall) this.recall.index = null; }
-    closeMessageUsage(); this.room = room; this.syncEmpty(); this.setRoomFacts(room); this.error.textContent = ''; this.notice.clear(); this.threadNotice.clear();
+    closeMessageUsage(); this.room = room; this.syncEmpty(); this.setRoomFacts(room); this.say(''); this.notice.clear(); this.threadNotice.clear();
     this.receiptsByMessage = new Map(); this.receiptSigs = new Map(); // the old room's strips never carried over: the rows are new
     this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; this.latestButton.hidden = true; this.updateLatestLabel(); this.setReply(null);
-    for (const button of document.querySelectorAll('.room-controls button')) button.disabled = false;
+    this.setControlsDisabled(false);
     this.setRoomFacts(room);
     this.scrollAnchor.reset();
     delete this.list.dataset.empty; // no hint while the room is still loading
@@ -186,12 +202,12 @@ export class Chat {
   reset() {
     this.store.reset(); if (this.recall) this.recall.index = null; this.announcer.reset();
     this.room = null; this.syncEmpty(); this.panel.reset();
-    this.error.textContent = ''; this.notice.clear(); this.threadNotice.clear(); this.agents.clear(); this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; this.latestButton.hidden = true; this.updateLatestLabel(); this.closeBlocked?.clear(); this.worktree = null;
+    this.say(''); this.notice.clear(); this.threadNotice.clear(); this.agents.clear(); this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; this.latestButton.hidden = true; this.updateLatestLabel(); this.closeBlocked?.clear(); this.worktree = null;
     this.receiptsByMessage = new Map(); this.receiptSigs = new Map();
     this.setReply(null); this.closeThread(); this.renderPending(); this.draft.value = ''; this.recall.index = null; this.resizeDraft();
-    this.lightbox.close();
+    this.frameView.lightbox.url = ''; this.paintFrame(); this.lightbox.close();
     this.quickCommands.reset(); this.macroAutocomplete.reset(); this.mentionAutocomplete.reset(); this.threadMentionAutocomplete.reset(); this.emojiAutocomplete.reset(); this.threadEmojiAutocomplete.reset(); this.roomRefAutocomplete?.reset(); this.threadRoomRefAutocomplete?.reset(); closeEmojiPicker(false); this.mentionIndex = null; this.mentionLogins = []; this.mentionLoginsRoom = ''; this.mentionLoginsAt = 0; this.mentionLoginsSeq = (this.mentionLoginsSeq || 0) + 1; this.roomRefIndex = null; this.roomRefSignature = ''; this.roomOrdinals = new Map(); this.roomOrdinalKey = '';
-    for (const button of document.querySelectorAll('.room-controls button')) button.disabled = true;
+    this.setControlsDisabled(true);
     this.setupPending = false; this.form.inert = false; this.draft.placeholder = 'Message'; this.formatting.setPlaceholder('Message');
     this.draft.disabled = true; this.emojiButton.disabled = true; this.attachmentInput.disabled = true; this.form.querySelector('button[type=submit]').disabled = true;
   }
@@ -202,9 +218,18 @@ export class Chat {
     this.draft.placeholder = placeholder; this.formatting.setPlaceholder(placeholder);
     if (this.room) this.setRoomFacts(this.room);
   }
-  destroy() { this.reset(); this.store.destroy(); this.panel.destroy(); this.threadView.destroy(); this.listView.destroy(); this.pendingView.destroy(); }
+  destroy() { this.reset(); this.store.destroy(); this.panel.destroy(); this.frame.destroy(); this.threadView.destroy(); this.listView.destroy(); }
   // With no room open the chat shows an empty-state card instead of the composer and room controls; the app decides what the card says.
   syncEmpty() { this.onEmptyChange?.(!this.room); }
+  // The frame's one paint: chat.js keeps the state, frame.js draws it. A synchronous render, so callers read the nodes back.
+  paintFrame() { this.frame.paint(this.frameView); }
+  // The room controls chat owns (message number, raw toggle) are the frame's; the others in that row (task notes, export, the members toggle) belong to their own
+  // pages and are static buttons that this loop only disables, as it always did. Two owners meet here on purpose: the frame never touches those buttons, and this
+  // loop never touches the frame's two.
+  setControlsDisabled(disabled) {
+    this.frameView.controls.disabled = disabled; this.paintFrame();
+    for (const button of document.querySelectorAll('.room-controls > button')) button.disabled = disabled;
+  }
   // A list too short to scroll cannot ask for more by scrolling, so a short page with more behind it asks right away.
   loadOlderIfShort() {
     requestAnimationFrame(() => { if (this.hasMoreOlder && this.list.scrollHeight <= this.list.clientHeight + 80) this.loadOlder(); });
@@ -232,7 +257,9 @@ export class Chat {
     const node = this.nodes.get(id), keepTop = node.getBoundingClientRect().top;
     return () => { this.list.scrollTop += node.getBoundingClientRect().top - keepTop; };
   }
-  say(text) { this.error.textContent = text; }
+  // Other modules (app.js, the room panel) report through `chat.error.textContent = …`; the line is the frame's, so that write is a `say`.
+  get error() { const chat = this; return { get textContent() { return chat.frameView.error; }, set textContent(text) { chat.say(text); } }; }
+  say(text) { this.frameView.error = String(text ?? ''); this.paintFrame(); }
   anchorUpdate() { this.scrollAnchor?.update(); }
   showLatestButton(shown) { this.latestButton.hidden = !shown; }
   // Scrolling back through a long room would otherwise keep every page in the DOM (about 49 elements per message). Past the cap the
@@ -304,7 +331,7 @@ export class Chat {
     else if (is('chat-msg-debug-toggle')) this.debugCallback?.(message);
     else if (is('chat-msg-usage-toggle')) toggleMessageUsage(control, message);
     else if (is('quote')) this.jumpToMessage(message.reply_to);
-    else if (is('image-thumb')) { const full = this.lightbox.querySelector('img'); full.src = control.dataset.url; this.lightbox.showModal(); }
+    else if (is('image-thumb')) { this.frameView.lightbox.url = control.dataset.url; this.paintFrame(); this.lightbox.showModal(); }
     else if (is('thread-chip')) this.openConversation(message);
     else if (is('reaction-pill')) this.toggleReaction(message.id, control.dataset.emoji);
   }
@@ -363,8 +390,8 @@ export class Chat {
     this.loadMentionLogins(room);
     const archivedProject = !!this.projectArchived?.(room.project_id);
     const blocked = this.closeBlocked?.get(room.id);
-    if (blocked && room.lifecycle === 'closing') this.error.textContent = `Room closing blocked: ${blocked}`;
-    else if (this.error.textContent.startsWith('Room closing blocked:')) this.error.textContent = '';
+    if (blocked && room.lifecycle === 'closing') this.say(`Room closing blocked: ${blocked}`);
+    else if (this.frameView.error.startsWith('Room closing blocked:')) this.say('');
     if (room.lifecycle !== 'closing') this.closeBlocked?.delete(room.id);
     const open = (!room.lifecycle || room.lifecycle === 'open') && !archivedProject;
     // A viewer can read an ordinary room but not write in it or run agents there (a private chat between two members is the exception),
@@ -446,17 +473,18 @@ export class Chat {
   showRow(message) { const row = this.nodes.get(message.id); row?.scrollIntoView({ block: 'center' }); this.scrollAnchor?.update(); this.flash(row?.querySelector('.chat-msg-bubble') || row); }
   renderBody(element, message) { element.replaceChildren(); if (this.raw) element.append(renderRaw(message.body)); else { element.append(renderMarkdown(message.body)); highlightMentions(element, this.mentionIndex); renderRoomRefs(element, message.entities, this.roomOrdinals); expandShortcodes(element); } if (message.attachments?.length) this.renderAttachments(element, message.attachments); }
   renderAttachments(element, attachments) {
-    const host = document.createElement('div'); host.style.display = 'contents'; // takes no part in the layout: the strip is the box the page's styles see
-    render(html`<${AttachmentStrip} attachments=${attachments} />`, host);
-    element.append(host);
+    // Drawn into a fragment and moved in: the wrapper takes no part in the layout (the strip is the box the page's styles see), and the body's own fill stays the only writer of `element`.
+    const fragment = document.createDocumentFragment();
+    render(html`<div style="display:contents"><${AttachmentStrip} attachments=${attachments} /></div>`, fragment);
+    element.append(fragment);
   }
   addFiles(files) { return this.store.addFiles(files); }
   renderThreadPending() {
-    this.threadPendingView.update({ attachments: this.store.threadPending, uploads: this.store.threadUploads, onRemove: attachment => this.store.removeThreadAttachment(attachment) });
+    Object.assign(this.frameView.threadPending, { attachments: [...(this.store.threadPending || [])], uploads: this.store.threadUploads }); this.paintFrame();
     this.threadForm.querySelector('button[type=submit], button:not([type])').disabled = this.setupPending || this.store.threadUploads > 0 || this.room?.lifecycle !== 'open';
   }
   renderPending() {
-    this.pendingView.update({ attachments: this.pendingAttachments, uploads: this.pendingUploads, onRemove: attachment => this.store.removeAttachment(attachment) });
+    Object.assign(this.frameView.pending, { attachments: [...(this.pendingAttachments || [])], uploads: this.pendingUploads }); this.paintFrame();
     this.form.querySelector('button[type=submit]').disabled = this.setupPending || this.pendingUploads > 0 || this.room?.lifecycle !== 'open';
   }
   // Whether message bodies show as raw Markdown is a personal preference kept on the server (see preferences.js); the browser copy lets the
@@ -475,10 +503,8 @@ export class Chat {
   setRaw(raw) {
     this.raw = raw;
     this.threadUpdate();
-    const button = document.querySelector('#room-raw');
-    button.setAttribute('aria-pressed', String(this.raw));
-    button.title = this.raw ? 'Show rendered Markdown' : 'Show raw Markdown';
-    button.setAttribute('aria-label', button.title);
+    this.frameView.controls.raw = raw;
+    this.paintFrame();
     this.listUpdate();
   }
   exportRoom(format) { return this.panel.exportRoom(format); }
@@ -526,7 +552,7 @@ export class Chat {
     this.legacyAgents = new Map(agents.filter(agent => agent.resumed_from_legacy_id).map(agent => [agent.resumed_from_legacy_id, agent]));
     this.refreshMentions();
     this.listUpdate(); this.threadUpdate();
-    if (this.reply) this.chipText.textContent = `Replying to ${this.authorName(this.reply)}: ${messageSnippet(this.reply)}`;
+    if (this.reply) { this.frameView.chip.text = `Replying to ${this.authorName(this.reply)}: ${messageSnippet(this.reply)}`; this.paintFrame(); }
   }
   // The live agent behind a message's author: the agent itself, or the v2 agent that continues the v1 author of an imported message.
   authorAgent(message) {
@@ -615,7 +641,7 @@ export class Chat {
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
     buttons[next].focus();
   }
-  showThreadCount(id, count) { if (this.threadRoot?.id === id && this.threadTitle) this.threadTitle.textContent = threadTitle(count); }
+  showThreadCount(id, count) { if (this.threadRoot?.id === id) { this.frameView.threadHeader.title = threadTitle(count); this.paintFrame(); } }
   // The panel's entries are a Preact list (rows.js): the root first, the replies by seq. An update renders at once, so callers read the rows back.
   threadUpdate(restore) {
     this.refreshRoomRefs();
@@ -710,25 +736,25 @@ export class Chat {
   reopenLatest() { return this.store.reopenLatest(); }
   closeThread() { return this.store.closeThread(); }
   threadClosed() {
-    this.threadNotice.clear(); this.threadRoot = null; this.threadTitle.textContent = 'Replies'; this.threadPin.hidden = true; this.threadUpdate(); this.threadOlderStatus.hidden = true; this.threadList.dataset.hasOlder = 'false';
-    this.threadLatestButton.hidden = true; this.threadNewButton.hidden = true; this.treeNewIDs.clear(); this.updateTreeNew(); this.threadPanel.hidden = true; this.threadDraft.value = ''; this.threadRecall.index = null; this.resizeThreadDraft(); document.querySelector('#thread-error').textContent = '';
+    this.threadNotice.clear(); this.threadRoot = null; this.frameView.threadHeader.title = 'Replies'; this.frameView.threadPin.hidden = true; this.paintFrame(); this.threadUpdate(); this.threadOlderStatus.hidden = true; this.threadList.dataset.hasOlder = 'false';
+    this.threadLatestButton.hidden = true; this.threadNewButton.hidden = true; this.treeNewIDs.clear(); this.updateTreeNew(); this.threadPanel.hidden = true; this.threadDraft.value = ''; this.threadRecall.index = null; this.resizeThreadDraft(); this.threadError('');
   }
   // The one-line stand-in for the root while its own entry is scrolled out of view (an overlay on the list's top edge, so it moves nothing).
   updateThreadPin() {
     const root = this.threadRoot, entry = this.threadList.firstElementChild;
     // Out of view: its entry is scrolled past, or the panel shows an older window that does not hold the root at all.
     const out = !!root && !!entry && (entry.dataset.messageId !== root.id || this.threadList.scrollTop > entry.offsetTop + entry.offsetHeight - 4);
-    if (out) { this.threadPin.textContent = `${this.authorName(root)} · #${root.no}: ${messageSnippet(root)}`; this.threadPin.style.top = `${this.threadList.offsetTop}px`; }
-    this.threadPin.hidden = !out;
+    const pin = this.frameView.threadPin, text = out ? `${this.authorName(root)} · #${root.no}: ${messageSnippet(root)}` : '', top = out ? this.threadList.offsetTop : null;
+    if (pin.hidden !== !out || pin.text !== text || pin.top !== top) { Object.assign(pin, { hidden: !out, text, top }); this.paintFrame(); }
   }
-  setReply(message) { this.composedAnswerID = null; this.reply = message; this.chip.hidden = !message; this.chipText.textContent = message ? `Replying to ${this.authorName(message)}: ${messageSnippet(message)}` : ''; if (message) this.draft.focus(); }
+  setReply(message) { this.composedAnswerID = null; this.reply = message; this.frameView.chip.reply = message; this.frameView.chip.text = message ? `Replying to ${this.authorName(message)}: ${messageSnippet(message)}` : ''; this.paintFrame(); if (message) this.draft.focus(); }
   // Whether a reply to `parent` with this text is the answer to `item` (see send): a question or approval this person decides, answered with text
   // that mentions at most the requester. A structured ask accepts a draft explicitly started from its controls.
   answersThroughInbox(item, parent, body) { return answersThrough(item, this.answerOptions(parent).mention, body, this.composedAnswerID === parent.id); }
   beginThread(root, focus) {
-    this.threadRoot = root; this.threadTitle.textContent = 'Replies'; this.threadPanel.hidden = false; this.threadPin.hidden = true; this.threadUpdate();
+    this.threadRoot = root; this.frameView.threadHeader.title = 'Replies'; this.frameView.threadPin.hidden = true; this.paintFrame(); this.threadPanel.hidden = false; this.threadUpdate();
     this.threadOlderStatus.hidden = true; this.threadList.dataset.hasOlder = 'false'; this.threadLatestButton.hidden = !focus; this.threadNewButton.hidden = true; this.treeNewIDs.clear(); this.updateTreeNew();
-    document.querySelector('#thread-error').textContent = '';
+    this.threadError('');
     this.threadDraft.focus();
   }
   showThreadPage(focus) {
@@ -736,7 +762,7 @@ export class Chat {
     if (focus) this.threadList.querySelector(`[data-message-id="${CSS.escape(focus.id)}"]`)?.scrollIntoView({ block: 'center' });
     else this.threadList.scrollTop = this.threadList.scrollHeight;
   }
-  threadError(message) { document.querySelector('#thread-error').textContent = message; }
+  threadError(message) { this.frameView.threadError = message; this.paintFrame(); }
   showThreadOlderStatus(shown) { this.threadOlderStatus.hidden = !shown; }
   holdThreadPlace() {
     // Measured after the page arrives, as in loadOlder: only the inserted height is compensated, not the reader's own scrolling.
@@ -748,7 +774,7 @@ export class Chat {
     this.threadList.dataset.hasOlder = String(this.threadHasMoreOlder);
     return () => { if (anchor?.isConnected) this.threadList.scrollTop += anchor.getBoundingClientRect().top - anchorTop; };
   }
-  beginThreadSend() { document.querySelector('#thread-error').textContent = ''; this.threadNotice.clear(); }
+  beginThreadSend() { this.threadError(''); this.threadNotice.clear(); }
   sentThreadReply() { this.threadDraft.value = ''; this.threadRecall.index = null; this.resizeThreadDraft(); }
   threadToEnd() { this.threadList.scrollTop = this.threadList.scrollHeight; }
   // A reply the viewer has just sent: it sits under the one it answers, which is not the end of the panel, so the panel goes to it and it is highlighted.
@@ -801,7 +827,7 @@ export class Chat {
   // like an agent's does; the server resolves whatever is left the same way on save. The index is rebuilt at send time,
   // so a room that appeared since the last draw is resolved too.
   resolveRoomRefs(body) { this.refreshRoomRefs(); return this.roomRefIndex ? this.roomRefIndex.rewrite(body) : body; }
-  beginSend() { this.error.textContent = ''; this.notice.clear(); this.announcer.sendStarted(); }
+  beginSend() { this.say(''); this.notice.clear(); this.announcer.sendStarted(); }
   async sendAsAnswer(reply, attachments, body, current) {
     // A reply resolves a plain free-text ask, or a structured draft explicitly started from its controls.
     const open = reply && !attachments.length ? this.answerItems?.get(reply.id) : null;

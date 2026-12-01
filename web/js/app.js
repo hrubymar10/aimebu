@@ -839,6 +839,6 @@ try {
   else if (!bootView.hidden) {
     document.querySelector('#boot-status').textContent = 'Could not load workspace.';
     document.querySelector('#boot-retry').hidden = false;
-  } else document.querySelector('#chat-error').textContent = error.message;
+  } else chat.say(error.message);
 }
 initMobileTabs();

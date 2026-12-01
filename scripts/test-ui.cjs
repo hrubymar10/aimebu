@@ -949,7 +949,7 @@ async function main() {
     await first.evaluate(async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
     await installFixtureChat(first);
     assert.deepEqual(await first.evaluate(async () => {
-      const base = { room: { id: 'r' }, recall: null, error: { textContent: '' }, announcer: { sendStarted() {}, sendFinished() {} }, resizeDraft() {}, renderPending() {}, trimLive() {}, add() {}, contextMode: false };
+      const base = { room: { id: 'r' }, recall: null, say() {}, announcer: { sendStarted() {}, sendFinished() {} }, resizeDraft() {}, renderPending() {}, trimLive() {}, add() {}, contextMode: false };
       const original = window.fetch, posts = [];
       window.fetch = async (path, options = {}) => { posts.push([String(path), JSON.parse(options.body || '{}').body]); return new Response(JSON.stringify({ id: 'm9' }), { status: 200, headers: { 'Content-Type': 'application/json' } }); };
       try {
@@ -2582,7 +2582,7 @@ async function main() {
       assert.deepEqual(refs, [[`#${other.no}`, String(other.no)], ['#999999', '999999']], 'both numbers are links');
       await first.evaluate(() => [...document.querySelectorAll('#messages a.msg-ref')].at(-1).click());
       await first.waitForFunction(() => /does not exist or is not visible/.test(document.querySelector('#chat-error').textContent));
-      await first.evaluate(() => { document.querySelector('#chat-error').textContent = ''; [...document.querySelectorAll('#messages a.msg-ref')].at(-2).click(); });
+      await first.evaluate(() => { [...document.querySelectorAll('#messages a.msg-ref')].at(-2).click(); });
       await first.waitForFunction(title => document.querySelector('#room-title').textContent === title && [...document.querySelectorAll('#messages .chat-msg-body')].some(el => el.textContent === 'a message in another room'), {}, other.title);
       assert.equal(await first.evaluate(() => [...document.querySelectorAll('#messages .chat-msg')].find(item => item.querySelector('.chat-msg-body')?.textContent === 'a message in another room').querySelector('.chat-msg-id').textContent), `#${other.no}`, 'the message shows its number, not its internal order');
       // The message a jump lands on is highlighted for a moment, then the highlight is gone again.

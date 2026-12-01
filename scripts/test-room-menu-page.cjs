@@ -36,6 +36,8 @@ async function main() {
     await page.setViewport({ width, height: 800 });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; document.querySelector('.chat').style.display = 'flex'; });
+    // The room's own two controls (message number, raw toggle) are the chat frame's: paint them where the chat would.
+    await page.evaluate(async () => { const { RoomControls } = await import('/js/pages/chat/frame.js'); const { html, render } = await import('/js/ui.js'); render(html`<${RoomControls} raw=${false} disabled=${false} />`, document.querySelector('#room-controls-host')); });
     // The header buttons the menu mirrors: three shown (one disabled), one hidden, and the room settings button beside the title.
     await page.evaluate(() => {
       window.__clicks = [];
