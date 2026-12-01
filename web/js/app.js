@@ -44,6 +44,7 @@ import { UpdateBar, UpdateBanner, NotificationBanner, BANNER_DISMISSED_PREFERENC
 import { ColumnResize } from './column-resize.js';
 import { trackInputModality } from './input-modality.js';
 import { PresenceHeartbeat } from './presence.js';
+import { mountShellStatus } from './pages/shell/status.js';
 
 initUIVariants();
 
@@ -53,26 +54,16 @@ trackInputModality();
 const presence = new PresenceHeartbeat();
 const loginView = document.querySelector('#login-view'), appView = document.querySelector('#app-view');
 const bootView = document.querySelector('#boot-view');
-const startupStatus = document.createElement('div');
-startupStatus.id = 'startup-status'; startupStatus.setAttribute('role', 'status'); startupStatus.hidden = true;
-const startupText = document.createElement('span');
-const startupRetry = document.createElement('button'); startupRetry.type = 'button'; startupRetry.className = 'btn btn-primary'; startupRetry.textContent = 'Retry'; startupRetry.hidden = true;
-startupRetry.onclick = () => location.reload();
-startupStatus.append(startupText, startupRetry); appView.append(startupStatus);
-const appToast = document.createElement('p'); appToast.id = 'app-toast'; appToast.setAttribute('role', 'status'); appToast.hidden = true; appView.append(appToast);
-let toastTimer;
-function showToast(message) {
-  clearTimeout(toastTimer); appToast.textContent = message; appToast.hidden = false;
-  toastTimer = setTimeout(() => { appToast.hidden = true; }, 5000);
-}
+// The shell's standing status pieces (the startup card, the toast and the connection dot) are Preact
+// in the static hosts of index.html; app.js only drives them (web/js/pages/shell/status.js).
+const shellStatus = mountShellStatus(document.querySelector('#shell-status-host'), document.querySelector('#connection-host'));
+function showToast(message) { shellStatus.toast(message); }
 function setStartupState(state) {
   const busy = state === 'loading';
-  for (const child of appView.children) if (child !== appView.querySelector('.topbar') && child !== startupStatus) child.inert = busy;
+  for (const child of appView.children) if (child.id !== 'shell-status-host' && !child.classList.contains('topbar')) child.inert = busy;
   for (const button of appView.querySelectorAll('.topbar button:not(#logout)')) button.inert = busy;
   if (busy) appView.setAttribute('aria-busy', 'true'); else appView.removeAttribute('aria-busy');
-  startupStatus.hidden = state === 'ready'; startupStatus.dataset.loading = String(busy);
-  startupText.textContent = busy ? 'Finishing sign-in…' : state === 'timeout' ? "Some checks didn't finish." : '';
-  startupRetry.hidden = state !== 'timeout';
+  shellStatus.startup(state);
 }
 const signin = new Signin({
   view: loginView,
@@ -698,12 +689,8 @@ async function signedIn(session) {
       await agents.source.onEvent?.(event);
     }, () => resync(generation), state => {
       if (!active()) return;
-      const dot = document.querySelector('#connection');
-      const label = state === 'Live' ? 'Connected' : 'Disconnected';
       if (state === 'Live') retryStale();
-      dot.classList.toggle('connected', label === 'Connected');
-      dot.classList.toggle('disconnected', label !== 'Connected');
-      dot.title = label; dot.setAttribute('aria-label', label);
+      shellStatus.connection(state === 'Live' ? 'Connected' : 'Disconnected');
     }, seq);
     stream.baseline = () => pageBuild; stream.onVersionChange = () => updateBar.show();
     stream.onUsagesUpdated = () => { if (active()) { settings.usagesChanged(); usagesPopover.changed(); void inbox.usagesChanged(); } };
