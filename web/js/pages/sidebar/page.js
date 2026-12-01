@@ -1,6 +1,6 @@
 import { html, effect } from '../../ui.js';
 import { mountPreactPage } from '../mount-page.js';
-import { setGlyph, iconGlyph } from '../../icon-button.js';
+import { mountHost } from '../mount-host.js';
 import { SORTS } from './model.js';
 import { SidebarList } from './sidebar-list.js';
 import { SortMenu } from './sort-menu.js';
@@ -76,13 +76,14 @@ export class Sidebar {
   // click folds everything) and a chevron right once everything is folded (the click opens everything).
   bindCollapseAll(button) {
     this.collapseButton = button;
+    // The chevron is drawn straight into the bar button, so `button > .icon-mask` keeps taking the pointer events off it.
+    this.collapseGlyphPage = mountPreactPage(button, () => html`<span class="icon-mask icon-mask-chevron-right" aria-hidden="true"></span>`);
     button.onclick = () => this.store.toggleAll(this.store.collapsible.peek());
     this.stopCollapse = effect(() => {
       this.store.version.value;
       const ids = this.store.collapsible.value, folded = ids.size > 0 && [...ids].every(id => this.store.collapsedRooms.has(id)), label = folded ? 'Expand all projects' : 'Collapse all projects';
       button.disabled = ids.size === 0;
       button.classList.toggle('is-collapsed', folded);
-      if (!button.querySelector('.icon-mask')) button.replaceChildren(iconGlyph('chevron-right'));
       button.title = label; button.setAttribute('aria-label', label);
     });
   }
@@ -90,11 +91,14 @@ export class Sidebar {
   // The sort button opens a menu of the three orders: a choice reorders the list, and the arrows move between the items.
   bindSort(button) {
     this.sortButton = button;
-    setGlyph(button, 'arrow-up-down', 'Sort rooms');
+    // The glyph is drawn straight into the bar button, so `button > .icon-mask` keeps taking the pointer events off it.
+    this.sortGlyphPage = mountPreactPage(button, () => html`<span class="icon-mask icon-mask-arrow-up-down" aria-hidden="true"></span>`);
+    button.title = 'Sort rooms'; button.setAttribute('aria-label', 'Sort rooms');
     button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false');
-    const menu = this.sortMenu = document.createElement('div'); menu.className = 'sort-menu'; menu.id = 'rooms-sort-menu'; menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', 'Sort rooms'); menu.hidden = true;
+    const menuHost = this.sortMenuHost = mountHost({ id: 'rooms-sort-menu', className: 'sort-menu', attrs: { role: 'menu' }, label: 'Sort rooms', after: button });
+    const menu = this.sortMenu = menuHost.node;
+    menu.hidden = true;
     button.setAttribute('aria-controls', menu.id);
-    button.after(menu);
     this.menuPage = mountPreactPage(menu, () => html`<${SortMenu} store=${this.store} onPick=${key => { this.store.setSort(key); this.closeSortMenu(true); }} onToggle=${() => { this.store.setSplitDMs(!this.store.splitDMs.peek()); this.closeSortMenu(true); }} />`);
     button.onclick = () => { if (menu.hidden) this.openSortMenu(); else this.closeSortMenu(true); };
     this.onOutside = event => { if (!menu.hidden && !menu.contains(event.target) && !button.contains(event.target)) this.closeSortMenu(false); };
@@ -118,5 +122,6 @@ export class Sidebar {
     }
     if (this.onOutside) document.removeEventListener('click', this.onOutside);
     this.stopCollapse?.(); this.stopSort?.(); this.menuPage?.destroy(); this.page.destroy();
+    this.sortGlyphPage?.destroy(); this.sortMenuHost?.destroy(); this.collapseGlyphPage?.destroy();
   }
 }
