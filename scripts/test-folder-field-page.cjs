@@ -43,7 +43,11 @@ async function main() {
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(async home => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner: true, admin: true, host_home: home });
+      // The dialog's form is Preact now (web/js/pages/project/new-project.js): mount it the way the app does,
+      // then attach the folder field the way its island does.
+      const { mountNewProject } = await import('/js/pages/project/new-project.js');
       const { attachFolderField } = await import('/js/folder-field.js');
+      mountNewProject(document.querySelector('#project-dialog'), { onHome: () => home, onCreate: () => {} });
       attachFolderField(document.querySelector('#project-form').elements.folder);
       document.querySelector('#project-dialog').showModal();
     }, home);

@@ -32,7 +32,6 @@ import { RoomMenu } from './pages/room-menu/page.js';
 import { MessageDebug } from './message-debug.js';
 import { initMobileTabs } from './pages/mobile-tabs/page.js';
 import { initUIVariants } from './ui-variant.js';
-import { attachFolderField } from './folder-field.js';
 import { copyText } from './markdown.js';
 import { LazyImportWizard } from './import-v1-lazy.js';
 import { offerHarnessSetup, anyHarnessConfigured, HARNESS_SKIP_PREFERENCE } from './harness-offer.js';
@@ -46,6 +45,7 @@ import { trackInputModality } from './input-modality.js';
 import { PresenceHeartbeat } from './presence.js';
 import { mountShellStatus } from './pages/shell/status.js';
 import { mountEmptyState } from './pages/shell/empty-state.js';
+import { mountNewProject } from './pages/project/new-project.js';
 
 initUIVariants();
 
@@ -747,38 +747,33 @@ async function signedIn(session) {
   }
 }
 const projectDialog = document.querySelector('#project-dialog');
-const projectForm = document.querySelector('#project-form');
-attachFolderField(projectForm.elements.folder, () => rights.hostHome);
+// The dialog's form is Preact (web/js/pages/project/new-project.js); the adapter keeps the open state and the error line.
+const newProject = mountNewProject(projectDialog, {
+  onHome: () => rights.hostHome,
+  onCreate: async form => {
+    const generation = sessionGeneration;
+    newProject.say('');
+    const name = form.elements.name.value.trim();
+    const folder = form.elements.folder.value.trim();
+    if (!name || !folder) {
+      newProject.say('Enter a project name and folder path.');
+      (name ? form.elements.folder : form.elements.name).focus();
+      return;
+    }
+    try {
+      const project = await request('/api/projects', { method: 'POST', body: { name, folder } });
+      if (generation !== sessionGeneration) return;
+      newProject.reset(); newProject.close();
+      const rooms = await sidebar.addProject(project); if (rooms[0]) await selectRoom(rooms[0]);
+    } catch (error) { if (generation === sessionGeneration) newProject.say(error.message); }
+  },
+});
 // Creating a project is the owner's and the admins'; for anyone else the button is off, with the reason, instead of ending in a 403.
 function applyRights() {
   const button = document.querySelector('#project-open'), allowed = rights.owner || rights.admin, label = allowed ? 'New project' : 'Only the owner or an admin can create projects';
   button.disabled = !allowed; button.title = label; button.setAttribute('aria-label', label);
 }
-document.querySelector('#project-open').onclick = () => {
-  document.querySelector('#project-error').textContent = '';
-  projectDialog.showModal();
-  projectForm.elements.name.focus();
-};
-for (const id of ['#project-cancel', '#project-cancel-footer']) document.querySelector(id).onclick = () => projectDialog.close();
-projectForm.onsubmit = async event => {
-  event.preventDefault();
-  const generation = sessionGeneration;
-  const errorNode = document.querySelector('#project-error');
-  errorNode.textContent = '';
-  const name = projectForm.elements.name.value.trim();
-  const folder = projectForm.elements.folder.value.trim();
-  if (!name || !folder) {
-    errorNode.textContent = 'Enter a project name and folder path.';
-    (name ? projectForm.elements.folder : projectForm.elements.name).focus();
-    return;
-  }
-  try {
-    const project = await request('/api/projects', { method: 'POST', body: { name, folder } });
-    if (generation !== sessionGeneration) return;
-    projectForm.reset(); projectDialog.close();
-    const rooms = await sidebar.addProject(project); if (rooms[0]) await selectRoom(rooms[0]);
-  } catch (error) { if (generation === sessionGeneration) errorNode.textContent = error.message; }
-};
+document.querySelector('#project-open').onclick = () => newProject.open();
 // A call that finds the session gone (a 401 while signed in) sends the page to sign-in once, as signing out does; the timers that poll stop with the app view
 // (they only run while it is shown), and the event stream is stopped by the reset. The rejection that reaches a caller nobody waits for is not an error to report.
 onSessionLost(() => { if (appView.hidden && !currentUser) return; resetWorkspace(); clearSession(); document.title = 'aimebu'; appView.hidden = true; void signin.show(); });
