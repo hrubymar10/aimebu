@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // dmFixture is two projects, each with a lead and a worker, and a handful of people:
@@ -378,7 +379,8 @@ func (f dmFixture) answer(t *testing.T, agent Agent, roomID, raw string) AnswerR
 
 // A lead woken in a chat with an agent of another project has to tell its own people what came of it, so that turn may also post in the
 // rooms of the lead's own project. A final answer may go into its own cross-project chat or a same-project chat the author belongs to;
-// another cross-project chat needs dm_agent from that turn. A chat it is not in and another project's room stay refused.
+// another cross-project chat goes through dm_agent's rules from that turn (a refusal is a held answer either way). A chat the agent is
+// not in and another project's room stay refused.
 func TestAgentDMTurnMayReportIntoItsOwnProjectOnly(t *testing.T) {
 	t.Parallel()
 	f := newDMFixture(t)
@@ -415,24 +417,25 @@ func TestAgentDMTurnMayReportIntoItsOwnProjectOnly(t *testing.T) {
 	}
 }
 
-// A held final answer names its real reason: the agent is a member of a cross-project chat, so a turn woken in another room is refused
-// for its own scope and pointed at dm_agent, while an agent that is not a member still gets the membership reason.
-func TestCrossChatHoldReasonNamesTurnScope(t *testing.T) {
+// A final answer into a cross-project agent chat goes through dm_agent's own delivery rules from any turn: a refusal there is a held
+// answer carrying dm_agent's own error text for an active member, and the membership sentence for a non-member, whatever room woke the turn.
+func TestCrossChatAnswerRefusalNamesDMAgent(t *testing.T) {
 	t.Parallel()
 	f := newDMFixture(t)
 	room := f.open(t, f.lead1, f.worker2)
 	second := f.open(t, f.worker2, f.worker1)
 	post := func(id string) string { return `{"messages":[{"room":"` + id + `","body":"hello"}]}` }
 	for name, tc := range map[string]struct {
-		from  Room
-		agent Agent
-		to    Room
-		want  string
+		from      Room
+		agent     Agent
+		to        Room
+		want      string
+		dmRefusal bool
 	}{
-		"woken in the home room, member of the chat": {f.task2, f.worker2, room, crossChatTurnDetail},
-		"woken in another chat, member of both":      {room, f.worker2, second, crossChatTurnDetail},
-		"woken in the chat itself":                   {room, f.worker2, room, ""},
-		"not a member of the chat":                   {f.task1, f.worker1, room, notMemberDetail},
+		"woken in the home room, member of the chat": {f.task2, f.worker2, room, dmForbiddenText, true},
+		"woken in another chat, member of both":      {room, f.worker2, second, dmForbiddenText, true},
+		"woken in the chat itself":                   {room, f.worker2, room, "", false},
+		"not a member of the chat":                   {f.task1, f.worker1, room, notMemberDetail, false},
 	} {
 		got := f.answer(t, tc.agent, tc.from.ID, post(tc.to.ID))
 		if tc.want == "" {
@@ -444,8 +447,8 @@ func TestCrossChatHoldReasonNamesTurnScope(t *testing.T) {
 		if got.Result != "held" || got.Error != tc.want {
 			t.Errorf("%s: result=%q error=%q want %q", name, got.Result, got.Error, tc.want)
 		}
-		if strings.Contains(got.Error, "outside the agent's project") && tc.want == crossChatTurnDetail {
-			t.Errorf("%s: wrong reason %q", name, got.Error)
+		if tc.dmRefusal && !IsAgentDMRefusal(got.Error) {
+			t.Errorf("%s: %q is not one of dm_agent's own refusals", name, got.Error)
 		}
 	}
 }
@@ -760,5 +763,225 @@ func TestAgentDMApprovalNeedsAnOwnerOfTheAskingAgentsProject(t *testing.T) {
 	}
 	if _, _, err := f.s.AnswerInbox(ctx, mine[0].ID, f.carol, "k-carol", "Approve", int(mine[0].Rev)); err != nil {
 		t.Fatalf("the owner's answer: %v", err)
+	}
+}
+
+// leadAnswer answers a fresh pending turn of the lead whose notes carry the given people's messages, so the reach check reads them the
+// way it reads a real turn's chain.
+func (f dmFixture) leadAnswer(t *testing.T, lead Agent, people []string, roomID, raw string) AnswerReceipt {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited',settle='settled' WHERE agent_id=? AND exec IN ('pending','running')`, lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	var session string
+	if err := f.s.db.QueryRow(`SELECT id FROM session WHERE agent_id=?`, lead.ID).Scan(&session); err != nil {
+		t.Fatal(err)
+	}
+	home := f.task1
+	if lead.ProjectID == f.p2.ID {
+		home = f.task2
+	}
+	turn, err := f.s.RecordTurn(ctx, Turn{AgentID: lead.ID, SessionID: session, Generation: 0, RoomID: home.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, person := range people {
+		msg, err := f.s.InsertMessage(ctx, Message{RoomID: home.ID, AuthorKind: "user", AuthorID: person, Body: "please talk to the other project"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var note string
+		if err := f.s.db.QueryRow(`SELECT id FROM note WHERE agent_id=? AND message_id=?`, lead.ID, msg.ID).Scan(&note); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receipt, err := applyCandidate(t, f.s, turn, lead.ID, 0, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return receipt
+}
+
+// A final answer from a turn woken in another room reaches the cross-project chat through dm_agent's rules and wakes the peer: a lead
+// whose turn the people who reach the other project caused delivers it.
+func TestCrossChatAnswerDeliveredFromAnotherTurnWakesThePeer(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	chat := f.open(t, f.lead1, f.lead2)
+	got := f.leadAnswer(t, f.lead1, []string{f.bob}, f.task1.ID, `{"messages":[{"room":"`+chat.ID+`","body":"from another turn"}]}`) // bob is an operator of the other project, so the reach rule passes
+	if got.Result != "committed" {
+		t.Fatalf("result=%q error=%q (%+v)", got.Result, got.Error, got)
+	}
+	var messageID string
+	if err := f.s.db.QueryRow(`SELECT id FROM message WHERE room_id=? AND body='from another turn'`, chat.ID).Scan(&messageID); err != nil {
+		t.Fatal(err)
+	}
+	if wakes := f.notesFor(t, messageID); !sameWakes(wakes, map[string]string{"boss": "agent_dm"}) {
+		t.Fatalf("wakes=%v want the peer woken", wakes)
+	}
+}
+
+// The people behind the lead's turn decide the reach as they do for dm_agent: a lead whose turn only its own project's owner caused
+// cannot deliver into the cross-project chat, and the hold carries dm_agent's own error.
+func TestCrossChatAnswerRefusedWhenTheReachFails(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	chat := f.open(t, f.lead1, f.lead2)
+	got := f.leadAnswer(t, f.lead1, []string{f.alice}, f.task1.ID, `{"messages":[{"room":"`+chat.ID+`","body":"hello"}]}`) // alice owns only the lead's project
+	if got.Result != "held" || got.Error != dmForbiddenText {
+		t.Fatalf("result=%q error=%q want held with %q", got.Result, got.Error, dmForbiddenText)
+	}
+}
+
+// A chat that used its agent turns for the hour refuses a final answer into it with dm_agent's own error, from another room as from the
+// chat itself: the answer is held, nothing is written into the chat and nothing wakes the peer.
+func TestCrossChatAnswerRefusedOverTheTurnCap(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	chat := f.open(t, f.lead1, f.lead2)
+	for i := 0; i < AgentDMTurnsPerHour; i++ {
+		if _, err := f.s.db.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at) VALUES (?,?,'ses_boss2',0,?,1,'normal','exited',?)`,
+			"trn_xcap_"+string(rune('a'+i)), f.lead2.ID, chat.ID, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := f.leadAnswer(t, f.lead1, []string{f.bob}, f.task1.ID, `{"messages":[{"room":"`+chat.ID+`","body":"hello"}]}`)
+	if got.Result != "held" || got.Error != dmTurnCapText {
+		t.Fatalf("result=%q error=%q want held with %q", got.Result, got.Error, dmTurnCapText)
+	}
+	if !IsAgentDMRefusal(got.Error) {
+		t.Errorf("%q is not one of dm_agent's own refusals", got.Error)
+	}
+	var written int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND body='hello'`, chat.ID).Scan(&written); err != nil || written != 0 {
+		t.Fatalf("a held answer wrote %d messages err=%v", written, err)
+	}
+	var wakes int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM note n JOIN message m ON m.id=n.message_id WHERE m.room_id=?`, chat.ID).Scan(&wakes); err != nil || wakes != 0 {
+		t.Fatalf("a held answer left %d wake notes err=%v", wakes, err)
+	}
+}
+
+// Just below the turn cap the answer path still delivers into the cross-project chat and wakes the peer exactly as dm_agent's own write does.
+func TestCrossChatAnswerUnderTheCapIsDeliveredAndWakesThePeer(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	chat := f.open(t, f.lead1, f.lead2)
+	for i := 0; i < AgentDMTurnsPerHour-1; i++ {
+		if _, err := f.s.db.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at) VALUES (?,?,'ses_boss2',0,?,1,'normal','exited',?)`,
+			"trn_xunder_"+string(rune('a'+i)), f.lead2.ID, chat.ID, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := f.leadAnswer(t, f.lead1, []string{f.bob}, f.task1.ID, `{"messages":[{"room":"`+chat.ID+`","body":"under the cap"}]}`)
+	if got.Result != "committed" {
+		t.Fatalf("result=%q error=%q (%+v)", got.Result, got.Error, got)
+	}
+	var messageID string
+	if err := f.s.db.QueryRow(`SELECT id FROM message WHERE room_id=? AND body='under the cap'`, chat.ID).Scan(&messageID); err != nil {
+		t.Fatal(err)
+	}
+	if wakes := f.notesFor(t, messageID); !sameWakes(wakes, map[string]string{"boss": "agent_dm"}) {
+		t.Fatalf("wakes=%v want the peer woken as dm_agent wakes it", wakes)
+	}
+}
+
+// A final answer can never open a new chat: it targets an existing room the author is already an active member of (validateAnswer checks the
+// membership, agentChatAnswerRefusal reads the peer from the chat's members), so the fan-out cap AgentDMNewChatsPerHour is not applied on the
+// answer path. Even with the author's new-chat quota for the hour used up, an answer into an existing cross-project chat is delivered.
+func TestCrossChatAnswerNeverOpensANewChat(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	chat := f.open(t, f.lead1, f.lead2)
+	now := time.Now().UTC().Format(timestampLayout)
+	for i := 0; i < AgentDMNewChatsPerHour; i++ {
+		if _, err := f.s.db.Exec(`INSERT INTO room(id,project_id,depth,kind,dm_key,title,created_by,created_at) VALUES (?,?,0,'dm',?,'x',?,?)`,
+			"room_ans_"+string(rune('a'+i)), AgentDMProjectID, "agents:ans"+string(rune('a'+i)), f.lead1.ID, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := f.leadAnswer(t, f.lead1, []string{f.bob}, f.task1.ID, `{"messages":[{"room":"`+chat.ID+`","body":"quota is spent"}]}`)
+	if got.Result != "committed" {
+		t.Fatalf("result=%q error=%q want delivered despite the spent new-chat quota (%+v)", got.Result, got.Error, got)
+	}
+	var messageID string
+	if err := f.s.db.QueryRow(`SELECT id FROM message WHERE room_id=? AND body='quota is spent'`, chat.ID).Scan(&messageID); err != nil {
+		t.Fatal(err)
+	}
+	if wakes := f.notesFor(t, messageID); !sameWakes(wakes, map[string]string{"boss": "agent_dm"}) {
+		t.Fatalf("wakes=%v want the peer woken", wakes)
+	}
+}
+
+// The room lifecycle check precedes the gate: a member of a closed foreign chat reads that the room is closed, even when the gate would also
+// have refused (here the chat is over its turn cap too).
+func TestCrossChatAnswerIntoAClosedChatSaysSo(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	chat := f.open(t, f.lead1, f.lead2)
+	for i := 0; i < AgentDMTurnsPerHour; i++ {
+		if _, err := f.s.db.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at) VALUES (?,?,'ses_boss2',0,?,1,'normal','exited',?)`,
+			"trn_xcls_"+string(rune('a'+i)), f.lead2.ID, chat.ID, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, chat.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := f.leadAnswer(t, f.lead1, []string{f.bob}, f.task1.ID, `{"messages":[{"room":"`+chat.ID+`","body":"hello"}]}`)
+	if got.Result != "held" || got.Error != "This room is closing or closed." {
+		t.Fatalf("result=%q error=%q want held with the room-closed sentence", got.Result, got.Error)
+	}
+}
+
+// The fan-out cap lives in the shared open-or-find step both paths use; the answer path reaches an existing chat only, so the cap is
+// covered where it applies, with the text a held answer would carry.
+func TestAgentChatSharedReadyRefusesOverTheNewChatCap(t *testing.T) {
+	t.Parallel()
+	f := newDMFixture(t)
+	now := time.Now().UTC().Format(timestampLayout)
+	for i := 0; i < AgentDMNewChatsPerHour; i++ {
+		if _, err := f.s.db.Exec(`INSERT INTO room(id,project_id,depth,kind,dm_key,title,created_by,created_at) VALUES (?,?,0,'dm',?,'x',?,?)`,
+			"room_fan2_"+string(rune('a'+i)), AgentDMProjectID, "agents:fan2"+string(rune('a'+i)), f.lead1.ID, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.s.Tx(context.Background(), func(tx *Tx) error {
+		_, _, err := tx.agentChatReady(f.lead1.ID, f.worker2.ID)
+		return err
+	}); !errors.Is(err, ErrDMFanOutCap) {
+		t.Fatalf("new chat limit: %v", err)
+	}
+	if AgentDMRefusalText(ErrDMFanOutCap) != dmFanOutCapText {
+		t.Fatalf("refusal text %q", AgentDMRefusalText(ErrDMFanOutCap))
+	}
+}
+
+// dm_agent's refusal texts are one source: the shared mapping returns what the tool error answers with, for every refusal a held answer
+// can carry.
+func TestAgentDMRefusalTextsMatchTheToolErrors(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"forbidden":           {ErrForbidden, dmForbiddenText},
+		"cross-project lead":  {ErrCrossProjectLeadOnly, dmCrossProjectLeadText},
+		"unavailable":         {ErrAgentUnavailable, dmUnavailableText},
+		"archived":            {ErrProjectArchived, dmArchivedText},
+		"turn cap":            {ErrDMTurnCap, dmTurnCapText},
+		"new chat cap":        {ErrDMFanOutCap, dmFanOutCapText},
+		"self or closed chat": {ErrInvalidTransition, dmSelfText},
+	} {
+		if got := AgentDMRefusalText(tc.err); got != tc.want {
+			t.Errorf("%s: %q want %q", name, got, tc.want)
+		}
+		if !IsAgentDMRefusal(tc.want) {
+			t.Errorf("%s: %q is not a refusal", name, tc.want)
+		}
 	}
 }

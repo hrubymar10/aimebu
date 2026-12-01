@@ -1481,8 +1481,10 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   holds. A final answer may go into a private chat when the author is an active
   member and every agent member of that chat belongs to the author's project,
   from a turn woken in any room.
-  A cross-project agent chat can receive the answer only when it is the turn's
-  own room; another turn must use `dm_agent` and its reach checks. An ask into
+  A final answer may also go into a cross-project agent chat the author is an active member of, from any turn; it is delivered exactly as
+  `dm_agent` would deliver it: the answer path applies the same gate and caps through the helpers `DMAgentAsTool` also uses (the
+  caller-class permission, the people-behind-the-turn reach rule (`leadMayReach`), the fan-out cap (`AgentDMNewChatsPerHour`) and the
+  per-chat turn cap (`AgentDMTurnsPerHour`)), and a refusal there is a held answer, so the two paths share one implementation. An ask into
   an agent chat needs an eligible person in that chat, not merely in the turn's
   room. A turn woken in a private chat with a
   person keeps replying in that chat; it may also post into a room the

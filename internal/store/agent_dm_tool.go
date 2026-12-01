@@ -125,46 +125,97 @@ type AgentDMResult struct {
 	Created   bool   `json:"created"`
 }
 
-// DMAgentAsTool is an agent's dm_agent call: it opens (or finds) the chat with the target agent and posts the message into it, which wakes the
-// target. A lead may message any agent of its own project, and in another project only that project's lead; a flow coordinator that is not a
-// lead (the dispatcher) only agents of its own project that it may manage; any other agent only its own project's lead or dispatcher.
-// Everything is decided here, never by the model: for a lead or coordinator the people who caused the turn must reach the target's project
-// (see leadMayReach); the target must be live and its project not archived; and a caller opens only so many new chats an hour and a chat takes
-// only so many turns.
-func (tx *Tx) DMAgentAsTool(callerID, targetID, body string) (AgentDMResult, error) {
-	var callerProject, callerDesired string
+// dm_agent's own refusal texts, word for word what its tool error answers with. A final answer into a chat between agents that dm_agent's
+// rules refuse is held carrying one of these.
+const (
+	dmForbiddenText        = "you may not message that agent: the people behind this turn must have access to its project, and it must exist"
+	dmCrossProjectLeadText = "across projects you may message only that project's lead"
+	dmUnavailableText      = "that agent is stopped, not accepting work, or removed"
+	dmArchivedText         = "a project in this chat is archived"
+	dmTurnCapText          = "this chat used its agent turns for the hour; try again later or ask a person to write in it"
+	dmFanOutCapText        = "you opened as many new chats this hour as allowed"
+	dmSelfText             = "you cannot message yourself, and a closed chat takes no messages"
+)
+
+// AgentDMRefusalText is the refusal a dm_agent call answers with for err, which a held answer carries when dm_agent's rules refuse a final
+// answer into a chat between agents. The server's tool error map names the same strings.
+func AgentDMRefusalText(err error) string {
+	var notFound *AgentNotFoundError
+	var ambiguous *AgentAmbiguousError
+	switch {
+	case errors.As(err, &notFound):
+		return notFound.Error()
+	case errors.As(err, &ambiguous):
+		return ambiguous.Error()
+	case errors.Is(err, ErrForbidden):
+		return dmForbiddenText
+	case errors.Is(err, ErrCrossProjectLeadOnly):
+		return dmCrossProjectLeadText
+	case errors.Is(err, ErrAgentUnavailable):
+		return dmUnavailableText
+	case errors.Is(err, ErrProjectArchived):
+		return dmArchivedText
+	case errors.Is(err, ErrDMTurnCap):
+		return dmTurnCapText
+	case errors.Is(err, ErrDMFanOutCap):
+		return dmFanOutCapText
+	case errors.Is(err, ErrInvalidTransition):
+		return dmSelfText
+	}
+	return err.Error()
+}
+
+// IsAgentDMRefusal says whether text is one of dm_agent's own refusal texts, which a held answer into a chat between agents carries.
+func IsAgentDMRefusal(text string) bool {
+	switch text {
+	case dmForbiddenText, dmCrossProjectLeadText, dmUnavailableText, dmArchivedText, dmTurnCapText, dmFanOutCapText, dmSelfText:
+		return true
+	}
+	return false
+}
+
+// agentDMCaller is an agent asking to write into a chat with another agent, with the class that decides whom it may message.
+type agentDMCaller struct {
+	id, project, desired string
+	lead, coordinator    bool
+	member               bool
+}
+
+// agentDMCallerClass classifies the caller of a write into a chat between agents: a lead (its own project's agents, and another project's
+// lead); a coordinator the flow lets manage agents (the dispatcher in the leader-dispatcher flow), which may message agents of its own
+// project that it may manage; or any other agent, which may message only its own project's lead or dispatcher. dm_agent and a final answer
+// into a chat between agents share it.
+func (tx *Tx) agentDMCallerClass(callerID string) (agentDMCaller, error) {
+	c := agentDMCaller{id: callerID}
 	var lead bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.desired,r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.revoked_at IS NULL`, callerID).
-		Scan(&callerProject, &callerDesired, &lead); err != nil {
+		Scan(&c.project, &c.desired, &lead); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return AgentDMResult{}, ErrForbidden
+			return c, ErrForbidden
 		}
-		return AgentDMResult{}, err
+		return c, err
 	}
-	if callerDesired != "active" {
-		return AgentDMResult{}, ErrForbidden
+	if c.desired != "active" {
+		return c, ErrForbidden
 	}
-	// Three kinds of caller: a lead (its own project's agents, and another project's lead); a coordinator the flow lets manage agents (the
-	// dispatcher in the leader-dispatcher flow), which may message agents of its own project that it may manage; and any other agent, which
-	// may message only its own project's lead or dispatcher.
-	coordinator := false
+	c.lead = lead
 	if !lead {
-		switch err := tx.authorizeSpawnActor(callerProject, "agent", callerID, false); {
+		switch err := tx.authorizeSpawnActor(c.project, "agent", callerID, false); {
 		case err == nil:
-			coordinator = true
+			c.coordinator = true
 		case errors.Is(err, ErrForbidden):
 		default:
-			return AgentDMResult{}, err
+			return c, err
 		}
 	}
-	member := !lead && !coordinator
-	targetID, err := tx.resolveDMTarget(callerID, callerProject, !lead, member, targetID)
-	if err != nil {
-		return AgentDMResult{}, err
-	}
-	if targetID == callerID {
-		return AgentDMResult{}, ErrInvalidTransition
-	}
+	c.member = !c.lead && !c.coordinator
+	return c, nil
+}
+
+// agentDMGate authorizes a classified caller's write into a chat with targetID: the caller class decides whom it may message, for a lead or
+// coordinator the people who caused the turn must reach the target's project (see leadMayReach), and the target must be live and its project
+// not archived. dm_agent and a final answer into a chat between agents share it. It returns the target's project.
+func (tx *Tx) agentDMGate(c agentDMCaller, targetID string) (string, error) {
 	var targetProject, targetDesired, targetRole string
 	var targetRevoked, targetArchived, targetLead bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.desired,a.revoked_at IS NOT NULL,p.archived_at IS NOT NULL,r.role_key,r.cap_is_lead
@@ -172,48 +223,67 @@ func (tx *Tx) DMAgentAsTool(callerID, targetID, body string) (AgentDMResult, err
 		Scan(&targetProject, &targetDesired, &targetRevoked, &targetArchived, &targetRole, &targetLead); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// An agent that does not exist answers like one the lead may not reach, so an ID cannot be probed.
-			return AgentDMResult{}, ErrForbidden
+			return "", ErrForbidden
 		}
-		return AgentDMResult{}, err
+		return "", err
 	}
-	if member {
-		if targetProject != callerProject || !targetLead && targetRole != "dispatcher" {
-			return AgentDMResult{}, ErrForbidden
+	if c.member {
+		if targetProject != c.project || !targetLead && targetRole != "dispatcher" {
+			return "", ErrForbidden
 		}
 	}
-	if coordinator {
-		if targetProject != callerProject {
-			return AgentDMResult{}, ErrForbidden
+	if c.coordinator {
+		if targetProject != c.project {
+			return "", ErrForbidden
 		}
-		if err := tx.flowActorMayTargetAgent(callerProject, callerID, targetID, targetRole); err != nil {
+		if err := tx.flowActorMayTargetAgent(c.project, c.id, targetID, targetRole); err != nil {
 			if errors.Is(err, ErrTeamFlowRule) {
-				return AgentDMResult{}, ErrForbidden
+				return "", ErrForbidden
 			}
-			return AgentDMResult{}, err
+			return "", err
 		}
 	}
-	if !member {
-		allowed, err := tx.leadMayReach(callerID, callerProject, targetProject)
+	if !c.member {
+		allowed, err := tx.leadMayReach(c.id, c.project, targetProject)
 		if err != nil {
-			return AgentDMResult{}, err
+			return "", err
 		}
 		if !allowed {
-			return AgentDMResult{}, ErrForbidden
+			return "", ErrForbidden
 		}
 	}
 	// Checked after the reach, so the refusal says nothing about an agent in a project the people cannot reach.
-	if lead && targetProject != callerProject && !targetLead {
-		return AgentDMResult{}, ErrCrossProjectLeadOnly
+	if c.lead && targetProject != c.project && !targetLead {
+		return "", ErrCrossProjectLeadOnly
 	}
-	if err := tx.refuseArchived(callerProject); err != nil {
-		return AgentDMResult{}, err
+	if err := tx.refuseArchived(c.project); err != nil {
+		return "", err
 	}
 	if targetArchived {
-		return AgentDMResult{}, ErrProjectArchived
+		return "", ErrProjectArchived
 	}
 	if targetRevoked || targetDesired != "active" {
-		return AgentDMResult{}, ErrAgentUnavailable
+		return "", ErrAgentUnavailable
 	}
+	return targetProject, nil
+}
+
+// agentChatTurnCap refuses a write into a chat that used its agent turns for the hour, the check dm_agent and a final answer into a chat
+// between agents share.
+func (tx *Tx) agentChatTurnCap(roomID string) error {
+	turns, err := tx.agentChatTurns(roomID)
+	if err != nil {
+		return err
+	}
+	if turns >= AgentDMTurnsPerHour {
+		return ErrDMTurnCap
+	}
+	return nil
+}
+
+// agentChatReady opens (or finds) the chat between two agents for a write and applies its caps: the fan-out cap when the chat does not exist
+// yet, the reopen of a closed chat, and the per-chat turn cap. dm_agent delivers through it. created says whether this call made the chat.
+func (tx *Tx) agentChatReady(callerID, targetID string) (room Room, created bool, err error) {
 	var existing string
 	err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE dm_key=?`, agentDMKey(callerID, targetID)).Scan(&existing)
 	switch {
@@ -221,43 +291,98 @@ func (tx *Tx) DMAgentAsTool(callerID, targetID, body string) (AgentDMResult, err
 		var opened int
 		cutoff := time.Now().UTC().Add(-time.Hour).Format(timestampLayout)
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room WHERE project_id=`+agentDMProjectSQL+` AND created_by=? AND created_at>=?`, callerID, cutoff).Scan(&opened); err != nil {
-			return AgentDMResult{}, err
+			return Room{}, false, err
 		}
 		if opened >= AgentDMNewChatsPerHour {
-			return AgentDMResult{}, ErrDMFanOutCap
+			return Room{}, false, ErrDMFanOutCap
 		}
 	case err != nil:
-		return AgentDMResult{}, err
+		return Room{}, false, err
 	}
-	room, created, err := tx.OpenAgentDM(callerID, targetID, callerID)
+	room, created, err = tx.OpenAgentDM(callerID, targetID, callerID)
 	if err != nil {
-		return AgentDMResult{}, err
+		return Room{}, false, err
 	}
 	if room.Lifecycle == "closed" {
-		// A write into an archived chat reopens it (both agents are live: the target was checked above), with both agents members again.
+		// A write into an archived chat reopens it (both agents are live: the gate checked), with both agents members again.
 		if err := tx.reopenAgentChat(room.ID, "dm_agent", callerID, agentChatDMReopenedLine); err != nil {
-			return AgentDMResult{}, err
+			return Room{}, false, err
 		}
 		for _, id := range []string{callerID, targetID} {
 			if err := tx.addMemberOnly(room.ID, "agent", id, false); err != nil {
-				return AgentDMResult{}, err
+				return Room{}, false, err
 			}
 		}
 	} else if room.Lifecycle != "open" {
-		return AgentDMResult{}, ErrInvalidTransition
+		return Room{}, false, ErrInvalidTransition
 	}
-	turns, err := tx.agentChatTurns(room.ID)
+	if err := tx.agentChatTurnCap(room.ID); err != nil {
+		return Room{}, false, err
+	}
+	return room, created, nil
+}
+
+// DMAgentAsTool is an agent's dm_agent call: it opens (or finds) the chat with the target agent and posts the message into it, which wakes the
+// target. A lead may message any agent of its own project, and in another project only that project's lead; a flow coordinator that is not a
+// lead (the dispatcher) only agents of its own project that it may manage; any other agent only its own project's lead or dispatcher.
+// Everything is decided here, never by the model: for a lead or coordinator the people who caused the turn must reach the target's project
+// (see leadMayReach); the target must be live and its project not archived; and a caller opens only so many new chats an hour and a chat takes
+// only so many turns.
+func (tx *Tx) DMAgentAsTool(callerID, targetID, body string) (AgentDMResult, error) {
+	c, err := tx.agentDMCallerClass(callerID)
 	if err != nil {
 		return AgentDMResult{}, err
 	}
-	if turns >= AgentDMTurnsPerHour {
-		return AgentDMResult{}, ErrDMTurnCap
+	targetID, err = tx.resolveDMTarget(callerID, c.project, !c.lead, c.member, targetID)
+	if err != nil {
+		return AgentDMResult{}, err
+	}
+	if targetID == callerID {
+		return AgentDMResult{}, ErrInvalidTransition
+	}
+	if _, err := tx.agentDMGate(c, targetID); err != nil {
+		return AgentDMResult{}, err
+	}
+	room, created, err := tx.agentChatReady(callerID, targetID)
+	if err != nil {
+		return AgentDMResult{}, err
 	}
 	message, err := tx.InsertMessage(Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: callerID, Body: body})
 	if err != nil {
 		return AgentDMResult{}, err
 	}
 	return AgentDMResult{RoomID: room.ID, MessageID: message.ID, No: message.No, Created: created}, nil
+}
+
+// agentChatAnswerRefusal runs a final answer to a cross-project agent chat through dm_agent's own delivery rules — the same gate
+// (agentDMGate) and the same per-chat turn cap — and returns dm_agent's refusal text when it would refuse the write, "" when it would
+// deliver it. The message itself commits through the answer's own path, whose insert wakes the peer exactly as dm_agent's does.
+func (tx *Tx) agentChatAnswerRefusal(agentID, chatRoomID string) (string, error) {
+	var peer string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT rm.member_id FROM room_member rm JOIN agent a ON a.id=rm.member_id
+		WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id<>? AND rm.left_at IS NULL AND a.project_id<>(SELECT project_id FROM agent WHERE id=?)
+		ORDER BY rm.member_id LIMIT 1`, chatRoomID, agentID, agentID).Scan(&peer)
+	if errors.Is(err, sql.ErrNoRows) {
+		// No agent of another project in the chat: the ordinary target rules apply.
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	c, err := tx.agentDMCallerClass(agentID)
+	if err != nil {
+		if errors.Is(err, ErrForbidden) {
+			return AgentDMRefusalText(err), nil
+		}
+		return "", err
+	}
+	if _, err := tx.agentDMGate(c, peer); err != nil {
+		return AgentDMRefusalText(err), nil
+	}
+	if err := tx.agentChatTurnCap(chatRoomID); err != nil {
+		return AgentDMRefusalText(err), nil
+	}
+	return "", nil
 }
 
 // leadMayReach is the authorization of a chat across projects. The people whose messages caused the lead's current turn (and the turns it

@@ -133,25 +133,25 @@ func toolDMError(w http.ResponseWriter, err error) {
 	var ambiguous *store.AgentAmbiguousError
 	switch {
 	case errors.As(err, &notFound):
-		apiError(w, 404, "not_found", notFound.Error())
+		apiError(w, 404, "not_found", store.AgentDMRefusalText(err))
 	case errors.As(err, &ambiguous):
-		apiError(w, 409, "ambiguous_agent", ambiguous.Error())
+		apiError(w, 409, "ambiguous_agent", store.AgentDMRefusalText(err))
 	case errors.Is(err, store.ErrForbidden):
-		apiError(w, 403, "forbidden", "you may not message that agent: the people behind this turn must have access to its project, and it must exist")
+		apiError(w, 403, "forbidden", store.AgentDMRefusalText(err))
 	case errors.Is(err, store.ErrCrossProjectLeadOnly):
-		apiError(w, 403, "forbidden", "across projects you may message only that project's lead")
+		apiError(w, 403, "forbidden", store.AgentDMRefusalText(err))
 	case errors.Is(err, store.ErrAgentUnavailable):
-		apiError(w, 409, "agent_unavailable", "that agent is stopped, not accepting work, or removed")
+		apiError(w, 409, "agent_unavailable", store.AgentDMRefusalText(err))
 	case errors.Is(err, store.ErrProjectArchived):
-		apiError(w, 409, "project_archived", "a project in this chat is archived")
+		apiError(w, 409, "project_archived", store.AgentDMRefusalText(err))
 	case errors.Is(err, store.ErrDMTurnCap):
-		apiError(w, 429, "dm_turn_cap", "this chat used its agent turns for the hour; try again later or ask a person to write in it")
+		apiError(w, 429, "dm_turn_cap", store.AgentDMRefusalText(err))
 	case errors.Is(err, store.ErrDMFanOutCap):
-		apiError(w, 429, "dm_fanout_cap", "you opened as many new chats this hour as allowed")
+		apiError(w, 429, "dm_fanout_cap", store.AgentDMRefusalText(err))
 	case errors.Is(err, store.ErrConflict):
 		apiError(w, 409, "idempotency_conflict", "key reused with different request")
 	case errors.Is(err, store.ErrInvalidTransition):
-		apiError(w, 400, "invalid_request", "you cannot message yourself, and a closed chat takes no messages")
+		apiError(w, 400, "invalid_request", store.AgentDMRefusalText(err))
 	default:
 		fail(w, err)
 	}
