@@ -321,13 +321,20 @@ func TestUnsentJournaledFramesAreOnlyLogged(t *testing.T) {
 }
 
 // A server that stays unreachable is reported once, and only after the outage has lasted reconnectOutage; a short outage is only logged.
+// The waits are on signals, not on a fixed wall-clock budget: Run is left reconnecting in a goroutine while the test waits for the failure
+// counter (OnError counts every failed attempt, reportLocal runs on each) to pass reconnectPersistent — proof that enough attempts happened —
+// and, for the long case, for the report itself to arrive, with a generous cap so a starved scheduler cannot turn the assertion into a flake
+// (a fixed 400 ms budget was raced out by the -race suite: with fewer than reconnectPersistent attempts inside it, nothing is reported and the
+// test failed at about 1 run in 60 on the integration tip). The goroutine is stopped by cancelling the context and joined before anything it
+// uses is closed.
 func TestReconnectOutageIsReportedOnlyWhenLong(t *testing.T) {
 	journal, err := openJournalForTest(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer journal.Close()
-	run := func(outage time.Duration, wait time.Duration) []*sentry.Event {
+	run := func(outage time.Duration, attempts int, want []*sentry.Event) []*sentry.Event {
+		t.Helper()
 		telemetry.ResetCaptured()
 		transport := startReporting(t)
 		old := reconnectOutage
@@ -335,17 +342,56 @@ func TestReconnectOutageIsReportedOnlyWhenLong(t *testing.T) {
 		defer func() { reconnectOutage = old }()
 		c := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
 		c.ReconnectDelay = 5 * time.Millisecond
-		c.OnError = func(error) {}
-		ctx, cancel := context.WithTimeout(t.Context(), wait)
+		var failures int
+		done := make(chan struct{})
+		c.OnError = func(error) {
+			failures++
+			if failures == attempts {
+				close(done)
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		_ = c.Run(ctx)
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			_ = c.Run(ctx)
+		}()
+		// The short case stops once enough attempts have failed (the outage is an hour, so nothing can be reported):
+		// the assertion then has its evidence. The long case stops once the report has arrived: the condition
+		// (reconnectPersistent failures and an outage past reconnectOutage) is met within a few attempts, so the event
+		// arrives deterministically; the cap only bounds a wedged run, and a wedged run fails the test.
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			cancel()
+			<-finished
+			t.Fatalf("the reconnect loop stopped after %d failures, wanted %d", failures, attempts)
+		}
+		if want != nil {
+			deadline := time.After(30 * time.Second)
+			for {
+				if got := transport.sent(); len(got) >= len(want) {
+					break
+				}
+				select {
+				case <-deadline:
+					cancel()
+					<-finished
+					t.Fatalf("the outage report did not arrive within the cap; the local log saw %d failed attempts", failures)
+				case <-time.After(time.Millisecond):
+				}
+			}
+		}
+		cancel()
+		<-finished
 		telemetry.Current().Flush(time.Second)
 		return transport.sent()
 	}
-	if got := run(time.Hour, 300*time.Millisecond); len(got) != 0 {
+	if got := run(time.Hour, reconnectPersistent+1, nil); len(got) != 0 {
 		t.Fatalf("a short outage was reported: %+v", got)
 	}
-	if got := run(50*time.Millisecond, 400*time.Millisecond); len(got) != 1 {
+	if got := run(50*time.Millisecond, reconnectPersistent+1, []*sentry.Event{{}}); len(got) != 1 {
 		t.Fatalf("a long outage must be reported once: %+v", got)
 	}
 }
