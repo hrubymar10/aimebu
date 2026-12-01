@@ -1153,8 +1153,8 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 .composer-glyph-italic { font-style: italic; font-family: Georgia, serif; font-weight: 500; }
 .composer-glyph-underline { text-decoration: underline; }
 .composer-glyph-strike { text-decoration: line-through; }
-.composer-field > .composer-aa { position: absolute; z-index: 2; right: 6px; top: 6px; width: 30px; }
-.composer-toolbar > .composer-aa { width: 30px; }
+.composer-field .composer-aa { position: absolute; z-index: 2; right: 6px; top: 6px; width: 30px; } /* the Aa host (display:contents) sits between the field and the button */
+.composer-toolbar .composer-aa { width: 30px; }
 .composer-link { order: -1; flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .composer-link[hidden] { display: none; }
 .composer-link .composer-link-input { flex: 1 1 140px; min-width: 0; height: 26px; min-height: 26px; padding: 0 var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-secondary); color: var(--text-primary); font-size: var(--font-md); }
@@ -1187,19 +1187,19 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 :is(#composer, #thread-composer) .composer-toolbar > .attachment-picker-btn { width: 26px; height: 26px; min-height: 26px; flex: none; border-color: transparent; background: transparent; border-radius: var(--radius); }
 .composer-toolbar > .attachment-picker-btn svg { width: 15px; height: 15px; }
 .composer-toolbar > .attachment-picker-btn:hover:not(:disabled), .composer-toolbar > .attachment-picker-btn:focus-visible { color: var(--text-primary); background: var(--bg-tertiary); }
-.composer-field > .composer-toolbar { order: 0; flex: none; padding: 3px 40px 3px var(--space-3); border-bottom: 1px solid var(--border); }
-.composer-field > .composer-link { order: 0; flex: none; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+.composer-field .composer-toolbar { order: 0; flex: none; padding: 3px 40px 3px var(--space-3); border-bottom: 1px solid var(--border); } /* formless composers only: with a form the toolbar sits in it */
+.composer-field .composer-link { order: 0; flex: none; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
 
 /* On a touch screen every control of the toolbar is a thumb-sized square, the attach and emoji buttons and the "Aa" included (the format buttons already are). */
 @media (max-width: 700px), (pointer: coarse) {
   :is(#composer, #thread-composer) .composer-toolbar > .attachment-picker-btn { width: 40px; min-width: 40px; height: 40px; min-height: 40px; }
-  .composer-toolbar > .composer-aa { height: 40px; min-height: 40px; }
+  .composer-toolbar .composer-aa { height: 40px; min-height: 40px; }
 }
 
 /* A phone held sideways has no height to spare: the toolbar (with its "Aa") gives way to the thread's replies; formatting stays on. */
 @media (max-height: 520px) {
   .composer-toolbar { display: none; }
-  .composer-field.composer-rich > .composer-aa { top: 6px; }
+  .composer-field.composer-rich .composer-aa { top: 6px; }
   .composer-field.composer-rich .composer-editor .ProseMirror { padding-right: 44px; }
 }
 
@@ -1472,8 +1472,8 @@ dialog:focus, dialog:focus-visible { outline: none; }
 /* On a phone, and on a touch screen up to 900px wide, the composer is one row, as in v1: attach, emoji, Aa, the input and send. The format row is
    opened by Aa (see composer.js), in the room's composer and in the thread's alike; Aa is a button of the row, bordered like attach and emoji. */
 @media (max-width: 520px), (max-width: 900px) and (pointer: coarse) {
-  :is(#composer, #thread-composer) > .composer-aa { flex: none; align-self: flex-end; box-sizing: border-box; width: 40px; min-width: 40px; height: 40px; min-height: 40px; padding: 0; display: inline-grid; place-items: center; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-tertiary); color: var(--text-secondary); }
-  :is(#composer, #thread-composer) > .composer-aa[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); }
+  :is(#composer, #thread-composer) > .composer-aa-host > .composer-aa { flex: none; align-self: flex-end; box-sizing: border-box; width: 40px; min-width: 40px; height: 40px; min-height: 40px; padding: 0; display: inline-grid; place-items: center; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-tertiary); color: var(--text-secondary); }
+  :is(#composer, #thread-composer) > .composer-aa-host > .composer-aa[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); }
 }
 
 /* An image attachment shows its file name under the thumbnail, cut with an ellipsis at the thumbnail's width. */

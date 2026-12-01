@@ -3,9 +3,16 @@ import { savePreference } from './preferences.js';
 // row above the composer. The textarea stays the source of truth and the message goes out as the Markdown in it. The
 // "Aa" button turns formatting off for a plain textarea (no toolbar, no editor); the choice is kept in this browser and shared by
 // the message and thread composers.
+//
+// The class is the layout owner: it builds the composer's frame (field, box) and the display:contents mount hosts the toolbar, the
+// "Aa" button and the link row render into, and it moves those hosts between the form's rows as the breakpoints change (a moved
+// host keeps the focus, a re-mounted tree would not). The controls themselves are Preact components below; nothing writes into a
+// node Preact rendered. composer-editor.js stays the ProseMirror island (frontend-preact.md:298): its host element and the paste
+// listener are this class's side of the island contract.
 import { loadProseMirror, ComposerEditor, EditorBridge, safeHref } from './composer-editor.js';
 import { ComposerInput } from './composer-input.js';
-import { setGlyph } from './icon-button.js';
+import { html, render, useRef, useState } from './ui.js';
+import { IconButton } from './components/icon-button.js';
 
 // The layout: the toolbar is a row across the full width over the input, with attach and emoji as its first items (left of the format
 // buttons); the bottom row is the input and send. A small screen (up to 900px, where the chat column shares the window with the side panels) has no room for attach and emoji in the toolbar row, and a phone held
@@ -26,6 +33,7 @@ const composers = new Set();
 const mac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
 const MOD = mac ? '⌘' : 'Ctrl+';
 const SHIFT = mac ? '⇧' : 'Shift+';
+// The toolbar's glyphs, also drawn by a message's context menu (pages/chat/message-menu.js). Static strings the page ships itself.
 const ICON = body => `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 const ICONS = {
   link: ICON('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
@@ -35,6 +43,7 @@ const ICONS = {
   code: ICON('<path d="M8 8l-4 4 4 4M16 8l4 4-4 4"/>'),
   codeblock: ICON('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9.5 9.5L7 12l2.5 2.5M14.5 9.5L17 12l-2.5 2.5"/>'),
 };
+const AA_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 14h-5"/><path d="M16 16v-3.5a2.5 2.5 0 0 1 5 0V16"/><path d="M4.5 13h6"/><path d="m3 16 4.5-9 4.5 9"/></svg>';
 
 // The toolbar's commands, in order. `keys` is only the label of the shortcut; the editor's keymap owns the shortcuts themselves.
 const COMMANDS = [
@@ -52,6 +61,51 @@ const COMMANDS = [
 
 const shortcutLabel = keys => keys.replace('Mod+', MOD).replace('Shift+', SHIFT).replace('Alt+', mac ? '⌥' : 'Alt+');
 
+// The strip of format buttons, with a roving Tab stop (the arrows, Home and End move between them) and each button showing
+// whether its mark or block is on at the selection (`pressed`). mousedown is prevented so pressing a button does not move the
+// focus (and the selection's visibility) out of the editor before the click.
+function Tools({ pressed, onCommand }) {
+  const box = useRef(null);
+  const [focusable, setFocusable] = useState(0);
+  const keys = event => {
+    const buttons = [...(box.current?.querySelectorAll('.composer-format') || [])];
+    const index = buttons.indexOf(document.activeElement);
+    if (index < 0) return;
+    const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    const target = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : move ? (index + move + buttons.length) % buttons.length : -1;
+    if (target < 0) return;
+    event.preventDefault();
+    setFocusable(target);
+    buttons[target].focus();
+  };
+  return html`<div class="composer-tools" ref=${box} onKeyDown=${keys}>
+    ${COMMANDS.map((command, index) => html`<button type="button" key=${command.id} class=${`btn-icon composer-format${command.icon ? '' : ` composer-glyph-${command.id}`}`} data-format=${command.id} aria-label=${command.label} title=${`${command.label} (${shortcutLabel(command.keys)})`} aria-pressed=${String(!!pressed[command.id])} tabIndex=${index === focusable ? 0 : -1} onMouseDown=${event => event.preventDefault()} onClick=${() => onCommand(command)}>${command.icon ? html`<span aria-hidden="true" dangerouslySetInnerHTML=${{ __html: ICONS[command.icon] }} />` : command.glyph}</button>`)}
+  </div>`;
+}
+
+// Slack's "Aa": formatting on or off; on a phone it opens and closes the format row instead, and its label says what a press does.
+function AaButton({ pressed, label, title, onClick }) {
+  return html`<button type="button" class="btn-icon composer-aa" aria-pressed=${String(pressed)} aria-label=${label} title=${title} onMouseDown=${event => event.preventDefault()} onClick=${onClick} dangerouslySetInnerHTML=${{ __html: AA_ICON }} />`;
+}
+
+// The link address, asked for in a small row under the toolbar (inside the frame) rather than in a browser prompt. The input is
+// uncontrolled and read when the row is applied; `nonce` re-makes it on every open, so it starts from https:// again. Enter applies
+// and Escape cancels; both are stopped here, since the row sits inside the composer's own form and neither key may reach the page's
+// own Enter and Escape handling.
+function LinkForm({ open, error, nonce, apply, close, linkRef }) {
+  const keys = event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+    else if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); apply(); }
+    else if (error) apply({ clearError: true });
+  };
+  return html`<div class="composer-link" role="group" aria-label="Link" hidden=${!open}>
+    <input type="text" key=${nonce} class="composer-link-input" placeholder="https://" aria-label="Link address" autocomplete="off" spellcheck=${false} defaultValue="https://" ref=${node => { linkRef.current = node; }} onKeyDown=${keys} />
+    <${IconButton} name="link" label="Add link" className="composer-link-apply" onClick=${() => apply()} />
+    <${IconButton} name="close" label="Cancel link" className="composer-link-cancel" onClick=${() => close()} />
+    <span class="composer-link-error error" role="alert">${error}</span>
+  </div>`;
+}
+
 export class ComposerFormatting {
   // options.onFiles receives image files pasted into the editor (the textarea's own paste handler is not reached there).
   constructor(textarea, options = {}) {
@@ -60,6 +114,9 @@ export class ComposerFormatting {
     this.rich = readPref();
     this.formatOpen = false; // phone layout: the format row is shown under the row of buttons
     this.editor = null;
+    this.pressed = {}; this.shown = false; this.aaPressed = false; this.aaLabel = ''; this.aaTitle = '';
+    this.linkOpen = false; this.linkError = ''; this.linkNonce = 0;
+    this.linkBox = { current: null }; // the link input's node, read (never written) when the row is applied
     // What the pickers (mentions, macros, commands, emoji) read the draft through: this textarea, or the editor while it is on.
     this.input = new ComposerInput(textarea);
     // The rest of the app treats this textarea as the draft: it clears it after a send, sets it when the room changes, and a picker
@@ -71,55 +128,23 @@ export class ComposerFormatting {
     Object.defineProperty(textarea, 'value', { configurable: true, get() { return native.get.call(this); }, set: value => { native.set.call(textarea, value); if (this.editor && !this.syncing) this.editor.setText(value); } });
     const focus = textarea.focus.bind(textarea);
     textarea.focus = options => (this.editor ? this.editor.focus() : focus(options));
+    // The composer's frame: the field is this class's layout host (it carries the page's textarea and the composer's own
+    // composer-rich/composer-editing state classes; nothing renders into it), the box holds the textarea and the editor island.
     this.field = document.createElement('div'); this.field.className = 'composer-field';
-    this.toolbar = document.createElement('div'); this.toolbar.className = 'composer-toolbar'; this.toolbar.setAttribute('role', 'toolbar'); this.toolbar.setAttribute('aria-label', 'Formatting');
     this.box = document.createElement('div'); this.box.className = 'composer-box';
     textarea.before(this.field);
     this.box.append(textarea);
-    // The link address, asked for in a small row under the toolbar (inside the frame) rather than in a browser prompt.
-    this.linkForm = document.createElement('div'); this.linkForm.className = 'composer-link'; this.linkForm.hidden = true; this.linkForm.setAttribute('role', 'group'); this.linkForm.setAttribute('aria-label', 'Link');
-    this.linkInput = document.createElement('input'); this.linkInput.type = 'text'; this.linkInput.className = 'composer-link-input'; this.linkInput.placeholder = 'https://'; this.linkInput.setAttribute('aria-label', 'Link address'); this.linkInput.autocomplete = 'off'; this.linkInput.spellcheck = false;
-    this.linkError = document.createElement('span'); this.linkError.className = 'composer-link-error error'; this.linkError.setAttribute('role', 'alert');
-    const apply = document.createElement('button'); apply.type = 'button'; apply.addEventListener('click', () => this.applyLink());
-    apply.className = 'btn-icon composer-link-apply'; setGlyph(apply, 'link', 'Add link');
-    const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'btn-icon composer-link-cancel'; setGlyph(cancel, 'close', 'Cancel link'); cancel.addEventListener('click', () => this.closeLink());
-    this.linkForm.append(this.linkInput, apply, cancel, this.linkError);
-    // Enter applies and Escape cancels. This row sits inside the composer's own form, so Enter must not submit the message, and
-    // neither key reaches the page's own Enter and Escape handling.
-    this.linkInput.addEventListener('keydown', event => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.closeLink(); }
-      else if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); this.applyLink(); }
-      else this.linkError.textContent = '';
-    });
+    // Mount hosts (display:contents, like the controls in components/chat-controls.js): the toolbar and the link row are placed in
+    // the form by place(), the "Aa" host moves between the toolbar, the form's row and the field's corner.
+    this.toolbarHost = document.createElement('div'); this.toolbarHost.style.display = 'contents';
+    this.linkHost = document.createElement('div'); this.linkHost.style.display = 'contents';
+    this.aaHost = document.createElement('div'); this.aaHost.className = 'composer-aa-host'; this.aaHost.style.display = 'contents';
     this.field.append(this.box);
+    this.paintAll();
     // Where the toolbar and the link row go depends on the layout (see place()). The attach and emoji buttons of the message
     // composer are the form's own children, which the layouts move and put back.
     this.form = textarea.form || null;
     this.slots = this.form ? [...this.form.querySelectorAll(':scope > .attachment-picker-btn, :scope > #emoji-button')] : [];
-    // The buttons scroll inside their own strip when the field is narrow, so they never run under the "Aa" at the toolbar's end.
-    this.tools = document.createElement('div'); this.tools.className = 'composer-tools'; this.toolbar.append(this.tools);
-    this.buttons = new Map();
-    for (const command of COMMANDS) {
-      const button = document.createElement('button'); button.type = 'button'; button.className = 'btn-icon composer-format'; button.dataset.format = command.id;
-      button.setAttribute('aria-label', command.label); button.title = `${command.label} (${shortcutLabel(command.keys)})`; button.setAttribute('aria-pressed', 'false');
-      if (command.icon) button.innerHTML = ICONS[command.icon]; else { button.textContent = command.glyph; button.classList.add(`composer-glyph-${command.id}`); }
-      button.tabIndex = -1;
-      // mousedown would move focus (and the selection's visibility) out of the editor before the click.
-      button.addEventListener('mousedown', event => event.preventDefault());
-      button.addEventListener('click', () => this.run(command));
-      this.buttons.set(command.id, button); this.tools.append(button);
-    }
-    this.buttons.values().next().value.tabIndex = 0;
-    this.toolbar.addEventListener('keydown', event => this.toolbarKeys(event));
-    // Slack's "Aa": formatting on or off.
-    this.toggle = document.createElement('button'); this.toggle.type = 'button'; this.toggle.className = 'btn-icon composer-aa'; this.toggle.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 14h-5"/><path d="M16 16v-3.5a2.5 2.5 0 0 1 5 0V16"/><path d="M4.5 13h6"/><path d="m3 16 4.5-9 4.5 9"/></svg>';
-    this.toggle.addEventListener('mousedown', event => event.preventDefault());
-    this.toggle.addEventListener('click', () => {
-      if (!phoneLayout()) { ComposerFormatting.setRich(!this.rich); return; }
-      // On a phone "Aa" shows or hides the format row; with formatting off it turns formatting on (and shows the row).
-      if (this.rich) { this.formatOpen = !this.formatOpen; this.apply(); } else { this.formatOpen = true; ComposerFormatting.setRich(true); }
-    });
-    this.field.append(this.toggle);
     composers.add(this);
     this.apply();
   }
@@ -128,39 +153,51 @@ export class ComposerFormatting {
   // The toolbar and the link row go in the composer's form (a full row above everything in it; the form wraps). Attach and emoji move
   // into the toolbar, as its first items, while the toolbar shows and are put back in the bottom row otherwise (a small screen).
   place() {
-    (this.form || this.field).prepend(this.toolbar, this.linkForm);
+    (this.form || this.field).prepend(this.toolbarHost, this.linkHost);
     // "Aa" is the toolbar's last item while the toolbar shows, and sits in the field's corner when formatting is off or the toolbar is hidden.
     // On a phone it is in the row of buttons instead (after attach and emoji, before the input), whatever the state of the toolbar.
     const phone = phoneLayout() && !!this.form;
-    const home = phone ? this.form : this.rich && !short.matches ? this.toolbar : this.field;
-    if (this.toggle.parentNode !== home) { const focused = document.activeElement === this.toggle; home.append(this.toggle); if (focused) this.toggle.focus(); }
-    if (!this.slots.length) { if (phone) this.form.insertBefore(this.toggle, this.field); return; }
+    const home = phone ? this.form : this.rich && !short.matches ? this.toolbarBox : this.field;
+    if (this.aaHost.parentNode !== home) { const focused = this.aaNode() === document.activeElement; home.append(this.aaHost); if (focused) this.aaNode()?.focus(); }
+    if (!this.slots.length) { if (phone) this.form.insertBefore(this.aaHost, this.field); return; }
     // Moving a node in the DOM drops its focus (to <body>): a key press or a closing picker that has just put focus on attach or emoji would lose it
     // to a layout change (a rotated phone, a resized window) that moves the buttons between the toolbar and the bottom row.
     const held = this.slots.find(slot => slot === document.activeElement);
-    if (this.rich && !compact.matches) this.toolbar.prepend(...this.slots);
+    if (this.rich && !compact.matches) this.toolbarBox?.prepend(...this.slots);
     else { for (const slot of this.slots) this.form.insertBefore(slot, this.field); }
-    if (phone) { const focused = document.activeElement === this.toggle; this.form.insertBefore(this.toggle, this.field); if (focused) this.toggle.focus(); }
+    if (phone) { const focused = this.aaNode() === document.activeElement; this.form.insertBefore(this.aaHost, this.field); if (focused) this.aaNode()?.focus(); }
     if (held && document.activeElement !== held) held.focus({ preventScroll: true });
+  }
+  aaNode() { return this.aaHost.firstElementChild; }
+  paintAll() {
+    render(html`<div class="composer-toolbar" role="toolbar" aria-label="Formatting" hidden=${!this.shown} ref=${node => { this.toolbarBox = node; }}>
+      <${Tools} pressed=${this.pressed} onCommand=${command => this.run(command)} />
+    </div>`, this.toolbarHost);
+    render(html`<${AaButton} pressed=${this.aaPressed} label=${this.aaLabel} title=${this.aaTitle} onClick=${() => this.aa()} />`, this.aaHost);
+    render(html`<${LinkForm} open=${this.linkOpen} error=${this.linkError} nonce=${this.linkNonce} apply=${patch => this.applyLink(patch)} close=${() => this.closeLink()} linkRef=${this.linkBox} />`, this.linkHost);
   }
   apply() {
     this.place();
     this.field.classList.toggle('composer-rich', this.rich);
     const phone = phoneLayout() && !!this.form, shown = this.rich && (!phone || this.formatOpen);
-    this.toolbar.hidden = !shown;
+    this.shown = shown;
     if (!shown) this.closeLink(false);
     if (phone) {
       // "Aa" opens and closes the format row; its label says what a press does.
-      this.toggle.setAttribute('aria-pressed', String(shown));
-      this.toggle.setAttribute('aria-label', shown ? 'Hide formatting' : 'Show formatting');
-      this.toggle.title = shown ? 'Hide formatting' : 'Show formatting';
+      this.aaPressed = shown; this.aaLabel = shown ? 'Hide formatting' : 'Show formatting';
     } else {
-      this.toggle.setAttribute('aria-pressed', String(this.rich));
-      this.toggle.setAttribute('aria-label', this.rich ? 'Formatting is on' : 'Formatting is off');
-      this.toggle.title = this.rich ? 'Hide formatting (plain text)' : 'Show formatting';
+      this.aaPressed = this.rich;
+      this.aaLabel = this.rich ? 'Formatting is on' : 'Formatting is off';
+      this.aaTitle = this.rich ? 'Hide formatting (plain text)' : 'Show formatting';
     }
+    this.aaTitle = phone ? this.aaLabel : this.aaTitle;
     if (this.rich) this.startEditor(); else this.stopEditor();
     this.refreshState();
+  }
+  aa() {
+    if (!phoneLayout()) { ComposerFormatting.setRich(!this.rich); return; }
+    // On a phone "Aa" shows or hides the format row; with formatting off it turns formatting on (and shows the row).
+    if (this.rich) { this.formatOpen = !this.formatOpen; this.apply(); } else { this.formatOpen = true; ComposerFormatting.setRich(true); }
   }
   // For a history walk (chat.js): the draft as it is now, to put back exactly (the editor's document, so bold, lists and links survive), and a message's Markdown
   // loaded as formatting. Without the editor (plain text) both are the textarea's text.
@@ -178,6 +215,7 @@ export class ComposerFormatting {
     try {
       const PM = await loadProseMirror();
       if (!this.rich || this.editor) return;
+      // The editor island's host: composer-editor.js mounts ProseMirror into it (frontend-preact.md:298).
       this.host = document.createElement('div'); this.host.className = 'composer-editor';
       this.box.append(this.host);
       this.editor = new ComposerEditor(PM, this.host, {
@@ -209,43 +247,40 @@ export class ComposerFormatting {
     if (this.edited) this.setNative(markdown);
     if (hadFocus) this.textarea.focus();
   }
-  // Each toolbar button shows whether its mark or block is on at the selection.
+  // Each toolbar button shows whether its mark or block is on at the selection (a prop of the Tools component, painted here).
   refreshState() {
-    for (const [id, button] of this.buttons) button.setAttribute('aria-pressed', String(!!this.editor && this.editor.isActive(id)));
+    const pressed = {};
+    for (const command of COMMANDS) pressed[command.id] = !!this.editor && this.editor.isActive(command.id);
+    this.pressed = pressed;
+    this.paintAll();
   }
   // The link button, or Mod+K: on a link it takes the link off, otherwise it opens the address row.
   link() {
     if (!this.editor) return;
     if (this.editor.isActive('link')) { this.editor.removeLink(); return; }
-    this.linkForm.hidden = false; this.linkError.textContent = '';
-    this.linkInput.value = 'https://';
-    this.linkInput.focus(); this.linkInput.select();
+    this.linkOpen = true; this.linkError = ''; this.linkNonce++;
+    this.paintAll();
+    // The paint commits synchronously, so the fresh input is here: focus and select it at once, as the row always did.
+    this.linkBox.current?.focus();
+    this.linkBox.current?.select();
   }
-  applyLink() {
-    const href = this.linkInput.value.trim();
-    if (!safeHref(href)) { this.linkError.textContent = 'Use an http, https or mailto address.'; this.linkInput.focus(); return; }
+  // `patch.clearError` is the typing path: any other key in the address clears a shown error.
+  applyLink(patch = {}) {
+    if (patch.clearError) { if (this.linkError) { this.linkError = ''; this.paintAll(); } return; }
+    const href = (this.linkBox.current?.value || '').trim();
+    if (!safeHref(href)) { this.linkError = 'Use an http, https or mailto address.'; this.paintAll(); this.linkBox.current?.focus(); return; }
     this.closeLink();
     this.editor?.link(href);
   }
   closeLink(refocus = true) {
-    if (this.linkForm.hidden) return;
-    this.linkForm.hidden = true; this.linkError.textContent = '';
+    if (!this.linkOpen) return;
+    this.linkOpen = false; this.linkError = '';
+    this.paintAll();
     if (refocus) this.editor?.focus();
   }
   run(command) {
     if (!this.editor) return;
     if (command.id === 'link') this.link(); else this.editor.run(command.id);
-  }
-  toolbarKeys(event) {
-    const visible = [...this.buttons.values()];
-    const index = visible.indexOf(document.activeElement);
-    if (index < 0) return;
-    const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-    const target = event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1 : move ? (index + move + visible.length) % visible.length : -1;
-    if (target < 0) return;
-    event.preventDefault();
-    for (const button of this.buttons.values()) button.tabIndex = -1;
-    visible[target].tabIndex = 0; visible[target].focus();
   }
 }
 

@@ -4480,7 +4480,7 @@ async function main() {
       await touch.evaluate(() => (document.querySelector('#composer .ProseMirror') || document.querySelector('#composer textarea')).focus());
       await settle();
       assert.equal((await bar()).shown, false, 'focus alone does not open the format row');
-      assert.equal(await touch.evaluate(() => document.querySelector('#composer .composer-aa').parentNode.id), 'composer', 'Aa is a button of the composer row');
+      assert.equal(await touch.evaluate(() => document.querySelector('#composer .composer-aa').closest('#composer')?.id), 'composer', 'Aa is a button of the composer row');
       await touch.evaluate(() => document.querySelector('#composer .composer-aa').click()); await settle();
       const focused = await bar();
       assert.deepEqual([focused.shown, focused.oneRow, focused.scrolls], [true, true, true], `Aa opens the format row as one row that scrolls: ${JSON.stringify(focused)}`);
@@ -4491,7 +4491,7 @@ async function main() {
       await domClick(touch, '#messages .chat-msg:last-of-type .message-actions .thread-action'); await touch.waitForSelector('#thread-composer .composer-aa', { visible: true }); await settle();
       const threadBar = () => touch.evaluate(() => { const t = document.querySelector('#thread-composer .composer-toolbar'); return { shown: !!t && getComputedStyle(t).display !== 'none' && t.getClientRects().length > 0, label: document.querySelector('#thread-composer .composer-aa').getAttribute('aria-label') }; });
       assert.deepEqual(await threadBar(), { shown: false, label: 'Show formatting' }, 'the thread composer has no format row until Aa is pressed');
-      assert.equal(await touch.evaluate(() => [...document.querySelectorAll('#thread-composer > *')].filter(node => node.matches('.attachment-picker-btn, #thread-emoji-button, .composer-aa, .composer-field, button[type=submit]')).map(node => node.id || node.className.split(' ').find(name => /attachment-picker-btn|composer-aa|composer-field/.test(name)) || node.type).join(',')), 'attachment-picker-btn,thread-emoji-button,composer-aa,composer-field,submit', 'the thread row is attach, emoji, Aa, the input, send');
+      assert.equal(await touch.evaluate(() => [...document.querySelectorAll('#thread-composer > *')].filter(node => node.matches('.attachment-picker-btn, #thread-emoji-button, .composer-aa-host, .composer-field, button[type=submit]')).map(node => node.id || node.className.split(' ').find(name => /attachment-picker-btn|composer-aa|composer-field/.test(name)) || node.type).join(',')), 'attachment-picker-btn,thread-emoji-button,composer-aa-host,composer-field,submit', 'the thread row is attach, emoji, Aa, the input, send');
       await touch.evaluate(() => document.querySelector('#thread-composer .composer-aa').click()); await settle();
       assert.deepEqual(await threadBar(), { shown: true, label: 'Hide formatting' }, 'Aa opens the thread composer\'s format row');
       await touch.evaluate(() => document.querySelector('#thread-composer .composer-aa').click()); await settle();
@@ -7158,7 +7158,7 @@ async function main() {
         assert.equal(layouts[layout](g), true, `layout ${layout.toUpperCase()}: geometry ${JSON.stringify(g)}`);
         // Every layout keeps Aa as the toolbar's last item and the ten format buttons, and the attach and emoji buttons.
         assert.equal(g.aa.left >= g.last.right - 0.5 && g.aa.right <= g.tools.right + 0.5 && g.aa.top >= g.tools.top - 0.5 && g.aa.bottom <= g.tools.bottom + 0.5, true, `layout ${layout.toUpperCase()}: Aa ends the toolbar`);
-        assert.equal(await first.evaluate(() => document.querySelector('#composer .composer-aa').parentNode === document.querySelector('#composer .composer-toolbar')), true, `layout ${layout.toUpperCase()}: Aa is the toolbar's last item`);
+        assert.equal(await first.evaluate(() => document.querySelector('#composer .composer-aa').closest('.composer-toolbar') === document.querySelector('#composer .composer-toolbar')), true, `layout ${layout.toUpperCase()}: Aa is the toolbar's last item`);
         assert.equal(await first.$$eval('#composer .composer-tools .composer-format', buttons => buttons.length), 10);
         assert.equal(await first.$eval('#composer .composer-tools', el => getComputedStyle(el).animationName), 'composer-tools-fade', 'the format row fades at its ends while it has more to scroll to');
         assert.equal(await first.evaluate(() => !!document.querySelector('#composer .attachment-picker-btn input[type=file]') && !!document.querySelector('#composer #emoji-button')), true);
@@ -7172,7 +7172,7 @@ async function main() {
       await first.evaluate(() => (document.querySelector('#composer .ProseMirror') || document.querySelector('#composer textarea')).focus());
       await new Promise(resolve => setTimeout(resolve, 300));
       assert.equal(await first.evaluate(() => getComputedStyle(document.querySelector('#composer .composer-toolbar')).display), 'none', 'focus alone does not open the format row');
-      assert.deepEqual(await first.evaluate(() => { const order = [...document.querySelectorAll('#composer > .attachment-picker-btn, #composer > #emoji-button, #composer > .composer-aa, #composer > .composer-field, #composer > button[type=submit]')].map(node => node.id || node.className.split(' ').find(name => /attachment-picker-btn|composer-aa|composer-field/.test(name)) || node.type); return order; }), ['attachment-picker-btn', 'emoji-button', 'composer-aa', 'composer-field', 'submit'], 'the row is attach, emoji, Aa, the input, send');
+      assert.deepEqual(await first.evaluate(() => { const order = [...document.querySelectorAll('#composer > .attachment-picker-btn, #composer > #emoji-button, #composer > .composer-aa-host, #composer > .composer-field, #composer > button[type=submit]')].map(node => node.id || node.className.split(' ').find(name => /attachment-picker-btn|composer-aa|composer-field/.test(name)) || node.type); return order; }), ['attachment-picker-btn', 'emoji-button', 'composer-aa-host', 'composer-field', 'submit'], 'the row is attach, emoji, Aa, the input, send');
       assert.equal(await first.evaluate(() => document.querySelector('#composer .composer-aa').getAttribute('aria-label')), 'Show formatting');
       await first.evaluate(() => document.querySelector('#composer .composer-aa').click());
       await first.waitForFunction(() => getComputedStyle(document.querySelector('#composer .composer-toolbar')).display !== 'none');
