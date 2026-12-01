@@ -1,4 +1,5 @@
 import { Picker } from './picker.js';
+import { html } from './ui.js';
 import { emojiLoaded, insideCode, loadEmoji, matchedAlias, savedTone, searchEmoji, withTone } from './emoji-data.js';
 // `:shortcode:` in the composer. Typing ":" and two or more shortcode characters opens the shared picker list with
 // matching emoji; a complete `:shrug:` is converted in place. Neither fires inside code, in a URL ("https://") or in a time
@@ -53,17 +54,15 @@ export class EmojiAutocomplete {
     this.items = searchEmoji(db, query, LIMIT);
     if (!this.items.length) { this.close(); return; }
     const tone = savedTone();
-    this.list.show(this.items.map(entry => ({
-      key: `:${matchedAlias(entry, query)}:`, preview: entry.name,
-      render: node => {
-        const glyph = document.createElement('i'); glyph.className = 'emoji-glyph'; glyph.setAttribute('aria-hidden', 'true'); glyph.textContent = withTone(entry, tone);
-        const alias = matchedAlias(entry, query), at = alias.toLowerCase().indexOf(query.toLowerCase());
-        const label = document.createElement('i'); label.className = 'emoji-code';
-        if (at < 0) label.textContent = `:${alias}:`;
-        else { const mark = document.createElement('mark'); mark.textContent = alias.slice(at, at + query.length); label.append(`:${alias.slice(0, at)}`, mark, `${alias.slice(at + query.length)}:`); }
-        node.append(glyph, label);
-      },
-    })));
+    this.list.show(this.items.map(entry => {
+      const alias = matchedAlias(entry, query), at = alias.toLowerCase().indexOf(query.toLowerCase());
+      // The typed part is highlighted inside the label; a full alias shows as plain ":alias:".
+      const label = at < 0 ? html`:${alias}:` : html`${`:${alias.slice(0, at)}`}<mark>${alias.slice(at, at + query.length)}</mark>${`${alias.slice(at + query.length)}:`}`;
+      return {
+        key: `:${alias}:`, preview: entry.name,
+        keyView: html`<i class="emoji-glyph" aria-hidden="true">${withTone(entry, tone)}</i><i class="emoji-code">${label}</i>`,
+      };
+    }));
   }
   pick(index) {
     const entry = this.items[index], before = this.before(), match = OPEN.exec(before);

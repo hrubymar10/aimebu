@@ -2,10 +2,7 @@ import { MentionAutocomplete } from './mentions.js';
 // Room references: a body stores `#room_<id>` (the room's full id, as agents write it); a person may type
 // `#<title>` and the composer resolves it to the id on send — an exact, case-insensitive title match against
 // the rooms the person can see, a bare `#<number>` (a message reference) and an id typed directly left alone.
-// What a reader may see comes from the message's entities table: a named room renders as `#<title>` and is a
-// link to the room (`#<title>-2` when two visible rooms share a title in the view), a room without a name
-// renders as plain `#private-room`, and an id with no entry as plain `#unknown-room`.
-const TOKEN = /#(room_[a-z0-9]+)/gi;
+// How a referenced room is shown in a rendered body is the highlighter's (room-refs-highlight.js).
 const TYPED = /(^|\s)#([a-z0-9][a-z0-9_.+\-/]*)/gi;
 // The room-ref autocomplete is the mention autocomplete over a RoomRefIndex: the base class's refresh reads
 // this.index.candidates(prefix), which the index provides; only the token differs.
@@ -49,40 +46,6 @@ export class RoomRefIndex {
   candidates(prefix) {
     const match = room => !prefix || String(room.title).toLowerCase().startsWith(prefix);
     return this.rooms.filter(match).map(room => ({ insertText: `#${room.id}`, label: `#${room.title}`, hint: room.id }));
-  }
-}
-
-const SKIP = 'code, pre, a, .msg-ref, .room-ref, .md-escaped, .raw-codeblock';
-// How a referenced room is shown in one body: the entities entry says what the reader may see, and the
-// ordinals (per view, first appearance keeps the plain title) disambiguate a shared title.
-export function renderRoomRefs(root, entities, ordinals) {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: node => node.parentElement?.closest(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
-  const nodes = [];
-  for (let node; (node = walker.nextNode());) if (node.nodeValue.includes('#')) nodes.push(node);
-  for (const node of nodes) {
-    const value = node.nodeValue, fragment = document.createDocumentFragment();
-    let last = 0;
-    TOKEN.lastIndex = 0;
-    for (let match; (match = TOKEN.exec(value)) !== null;) {
-      const entity = (entities || []).find(item => item?.kind === 'room' && String(item.id || '').toLowerCase() === match[1].toLowerCase());
-      const span = document.createElement(entity?.name ? 'a' : 'span');
-      if (entity?.name) {
-        const n = ordinals?.get(entity.id) || 0;
-        span.className = 'room-ref';
-        span.href = `#${entity.id}`;
-        span.textContent = `#${entity.name}${n > 1 ? `-${n}` : ''}`;
-        span.title = `Open ${entity.name}`;
-      } else {
-        span.className = 'room-ref room-ref-plain';
-        span.textContent = entity ? '#private-room' : '#unknown-room';
-      }
-      if (match.index > last) fragment.append(document.createTextNode(value.slice(last, match.index)));
-      fragment.append(span);
-      last = match.index + match[0].length;
-    }
-    if (!last) continue;
-    if (last < value.length) fragment.append(document.createTextNode(value.slice(last)));
-    node.replaceWith(fragment);
   }
 }
 

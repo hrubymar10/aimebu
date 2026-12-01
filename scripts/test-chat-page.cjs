@@ -3094,7 +3094,7 @@ async function main() {
   {
     const page = await mount({ rooms: { rm_a: 1 } });
     const result = await page.evaluate(async () => {
-      const { MentionIndex, highlightMentions } = await import('/js/mentions.js');
+      const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
       const index = new MentionIndex([], 'prj_a', ['harper'], []);
       const row = document.createElement('div');
       row.textContent = '@harper please read the panel';
@@ -3109,7 +3109,7 @@ async function main() {
   {
     const page = await mount({ rooms: { rm_a: 1 } });
     const result = await page.evaluate(async () => {
-      const { MentionIndex, highlightMentions } = await import('/js/mentions.js');
+      const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
       const card = (id, slug) => ({ id, slug, project_id: 'prj_a', role_key: 'worker', tool: 'codex', model: 'm' });
       const index = new MentionIndex([card('agt_1', 'robin'), card('agt_2', 'robin'), card('agt_3', 'zed-2')], 'prj_a', [], []);
       const row = document.createElement('div');
@@ -3261,7 +3261,7 @@ async function main() {
   {
     const page = await mount({ rooms: { rm_a: 1 } });
     const result = await page.evaluate(async () => {
-      const { renderRoomRefs, roomOrdinals, RoomRefIndex } = await import('/js/room-refs.js');
+      const { roomOrdinals, RoomRefIndex } = await import('/js/room-refs.js'), { renderRoomRefs } = await import('/js/room-refs-highlight.js');
       const entities = [
         { id: 'room_r1', name: 'General', kind: 'room' },
         { id: 'room_r2', name: '', kind: 'room' },

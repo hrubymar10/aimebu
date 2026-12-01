@@ -12,8 +12,8 @@ const PROPS = ['display', 'position', 'color', 'backgroundColor', 'fontSize', 'f
 
 // Elements are forced visible while measured so hidden popovers and dialogs report real styles.
 const FIXTURE = async () => {
-  const [{ renderMarkdown }, { renderVisualPlan }, { SettingsRow, SettingsGroup }, { MentionIndex, highlightMentions }] = await Promise.all([
-    import('/js/markdown.js'), import('/js/visual-plan.js'), import('/js/components/settings-row.js'), import('/js/mentions.js')]);
+  const [{ renderMarkdown }, { renderVisualPlan }, { SettingsRow, SettingsGroup }, { MentionIndex }, { highlightMentions }] = await Promise.all([
+    import('/js/markdown.js'), import('/js/visual-plan.js'), import('/js/components/settings-row.js'), import('/js/mentions.js'), import('/js/mentions-highlight.js')]);
   const freeze = document.createElement('style'); freeze.textContent = '*,*::before,*::after{transition:none!important;animation:none!important}'; document.head.append(freeze);
   document.querySelector('#login-view').hidden = true;
   document.querySelector('#app-view').hidden = false;

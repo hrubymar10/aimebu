@@ -1,48 +1,57 @@
+import { html, render } from './ui.js';
+
 // One list box for the composer's pickers ("@" mentions, "<" macros, "/" commands). It owns the popup, the single
 // active row (hover moves the keyboard selection, so two rows are never highlighted), aria-activedescendant on the
 // draft, scrolling the active row into view, and the keys. The callers decide which items to offer and what a pick does.
+//
+// The popup is a Preact component (the popup itself is built here, so no other code may write into it): the class keeps
+// its state and paints it, and the mount host (display:contents, like the controls in components/chat-controls.js) takes
+// no part in the layout, so the popup is the one box the page's styles see. A row's rich key is the item's `keyView`
+// (a rendered piece, as emoji-suggest passes); plain text stays `key`.
 let counter = 0;
 
 export class Picker {
   constructor(draft, className, onPick) {
     this.draft = draft; this.onPick = onPick; this.items = []; this.active = 0;
-    this.id = `picker-${++counter}`;
-    this.popup = document.createElement('div');
-    this.popup.className = `quick-commands ${className}`; this.popup.id = this.id; this.popup.setAttribute('role', 'listbox'); this.popup.hidden = true;
+    this.className = className; this.id = `picker-${++counter}`;
+    // The mount host: the one element this class builds. It takes no part in the layout, so the popup inside it is the box the page's styles see.
+    this.host = document.createElement('div'); this.host.style.display = 'contents';
     // The popup is positioned against the form (not the draft's wrapper), so the composer's toolbar and layer do not move it.
-    (draft.closest('form') || draft.parentNode).append(this.popup);
+    (draft.closest('form') || draft.parentNode).append(this.host);
+    this.paint();
   }
   get open() { return !this.popup.hidden; }
-  // items: [{ key, preview, className?, render? }]; the first row is active. `render(node)` fills the key element when plain text is not enough.
+  // items: [{ key, id?, keyView?, preview, className? }] (id, when two rows can show the same text, is the row's identity); the first row is active. The open state lives in the template (items.length), so the popup element is never re-created without its hidden state.
   show(items) {
     this.items = items; this.active = 0;
-    this.popup.replaceChildren(...items.map((item, index) => {
-      const option = document.createElement('div'); option.className = `quick-command${item.className ? ` ${item.className}` : ''}`; option.setAttribute('role', 'option'); option.id = `${this.id}-${index}`;
-      const key = document.createElement('strong'); if (item.render) item.render(key); else key.textContent = item.key;
-      const preview = document.createElement('span'); preview.textContent = item.preview || '';
-      option.append(key, preview);
-      option.onmousedown = event => { event.preventDefault(); this.onPick(index); };
-      option.onmousemove = () => this.setActive(index);
-      return option;
-    }));
-    this.popup.hidden = false;
+    // The draft is the page's textarea (this module renders none of the page's own elements): the list names itself on it, as the ARIA combobox pattern asks.
     this.draft.setAttribute('aria-controls', this.id); this.draft.setAttribute('aria-expanded', 'true');
+    this.paint();
     this.highlight();
   }
   setActive(index) { if (index !== this.active) { this.active = index; this.highlight(); } }
   highlight() {
-    [...this.popup.children].forEach((option, index) => option.setAttribute('aria-selected', String(index === this.active)));
+    this.paint();
+    // The draft is the page's textarea (see show): the active row is named on it, not on a node this module builds.
     this.draft.setAttribute('aria-activedescendant', `${this.id}-${this.active}`);
     this.popup.children[this.active]?.scrollIntoView({ block: 'nearest' });
   }
   close() {
-    this.popup.hidden = true; this.popup.replaceChildren(); this.items = []; this.active = 0;
+    this.items = []; this.active = 0;
     // Several lists share the one draft, and every list closes itself on every keystroke it does not match. Only the list that the draft
     // currently names may clear that naming, or the list that is open would be reported as closed.
     const named = this.draft.getAttribute('aria-controls');
     if (!named || named === this.id) {
       this.draft.removeAttribute('aria-activedescendant'); this.draft.setAttribute('aria-expanded', 'false');
     }
+    this.paint();
+  }
+  paint() {
+    const picker = this, open = picker.items.length > 0;
+    render(html`<div class=${['quick-commands', picker.className].filter(Boolean).join(' ')} id=${picker.id} role="listbox" hidden=${!open}>
+      ${picker.items.map((item, index) => html`<div key=${item.id ?? item.key} class=${`quick-command${item.className ? ` ${item.className}` : ''}`} role="option" id=${`${picker.id}-${index}`} aria-selected=${String(index === picker.active)} onMouseDown=${event => { event.preventDefault(); picker.onPick(index); }} onMouseMove=${() => picker.setActive(index)}><strong>${item.keyView ?? item.key}</strong><span>${item.preview || ''}</span></div>`)}
+    </div>`, this.host);
+    this.popup = this.host.firstElementChild;
   }
   // Returns true when the key was for the list.
   keydown(event) {

@@ -4223,7 +4223,7 @@ async function main() {
       await agentPage.waitForFunction(() => document.querySelector('#agents-panel').classList.contains('profile-open'), { timeout: 10000 });
       await agentPage.$eval('#agent-profile-close', el => el.click());
       const marked = await agentPage.evaluate(async () => {
-        const { MentionIndex, highlightMentions } = await import('/js/mentions.js');
+        const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
         const host = document.createElement('div'); host.innerHTML = '<p>@owner and @ada and @bert and @here</p>'; document.body.append(host);
         highlightMentions(host, new MentionIndex([{ slug: 'ada', role_key: 'worker' }], 'proj-1', ['owner', 'bert'], [], 'Owner'));
         const out = [...host.querySelectorAll('.mention')].map(node => [node.textContent, node.classList.contains('mention-self'), node.getAttribute('role')]);
@@ -4234,7 +4234,7 @@ async function main() {
       assert.deepEqual([marked[1][0], marked[1][1][1]], [['rgb(227, 160, 8)', '500'], '500'], 'a mention reads as in v1: weight 500, the viewer\'s own in amber');
       // A slug one agent shares with a person's login addresses both (the server's rule), so the plain form is a live mention that opens the agent; the qualified form names the agent alone.
       const qualified = await agentPage.evaluate(async () => {
-        const { MentionIndex, highlightMentions } = await import('/js/mentions.js');
+        const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
         const host = document.createElement('div'); host.innerHTML = '<p>@ada and @ada@proj-1 and @ada@other</p>'; document.body.append(host);
         highlightMentions(host, new MentionIndex([{ slug: 'ada', role_key: 'worker' }], 'proj-1', ['ada'], [], ''));
         const out = [...host.querySelectorAll('.mention')].map(node => [node.textContent, node.getAttribute('role')]); host.remove(); return out;
@@ -4332,7 +4332,7 @@ async function main() {
     // @mentions of an agent that wrote in the room but is no longer a member (departed, or imported) are highlighted too.
     {
       const marked = await agentPage.evaluate(async () => {
-        const { MentionIndex, highlightMentions } = await import('/js/mentions.js');
+        const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
         const host = document.createElement('div'); host.innerHTML = '<p>hi @nina and @nina@other-proj and @ghost and @ada</p>'; document.body.append(host);
         highlightMentions(host, new MentionIndex([{ slug: 'ada', role_key: 'worker' }], 'proj-1', [], ['nina@other-proj', 'nina']));
         const out = [...host.querySelectorAll('.mention')].map(node => node.textContent); host.remove(); return out;
@@ -4548,7 +4548,7 @@ async function main() {
     await agentPage.evaluate(() => { window.fetch = window.__realFetch; });
     await domClick(agentPage, '#close-thread');
     const mentionRules = await agentPage.evaluate(async () => {
-      const { MentionIndex, highlightMentions } = await import('/js/mentions.js');
+      const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
       const { renderMarkdown } = await import('/js/markdown.js');
       const cards = [{ slug: 'sam', role_key: 'worker', model: 'm', tool: 'codex' }, { slug: 'sam', role_key: 'reviewer', model: 'm', tool: 'pi' }, { slug: 'zed', role_key: 'sam', tool: 'x' }, { slug: 'kim', role_key: 'leader' }];
       const index = new MentionIndex(cards, 'proj-1');
@@ -4562,7 +4562,7 @@ async function main() {
     assert.deepEqual(mentionRules.candidates, ['@sam@proj-1', '@sam@proj-1'], 'colliding slugs insert the full form');
     assert.deepEqual(mentionRules.roles, ['@leader', '@reviewer'], 'a role key that is also a slug is not offered as a role');
     const humans = await agentPage.evaluate(async () => {
-      const { MentionIndex, highlightMentions } = await import('/js/mentions.js');
+      const { MentionIndex } = await import('/js/mentions.js'), { highlightMentions } = await import('/js/mentions-highlight.js');
       const index = new MentionIndex([{ slug: 'ada', role_key: 'reviewer', model: 'm', tool: 'pi' }, { slug: 'kim', role_key: 'leader', role_deleted: true }], 'proj-1', ['reviewer', 'kim', 'casey']);
       const host = document.createElement('div'); host.textContent = '@reviewer @kim @casey @ada @leader';
       highlightMentions(host, index);
