@@ -66,7 +66,7 @@ async function main() {
           icons: [...navigation.querySelectorAll('.settings-nav-item')].every(node => node.querySelector('svg.settings-icon')), tooltip: navigation.querySelector('#settings-chat-tab').title,
           head: [head.querySelector('.settings-cat-name').textContent, head.querySelector('.settings-cat-desc').textContent, !!head.querySelector('svg')], subs: document.querySelectorAll('.settings-sub-row').length,
           close: [close.className, close.title, !!close.querySelector('.icon-mask-close')], dataset: [dialog.dataset.section, dialog.dataset.category, dialog.dataset.view] };
-      }), { captions: ['Personal', 'Server', 'Agents'], title: 'Appearance', current: ['settings-appearance-tab'], icons: true, tooltip: 'Chat', head: ['Appearance', 'Theme and the room list preview', true], subs: 0,
+      }), { captions: ['Personal', 'Server', 'Agents'], title: 'Appearance', current: ['settings-appearance-tab'], icons: true, tooltip: 'Chat', head: ['Appearance', 'Theme, Winter mode and the room list preview', true], subs: 0,
         close: ['btn-icon settings-close-btn', 'Close settings', true], dataset: ['general', 'appearance', 'section'] });
       assert.deepEqual(await shown(page), ['general'], 'only the category\'s page shows');
       assert.deepEqual(await blocksShown(page), ['settings-appearance'], 'and of the General page only the Appearance block');
