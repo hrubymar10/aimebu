@@ -1,0 +1,177 @@
+package adapter
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type noteSink struct{ got []string }
+
+func (s *noteSink) Record(_ ConversationKind, text string) { s.got = append(s.got, text) }
+
+func TestGitHasConfigHooks(t *testing.T) {
+	for version, want := range map[string]bool{"git version 2.54.1": true, "git version 2.54.0.windows.1": true, "git version 3.0.0": true, "git version 2.53.9": false, "git version 2.39.5 (Apple Git-154)": false, "": false, "nonsense": false} {
+		if got := gitHasConfigHooks(version); got != want {
+			t.Errorf("%q: %t, want %t", version, got, want)
+		}
+	}
+}
+
+// git runs one git command in dir with env (the process's own environment plus extra), and gives its output and whether it succeeded.
+func gitIn(t *testing.T, dir string, extra []string, args ...string) (string, bool) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t", "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Env = append(cmd.Env, extra...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err == nil
+}
+
+func guardFixture(t *testing.T) (main, worktree string) {
+	t.Helper()
+	if !hostGitHooks().ok() {
+		t.Skip("git older than 2.54: no config-based hooks")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main = filepath.Join(root, "main")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "master"}, {"commit", "-q", "--allow-empty", "-m", "one"}, {"commit", "-q", "--allow-empty", "-m", "two"}, {"worktree", "add", "-q", "-b", "task", filepath.Join(main, ".aimebu", "wt")}} {
+		if out, ok := gitIn(t, main, nil, args...); !ok {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+	return main, filepath.Join(main, ".aimebu", "wt")
+}
+
+func workerSpec(worktree, role string) TurnSpec {
+	return TurnSpec{Agent: AgentSpec{ID: "agt_guard_" + role}, CheckoutPath: worktree, ContextJSON: []byte(`{"you_are":{"id":"agt_1","role":"` + role + `"}}`)}
+}
+
+// A worker's environment refuses checkout, commit and reset in the main checkout (and names the worktree), and lets the same in its own
+// worktree through, branch creation under held/ included.
+func TestCheckoutGuardRefusesTheMainCheckoutForAWorker(t *testing.T) {
+	main, worktree := guardFixture(t)
+	env := CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, "")
+	for _, args := range [][]string{{"checkout", "-q", "-b", "fix/x"}, {"commit", "-q", "--allow-empty", "-m", "x"}, {"reset", "-q", "--soft", "HEAD~1"}, {"checkout", "-q", "--detach"}, {"branch", "stray"}} {
+		out, ok := gitIn(t, main, env, args...)
+		if ok || !strings.Contains(out, "Work in your task worktree: "+worktree) {
+			t.Errorf("git %v in main: ok=%t out=%q", args, ok, out)
+		}
+	}
+	if out, _ := gitIn(t, main, nil, "rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(out) != "master" {
+		t.Fatalf("main moved: %q", out)
+	}
+	for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", "in worktree"}, {"branch", "held/a22-test"}, {"checkout", "-q", "-b", "held/other"}, {"reset", "-q", "--soft", "HEAD~1"}} {
+		if out, ok := gitIn(t, worktree, env, args...); !ok {
+			t.Errorf("git %v in the worktree: %s", args, out)
+		}
+	}
+	// Reading is not refused anywhere.
+	if out, ok := gitIn(t, main, env, "log", "--oneline"); !ok {
+		t.Errorf("git log in main: %s", out)
+	}
+}
+
+// A lead, a person without the variables, and a turn with no agent are not refused; the owner's own hook still runs next to the guard.
+func TestCheckoutGuardExemptsLeadsAndPeopleAndKeepsOwnerHooks(t *testing.T) {
+	main, worktree := guardFixture(t)
+	if env := CheckoutGuardEnv(workerSpec(worktree, "lead"), nil, false, ""); len(env) != 0 {
+		t.Fatalf("lead got %v", env)
+	}
+	if env := CheckoutGuardEnv(TurnSpec{ContextJSON: []byte(`{}`)}, nil, false, ""); len(env) != 0 {
+		t.Fatalf("a probe got %v", env)
+	}
+	if out, ok := gitIn(t, main, nil, "commit", "-q", "--allow-empty", "-m", "a person"); !ok {
+		t.Fatalf("person: %s", out)
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	hook := "#!/bin/sh\necho \"$1\" >> " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(main, ".git", "hooks", "reference-transaction"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := CheckoutGuardEnv(workerSpec(worktree, "worker"), []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.abbrev", "GIT_CONFIG_VALUE_0=9"}, false, "")
+	if out, ok := gitIn(t, worktree, env, "commit", "-q", "--allow-empty", "-m", "w"); !ok {
+		t.Fatalf("worktree commit: %s", out)
+	}
+	if data, _ := os.ReadFile(marker); !strings.Contains(string(data), "committed") {
+		t.Fatalf("the owner's hook did not run: %q", data)
+	}
+	if out, _ := gitIn(t, main, env, "config", "core.abbrev"); strings.TrimSpace(out) != "9" {
+		t.Fatalf("a setting the env already had was lost: %q", out)
+	}
+	if out, ok := gitIn(t, main, env, "commit", "-q", "--allow-empty", "-m", "refused"); ok {
+		t.Fatalf("worker committed in main: %s", out)
+	}
+}
+
+// A Docker launcher is told to forward the variables by name, with the owner's own list kept.
+func TestCheckoutGuardEnvIsForwardedToADockerLauncher(t *testing.T) {
+	guardGitVersions.Store("docker\x00pi-docker-test\x00", guardGit{})
+	spec := workerSpec("/host/wt", "worker")
+	spec.LauncherPath = "/x/pi-docker-test"
+	spec.VisibleCheckoutPath = "/box/wt"
+	env := CheckoutGuardEnv(spec, []string{"HARNESS_DOCKER_FORWARD_ENV=AIMEBU_AGENT_KEY"}, true, "pi-docker-test")
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{"AIMEBU_GUARD_CHECKOUT=/box/wt", "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=hook.aimebu-guard.event", "HARNESS_DOCKER_FORWARD_ENV=AIMEBU_AGENT_KEY,GIT_CONFIG_COUNT,AIMEBU_GUARD_CHECKOUT,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0,GIT_CONFIG_KEY_1,GIT_CONFIG_VALUE_1"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("%s missing from %q", want, joined)
+		}
+	}
+}
+
+// A git too old for config hooks gets no guard, and the agent is told so once.
+func TestCheckoutGuardWithATooOldGitSaysSoOnce(t *testing.T) {
+	guardGitVersions.Store("docker\x00old-docker\x00", guardGit{tooOld: true, reason: "the container's git is git version 2.40.0, older than 2.54"})
+	sink := &noteSink{}
+	spec := workerSpec("/host/wt", "worker")
+	spec.LauncherPath = "/x/old-docker"
+	spec.Agent.ID = "agt_old_git_" + fmt.Sprint(time.Now().UnixNano())
+	spec.ConversationSink = sink
+	for i := 0; i < 2; i++ {
+		if env := CheckoutGuardEnv(spec, []string{"A=1"}, true, "old-docker"); len(env) != 1 {
+			t.Fatalf("env=%v", env)
+		}
+	}
+	if len(sink.got) != 1 || !strings.Contains(sink.got[0], "guard is not active") || !strings.Contains(sink.got[0], "2.40.0") {
+		t.Fatalf("notices=%q", sink.got)
+	}
+}
+
+// An agent may create worktrees from its own checkout (the new worktree's HEAD and branch are written from inside it), commit in them and
+// move branches there, and its git may work in another worktree of the project; only a main checkout that is not its own is refused.
+func TestCheckoutGuardAllowsWorktreeAdd(t *testing.T) {
+	main, worktree := guardFixture(t)
+	env := CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, "")
+	scratch := filepath.Join(filepath.Dir(main), "scratch")
+	for _, args := range [][]string{{"worktree", "add", "-b", "scratch/x", scratch, "HEAD"}, {"worktree", "add", "--detach", scratch + "2", "HEAD"}} {
+		if out, ok := gitIn(t, worktree, env, args...); !ok {
+			t.Fatalf("git %v from the agent's checkout: %s", args, out)
+		}
+	}
+	for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", "in scratch"}, {"checkout", "-q", "-b", "scratch/y"}} {
+		if out, ok := gitIn(t, scratch, env, args...); !ok {
+			t.Fatalf("git %v in a worktree it made: %s", args, out)
+		}
+	}
+	if out, ok := gitIn(t, worktree, env, "worktree", "remove", "--force", scratch+"2"); !ok {
+		t.Fatalf("worktree remove: %s", out)
+	}
+	// The main checkout stays refused, also with its own worktrees around.
+	if out, ok := gitIn(t, main, env, "checkout", "-q", "-b", "fix/x"); ok || !strings.Contains(out, "Work in your task worktree: "+worktree) {
+		t.Fatalf("main: ok=%t out=%q", ok, out)
+	}
+	if out, ok := gitIn(t, main, env, "worktree", "add", "-b", "via-main", filepath.Join(filepath.Dir(main), "m")); ok {
+		t.Fatalf("worktree add run in the main checkout was allowed: %s", out)
+	}
+}

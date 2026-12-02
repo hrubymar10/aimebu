@@ -270,6 +270,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		cmd.Env = append(adapter.LauncherEnv(childEnv(providerEnv), launcherRefs(spec.LauncherEnvRefs, nil)), protected...)
 	}
 	cmd.Env = adapter.QuietEnv(cmd.Env, docker)
+	cmd.Env = adapter.CheckoutGuardEnv(spec, cmd.Env, docker, command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

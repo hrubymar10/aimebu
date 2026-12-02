@@ -155,6 +155,9 @@ func TestDockerTurnForwardsItsConfigurationByNameAndKeepsItOutOfArgv(t *testing.
 				names += ",VIBE_MCP_SERVERS,AIMEBU_AGENT_KEY"
 			}
 			names += ",PYTHONUNBUFFERED,MISTRAL_API_KEY,ACME_API_KEY"
+			if tc.mcp { // a normal turn also carries the main-checkout guard's names (a diagnostic turn has none)
+				names += ",GIT_CONFIG_COUNT,AIMEBU_GUARD_CHECKOUT,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0,GIT_CONFIG_KEY_1,GIT_CONFIG_VALUE_1"
+			}
 			for _, want := range []string{"HARNESS_DOCKER_FORWARD_ENV=" + names + "\n", "VIBE_LAUNCH_FLAGS=\n", "VIBE_HOME=" + filepath.Join(privateHome, "home") + "\n",
 				"VIBE_SESSION_LOGGING__SAVE_DIR=" + filepath.Join(privateHome, "sessions") + "\n", "VIBE_ACTIVE_MODEL=mistral-medium-3.5\n",
 				"MISTRAL_API_KEY=mk-from-the-host", "ACME_API_KEY=acme-from-the-providers-table", "DOCKER_HOST=unix:///the/docker.sock", "PYTHONUNBUFFERED=1\n"} {

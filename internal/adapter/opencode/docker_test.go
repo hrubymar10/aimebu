@@ -152,10 +152,14 @@ func TestDockerTurnForwardsItsConfigurationByNameAndKeepsItOutOfArgv(t *testing.
 				t.Fatalf("configuration and keys must not travel in argv:\n%s", argv)
 			}
 			child := strings.Split(got, "PROMPT:")[0]
+			names := "XDG_CONFIG_HOME,OPENCODE_DB,OPENCODE_CONFIG_CONTENT,OPENCODE_DISABLE_AUTOUPDATE,OPENCODE_DISABLE_PROJECT_CONFIG,OPENCODE_DISABLE_CLAUDE_CODE,OLLAMA_API_KEY"
+			if tc.name != "diagnostic turn" { // a normal turn also carries the main-checkout guard's names
+				names += ",GIT_CONFIG_COUNT,AIMEBU_GUARD_CHECKOUT,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0,GIT_CONFIG_KEY_1,GIT_CONFIG_VALUE_1"
+			}
 			for _, want := range []string{"OPENCODE_LAUNCH_FLAGS=\n", "XDG_CONFIG_HOME=" + tc.state + "/config\n", "OPENCODE_DB=" + tc.state + "/opencode.db\n",
 				"OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_DISABLE_CLAUDE_CODE=1", "OLLAMA_API_KEY=ollama-key-from-the-host",
 				"DOCKER_HOST=unix:///the/docker.sock",
-				"HARNESS_DOCKER_FORWARD_ENV=XDG_CONFIG_HOME,OPENCODE_DB,OPENCODE_CONFIG_CONTENT,OPENCODE_DISABLE_AUTOUPDATE,OPENCODE_DISABLE_PROJECT_CONFIG,OPENCODE_DISABLE_CLAUDE_CODE,OLLAMA_API_KEY\n"} {
+				"HARNESS_DOCKER_FORWARD_ENV=" + names + "\n"} {
 				if !strings.Contains(child, want) {
 					t.Fatalf("missing %q:\n%s", want, child)
 				}

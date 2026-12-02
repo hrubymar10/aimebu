@@ -164,8 +164,10 @@ func TestDockerForwardListKeepsTheOwnerNamesAndTheKey(t *testing.T) {
 			if key != 1 || len(lists) != 1 {
 				t.Fatalf("the turn needs the key once and exactly one forwarding list, got key %d and lists %q", key, lists)
 			}
-			if lists[0] != tc.want {
-				t.Fatalf("the forwarding list = %q, want %q", lists[0], tc.want)
+			// The main-checkout guard's names come last (internal/adapter/checkoutguard.go).
+			const guardNames = ",GIT_CONFIG_COUNT,AIMEBU_GUARD_CHECKOUT,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0,GIT_CONFIG_KEY_1,GIT_CONFIG_VALUE_1"
+			if !strings.HasSuffix(lists[0], guardNames) || strings.TrimSuffix(lists[0], guardNames) != tc.want {
+				t.Fatalf("the forwarding list = %q, want %q plus the guard's names", lists[0], tc.want)
 			}
 			if strings.Contains(lists[0], "aak_secret") {
 				t.Fatalf("the key's value is in the forwarding list: %q", lists[0])

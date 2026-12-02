@@ -287,6 +287,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		}
 	}
 	cmd.Env = adapter.QuietEnv(cmd.Env, a.variant() == "docker")
+	cmd.Env = adapter.CheckoutGuardEnv(spec, cmd.Env, a.variant() == "docker", command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
