@@ -21,6 +21,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 // The live otel matrix drives the installed Codex binary (and, for the Docker
@@ -324,7 +325,7 @@ func TestLiveOtelWarmNativeRetireFlushes(t *testing.T) {
 	}
 	launcher := filepath.Join(t.TempDir(), "codex-live-launcher")
 	script := "#!/bin/sh\nexec " + bin + " \"$@\"\n"
-	if err := os.WriteFile(launcher, []byte(script), 0700); err != nil {
+	if err := testenv.WriteExecutable(launcher, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	a := &Adapter{Command: launcher, Variant: "native", AllowNative: true, AuthPath: filepath.Join(home, "auth.json"), RuntimeRoot: t.TempDir()}
