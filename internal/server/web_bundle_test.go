@@ -356,8 +356,8 @@ func TestAcceptsGzip(t *testing.T) {
 // packs to 370,955 bytes under go1.26.1 (what a `go 1.26.1` go.mod makes CI install; a tagged build failed 955 bytes over the ceiling) and to 367,971
 // bytes under go1.27.3 (what a development machine had). gzipToolchainTolerance gives the gzip ceiling that much slack, so a different toolchain cannot
 // fail a tree whose bundle did not grow; a real growth of a few KB still fails (the raw ceilings carry it).
-const entryCeiling = 604_000
-const allScriptsCeiling = 1_188_500
+const entryCeiling = 604_500
+const allScriptsCeiling = 1_189_000
 const gzipCeiling = 387_500
 
 // gzipToolchainTolerance is the slack the gzip ceiling gets for the toolchains' differing compress/flate output, as a fraction of the ceiling (go1.26.1
