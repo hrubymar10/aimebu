@@ -1,4 +1,4 @@
-# The Apple app (iOS, iPadOS, macOS)
+# The Apple app (aimebu-app: aimebu-app-ios and aimebu-app-mac)
 
 `xcode/aimebu.xcodeproj` is a small native shell around the web UI: one SwiftUI multi-platform target (iPhone, iPad, native macOS; not
 Catalyst), bundle ID `cz.hrubymar10.aimebu`, iOS 17+ and macOS 14+. It shows the server's own page in a `WKWebView`, adds local
@@ -82,6 +82,29 @@ only). It is separate from the server's [telemetry](telemetry.md) and has its ow
 - The decisions are pure and tested without the SDK: `xcode/Shared/SentryPolicy.swift` (`SentryGate`, `SentryConsent`,
   `ServerAddressScrub`; tests in `xcode/aimebuTests/SentryPolicyTests.swift`, which use the unresolvable DSN
   `https://key@localhost.invalid/1`). `xcode/aimebu/Native/SentryReporter.swift` is the only file that touches the SDK.
+
+## Building and releasing aimebu-app-mac
+
+`make app-build` (a Mac with Xcode 16 or later) builds aimebu-app-mac from the current checkout, Release configuration, into
+`dist/apple/aimebu-app-mac-<version>.zip` plus `aimebu-app-mac-<version>.zip.sha256` (`scripts/app-build.sh`).
+
+- **Ad-hoc signed, not notarized.** There is no Developer ID, no `notarytool`, no stapling and no export options plist. macOS Gatekeeper
+  therefore quarantines a downloaded copy: unzip it, then **right-click `aimebu.app` and choose Open** (once), or run
+  `xattr -d com.apple.quarantine aimebu.app`.
+- The zip is made with `ditto -c -k --keepParent`, so it extracts to a plain `aimebu.app`; the script refuses a zip that holds
+  anything else.
+- **Version:** from `git describe --tags`, written to the Info.plist key `AimebuVersion` through the build setting `AIMEBU_APP_VERSION`.
+  An untagged checkout says `v2.0.0-alpha.21+2.gabc1234` (SemVer build metadata, plus `.dirty` for uncommitted tracked changes), which
+  the update check still compares as `alpha.21`. `make app-build VERSION=v2.0.0-alpha.22` builds that tag from a temporary git worktree,
+  which is removed on success and on failure.
+- **Sentry DSN:** the project default, or `AIMEBU_APP_SENTRY_DSN=<dsn> make app-build`; `off` or an empty value builds with no DSN
+  (see Crash reports above).
+- `make app-release VERSION=v2.0.0-alpha.22` is `app-build` of that tag, then `gh release upload` of the zip and the `.sha256` to the
+  release of that tag in `hrubymar10/aimebu`. It never passes `--clobber`: it fails before building when the release does not exist or
+  already has either asset.
+- `make test-app-build` (part of `make test-full`, no Xcode needed) runs the script against stubbed `xcodebuild`, `ditto` and `gh`:
+  version derivation, the DSN override, the temporary worktree, the zip layout and the `app-release` refusals. Only a Mac proves the
+  build itself.
 
 ## Shortcuts
 

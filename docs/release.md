@@ -1,5 +1,13 @@
 # Releasing aimebu 2.0.0
 
+## aimebu-app-mac
+
+The macOS app is not part of the tag workflow: it needs Xcode, so it is built on a Mac after the tag exists. With the release already
+created (the tag workflow creates it), run `make app-release VERSION=<tag>`: it builds that tag ad-hoc signed, not notarized, and uploads
+`aimebu-app-mac-<tag>.zip` and its `.sha256` to the release without replacing an existing asset. The running app's update check reads
+the same releases list ([Apple app](apple.md#building-and-releasing-aimebu-app-mac)). Release notes should tell users to open it with
+Gatekeeper's right-click Open, or `xattr -d com.apple.quarantine aimebu.app`.
+
 ## Homebrew releases
 
 The public install path is `brew tap hrubymar10/tap`,

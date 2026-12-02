@@ -1,4 +1,4 @@
-.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web e2e gate dev
+.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web e2e gate dev app-build app-release test-app-build
 
 # A bare `make` runs the Go tests, as it did before the progress runner.
 .DEFAULT_GOAL := test
@@ -73,7 +73,18 @@ test-full: ## Run every test in CI, under one exclusive lock
 		scripts/test-lock.sh --exclusive make test-full-locked; \
 	fi
 
-test-full-locked: fmt-check vet test-race test-web test-full-wiring test-upgrade e2e test-release-scratch
+test-full-locked: fmt-check vet test-race test-web test-full-wiring test-app-build test-upgrade e2e test-release-scratch
+
+test-app-build: ## Check scripts/app-build.sh against stubbed xcodebuild, ditto and gh (no Xcode needed)
+	@bash scripts/test-app-build.sh
+
+# aimebu-app-mac, ad-hoc signed and not notarized, on a Mac with Xcode (docs/apple.md). VERSION=vX.Y.Z builds that tag from a temporary
+# worktree; AIMEBU_APP_SENTRY_DSN=<dsn>|off overrides the Sentry DSN.
+app-build: ## Build aimebu-app-mac into dist/apple/aimebu-app-mac-<version>.zip (+ .sha256), ad-hoc signed
+	@bash scripts/app-build.sh
+
+app-release: ## app-build of VERSION=vX.Y.Z, then gh release upload of the zip and .sha256 (never --clobber)
+	@bash scripts/app-build.sh --release
 
 test-full-wiring: ## Check suite wiring and prerequisite failures without servers
 	@sh scripts/test-full-wiring.sh

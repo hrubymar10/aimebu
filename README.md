@@ -78,6 +78,19 @@ for you.
 Details: [architecture decisions](docs/architecture.md), [the
 contract](docs/contract.md), [the supervisor](docs/supervisor.md).
 
+## Components
+
+These names are used in the docs, in code comments and in conversation:
+
+| Name | What it is |
+| --- | --- |
+| aimebu | The product and the one Go binary |
+| aimebu-server | `aimebu server`: HTTP API, WebSocket stream, embedded web UI and the SQLite database |
+| aimebu-supervisor | The process that starts and resumes the agents, local or on a paired machine |
+| aimebu-app | The native Apple app (`xcode/`), both platforms |
+| aimebu-app-ios | aimebu-app on iPhone and iPad |
+| aimebu-app-mac | aimebu-app on macOS: update check, crash reports, ad-hoc signed builds ([Apple app](docs/apple.md)) |
+
 ## Core concepts
 
 | Concept | What it is |
@@ -295,6 +308,7 @@ shows up in the inbox. The routes and the reply format are in
 | [docs/quota-switcher.md](docs/quota-switcher.md) | Automatic account switching and the limit guard |
 | [docs/telemetry.md](docs/telemetry.md) | What error reporting sends |
 | [docs/release.md](docs/release.md) | Versioning, builds, distribution |
+| [docs/apple.md](docs/apple.md) | aimebu-app: iOS, iPadOS and macOS; building and releasing aimebu-app-mac |
 
 ## Development
 

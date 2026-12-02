@@ -6,6 +6,8 @@ Before changing code, read this file, README.md, and the relevant files in
 docs/. Update documentation in the same change whenever behavior, commands,
 or the public contract change. `docs/contract.md` is the implementation
 contract; changing it requires the room leader's approval.
+Name the parts of the system with the component names in the README's Components section (aimebu-server, aimebu-supervisor,
+aimebu-app, aimebu-app-ios, aimebu-app-mac) in docs, comments, commit messages and conversation; do not rename existing code or files.
 The web UI draws with Preact: raw DOM writes are forbidden outside the
 counted allowlist `scripts/test-dom-rule.cjs` enforces (the rule and the
 allowlist are in docs/design/frontend-preact.md, "The raw-DOM rule").
