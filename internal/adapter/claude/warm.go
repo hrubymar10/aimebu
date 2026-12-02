@@ -304,6 +304,7 @@ func (w *warmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 	stray := w.stray
 	w.stray = strayOutput{}
 	w.mu.Unlock()
+	t.flushEnvNotes()
 	if detail := stray.detail(); detail != "" {
 		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: "between_turns", Detail: detail})
 	}

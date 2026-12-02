@@ -273,7 +273,30 @@ home nor maps the dir, an empty reference) the flag decides, and one line says
 why: `claude: not checking the transcript of session <id>: <reason>; keeping
 started=<flag>`. A read error and a fork also keep the flag's behaviour (an error is logged).
 It never uses ambiguous
-continue-last-session flags. The input prompt is one JSON object containing
+continue-last-session flags.
+
+**Session-env guard (E2BIG).** Claude keeps each session's shell environment in
+`<config dir>/session-env/<session id>/*.sh` and sources those files into every shell it
+starts. They can grow until a shell's command line outgrows the OS limit on one argument
+and the session can start no shell
+(`Could not start /bin/zsh: ... exceed the OS exec argument limit (E2BIG)`). Before it
+launches a turn that continues a session (native, and the Docker variant, which uses the
+host's own config dir), the adapter looks at that session's `*.sh` files. A file of 64 KB or
+less is never touched. A larger file whose every non-empty line is exactly one assignment, `export NAME=value`
+or `NAME=value`, is rewritten so each name appears once, with its last value, in the order of the last occurrences: sourcing the
+result gives the same environment as the original. A value is plain characters, single-quoted strings and double-quoted strings
+without `$`, backtick or backslash; unquoted whitespace and shell operators (`; & | ( ) < > { } # \`) make the line a command, a
+list or several bindings, and so the whole file not plain. The rewrite is a
+temporary file plus a rename with the old mode, skipped when the file changed after it was read (a line Claude appends between that
+check and the rename is still lost: a small window, before the launch). Any other file over 64 KB is left as it is:
+one log line, and the agent's conversation log and activity get one notice naming the file
+and its size. When a tool result reports E2BIG, they carry one notice per session naming the
+cause and saying that restarting the agent applies the fix.
+
+Troubleshooting: a Claude agent whose every shell command fails with E2BIG has an
+oversized session-env file; restart the agent (the shrink runs at its next launch). A notice that names a file aimebu would not rewrite means removing that file by hand first.
+
+The input prompt is one JSON object containing
 the turn ID, notes, context, and allowed tools.
 The Claude schema spells out `ask:{kind,text,options,free_text}` for inbox
 questions. Its prompt tells a lead to continue after `create_room` and target

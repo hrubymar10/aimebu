@@ -12,6 +12,7 @@ import (
 // its input, each tool result, and an error result. The CLI's repeat of this turn's own input (a live process only) is not written: the
 // supervisor has already recorded what the agent was asked.
 func (t *turn) transcribe(event harness.ClaudeEvent) {
+	t.noteE2BIG(event)
 	if !t.conv.Active() {
 		return
 	}

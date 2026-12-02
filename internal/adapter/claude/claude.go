@@ -210,6 +210,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	input := l.input
 	go func() { _, _ = stdin.Write(input); _ = stdin.Close() }()
 	t := &turn{id: spec.TurnID, cmd: cmd, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, forkOf: forkOf(spec), events: make(chan adapter.Event, 32), done: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), conv: adapter.ConversationFor(spec)}
+	t.flushEnvNotes()
 	go t.run(stdout, stderr)
 	return t, nil
 }
@@ -287,6 +288,9 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 	}
 	env := adapter.LauncherEnv(childEnv(), spec.LauncherEnvRefs)
 	cwd := cmp.Or(spec.LaunchPath, spec.CheckoutPath)
+	if spec.NativeSessionStarted {
+		queueEnvNotes(spec.NativeSessionHandle, dedupeSessionEnv(sessionEnvDir(spec, a.variant() == "docker", env), spec.NativeSessionHandle))
+	}
 	resume := a.resumeOrFresh(spec, env, cwd)
 	sessionStart := len(args)
 	if resume {
