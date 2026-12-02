@@ -27,6 +27,10 @@ stops working, fix this file in the same commit as the change that broke it.
   `make e2e` builds a scratch server with the host Go toolchain and runs the
   browser checks in a pinned Playwright image with `playwright@1.65.1` installed
   into a local Docker layer; it needs no host Node, browser or `node_modules`.
+  For a focused repeat, set `AIMEBU_E2E_BROWSER=firefox` and
+  `AIMEBU_E2E_SPEC=01-signin.cjs` on `make e2e`. An e2e failure prints the
+  page's API request sequence and the visible shell state alongside console
+  errors, so a timed-out sign-in can be distinguished from delayed startup.
 - **Chromium and `puppeteer-core`**, for `make test-ui`, the audit scripts,
   and icon builds. Install `puppeteer-core` globally
   (`npm install -g puppeteer-core`);

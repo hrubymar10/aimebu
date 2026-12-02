@@ -36,9 +36,12 @@ async function seed() {
 
 async function main() {
   const fixture = await seed();
-  const specs = fs.readdirSync(path.join(__dirname, 'specs')).filter(name => name.endsWith('.cjs')).sort().map(name => ({ file: name, ...require(path.join(__dirname, 'specs', name)) }));
+  const specs = fs.readdirSync(path.join(__dirname, 'specs')).filter(name => name.endsWith('.cjs') && (!process.env.AIMEBU_E2E_SPEC || name === process.env.AIMEBU_E2E_SPEC)).sort().map(name => ({ file: name, ...require(path.join(__dirname, 'specs', name)) }));
+  assert.ok(specs.length, `unknown e2e spec: ${process.env.AIMEBU_E2E_SPEC}`);
+  assert.ok(!process.env.AIMEBU_E2E_BROWSER || ['chromium', 'firefox', 'webkit'].includes(process.env.AIMEBU_E2E_BROWSER), `unknown e2e browser: ${process.env.AIMEBU_E2E_BROWSER}`);
   let failed = 0;
   for (const [browserName, browserType] of Object.entries({ chromium, firefox, webkit })) {
+    if (process.env.AIMEBU_E2E_BROWSER && browserName !== process.env.AIMEBU_E2E_BROWSER) continue;
     const browser = await browserType.launch({ headless: true, args: browserName === 'chromium' ? ['--no-sandbox', '--disable-dev-shm-usage'] : [] });
     try {
       for (const spec of specs) {
@@ -65,9 +68,13 @@ async function main() {
         await page.route('**/api/projects/*/team-flow/migration', route =>
           route.fulfill({ status: 200, contentType: 'application/json', body: '{"migration":null}' }));
         const errors = [];
+        const network = [];
         page.on('pageerror', error => errors.push(error.message));
         page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
         page.on('response', response => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`); });
+        page.on('request', request => { if (request.url().includes('/api/')) network.push(`${request.method()} ${new URL(request.url()).pathname}`); });
+        page.on('response', response => { if (response.url().includes('/api/')) network.push(`${response.status()} ${new URL(response.url()).pathname}`); });
+        page.on('requestfailed', request => network.push(`FAILED ${request.method()} ${new URL(request.url()).pathname}: ${request.failure()?.errorText}`));
         try {
           const url = `${base}/?mock_usages=1&mock_project_settings=1${spec.room ? `#${fixture[spec.room].id}` : ''}`;
           await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -86,7 +93,8 @@ async function main() {
           console.log(`${browserName} ${spec.file}: ok (${Date.now() - started} ms)`);
         } catch (error) {
           failed++;
-          console.error(`${browserName} ${spec.file}: FAIL (${Date.now() - started} ms)\n${error.stack || error}\nconsole: ${errors.join(' | ')}`);
+          const dom = await page.evaluate(() => ({ login: document.querySelector('#login-view')?.outerHTML.slice(0, 2000), app: document.querySelector('#app-view')?.outerHTML.slice(0, 300), boot: document.querySelector('#boot-view')?.outerHTML.slice(0, 300), welcome: document.querySelector('#welcome-view')?.outerHTML.slice(0, 500), dialogs: [...document.querySelectorAll('dialog[open]')].map(node => node.outerHTML.slice(0, 300)) })).catch(failure => ({ error: failure.message }));
+          console.error(`${browserName} ${spec.file}: FAIL (${Date.now() - started} ms)\n${error.stack || error}\nconsole: ${errors.join(' | ')}\nnetwork: ${network.join(' | ')}\ndom: ${JSON.stringify(dom)}`);
         } finally { await context.close(); }
       }
     } finally { await browser.close(); }

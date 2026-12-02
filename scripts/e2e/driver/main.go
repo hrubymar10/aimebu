@@ -75,6 +75,8 @@ func run() error {
 		"-e", "AIMEBU_E2E_BASE_URL=http://host.docker.internal:" + port,
 		"-e", "AIMEBU_E2E_PROBE_URL=http://host.docker.internal:" + fmt.Sprint(probe.Addr().(*net.TCPAddr).Port),
 		"-e", "AIMEBU_E2E_PROJECT_FOLDER=" + project,
+		"-e", "AIMEBU_E2E_BROWSER=" + os.Getenv("AIMEBU_E2E_BROWSER"),
+		"-e", "AIMEBU_E2E_SPEC=" + os.Getenv("AIMEBU_E2E_SPEC"),
 		browserImage}
 	args = append(args, browserCommand()...)
 	browserContext, stopBrowser := context.WithCancel(context.Background())
