@@ -311,64 +311,87 @@ func TestWarmDockerCarriesHostOtel(t *testing.T) {
 // OTEL_EXPORTER_OTLP_HEADERS variable: never in the argument list, which ps
 // shows to every local user.
 func TestOtelColdDockerLaunchCarriesHostTable(t *testing.T) {
-	root := t.TempDir()
-	home := filepath.Join(root, "codexhome")
-	if err := os.MkdirAll(home, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[otel]\nlog_user_prompt = false\n\n[otel.trace_exporter.otlp-http]\nendpoint = 'http://127.0.0.1:4318'\nprotocol = 'binary'\nheaders = { "+liveSecretHeader+" = '"+liveSecretValue+"' }\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	config := &adapter.AgentToolsAccess{AgentID: "agt_test", ServerURL: "http://127.0.0.1:9897", Key: "aak_secret", Command: "/usr/bin/aimebu"}
-	path := filepath.Join(root, "codex-docker")
-	argsPath, envPath := filepath.Join(root, "args"), filepath.Join(root, "env")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$AIMEBU_AGENT_KEY\" \"$HARNESS_DOCKER_FORWARD_ENV\" \"OTEL_EXPORTER_OTLP_TRACES_HEADERS=$OTEL_EXPORTER_OTLP_TRACES_HEADERS\" > " + envPath + "\nprintf '%s\\n' \"$CODEX_LAUNCH_FLAGS\" \"$@\" > " + argsPath + "\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}' '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"{\\\"messages\\\":[]}\"}}' '{\"type\":\"turn.completed\"}'\n"
-	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	a := &Adapter{Command: path, Variant: "docker"}
-	spec := adapter.TurnSpec{TurnID: "otel-docker", Agent: adapter.AgentSpec{ID: "agt_test", Tool: "codex", Variant: "docker", Model: "gpt-6-sol"}, CheckoutPath: root, VisibleCheckoutPath: "/workspace/project", Mode: adapter.ModeNormal, AgentTools: config, LauncherCodexHome: home, NotesJSON: json.RawMessage(`[]`)}
-	turn, err := a.Start(context.Background(), spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range turn.Events() {
-	}
-	if _, err := turn.Wait(); err != nil {
-		t.Fatalf("turn wait: %v", err)
-	}
-	args, err := os.ReadFile(argsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	joined := string(args)
-	for _, want := range []string{
-		`otel.trace_exporter.otlp-http.endpoint="http://host.docker.internal:4318"`,
-		`otel.trace_exporter.otlp-http.protocol="binary"`,
-		"otel.log_user_prompt=false",
+	for _, tc := range []struct {
+		name          string
+		mode          adapter.Mode
+		agentTools    bool
+		wantKeyEnv    bool
+		wantMCPServer bool
+	}{
+		{name: "normal", mode: adapter.ModeNormal, agentTools: true, wantKeyEnv: true, wantMCPServer: true},
+		// A correction turn is read-only, but its telemetry is the person's
+		// all the same: the collector sees every turn kind (docs/adapter.md).
+		{name: "correction", mode: adapter.ModeCorrection, agentTools: false, wantKeyEnv: false, wantMCPServer: false},
 	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("missing %q in %q", want, joined)
-		}
-	}
-	// Each otel override must be preceded by -c in the assembled launch
-	// arguments (the assembly Adapter.Start builds, not a test-side copy).
-	for _, override := range []string{`otel.trace_exporter.otlp-http.endpoint="http://host.docker.internal:4318"`, `otel.trace_exporter.otlp-http.protocol="binary"`, "otel.log_user_prompt=false"} {
-		if !strings.Contains(joined, "\n-c\n"+override+"\n") && !strings.HasPrefix(joined, "-c\n"+override+"\n") {
-			t.Fatalf("override %q is not preceded by -c in %q", override, joined)
-		}
-	}
-	if strings.Contains(joined, liveSecretValue) {
-		t.Fatalf("the otel header value is in the argument list, which ps shows to every local user: %q", joined)
-	}
-	env, err := os.ReadFile(envPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(env), "OTEL_EXPORTER_OTLP_TRACES_HEADERS="+liveSecretHeader+"="+liveSecretValue) {
-		t.Fatalf("the otel headers must travel in the trace signal's variable: %q", env)
-	}
-	if !strings.Contains(string(env), "AIMEBU_AGENT_KEY") {
-		t.Fatalf("the agent key must be forwarded by name: %q", env)
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "codexhome")
+			if err := os.MkdirAll(home, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[otel]\nlog_user_prompt = false\n\n[otel.trace_exporter.otlp-http]\nendpoint = 'http://127.0.0.1:4318'\nprotocol = 'binary'\nheaders = { "+liveSecretHeader+" = '"+liveSecretValue+"' }\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var config *adapter.AgentToolsAccess
+			if tc.agentTools {
+				config = &adapter.AgentToolsAccess{AgentID: "agt_test", ServerURL: "http://127.0.0.1:9897", Key: "aak_secret", Command: "/usr/bin/aimebu"}
+			}
+			path := filepath.Join(root, "codex-docker")
+			argsPath, envPath := filepath.Join(root, "args"), filepath.Join(root, "env")
+			script := "#!/bin/sh\nprintf '%s\\n' \"$AIMEBU_AGENT_KEY\" \"$HARNESS_DOCKER_FORWARD_ENV\" \"OTEL_EXPORTER_OTLP_TRACES_HEADERS=$OTEL_EXPORTER_OTLP_TRACES_HEADERS\" > " + envPath + "\nprintf '%s\\n' \"$CODEX_LAUNCH_FLAGS\" \"$@\" > " + argsPath + "\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}' '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"{\\\"messages\\\":[]}\"}}' '{\"type\":\"turn.completed\"}'\n"
+			if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			a := &Adapter{Command: path, Variant: "docker"}
+			spec := adapter.TurnSpec{TurnID: "otel-docker", Agent: adapter.AgentSpec{ID: "agt_test", Tool: "codex", Variant: "docker", Model: "gpt-6-sol"}, CheckoutPath: root, VisibleCheckoutPath: "/workspace/project", Mode: tc.mode, AgentTools: config, LauncherCodexHome: home, NotesJSON: json.RawMessage(`[]`)}
+			turn, err := a.Start(context.Background(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range turn.Events() {
+			}
+			if _, err := turn.Wait(); err != nil {
+				t.Fatalf("turn wait: %v", err)
+			}
+			args, err := os.ReadFile(argsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined := string(args)
+			for _, want := range []string{
+				`otel.trace_exporter.otlp-http.endpoint="http://host.docker.internal:4318"`,
+				`otel.trace_exporter.otlp-http.protocol="binary"`,
+				"otel.log_user_prompt=false",
+			} {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("missing %q in %q", want, joined)
+				}
+			}
+			// Each otel override must be preceded by -c in the assembled launch
+			// arguments (the assembly Adapter.Start builds, not a test-side copy).
+			for _, override := range []string{"otel.trace_exporter.otlp-http.endpoint=\"http://host.docker.internal:4318\"", "otel.trace_exporter.otlp-http.protocol=\"binary\"", "otel.log_user_prompt=false"} {
+				if !strings.Contains(joined, "\n-c\n"+override+"\n") && !strings.HasPrefix(joined, "-c\n"+override+"\n") {
+					t.Fatalf("override %q is not preceded by -c in %q", override, joined)
+				}
+			}
+			if strings.Contains(joined, liveSecretValue) {
+				t.Fatalf("the otel header value is in the argument list, which ps shows to every local user: %q", joined)
+			}
+			// The read-only modes get no MCP wiring of their own; only the mode
+			// decides that, never the otel carry.
+			if tc.wantMCPServer != strings.Contains(joined, "mcp_servers.aimebu_docker=") {
+				t.Fatalf("mcp_servers.aimebu_docker presence %t does not match the mode %s: %q", tc.wantMCPServer, tc.mode, joined)
+			}
+			env, err := os.ReadFile(envPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(env), "OTEL_EXPORTER_OTLP_TRACES_HEADERS="+liveSecretHeader+"="+liveSecretValue) {
+				t.Fatalf("the otel headers must travel in the trace signal's variable: %q", env)
+			}
+			if tc.wantKeyEnv != strings.Contains(string(env), "AIMEBU_AGENT_KEY") {
+				t.Fatalf("AIMEBU_AGENT_KEY presence %t does not match the mode %s: %q", tc.wantKeyEnv, tc.mode, env)
+			}
+		})
 	}
 }

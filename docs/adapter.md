@@ -661,7 +661,8 @@ output settings, and the `analytics` telemetry setting are checked
 explicitly. A host `otel` table is carried, not refused, so the person's
 collector sees every turn kind's telemetry: a native turn (cold and warm
 alike) runs with a private `CODEX_HOME` whose generated config.toml carries a
-copy of the host `[otel]` table; a cold Docker turn runs
+copy of the host `[otel]` table; a cold Docker turn (in every mode,
+correction and diagnostic turns included) runs
 `--ignore-user-config`, so the adapter rebuilds the table as `-c otel.*`
 overrides with loopback endpoints rewritten to `host.docker.internal` (the way
 an MCP server address is rewritten for a container) and header values in the

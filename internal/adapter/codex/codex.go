@@ -155,12 +155,17 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 				args = append(args, "-c", override)
 			}
 		}
-		// The person's own telemetry: --ignore-user-config would drop it, so
-		// the [otel] table is rebuilt as overrides, with loopback endpoints
-		// rewritten to the address the container reaches the host on and the
-		// header values in an environment variable instead of the argument
-		// list. A table that cannot be carried whole is carried not at all:
-		// a partial one could point telemetry at the wrong place.
+		args = append(args, "-c", `mcp_servers.aimebu={command="true",enabled=false}`, "-c", config)
+	}
+	// The person's own telemetry, in every mode: --ignore-user-config would
+	// drop it, so the [otel] table is rebuilt as overrides, with loopback
+	// endpoints rewritten to the address the container reaches the host on and
+	// the header values in an environment variable instead of the argument
+	// list. A correction or diagnostic turn carries the table too: the
+	// collector sees every turn kind (docs/adapter.md, "A host `otel` table is
+	// carried"). A table that cannot be carried whole is carried not at all:
+	// a partial one could point telemetry at the wrong place.
+	if a.variant() == "docker" {
 		if table, ok := a.otelForTurn(spec); ok {
 			otelArgs, otelHeaders, err := otelDockerCodexArgs(table)
 			if err != nil {
@@ -175,7 +180,6 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 				sort.Strings(forwardNames)
 			}
 		}
-		args = append(args, "-c", `mcp_servers.aimebu={command="true",enabled=false}`, "-c", config)
 	}
 	if spec.Mode == adapter.ModeNormal {
 		args = append(args, "-c", "compact_prompt="+strconv.Quote(prompt.CompactInstructions))

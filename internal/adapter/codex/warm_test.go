@@ -136,11 +136,18 @@ func TestCodexWarmHelper(t *testing.T) {
 		switch frame.Method {
 		case "initialize":
 			home := os.Getenv("CODEX_HOME")
-			if mode == "bad-home" {
+			if mode == "bad-home" || mode == "bad-home-hold" {
 				home = "/wrong/home"
 			}
 			_ = writer.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"codexHome": home}})
 		case "model/list":
+			if mode == "effort-preference-skip" {
+				// The launch with an effort preference must never round-trip
+				// model/list: an error here fails StartWarm, so the test sees
+				// the regression instead of a silent extra call.
+				_ = writer.Encode(map[string]any{"id": frame.ID, "error": map[string]any{"code": -1, "message": "model/list must be skipped when the agent has an effort preference"}})
+				continue
+			}
 			_ = writer.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"data": []map[string]string{{"id": "gpt-6-sol", "defaultReasoningEffort": "medium"}, {"id": "gpt-6.1-sol", "defaultReasoningEffort": "low"}}, "nextCursor": nil}})
 		case "thread/start", "thread/resume":
 			if mode == "require-defaults" {
@@ -157,7 +164,7 @@ func TestCodexWarmHelper(t *testing.T) {
 			}
 			_ = writer.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"thread": map[string]string{"id": id}}})
 		case "turn/start":
-			if mode == "require-effort-preference" {
+			if mode == "require-effort-preference" || mode == "effort-preference-skip" {
 				var params map[string]any
 				_ = json.Unmarshal(frame.Params, &params)
 				if params["effort"] != "high" {
@@ -205,6 +212,13 @@ func TestCodexWarmHelper(t *testing.T) {
 				sendSuccess()
 			}
 		}
+	}
+	if mode == "bad-home-hold" {
+		// Hold past every grace after the handshake fails: the launch's close
+		// must signal the process, not wait for an exit that never comes, so
+		// the failure path's duration stays the caller's grace plus the term
+		// grace, never the otel flush grace.
+		time.Sleep(2 * time.Minute)
 	}
 }
 
@@ -566,5 +580,54 @@ func TestWarmTurnStartCarriesTheAgentEffortPreference(t *testing.T) {
 	spec.Agent.Effort = strPtr("max")
 	if _, err := w.Run(spec); err == nil || !strings.Contains(err.Error(), `codex does not support reasoning effort "max"`) {
 		t.Fatalf("refusal = %v", err)
+	}
+}
+
+// The launch skips the model/list default-effort round-trip when the agent has
+// an effort preference: the preference wins on every turn/start anyway
+// (warm_turn.go), so the lookup is a round-trip the launch never needs, and a
+// model the installed Codex cannot describe offline still warms.
+func TestWarmLaunchSkipsModelListWhenTheAgentHasAnEffortPreference(t *testing.T) {
+	a, spec := warmSpec(t, warmHelperScript(t, "effort-preference-skip"))
+	spec.Agent.Effort = strPtr("high")
+	w, err := a.StartWarm(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("a launch with an effort preference must not round-trip model/list: %v", err)
+	}
+	defer w.Close(2 * time.Second)
+	warm, ok := w.(*codexWarmSession)
+	if !ok || warm.defaultEffort != "high" {
+		t.Fatalf("the session's default effort must be the preference, got %#v (ok=%t)", warm, ok)
+	}
+	turn, err := w.Run(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range turn.Events() {
+	}
+	if exit, err := turn.Wait(); err != nil || !exit.TerminalEvent {
+		t.Fatalf("exit=%+v err=%v", exit, err)
+	}
+}
+
+// A failed launch closes before any turn ran, so Codex's exporter has nothing
+// to flush: the close must keep the caller's grace, not extend to
+// otelFlushGrace (warm_session.go's Close extends it only while no turn is
+// running) and hold the cold fallback for a flush that cannot exist. The
+// helper holds past every grace, so the launch fails once the close's own
+// grace has passed; the bound asserted below is what the code fixes it to.
+func TestWarmLaunchFailureCloseDoesNotWaitTheOtelFlushGrace(t *testing.T) {
+	a, spec := warmSpec(t, warmHelperScript(t, "bad-home-hold"))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(a.AuthPath), "config.toml"), []byte("[otel]\nlog_user_prompt = false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	_, err := a.StartWarm(context.Background(), spec)
+	elapsed := time.Since(started)
+	if err == nil || !strings.Contains(err.Error(), "home") {
+		t.Fatalf("handshake %v", err)
+	}
+	if elapsed >= otelFlushGrace {
+		t.Fatalf("a failed handshake held the launch for %v: the close must not extend the grace to the otel flush grace when no turn ran", elapsed)
 	}
 }

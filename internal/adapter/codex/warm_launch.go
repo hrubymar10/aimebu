@@ -254,6 +254,12 @@ func (a *Adapter) StartWarm(ctx context.Context, spec adapter.TurnSpec) (adapter
 		}
 	}
 	if err != nil {
+		// A failed launch exported nothing: no turn ran, so Codex's exporter has
+		// no turn telemetry to flush. Close with the caller's grace — letting
+		// the idle check below extend it to otelFlushGrace (warm_session.go's
+		// Close, which applies only while no turn is running) would hold the
+		// cold fallback for a flush that cannot exist.
+		w.otel = false
 		_ = w.Close(2 * time.Second)
 		w.mu.Lock()
 		code := w.exitCode
