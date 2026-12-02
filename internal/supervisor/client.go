@@ -456,7 +456,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
-	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsLaunchers: true, SupportsProviders: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsHandoffOutcome: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsLaunchers: true, SupportsProviders: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsHandoffOutcome: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
 		return err
 	}
 	ack, err := readFrame(ctx, conn)
@@ -688,6 +688,17 @@ func (c *Client) RunOnce(ctx context.Context) error {
 			if err := c.send(ctx, conn, result); err != nil {
 				return err
 			}
+		case protocol.AttachmentPut:
+			go func(request protocol.Frame) {
+				defer telemetry.Recover(ctx)
+				result := c.putAttachment(probeCtx, request)
+				if probeCtx.Err() != nil {
+					return
+				}
+				if err := c.send(probeCtx, conn, result); err != nil && probeCtx.Err() == nil {
+					c.report("an attachment put answer could not be sent", err)
+				}
+			}(frame)
 		case protocol.AttachmentSave:
 			if c.NoAttachmentSave {
 				continue // a build from before the frame does not know its type

@@ -2046,6 +2046,9 @@ CLI takes that same lock before opening the database to snapshot it.
   `attachment_save` frame (§4.2). The server sends the frame only to a
   supervisor that says so; for any other, `attachment_get` over the HTTP MCP
   endpoint answers that the file cannot be saved, with the reason.
+- `supports_attachment_put=true` in `hello` says the supervisor answers an
+  `attachment_put` frame. An older supervisor returns an unsupported error
+  for `attachment_put` over the HTTP MCP endpoint.
 - `supports_handoff_outcome=true` in `hello` says the supervisor's adapters
   put the handoff `outcome` (§4.4) in their prompts and response schemas. The
   server rejects a handoff without an outcome only in the answer to a turn
@@ -2434,6 +2437,7 @@ CLI takes that same lock before opening the database to snapshot it.
   workspace and the result carries `{saved:true, path, mime, size}` with the
   path the agent sees (the stdio bridge writes it itself; over the HTTP MCP
   endpoint the server asks the supervisor with `attachment_save`).
+  `attachment_put{room_id,path}` stages one nonempty file for a room the calling agent is a member of. `path` is absolute or relative to the agent's checkout or worktree root, and is read in the agent's own filesystem view (inside its container for a Docker agent). After symlinks are resolved it must lie inside that agent's own checkout or worktree; any other path is rejected. The same 10 MB limit and content checks as a person's upload apply. The returned attachment ID may be used only in that agent's final-answer `attachments` for the same room; a staged file that is never sent expires like a person's unsent upload. The stdio bridge reads local files; the HTTP toolbox asks the agent's supervisor to read them through a turn-scoped machine frame.
 - S→M `attachment_save{v, req_id, agent_id, turn_id, attachment_id}`; M→S
   `attachment_save_result{v, req_id, agent_id, turn_id, attachment_id,
   details?:{path, mime, size}, code?, message?}`. Sent only when the hello
@@ -2453,6 +2457,12 @@ CLI takes that same lock before opening the database to snapshot it.
   it: the host path mapped through the agent's launcher path map, as its
   checkout is. Other codes: `no_workspace`, `no_key`, `fetch_failed`,
   `save_failed`; `message` says why. Nothing is extracted or run.
+- S→M `attachment_put{v,req_id,agent_id,turn_id,room_id,attachment_path}`;
+  M→S `attachment_put_result{v,req_id,agent_id,turn_id,room_id,details?,code?,message?}`.
+  The supervisor accepts only its active ordinary turn for that agent,
+  translates a Docker path through the launcher's checkout mapping, and
+  reads it confined to the checkout. It sends the bytes to the server's
+  agent upload route with that agent's key; `details` is the staged attachment.
 - S→M `turn_interrupt{v, req_id, agent_id, generation, turn_id, reason}`;
   M→S `turn_interrupt_result{v, req_id, agent_id, generation, turn_id,
   result[ok|not_running|unsupported_mode]}`. It cuts one running turn without

@@ -30,20 +30,21 @@ type toolBodyRoute struct {
 // toolBodyRoutes lists every route that internal/agenttools sends a JSON body to. A new tool that posts a body, or a tool that moves to
 // another route, fails TestAgentToolBodiesDecodeStrictly until it is listed here with the type its handler decodes.
 var toolBodyRoutes = map[string]toolBodyRoute{
-	"POST /api/agent/recoveries/{item}/decision": {"agentToolResolveRecovery", func() any { return new(agentResolveRecoveryRequest) }},
-	"POST /api/agent/rooms/{room}/schedules":     {"agentToolSchedules", func() any { return new(scheduleRequest) }},
-	"POST /api/agent/commands":                   {"agentToolCommandRun", func() any { return new(commandRunRequest) }},
-	"POST /api/agent/rooms":                      {"agentToolCreateRoom", func() any { return new(agentCreateRoomRequest) }},
-	"POST /api/agent/dms":                        {"agentToolDM", func() any { return new(agentDMRequest) }},
-	"POST /api/agent/human-dms":                  {"agentToolDMHuman", func() any { return new(agentHumanDMRequest) }},
-	"POST /api/agent/rooms/{room}/close":         {"agentToolCloseRoom", func() any { return new(agentCloseRoomRequest) }},
-	"PUT /api/agent/handbook":                    {"agentHandbook", func() any { return new(agentHandbookUpdateRequest) }},
-	"POST /api/agent/memory":                     {"agentToolMemoryAdd", func() any { return new(agentMemoryAddRequest) }},
-	"PUT /api/agent/memory/{id}":                 {"agentToolMemoryRecord", func() any { return new(agentMemoryRecordRequest) }},
-	"POST /api/agent/agents":                     {"agentToolSpawn", func() any { return new(agentSpawnRequest) }},
-	"POST /api/agent/agents/{id}/stop":           {"agentToolStop", func() any { return new(agentStopRequest) }},
-	"POST /api/agent/agents/{id}/resume":         {"agentToolResume", func() any { return new(agentResumeRequest) }},
-	"POST /api/agent/agents/{id}/role":           {"agentToolSetRole", func() any { return new(agentSetRoleRequest) }},
+	"POST /api/agent/rooms/{room}/attachments/from-path": {"agentAttachmentFromPath", func() any { return new(agentAttachmentPathRequest) }},
+	"POST /api/agent/recoveries/{item}/decision":         {"agentToolResolveRecovery", func() any { return new(agentResolveRecoveryRequest) }},
+	"POST /api/agent/rooms/{room}/schedules":             {"agentToolSchedules", func() any { return new(scheduleRequest) }},
+	"POST /api/agent/commands":                           {"agentToolCommandRun", func() any { return new(commandRunRequest) }},
+	"POST /api/agent/rooms":                              {"agentToolCreateRoom", func() any { return new(agentCreateRoomRequest) }},
+	"POST /api/agent/dms":                                {"agentToolDM", func() any { return new(agentDMRequest) }},
+	"POST /api/agent/human-dms":                          {"agentToolDMHuman", func() any { return new(agentHumanDMRequest) }},
+	"POST /api/agent/rooms/{room}/close":                 {"agentToolCloseRoom", func() any { return new(agentCloseRoomRequest) }},
+	"PUT /api/agent/handbook":                            {"agentHandbook", func() any { return new(agentHandbookUpdateRequest) }},
+	"POST /api/agent/memory":                             {"agentToolMemoryAdd", func() any { return new(agentMemoryAddRequest) }},
+	"PUT /api/agent/memory/{id}":                         {"agentToolMemoryRecord", func() any { return new(agentMemoryRecordRequest) }},
+	"POST /api/agent/agents":                             {"agentToolSpawn", func() any { return new(agentSpawnRequest) }},
+	"POST /api/agent/agents/{id}/stop":                   {"agentToolStop", func() any { return new(agentStopRequest) }},
+	"POST /api/agent/agents/{id}/resume":                 {"agentToolResume", func() any { return new(agentResumeRequest) }},
+	"POST /api/agent/agents/{id}/role":                   {"agentToolSetRole", func() any { return new(agentSetRoleRequest) }},
 }
 
 // toolBodyUnread lists the routes a tool sends a body to that the handler never reads: cancel_command sends {} and the cancel handler
@@ -153,7 +154,11 @@ func TestAgentToolBodiesDecodeStrictly(t *testing.T) {
 			current = tool.Name
 			before := len(captured)
 			mu.Unlock()
-			answer, _ := toolbox.Process(t.Context(), call)
+			caller := toolbox
+			if tool.Name == "attachment_put" {
+				caller.Workdir = "" // HTTP MCP asks the supervisor; the stdio bridge has a separate file test.
+			}
+			answer, _ := caller.Process(t.Context(), call)
 			mu.Lock()
 			sent := len(captured) - before
 			mu.Unlock()

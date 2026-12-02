@@ -149,6 +149,9 @@ var catalog = []tool{
 		"attachment_id": map[string]string{"type": "string"},
 		"save":          map[string]string{"type": "boolean", "description": "Also save an image or small text to a file; other files are always saved"},
 	}, "required": []string{"attachment_id"}}},
+	{"attachment_put", "Stage a file you produced for a room you belong to. path is absolute or relative to the agent's checkout or worktree root, and is read in the agent's own filesystem view (inside its container for a Docker agent). The resolved path must stay inside that root. The file must be nonempty and at most 10 MB. Use the returned id in that room's final-answer attachments; unsent files expire after a day.", map[string]any{"type": "object", "properties": map[string]any{
+		"room_id": map[string]string{"type": "string"}, "path": map[string]string{"type": "string"},
+	}, "required": []string{"room_id", "path"}}},
 	{"spawn_agent", "Active lead or dispatcher only. Spawn one non-lead agent. Check team_roster first: an active idle agent of the same role in the target room causes 409 idle_agent_exists. Pass a concrete reason to spawn a deliberate second agent. Supply role_key and omit tool, variant, and model to use the next available role default (an unknown role_key answers 400 unknown_role, naming the role keys that exist). Give a concrete reason when choosing a different harness or model. A choice outside the role's default pool (tool, variant, model or launcher_id) also needs approved_by: the number or id of the person's message that approved this exact choice. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
 		"room_id": map[string]string{"type": "string"}, "role_key": map[string]string{"type": "string"},
 		"tool": map[string]string{"type": "string"}, "variant": map[string]string{"type": "string"},
@@ -610,6 +613,16 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 				return result
 			}
 		}
+	case "attachment_put":
+		roomID, filePath := getString("room_id"), getString("path")
+		if roomID == "" || filePath == "" {
+			return toolResult("room_id and path are required", true)
+		}
+		if s.Workdir != "" {
+			return s.putFromFile(ctx, roomID, filePath)
+		}
+		method, path = http.MethodPost, "/api/agent/rooms/"+url.PathEscape(roomID)+"/attachments/from-path"
+		body = map[string]string{"path": filePath}
 	case "spawn_agent":
 		method, path = http.MethodPost, "/api/agent/agents"
 		requestKey = getString("request_key")
@@ -689,7 +702,7 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 	default:
 		return toolResult("unknown tool", true)
 	}
-	if method == http.MethodPost && name != "memory_add" && (requestKey == "" || len(requestKey) > 200) {
+	if method == http.MethodPost && name != "memory_add" && name != "attachment_put" && (requestKey == "" || len(requestKey) > 200) {
 		return toolResult("request_key is required (at most 200 characters)", true)
 	}
 	var input io.Reader

@@ -94,8 +94,36 @@ func (s *Store) SaveAttachment(ctx context.Context, roomID, userID, filename str
 	if err := s.UserRoomAccess(ctx, userID, roomID); err != nil {
 		return Attachment{}, err
 	}
+	return s.saveAttachment(ctx, roomID, userID, filename, input)
+}
+
+// SaveAgentAttachment applies the same staging limits and content classification as a person's upload.
+// The uploader is the agent ID, so a final answer cannot claim another agent's staged file.
+func (s *Store) SaveAgentAttachment(ctx context.Context, roomID, agentID, filename string, input io.Reader) (Attachment, error) {
+	if err := s.AgentAttachmentRoom(ctx, roomID, agentID); err != nil {
+		return Attachment{}, err
+	}
+	return s.saveAttachment(ctx, roomID, agentID, filename, input)
+}
+
+func (s *Store) AgentAttachmentRoom(ctx context.Context, roomID, agentID string) error {
+	var member int
+	err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM room_member m JOIN room r ON r.id=m.room_id
+		JOIN agent a ON a.id=m.member_id
+		WHERE m.room_id=? AND m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL
+		AND a.revoked_at IS NULL AND r.lifecycle='open'`, roomID, agentID).Scan(&member)
+	if err != nil {
+		return err
+	}
+	if member == 0 {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func (s *Store) saveAttachment(ctx context.Context, roomID, creatorID, filename string, input io.Reader) (Attachment, error) {
 	// Refuse a person who is already at the cap before reading what they send; the check is made again, with the size, when the row is added.
-	if err := s.stagedWithinQuota(ctx, s.readDB, userID, 0); err != nil {
+	if err := s.stagedWithinQuota(ctx, s.readDB, creatorID, 0); err != nil {
 		return Attachment{}, err
 	}
 	data, err := io.ReadAll(io.LimitReader(input, MaxAttachmentSize+1))
@@ -162,10 +190,10 @@ func (s *Store) SaveAttachment(ctx context.Context, roomID, userID, filename str
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM room WHERE id=?`, roomID).Scan(&projectID); err != nil {
 			return err
 		}
-		if err := s.stagedWithinQuota(tx.ctx, tx.tx, userID, int64(len(data))); err != nil {
+		if err := s.stagedWithinQuota(tx.ctx, tx.tx, creatorID, int64(len(data))); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO attachment(id,project_id,room_id,sha256,mime,size,path,created_by,created_at,filename,width,height,arrived_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, projectID, roomID, hex.EncodeToString(hash[:]), mime, len(data), storedPath, userID, timestamp(), name, result.Width, result.Height, timestamp())
+		_, err := tx.Exec(`INSERT INTO attachment(id,project_id,room_id,sha256,mime,size,path,created_by,created_at,filename,width,height,arrived_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, projectID, roomID, hex.EncodeToString(hash[:]), mime, len(data), storedPath, creatorID, timestamp(), name, result.Width, result.Height, timestamp())
 		return err
 	})
 	if err != nil {
@@ -272,7 +300,7 @@ func (tx *Tx) bindAttachments(message Message) ([]Attachment, error) {
 			}
 			return nil, err
 		}
-		if roomID != message.RoomID || bound.Valid || (message.AuthorKind == "user" && creator != message.AuthorID) {
+		if roomID != message.RoomID || bound.Valid || creator != message.AuthorID {
 			return nil, ErrInvalidAttachment
 		}
 		if _, err := tx.Exec(`UPDATE attachment SET message_id=? WHERE id=?`, message.ID, id); err != nil {

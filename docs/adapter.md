@@ -349,6 +349,16 @@ with a message saying so) is saved as a file where the tool can reach the
 agent's workspace, and `save: true` saves an inline image or text too. Where
 the tool runs decides that:
 
+An agent stages a file it produced with `attachment_put{room_id,path}`. The
+returned ID belongs to that agent and room and can go in its final answer's
+`attachments`. A relative path starts at its checkout or worktree root, and
+the resolved path must remain inside that root. The upload is limited to 10 MB
+and shares the person's type checks. The native
+stdio bridge reads the file directly. The HTTP MCP endpoint sends an
+`attachment_put` frame to the supervisor for the active turn; the supervisor
+maps a Docker path from the container's checkout to its host mount, reads the
+confined file, and uploads it using the agent's key.
+
 - Native Claude Code and native Codex start the `aimebu agent-tools` stdio
   bridge on the supervisor's machine, next to the checkout. The adapter puts
   the workspace in the bridge entry (`AIMEBU_AGENT_WORKDIR`: Claude's launch

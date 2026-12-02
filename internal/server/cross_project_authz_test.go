@@ -788,6 +788,7 @@ func TestCrossProjectAgentMCPTools(t *testing.T) {
 		"memory_remove":    {"scope": "project", "id": w.p2["memory"]},
 		"message_get":      {"no": w.p2["no"]},
 		"attachment_get":   {"attachment_id": w.p2["attachment"]},
+		"attachment_put":   {"room_id": w.p2["room"], "path": "report.txt"},
 		"spawn_agent":      {"room_id": w.p2["room"], "role_key": "worker", "reason": "x"},
 		"stop_agent":       {"agent_id": w.p2["agent"]},
 		"resume_agent":     {"agent_id": w.p2["agent"]},

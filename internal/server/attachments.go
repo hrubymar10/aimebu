@@ -70,6 +70,130 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, a)
 }
 
+// agentUploadAttachment receives bytes from the stdio bridge or the supervisor
+// handling a path request. The store applies the person's size, type and quota rules.
+func (s *Server) agentUploadAttachment(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.AgentAttachmentRoom(r.Context(), r.PathValue("room"), agentToolCaller(r).ID); err != nil {
+		apiError(w, 403, "not_member", "agent is not an active member of an open room")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, store.MaxAttachmentSize+(1<<20))
+	if err := r.ParseMultipartForm(store.MaxAttachmentSize); err != nil {
+		apiError(w, 413, "invalid_attachment", "file exceeds 10 MB")
+		return
+	}
+	defer r.MultipartForm.RemoveAll()
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		apiError(w, 400, "invalid_attachment", "file required")
+		return
+	}
+	defer file.Close()
+	a, err := s.Store.SaveAgentAttachment(r.Context(), r.PathValue("room"), agentToolCaller(r).ID, header.Filename, file)
+	switch {
+	case errors.Is(err, store.ErrForbidden), errors.Is(err, sql.ErrNoRows):
+		apiError(w, 403, "not_member", "agent is not an active member of an open room")
+	case errors.Is(err, store.ErrInvalidAttachment):
+		apiError(w, 400, "invalid_attachment", "nonempty file up to 10 MB required")
+	case errors.Is(err, store.ErrAttachmentQuota):
+		apiError(w, 429, "attachment_quota", "too many unsent uploads: send some first")
+	case err != nil:
+		fail(w, err)
+	default:
+		writeJSON(w, http.StatusCreated, a)
+	}
+}
+
+// agentAttachmentFromPath asks the agent's machine to read a path in that
+// agent's filesystem view. The supervisor uploads bytes via agentUploadAttachment.
+type agentAttachmentPathRequest struct {
+	Path string `json:"path"`
+}
+
+func (s *Server) agentAttachmentFromPath(w http.ResponseWriter, r *http.Request) {
+	caller := agentToolCaller(r)
+	if err := s.Store.AgentAttachmentRoom(r.Context(), r.PathValue("room"), caller.ID); err != nil {
+		apiError(w, 403, "not_member", "agent is not an active member of an open room")
+		return
+	}
+	var input agentAttachmentPathRequest
+	if !readJSON(w, r, &input) {
+		return
+	}
+	if input.Path == "" {
+		apiError(w, 400, "invalid_request", "path required")
+		return
+	}
+	turnID, err := s.Store.RunningTurnID(r.Context(), caller.ID)
+	if err != nil {
+		apiError(w, 409, "turn_not_running", "the agent has no running turn")
+		return
+	}
+	machineID, _, err := s.Store.AgentPlacement(r.Context(), caller.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	a, err := s.machineAttachmentPut(r.Context(), machineID, caller.ID, turnID, r.PathValue("room"), input.Path)
+	switch {
+	case errors.Is(err, ErrMachineUnavailable):
+		apiError(w, 503, "machine_unavailable", "the agent's machine is not connected")
+	case errors.Is(err, errAttachmentPutUnsupported):
+		apiError(w, 409, "attachment_put_unsupported", err.Error())
+	case err != nil:
+		apiError(w, 400, "invalid_attachment", err.Error())
+	default:
+		writeJSON(w, 201, a)
+	}
+}
+
+var errAttachmentPutUnsupported = errors.New("the agent's supervisor is too old for attachment_put; update it")
+
+func (s *Server) machineAttachmentPut(ctx context.Context, machineID, agentID, turnID, roomID, path string) (store.Attachment, error) {
+	conn, err := s.machineForID(machineID)
+	if err != nil {
+		return store.Attachment{}, ErrMachineUnavailable
+	}
+	if !conn.supportsAttachmentPut {
+		return store.Attachment{}, errAttachmentPutUnsupported
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return store.Attachment{}, err
+	}
+	id := hex.EncodeToString(nonce[:])
+	channel := make(chan protocol.Frame, 1)
+	conn.harnessMu.Lock()
+	if conn.pathPending == nil {
+		conn.pathPending = make(map[string]chan protocol.Frame)
+	}
+	conn.pathPending[id] = channel
+	conn.harnessMu.Unlock()
+	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, id); conn.harnessMu.Unlock() }()
+	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.AttachmentPut, ReqID: id, AgentID: agentID, TurnID: turnID, RoomID: roomID, AttachmentPath: path}); err != nil {
+		return store.Attachment{}, ErrMachineUnavailable
+	}
+	timer := time.NewTimer(attachmentSaveWait)
+	defer timer.Stop()
+	select {
+	case frame := <-channel:
+		if frame.Code != "" {
+			return store.Attachment{}, errors.New(cmp.Or(frame.Message, frame.Code))
+		}
+		var a store.Attachment
+		if err := json.Unmarshal(frame.Details, &a); err != nil || a.ID == "" {
+			return store.Attachment{}, errors.New("the machine gave no staged attachment")
+		}
+		return a, nil
+	case <-conn.done:
+		return store.Attachment{}, ErrMachineUnavailable
+	case <-ctx.Done():
+		return store.Attachment{}, ctx.Err()
+	case <-timer.C:
+		return store.Attachment{}, errors.New("the machine did not answer")
+	}
+}
+
 func (s *Server) deleteAttachment(w http.ResponseWriter, r *http.Request) {
 	room, ok := s.roomAccess(w, r, r.PathValue("room"))
 	if !ok {

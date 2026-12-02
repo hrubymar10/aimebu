@@ -500,11 +500,11 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 				return "invalid_answer", fmt.Sprintf("message %d repeats an attachment", i), nil
 			}
 			seenAttachments[attachment] = true
-			var attachmentProject, attachmentRoom string
+			var attachmentProject, attachmentRoom, creator string
 			var attached sql.NullString
-			err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,COALESCE(room_id,''),message_id FROM attachment WHERE id=?`, attachment).Scan(&attachmentProject, &attachmentRoom, &attached)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && (attachmentProject != projectID || attachmentRoom != "" && attachmentRoom != item.Room || attached.Valid) {
-				return "invalid_answer", fmt.Sprintf("message %d has an invalid attachment", i), nil
+			err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,COALESCE(room_id,''),message_id,created_by FROM attachment WHERE id=?`, attachment).Scan(&attachmentProject, &attachmentRoom, &attached, &creator)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && (attachmentRoom == "" && attachmentProject != projectID || attachmentRoom != "" && attachmentRoom != item.Room || attached.Valid || creator != turn.agentID) {
+				return "invalid_answer", fmt.Sprintf("message %d has an invalid attachment; use attachment_put to stage your own file for that room", i), nil
 			}
 			if err != nil {
 				return "", "", err

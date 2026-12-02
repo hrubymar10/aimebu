@@ -691,6 +691,60 @@ func TestAnswerRejectsAttachmentReusedAcrossMessages(t *testing.T) {
 	}
 }
 
+func TestAgentStagedAttachmentRoundTripAndOwnership(t *testing.T) {
+	for _, target := range []string{"own room", "other room", "other agent"} {
+		t.Run(target, func(t *testing.T) {
+			s, f := answerFixture(t, false)
+			ctx := t.Context()
+			if _, err := s.SaveAgentAttachment(ctx, "room_missing", f.agent.ID, "no.txt", strings.NewReader("x")); !errors.Is(err, ErrForbidden) {
+				t.Fatalf("nonmember upload: %v", err)
+			}
+			roomID := f.room.ID
+			creator := f.agent.ID
+			if target == "other room" {
+				other, err := s.CreateRoom(ctx, Room{ProjectID: f.project.ID, Kind: "task", Title: "other", CreatedBy: "usr_test"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.AddMember(ctx, other.ID, "agent", f.agent.ID); err != nil {
+					t.Fatal(err)
+				}
+				roomID = other.ID
+			}
+			if target == "other agent" {
+				peer, err := s.CreateAgent(ctx, Agent{Slug: "peer", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash-peer", CreatedBy: "usr_test"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.AddMember(ctx, f.room.ID, "agent", peer.ID); err != nil {
+					t.Fatal(err)
+				}
+				creator = peer.ID
+			}
+			a, err := s.SaveAgentAttachment(ctx, roomID, creator, "report.txt", strings.NewReader("finished report"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"report","attachments":[%q]}]}`, f.room.ID, a.ID)
+			receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if target == "own room" {
+				if receipt.Result != "committed" || len(receipt.MessageIDs) != 1 {
+					t.Fatalf("receipt=%+v", receipt)
+				}
+				files, err := s.AttachmentsForMessage(ctx, receipt.MessageIDs[0])
+				if err != nil || len(files) != 1 || files[0].ID != a.ID || files[0].Name != "report.txt" {
+					t.Fatalf("message files=%+v err=%v", files, err)
+				}
+			} else if receipt.Result == "committed" || !strings.Contains(receipt.Error, "attachment_put") {
+				t.Fatalf("foreign attachment receipt=%+v", receipt)
+			}
+		})
+	}
+}
+
 func TestInvalidCorrectionHoldsAndRaisesFailureForHuman(t *testing.T) {
 	t.Parallel()
 	for _, blocked := range []bool{false, true} {

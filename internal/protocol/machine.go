@@ -86,6 +86,8 @@ const (
 	// AttachmentSaveResult is the answer (the same ReqID): Details is an AttachmentSaved, or Code and Message say why nothing was saved.
 	AttachmentSave       = "attachment_save"
 	AttachmentSaveResult = "attachment_save_result"
+	AttachmentPut        = "attachment_put"
+	AttachmentPutResult  = "attachment_put_result"
 	// RetireWarm asks a supervisor to end the idle warm processes of one tool (an account switch is about to change the login they hold) and to answer
 	// with RetireWarmResult: Result "ok" once every one is confirmed gone, "error" (with Message) when one is not.
 	RetireWarm       = "retire_warm"
@@ -209,6 +211,7 @@ type Frame struct {
 	// SupportsAttachmentSave says the supervisor answers an attachment_save frame. An older one does not know the frame, so the server never
 	// sends it one and attachment_get says the file cannot be saved.
 	SupportsAttachmentSave bool `json:"supports_attachment_save,omitempty"`
+	SupportsAttachmentPut  bool `json:"supports_attachment_put,omitempty"`
 	// SupportsTelemetryConfig says the supervisor takes the server's telemetry settings (a telemetry_config frame, and Telemetry in hello_ack). One that
 	// does not never gets the frame, whose type an older supervisor does not know.
 	SupportsTelemetryConfig  bool   `json:"supports_telemetry_config,omitempty"`
@@ -365,6 +368,8 @@ type Frame struct {
 	JobID string `json:"job_id,omitempty"`
 	// AttachmentID names the attachment an attachment_save frame asks for.
 	AttachmentID string `json:"attachment_id,omitempty"`
+	// AttachmentPath is the source path, as the agent sees it, for attachment_put.
+	AttachmentPath string `json:"attachment_path,omitempty"`
 	// LogPath, VisibleLogPath and VisibleCwd name one job's log and working directory: the host spelling and the one the agent's container
 	// sees. Log is the bounded tail a CommandLogResult carries, and LogTruncated says the read was cut.
 	LogPath        string `json:"log_path,omitempty"`
