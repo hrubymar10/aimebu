@@ -1546,7 +1546,29 @@ and the turn limits do not apply to it.
   (the whole group gets SIGKILL after 8 seconds); the kill is confirmed only
   by exit 143 or the command's exit marker, and anything else (125, the
   SIGKILL, a launcher killed before it could trap the signal) is
-  `cancelled_unconfirmed`, which outranks `timed_out`. An adopted Docker
+  `cancelled_unconfirmed`, which outranks `timed_out`. A container command's
+  own exit marker ends it even while its launcher still runs: the supervisor
+  polls the marker, gives the launcher 10 seconds past it, then cuts the
+  launcher loose (TERM alone, the group's SIGKILL after the grace) and
+  reports the marker's exit code — a `docker exec` client stuck on a loaded
+  daemon no longer holds a finished command to the command's timeout. A
+  marker left by an earlier run of the same job id is cleared when the
+  command starts, and one with no code in it is ignored. The job's reason
+  says when a launcher was cut loose after its command's marker. The exit
+  code has one source per path: a launcher that exits by itself reports its
+  own status, whatever the marker says (a launcher or transport failure
+  after the command finished is never turned into reported success); the
+  marker's code is the end only when the launcher had to be cut loose after
+  its linger window, because then the launcher never reports. The marker is
+  trusted as the command's end there because the command writes it as its
+  last act inside the container — the supervisor cannot enforce that order
+  (the command may write the marker early; then that is the command's own
+  doing, not a new trust boundary), and it relies on the launcher's
+  container going away with the launcher's end: the real launcher runs the
+  command by `docker exec`
+  into the agent's long-lived harness container, so it creates no container
+  of its own and a launcher cut loose leaves no stray container behind. An
+  adopted Docker
   command (the journal records `container`) has no exit status to read, so
   its kill is unconfirmed without the marker. Exit 126 with no marker is the
   launcher refusing the command because its container runs an image from

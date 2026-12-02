@@ -31,6 +31,12 @@ const (
 	commandKillGrace = 8 * time.Second
 	// commandWaitPoll is how often a job this supervisor adopted after a restart is checked for its exit marker.
 	commandWaitPoll = 2 * time.Second
+	// commandMarkerPoll is how often a container command's own exit marker is checked while it runs.
+	commandMarkerPoll = 250 * time.Millisecond
+	// commandMarkerLinger is how long a container command's launcher may keep running after the command's own exit marker appeared. The
+	// command's end is the marker; a launcher that lingers past it (a `docker exec` CLI client stuck on a loaded daemon) is cut loose
+	// instead of holding the command to the launcher's exit and the command's timeout.
+	commandMarkerLinger = 10 * time.Second
 	// commandTimeLayout is the timestamp format the journal and the protocol share.
 	commandTimeLayout = "2006-01-02T15:04:05.000000000Z"
 )
@@ -94,6 +100,9 @@ type commandJob struct {
 	// container says the process is a Docker launcher running the command in the agent's container: a kill is confirmed only by the
 	// launcher's own exit status (or the command's exit marker), and a launcher that refused the command is not the command's end.
 	container bool
+	// lingerKilled says the launcher was cut loose because the command had already ended by its own exit marker and the launcher kept
+	// running past commandMarkerLinger: the end is then the marker's exit code, not the kill's.
+	lingerKilled bool
 }
 
 func (j *commandJob) markKilled(timedOut bool) {
@@ -438,6 +447,11 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	visibleCwd, _ := adapter.VisiblePath(specPath, filepath.Join(spec.CheckoutPath, spec.Cwd))
 	marker := commandExitMarker(spec.LogPath)
 	visibleMarker, _ := adapter.VisiblePath(specPath, marker)
+	// A marker left at the path by an earlier run of the same job id must not end this run: only this run's command writes the marker
+	// (before it exits), so anything already there is stale and goes.
+	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+		return fail(c.commandErrorForView(fmt.Errorf("the command's exit marker could not be cleared: %w", err), "the command's exit marker could not be cleared", mapped))
+	}
 	// The wrapper writes its exit code beside the log before it exits: a supervisor that restarts (and cannot wait for a process it did not
 	// start) still learns how the command ended.
 	var cmd *exec.Cmd
@@ -527,6 +541,14 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	job.timer = time.AfterFunc(time.Duration(spec.TimeoutSeconds)*time.Second, func() {
 		c.commandKill(spec.JobID, true)
 	})
+	if docker != nil {
+		// A container command's own exit marker is its end even while the launcher still runs: watch for it, and cut a launcher loose
+		// that lingers past the marker (docs/supervisor.md, "Commands outside a turn").
+		go func() {
+			defer telemetry.Recover(ctx)
+			c.watchCommandMarker(ctx, job)
+		}()
+	}
 	go func() {
 		defer telemetry.Recover(ctx)
 		c.waitCommand(ctx, job, cmd)
@@ -534,6 +556,52 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	result.Result = "ok"
 	result.LogPath, result.VisibleLogPath, result.VisibleCwd = spec.LogPath, visibleLog, visibleCwd
 	return result
+}
+
+// watchCommandMarker ends a container command on its own exit marker while its launcher still runs: the command writes the marker before
+// it exits, and a launcher that lingers past it (a `docker exec` CLI client stuck on a loaded daemon) must not hold the command to the
+// launcher's exit or the command's timeout. Only a marker with a code in it counts (readExitMarker, as the adopted-job path reads it);
+// one without, or one left by an earlier run (cleared at the start), ends nothing. After the marker the launcher gets
+// commandMarkerLinger to exit on its own; past that it is cut loose, TERM alone first, the group's SIGKILL after the grace, and the end
+// is reported from the marker. A cancel, stop or timeout that wins the race keeps the old end.
+func (c *Client) watchCommandMarker(ctx context.Context, job *commandJob) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(commandMarkerPoll):
+		}
+		if code, found := readExitMarker(job.marker); !found || code < 0 {
+			continue
+		}
+		deadline := time.Now().Add(commandMarkerLinger)
+		for commandProcessAlive(job.pid) && time.Now().Before(deadline) {
+			time.Sleep(commandMarkerPoll)
+		}
+		if !commandProcessAlive(job.pid) {
+			return // the launcher exited on its own: waitCommand reports it as usual
+		}
+		job.mu.Lock()
+		if job.killed || job.lingerKilled {
+			job.mu.Unlock()
+			return
+		}
+		job.lingerKilled = true
+		if job.timer != nil {
+			job.timer.Stop()
+		}
+		job.mu.Unlock()
+		// The command has ended; only its launcher lingers. TERM alone first (as on a cancel), the group's SIGKILL after the grace.
+		_ = syscall.Kill(job.pid, syscall.SIGTERM)
+		deadline = time.Now().Add(commandKillGrace)
+		for commandProcessAlive(job.pid) && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if commandProcessAlive(job.pid) {
+			_ = adapter.SignalGroup(job.pid, syscall.SIGKILL, func() bool { return false })
+		}
+		return
+	}
 }
 
 // waitCommand reaps one command, journals how it ended and reports it to the server.
@@ -545,20 +613,36 @@ func (c *Client) waitCommand(ctx context.Context, job *commandJob, cmd *exec.Cmd
 	killed, timedOut := job.flags()
 	exit := protocol.CommandExit{JobID: job.spec.JobID, AgentID: job.spec.AgentID, Generation: job.spec.Generation,
 		StartedAt: job.started.UTC().Format(commandTimeLayout), Killed: killed, TimedOut: timedOut}
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		code := 0
-		exit.ExitCode = &code
-	case errors.As(err, &exitErr):
-		code := exitErr.ExitCode()
-		exit.ExitCode = &code
-	case errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil:
-		// The process ended, but something it left behind still held its output (a Docker launcher's WaitDelay): its status stands.
-		code := cmd.ProcessState.ExitCode()
-		exit.ExitCode = &code
-	default:
-		exit.Lost = true
+	if job.lingerKilled {
+		if code, found := readExitMarker(job.marker); found && code >= 0 {
+			// The command ended by its own exit marker while its launcher lingered; the launcher was cut loose, and the marker's code is
+			// the command's end, not the kill's. The launcher never got to report its own exit here: the marker is the one source of
+			// the code on this path.
+			value := code
+			exit.ExitCode = &value
+			exit.Killed, exit.TimedOut = false, false
+		}
+		exit.Reason = "the launcher lingered past the command's exit marker and was cut loose; the command's own exit code stands"
+	}
+	// The marker corrects nothing here: a launcher that exits on its own reports its own status, whatever the marker says (a launcher
+	// or transport failure after the command finished must not become reported success), and the marker's code is used only on the
+	// cut-loose path above, where the launcher never got to report. The adopted-job path (watchAdoptedCommand) reads the marker itself.
+	if exit.ExitCode == nil {
+		var exitErr *exec.ExitError
+		switch {
+		case err == nil:
+			code := 0
+			exit.ExitCode = &code
+		case errors.As(err, &exitErr):
+			code := exitErr.ExitCode()
+			exit.ExitCode = &code
+		case errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil:
+			// The process ended, but something it left behind still held its output (a Docker launcher's WaitDelay): its status stands.
+			code := cmd.ProcessState.ExitCode()
+			exit.ExitCode = &code
+		default:
+			exit.Lost = true
+		}
 	}
 	if job.container {
 		settleContainerExit(job, &exit)

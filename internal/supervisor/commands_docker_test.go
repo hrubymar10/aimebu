@@ -27,7 +27,13 @@ import (
 //   - "run": runs the command (in the mapped cwd); a TERM ends it and the launcher exits 143, the confirmed stop;
 //   - "unconfirmed": the same, but the launcher cannot confirm the stop and exits 125;
 //   - "old-image": the container's image predates command runs: it refuses with 126 and runs nothing;
-//   - "leftover": runs the command, but first leaves a host-side process behind that holds its output (its pids in <dir>/leftover).
+//   - "leftover": runs the command, but first leaves a host-side process behind that holds its output (its pids in <dir>/leftover);
+//   - "marker-hang": runs the command to its end (the command's own line writes the exit marker) and then lingers, like a `docker run`
+//     client stuck on a loaded daemon;
+//   - "hang": starts nothing and writes no marker, it just lingers;
+//   - "garbage-marker": writes a malformed exit marker and then lingers;
+//   - "marker-then-exit-7": the command writes marker 0, and the launcher then exits 7 on its own (its own cleanup status);
+//   - "marker-then-exit-125": the command writes marker 0, and the launcher then exits 125 (a docker CLI failure after the fact).
 //
 // The command mode records what it was given in <dir>/record; every feature probe appends a line to <dir>/probes.
 func fakeDockerLauncher(t *testing.T, features []string, mode string) (path, dir string) {
@@ -80,6 +86,32 @@ func fakeDockerLauncher(t *testing.T, features []string, mode string) (path, dir
 		"fi\n" +
 		"echo 'unexpected: the fake launcher was asked to start a harness' >&2\n" +
 		"exit 99\n"
+	if mode == "marker-hang" || mode == "hang" || mode == "garbage-marker" || mode == "marker-then-exit-7" || mode == "marker-then-exit-125" {
+		run := ""
+		switch mode {
+		case "marker-hang":
+			// The command's own line (the supervisor's wrapper) writes the exit marker before it exits.
+			run = "  sh -c \"$HARNESS_DOCKER_RUN_COMMAND\" </dev/null\n"
+		case "garbage-marker":
+			run = "  printf %s not-a-code > \"$HARNESS_DOCKER_EXIT_MARKER\"\n"
+		case "marker-then-exit-7":
+			run = "  sh -c \"$HARNESS_DOCKER_RUN_COMMAND\" </dev/null\n  exit 7\n"
+		case "marker-then-exit-125":
+			run = "  sh -c \"$HARNESS_DOCKER_RUN_COMMAND\" </dev/null\n  exit 125\n"
+		}
+		source = "#!/bin/sh\n" +
+			"if [ \"$HARNESS_DOCKER_PRINT_FEATURES\" = 1 ]; then echo probe >> '" + dir + "/probes'; printf '%s\\n' " + strings.Join(features, " ") + "; exit 0; fi\n" +
+			"if [ -n \"${HARNESS_DOCKER_RUN_COMMAND+x}\" ]; then\n" +
+			"  [ -n \"$HARNESS_DOCKER_RUN_COMMAND\" ] || { echo 'Error: HARNESS_DOCKER_RUN_COMMAND is empty.' >&2; exit 1; }\n" +
+			"  cd \"./$HARNESS_DOCKER_CWD\" || exit 1\n" +
+			run +
+			"  sleep 120 &\n" +
+			"  wait $!\n" +
+			"  exit $?\n" +
+			"fi\n" +
+			"echo 'unexpected: the fake launcher was asked to start a harness' >&2\n" +
+			"exit 99\n"
+	}
 	if err := testenv.WriteExecutable(path, []byte(source), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -142,14 +174,30 @@ func TestDockerRunCommandQuietHoursApplyInsideContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	launcher := filepath.Join(checkout, "docker-quiet-launcher")
+	// The image carries harness-docker's compose labels; a stray container with them breaks every harness start (bin/lib/launch.sh picks
+	// the first match), so this throwaway container overrides them all, takes a unique name, and is removed by t.Cleanup even if the
+	// launcher hangs. `docker run --rm` removes it on a normal end; the cleanup is for the cut-loose path.
+	name := "aimebu-test-quiet-" + strconv.FormatUint(uint64(time.Now().UnixNano()), 10)
 	wrapped := `#!/bin/sh
 if [ "${HARNESS_DOCKER_PRINT_FEATURES:-}" = 1 ]; then printf 'forward_env\nrun_command\n'; exit 0; fi
 case ",$HARNESS_DOCKER_FORWARD_ENV," in *,AIMEBU_TEST_LOCK_QUIET,*) ;; *) exit 95;; esac
 case ",$HARNESS_DOCKER_FORWARD_ENV," in *,AIMEBU_TEST_LOCK_QUIET_TZ,*) ;; *) exit 96;; esac
-exec docker run --rm -v "$PWD:$PWD" -w "$PWD" -e AIMEBU_TEST_LOCK_QUIET -e AIMEBU_TEST_LOCK_QUIET_TZ --entrypoint sh harness-docker:latest -c "$HARNESS_DOCKER_RUN_COMMAND"
+exec docker run --rm --name ` + name + ` \
+  --label com.docker.compose.project=aimebu-test-quiet \
+  --label com.docker.compose.service=quiet \
+  --label com.docker.compose.project.working_dir="$PWD" \
+  --label com.docker.compose.project.config_files=/dev/null \
+  -v "$PWD:$PWD" -w "$PWD" -e AIMEBU_TEST_LOCK_QUIET -e AIMEBU_TEST_LOCK_QUIET_TZ --entrypoint sh harness-docker:latest -c "$HARNESS_DOCKER_RUN_COMMAND"
 `
 	if err := testenv.WriteExecutable(launcher, []byte(wrapped), 0700); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := exec.LookPath("docker"); err == nil {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_ = exec.CommandContext(ctx, "docker", "rm", "-f", "--", name).Run()
+		})
 	}
 	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(launcher)}
 	sink := make(chan protocol.CommandExit, 1)
@@ -173,6 +221,18 @@ exec docker run --rm -v "$PWD:$PWD" -w "$PWD" -e AIMEBU_TEST_LOCK_QUIET -e AIMEB
 			t.Errorf("container missed %s: %s", want, log)
 		}
 		t.Logf("inside Docker run_command: %s", want)
+	}
+	// No stray container of this test may be left behind: a labelled one breaks every harness start. The check is bounded in time and
+	// skipped only where docker is unavailable (as the test itself is).
+	if _, err := exec.LookPath("docker"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "docker", "ps", "-a", "--filter", "name=^/"+name+"$", "--format", "{{.Names}}").Output()
+		if err != nil {
+			t.Logf("the stray-container check could not run: %v", err)
+		} else if strings.TrimSpace(string(out)) != "" {
+			t.Errorf("a container of this test is still listed after the cleanup: %s", strings.TrimSpace(string(out)))
+		}
 	}
 }
 
@@ -243,6 +303,131 @@ func TestDockerCommandRunsThroughTheLauncherAndEnds(t *testing.T) {
 	start, err := j.CommandStart(t.Context(), "cmd_docker")
 	if err != nil || !start.Container {
 		t.Fatalf("the journal does not say the command runs in a container: %+v %v", start, err)
+	}
+}
+
+// A container command ends on its own exit marker even when its launcher lingers: the command writes the marker before it exits, and a
+// launcher stuck after that (a `docker run` client on a loaded daemon, the gate's quiet-hours flake) must not hold the command to the
+// launcher's exit or the command's timeout.
+func TestDockerCommandEndsOnItsMarkerWhileTheLauncherLingers(t *testing.T) {
+	c, _, _ := commandTestClient(t)
+	path, _ := fakeDockerLauncher(t, []string{"forward_env", "run_command"}, "marker-hang")
+	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(path)}
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := canonicalTempDir(t)
+	// The linger budget (10 s past the marker) and the kill grace together stay far inside the 30 s wait, itself far inside the
+	// command's 60 s timeout: an end reported through the timeout here is the bug.
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_marker_linger", AgentID: "agt_one", Generation: 1,
+		LauncherID: "ln_docker", CheckoutPath: checkout, Cmd: `echo linger-output-marker; exit 0`, TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	exit := waitCommandExitWithin(t, sink, 30*time.Second)
+	if exit.ExitCode == nil || *exit.ExitCode != 0 || exit.Killed || exit.TimedOut || exit.Unconfirmed || exit.Lost {
+		t.Fatalf("the command must end on its own exit marker, not on its lingering launcher: %+v", exit)
+	}
+	if !strings.Contains(exit.Tail, "linger-output-marker") {
+		t.Fatalf("the command's own output must be in the log up to the marker: %q", exit.Tail)
+	}
+}
+
+// A marker this run did not write ends nothing: one left at the marker path by an earlier run of the same job id (stale) and one with
+// no code in it (malformed) are both ignored, and the command still ends on its timeout.
+func TestDockerCommandDoesNotEndOnAStaleOrMalformedMarker(t *testing.T) {
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 2)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := canonicalTempDir(t)
+	logDir := filepath.Join(checkout, ".aimebu", "commands")
+	if err := os.MkdirAll(logDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Stale: the marker path holds a code from an earlier run before this one starts; the launcher never runs the command, so no fresh
+	// marker can appear.
+	path, _ := fakeDockerLauncher(t, []string{"forward_env", "run_command"}, "hang")
+	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(path)}
+	stale := filepath.Join(logDir, "cmd_marker_stale.log")
+	if err := os.WriteFile(commandExitMarker(stale), []byte("7"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_marker_stale", AgentID: "agt_one", Generation: 1,
+		LauncherID: "ln_docker", CheckoutPath: checkout, Cmd: `true`, TimeoutSeconds: 25})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	exit := waitCommandExitWithin(t, sink, 40*time.Second)
+	if !exit.Killed || !exit.TimedOut || (exit.ExitCode != nil && *exit.ExitCode == 7) {
+		t.Fatalf("a stale marker must not end the command: %+v", exit)
+	}
+	if code, found := readExitMarker(commandExitMarker(stale)); found && code == 7 {
+		t.Fatalf("the stale marker survived the run: %d %v", code, found)
+	}
+	// Malformed: a marker with no code in it, written while this run is going, is not the command's end either.
+	gpath, _ := fakeDockerLauncher(t, []string{"forward_env", "run_command"}, "garbage-marker")
+	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(gpath)}
+	result = c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_marker_garbage", AgentID: "agt_one", Generation: 1,
+		LauncherID: "ln_docker", CheckoutPath: checkout, Cmd: `true`, TimeoutSeconds: 25})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	exit = waitCommandExitWithin(t, sink, 40*time.Second)
+	if !exit.Killed || !exit.TimedOut || (exit.ExitCode != nil && *exit.ExitCode == 7) {
+		t.Fatalf("a malformed marker must not end the command: %+v", exit)
+	}
+}
+
+// The launcher's own exit status stands whenever it exits by itself, whatever the marker says: the marker's code is the end only on
+// the cut-loose path (the launcher had to be cut loose after its linger window, so it never reports). A launcher that exits 7 after
+// the command wrote marker 0 reports 7; a launcher that exits 125 after marker 0 reports 125 (its status stands, it is not turned
+// into success); the 126 "rebuild the harness image" refusal with no marker still stands.
+func TestDockerCommandLauncherExitStandsOverTheMarker(t *testing.T) {
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 3)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := canonicalTempDir(t)
+	// Exit 7 after marker 0: the launcher's own status stands.
+	path, _ := fakeDockerLauncher(t, []string{"forward_env", "run_command"}, "marker-then-exit-7")
+	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(path)}
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_marker_launcher7", AgentID: "agt_one", Generation: 1,
+		LauncherID: "ln_docker", CheckoutPath: checkout, Cmd: `exit 0`, TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	exit := waitCommandExitWithin(t, sink, 30*time.Second)
+	if exit.ExitCode == nil || *exit.ExitCode != 7 {
+		t.Fatalf("the launcher's own exit must stand over the marker: %+v", exit)
+	}
+	if exit.Killed || exit.TimedOut {
+		t.Fatalf("an end the launcher reported itself must not be a kill: %+v", exit)
+	}
+	// Exit 125 after marker 0: the launcher's status stands, the job is not reported success (125 is a docker CLI failure, not a
+	// marker-correctable cleanup code).
+	gpath, _ := fakeDockerLauncher(t, []string{"forward_env", "run_command"}, "marker-then-exit-125")
+	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(gpath)}
+	result = c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_marker_launcher125", AgentID: "agt_one", Generation: 1,
+		LauncherID: "ln_docker", CheckoutPath: checkout, Cmd: `exit 0`, TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	exit = waitCommandExitWithin(t, sink, 30*time.Second)
+	if exit.ExitCode == nil || *exit.ExitCode != 125 {
+		t.Fatalf("a launcher failure after the command finished must stand, not be corrected to the marker: %+v", exit)
+	}
+	if !exit.Killed && exit.ExitCode != nil && *exit.ExitCode == 0 {
+		t.Fatalf("the job must not report success: %+v", exit)
+	}
+	// Exit 126 with no marker: the old-image refusal rule is unchanged (the job ends failed with the rebuild message).
+	opath, _ := fakeDockerLauncher(t, []string{"forward_env", "run_command"}, "old-image")
+	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(opath)}
+	result = c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_marker_oldimage", AgentID: "agt_one", Generation: 1,
+		LauncherID: "ln_docker", CheckoutPath: checkout, Cmd: `true`, TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	exit = waitCommandExitWithin(t, sink, 30*time.Second)
+	if exit.ExitCode != nil || exit.Refused == "" {
+		t.Fatalf("the 126 refusal with no marker must stand: %+v", exit)
 	}
 }
 
