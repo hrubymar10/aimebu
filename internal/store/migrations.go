@@ -2388,6 +2388,11 @@ UPDATE room SET
   depth = 1
 WHERE kind='task'
   AND EXISTS (SELECT 1 FROM room AS home WHERE home.project_id=room.project_id AND home.kind='home');
+`}, {162, `
+-- The idle-worker watchdog: how long a worker spawned by another agent may sit idle after its last turn ended with no handoff
+-- before its manager is told once. 0 is not a value: the notice has no off switch, the interval is 1 to 1440 minutes.
+-- The column and the (agent_id, kind) event index its dedupe reads are added in Go after checking table_info /
+-- index_list, so replaying this migration is safe.
 `}} // Attachment paths, machine scope and effort columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
@@ -2690,6 +2695,26 @@ func ensureEffortColumns(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// ensureWorkerIdleNoticeMinutes adds settings_project.worker_idle_notice_minutes unless a database already has it: how long a worker
+// spawned by another agent may sit idle after a turn that ended with no handoff before its manager is told once (the idle-worker
+// watchdog). 20 minutes by default; 1 to 1440, with no off switch. The same migration adds event_agent_kind, the (agent_id, kind)
+// index the sweep's dedupe reads: without the kind part the dedupe's `WHERE agent_id=? AND kind=? AND json_extract(...)` walks the
+// agent's whole event history (EXPLAIN QUERY PLAN showed event_agent_created narrowing only on agent_id), once per watched agent
+// every minute.
+func ensureWorkerIdleNoticeMinutes(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('settings_project') WHERE name='worker_idle_notice_minutes'`).Scan(&present); err != nil {
+		return err
+	}
+	if present == 0 {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE settings_project ADD COLUMN worker_idle_notice_minutes INTEGER NOT NULL DEFAULT 20 CHECK (worker_idle_notice_minutes BETWEEN 1 AND 1440)`); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS event_agent_kind ON event(agent_id, kind) WHERE agent_id IS NOT NULL`)
+	return err
+}
+
 // migrateUpTo applies the pending migrations up to and including version limit (0 means all); tests use it to stop before a migration.
 func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_version (
@@ -2754,6 +2779,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 156 {
 			err = ensureEffortColumns(ctx, tx)
+		}
+		if err == nil && m.version == 162 {
+			err = ensureWorkerIdleNoticeMinutes(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {

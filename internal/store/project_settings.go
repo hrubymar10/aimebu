@@ -19,6 +19,8 @@ type ProjectRecoverySettings struct {
 	ReviewerAgentsGlobalEnabled   bool   `json:"reviewer_agents_global_enabled"`
 	WorkerRecoveryToLead          bool   `json:"worker_recovery_to_lead"`
 	WorkerRecoveryEscalateMinutes int    `json:"worker_recovery_escalate_minutes"`
+	// WorkerIdleNoticeMinutes is how long an idle worker waits for its idle notice; see SweepIdleWorkers.
+	WorkerIdleNoticeMinutes int `json:"worker_idle_notice_minutes"`
 }
 
 // ProjectSettingsUpdate is a partial update of the project settings; a nil field is left as it is.
@@ -30,6 +32,7 @@ type ProjectSettingsUpdate struct {
 	ReviewerAgents                 *string
 	WorkerRecoveryToLead           *bool
 	WorkerRecoveryEscalateMinutes  *int
+	WorkerIdleNoticeMinutes        *int
 }
 
 // RoomCheckoutMode is where a task room's agents work once that has been decided: "worktree", "project_folder", or "" before the first spawn.
@@ -73,8 +76,8 @@ func (s *Store) GetProjectRecoverySettings(ctx context.Context, projectID, userI
 		return ProjectRecoverySettings{}, err
 	}
 	var settings ProjectRecoverySettings
-	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes FROM settings_project WHERE project_id=?`, projectID).
-		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes)
+	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes FROM settings_project WHERE project_id=?`, projectID).
+		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes)
 	if err == nil {
 		err = s.fillReviewerSettings(ctx, &settings)
 	}
@@ -94,6 +97,9 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 		return ProjectRecoverySettings{}, ErrInvalidTransition
 	}
 	if update.WorkerRecoveryEscalateMinutes != nil && (*update.WorkerRecoveryEscalateMinutes < 1 || *update.WorkerRecoveryEscalateMinutes > 1440) {
+		return ProjectRecoverySettings{}, ErrInvalidTransition
+	}
+	if update.WorkerIdleNoticeMinutes != nil && (*update.WorkerIdleNoticeMinutes < 1 || *update.WorkerIdleNoticeMinutes > 1440) {
 		return ProjectRecoverySettings{}, ErrInvalidTransition
 	}
 	var settings ProjectRecoverySettings
@@ -138,6 +144,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				return err
 			}
 		}
+		if update.WorkerIdleNoticeMinutes != nil {
+			if _, err := tx.Exec(`UPDATE settings_project SET worker_idle_notice_minutes=? WHERE project_id=?`, *update.WorkerIdleNoticeMinutes, projectID); err != nil {
+				return err
+			}
+		}
 		if worktreeMode != nil {
 			var current string
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT worktree_mode FROM settings_project WHERE project_id=?`, projectID).Scan(&current); err != nil {
@@ -150,15 +161,15 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				}
 			}
 		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes FROM settings_project WHERE project_id=?`, projectID).
-			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes FROM settings_project WHERE project_id=?`, projectID).
+			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes); err != nil {
 			return err
 		}
 		if err := tx.fillReviewerSettings(&settings); err != nil {
 			return err
 		}
 		_, err := tx.AppendEvent(Event{Kind: "project_settings_updated", ProjectID: projectID,
-			PayloadJSON: payloadJSON(map[string]string{"auto_resume_after_clean_diagnostic": strconv.FormatBool(settings.AutoResumeAfterCleanDiagnostic), "worktree_mode": settings.WorktreeMode, "home_lead_only": strconv.FormatBool(settings.HomeLeadOnly), "max_live_agents": strconv.Itoa(settings.MaxLiveAgents), "reviewer_agents": settings.ReviewerAgents, "worker_recovery_to_lead": strconv.FormatBool(settings.WorkerRecoveryToLead), "worker_recovery_escalate_minutes": strconv.Itoa(settings.WorkerRecoveryEscalateMinutes)})})
+			PayloadJSON: payloadJSON(map[string]string{"auto_resume_after_clean_diagnostic": strconv.FormatBool(settings.AutoResumeAfterCleanDiagnostic), "worktree_mode": settings.WorktreeMode, "home_lead_only": strconv.FormatBool(settings.HomeLeadOnly), "max_live_agents": strconv.Itoa(settings.MaxLiveAgents), "reviewer_agents": settings.ReviewerAgents, "worker_recovery_to_lead": strconv.FormatBool(settings.WorkerRecoveryToLead), "worker_recovery_escalate_minutes": strconv.Itoa(settings.WorkerRecoveryEscalateMinutes), "worker_idle_notice_minutes": strconv.Itoa(settings.WorkerIdleNoticeMinutes)})})
 		return err
 	})
 	return settings, err

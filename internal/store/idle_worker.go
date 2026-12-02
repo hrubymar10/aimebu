@@ -1,0 +1,214 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// SweepIdleWorkers notices idle workers structurally, so no dispatcher needs a scheduled check. A watched agent — one spawned by
+// another agent that is neither a lead nor a flow coordinator — whose latest settled normal turn ended with no handoff, with no
+// command job of its own queued or running, no open ask to a person, no queued note for it, and that has then stayed idle for the
+// project's worker_idle_notice_minutes, gets its manager one note: the agent that spawned it (a lead, or a role that can spawn,
+// such as a flow's dispatcher) while it is active and healthy, otherwise an active project lead. The notice is one system line in
+// the manager's room (the worker's room when the manager is seated there, else the project's home room), waking the manager with
+// reason worker_idle. Quiet states are respected: a stopped, not-accepting, recovery-blocked or revoked agent, one still in a turn
+// or whose last turn has not settled, and a worker whose room is closing or closed give nothing. One notice per idle stretch: the
+// event names the turn the stretch ended with, so a new turn starts a new stretch. now is the clock; tests pass a pinned one.
+//
+// The candidate list is read outside a transaction and each agent is then judged in its own short one: the sweep runs every
+// minute, and holding one write transaction across every watched agent would queue other writers behind the whole loop. The
+// per-agent transaction re-reads the agent's state, so an agent that changed between the read and its own turn is judged as it is
+// then; noticeIdleWorker re-checks every trigger condition inside it.
+func (s *Store) SweepIdleWorkers(ctx context.Context, now time.Time) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.project_id,COALESCE(a.home_room_id,''),p.team_flow_key,r.role_key,r.cap_is_lead,r.cap_can_spawn,sp.worker_idle_notice_minutes
+		FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id JOIN settings_project sp ON sp.project_id=a.project_id
+		WHERE a.desired='active' AND a.observed='idle' AND a.recovery_block=0 AND a.revoked_at IS NULL
+		AND EXISTS(SELECT 1 FROM agent spawner WHERE spawner.id=a.created_by)
+		AND r.cap_is_lead=0 ORDER BY a.id`)
+	if err != nil {
+		return err
+	}
+	type watched struct {
+		id, projectID, homeRoom, flowKey, roleKey string
+		lead, spawn                               bool
+		minutes                                   int
+	}
+	var agents []watched
+	for rows.Next() {
+		var item watched
+		if err := rows.Scan(&item.id, &item.projectID, &item.homeRoom, &item.flowKey, &item.roleKey, &item.lead, &item.spawn, &item.minutes); err != nil {
+			rows.Close()
+			return err
+		}
+		agents = append(agents, item)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, item := range agents {
+		if flowManages(item.flowKey, item.roleKey, item.lead, item.spawn) {
+			continue
+		}
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			return tx.noticeIdleWorker(item.id, item.projectID, item.homeRoom, item.minutes, now)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// noticeIdleWorker runs the whole trigger for one watched agent and posts the notice when every condition holds. It re-reads the
+// agent row inside its transaction, so an agent that stopped, started a turn or was revoked between the candidate read and this
+// turn is judged as it is now. The stretch is anchored to the agent's latest normal turn: one that has not finished or not settled
+// means the agent may still act, so nothing is said; a settled one that committed a handoff ended the work, so nothing is said either.
+func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int, now time.Time) error {
+	var flowKey, roleKey string
+	var lead, spawn bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT p.team_flow_key,r.role_key,r.cap_is_lead,r.cap_can_spawn
+		FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id
+		WHERE a.id=? AND a.project_id=? AND a.desired='active' AND a.observed='idle' AND a.recovery_block=0 AND a.revoked_at IS NULL
+		AND EXISTS(SELECT 1 FROM agent spawner WHERE spawner.id=a.created_by) AND r.cap_is_lead=0`, agentID, projectID).Scan(&flowKey, &roleKey, &lead, &spawn); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // no longer watched: stopped, in a turn, revoked, or its spawner is gone
+		}
+		return err
+	}
+	if flowManages(flowKey, roleKey, lead, spawn) {
+		return nil
+	}
+	var turnID, exec, settle, endedAt, turnRoom string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT id,exec,settle,COALESCE(ended_at,''),COALESCE(room_id,'') FROM turn
+		WHERE agent_id=? AND mode='normal' ORDER BY id DESC LIMIT 1`, agentID).Scan(&turnID, &exec, &settle, &endedAt, &turnRoom)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // never turned: its assignment note, when there is one, is still queued or on its way
+	}
+	if err != nil {
+		return err
+	}
+	if exec == "pending" || exec == "running" || settle == "pending" || endedAt == "" {
+		return nil
+	}
+	cutoff := now.Add(-time.Duration(minutes) * time.Minute).Format(timestampLayout)
+	if endedAt > cutoff {
+		return nil
+	}
+	// A handoff the turn committed (its outcome, or the handoff wake note a lead or coordinator got) says the work ended cleanly.
+	var handedOff bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM outbox o JOIN message m ON m.source_out_id=o.id
+		WHERE o.turn_id=? AND o.state='committed' AND (m.outcome<>''
+		OR EXISTS(SELECT 1 FROM note n WHERE n.message_id=m.id AND n.wake_reason='handoff')))`, turnID).Scan(&handedOff); err != nil {
+		return err
+	}
+	if handedOff {
+		return nil
+	}
+	var running bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM command_job WHERE agent_id=? AND state IN ('queued','running'))`, agentID).Scan(&running); err != nil {
+		return err
+	}
+	if running {
+		return nil
+	}
+	// An open ask to a person is a wait the person owes an answer to, not an idle stretch.
+	var waiting bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM inbox_item WHERE agent_id=? AND requester_kind='agent' AND requester_id=? AND kind IN ('question','approval') AND state='open')`, agentID, agentID).Scan(&waiting); err != nil {
+		return err
+	}
+	if waiting {
+		return nil
+	}
+	// A queued note in an open room is a wakeup that is still coming.
+	var queued bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM note n JOIN room r ON r.id=n.room_id
+		WHERE n.agent_id=? AND n.state='queued' AND r.lifecycle='open')`, agentID).Scan(&queued); err != nil {
+		return err
+	}
+	if queued {
+		return nil
+	}
+	workerRoom := homeRoom
+	if workerRoom == "" {
+		workerRoom = turnRoom
+	}
+	var open bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, workerRoom).Scan(&open); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if !open {
+		return nil
+	}
+	var already bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE agent_id=? AND kind='worker_idle_notice' AND json_extract(payload_json,'$.turn_id')=?)`, agentID, turnID).Scan(&already); err != nil {
+		return err
+	}
+	if already {
+		return nil
+	}
+	var lastNo sql.NullInt64
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT MAX(no) FROM message WHERE author_kind='agent' AND author_id=?`, agentID).Scan(&lastNo); err != nil {
+		return err
+	}
+	managerID, err := tx.workerIdleManager(agentID, projectID)
+	if err != nil || managerID == "" {
+		return err
+	}
+	room, err := tx.leadRoomFor(projectID, workerRoom, managerID)
+	if err != nil || room == "" {
+		return err
+	}
+	since := "unknown"
+	if parsed, err := time.Parse(timestampLayout, endedAt); err == nil {
+		since = parsed.UTC().Format("15:04Z")
+	}
+	body := fmt.Sprintf("worker @%s idle since %s with no handoff", agentID, since)
+	if lastNo.Valid {
+		body += fmt.Sprintf(", last message #%d", lastNo.Int64)
+	}
+	message, err := tx.InsertMessage(Message{RoomID: room, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{}})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.InsertNote(Note{AgentID: managerID, MessageID: message.ID, RoomID: room, WakeReason: "worker_idle"}); err != nil {
+		return err
+	}
+	_, err = tx.AppendEvent(Event{Kind: "worker_idle_notice", ProjectID: projectID, RoomID: room, AgentID: agentID, TurnID: turnID,
+		PayloadJSON: payloadJSON(map[string]string{"turn_id": turnID, "since": endedAt, "manager_id": managerID, "message_id": message.ID})})
+	return err
+}
+
+// workerIdleManager is whoever manages the worker: the agent that spawned it (a lead, or a role that can spawn, such as a flow's
+// dispatcher) while it is active and healthy, otherwise an active project lead. Healthy means not in an error state: observed is
+// not stopped or lost (the schema's observed values are idle, in_turn, interrupting, stopped, lost — a spawner mid-turn
+// (in_turn, interrupting) still gets the notice, its note queues behind its turn), plus the same not-recovery-blocked and
+// not-revoked conditions. A person's spawn (created_by is a user, not an agent) matches no agent row and falls through to the
+// lead. The same rule workerRecoveryLead applies, without its settings gate: the idle notice has its own interval and no off switch.
+func (tx *Tx) workerIdleManager(workerID, projectID string) (string, error) {
+	var managerID string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
+		WHERE a.id=(SELECT created_by FROM agent WHERE id=?) AND a.project_id=?
+		AND (r.cap_is_lead=1 OR r.cap_can_spawn=1) AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL
+		AND a.observed NOT IN ('stopped','lost')`, workerID, projectID).Scan(&managerID)
+	if err != nil && err != sql.ErrNoRows {
+		return "", err
+	}
+	if err == nil {
+		return managerID, nil
+	}
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND a.id<>? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL AND a.observed NOT IN ('stopped','lost') ORDER BY a.created_at,a.id LIMIT 1`, projectID, workerID).Scan(&managerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return managerID, nil
+}

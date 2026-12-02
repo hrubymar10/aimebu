@@ -25,11 +25,12 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 		ReviewerAgents                 *string `json:"reviewer_agents"`
 		WorkerRecoveryToLead           *bool   `json:"worker_recovery_to_lead"`
 		WorkerRecoveryEscalateMinutes  *int    `json:"worker_recovery_escalate_minutes"`
+		WorkerIdleNoticeMinutes        *int    `json:"worker_idle_notice_minutes"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil {
+	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil {
 		apiError(w, 400, "invalid_request", "a project setting is required")
 		return
 	}
@@ -49,7 +50,11 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 		apiError(w, 400, "invalid_request", "worker_recovery_escalate_minutes must be between 1 and 1440")
 		return
 	}
-	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes})
+	if req.WorkerIdleNoticeMinutes != nil && (*req.WorkerIdleNoticeMinutes < 1 || *req.WorkerIdleNoticeMinutes > 1440) {
+		apiError(w, 400, "invalid_request", "worker_idle_notice_minutes must be between 1 and 1440")
+		return
+	}
+	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes})
 	if err != nil {
 		fail(w, err)
 		return

@@ -1,0 +1,429 @@
+package store
+
+import (
+	"context"
+	"strconv"
+	"testing"
+	"time"
+)
+
+// idleNow is the sweep's pinned clock: 2026-12-03 10:55:00 UTC.
+var idleNow = time.Date(2026, 12, 3, 10, 55, 0, 0, time.UTC)
+
+// settleIdleTurn records one settled normal turn for the agent that ended minutesAgo before idleNow.
+func settleIdleTurn(t *testing.T, s *Store, agent Agent, sessionID, roomID string, minutesAgo int) Turn {
+	t.Helper()
+	turn, err := s.RecordTurn(context.Background(), Turn{AgentID: agent.ID, SessionID: sessionID, Generation: 0, RoomID: roomID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := idleNow.Add(-time.Duration(minutesAgo) * time.Minute).Format(timestampLayout)
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled',ended_at=? WHERE id=?`, ended, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	turn.Exec = "exited"
+	return turn
+}
+
+// idleNoticeCount counts the idle notices the sweep has raised for the agent.
+func idleNoticeCount(t *testing.T, s *Store, agentID string) int {
+	t.Helper()
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='worker_idle_notice' AND agent_id=?`, agentID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+// expectIdleNotice sweeps and checks exactly one notice reached the manager with the exact line, and returns its room.
+func expectIdleNotice(t *testing.T, s *Store, worker, manager Agent, wantBody string) string {
+	t.Helper()
+	if err := s.SweepIdleWorkers(context.Background(), idleNow); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, worker.ID); got != 1 {
+		t.Fatalf("idle notices for %s = %d, want 1", worker.ID, got)
+	}
+	var noticeRoom, body string
+	if err := s.db.QueryRow(`SELECT n.room_id,m.body FROM note n JOIN message m ON m.id=n.message_id
+		WHERE n.agent_id=? AND n.wake_reason='worker_idle' ORDER BY n.created_at DESC LIMIT 1`, manager.ID).Scan(&noticeRoom, &body); err != nil {
+		t.Fatalf("no worker_idle note for the manager: %v", err)
+	}
+	if body != wantBody {
+		t.Fatalf("notice body = %q, want %q", body, wantBody)
+	}
+	return noticeRoom
+}
+
+// expectNoIdleNotice sweeps and checks the agent raised no notice at all.
+func expectNoIdleNotice(t *testing.T, s *Store, worker Agent) {
+	t.Helper()
+	if err := s.SweepIdleWorkers(context.Background(), idleNow); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, worker.ID); got != 0 {
+		t.Fatalf("idle notices for %s = %d, want 0", worker.ID, got)
+	}
+}
+
+// idleSpawner makes the lead the worker's spawner, the common case the notice serves.
+func idleSpawner(t *testing.T, s *Store, worker, spawner Agent) {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE agent SET created_by=? WHERE id=?`, spawner.ID, worker.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A worker spawned by the lead whose last turn ended without a handoff gets its spawner one notice after the configured interval,
+// naming the idle-since time in UTC with a Z and the worker's last message.
+func TestIdleWorkerNoticesItsSpawner(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	message, err := s.InsertMessage(context.Background(), Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "working on it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:35Z with no handoff, last message #"+strconv.FormatInt(message.No, 10))
+}
+
+// The notice waits for the whole interval: nineteen minutes raise nothing.
+func TestIdleWorkerKeepsQuietBeforeTheInterval(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 19)
+	expectNoIdleNotice(t, s, one)
+}
+
+// One notice per idle stretch: an immediate second sweep repeats nothing, and a new turn starts a new stretch that notices again.
+func TestIdleWorkerNoticedOncePerStretch(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+	if err := s.SweepIdleWorkers(context.Background(), idleNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, one.ID); got != 1 {
+		t.Fatalf("idle notices after a repeat sweep = %d, want 1", got)
+	}
+	// A new turn (the worker was addressed again and answered without a handoff) starts a new stretch.
+	second := settleIdleTurn(t, s, one, "ses_one", room.ID, 25)
+	if err := s.SweepIdleWorkers(context.Background(), idleNow); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, one.ID); got != 2 {
+		t.Fatalf("idle notices after a new stretch = %d, want 2", got)
+	}
+	var stretch string
+	if err := s.db.QueryRow(`SELECT json_extract(payload_json,'$.turn_id') FROM event WHERE kind='worker_idle_notice' AND agent_id=? ORDER BY seq DESC LIMIT 1`, one.ID).Scan(&stretch); err != nil {
+		t.Fatal(err)
+	}
+	if stretch != second.ID {
+		t.Fatalf("second stretch anchored to %q, want the new turn %q", stretch, second.ID)
+	}
+}
+
+// A turn that committed a handoff ended the work: no notice, however long the silence.
+func TestIdleWorkerHandoffIsQuiet(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	turn := settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	// The handoff the turn committed: an outbox row its message points back at, carrying an outcome (the parser only keeps one on a handoff).
+	outID := "out_idle_handoff"
+	if _, err := s.db.Exec(`INSERT INTO outbox(id,turn_id,answer_rev,idx,agent_id,room_id,body,digest,state,dedupe_key)
+		VALUES (?,?,0,0,?,?,'done',?,'committed',?)`, outID, turn.ID, one.ID, room.ID, "d1", "dk1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(context.Background(), Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "handed off", SourceOutID: outID, Outcome: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	expectNoIdleNotice(t, s, one)
+}
+
+// A handoff wake note on the turn's message counts the same: the lead got the handoff even without an outcome field.
+func TestIdleWorkerHandoffWakeNoteIsQuiet(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	turn := settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	outID := "out_idle_handoff_note"
+	if _, err := s.db.Exec(`INSERT INTO outbox(id,turn_id,answer_rev,idx,agent_id,room_id,body,digest,state,dedupe_key)
+		VALUES (?,?,0,0,?,?,'handed off',?,'committed',?)`, outID, turn.ID, one.ID, room.ID, "d2", "dk2"); err != nil {
+		t.Fatal(err)
+	}
+	message, err := s.InsertMessage(context.Background(), Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "handed off", SourceOutID: outID, OnlyTargets: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO note(id,agent_id,message_id,room_id,state,wake_reason,created_at)
+		VALUES ('note_idle_handoff',?,?,?,'queued','handoff',?)`, lead.ID, message.ID, room.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	expectNoIdleNotice(t, s, one)
+}
+
+// A worker with a run_command of its own queued or running is not idle: its completion will wake it.
+func TestIdleWorkerWithARunningCommandIsQuiet(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	if _, err := s.db.Exec(`INSERT INTO command_job(id,agent_id,generation,machine_id,project_id,room_id,cmd,cwd,timeout_seconds,state,created_at)
+		VALUES ('cmd_idle',?,0,'mch_wake',?,?,?,?,600,'running',?)`, one.ID, room.ProjectID, room.ID, "./...", "/tmp", timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	expectNoIdleNotice(t, s, one)
+}
+
+// A worker waiting on a person (an open ask of its own) is not idle.
+func TestIdleWorkerWaitingOnAPersonIsQuiet(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,created_at)
+		VALUES ('inb_idle',?,?,?,'agent',?,'question',?)`, one.ProjectID, room.ID, one.ID, one.ID, one.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	expectNoIdleNotice(t, s, one)
+}
+
+// A queued note in an open room is a wakeup still coming: no notice.
+func TestIdleWorkerWithAQueuedNoteIsQuiet(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	// A person's unaddressed room message wakes the worker by itself: its note is the queued one.
+	if _, err := s.InsertMessage(context.Background(), Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "owner", Body: "one more thing"}); err != nil {
+		t.Fatal(err)
+	}
+	var queued int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE agent_id=? AND state='queued'`, one.ID).Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("queued notes for the worker = %d, want 1 (err=%v)", queued, err)
+	}
+	expectNoIdleNotice(t, s, one)
+}
+
+// The quiet agent states: stopped, not accepting, recovery-blocked and revoked workers give no notice.
+func TestIdleWorkerQuietAgentStates(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	for _, statement := range []string{
+		`UPDATE agent SET desired='stopped',observed='stopped' WHERE id='` + one.ID + `'`,
+		`UPDATE agent SET desired='not_accepting' WHERE id='` + one.ID + `'`,
+		`UPDATE agent SET desired='active',recovery_block=1 WHERE id='` + one.ID + `'`,
+		`UPDATE agent SET recovery_block=0,revoked_at='` + idleNow.Format(timestampLayout) + `' WHERE id='` + one.ID + `'`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+		expectNoIdleNotice(t, s, one)
+	}
+	// Back to healthy: the same stretch still notices (none of the states fired one).
+	if _, err := s.db.Exec(`UPDATE agent SET revoked_at=NULL,observed='idle' WHERE id=?`, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:25Z with no handoff")
+}
+
+// A worker whose room is closing gives no notice.
+func TestIdleWorkerInAClosingRoomIsQuiet(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closing' WHERE id=?`, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectNoIdleNotice(t, s, one)
+}
+
+// An agent a person spawned is not watched at all: only agents spawned by other agents are.
+func TestIdleWorkerOfAPersonIsNotWatched(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, _ := wakeFixture(t)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
+	expectNoIdleNotice(t, s, one)
+}
+
+// When the spawning agent cannot act any more, the notice falls through to the active project lead.
+func TestIdleWorkerOfAStoppedSpawnerGoesToTheLead(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, lead := wakeFixture(t)
+	dispatcher := turnBudgetDispatcher(t, s, project, room, one.ID)
+	if _, err := s.db.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
+	noticeRoom := expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+	if noticeRoom != room.ID {
+		t.Fatalf("notice room = %q, want the worker's room %q", noticeRoom, room.ID)
+	}
+}
+
+// An unhealthy spawner (observed lost, the schema's error state) cannot take a turn for the notice: it falls through to the
+// active project lead. Healthy means not in an error state, not merely desired active.
+func TestIdleWorkerOfALostSpawnerGoesToTheLead(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, lead := wakeFixture(t)
+	dispatcher := turnBudgetDispatcher(t, s, project, room, one.ID)
+	if _, err := s.db.Exec(`UPDATE agent SET observed='lost' WHERE id=?`, dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
+	noticeRoom := expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+	if noticeRoom != room.ID {
+		t.Fatalf("notice room = %q, want the worker's room %q", noticeRoom, room.ID)
+	}
+}
+
+// A spawner mid-turn (observed in_turn, or the stopping-boundary interrupting) is healthy: it still gets the notice, whose note
+// queues behind its running turn.
+func TestIdleWorkerOfAMidTurnSpawnerStillGetsTheNotice(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, _ := wakeFixture(t)
+	dispatcher := turnBudgetDispatcher(t, s, project, room, one.ID)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
+	for i, observed := range []string{"in_turn", "interrupting"} {
+		if _, err := s.db.Exec(`UPDATE agent SET observed=? WHERE id=?`, observed, dispatcher.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SweepIdleWorkers(context.Background(), idleNow); err != nil {
+			t.Fatal(err)
+		}
+		// One new notice per stretch: the count is i+1 because earlier stretches keep their events. The stretch's idle-since
+		// moves with the new turn: 10:35Z for the first (20 minutes before the pinned now), 10:30Z for the second (25 before).
+		if got := idleNoticeCount(t, s, one.ID); got != i+1 {
+			t.Fatalf("observed=%s idle notices=%d, want %d", observed, got, i+1)
+		}
+		wantSince := "10:35Z"
+		if i == 1 {
+			wantSince = "10:30Z"
+		}
+		var body string
+		if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id
+			WHERE n.agent_id=? AND n.wake_reason='worker_idle' ORDER BY n.created_at DESC LIMIT 1`, dispatcher.ID).Scan(&body); err != nil {
+			t.Fatalf("no worker_idle note for the spawner: %v", err)
+		}
+		if body != "worker @"+one.ID+" idle since "+wantSince+" with no handoff" {
+			t.Fatalf("notice body = %q", body)
+		}
+		// The next observation needs a fresh stretch: a new turn for the worker starts one.
+		settleIdleTurn(t, s, one, "ses_one", room.ID, 25)
+	}
+}
+
+// A manager not seated in the worker's room is told in the project's home room.
+func TestIdleWorkerNoticeReachesAnAbsentManagerInTheHomeRoom(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, _ := wakeFixture(t)
+	dispatcher := turnBudgetDispatcher(t, s, project, room, one.ID)
+	home, err := s.CreateRoom(context.Background(), Room{ProjectID: project.ID, Kind: "home", Title: "home", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The worker works in its own room, which the dispatcher never joined.
+	own, err := s.CreateRoom(context.Background(), Room{ProjectID: project.ID, Kind: "task", Title: "own", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(context.Background(), own.ID, "agent", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, own.ID, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", own.ID, 20)
+	noticeRoom := expectIdleNotice(t, s, one, dispatcher, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+	if noticeRoom != home.ID {
+		t.Fatalf("notice room = %q, want the project home room %q", noticeRoom, home.ID)
+	}
+}
+
+// A custom role a lead spawned is watched too: what matters is being spawned by an agent, not the role key.
+func TestIdleWorkerWatchesCustomRoles(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	if _, err := s.db.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_integrator','integrator','Integrator','integrate','integrator')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET role_id='role_integrator',created_by=? WHERE id=?`, lead.ID, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+}
+
+// A lead is never watched, and neither is a flow's coordinator: in the leader-dispatcher flow a dispatcher a leader spawned is quiet.
+func TestIdleWorkerSkipsLeadsAndCoordinators(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, lead := wakeFixture(t)
+	if _, err := s.db.Exec(`UPDATE project SET team_flow_key='leader-dispatcher' WHERE id=?`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := turnBudgetDispatcher(t, s, project, room, one.ID)
+	if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_dispatchtb',?,0,'fresh_with_history',?)`, dispatcher.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	// The dispatcher: spawned by the lead (an agent), not a lead, but the flow's coordinator.
+	if _, err := s.db.Exec(`UPDATE agent SET created_by=? WHERE id=?`, lead.ID, dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, dispatcher, "ses_dispatchtb", room.ID, 30)
+	// The lead itself: spawned by nobody (created_by stays a person), and a lead anyway.
+	settleIdleTurn(t, s, lead, "ses_lead", room.ID, 30)
+	// The worker, spawned by the dispatcher: watched, and the only notice of the sweep.
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	// The worker, spawned by the dispatcher: watched, and the only notice of the sweep.
+	if err := s.SweepIdleWorkers(context.Background(), idleNow); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, dispatcher.ID); got != 0 {
+		t.Fatalf("the flow coordinator was noticed %d times", got)
+	}
+	if got := idleNoticeCount(t, s, lead.ID); got != 0 {
+		t.Fatalf("the lead was noticed %d times", got)
+	}
+	if got := idleNoticeCount(t, s, one.ID); got != 1 {
+		t.Fatalf("idle notices for the worker = %d, want 1", got)
+	}
+}
+
+// A project can move its interval; the sweep follows it.
+func TestIdleWorkerIntervalSettingIsHonored(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 45)
+	five := 5
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_idle','owner','hash','{}',?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_idle','owner')`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetProjectRecoverySettings(context.Background(), project.ID, "usr_idle", ProjectSettingsUpdate{WorkerIdleNoticeMinutes: &five}); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := s.GetProjectRecoverySettings(context.Background(), project.ID, "usr_idle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.WorkerIdleNoticeMinutes != 5 {
+		t.Fatalf("worker_idle_notice_minutes = %d, want 5", settings.WorkerIdleNoticeMinutes)
+	}
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:10Z with no handoff")
+	// Out-of-range updates are refused.
+	zero := 0
+	if _, err := s.SetProjectRecoverySettings(context.Background(), project.ID, "usr_idle", ProjectSettingsUpdate{WorkerIdleNoticeMinutes: &zero}); err == nil {
+		t.Fatal("zero minutes was accepted")
+	}
+}

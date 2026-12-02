@@ -28,6 +28,7 @@ type Dispatcher struct {
 	dockerUnchecked        map[string]bool         // agents held because their launcher could not be read, said once (apart from dockerHeld, so the native-launcher note is never swallowed)
 	forkHeld               map[string]*machineConn // agents whose copy-of-a-session turn waits for a supervisor that can fork, and the connection told so
 	lastProviderLimitSweep time.Time
+	lastIdleWorkerSweep    time.Time
 	cleanupMu              sync.Mutex
 	cleanupRunning         bool
 	lastCleanup            time.Time
@@ -122,6 +123,14 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 			return 0, err
 		}
 		d.lastProviderLimitSweep = time.Now()
+	}
+	// The idle-worker watchdog runs at most once a minute: its trigger is minutes wide, so a faster sweep would only re-read
+	// the same idle stretches.
+	if time.Since(d.lastIdleWorkerSweep) >= time.Minute {
+		if err := d.Server.Store.SweepIdleWorkers(ctx, time.Now()); err != nil {
+			return 0, err
+		}
+		d.lastIdleWorkerSweep = time.Now()
 	}
 	if err := d.Server.Store.AdvanceUsageDays(ctx); err != nil {
 		return 0, err
