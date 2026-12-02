@@ -53,6 +53,17 @@ app trusts on first use only what the system does not:
 Signing in is the web page's normal login. Its cookie stays in the app's persistent web data; **Settings → Forget this server and sign
 out** removes it. If the page cannot load, an overlay offers **Settings** and **Retry**.
 
+## Update check (aimebu-app-mac only)
+
+At launch aimebu-app-mac asks `GET https://api.github.com/repos/hrubymar10/aimebu/releases?per_page=30`, takes the highest `v2.*` tag by
+SemVer (pre-releases included: `-alpha.N < -beta.N < -rc.N < release`; drafts and other tags are ignored) and compares it with its own
+version, the Info.plist key `AimebuVersion` (`dev` for a plain Xcode build, which never offers). A newer release opens an alert with
+**Open release page** (the release's `html_url`, in the default browser), **Later**, and **Skip this version** (remembered per version:
+it hides that tag only, the next higher one offers again). **Settings → Updates** switches the launch check off; the menu item **Check for
+Updates…** always checks, ignores the skip list and reports "up to date" or a failure. There is no auto-download and no update framework.
+The pure decision is `xcode/Shared/UpdateCheck.swift` (tests: `xcode/aimebuTests/UpdateCheckTests.swift`); the alert and the request
+are `xcode/aimebu/Native/UpdateChecker.swift`. aimebu-app-ios has no update check.
+
 ## Shortcuts
 
 - Cmd+, opens the page's Settings (the shell's server settings while the page is not loaded). Cmd+Shift+, opens the shell's server

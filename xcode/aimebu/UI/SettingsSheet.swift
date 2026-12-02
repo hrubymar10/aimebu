@@ -4,6 +4,9 @@ import SwiftUI
 struct SettingsSheet: View {
     @ObservedObject var model: AppModel
     @State private var pinned: String?
+    #if os(macOS)
+    @AppStorage(UpdateCheckSettings.enabledKey) private var checkForUpdates = true
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -12,6 +15,15 @@ struct SettingsSheet: View {
                     if let url = model.serverURL { Text(url.absoluteString).textSelection(.enabled) }
                     ConnectForm(model: model) { model.showSettings = false }
                 }
+                #if os(macOS)
+                Section {
+                    Toggle("Check for updates at launch", isOn: $checkForUpdates)
+                } header: {
+                    Text("Updates")
+                } footer: {
+                    Text("Asks GitHub for the list of aimebu releases and offers the release page when a newer one exists. Nothing is downloaded or installed, and nothing about you or your server is sent.")
+                }
+                #endif
                 if let host = model.host {
                     Section("Pinned certificate") {
                         if let pinned {

@@ -7,7 +7,12 @@ import AppKit
 struct aimebuApp: App {
     @StateObject private var model = AppModel()
 
-    init() { NotificationCoordinator.shared.install() }
+    init() {
+        NotificationCoordinator.shared.install()
+        #if os(macOS)
+        UpdateChecker.shared.checkInBackground()
+        #endif
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -18,6 +23,9 @@ struct aimebuApp: App {
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") { model.openSettings() }.keyboardShortcut(",", modifiers: .command)
                 Button("Server…") { model.showSettings = true }.keyboardShortcut(",", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { UpdateChecker.shared.checkNow() }
             }
             // Cmd+W closes the page's open dialog (or the server sheet) first, and the window only when nothing was open.
             CommandGroup(replacing: .saveItem) {
