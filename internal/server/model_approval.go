@@ -88,8 +88,11 @@ func (s *Server) validatedApprovalMessage(ctx context.Context, projectID, agentI
 	}
 	created, err := time.Parse(time.RFC3339Nano, message.CreatedAt)
 	now := time.Now().UTC()
-	if err != nil || created.Before(now.Add(-7*24*time.Hour)) || created.After(now) {
-		return "", fmt.Errorf("approved_by is older than 7 days or has an invalid date")
+	if err != nil || created.After(now) {
+		return "", fmt.Errorf("approved_by has an invalid or future date; ask a person for a new approval message")
+	}
+	if created.Before(now.Add(-24 * time.Hour)) {
+		return "", fmt.Errorf("approved_by expired after 24 hours; ask a person for a new approval message and use its number as approved_by")
 	}
 	if req.Model == "" {
 		return "", fmt.Errorf("approved_by requires an explicit requested model")

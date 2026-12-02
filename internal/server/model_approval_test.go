@@ -191,11 +191,11 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 		t.Fatalf("approval without the tool: failed=%v %s", failed, text)
 	}
 	oldID, _ := personMessage(t, f, f.room.ID, "fake test MODEL-B is approved")
-	if _, err := f.exec(`UPDATE message SET created_at=? WHERE id=?`, time.Now().UTC().Add(-8*24*time.Hour).Format(time.RFC3339Nano), oldID); err != nil {
+	if _, err := f.exec(`UPDATE message SET created_at=? WHERE id=?`, time.Now().UTC().Add(-25*time.Hour).Format(time.RFC3339Nano), oldID); err != nil {
 		t.Fatal(err)
 	}
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-old", outOfPool, oldID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "older than 7 days") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "expired after 24 hours") || !strings.Contains(text, "new approval message") {
 		t.Fatalf("expired approval: failed=%v %s", failed, text)
 	}
 	hidden, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "private approval", CreatedBy: "owner"})

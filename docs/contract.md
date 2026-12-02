@@ -215,7 +215,7 @@ Projects, rooms, people
   sets must match one entry (a `launcher_id` must be the entry's launcher), an
   empty field means the pool decides that part — is refused with 409
   `model_not_approved` unless it carries `approved_by`: the number (`#N`) or id
-  of a message a person wrote no more than 7 days ago in a room of the same
+  of a message a person wrote no more than 24 hours ago in a room of the same
   project that the requesting agent may read. The message body must name the
   requested model (its ID or the launcher's model label), the requested tool
   and the requested variant (the alias `docker` for `harness-docker` counts),
