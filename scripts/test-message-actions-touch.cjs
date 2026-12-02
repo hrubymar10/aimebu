@@ -24,7 +24,7 @@ const row = `<main class="app"><section class="chat"><div id="messages" class="m
 <article class="chat-msg" data-message-id="m1"><div class="message-actions" role="toolbar" aria-label="Actions for message #1" data-built="true"><button type="button" class="btn-icon message-action message-find" aria-haspopup="dialog" aria-expanded="false">Find</button></div><div class="chat-msg-bubble"><div class="chat-msg-body">hello <a href="#" id="prior">prior</a></div></div></article>
 </div></section></main>`;
 const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/components-extra.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head><body>${row}</body></html>`;
-const types = { '.css': 'text/css' };
+const types = { '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript' };
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname === '/fixture.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture); return; }
@@ -78,6 +78,47 @@ async function main() {
     const keyboard = await state();
     assert.equal(keyboard.focusVisible, true, 'Tab gives the row a keyboard focus (:focus-visible)');
     assert.equal(keyboard.opacity, '1', 'a keyboard focus (:focus-visible) holds the toolbar open');
+
+    // The real failing sequence: a tap selects a message, its toolbar is made, the picker is opened from
+    // the .message-find opener and closed with Escape (a KEYBOARD event, so the close's focus() back to
+    // the opener matches :focus-visible), then a tap on empty space clears the selection. The tap must
+    // drop the focus the closed toolbar is holding, or the show rule (:has(:focus-visible)) keeps it at 1.
+    await page.evaluate(async () => {
+      const { openActionsID } = await import('/js/message-actions.js');
+      const row = document.querySelector('.chat-msg');
+      // The fixture row mirrors the real row: the class follows the selection signal (rows.js reads it).
+      (row.querySelector('.chat-msg-body') || row).click();
+      openActionsID.subscribe(() => { row.classList.toggle('actions-open', openActionsID.value === 'main:m1'); });
+      row.classList.toggle('actions-open', openActionsID.value === 'main:m1');
+    });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await page.evaluate(() => document.querySelector('.chat-msg.actions-open').dispatchEvent(new PointerEvent('pointerover', { bubbles: true })));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await page.evaluate(() => document.querySelector('.chat-msg.actions-open .message-find')?.click());
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await page.keyboard.press('Escape');
+    await new Promise(resolve => setTimeout(resolve, 200));
+    // In the real page the picker's own Escape handler stops propagation (the selection stays) and the
+    // close's focus() lands on the opener; the failing gate run's state at the tap is: selection being
+    // cleared by the empty-space tap while the focus sits on the opener with :focus-visible. The
+    // fixture's Escape reaches the document handler, so the selection is already cleared here — the
+    // same state the real page reaches one step earlier. Focus after Escape is on the opener (a
+    // keyboard-lineage focus).
+    // The real page's Escape closes the picker (stopPropagation) and its close hands the focus back to
+    // the .message-find opener: a keyboard-lineage focus on a button inside the toolbar. The fixture
+    // puts that focus directly (the picker module does not load in this static fixture).
+    await page.evaluate(() => document.querySelector('.chat-msg .message-actions .message-find')?.focus());
+    await settle();
+    const afterEscape = await state();
+    assert.equal(afterEscape.actionsOpen, false, 'the selection is cleared (the fixture\u2019s Escape reached the document handler; the real page clears it one step later, at the tap)');
+    assert.equal(afterEscape.focusVisible, true, 'the focus sits on the opener with a keyboard focus');
+    assert.equal(afterEscape.opacity, '1', 'the closed toolbar is still held open by the keyboard focus — the red state');
+    // The empty-space tap (the room title is not focusable, so the browser leaves the focus where it is).
+    await page.evaluate(() => document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await settle();
+    const afterTap = await state();
+    assert.equal(afterTap.actionsOpen, false, 'the empty-space tap clears the selection');
+    assert.equal(afterTap.opacity, '0', `the empty-space tap drops the focus the closed toolbar held: ${JSON.stringify(afterTap)}`);
 
     console.log('message-actions touch opacity tests passed');
   } finally {

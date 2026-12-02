@@ -55,7 +55,16 @@ document.addEventListener('click', event => {
   if (!matchMedia('(hover: none)').matches) return;
   if (selectedEl && !selectedEl.isConnected) { selectedEl = null; openActionsID.value = ''; }
   const message = event.target.closest?.('.chat-msg:not(.chat-msg-system), .thread-entry');
-  if (!message) { clearSelectedMessage(); return; }
+  // A tap on empty space clears the selection and must also drop the focus a closed toolbar is holding
+  // (the picker's Escape hands the focus back to its opener inside the toolbar, and the browser keeps it
+  // on the non-focusable tap target): focus-within or :focus-visible would otherwise hold the toolbar
+  // open after the tap, which the toolbar's own state says is closed.
+  if (!message) {
+    const active = document.activeElement;
+    if (active?.closest?.('.message-actions')) active.blur();
+    clearSelectedMessage();
+    return;
+  }
   if (event.target.closest(TAPPABLE)) { if (message !== selectedEl) clearSelectedMessage(); return; }
   if (getSelection()?.toString()) return;
   if (message === selectedEl) { clearSelectedMessage(); return; }
