@@ -105,9 +105,28 @@ function EmojiPicker({ anchor, onPick, close, target }) {
     searchRef.current.focus();
     const outside = event => { if (!rootRef.current.contains(event.target) && !anchor.contains(event.target) && event.target !== scrimRef.current) close(false); };
     const resize = () => setTick(value => value + 1);
+    // The search box takes focus on open, but until it has (the emoji data still loading) the focus can
+    // be anywhere — a keydown there does not reach the root's handler. Escape closes the picker wherever
+    // the focus is; without this, an Escape before the search box was focused left the picker open with
+    // the anchor's aria-expanded stuck true, which held the message toolbar open after a tap elsewhere.
+    const escape = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      // Inside an open <dialog> the dialog owns Escape: its native cancel is this keydown's default
+      // action, and a preventDefault here would keep the dialog open — a visible change for keyboard
+      // users. The picker can be mounted inside a dialog (the quick-reaction picker opens from Settings'
+      // chat preferences, pages/general/chat-preferences.js:22), so the listener steps aside there; what
+      // happens to a picker left mounted in a closed dialog is the behaviour this fix found, unchanged.
+      // Outside a dialog the listener only covers the window before the search box holds the focus; the
+      // root's own keydown handler handles the Escape when the focus is inside the picker.
+      if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    };
     document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', escape);
     window.addEventListener('resize', resize);
-    return () => { document.removeEventListener('pointerdown', outside, true); window.removeEventListener('resize', resize); cancelAnimationFrame(frame.current); anchor.setAttribute('aria-expanded', 'false'); };
+    return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape); window.removeEventListener('resize', resize); cancelAnimationFrame(frame.current); anchor.setAttribute('aria-expanded', 'false'); };
   }, []);
   // The person's most used emoji come from the server; without them (an error, a server without the list) the picker simply has no such section.
   useLayoutEffect(() => {

@@ -30,7 +30,12 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/fixture.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture); return; }
   const file = path.join(root, url.pathname);
   if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
-  res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' }); res.end(fs.readFileSync(file));
+  const body = fs.readFileSync(file), headers = { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' };
+  // The chunk-load race must be decided by the event order, not by timing luck: the emoji-picker chunk is
+  // served 300 ms late, so the Escape the race test dispatches right after openEmojiPicker() always lands
+  // inside the loading window, deterministically.
+  if (url.pathname === '/js/emoji-picker.js') { setTimeout(() => { res.writeHead(200, headers); res.end(body); }, 300); return; }
+  res.writeHead(200, headers); res.end(body);
 });
 
 async function main() {
@@ -119,6 +124,73 @@ async function main() {
     const afterTap = await state();
     assert.equal(afterTap.actionsOpen, false, 'the empty-space tap clears the selection');
     assert.equal(afterTap.opacity, '0', `the empty-space tap drops the focus the closed toolbar held: ${JSON.stringify(afterTap)}`);
+
+    // The chunk-load race: a keypress or tap that lands while the emoji-picker chunk is still loading
+    // (the test server serves it 300 ms late, so the window is deterministic) must not materialize as a
+    // picker that opens afterwards (it held a closed toolbar open via the anchor's aria-expanded). The
+    // open is registered synchronously and cancelled by an Escape or a pointerdown during the load.
+    const anchorButton = await page.evaluateHandle(() => document.querySelector('.message-actions button'));
+    const race = await page.evaluate(async anchor => {
+      const { openEmojiPicker } = await import('/js/emoji-picker-lazy.js');
+      const opened = openEmojiPicker({ anchor, onPick: () => {} });
+      // Inside the load window: the person presses Escape (the same keydown the failing gate run sent).
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await opened; // the chunk resolves; the stale open must be dropped
+      return { pickerInDom: !!document.querySelector('.emoji-picker'), ariaExpanded: anchor.getAttribute('aria-expanded') };
+    }, anchorButton);
+    assert.equal(race.pickerInDom, false, 'an Escape during the chunk load cancels the open: no picker mounts');
+    assert.notEqual(race.ariaExpanded, 'true', `the anchor is not left aria-expanded by a cancelled open: ${JSON.stringify(race)}`);
+
+    // A second quick tap on the opener inside the loading window (the second tap's pointerdown lands on
+    // the first open's cancel listener, the second click opens again): the newer open supersedes the
+    // older one and exactly ONE picker mounts — the shared-loading bug mounted the first open anyway and
+    // then swallowed the second (closeEmojiPicker's wasAnchor), leaving no picker at all.
+    const double = await page.evaluate(async anchor => {
+      const { openEmojiPicker } = await import('/js/emoji-picker-lazy.js');
+      const first = openEmojiPicker({ anchor, onPick: () => {} });
+      document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); // the second tap's pointerdown
+      const second = openEmojiPicker({ anchor, onPick: () => {} });
+      await Promise.all([first, second]);
+      return { pickers: document.querySelectorAll('.emoji-picker').length, ariaExpanded: anchor.getAttribute('aria-expanded') };
+    }, anchorButton);
+    assert.equal(double.pickers, 1, `two opens inside the load window mount exactly one picker: ${JSON.stringify(double)}`);
+    assert.equal(double.ariaExpanded, 'true', `the surviving open leaves the anchor expanded once: ${JSON.stringify(double)}`);
+
+    // An open <dialog> keeps its Escape: the mounted picker's document-level listener steps aside for an
+    // Escape whose target sits in an open dialog (its native cancel is that keydown's default action),
+    // because the picker can be mounted inside one (the quick-reaction picker opens from Settings' chat
+    // preferences). Outside a dialog the listener still takes the Escape and closes the picker.
+    const dialogCase = await page.evaluate(async () => {
+      const { openEmojiPicker, closeEmojiPicker } = await import('/js/emoji-picker-lazy.js');
+      const dialog = document.createElement('dialog');
+      const input = document.createElement('input');
+      const anchor = document.createElement('button');
+      dialog.append(input, anchor);
+      document.body.append(dialog);
+      dialog.showModal();
+      await openEmojiPicker({ anchor, onPick: () => {} });
+      const pickerInDialog = !!dialog.querySelector('.emoji-picker');
+      input.focus();
+      const kept = input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      const stillMounted = !!dialog.querySelector('.emoji-picker');
+      closeEmojiPicker(false);
+      dialog.close();
+      dialog.remove();
+      return { pickerInDialog, kept, stillMounted };
+    });
+    assert.equal(dialogCase.pickerInDialog, true, `the picker mounts into the open dialog: ${JSON.stringify(dialogCase)}`);
+    assert.equal(dialogCase.kept, true, `an open dialog keeps its Escape: the picker does not take it from the dialog: ${JSON.stringify(dialogCase)}`);
+    const outside = await page.evaluate(async () => {
+      const { openEmojiPicker } = await import('/js/emoji-picker-lazy.js');
+      const anchor = document.querySelector('.message-actions button');
+      await openEmojiPicker({ anchor, onPick: () => {} });
+      const mounted = !!document.querySelector('.emoji-picker');
+      const prevented = !document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      return { mounted, prevented, gone: !document.querySelector('.emoji-picker') };
+    });
+    assert.equal(outside.mounted, true, 'the picker mounts on the page again');
+    assert.equal(outside.prevented, true, 'outside a dialog the picker takes the Escape (prevented)');
+    assert.equal(outside.gone, true, 'and closes the picker wherever the focus was');
 
     console.log('message-actions touch opacity tests passed');
   } finally {
