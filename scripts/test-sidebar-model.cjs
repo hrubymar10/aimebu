@@ -56,17 +56,14 @@ assert.equal(tree.sections[0].unread, 0, 'an open parent shows only its own unre
 assert.equal(tree.many, true, 'project b is live although it has no rooms');
 assert.equal(Array.from(tree.collapsible).join(), 'home');
 
-// Rooms nest at any depth: a task under general is a child of general, which gets an expander of its own. Neither carries an unread badge,
-// folded or not; a folded child does not sum its descendants.
+// The hierarchy is one level: a room whose parent_id names another task room (stored data from before the flat hierarchy) still sits directly
+// under the project's home row, and no row has a child of its own. No task room carries an unread badge, folded or not.
 tree = treeOf(state([home, room('gen', 'a', { parent_id: 'home', unread_count: 1 }), room('deep', 'a', { parent_id: 'gen', unread_count: 3 })]));
-same(names(tree.sections[0].children), ['gen']);
-same(names(tree.sections[0].children[0].children), ['deep']);
-assert.equal(tree.sections[0].children[0].collapsible, true);
+same(names(tree.sections[0].children), ['deep', 'gen']);
+assert.equal(tree.sections[0].children.every(child => child.children.length === 0 && !child.collapsible), true, 'a room under home has no children and no expander');
 assert.equal(tree.sections[0].children[0].unread, 0, 'a child room shows no unread badge');
-assert.equal(tree.sections[0].children[0].children[0].unread, 0, 'nor does a grandchild');
 tree = treeOf(state([home, room('gen', 'a', { parent_id: 'home' }), room('deep', 'a', { parent_id: 'gen', unread_count: 3 })], { collapsed: new Set(['gen']) }));
-assert.equal(tree.sections[0].children[0].folded, true);
-assert.equal(tree.sections[0].children[0].unread, 0, 'a folded child does not sum its descendants');
+assert.equal(tree.sections[0].children.some(child => child.folded), false, 'a room under home cannot be folded');
 assert.equal(tree.sections[0].unread, 0);
 assert.equal(Array.from(tree.collapsible).join(), 'home', 'only project rows take part in the first-seen folding');
 
@@ -98,8 +95,8 @@ assert.equal(tree.sections[0].unread, 0, 'the open home room is read');
 // The roots on screen, and the one that holds the open room (itself or a child), for the default fold; nothing is a root while a filter is on.
 assert.deepEqual([[...tree.nested], [...tree.holdsActive], [...tree.collapsible]], [['home'], ['home'], ['home']]);
 assert.deepEqual([...treeOf(state([home, room('child', 'a', { parent_id: 'home' })], { active: 'elsewhere' })).holdsActive], []);
-// Deeper rooms and archived ones hold the project too: the open room's whole chain of parents counts, shown or not.
-assert.deepEqual([...treeOf(state([home, room('child', 'a', { parent_id: 'home' }), room('grand', 'a', { parent_id: 'child' })], { active: 'grand' })).holdsActive], ['home'], 'a room two levels down holds its project');
+// Archived rooms hold the project too: the open room's project counts, shown or not.
+assert.deepEqual([...treeOf(state([home, room('child', 'a', { parent_id: 'home' }), room('grand', 'a', { parent_id: 'child' })], { active: 'grand' })).holdsActive], ['home'], 'a room whose stored parent is a task room still holds its project');
 assert.deepEqual([...treeOf(state([home, room('child', 'a', { parent_id: 'home' }), room('old', 'a', { parent_id: 'child', lifecycle: 'closed' })], { active: 'old' })).holdsActive], ['home'], 'an archived room holds its project');
 assert.deepEqual([...treeOf(state([home, room('child', 'a', { parent_id: 'home' })], { filter: 'child' })).nested], [], 'a filter marks no root as seen');
 
@@ -234,13 +231,13 @@ assert.equal(mentionOf({ lifecycle: 'closed' }), false, 'an archived room shows 
 assert.equal(mentionOf({ kind: 'home' }), false, 'a home row has its bubble');
 assert.equal(mentionOf({ kind: 'dm' }), false, 'a direct message has its bubble');
 const mention = id => { const walk = (list, found) => list.reduce((hit, view) => hit || (view.room.id === id ? view : walk(view.children, null)), found); return walk(tree.sections, null).mention; };
-const mentionRooms = [home, room('gen', 'a', { parent_id: 'home' }), room('deep', 'a', { parent_id: 'gen', purpose: 'task', unread_addressed: 1 }), room('quiet', 'a', { parent_id: 'home', purpose: 'task', unread_count: 30 })];
+const mentionRooms = [home, room('gen', 'a', { parent_id: 'home' }), room('deep', 'a', { parent_id: 'home', purpose: 'task', unread_addressed: 1 }), room('quiet', 'a', { parent_id: 'home', purpose: 'task', unread_count: 30 })];
 tree = treeOf(state(mentionRooms));
 assert.deepEqual([mention('home'), mention('gen'), mention('deep'), mention('quiet')], [false, false, true, false], 'expanded: only the mentioned room shows the dot');
 tree = treeOf(state(mentionRooms, { collapsed: new Set(['gen']) }));
-assert.deepEqual([mention('home'), mention('gen')], [false, true], 'a folded child shows the dot of the room under it');
+assert.deepEqual([mention('home'), mention('gen'), mention('deep')], [false, false, true], 'a room under home cannot be folded, so its dot stays on its own row');
 tree = treeOf(state(mentionRooms, { collapsed: new Set(['home']) }));
-assert.deepEqual([mention('home'), mention('gen')], [true, false], 'a folded home shows the dot of any descendant, at any depth');
+assert.deepEqual([mention('home'), mention('gen')], [true, false], 'a folded home shows the dot of any room under it');
 assert.equal(tree.sections[0].unread, 0, 'and still adds no count');
 tree = treeOf(state(mentionRooms.map(item => (item.id === 'deep' ? { ...item, unread_addressed: 0 } : item)), { collapsed: new Set(['home']) }));
 assert.equal(mention('home'), false, 'read clears the dot');

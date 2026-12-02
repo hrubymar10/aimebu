@@ -6883,7 +6883,16 @@ async function main() {
     await first.waitForFunction(id => document.querySelector(`[data-room-id="${id}"] > .room-item`)?.classList.contains('archived') && document.querySelector('#composer textarea').disabled, {}, archiveRoomID);
     assert.equal(archiveConfirmations.some(text => text.includes('Archive room |')), true, 'slash archive kept the confirmation');
     await answerDialogs(first, text => (text.includes('New task room under') ? { accept: true, values: { title: 'Nested task' } } : text.includes('Go to message') ? { accept: true, values: { value: ctx.jumpSeq() } } : text.includes('Base branch or ref') ? { accept: true, values: { value: '' } } : { accept: true, values: { title: 'Nested task', value: 'Nested task' } }));
-    assert.equal(await first.$eval(`[data-room-id="${archiveChildID}"] > .room-item`, el => el.classList.contains('archived')), true, 'cascade did not archive the child room');
+    // Task rooms are flat: the room created with the archived room as its parent_id is its sibling under home, so archiving the first leaves it open.
+    assert.equal(await first.$eval(`[data-room-id="${archiveChildID}"] > .room-item`, el => el.classList.contains('archived')), false, 'archiving a room archived a room that was only created from it');
+    // Archive the sibling on its own, as the rest of this block expects an archived room named "Archive child".
+    await first.evaluate(async id => {
+      const csrf = (await (await fetch('/api/me')).json()).csrf_token;
+      const room = await (await fetch(`/api/rooms/${id}`)).json();
+      const response = await fetch(`/api/rooms/${id}/close`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ lifecycle_rev: room.lifecycle_rev }) });
+      if (!response.ok) throw new Error(await response.text());
+    }, archiveChildID);
+    await first.waitForFunction(id => document.querySelector(`[data-room-id="${id}"] > .room-item`)?.classList.contains('archived'), { timeout: 60000 }, archiveChildID);
     await first.waitForFunction(() => document.querySelector('#room-members')?.textContent.includes('Archived'));
     assert.deepEqual(await first.$eval('#room-members', el => { const status = el.querySelector('.room-header-status'), css = getComputedStyle(status); return [status.textContent, css.fontSize, css.margin, Math.round(el.getBoundingClientRect().height), /^\d+ members? · Archived$/.test(el.title)]; }), ['Archived', '9.1px', '0px', 22, true], 'the archived member chip stays compact');
     // The app closes the settings dialog once the archive has been applied (after the room list refresh), which can come after the

@@ -273,11 +273,8 @@ export function treeOf(state) {
   const ordinary = shown.filter(room => room.kind !== 'dm');
   const homes = new Map();
   for (const room of all) if (room.kind === 'home' && room.lifecycle !== 'closed' && !room.hidden && !homes.has(room.project_id)) homes.set(room.project_id, room.id);
-  const displayParentID = room => {
-    const parent = room.parent_id && rooms.get(room.parent_id);
-    if (parent && parent.project_id === room.project_id && parent.lifecycle !== 'closed' && !parent.hidden) return parent.id;
-    return room.kind !== 'home' && room.kind !== 'dm' ? homes.get(room.project_id) || '' : '';
-  };
+  // The hierarchy is one level: every room except a home room and a chat sits directly under its project's home row, whatever its parent_id says.
+  const displayParentID = room => room.kind !== 'home' && room.kind !== 'dm' ? homes.get(room.project_id) || '' : '';
   const tails = new Map(live.map(project => [project.id, filtering ? [] : tailOf(project, all, archiveFilter)]));
   const collapsible = new Set(), nested = new Set(), holdsActive = new Set(), tailed = new Set();
   // The open room and everything above it, however deep and whether or not the rooms in between are shown (archived or hidden ones count too).
@@ -285,10 +282,9 @@ export function treeOf(state) {
   const focus = active || (provisional ? expected : '');
   for (let room = focus && rooms.get(focus), guard = 0; room && guard < 64; room = rooms.get(displayParentID(room)), guard++) holders.add(room.id);
   if (focus) holders.add(focus);
-  // A room nested under a project row (opts.nest) or under another nested room (opts.deep) lists its open child rooms, at any depth, and
-  // gets an expander when it has any. Only the project-level rows take part in the first-seen folding (`collapsible`, `nested`, `holdsActive`).
+  // A room nested under a project row (opts.nest) lists its open child rooms and gets an expander when it has any. Only the project-level rows take part in the first-seen folding (`collapsible`, `nested`, `holdsActive`).
   const view = (room, opts) => {
-    const expands = opts.nest || opts.deep;
+    const expands = opts.nest;
     let children = expands && room.lifecycle !== 'closed' ? orderRooms([...rooms.values()].filter(other => displayParentID(other) === room.id && other.lifecycle !== 'closed' && !other.hidden && other.kind !== 'dm' && matchesRoom(other, filter, projects)), sort) : [];
     // Under a project's home row the system rooms lead, then a divider, then the rest (the divider only when both groups are there).
     let divider = -1;
@@ -304,8 +300,8 @@ export function treeOf(state) {
     if (opts.nest && holders.has(room.id)) holdsActive.add(room.id);
     if (opts.nest && kids) collapsible.add(room.id);
     const folded = kids > 0 && (collapsed.has(room.id) || (provisional && opts.nest && !seen.has(room.id) && !holders.has(room.id)));
-    const childViews = children.map(child => view(child, { chip: false, nest: false, deep: true }));
-    // A folded row stands for the rooms under it, at any depth, for the mention dot only (never for a count): `below` says whether one of them is mentioned.
+    const childViews = children.map(child => view(child, { chip: false, nest: false }));
+    // A folded row stands for the rooms under it for the mention dot only (never for a count): `below` says whether one of them is mentioned.
     const below = childViews.some(child => child.mentioned || child.below);
     return { room, nest: !!opts.nest, chip: !!opts.chip, controls: opts.controls || null, children: childViews, ...(divider > 0 ? { divider } : {}), tail, collapsible: expands && kids > 0, folded, unread: roomUnread(room, counted),
       mentioned: roomMentioned(room, counted), below, mention: roomMentioned(room, counted) || (folded && below) };

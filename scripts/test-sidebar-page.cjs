@@ -866,7 +866,7 @@ async function main() {
     await none.close();
   }
   // Only a project's home room and a direct message carry an unread bubble, and the home row counts its own messages only, folded or not. A child room, at
-  // depth 1 or 2 and folded or not, shows none (an addressed message in a task room included); the child keeps its bell, and a direct message keeps its bubble.
+  // a stored parent that is another task room included, folded or not, shows none (an addressed message in a task room included); the child keeps its bell, and a direct message keeps its bubble.
   {
     const list = rooms().prj_a.map(item => (item.id === 'rm_ah' ? { ...item, unread_count: 21 } : item.id === 'rm_api' ? { ...item, kind: 'task', purpose: 'task', unread_addressed: 3, unread_count: 9 } : item))
       .concat(room('rm_deep', 'prj_a', 'deep-task', { parent_id: 'rm_gen', kind: 'task', purpose: 'task', unread_count: 8, unread_addressed: 2, attention_count: 1 }));
@@ -879,16 +879,17 @@ async function main() {
     assert.deepEqual(open.rm_ah, ['21', '3'], 'the home row shows the same count expanded');
     for (const id of ['rm_gen', 'rm_api', 'rm_notes', 'rm_mute']) assert.equal(open[id][0], '', `${id}: a child room shows no unread bubble`);
     assert.equal(open.rm_api[1], '2', 'an item waiting on the person keeps the child room bell');
-    assert.deepEqual(open.rm_deep, ['', '1'], 'a room at depth 2 shows no bubble and keeps its bell');
+    assert.deepEqual(open.rm_deep, ['', '1'], 'a room whose stored parent is a task room shows no bubble and keeps its bell');
     assert.equal(open.rm_dm[0], '2', 'a direct message keeps its bubble');
-    await page.$eval('[data-room-id=rm_gen] > .room-item > .room-collapse', node => node.click());
+    // One level: every task room, whatever its stored parent, is a direct child of the home row, and none has a fold button or children of its own.
+    assert.deepEqual(await page.$$eval('[data-room-id=rm_ah] > .room-children > [data-room-id]', nodes => nodes.map(node => node.dataset.roomId)).then(ids => ['rm_gen', 'rm_deep'].every(id => ids.includes(id))), true, 'rm_deep sits beside rm_gen under home');
+    assert.equal(await page.$('[data-room-id=rm_gen] .room-collapse, [data-room-id=rm_gen] .room-children, [data-room-id=rm_deep] .room-collapse'), null, 'a task room has no fold button and no children');
     const gen = await badges();
-    assert.equal(gen.rm_gen[0], '', 'a folded child does not sum what is under it');
     assert.equal(gen.rm_ah[0], '21');
     assert.equal(await page.$eval('[data-room-id=rm_ah] > .room-item .room-item-unread', node => node.title), '21 unread messages', 'the home unread chip says what it counts');
     await page.close();
   }
-  // A child room with an unread message that names the person shows a mention dot (it shows no count); a folded row shows the dot of any room under
+  // A child room with an unread message that names the person shows a mention dot (it shows no count); a folded home row shows the dot of any room under
   // it; reading the room clears it; the dot is drawn in the theme accent against the row in every theme.
   {
     const list = rooms().prj_a.map(item => (item.id === 'rm_api' ? { ...item, purpose: 'task', unread_addressed: 2, unread_count: 9 } : item.id === 'rm_gen' ? { ...item, unread_addressed: 0, unread_count: 30 } : item))
@@ -901,9 +902,6 @@ async function main() {
     await page.$eval('[data-room-id=rm_ah] > .room-item > .room-collapse', node => node.click());
     const open = await dots();
     assert.deepEqual([open.rm_ah, open.rm_api, open.rm_gen, open.rm_dd, open.rm_notes, open.rm_dm], ['', said, '', said, '', ''], 'an open project shows the dot only on the mentioned children; chatter alone shows none');
-    await page.$eval('[data-room-id=rm_gen] > .room-item > .room-collapse', node => node.click());
-    assert.equal((await dots()).rm_gen, said, 'a folded child shows the dot of the room under it');
-    await page.$eval('[data-room-id=rm_gen] > .room-item > .room-collapse', node => node.click());
     const contrast = theme => page.evaluate(theme => {
       document.documentElement.dataset.theme = theme;
       const channels = text => text.match(/[\d.]+/g).slice(0, 3).map(Number), lum = text => { const [r, g, b] = channels(text).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
@@ -1983,17 +1981,17 @@ async function main() {
     await page.close();
   }
 
-  // A room nested two levels down (a task under general) is drawn under its parent with an expander of its own; folding it hides the grandchild
-  // and neither row shows an unread badge.
+  // The hierarchy is one level: a task room whose stored parent is another task room (data from before the flat hierarchy) is drawn beside it, directly
+  // under the home row; no task row has an expander or children, and neither row shows an unread badge.
   {
     const page = await mount({ auto: answerAll({ 'GET /api/projects/prj_a/rooms': [room('rm_dh', 'prj_a', 'Alpha', { kind: 'home', purpose: 'task' }), room('rm_dg', 'prj_a', 'general', { parent_id: 'rm_dh' }),
       room('rm_dt', 'prj_a', 'deep-task', { parent_id: 'rm_dg', unread_count: 4 })] }) });
     await settle(page);
     await page.evaluate(() => { const group = document.querySelector('[data-room-id=rm_dh]'); if (group.classList.contains('collapsed')) group.querySelector(':scope > .room-item > .room-collapse').click(); });
-    const state = () => page.evaluate(() => { const deep = document.querySelector('[data-room-id=rm_dh] [data-room-id=rm_dg] [data-room-id=rm_dt]'), parent = document.querySelector('[data-room-id=rm_dg]'); return { nested: !!deep, visible: !!deep?.getClientRects().length, expander: !!parent.querySelector(':scope > .room-item > .room-collapse'), folded: parent.classList.contains('collapsed'), badge: parent.querySelector(':scope > .room-item .room-item-unread')?.textContent || '' }; });
-    assert.deepEqual(await state(), { nested: true, visible: true, expander: true, folded: false, badge: '' });
-    await page.$eval('[data-room-id=rm_dg] > .room-item > .room-collapse', node => node.click());
-    assert.deepEqual(await state(), { nested: true, visible: false, expander: true, folded: true, badge: '' });
+    const state = () => page.evaluate(() => ({ siblings: [...document.querySelectorAll('[data-room-id=rm_dh] > .room-children > [data-room-id]')].map(node => node.dataset.roomId).sort(),
+      nested: !!document.querySelector('[data-room-id=rm_dg] [data-room-id]'), expanders: document.querySelectorAll('[data-room-id=rm_dg] .room-collapse, [data-room-id=rm_dt] .room-collapse').length,
+      badge: document.querySelector('[data-room-id=rm_dt] > .room-item .room-item-unread')?.textContent || '' }));
+    assert.deepEqual(await state(), { siblings: ['rm_dg', 'rm_dt'], nested: false, expanders: 0, badge: '' });
     await page.close();
   }
 
