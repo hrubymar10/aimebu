@@ -117,8 +117,9 @@ WEB_TEST_RUNNER ?= docker
 # How many of the test-ui scripts run at once. 1 is the slowest and the quietest; the default is a quarter of the CPUs, at most 4.
 UI_JOBS ?= $(shell j=$$(( $(NCPU) / 4 )); [ $$j -lt 1 ] && j=1; [ $$j -gt 4 ] && j=4; echo $$j)
 
-test-web: ## Run the browser-free web unit tests (vm over the module source), in Docker (WEB_TEST_RUNNER=local for local node)
+test-web: ## Run the browser-free web unit tests (vm over the module source), in Docker (WEB_TEST_RUNNER=local for local node), plus the bundle-ceiling Go test
 	@set -e; \
+	scripts/test-lock.sh sh -c 'go test ./internal/server -run TestTheBundleStaysWithinItsCeilings'; \
 	case "$(WEB_TEST_RUNNER)" in \
 	local) \
 		command -v node >/dev/null 2>&1 || { echo "make test-web: WEB_TEST_RUNNER=local, but node is not on PATH: install node, or drop WEB_TEST_RUNNER to run in Docker" >&2; exit 1; }; \

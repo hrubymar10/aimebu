@@ -99,7 +99,7 @@ For UI work without agents, the web app has mock switches such as
 | Command | What it runs | Use it |
 | --- | --- | --- |
 | `make test` | `go test ./...`, with progress output | while iterating on Go code |
-| `make test-web` | the browser-free web unit tests (`scripts/test-*.cjs`, run in Node's `vm` over the module source), in Docker (`WEB_TEST_RUNNER=local` for the local node) | while iterating on `web/js`; fast, no browser |
+| `make test-web` | the browser-free web unit tests (`scripts/test-*.cjs`, run in Node's `vm` over the module source), in Docker (`WEB_TEST_RUNNER=local` for the local node), plus the bundle-ceiling Go test (`go test ./internal/server -run TestTheBundleStaysWithinItsCeilings`, under the test lock, before the scripts) | while iterating on `web/js`; fast, no browser |
 | `make test-ui` | the scripts listed in `scripts/ui-tests.list`, a few at a time (`UI_JOBS=n`): the v1 CSS check, the smoke that builds the server, starts a scratch one and drives Chromium through the UI, and a page test for each Preact page | after any visible UI change; needs Chromium and `puppeteer-core` |
 | `make e2e` | one short smoke per page in Chromium, Firefox and WebKit, against an isolated scratch server | before a browser-facing change ships; needs Go and Docker |
 | `make test-race` | `go test -race ./...`, with progress output | after touching concurrency, the store, WebSocket or supervisor code |
@@ -221,7 +221,11 @@ done, so a stuck test looks like silence. The runner prints:
 
 Flags go in `PROGRESS_FLAGS`, for example `make test-race PROGRESS_FLAGS='-quiet 10s -hang 2m'`
 (`-quiet`, `-slow`, `-hang`, `-quit-on-hang`). `make test PLAIN=1` runs plain `go test`.
-`make test-web` prints a `[web n/N]` start and end line with the duration for each script.
+`make test-web` prints a `[web n/N]` start and end line with the duration for each script, and runs the
+bundle-ceiling Go test first: a web change that adds bytes can pass every node script and still fail
+`test-full`'s `TestTheBundleStaysWithinItsCeilings` (internal/server/web_bundle_test.go), so `make
+test-web` runs it on the host, under the shared test lock (a slot, or the hold it is already inside
+when `test-full` runs it), before any script starts.
 
 Tests wait on servers, subprocesses and channels, and a wait with no deadline is how a
 test hangs without a word. `cmd/aimebu/testwait_test.go` has the helpers: `receive` waits on
@@ -333,7 +337,9 @@ to `valueFor`; if it takes none, add it to the allowlist with the reason.
 ### The web tests in Docker
 
 `make test-web` runs the scripts in Docker by default, so every machine uses the same toolchain, and
-says so on its first line. It is one container for all the scripts, from the digest-pinned image
+says so on its first line. The bundle-ceiling Go test that precedes the scripts runs on the host,
+not in the container: it needs the Go toolchain and esbuild (internal/server/web_bundle.go), which
+the node image does not carry. It is one container for all the scripts, from the digest-pinned image
 `WEB_TEST_NODE_IMAGE` (`node:24.22.1-alpine3.24@sha256:06d7adf3…`; override the variable to change it;
 the first run pulls it, the only time it needs the network). The repository is mounted read-only at
 `/src` and copied (without `.git` and `tmp/`) to a tmpfs at `/work`, where the scripts

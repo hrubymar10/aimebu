@@ -41,7 +41,9 @@ none): the web tests run in the pinned node image and the upgrade, backup and re
 (`go run ./scripts/<name>`) that run the binaries natively. The gate's UI lane (`make test-ui`) still uses the host's node and Chromium. The macOS CI job is
 the one platform-lane exception: it repeats a subset of the Go race tests on
 another OS; the Linux suite still contains those tests. Test in proportion
-while iterating: run `go test -race` on the changed packages, `make test-web`, and the
+while iterating: run `go test -race` on the changed packages, `make test-web` (which also runs the
+bundle-ceiling Go test `TestTheBundleStaysWithinItsCeilings` under the test lock, so a web change
+that adds bytes fails there and not only in `test-full`), and the
 `scripts/test-*-page.cjs` for the touched area; run `scripts/test-ui.cjs`
 only when a change touches the chat or app-wide flows it covers. The full
 gate — `make gate`, which is `make test-full` plus `make test-ui` twice as two
