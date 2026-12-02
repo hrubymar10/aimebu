@@ -6,6 +6,9 @@ import { RoleDefaults, ROLE_DEFAULTS_CHANGED } from '../../role-defaults.js';
 import { harnessFromLauncher, createBody, detectNotes, detectInfo, detectionFailure, machineSummary, chosenHarness, staleModelsMessage, staleProvidersMessage, defaultLabel } from './model.js';
 import { captureError } from '../../telemetry.js';
 
+// The wait before the nth read of a machine that is not connected: 2 s, doubling, at most 30 s.
+export const recheckDelay = attempt => Math.min(2000 * 2 ** attempt, 30000);
+
 export const anyReady = rows => rows.some(row => launcherReady(row.enabled, row.models));
 
 const launchersURL = machineID => `/api/machines/${encodeURIComponent(machineID)}/launchers`;
@@ -51,6 +54,7 @@ export function useHarnesses({ openToken, wanted, closePanel, onReady = () => {}
   const view = useRef(0);
   const current = token => alive() && token === view.current;
   const shownRef = useRef('');
+  const rearm = useRef(null);
   const setError = (text, detail = '') => batch(() => {
     state.error.value = text;
     state.errorDetail.value = detail;
@@ -93,6 +97,7 @@ export function useHarnesses({ openToken, wanted, closePanel, onReady = () => {}
   };
 
   const open = async preferred => {
+    rearm.current?.();
     view.current++;
     const ticket = ++generation.current;
     batch(() => {
@@ -133,7 +138,39 @@ export function useHarnesses({ openToken, wanted, closePanel, onReady = () => {}
   // A layout effect, so the reads start in the render that opens the page, not a frame later: the onboarding step's layout moves when they answer.
   useLayoutEffect(() => { if (openToken) open(wanted).then(onOpened); }, [openToken]);
 
+  // No event says that a supervisor connected, and a machine is read once per opening: a page opened before the local supervisor connected would keep
+  // "Add harness" and "Auto-detect" off for good. While the chosen machine is read as not connected (and the page is shown), its row is read again,
+  // after 2 s, then 4 s, doubling to a 30 s cap, so a machine that is simply switched off costs a request every 30 s, not every 2. Opening the page
+  // again or choosing another machine starts the waits over (`rearm`).
+  useEffect(() => {
+    let timer;
+    let attempt = 0;
+    let chain = 0; // each chain of waits has its own number: `rearm` starts a new one, and a read still pending from the old one ends it
+    const schedule = () => { const mine = chain; timer = setTimeout(() => tick(mine), recheckDelay(attempt++)); };
+    async function tick(mine) {
+      const id = state.machineID.peek();
+      if (alive() && !isHidden() && state.machines.peek().find(item => item.id === id)?.connected === false) {
+        try {
+          const answer = await request('/api/machines');
+          const list = Array.isArray(answer) ? answer : answer?.machines || [];
+          const fresh = list.find(item => item.id === id);
+          if (mine === chain && alive() && state.machineID.peek() === id && fresh && fresh.connected !== false) {
+            batch(() => {
+              state.machines.value = state.machines.peek().map(item => (item.id === id ? fresh : item));
+              if (state.rows.peek() && !state.error.peek()) state.summary.value = machineSummary(fresh);
+            });
+          }
+        } catch { /* the next tick asks again */ }
+      }
+      if (mine === chain && alive()) schedule();
+    }
+    rearm.current = () => { chain++; clearTimeout(timer); attempt = 0; schedule(); };
+    schedule();
+    return () => { chain++; clearTimeout(timer); rearm.current = null; };
+  }, []);
+
   const chooseMachine = id => {
+    rearm.current?.();
     view.current++;
     state.machineID.value = id;
     otherTried.current = '';

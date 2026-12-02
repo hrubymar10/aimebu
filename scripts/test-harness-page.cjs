@@ -104,6 +104,41 @@ async function main() {
       else assert.deepEqual(state, { note: false, add: [false, ''], detect: false }, 'a connected machine can');
       await page.close();
     }
+    // A supervisor that connects after the page was opened turns the buttons on without reopening: no event says so, the page reads the machine again
+    // while it is shown as not connected.
+    {
+      const page = await mount({ 'GET /api/machines': { machines: [{ id: 'mch_a', name: 'A', approved: true, connected: false }, { id: 'mch_b', name: 'B', approved: true }] } });
+      assert.equal(await page.$eval('#harness-add', button => button.disabled), true, 'the machine was not connected when the page opened');
+      await page.evaluate(() => { window.__auto['GET /api/machines'] = { machines: [{ id: 'mch_a', name: 'A', approved: true, connected: true }, { id: 'mch_b', name: 'B', approved: true }] }; });
+      await page.waitForFunction(() => !document.querySelector('#harness-add').disabled && !document.querySelector('#harness-detect').disabled && document.querySelector('#harness-offline').hidden, { timeout: 8000 });
+      await page.close();
+    }
+    // A machine that stays offline is read again after 2 s, 4 s, 8 s, 16 s, then every 30 s: in 7 s that is the opening's read and at most two more
+    // (every 2 s would make it three), however slow the machine running the test is.
+    {
+      const page = await mount({ 'GET /api/machines': { machines: [{ id: 'mch_a', name: 'A', approved: true, connected: false }, { id: 'mch_b', name: 'B', approved: true }] } });
+      assert.deepEqual(await page.evaluate(async () => { const { recheckDelay } = await import('/js/pages/harnesses/use-harnesses.js'); return [0, 1, 2, 3, 4, 5, 9].map(recheckDelay); }), [2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 7000)));
+      const reads = await page.evaluate(() => window.__requests.filter(request => request.method === 'GET' && request.path === '/api/machines').length);
+      assert.ok(reads >= 1 && reads <= 3, `an offline machine is read at most 3 times in 7 s, not every 2 s (${reads})`);
+      await page.close();
+    }
+    // Choosing a machine while a read of the offline one is pending starts the waits over, and the pending read does not start a second chain:
+    // after it is answered, the 5 s that follow hold one read (the new chain's first, 2 s after the switch), not two.
+    {
+      const page = await mount({ 'GET /api/machines': { machines: [{ id: 'mch_a', name: 'A', approved: true, connected: false }, { id: 'mch_b', name: 'B', approved: true }] } });
+      await hold(page, 'GET /api/machines');
+      const index = await pending(page, 'GET', '/api/machines');
+      await chooseMachine(page, 'mch_b'); await page.waitForSelector(card('b1'));
+      await chooseMachine(page, 'mch_a'); await page.waitForSelector(card('a1'));
+      await page.evaluate(() => { window.__auto['GET /api/machines'] = { machines: [{ id: 'mch_a', name: 'A', approved: true, connected: false }, { id: 'mch_b', name: 'B', approved: true }] }; });
+      const before = await page.evaluate(() => window.__requests.filter(request => request.method === 'GET' && request.path === '/api/machines').length);
+      await answer(page, index, 200, { machines: [{ id: 'mch_a', name: 'A', approved: true, connected: false }, { id: 'mch_b', name: 'B', approved: true }] });
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 5000)));
+      const after = await page.evaluate(() => window.__requests.filter(request => request.method === 'GET' && request.path === '/api/machines').length);
+      assert.ok(after - before <= 1, `one chain of waits is left after a switch during a pending read (${after - before} reads in 5 s)`);
+      await page.close();
+    }
     {
       const ids = Array.from({ length: 7 }, (_, i) => `provider/model-${i + 1}`);
       const page = await mount({

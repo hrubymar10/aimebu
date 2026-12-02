@@ -24,6 +24,14 @@ async function main() {
       await fetch('/api/me/preferences', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ preferences: { harness_setup_skipped: '1' } }) });
     });
     await page.reload(); await page.waitForSelector('#app-view:not([hidden])');
+    // The embedded supervisor is a process of its own that connects some time after the server answers (slowly on a loaded machine), and no event
+    // announces it. The page re-reads an offline machine every 2 s (use-harnesses.js, MACHINE_RECHECK_MS), but this test's rounds count DOM nodes and
+    // the 60 s wait below is for the page, not for the supervisor: so it starts once the host is connected, polled from the list the page reads.
+    const hostConnected = () => page.evaluate(async () => (await (await fetch('/api/machines')).json()).machines.some(machine => machine.is_host && machine.connected));
+    for (let waited = 0; !(await hostConnected()); waited += 250) {
+      assert.ok(waited < 90000, 'the embedded supervisor did not connect within 90 s');
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
     const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
     const nodes = () => page.evaluate(() => document.getElementsByTagName('*').length);
     const inSections = () => page.evaluate(() => [...document.querySelectorAll('#settings-dialog .settings-body > section')].reduce((sum, section) => sum + section.getElementsByTagName('*').length, 0));
