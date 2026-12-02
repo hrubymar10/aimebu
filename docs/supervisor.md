@@ -1591,7 +1591,14 @@ and the turn limits do not apply to it.
   session; it outlives a SIGTERM to finish the
   log and ends with the output), and the exit marker is put in place only once
   that writer is done, so the job needs nothing of the supervisor that started
-  it. A container job's output passes through the supervisor, as before.
+  it. Once a command's main process has exited, its output is still read for
+  another 5 seconds; then what it left behind on the pipes is cut off from the
+  log and the end is reported from the process's own status: a descendant that
+  escaped the process group (a daemon that called `setsid`) must not hold the
+  end — or a supervisor being replaced, its whole drain — for as long as it
+  runs. A container job's output passes through the supervisor, as before, and
+  what a host-side helper the launcher left behind still writes is cut off the
+  same way.
 - **The wake note.** When the process ends (exit, timeout, cancel, a kill on
   stop), the supervisor journals the end and reports it; the server writes a
   system message in the room the command was started from and wakes the agent

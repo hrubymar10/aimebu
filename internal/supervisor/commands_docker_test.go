@@ -598,7 +598,7 @@ func TestDockerCommandEndIsNotHeldByALeftoverProcess(t *testing.T) {
 		if exit.ExitCode == nil || *exit.ExitCode != tc.code || exit.Lost || exit.Killed {
 			t.Fatalf("%s: exit %+v", tc.job, exit)
 		}
-		if elapsed := time.Since(started); elapsed > dockerOutputGrace+10*time.Second {
+		if elapsed := time.Since(started); elapsed > commandOutputGrace+10*time.Second {
 			t.Fatalf("%s: the end took %s", tc.job, elapsed)
 		}
 	}

@@ -57,9 +57,12 @@ const (
 var ErrCommandDockerImageTooOld = errors.New("the command never ran: the agent's harness container runs an image from before commands " +
 	"outside a turn; rebuild the harness image (`bin/harness-docker-ctrl rebuild` in harness-docker), then retry")
 
-// dockerOutputGrace is how long a Docker launcher's output is still read once it has exited, before what it left behind on the host is cut
-// off from the log.
-const dockerOutputGrace = 5 * time.Second
+// commandOutputGrace is how long a command's output is still read once its main process has exited, before what it left behind on the
+// pipes is cut off from the log and the end is reported from the process's own status. A Docker launcher leaves host-side helpers holding
+// its pipes (a `docker exec` client that outlived it); a native command may leave a descendant that escaped its process group (a daemon
+// that called setsid). Without the grace their output holds the command's end — and a supervisor being replaced, its whole drain — for
+// as long as they run.
+const commandOutputGrace = 5 * time.Second
 
 // commandFeatureTimeout bounds the feature probe of a Docker launcher: it prints its features before it touches Docker, but Codex's also
 // reads the running container's configuration.
@@ -467,11 +470,14 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		wrapped := `( eval "$2" ); rc=$?; printf %s "$rc" > "$1"; exit $rc`
 		cmd = exec.Command("sh", "-c", wrapped, "sh", visibleMarker, spec.Cmd)
 		cmd.Dir = workDir
+		// The end is the main process's exit, not the last close of its output: a descendant that escaped the process group still holds the
+		// pipes (the log's writer reads them) and must not hold the end, or a supervisor being replaced its whole drain.
+		cmd.WaitDelay = commandOutputGrace
 	default:
 		cmd = dockerCommand(docker, spec, visibleMarker)
 		// The launcher's exit is the command's end: a host-side process it left in its group (a `docker exec` client that outlived it) may
 		// still hold the log's pipe, and must not hold the end with it.
-		cmd.WaitDelay = dockerOutputGrace
+		cmd.WaitDelay = commandOutputGrace
 	}
 	if docker == nil {
 		// A native command sees what a harness turn sees of this process's environment, not the whole of it (the Docker launcher sets its own).
@@ -637,7 +643,7 @@ func (c *Client) waitCommand(ctx context.Context, job *commandJob, cmd *exec.Cmd
 			code := exitErr.ExitCode()
 			exit.ExitCode = &code
 		case errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil:
-			// The process ended, but something it left behind still held its output (a Docker launcher's WaitDelay): its status stands.
+			// The process ended, but something it left behind still held its output (a launcher's or a survivor's pipes): its status stands.
 			code := cmd.ProcessState.ExitCode()
 			exit.ExitCode = &code
 		default:

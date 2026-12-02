@@ -636,6 +636,61 @@ func TestReplacedSupervisorLeavesAnAdoptedCommandRunning(t *testing.T) {
 	}
 }
 
+// A descendant that left the command's process group (a daemon that called setsid) survives the replace kill but still holds the
+// command's output pipe: the drain must not wait for what only it still writes. The end is the main process's own exit, reported once
+// the supervisor stops reading the survivor's output, so a supervisor being replaced is never held by a process it cannot reach.
+func TestReplacedSupervisorDrainDoesNotWaitForAGroupEscapedOutputHolder(t *testing.T) {
+	c, j, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := t.TempDir()
+	pidFile := filepath.Join(checkout, "holder.pid")
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_escape", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout,
+		Cmd:          fmt.Sprintf("%s command-hold %q & sleep 1; echo foreground-done", os.Args[0], pidFile), TimeoutSeconds: 7200})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	holder := 0
+	for deadline := time.Now().Add(10 * time.Second); holder == 0 && time.Now().Before(deadline); {
+		if data, err := os.ReadFile(pidFile); err == nil {
+			holder, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if holder == 0 {
+		t.Fatal("the output holder did not record its pid")
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(holder, syscall.SIGKILL)
+		for i := 0; i < 50 && commandProcessAlive(holder); i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	c.MarkRestartInterruption()
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	began := time.Now()
+	if err := c.StopAcceptingAndDrain(ctx); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	if waited := time.Since(began); waited > 20*time.Second {
+		t.Fatalf("the exit waited %s for the command", waited)
+	}
+	exit := waitCommandExit(t, sink)
+	if exit.JobID != "cmd_escape" || exit.ExitCode == nil || *exit.ExitCode != -1 || exit.Reason != protocol.CommandEndSupervisorReplaced ||
+		!exit.Killed || exit.TimedOut || exit.Lost {
+		t.Fatalf("exit %+v", exit)
+	}
+	if c.hasActiveWork() {
+		t.Fatal("the command still holds the supervisor")
+	}
+	exits, err := j.PendingCommandExits(t.Context())
+	if err != nil || len(exits) != 1 || exits[0].Reason != protocol.CommandEndSupervisorReplaced || exits[0].ExitCode == nil || *exits[0].ExitCode != -1 {
+		t.Fatalf("journaled exits %+v %v", exits, err)
+	}
+}
+
 // detachableClient is a supervisor whose long commands write their own log through this test binary (TestMain runs it as
 // `command-log`), as the aimebu binary does for a real supervisor.
 func detachableClient(t *testing.T, journalPath string) (*Client, *Journal, chan protocol.CommandExit) {
