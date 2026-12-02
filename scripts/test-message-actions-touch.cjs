@@ -1,0 +1,88 @@
+// The touch-screen opacity rule of .message-actions (web/css/components-app.css): on a screen
+// with no hover ((hover: none) and (pointer: coarse)) the toolbar shows only while the message is
+// selected (.actions-open), a keyboard focus (:focus-visible) holds it, or one of its own pop-ups is
+// open ([aria-expanded="true"]). A focus that is merely IN the toolbar (focus-within, as after the
+// emoji picker handed the focus back to its opener and a tap on a non-focusable element never moved
+// it) must not hold it open: the toolbar closed with the selection, so it must fade out.
+// Fixture page, real styles, media features emulated; part of `make test-ui`.
+'use strict';
+const { gotoPage } = require('./page-goto.cjs');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const { chromiumPath } = require('./chromium-path.cjs');
+let puppeteer;
+try { puppeteer = require('puppeteer-core'); } catch { puppeteer = require('/usr/local/lib/node_modules/puppeteer-core'); }
+
+const root = path.join(__dirname, '..', 'web');
+const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const importMap = /<script type="importmap">.*?<\/script>/s.exec(indexHtml)[0];
+// The one message row the test needs, with the same classes test-ui asserts on: a non-system message
+// whose toolbar holds the unmade placeholder ('Message actions', message-actions.js).
+const row = `<main class="app"><section class="chat"><div id="messages" class="messages">
+<article class="chat-msg" data-message-id="m1"><div class="message-actions" role="toolbar" aria-label="Actions for message #1" data-built="true"><button type="button" class="btn-icon message-action message-find" aria-haspopup="dialog" aria-expanded="false">Find</button></div><div class="chat-msg-bubble"><div class="chat-msg-body">hello <a href="#" id="prior">prior</a></div></div></article>
+</div></section></main>`;
+const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/components-extra.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head><body>${row}</body></html>`;
+const types = { '.css': 'text/css' };
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/fixture.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture); return; }
+  const file = path.join(root, url.pathname);
+  if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
+  res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' }); res.end(fs.readFileSync(file));
+});
+
+async function main() {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
+  try {
+    const page = await browser.newPage();
+    // The touch screen the rule governs: no hover, coarse pointer. Full device emulation sets both
+    // media features (setEmulatedMedia cannot force 'pointer' in this Chromium) and keeps focus() working
+    // on the fixture page.
+    await page.emulate({ viewport: { width: 744, height: 1000, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' });
+    await gotoPage(page, `${origin}/fixture.html`);
+    const state = () => page.evaluate(() => {
+      const row = document.querySelector('.chat-msg'), bar = row.querySelector('.message-actions'), button = bar.querySelector('button');
+      const active = document.activeElement;
+      return { opacity: getComputedStyle(bar).opacity, actionsOpen: row.classList.contains('actions-open'), focusInRow: row.matches(':focus-within'), focusVisible: row.contains(active) && active.matches(':focus-visible'), hover: row.matches(':hover'), media: matchMedia('(hover: none) and (pointer: coarse)').matches, active: `${active.tagName}.${String(active.className).slice(0, 30)}`, built: !!bar.dataset.built };
+    });
+    const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 250))); // past the .12s transition
+
+    // A keyboard focus on the toolbar's button (the way the emoji picker hands the focus back to its
+    // opener, message-actions.js) holds the toolbar open through :focus-within today. A real pointer
+    // interaction first (the tap that opened the picker) keeps the programmatic focus from matching
+    // :focus-visible, as in the failing run: the focus returns to the opener after a pointer-driven open.
+    // Pointer focus first: a real click on the row's link focuses it without :focus-visible, so the
+    // programmatic focus that follows (the picker's returnFocus) is a pointer-lineage focus too.
+    const link = await page.evaluate(() => { const box = document.querySelector('#prior').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; });
+    await page.mouse.click(link.x, link.y);
+    await page.evaluate(() => document.querySelector('.message-actions button').focus());
+    await page.evaluate(() => document.querySelector('.message-actions button').focus());
+    await settle();
+    const focused = await state();
+    // …and that is the bug: with the selection gone the toolbar must fade out. The touch rules show it
+    // only for .actions-open, :focus-visible or an open pop-up; plain focus-within is none of those.
+    // (The placeholder is not :focus-visible — it was focused programmatically, as the picker does.)
+    assert.equal(focused.actionsOpen, false, 'the selection is gone (no .actions-open)');
+    assert.equal(focused.focusInRow, true, 'the focus sits inside the message row');
+    assert.equal(focused.focusVisible, false, 'the focus is not a keyboard focus (:focus-visible)');
+    assert.equal(focused.opacity, '0', `a closed toolbar whose focus-within is not a keyboard focus fades out (the touch rules must not let focus-within hold it): ${JSON.stringify(focused)}`);
+
+    // A keyboard focus (:focus-visible) still shows the toolbar, so keyboard users lose nothing.
+    // Tab from the toolbar's button moves to the row's link: a keyboard focus inside the message.
+    await page.keyboard.press('Tab');
+    await settle();
+    const keyboard = await state();
+    assert.equal(keyboard.focusVisible, true, 'Tab gives the row a keyboard focus (:focus-visible)');
+    assert.equal(keyboard.opacity, '1', 'a keyboard focus (:focus-visible) holds the toolbar open');
+
+    console.log('message-actions touch opacity tests passed');
+  } finally {
+    await browser?.close().catch(() => {});
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+main().then(() => process.exit(0), error => { console.error(error); process.exit(1); });

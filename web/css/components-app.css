@@ -969,7 +969,9 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
 /* On a touch screen the actions are not always there: a tap on a message selects it (.actions-open, see message-actions.js) and they
    appear at its top-right corner, as in v1. A tap leaves :hover stuck on the message, so hover must not show them here. */
 @media (hover: none) and (pointer: coarse) {
-  .chat-msg:hover .message-actions { opacity: 0; pointer-events: none; }
+  /* Hover and a focus that is not a keyboard focus (the picker handed the focus back to its opener and
+     the tap that closed the selection never moved it) must not hold the toolbar open: it is closed. */
+  .chat-msg:hover .message-actions, .chat-msg:focus-within .message-actions { opacity: 0; pointer-events: none; }
   .chat-msg.actions-open .message-actions, .chat-msg:has(:focus-visible) .message-actions, .message-actions:has([aria-expanded="true"]) { opacity: 1; pointer-events: auto; }
   .message-actions .message-action { width: 40px; height: 40px; flex-basis: 40px; }
 }
