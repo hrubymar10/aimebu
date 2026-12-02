@@ -6,6 +6,7 @@ struct SettingsSheet: View {
     @State private var pinned: String?
     #if os(macOS)
     @AppStorage(UpdateCheckSettings.enabledKey) private var checkForUpdates = true
+    @ObservedObject private var reports = SentryReporter.shared
     #endif
 
     var body: some View {
@@ -22,6 +23,15 @@ struct SettingsSheet: View {
                     Text("Updates")
                 } footer: {
                     Text("Asks GitHub for the list of aimebu releases and offers the release page when a newer one exists. Nothing is downloaded or installed, and nothing about you or your server is sent.")
+                }
+                if reports.isAvailable {
+                    Section {
+                        Toggle("Send crash reports", isOn: Binding(get: { reports.consent == .allowed }, set: { reports.setAllowed($0) }))
+                    } header: {
+                        Text("Crash reports")
+                    } footer: {
+                        Text("Crash and error details and the app version go to the aimebu maintainers' Sentry. Your messages are never sent, and your server's address is removed.")
+                    }
                 }
                 #endif
                 if let host = model.host {

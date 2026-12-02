@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A16A00000000000000000060 /* Sentry in Frameworks */ = {isa = PBXBuildFile; platformFilter = macos; productRef = A16A00000000000000000061 /* Sentry */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		A16A00000000000000000003 /* aimebu.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = aimebu.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A16A00000000000000000004 /* aimebuTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = aimebuTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -48,6 +52,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A16A00000000000000000060 /* Sentry in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -101,6 +106,7 @@
 			);
 			name = aimebu;
 			packageProductDependencies = (
+				A16A00000000000000000061 /* Sentry */,
 			);
 			productName = aimebu;
 			productReference = A16A00000000000000000003 /* aimebu.app */;
@@ -155,6 +161,9 @@
 				Base,
 			);
 			mainGroup = A16A00000000000000000009;
+			packageReferences = (
+				A16A00000000000000000062 /* XCRemoteSwiftPackageReference "sentry-cocoa" */,
+			);
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A16A0000000000000000000A /* Products */;
@@ -334,6 +343,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = "";
 				"ASSETCATALOG_COMPILER_APPICON_NAME[sdk=iphone*]" = AppIcon_iOS;
 				"ASSETCATALOG_COMPILER_APPICON_NAME[sdk=macosx*]" = dark;
+				/* The maintainers' Sentry project for aimebu-app-mac, used when nobody chose a DSN. It is the only place a default lives:
+				   removing this line (or reverting the commit that added it) leaves a build that reports nothing. `make app-build` overrides it
+				   with the environment variable AIMEBU_APP_SENTRY_DSN; `off` or an empty value builds with no DSN. */
+				AIMEBU_APP_SENTRY_DSN = "https://8eaa93b60f26c9ad0a695a8af9e67997@o4512387147563008.ingest.de.sentry.io/4512534426550352";
 				AIMEBU_APP_VERSION = dev;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = aimebu/Aimebu.entitlements;
@@ -381,6 +394,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = "";
 				"ASSETCATALOG_COMPILER_APPICON_NAME[sdk=iphone*]" = AppIcon_iOS;
 				"ASSETCATALOG_COMPILER_APPICON_NAME[sdk=macosx*]" = dark;
+				/* The maintainers' Sentry project for aimebu-app-mac, used when nobody chose a DSN. It is the only place a default lives:
+				   removing this line (or reverting the commit that added it) leaves a build that reports nothing. `make app-build` overrides it
+				   with the environment variable AIMEBU_APP_SENTRY_DSN; `off` or an empty value builds with no DSN. */
+				AIMEBU_APP_SENTRY_DSN = "https://8eaa93b60f26c9ad0a695a8af9e67997@o4512387147563008.ingest.de.sentry.io/4512534426550352";
 				AIMEBU_APP_VERSION = dev;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = aimebu/Aimebu.entitlements;
@@ -467,6 +484,25 @@
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A16A00000000000000000062 /* XCRemoteSwiftPackageReference "sentry-cocoa" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/getsentry/sentry-cocoa.git";
+			requirement = {
+				kind = exactVersion;
+				version = 9.36.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A16A00000000000000000061 /* Sentry */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A16A00000000000000000062 /* XCRemoteSwiftPackageReference "sentry-cocoa" */;
+			productName = Sentry;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCConfigurationList section */
 		A16A00000000000000000032 /* Build configuration list for PBXProject "aimebu" */ = {

@@ -10,6 +10,7 @@ struct aimebuApp: App {
     init() {
         NotificationCoordinator.shared.install()
         #if os(macOS)
+        SentryReporter.shared.launch()
         UpdateChecker.shared.checkInBackground()
         #endif
     }

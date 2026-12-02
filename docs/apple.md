@@ -64,6 +64,25 @@ Updates…** always checks, ignores the skip list and reports "up to date" or a 
 The pure decision is `xcode/Shared/UpdateCheck.swift` (tests: `xcode/aimebuTests/UpdateCheckTests.swift`); the alert and the request
 are `xcode/aimebu/Native/UpdateChecker.swift`. aimebu-app-ios has no update check.
 
+## Crash reports (aimebu-app-mac only)
+
+aimebu-app-mac can report crashes and errors to the maintainers' Sentry (sentry-cocoa, pinned to 9.36.0, linked into the macOS build
+only). It is separate from the server's [telemetry](telemetry.md) and has its own consent:
+
+- The build carries a DSN in the Info.plist key `AimebuSentryDSN`, from the build setting `AIMEBU_APP_SENTRY_DSN` (default: the
+  maintainers' project, set once in `xcode/aimebu.xcodeproj/project.pbxproj` with a comment). Removing that line, or reverting the
+  commit that added it, leaves a build that reports nothing. `make app-build` overrides it with the environment variable
+  `AIMEBU_APP_SENTRY_DSN=<dsn>`; `off` or an empty value builds with no DSN.
+- The SDK never starts without a usable DSN, never in a Debug build, and only after the person chose **Allow** in the app's own prompt
+  (shown once at launch when reporting is possible). Deny, or no answer, means it never starts. **Settings → Crash reports** changes the
+  choice: allowing starts the SDK, denying closes it.
+- Errors and crashes only: `sendDefaultPii = false`, `debug = false`, no tracing, no profiling, network breadcrumbs off. `beforeSend`
+  and `beforeBreadcrumb` replace the address of the aimebu-server (the URL, `host:port` and `host`, any letter case) with `[server]` in
+  messages, exception text, breadcrumbs, request URLs, extras and tags, and drop the server name.
+- The decisions are pure and tested without the SDK: `xcode/Shared/SentryPolicy.swift` (`SentryGate`, `SentryConsent`,
+  `ServerAddressScrub`; tests in `xcode/aimebuTests/SentryPolicyTests.swift`, which use the unresolvable DSN
+  `https://key@localhost.invalid/1`). `xcode/aimebu/Native/SentryReporter.swift` is the only file that touches the SDK.
+
 ## Shortcuts
 
 - Cmd+, opens the page's Settings (the shell's server settings while the page is not loaded). Cmd+Shift+, opens the shell's server

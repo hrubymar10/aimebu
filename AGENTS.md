@@ -24,6 +24,8 @@ approved for `internal/telemetry` only (owner approval 2026-11-06), with the ven
 (owner approval 2026-11-07).
 `mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579` (Apache-2.0) is approved for `make e2e` only.
 `playwright` npm 1.65.1 (Apache-2.0) is approved only inside the `make e2e` image (owner approval 2026-11-28).
+`github.com/getsentry/sentry-cocoa` (MIT) pinned exactly to 9.36.0 via SwiftPM is approved for the aimebu-app-mac target only
+(owner approval 2026-12-02).
 Ask before adding, removing, or updating any other dependency.
 
 For JSON, always import `github.com/goccy/go-json` (package `json`), never
