@@ -219,7 +219,8 @@ func TestAgentToolBodiesDecodeStrictly(t *testing.T) {
 		kind := reflect.TypeOf(route.request()).Elem()
 		for i := range kind.NumField() {
 			name, _, _ := strings.Cut(kind.Field(i).Tag.Get("json"), ",")
-			if name != "" && name != "-" && !seen[name] {
+			// join_parent is the removed field: the tool forwards it only when a caller still sends it, so the route can answer 400.
+			if name != "" && name != "-" && name != "join_parent" && !seen[name] {
 				t.Errorf("%s (%s) has field %q that no tool sends", kind.Name(), pattern, name)
 			}
 		}

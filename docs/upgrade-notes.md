@@ -3,6 +3,15 @@
 What changes for a running install when it is upgraded to a build with the security hardening of this series, and what to do about it.
 Each item names the document that describes the behaviour in full.
 
+## Task rooms sit directly under the project's home room
+
+Existing task rooms move directly under their project's home room on upgrade (migration 161); nested rooms become siblings. From then on every
+task room is created there, whoever creates it, and a `parent_id` in a create request is ignored (the answer shows the home room as the parent).
+Closing a room no longer closes, or waits for, rooms that were only created from it: a lead that closes a task room leaves the rooms it
+created from it open (they are its siblings), `cascade` on a task room closes only that room, and `open_children` can no longer refuse the
+close of a task room. The routing and general rooms of a flow still cannot be closed. `spawn_agent` no longer takes `join_parent`: a request that sends it is
+refused with `invalid_request`. See the [contract](contract.md) and the [API](api.md).
+
 ## Built-in role instructions follow the running build
 
 Migration 139 makes every built-in role use the instructions shipped with the

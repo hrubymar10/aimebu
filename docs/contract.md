@@ -141,10 +141,15 @@ Projects, rooms, people
   room under the reserved project, keyed `agents:<id>:<id>` (one per pair); it
   is the only room whose agents belong to different projects, and the agent's
   own project, not the room's, decides its dispatch gate, caps, billing and
-  memory. Stored `depth` is the physical nesting level (home is 0); the
-  configured room-depth budget counts levels below home, with the schema's
-  absolute depth cap of 5 still applying. Root task trees use the configured
-  budget without an extra level.
+  memory. Task rooms are flat: every task room of a project that has a home room is a
+  direct child of that home room (depth 1), whoever creates it (a lead, the
+  dispatcher, a worker's spawn into a new room, a flow, a person); a `parent_id`
+  a caller sends is ignored. Migration 161 re-parents existing task rooms to
+  their project's home room; home rooms, `dm` rooms, lobby rooms and projects
+  without a home room are unchanged. Closing a room therefore never closes
+  another task room. Stored `depth` is the physical nesting level (home is 0, a
+  task room 1); the room-depth setting and the schema's depth cap of 5 still
+  apply to it.
 - **team flow** (migration 106): new projects start with an empty key and must
   choose `leader-workers`, `leader-dispatcher`, `custom`, or `leader-advisor`; existing projects
   start `custom` with review pending. Revision guards apply. The template
@@ -185,9 +190,9 @@ Projects, rooms, people
   `routing`. Team setup puts
   the dispatcher in routing and the keyed `general`, the project-wide room shared with
   the leader for announcements and coordination. It joins task rooms it
-  creates or explicitly joins, never home. Its `create_room` without a `parent_id`
-  places the task under the project's home room, as in the other flows (it may
-  still pass `general`'s ID); it need not be a member of either. The dispatcher manages what it
+  creates or explicitly joins, never home. Its `create_room` places the task
+  under the project's home room, as in every flow (a `parent_id` is ignored); it
+  need not be a member of home. The dispatcher manages what it
   starts: it may create, list and delete schedules in rooms it belongs to,
   `dm_agent` agents of its own project it manages, close task rooms it belongs
   to or created, and stop the agents in them. Any flow coordinator, the
@@ -247,17 +252,7 @@ Projects, rooms, people
   In flows A and B the leader belongs
   to `general`; in the dispatcher flow, specs still go through routing and
   task work stays in task rooms.
-  `spawn_agent` takes an optional `join_parent: true`, which also joins the new
-  agent to its room's parent room (for example a review worker in a task room
-  under `general`, so it can post findings where the leader reads them). Only
-  an active lead or the flow's dispatcher may set it (any other caller: 403).
-  The join goes through the ordinary membership rules, so the flow's join
-  rules decide it, and it is quiet (`auto`): no join event, and unaddressed
-  messages there do not wake the agent, only mentions, replies and handoffs.
-  A parent that is the home room, is not open, does not exist, or whose join
-  rules exclude the agent's role fails the whole spawn with 409
-  `join_parent_refused`; there is no silent skip. Without the flag nothing about
-  membership or posting changes.
+  `join_parent` no longer exists; a request that sends it is refused with `invalid_request`.
   In this flow, the leader's specification states worker count and whether
   review is needed. The dispatcher spawns only the requested team and asks
   the leader in routing if review is unspecified. Workers and reviewers
@@ -1430,7 +1425,7 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   unchanged.
   Closing a task room stops every active worker whose task room it is and posts a system note in it: 'stopped because the room closed; resume with `resume_agent`'. A deliberate stop raises no recovery. Reactions never stop an agent. `resume_agent(agent_id, reason?)` lets the active lead or flow dispatcher reactivate a stopped worker in its task room while that room is open, closing, or closed (resuming cancels the closure and reopens the room in the same call, recording who reopened it and why in the room history: `room_close_cancelled` while closing, `room_reopened` once closed), restoring room membership and retaining its worktree and harness session; it rejects cross-project and removed-agent targets.
   When the agent's folder needs a boundary approval, `resume_agent` returns `status: "pending_approval"` with the approval id; `agent_resumed` is emitted only once the agent is activated.
-  `resume_agent` does not cancel a closure that a person started; it returns 409 `room_closing_by_person` while the room is closing and after it has closed, until a person reopens it. A room whose row was removed answers 409 `room_removed`, and one whose worktree was removed answers 409 `room_worktree_removed`; both name the reason and say to spawn a new worker. `close_room`'s answer carries the grace: `closing` becomes `closed` when the 30-second grace period (`RoomCloseGrace`) ends with no running turn and no resumable worker — a room with nothing holding the close closes on the next sweep before that — and `resume_agent` can still cancel the closure or reopen the room afterwards; an idempotent replay of an answer stored before the grace was added carries neither field. A room that is the home room of an active lead or dispatcher of the project — or, with `cascade`, of a descendant room that would close in the same request — is refused with 409 `lead_home_room`, naming that agent: closing it would stop the agent, and a stopped lead or dispatcher cannot be resumed, so the room stays open; a worker's home room in a task room stays closable. Every one of these 409 messages names the reason and never points at an action the caller cannot take; where the caller can do something, it names that action.
+  `resume_agent` does not cancel a closure that a person started; it returns 409 `room_closing_by_person` while the room is closing and after it has closed, until a person reopens it. A room whose row was removed answers 409 `room_removed`, and one whose worktree was removed answers 409 `room_worktree_removed`; both name the reason and say to spawn a new worker. `close_room`'s answer carries the grace: `closing` becomes `closed` when the 30-second grace period (`RoomCloseGrace`) ends with no running turn and no resumable worker — a room with nothing holding the close closes on the next sweep before that — and `resume_agent` can still cancel the closure or reopen the room afterwards; an idempotent replay of an answer stored before the grace was added carries neither field. A room that is the home room of an active lead or dispatcher of the project — or, with `cascade`, of a descendant room that would close in the same request — is refused with 409 `lead_home_room`, naming that agent: closing it would stop the agent, and a stopped lead or dispatcher cannot be resumed, so the room stays open; a worker's home room in a task room stays closable. A task room has no child rooms, so `cascade` closes only the room itself. Every one of these 409 messages names the reason and never points at an action the caller cannot take; where the caller can do something, it names that action.
   **Worker output on a notice:** a delivered `silent_turn`, `worker_recovery` or
   `worker_stopped` note carries `worker_output` `{untrusted, agent_id, turn_id, text?,
   truncated?, withheld?}`: the end of that turn's conversation records (at most

@@ -38,8 +38,8 @@ type spawnRequest struct {
 	Reason     string  `json:"reason,omitempty"`
 	Worktree   bool    `json:"worktree,omitempty"`
 	BaseRef    string  `json:"base_ref,omitempty"`
-	// JoinParent also joins the new agent, quietly, to its room's parent room (lead or dispatcher only; see store.SpawnInput.JoinParent).
-	JoinParent bool `json:"join_parent,omitempty"`
+	// JoinParent is the removed join_parent field: it is decoded only so a request that still sends it is refused (see refuseJoinParent).
+	JoinParent *bool `json:"join_parent,omitempty"`
 	// ApprovedBy is the validated message of a person that approved this exact harness and model choice outside the role's default pool;
 	// set only on an agent-initiated spawn (the agent route validates it, a person's route never sets it) and recorded on the agent.
 	ApprovedBy string `json:"approved_by,omitempty"`
@@ -853,7 +853,20 @@ func cardWithoutPaths(card store.AgentCard) store.AgentCard {
 	return card
 }
 
+// refuseJoinParent answers 400 when a spawn request still sends join_parent, a field that no longer exists: task rooms sit directly under the
+// home room, so there is no parent room to join. It reports whether it refused.
+func refuseJoinParent(w http.ResponseWriter, sent *bool) bool {
+	if sent == nil {
+		return false
+	}
+	apiError(w, 400, "invalid_request", "`join_parent` was removed: task rooms sit directly under the home room")
+	return true
+}
+
 func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room store.Room, req spawnRequest, actorKind, actorID string) {
+	if refuseJoinParent(w, req.JoinParent) {
+		return
+	}
 	if err := store.ValidateEffort(req.Effort); err != nil {
 		apiError(w, 400, "invalid_effort", err.Error())
 		return
@@ -1235,7 +1248,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	// an agent-specific worktree is used only for an explicit session copy.
 	spawn := func(where string, own *store.AgentWorktree) (string, bool, error) {
 		return s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: actorKind, ActorID: actorID, Kind: "spawn", Key: key, Digest: digest}, func(tx *store.Tx) (string, error) {
-			input := store.SpawnInput{RoomID: room.ID, ActorKind: actorKind, ActorID: actorID, MachineID: machine.id, Path: where, RoleKey: req.RoleKey, Tool: req.Tool, Variant: req.Variant, LauncherID: launcherID, Model: req.Model, Provider: req.Provider, JoinParent: req.JoinParent, Reason: req.Reason, KeyHash: hex.EncodeToString(keyHashBytes[:]), Effort: req.Effort}
+			input := store.SpawnInput{RoomID: room.ID, ActorKind: actorKind, ActorID: actorID, MachineID: machine.id, Path: where, RoleKey: req.RoleKey, Tool: req.Tool, Variant: req.Variant, LauncherID: launcherID, Model: req.Model, Provider: req.Provider, Reason: req.Reason, KeyHash: hex.EncodeToString(keyHashBytes[:]), Effort: req.Effort}
 			if actorKind == "agent" {
 				input.ApprovedBy = req.ApprovedBy
 			}
@@ -1498,8 +1511,6 @@ func spawnError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "reviewer_agents_disabled", "Reviewer agents are disabled for this project")
 	case errors.Is(err, store.ErrTeamFlowRule):
 		apiError(w, 409, "team_flow_rule", "this team flow does not allow that role to be spawned here by this actor")
-	case errors.Is(err, store.ErrJoinParentRefused):
-		apiError(w, 409, "join_parent_refused", "join_parent cannot join the new agent to the room's parent: the room has no parent, the parent is the home room or is not open, or the team flow keeps this role out of it")
 	case errors.Is(err, store.ErrProjectArchived):
 		apiError(w, 409, "project_archived", "this project is archived and read-only; reopen it to change anything")
 	case errors.Is(err, store.ErrInvalidScope):

@@ -2377,6 +2377,17 @@ WHERE agent.revoked_at IS NULL AND agent.desired<>'stopped'
   AND (agent.home_room_id IS NULL
        OR (COALESCE((SELECT r.team_flow_room_key FROM room r WHERE r.id=agent.home_room_id),'')=''
            AND (SELECT r.kind FROM room r WHERE r.id=agent.home_room_id)='task'));
+`}, {161, `
+-- Flat room hierarchy: every task room of a project that has a home room is a direct child of that home room, whoever created it.
+-- Homes, private chats (dm), lobby rooms and rooms of a project without a home room are left as they are. Task rooms never
+-- nest now, so each one is at depth 1 (the home room is depth 0).
+UPDATE room SET
+  parent_id = (SELECT home.id FROM room AS home
+    WHERE home.project_id=room.project_id AND home.kind='home'
+    ORDER BY home.created_at,home.id LIMIT 1),
+  depth = 1
+WHERE kind='task'
+  AND EXISTS (SELECT 1 FROM room AS home WHERE home.project_id=room.project_id AND home.kind='home');
 `}} // Attachment paths, machine scope and effort columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.

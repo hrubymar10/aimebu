@@ -829,6 +829,11 @@ func TestCrossProjectAgentMCPTools(t *testing.T) {
 			if result["isError"] == true || !strings.Contains(text, "available:false") && !strings.Contains(text, `"available":false`) {
 				t.Errorf("tool message_get with a P2 number: %s", truncate(text))
 			}
+		} else if name == "create_room" {
+			// parent_id is ignored: the room is made under the caller's own project home, so a P2 parent is not an error and reaches nothing of P2.
+			if result["isError"] == true {
+				t.Errorf("tool create_room with a P2 parent_id failed: %s", truncate(text))
+			}
 		} else if result["isError"] != true {
 			t.Errorf("tool %s with a P2 id was not refused: %s", name, truncate(text))
 		}

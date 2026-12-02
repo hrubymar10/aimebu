@@ -535,38 +535,35 @@ func (tx *Tx) CreateTaskRoomAsTool(agentID, projectID, parentID, title, purpose 
 	if err := tx.authorizeSpawnActor(projectID, "agent", agentID, false); err != nil {
 		return Room{}, err
 	}
-	if parentID == "" {
-		var flowKey string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT team_flow_key FROM project WHERE id=?`, projectID).Scan(&flowKey); err != nil {
-			return Room{}, err
-		}
-		parentKey := "home"
-		if flow, ok := teamFlowTemplate(flowKey); ok && flow.TaskParentKey != "" {
-			parentKey = flow.TaskParentKey
-		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND (team_flow_room_key=? OR ?='home' AND kind='home') ORDER BY created_at LIMIT 1`, projectID, parentKey, parentKey).Scan(&parentID); err != nil {
-			return Room{}, err
-		}
+	// Every task room is a child of the project's home room: the caller's parent_id (kept in the request for older callers) is ignored.
+	// (A legacy project without a home room keeps the named parent, and has none to name by default.)
+	var homeID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND kind='home' ORDER BY created_at,id LIMIT 1`, projectID).Scan(&homeID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Room{}, err
 	}
-	var parentProject, parentKind, parentLifecycle, parentKey string
+	if homeID != "" {
+		parentID = homeID
+	} else if parentID == "" {
+		return Room{}, sql.ErrNoRows
+	}
+	var parentProject, parentKind, parentLifecycle string
 	var joined bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,kind,lifecycle,team_flow_room_key,EXISTS(SELECT 1 FROM room_member
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,kind,lifecycle,EXISTS(SELECT 1 FROM room_member
 		WHERE room_id=room.id AND member_kind='agent' AND member_id=? AND left_at IS NULL)
-		FROM room WHERE id=?`, agentID, parentID).Scan(&parentProject, &parentKind, &parentLifecycle, &parentKey, &joined); err != nil {
+		FROM room WHERE id=?`, agentID, parentID).Scan(&parentProject, &parentKind, &parentLifecycle, &joined); err != nil {
 		return Room{}, err
 	}
 	if parentProject != projectID || parentKind == "dm" {
 		return Room{}, ErrForbidden
 	}
 	if !joined {
-		// In the dispatcher flow, home is the default parent for new tasks
-		// (general stays an explicit choice), but the dispatcher joins
-		// neither. Creating a task beneath either does not add it to that room.
+		// In the dispatcher flow the dispatcher does not join home;
+		// creating a task beneath it does not add it to that room.
 		var mayCreate bool
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN role ro ON ro.id=a.role_id
 			JOIN project p ON p.id=a.project_id WHERE a.id=? AND a.project_id=?
-			AND p.team_flow_key='leader-dispatcher' AND ro.role_key='dispatcher' AND (?='general' OR ?='home'))`,
-			agentID, projectID, parentKey, parentKind).Scan(&mayCreate); err != nil {
+			AND p.team_flow_key='leader-dispatcher' AND ro.role_key='dispatcher' AND ?='home')`,
+			agentID, projectID, parentKind).Scan(&mayCreate); err != nil {
 			return Room{}, err
 		}
 		if !mayCreate {

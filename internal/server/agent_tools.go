@@ -281,8 +281,8 @@ type agentSpawnRequest struct {
 	MachineID  string `json:"machine_id"`
 	Worktree   bool   `json:"worktree"`
 	BaseRef    string `json:"base_ref"`
-	// JoinParent is spawn_agent's join_parent: the store allows it to a lead or the flow's dispatcher only (store.SpawnInput.JoinParent).
-	JoinParent bool `json:"join_parent"`
+	// JoinParent is the removed join_parent field, decoded only to refuse a request that still sends it.
+	JoinParent *bool `json:"join_parent"`
 	// ApprovedBy names the message of a person that approved this exact harness and model choice outside the role's default pool;
 	// without it such a choice is refused (409 model_not_approved).
 	ApprovedBy string `json:"approved_by"`
@@ -304,7 +304,7 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req agentSpawnRequest
-	if !readJSON(w, r, &req) {
+	if !readJSON(w, r, &req) || refuseJoinParent(w, req.JoinParent) {
 		return
 	}
 	room, err := s.Store.RoomByID(r.Context(), req.RoomID)
@@ -354,7 +354,7 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.spawnAgentRequest(w, r, room, spawnRequest{RoleKey: req.RoleKey, Tool: req.Tool,
-		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, JoinParent: req.JoinParent, ApprovedBy: approvedBy, Effort: req.Effort}, "agent", caller.ID)
+		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: approvedBy, Effort: req.Effort}, "agent", caller.ID)
 }
 
 func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {

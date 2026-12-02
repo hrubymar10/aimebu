@@ -133,6 +133,16 @@ func TestDispatcherCanDispatch(t *testing.T) {
 	if task.ParentID != homeID || task.ParentID == generalID || homeID == "" {
 		t.Fatalf("dispatcher create_room without parent_id: parent %q, want home %q (not general %q)", task.ParentID, homeID, generalID)
 	}
+	// Naming the general room (or any other) as the parent changes nothing: the room is under home and the answer says so.
+	var named store.Room
+	resp = f.toolPost(t, "/api/agent/rooms", dispatcherKey, "disp-room-general", map[string]any{"title": "named general", "parent_id": generalID})
+	if resp.StatusCode != 201 {
+		t.Fatalf("dispatcher create_room with parent_id: %d", statusOf(resp))
+	}
+	decodeInto(t, resp, &named)
+	if named.ParentID != homeID {
+		t.Fatalf("dispatcher create_room with parent_id general: parent %q, want home %q", named.ParentID, homeID)
+	}
 	if task.MemberCount < 1 {
 		t.Fatalf("create_room response member_count=%d", task.MemberCount)
 	}

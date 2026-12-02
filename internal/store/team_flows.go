@@ -45,7 +45,6 @@ type TeamFlowTemplate struct {
 	RoleTextOverrides map[string]string `json:"role_text_overrides"`
 	AutoJoinRoles     []string          `json:"auto_join_roles"`
 	CoreRoles         []string          `json:"core_roles"`
-	TaskParentKey     string            `json:"task_parent_key"`
 	GrantRoles        []string          `json:"grant_roles"`
 }
 type FlowConflict struct {
@@ -101,7 +100,6 @@ func TeamFlowTemplates() []TeamFlowTemplate {
 	base.SpawnRules = []FlowSpawnRule{{"leader", []string{"worker", "reviewer"}}}
 	base.AutoJoinRoles = []string{"leader"}
 	base.CoreRoles = []string{"leader"}
-	base.TaskParentKey = "home"
 	base.GrantRoles = []string{"leader"}
 	base.RoleTextOverrides = map[string]string{
 		"leader": finalLeadRoleBody + "\n\n" + spawnApprovalRuleLead + "\n\nGeneral is the shared room for project announcements and coordination. Keep task work in task rooms.\n\n" + resumeWorkerRule,
@@ -116,7 +114,6 @@ func TeamFlowTemplates() []TeamFlowTemplate {
 	routed.SpawnRules = []FlowSpawnRule{{"leader", []string{"dispatcher", "researcher"}}, {"dispatcher", []string{"worker", "reviewer", "researcher"}}}
 	routed.AutoJoinRoles = []string{"leader", "dispatcher"}
 	routed.CoreRoles = []string{"leader", "dispatcher"}
-	routed.TaskParentKey = "home"
 	routed.GrantRoles = []string{"leader", "dispatcher"}
 	routed.RoleTextOverrides = map[string]string{
 		"leader":     "You are the project leader. Talk with the human and write specifications with goal, acceptance criteria, constraints, base, priority, and the team: how many workers and whether a reviewer is needed. Hand each specification to the dispatcher in routing. Do not spawn or manage workers and reviewers. Decide questions escalated by the dispatcher; report the outcome to the human in the home room. General is the shared room for project announcements and coordination; specs go through routing and task work stays in task rooms.\n\n" + leadSafety + "\n\n" + roleCommunication + "\n\n" + researcherRuleLead,
@@ -130,7 +127,6 @@ func TeamFlowTemplates() []TeamFlowTemplate {
 	custom.SpawnRules = []FlowSpawnRule{}
 	custom.AutoJoinRoles = []string{"leader"}
 	custom.CoreRoles = []string{"leader"}
-	custom.TaskParentKey = "home"
 	custom.GrantRoles = []string{"leader", "dispatcher"}
 	custom.RoleTextOverrides = map[string]string{}
 	advised := TeamFlowTemplate{Key: "leader-advisor", Label: "Leader and advisor", Description: "A fast leader runs the work and consults a stronger advisor for plans and decisions.", Recommendation: "Recommended when a fast, cheaper leader should get a stronger model's judgment on key decisions."}
@@ -141,7 +137,6 @@ func TeamFlowTemplates() []TeamFlowTemplate {
 	advised.SpawnRules = []FlowSpawnRule{{"leader", []string{"worker", "reviewer"}}}
 	advised.AutoJoinRoles = []string{"leader", "advisor"}
 	advised.CoreRoles = []string{"leader", "advisor"}
-	advised.TaskParentKey = "general"
 	advised.GrantRoles = []string{"leader"}
 	advised.RoleTextOverrides = map[string]string{
 		"leader":  finalLeadRoleBody + "\n\n" + spawnApprovalRuleLead + "\n\nConsult the advisor in advice before writing a plan for a non-trivial task, making a consequential decision about behavior, data, spend, or irreversible operations, after two failed attempts at the same problem, and before handing a large change to the human. Each consult must state the goal, current state, options considered, a concrete question, and relevant message IDs. Decide cosmetic and routine matters yourself. Report the advisor's input to the human only when it changed the plan. Ask for a review of the final handoff only when needed. General is the shared project room; keep task work in task rooms.\n\n" + resumeWorkerRule,

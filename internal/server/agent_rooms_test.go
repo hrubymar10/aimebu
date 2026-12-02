@@ -149,7 +149,9 @@ func TestLeadRoomToolsCreateListAndClose(t *testing.T) {
 	}
 }
 
-func TestLeadCreateSubroomRequiresParentMembership(t *testing.T) {
+// A caller that names a parent gets a room under the home room all the same, and the answer shows the home room as the parent: a lead through
+// create_room (even a parent it is not a member of) and a person through the room route.
+func TestCreateRoomIgnoresTheNamedParent(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
@@ -158,24 +160,46 @@ func TestLeadCreateSubroomRequiresParentMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The lead joins every project room automatically; a room it has left is one it is not in.
 	if err := f.db.RemoveMember(t.Context(), other.ID, "agent", lead.ID); err != nil {
 		t.Fatal(err)
 	}
-	resp := f.toolPost(t, "/api/agent/rooms", key, "outside", map[string]string{"title": "Child", "parent_id": other.ID})
-	resp.Body.Close()
-	if resp.StatusCode != 403 {
-		t.Fatalf("unjoined parent status=%d", resp.StatusCode)
+	homeID := homeRoomID(t, f)
+	for name, parent := range map[string]string{"foreign": other.ID, "task": f.room.ID, "none": ""} {
+		resp := f.toolPost(t, "/api/agent/rooms", key, "lead-"+name, map[string]string{"title": "Child " + name, "parent_id": parent})
+		var child store.Room
+		if err := json.NewDecoder(resp.Body).Decode(&child); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 201 || child.ParentID != homeID || child.Depth != 1 || child.CreatedBy != lead.ID {
+			t.Fatalf("lead, parent %s: status=%d room=%+v want parent %s", name, resp.StatusCode, child, homeID)
+		}
+		resp = f.request("POST", "/api/projects/"+f.project.ID+"/rooms", map[string]string{"title": "Person " + name, "parent_id": parent}, true)
+		var made store.Room
+		if err := json.NewDecoder(resp.Body).Decode(&made); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 201 || made.ParentID != homeID || made.Depth != 1 {
+			t.Fatalf("person, parent %s: status=%d room=%+v want parent %s", name, resp.StatusCode, made, homeID)
+		}
 	}
-	resp = f.toolPost(t, "/api/agent/rooms", key, "inside", map[string]string{"title": "Child", "parent_id": f.room.ID})
-	var child store.Room
-	if err := json.NewDecoder(resp.Body).Decode(&child); err != nil {
+}
+
+// homeRoomID is the project's home room.
+func homeRoomID(t *testing.T, f *fixture) string {
+	t.Helper()
+	rooms, err := f.db.RoomsForProject(t.Context(), f.project.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != 201 || child.ParentID != f.room.ID || child.CreatedBy != lead.ID {
-		t.Fatalf("child status=%d room=%+v", resp.StatusCode, child)
+	for _, room := range rooms {
+		if room.Kind == "home" {
+			return room.ID
+		}
 	}
+	t.Fatal("no home room")
+	return ""
 }
 
 func TestCloseRoomToolRefusesAnActiveLeadHomeRoom(t *testing.T) {
@@ -247,41 +271,31 @@ func TestCloseRoomToolReplaysAnOldFormatStoredRow(t *testing.T) {
 	}
 }
 
-func TestCloseRoomToolCascadeRefusesALeadHomeChild(t *testing.T) {
+// Task rooms never nest, so a cascade close of one is the same as a plain close: a task room made "under" another is its sibling, closing the
+// first leaves it open, and the other room's lead keeps its home.
+func TestCloseRoomToolCascadeDoesNotReachSiblingRooms(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
 	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "cascadelead")
-	_, _ = f.createToolAgentNamed(t, "role_worker_default", "cascadeworker")
 	seatLeadInHome(t, f, lead.ID)
-	// A child task room is the home room of a second lead.
-	child, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, ParentID: f.room.ID, Kind: "task", Title: "child", CreatedBy: "owner"})
+	sibling, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, ParentID: f.room.ID, Kind: "task", Title: "sibling", CreatedBy: "owner"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	lead2, _ := f.createToolAgentNamed(t, "role_leader_default", "childlead")
+	lead2, _ := f.createToolAgentNamed(t, "role_leader_default", "siblinglead")
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
-		_, err := tx.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, child.ID, lead2.ID)
+		_, err := tx.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, sibling.ID, lead2.ID)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// A cascade close refuses: the child's active lead would be stopped by
-	// its own home room closing, and cannot be resumed.
-	resp := f.toolPost(t, "/api/agent/rooms/"+f.room.ID+"/close", leadKey, "cascade-yes", map[string]any{"lifecycle_rev": 0, "cascade": true})
-	var failure map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
-		t.Fatal(err)
-	}
+	resp := f.toolPost(t, "/api/agent/rooms/"+f.room.ID+"/close", leadKey, "cascade-flat", map[string]any{"lifecycle_rev": 0, "cascade": true})
 	resp.Body.Close()
-	if resp.StatusCode != 409 || failure["error"] != "lead_home_room" || failure["message"] != "this room cannot be closed while it is childlead's home room (an active lead or dispatcher whose resume would be refused)" {
-		t.Fatalf("cascade close status=%d failure=%v", resp.StatusCode, failure)
+	if resp.StatusCode != 202 {
+		t.Fatalf("cascade close of a task room: %d", resp.StatusCode)
 	}
-	room, err := f.db.RoomByID(t.Context(), f.room.ID)
-	if err != nil || room.Lifecycle != "open" {
-		t.Fatalf("refused cascade changed the room: %+v err=%v", room, err)
-	}
-	if childRoom, err := f.db.RoomByID(t.Context(), child.ID); err != nil || childRoom.Lifecycle != "open" {
-		t.Fatalf("refused cascade changed the child: %+v err=%v", childRoom, err)
+	if siblingRoom, err := f.db.RoomByID(t.Context(), sibling.ID); err != nil || siblingRoom.Lifecycle != "open" || siblingRoom.ParentID != homeRoomID(t, f) {
+		t.Fatalf("closing a room reached its sibling: %+v err=%v", siblingRoom, err)
 	}
 }

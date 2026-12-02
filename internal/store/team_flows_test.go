@@ -81,37 +81,6 @@ func TestFlowRoomHierarchyMigration(t *testing.T) {
 	}
 }
 
-func TestHomeDepthBudgetAllowsSpawnAtFourthStoredLevel(t *testing.T) {
-	f := newMembersFixture(t)
-	ctx := t.Context()
-	if _, err := f.s.ApplyTeamFlow(ctx, f.project.ID, f.alice, "leader-workers", 0, nil); err != nil {
-		t.Fatal(err)
-	}
-	var generalID string
-	if err := f.s.db.QueryRow(`SELECT id FROM room WHERE project_id=? AND team_flow_room_key='general'`, f.project.ID).Scan(&generalID); err != nil {
-		t.Fatal(err)
-	}
-	parent := generalID
-	for depth := 2; depth <= defaultMaxDepth+1; depth++ {
-		room, err := f.s.CreateRoom(ctx, Room{ProjectID: f.project.ID, ParentID: parent, Kind: "task", Title: fmt.Sprintf("level-%d", depth), CreatedBy: f.alice})
-		if err != nil || room.Depth != depth {
-			t.Fatalf("depth %d: room=%+v err=%v", depth, room, err)
-		}
-		parent = room.ID
-	}
-	if _, err := f.s.CreateRoom(ctx, Room{ProjectID: f.project.ID, ParentID: parent, Kind: "task", Title: "too deep", CreatedBy: f.alice}); !errors.Is(err, ErrDepthExceeded) {
-		t.Fatalf("room below the budget: %v", err)
-	}
-	if err := f.s.Tx(ctx, func(tx *Tx) error {
-		_, err := tx.SpawnAgent(SpawnInput{RoomID: parent, ActorKind: "user", ActorID: f.alice,
-			MachineID: "mch_members", Path: filepath.Join(f.project.Folder, "co"), RoleKey: "worker",
-			Tool: "fake", Variant: "test", Model: "m", Provider: "p", KeyHash: "depth_worker"})
-		return err
-	}); err != nil {
-		t.Fatalf("spawn in deepest allowed room: %v", err)
-	}
-}
-
 func TestTeamFlowSwitchPreservesRestrictedRoom(t *testing.T) {
 	f := newMembersFixture(t)
 	ctx := context.Background()

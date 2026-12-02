@@ -203,7 +203,20 @@ func ValidRoomPurpose(purpose string) bool {
 // GeneralRoomTitle is the task room every project starts with beside its home room.
 const GeneralRoomTitle = "general"
 
+// CreateRoom makes the room. A task room is always a direct child of its project's home room, whatever parent the caller names: the
+// hierarchy is flat by data, so who created a room never decides where it sits. A project without a home room (a legacy one) keeps the parent the
+// caller names.
 func (tx *Tx) CreateRoom(room Room) (Room, error) {
+	if room.Kind == "task" {
+		var homeID string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM room WHERE project_id=? AND kind='home' ORDER BY created_at,id LIMIT 1`, room.ProjectID).Scan(&homeID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Room{}, err
+		}
+		if homeID != "" {
+			room.ParentID = homeID
+		}
+	}
 	limit := tx.maxDepth
 	if room.ParentID != "" {
 		var parentProject, parentLifecycle, parentKind string

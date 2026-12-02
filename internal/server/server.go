@@ -1511,7 +1511,7 @@ func (s *Server) rooms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ParentID string          `json:"parent_id"`
+		ParentID string          `json:"parent_id"` // accepted and ignored: a task room is always created under the home room
 		Kind     string          `json:"kind"`
 		Title    string          `json:"title"`
 		Purpose  string          `json:"purpose"`
@@ -1546,21 +1546,7 @@ func (s *Server) rooms(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.ParentID != "" {
-		parent, ok := s.roomAccess(w, r, req.ParentID)
-		if !ok {
-			return
-		}
-		if parent.ProjectID != project {
-			apiError(w, 400, "invalid_request", "parent belongs to another project")
-			return
-		}
-		if parent.Kind == "dm" {
-			apiError(w, 400, "invalid_kind", "private chats cannot have child rooms")
-			return
-		}
-	}
-	room, err := s.Store.CreateRoom(r.Context(), store.Room{ProjectID: project, ParentID: req.ParentID, Kind: req.Kind, Title: req.Title, CreatedBy: userID(r), Purpose: req.Purpose})
+	room, err := s.Store.CreateRoom(r.Context(), store.Room{ProjectID: project, Kind: req.Kind, Title: req.Title, CreatedBy: userID(r), Purpose: req.Purpose})
 	if err != nil {
 		if errors.Is(err, store.ErrDepthExceeded) {
 			apiError(w, 400, "depth_exceeded", "room depth exceeded")

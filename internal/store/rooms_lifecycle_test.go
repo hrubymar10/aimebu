@@ -300,6 +300,7 @@ func TestResumeAgentRejectsCascadedChildClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	nestRoomForTest(t, s, child.ID, parent.ID)
 	lead, err := s.CreateAgent(ctx, Agent{Slug: "cascadelead", ProjectID: f.project.ID, RoleID: "role_leader_default", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "cascade_hash", CreatedBy: "usr_cascade"})
 	if err != nil {
 		t.Fatal(err)
@@ -417,6 +418,7 @@ func TestRoomCloseCascadeReopenAndInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	nestRoomForTest(t, s, child.ID, parent.ID)
 	if _, _, err := s.BeginRoomClose(ctx, home.ID, "usr_test", 0, false); !errors.Is(err, ErrHomeRoom) {
 		t.Fatalf("home close error=%v", err)
 	}
@@ -458,8 +460,9 @@ func TestRoomCloseCascadeReopenAndInbox(t *testing.T) {
 	if err != nil || child.Lifecycle != "closed" {
 		t.Fatalf("child after close=%+v err=%v", child, err)
 	}
-	if _, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, ParentID: parent.ID, Kind: "task", Title: "late", CreatedBy: "usr_test"}); !errors.Is(err, ErrInvalidTransition) {
-		t.Fatalf("created child under closed room: %v", err)
+	// A closed room named as the parent changes nothing: the new room sits under home, which is always open.
+	if late, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, ParentID: parent.ID, Kind: "task", Title: "late", CreatedBy: "usr_test"}); err != nil || late.ParentID != home.ID {
+		t.Fatalf("created room naming a closed parent: %+v err=%v", late, err)
 	}
 	for _, check := range []struct{ kind, state string }{{"question", "withdrawn"}, {"approval", "withdrawn"}, {"recovery", "resolved"}} {
 		var state string
@@ -684,5 +687,14 @@ func TestRoomCloseBlockedEventAndFailureIsolation(t *testing.T) {
 		if err != nil || current.Lifecycle != "closed" {
 			t.Fatalf("healthy close=%+v err=%v", current, err)
 		}
+	}
+}
+
+// nestRoomForTest makes child a stored child of parent. CreateRoom never nests task rooms any more, but the close machinery still walks
+// parent_id (a project without a home room keeps whatever hierarchy it has), so its tests build the nesting directly.
+func nestRoomForTest(t *testing.T, s *Store, childID, parentID string) {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE room SET parent_id=?, depth=(SELECT depth+1 FROM room WHERE id=?) WHERE id=?`, parentID, parentID, childID); err != nil {
+		t.Fatal(err)
 	}
 }

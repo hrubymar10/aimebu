@@ -96,7 +96,7 @@ var catalog = []tool{
 	{"cancel_command", "Cancel one of your running commands. Its end still wakes you with a note. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
 		"job_id": map[string]string{"type": "string"}, "request_key": map[string]string{"type": "string"},
 	}, "required": []string{"job_id", "request_key"}}},
-	{"create_room", "Active lead, or the flow's coordinator (the dispatcher). Create a task room in your project. Omit parent_id to place it under the project home room (also in the leader-dispatcher flow; pass the general room's ID as parent_id to nest it there). Set purpose to research for a read-only investigation that ends in a report (it shows with a magnifier and counts as done once the report is delivered), general for a project-wide or coordination room, or omit it for an ordinary task room. Join the room and announce it in the parent room. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+	{"create_room", "Active lead, or the flow's coordinator (the dispatcher). Create a task room in your project. The room is always created directly under the project home room (a parent_id is ignored; the answer's parent_id shows the home room). Set purpose to research for a read-only investigation that ends in a report (it shows with a magnifier and counts as done once the report is delivered), general for a project-wide or coordination room, or omit it for an ordinary task room. Join the room and announce it in the home room. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
 		"title": map[string]string{"type": "string"}, "parent_id": map[string]string{"type": "string"},
 		"purpose":     map[string]any{"type": "string", "enum": []string{"task", "research", "general"}, "description": "What the room is for; defaults to task. Fixed when the room is created"},
 		"worktree":    map[string]string{"type": "boolean", "description": "Create a Git worktree for this task room"},
@@ -158,7 +158,6 @@ var catalog = []tool{
 		"machine_id":  map[string]string{"type": "string", "description": "Optional target machine; defaults to the host"},
 		"worktree":    map[string]string{"type": "boolean", "description": "Create or use this task room's Git worktree"},
 		"base_ref":    map[string]string{"type": "string", "description": "Committed base ref for a newly created worktree"},
-		"join_parent": map[string]string{"type": "boolean", "description": "Also join the new agent, quietly, to the room's parent room (for example general) so it can post there; the team flow's join rules apply and a refusal fails the spawn (409 join_parent_refused). Lead or dispatcher only"},
 		"effort":      map[string]string{"type": "string", "description": "Optional reasoning effort preference for the new agent"},
 		"approved_by": map[string]string{"type": "string", "description": "The number or id of the person's message that approved this exact choice of tool, variant or model outside the role's default pool; without it such a choice is refused (409 model_not_approved)"},
 		"request_key": map[string]string{"type": "string", "description": "Stable idempotency key for this spawn request"},
@@ -623,9 +622,13 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		if role == "" {
 			return toolResult("role_key required", true)
 		}
-		body = map[string]any{"room_id": roomID, "role_key": role, "tool": toolName, "variant": variant, "model": model, "provider": provider, "launcher_id": getString("launcher_id"), "machine_id": machineID, "reason": getString("reason"), "worktree": getBool("worktree"), "base_ref": getString("base_ref"), "join_parent": getBool("join_parent"), "approved_by": getString("approved_by")}
+		body = map[string]any{"room_id": roomID, "role_key": role, "tool": toolName, "variant": variant, "model": model, "provider": provider, "launcher_id": getString("launcher_id"), "machine_id": machineID, "reason": getString("reason"), "worktree": getBool("worktree"), "base_ref": getString("base_ref"), "approved_by": getString("approved_by")}
 		if effort := getString("effort"); effort != "" {
 			body.(map[string]any)["effort"] = effort
+		}
+		// join_parent was removed; a caller that still sends it gets the server's 400 saying so, not a silent drop.
+		if _, sent := args["join_parent"]; sent {
+			body.(map[string]any)["join_parent"] = getBool("join_parent")
 		}
 	case "stop_agent":
 		agentID := getString("agent_id")
