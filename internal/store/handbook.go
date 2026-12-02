@@ -269,7 +269,15 @@ func (s *Store) UpdateHandbook(ctx context.Context, projectID, agentID, section 
 			sections[section] = *content
 		} else {
 			operation = "append"
-			sections[section] = old + *patch
+			// A patch starts on a new line: a section that does not end with a
+			// newline would otherwise glue the patch's first line onto its last
+			// line. A patch that carries its own leading newline (the usual form)
+			// keeps it, and an empty section takes the patch as it is.
+			appended := *patch
+			if appended != "" && old != "" && !strings.HasSuffix(old, "\n") && !strings.HasPrefix(appended, "\n") {
+				appended = "\n" + appended
+			}
+			sections[section] = old + appended
 		}
 		for i, line := range strings.Split(sections[section], "\n") {
 			if len(line) > handbookLineLimit {

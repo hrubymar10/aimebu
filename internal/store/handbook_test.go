@@ -135,6 +135,39 @@ func TestHandbookRoleMigrationPreservesEditedLeader(t *testing.T) {
 	}
 }
 
+// A patch starts on a new line: the server separates it from a section whose last line has no trailing newline, keeps a patch that carries its own
+// leading newline, and takes the patch as it is into an empty section.
+func TestHandbookPatchStartsOnANewLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, old, patch, want string
+	}{
+		{"no trailing newline", "line one", "line two", "line one\nline two"},
+		{"no trailing newline, leading newline in patch", "line one", "\nline two", "line one\nline two"},
+		{"trailing newline", "line one\n", "line two", "line one\nline two"},
+		{"trailing newline, leading newline in patch", "line one\n", "\nline two", "line one\n\nline two"},
+		{"empty section", "", "line one", "line one"},
+		{"empty section, leading newline in patch", "", "\nline one", "\nline one"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, project, _, _, lead := wakeFixture(t)
+			ctx := context.Background()
+			first, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "gotchas", &tc.old, nil, 0)
+			if err != nil {
+				t.Fatalf("replace: %v", err)
+			}
+			second, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "gotchas", nil, &tc.patch, first.Rev)
+			if err != nil || second.Sections["gotchas"] != tc.want {
+				t.Fatalf("append: section=%q want=%q err=%v", second.Sections["gotchas"], tc.want, err)
+			}
+			snapshot, err := s.HandbookSnapshot(ctx, project.ID, first.Rev)
+			if err != nil || snapshot.Sections["gotchas"] != tc.old {
+				t.Fatalf("snapshot kept the pre-patch section: %q %v", snapshot.Sections["gotchas"], err)
+			}
+		})
+	}
+}
+
 func TestHandbookSoftLineBudget(t *testing.T) {
 	t.Parallel()
 	s, project, _, _, lead := wakeFixture(t)
