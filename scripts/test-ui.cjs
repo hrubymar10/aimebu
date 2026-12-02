@@ -8671,18 +8671,25 @@ with con:
     }, actualProjectID);
     await perfPage.waitForFunction(() => [...document.querySelectorAll('.room-item-name')].some(el => el.textContent.includes('Perf refresh three')));
     await perfPage.evaluate(() => {
-      window.__failCatchUp = true; window.__readBodies = []; const previous = window.fetch;
+      window.__failCatchUp = true; window.__catchupFails = 0; window.__readBodies = []; const previous = window.fetch;
       setTimeout(() => window.__releaseNewer());
       window.fetch = (input, init) => {
         if (init?.method === 'POST' && /\/read$/.test(String(input))) window.__readBodies.push(init.body || '');
-        if (window.__failCatchUp && /\/messages\?after=\d+&limit=100$/.test(String(input))) { window.__failCatchUp = false; return Promise.reject(new TypeError('Failed to fetch')); }
+        // The catch-up's request shares its shape (?after=…&limit=100) with every other refresh of the open room: a live
+        // event's fetchMessage (app.js) and a resync's syncInPlace send the same URL. A one-shot hook here spent its
+        // single rejection on one of those under load and let the catch-up through, which then marked the room read and
+        // hid the button (the gate flake of 2026-12-02). While armed, refuse every request of that shape: the catch-up
+        // cannot complete until this is disarmed, whatever else lands beside it.
+        if (window.__failCatchUp && /\/messages\?after=\d+&limit=100$/.test(String(input))) { window.__catchupFails++; return Promise.reject(new TypeError('Failed to fetch')); }
         return previous(input, init);
       };
     });
-    await perfPage.waitForFunction(() => !window.__failCatchUp);
+    // The refusal itself is the readiness signal: a request of the catch-up's shape was turned away.
+    await perfPage.waitForFunction(() => window.__catchupFails > 0);
     await new Promise(resolve => setTimeout(resolve, 500));
     const afterFailure = await perfPage.evaluate(() => ({ button: document.querySelector('.back-to-latest:not(.thread-latest):not(.thread-new)').hidden ? 'hidden' : document.querySelector('.back-to-latest:not(.thread-latest):not(.thread-new)').getAttribute('aria-label'), reads: window.__readBodies.length }));
     assert.deepEqual(afterFailure, { button: 'Back to latest · 1 new', reads: 0 }, 'a failed catch-up marked the room read or lost the arrival count');
+    await perfPage.evaluate(() => { window.__failCatchUp = false; }); // Back to latest must get through
     await domClick(perfPage, '.back-to-latest:not(.thread-latest):not(.thread-new)');
     await perfPage.waitForFunction(() => window.__readBodies.length === 1 && document.querySelector('#messages > article.chat-msg:last-of-type')?.dataset.messageId === 'msg_perf_late_4');
     const shownSeq = await perfPage.$eval('#messages > article.chat-msg:last-of-type', el => Number(el.dataset.seq));
@@ -8693,10 +8700,13 @@ with con:
     await scrollBack(8);
     await jumpPerf(nearEndSeq);
     await perfPage.evaluate(() => {
-      window.__readBodies = []; window.__failHeldCatchUp = null; let hold = true; const previous = window.fetch;
+      window.__readBodies = []; window.__holdHeldCatchup = true; window.__failHeldCatchUp = null; const previous = window.fetch; const held = [];
+      // Like __failCatchUp above: the held catch-up's request shares its shape with every other refresh of the open
+      // room, so holding only the first one lets a request that raced ahead of it consume the hold. While armed, hold
+      // every request of that shape; the release refuses all of them at once, so the catch-up always fails.
       window.fetch = (input, init) => {
-        if (!hold || !/\/messages\?after=\d+&limit=100$/.test(String(input))) return previous(input, init);
-        hold = false; return new Promise((resolve, reject) => { window.__failHeldCatchUp = () => reject(new TypeError('Failed to fetch')); });
+        if (!window.__holdHeldCatchup || !/\/messages\?after=\d+&limit=100$/.test(String(input))) return previous(input, init);
+        return new Promise((resolve, reject) => { held.push(reject); window.__failHeldCatchUp = () => { window.__holdHeldCatchup = false; for (const refuse of held) refuse(new TypeError('Failed to fetch')); }; });
       };
     });
     await perfPage.evaluate(() => { const list = document.querySelector('#messages'); list.scrollTop = list.scrollHeight; });
