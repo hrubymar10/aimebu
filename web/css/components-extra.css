@@ -1275,38 +1275,4 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .account-session .btn { grid-column: 2; grid-row: 1 / span 2; }
 .account-session-current { font-weight: 600; font-size: 0.85em; margin-left: 6px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border); }
 
-/* Experimental room lists keep the existing row controls and the same tree model. */
-#projects:not(.sidebar-layout-asis) .room-item { min-height: 30px; margin-bottom: 0; padding: 3px 5px; gap: 5px; align-items: center; }
-#projects:not(.sidebar-layout-asis) .room-item-icon-group { width: 22px; flex: 0 0 22px; text-align: center; }
-#projects:not(.sidebar-layout-asis) .room-item-icon { width: 22px; height: 22px; border-radius: 6px; background: var(--bg-tertiary); color: var(--text-primary); font-size: 10px; font-weight: 700; }
-#projects:not(.sidebar-layout-asis) .room-item:has(.room-type-home) .room-item-icon { background: var(--accent-dim); color: var(--text-primary); }
-#projects:not(.sidebar-layout-asis) .room-item.dm .room-item-icon { width: 28px; font-size: 9px; letter-spacing: -1px; }
-#projects:not(.sidebar-layout-asis) .room-item .room-item-name { font-size: 12px; line-height: 20px; }
-#projects:not(.sidebar-layout-asis) .room-item .room-item-preview { line-height: 15px; margin: 0; }
-#projects:not(.sidebar-layout-asis) .room-item .room-item-info { min-width: 0; }
-#projects:not(.sidebar-layout-asis) .room-children { margin-left: 12px; padding-left: 4px; }
-#projects:not(.sidebar-layout-asis) .room-item .room-collapse { opacity: 0; }
-#projects:not(.sidebar-layout-asis) .room-group.collapsed > .room-item .room-collapse,
-#projects:not(.sidebar-layout-asis) .room-item:hover .room-collapse,
-#projects:not(.sidebar-layout-asis) .room-item:focus-within .room-collapse { opacity: 1; }
-#projects:not(.sidebar-layout-asis) .room-item .room-item-top { gap: 3px; }
-#projects:not(.sidebar-layout-asis) .room-item .compact-project-status { flex: none; color: var(--text-primary); font-size: 10px; white-space: nowrap; }
-#projects:not(.sidebar-layout-asis) .direct-rooms { margin-top: 8px; padding-top: 4px; }
-.sidebar-rail-layout { display: flex; min-width: 0; }
-.sidebar-project-rail { display: flex; flex: 0 0 38px; flex-direction: column; gap: 4px; padding: 4px 3px 4px 0; border-right: 1px solid var(--border); }
-.rail-project { position: relative; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-tertiary); color: var(--text-primary); font-weight: 700; }
-.rail-project.selected { border-color: var(--accent); background: var(--accent-dim); }
-.rail-project i { position: absolute; width: 6px; height: 6px; border: 1px solid var(--bg-secondary); border-radius: 50%; }
-.rail-project .rail-unread { top: 1px; right: 1px; background: var(--accent); }
-.rail-project .rail-working { bottom: 1px; right: 1px; background: var(--green); }
-.sidebar-project-list { min-width: 0; flex: 1; padding-left: 3px; }
-#projects .rail-heading, #projects .sidebar-now h3, #projects .sidebar-rest h3 { margin: 5px 4px; overflow: hidden; color: var(--text-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-.sidebar-now { border-bottom: 1px solid var(--border); padding-bottom: 5px; }
-.sidebar-now:has(> h3:only-child) { display: none; }
-.activity-project { border-bottom: 1px solid var(--border); }
-.activity-project > summary { padding: 5px 4px; color: var(--text-primary); font-size: 12px; font-weight: 600; cursor: pointer; }
-.activity-project > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-[data-theme^="high-contrast"] #projects:not(.sidebar-layout-asis) .room-item-icon,
-[data-theme^="high-contrast"] #projects .rail-project { border: 1px solid var(--text-primary); color: var(--text-primary); }
-@media (hover: none) and (pointer: coarse) { #projects:not(.sidebar-layout-asis) .room-item .room-collapse { opacity: 1; } #projects:not(.sidebar-layout-asis) .room-item { min-height: 40px; } #projects .rail-project { width: 44px; height: 44px; } #projects .sidebar-project-rail { flex-basis: 48px; } #projects .activity-project > summary { min-height: 40px; } }
 }

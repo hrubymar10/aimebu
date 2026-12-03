@@ -9,7 +9,6 @@ import { bindContextMenu } from '../../components/context-menu.js';
 import { roomRowMenu } from './row-menu.js';
 
 export const SIDEBAR_PREVIEW_EVENT = 'aimebu:sidebar-preview';
-export const SIDEBAR_LAYOUT_EVENT = 'aimebu:sidebar-layout';
 
 // The adapter keeps the list's public face for app.js: the Maps of rooms and projects, the calls that load and refresh them, and the header's
 // buttons (sort, collapse all, New project), which stay in index.html and are written from here alone.
@@ -70,7 +69,7 @@ export class Sidebar {
   render() { this.store.touch(); }
 
   // Settings announces a change of the preview choice; the rows are drawn again from the rooms already loaded.
-  watchPreview() { this.onPreview = () => this.store.touch(); document.addEventListener(SIDEBAR_PREVIEW_EVENT, this.onPreview); document.addEventListener(SIDEBAR_LAYOUT_EVENT, this.onPreview); }
+  watchPreview() { this.onPreview = () => this.store.touch(); document.addEventListener(SIDEBAR_PREVIEW_EVENT, this.onPreview); }
 
   // The collapse button in the ROOMS header folds every project's tree or opens them all again. It shows a chevron down while something is open (the
   // click folds everything) and a chevron right once everything is folded (the click opens everything).
@@ -118,7 +117,6 @@ export class Sidebar {
     this.store.destroy(); this.stopMenu?.();
     if (this.onPreview) {
       document.removeEventListener(SIDEBAR_PREVIEW_EVENT, this.onPreview);
-      document.removeEventListener(SIDEBAR_LAYOUT_EVENT, this.onPreview);
     }
     if (this.onOutside) document.removeEventListener('click', this.onOutside);
     this.stopCollapse?.(); this.stopSort?.(); this.menuPage?.destroy(); this.page.destroy();

@@ -160,7 +160,7 @@ const ALLOWED = {
   'pages/shell/highlight.js': { tier1: 0, tier2: 2, section: 'Step 2: the other Settings sections (settings shell)', quote: 'header and nav are now Preact', line: 468 },
   'pages/signin/page.js': { tier1: 0, tier2: 1, section: 'Step 7: the shell (sign-in)', quote: "the dialog's open state", line: 594 },
   'pages/sidebar/page.js': { tier1: 0, tier2: 17, section: 'Step 5: sidebar and navigation', quote: 'adapter that keeps the `Sidebar` API', line: 528 },
-  'pages/sidebar/sidebar-list.js': { tier1: 0, tier2: 9, section: 'Step 5: sidebar and navigation', quote: 'adapter that keeps the `Sidebar` API', line: 528 },
+  'pages/sidebar/sidebar-list.js': { tier1: 0, tier2: 5, section: 'Step 5: sidebar and navigation', quote: 'adapter that keeps the `Sidebar` API', line: 528 },
   'pages/topbar/page.js': { tier1: 0, tier2: 8, section: 'Step 7: the shell (top bar menu)', quote: 'owns what stays outside the items', line: 598 },
   'pages/chat/rows.js': { tier1: 0, tier2: 3, section: 'Step 6: chat (thread panel)', quote: 'The imperative leaves', line: 576 },
   // Leader-approved 2026-12-02, permanently: legitimate root or third-party writes, not Preact-migratable UI.

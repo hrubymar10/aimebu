@@ -854,11 +854,8 @@ palette and compact room layout. Settings → Personal → Appearance offers ten
 (Dark, Light, Red/Blue/Green Dark/Light, and High Contrast Dark/Light).
 The choice is saved to the account (`/api/me/preferences`), so it follows
 the person to other devices; the browser keeps a cached copy to apply it
-before the page renders. Winter mode adds an optional snowfall overlay, off by default and hidden when the system requests reduced motion. Appearance also offers an experimental Sidebar layout choice:
-As-is (the default), A (compact list), B (project rail and room list), or C
-(active rooms first, with projects folded below). The choice is saved per person.
-`?sidebar=asis`, `?sidebar=a`, `?sidebar=b`, or `?sidebar=c` overrides it in the current tab
-without changing the saved choice. Settings → Personal → Chat holds two chat switches, saved
+before the page renders. Winter mode adds an optional snowfall overlay, off by default and hidden when the system requests reduced motion.
+Settings → Personal → Chat holds two chat switches, saved
 the same way: the
 System events bell (on by default; a feed of what needs a look, with an unread count
 that counts only what the feed shows: agents spawned, started, stopped or removed, failures, a

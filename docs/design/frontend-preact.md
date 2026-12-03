@@ -174,7 +174,7 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `pages/shell/highlight.js` | 0 | 2 | Step 2: the other Settings sections (settings shell): “header and nav are now Preact” (:468) |
 | `pages/signin/page.js` | 0 | 1 | Step 7: the shell (sign-in): “the dialog's open state” (:594) |
 | `pages/sidebar/page.js` | 0 | 17 | Step 5: sidebar and navigation: “adapter that keeps the `Sidebar` API” (:528) |
-| `pages/sidebar/sidebar-list.js` | 0 | 9 | Step 5: sidebar and navigation: “adapter that keeps the `Sidebar` API” (:528) |
+| `pages/sidebar/sidebar-list.js` | 0 | 5 | Step 5: sidebar and navigation: “adapter that keeps the `Sidebar` API” (:528) |
 | `pages/topbar/page.js` | 0 | 8 | Step 7: the shell (top bar menu): “owns what stays outside the items” (:598) |
 | `pages/chat/rows.js` | 0 | 3 | Step 6: chat (thread panel): “The imperative leaves” (:576) |
 | `input-modality.js` | 0 | 1 | leader-approved 2026-12-02: dataset.input on documentElement |

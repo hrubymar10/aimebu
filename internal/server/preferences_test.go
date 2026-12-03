@@ -246,26 +246,31 @@ func TestSidebarPreviewIsAPerAccountPreference(t *testing.T) {
 	}
 }
 
-func TestSidebarLayoutIsAPerAccountPreference(t *testing.T) {
+// The room list had A/B/C layouts behind a setting; the current list is the only one. A value stored while the choice existed stays in
+// the database and is read back, and a page that still sends the name (even with a value the choice never allowed) has it accepted and
+// dropped without losing the valid preferences sent with it.
+func TestRetiredSidebarLayoutPreference(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cookie, csrf := registerSecondUser(t, f, "second")
-	for _, value := range []string{"asis", "a", "b", "c"} {
-		resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"sidebar_layout": value}}, true)
-		if resp.StatusCode != 200 {
-			t.Fatalf("store %s: %d", value, resp.StatusCode)
-		}
-		if got := prefsOf(t, resp.Body, json.NewDecoder(resp.Body).Decode); got["sidebar_layout"] != value {
-			t.Fatalf("stored %s, read back %v", value, got)
-		}
+	me := f.request("GET", "/api/me", nil, false)
+	var user struct {
+		ID string `json:"id"`
 	}
-	other := f.requestAs(t, cookie, csrf, "GET", "/api/me/preferences", nil)
-	if got := prefsOf(t, other.Body, json.NewDecoder(other.Body).Decode); got["sidebar_layout"] != "" {
-		t.Fatalf("the choice leaked to another person: %v", got)
+	if err := json.NewDecoder(me.Body).Decode(&user); err != nil {
+		t.Fatal(err)
 	}
-	bad := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"sidebar_layout": "unknown"}}, true)
-	if bad.StatusCode != 400 {
-		t.Fatalf("invalid layout: %d", bad.StatusCode)
+	me.Body.Close()
+	if err := f.db.SetUserPreferences(context.Background(), user.ID, map[string]string{"sidebar_layout": "b", "theme": "dark"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"c", "unknown"} {
+		put := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"sidebar_layout": value, "theme": "light"}}, true)
+		if put.StatusCode != 200 {
+			t.Fatalf("a stale page sending sidebar_layout=%s is refused: %d", value, put.StatusCode)
+		}
+		if got := prefsOf(t, put.Body, json.NewDecoder(put.Body).Decode); got["theme"] != "light" || got["sidebar_layout"] != "b" {
+			t.Fatalf("sidebar_layout=%s: the valid preference is lost or the retired value changed: %v", value, got)
+		}
 	}
 }
 

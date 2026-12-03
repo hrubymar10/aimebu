@@ -113,23 +113,13 @@ async function main() {
       assert.deepEqual(await view(page).then(({ preview, stored, previews }) => ({ preview, stored, previews })), { preview: false, stored: [null, '0'], previews: 2 });
       await page.close();
     }
-    // The default and each experimental choice use the same account preference path.
+    // The room list has one layout: no selector, whatever a stale address or stored value says.
     {
-      const page = await mount({ 'aimebu2.ui.sidebar_layout.u1': 'asis' }, { query: '?sidebar=b' });
+      const page = await mount({ 'aimebu2.ui.sidebar_layout.u1': 'b' }, { query: '?sidebar=c' });
       await page.evaluate(() => window.__general.setUser('u1'));
       await settle(page);
-      assert.equal(await page.$eval('#sidebar-layout', node => node.value), 'asis', 'the selector keeps the account choice');
-      assert.match(await page.$eval('#sidebar-layout-desc', node => node.textContent), /\?sidebar=b/);
-      await page.close();
-    }
-    {
-      const page = await mount();
-      await page.evaluate(() => window.__general.setUser('u1'));
-      assert.equal(await page.$eval('#sidebar-layout', el => el.value), 'asis');
-      assert.deepEqual(await page.$$eval('#sidebar-layout option', nodes => nodes.map(node => node.value)), ['asis', 'a', 'b', 'c']);
-      await page.select('#sidebar-layout', 'b');
-      await settle(page);
-      assert.deepEqual(await page.evaluate(() => [localStorage.getItem('aimebu2.ui.sidebar_layout.u1'), window.__puts.at(-1)]), ['b', { preferences: { sidebar_layout: 'b' } }]);
+      assert.equal(await page.$('#sidebar-layout'), null, 'General offers no sidebar layout row');
+      assert.equal(await page.evaluate(() => window.__puts.length), 0, 'opening General saves no sidebar layout');
       await page.close();
     }
     // Before anyone is known nothing is written to the browser's storage under a person's name, and destroying the block empties it.
@@ -222,7 +212,7 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general > div')].map(div => `${div.id}:${div.querySelector('h3').textContent}`)),
         ['settings-appearance:Appearance', 'chat-preferences:Chat', 'message-retention:Messages', 'agent-isolation:Agents', 'prompt-cache:Prompt cache', 'settings-backup:Settings backup']);
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general .settings-row')].filter(row => !row.hidden).map(row => (row.querySelector('input, select, button')).id)),
-        ['theme-select', 'sidebar-preview', 'winter-mode', 'sidebar-layout', 'pref-system-events', 'pref-debug-inspector', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file']);
+        ['theme-select', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file']);
       await page.close();
     }
     // The chat switches show what this person has and change the page at once: the bell and the debug button follow them.

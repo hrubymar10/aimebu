@@ -1,10 +1,8 @@
 import { html } from '../../ui.js';
 import { SettingsGroup, SettingsRow } from '../../components/settings-row.js';
 import { THEMES } from './model.js';
-import { LAYOUTS } from '../sidebar/layout.js';
 
 export function Appearance({ appearance }) {
-  const override = new URLSearchParams(location.search).get('sidebar');
   return html`
     <h3>Appearance</h3>
     <${SettingsGroup} label="Appearance">
@@ -18,11 +16,6 @@ export function Appearance({ appearance }) {
       <//>
       <${SettingsRow} label="Winter mode" desc="Show falling snowflakes. They do not appear when animations are reduced in your system's accessibility settings. Saved to your account." id="winter-mode" className="settings-row-toggle">
         <input type="checkbox" checked=${appearance.winter.value} onChange=${event => appearance.chooseWinter(event.currentTarget.checked)} />
-      <//>
-      <${SettingsRow} label="Sidebar layout (experimental)" desc=${LAYOUTS.includes(override) ? `Choose a room list layout. Saved to your account. This tab is showing ${override === 'asis' ? 'As-is' : override.toUpperCase()} because ?sidebar=${override} overrides your saved choice.` : 'Choose a room list layout. Saved to your account; a sidebar address parameter overrides it in this tab.'} id="sidebar-layout">
-        <select class="settings-select" value=${appearance.layout.value} onChange=${event => appearance.chooseLayout(event.currentTarget.value)}>
-          <option value="asis">As-is</option><option value="a">A · Compact list</option><option value="b">B · Rail and list</option><option value="c">C · Activity first</option>
-        </select>
       <//>
     <//>
   `;
