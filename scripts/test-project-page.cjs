@@ -1008,11 +1008,11 @@ async function main() {
       const page = await mount({ auto: { ...base(), 'GET /api/rooms/r1/control': { desired: 'paused', effective_state: 'paused', rev: 1 }, 'GET /api/rooms/r1/usage?range=today': usage } });
       await page.evaluate(() => { window.__room.load('r1'); window.__roomUsage.load('r1'); });
       await page.waitForFunction(() => document.querySelector('#room-scope-control .scope-control-status').textContent === 'Room agents: Paused' && document.querySelector('#room-usage .usage-popover-rows'));
-      assert.deepEqual(await page.evaluate(() => [document.querySelector('#room-scope-control').dataset.desired, document.querySelector('#room-scope-control > h3').textContent, document.querySelector('#room-usage > h3').textContent, document.querySelector('#room-scope-control .settings-card')]), ['paused', 'Agents homed in this room', "This room's usage", null]);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#room-scope-control .scope-control-bridge').dataset.desired, document.querySelector('#room-scope-control h3').textContent, document.querySelector('#room-usage > h3').textContent, document.querySelector('#room-scope-control .settings-card')]), ['paused', 'Agents homed in this room', "This room's usage", null]);
       await page.select('#room-usage select', '7d');
       await page.waitForFunction(() => window.__requests.some(request => request.path === '/api/rooms/r1/usage?range=7d'));
       await page.evaluate(() => window.__room.reset());
-      assert.deepEqual(await page.evaluate(() => [document.querySelector('#room-scope-control .scope-control-status').textContent, document.querySelector('#room-scope-control').dataset.desired]), ['', '']);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#room-scope-control .scope-control-status').textContent, document.querySelector('#room-scope-control .scope-control-bridge').dataset.desired]), ['', '']);
       await page.close();
     }
     // Default agents per role: choosing Custom shows the picker, saving sends the list, and a failed save says why.

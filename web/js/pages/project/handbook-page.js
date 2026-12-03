@@ -1,5 +1,5 @@
-import { html, useLayoutEffect, useRef } from '../../ui.js';
-import { renderMarkdown } from '../../markdown.js';
+import { html } from '../../ui.js';
+import { Markdown } from '../../markdown-leaf.js';
 import { relativeTime, absoluteTime } from '../../time.js';
 
 const SECTIONS = [
@@ -11,10 +11,8 @@ const SECTIONS = [
 ];
 const SECTION_NAMES = Object.fromEntries(SECTIONS);
 
-function Markdown({ source }) {
-  const host = useRef(null);
-  useLayoutEffect(() => { host.current.replaceChildren(renderMarkdown(source)); }, [source]);
-  return html`<div class="handbook-markdown md-rendered" ref=${host}></div>`;
+function MarkdownSection({ source }) {
+  return html`<${Markdown} source=${source} className="handbook-markdown md-rendered" />`;
 }
 
 function Updated({ document }) {
@@ -29,7 +27,7 @@ function Document({ document }) {
     ${document.over_budget && html`<p class="handbook-budget" role="status">${document.nudge || 'This handbook is over its 1,000-line guide. The leader should condense older Timeline entries.'}</p>`}
     ${SECTIONS.map(([key, label]) => html`<section class="handbook-section" key=${key} aria-label=${label}>
       <h4>${label}</h4>
-      ${sections[key]?.trim() ? html`<${Markdown} source=${sections[key]} />` : html`<p class="handbook-empty-section">No entry yet.</p>`}
+      ${sections[key]?.trim() ? html`<${MarkdownSection} source=${sections[key]} />` : html`<p class="handbook-empty-section">No entry yet.</p>`}
     </section>`)}
   </div>`;
 }

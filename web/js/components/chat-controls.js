@@ -1,4 +1,5 @@
 import { html, render } from '../ui.js';
+import { mountHost } from '../pages/mount-host.js';
 
 // The small controls of the chat frame, as Preact components: the "Loading older …" status over a list and the icon buttons that bring a list back to its latest
 // messages (a count of missed ones is a pill on the icon; the tooltip and accessible name carry the whole wording, "Back to latest · 2 new"), and the notes above a
@@ -43,7 +44,9 @@ export function AttachmentStrip({ attachments }) {
 export class Control {
   constructor(View, props) {
     this.View = View; this.props = { hidden: false, ...props };
-    this.host = document.createElement('div'); this.host.style.display = 'contents';
+    // The host takes no part in the layout, so the control's own box is what the page's styles see; mountHost makes it detached (the one raw-DOM
+    // helper) and the caller places it.
+    this.host = mountHost({ attrs: { style: 'display: contents' }, parent: null }).node;
     this.paint();
   }
   paint() { render(html`<${this.View} ...${this.props} />`, this.host); }

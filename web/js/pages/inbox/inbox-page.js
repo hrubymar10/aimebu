@@ -1,8 +1,8 @@
-import { html, useLayoutEffect, useRef, useState } from '../../ui.js';
+import { html, useRef, useState } from '../../ui.js';
 import { rights } from '../../api.js';
 import { IconButton } from '../../components/icon-button.js';
 import { AnswerControls } from '../../components/answer-controls.js';
-import { renderMarkdown } from '../../markdown.js';
+import { Markdown } from '../../markdown-leaf.js';
 import { WindowRow } from '../usages/usages-view.js';
 import { staleAge } from '../../usage-alerts.js';
 import { confirmDialog } from '../../dialogs.js';
@@ -17,9 +17,7 @@ function AnswerIsland({ item, store, pending }) {
 
 // The rest of a long question, rendered like a chat message's Markdown (lists, code, links) under the one-line heading.
 function QuestionBody({ source }) {
-  const host = useRef(null);
-  useLayoutEffect(() => { host.current.replaceChildren(renderMarkdown(source)); }, [source]);
-  return html`<div class="inbox-question-body md-rendered" ref=${host}></div>`;
+  return html`<${Markdown} source=${source} className="inbox-question-body md-rendered" />`;
 }
 
 function Raw({ item, pending }) {

@@ -72,7 +72,7 @@ async function main() {
   };
   const view = page => page.evaluate(() => {
     const root = document.querySelector('#room-schedules'), shown = selector => [...root.querySelectorAll(selector)].filter(el => !el.hidden).length;
-    return { hidden: root.hidden, list: root.querySelector('.schedule-list').textContent, rows: root.querySelectorAll('.schedule-row').length, error: root.querySelector('.schedule-error').textContent,
+    return { hidden: root.querySelector('.room-schedules-view')?.hidden ?? false, list: root.querySelector('.schedule-list').textContent, rows: root.querySelectorAll('.schedule-row').length, error: root.querySelector('.schedule-error').textContent,
       fields: { once: shown('.schedule-once'), interval: shown('.schedule-interval'), civil: shown('.schedule-civil'), weekly: shown('.schedule-weekly') }, submit: root.querySelector('button[type=submit]').disabled,
       targets: [...root.querySelectorAll('[name=target] option')].map(option => [option.value, option.textContent]), zone: root.querySelector('[name=timezone]').value };
   });

@@ -246,6 +246,7 @@ export function renderMarkdown(source) {
     const fragment = document.createDocumentFragment(), p = document.createElement('p'); p.className = 'md-unrendered'; try { p.textContent = String(source || ''); } catch { p.textContent = ''; } fragment.append(p); return fragment;
   }
 }
+
 function renderBlocks(source, depth) {
   const fragment = document.createDocumentFragment();
   if (depth > MAX_BLOCK_DEPTH) { const p = document.createElement('p'); p.textContent = String(source || ''); fragment.append(p); return fragment; }

@@ -1,4 +1,10 @@
 import { reportChunkFailure } from './lazy.js';
+import { signal } from './ui.js';
+
+// The anchor the emoji picker is open from (null when none): the openers read it for their aria-expanded, so no code writes into a
+// control its own component does not own (the message toolbar's find button, the quick-reaction slots; chat.js bridges the two static
+// composer buttons). Defined here, beside the open/close entry points, so an opener never loads the picker chunk to read the state.
+export const emojiPickerAnchor = signal(null);
 
 // What the chat and the message menus hold in place of emoji-picker.js (a chunk the page fetches the first time a picker is opened). Opening is the person's
 // click, so the one fetch it waits for is the only change; closing what was never opened is nothing to do.

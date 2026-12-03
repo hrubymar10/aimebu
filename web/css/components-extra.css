@@ -824,10 +824,10 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 @media (prefers-reduced-motion: reduce) { .agent-dot[data-dot="warm"] { animation: none; } }
 
 /* Team flow setup stays in the home conversation; settings reuse the same cards. */
-#team-flow-home:not([hidden]) { flex: 0 0 auto; min-height: 0; overflow: auto; margin-right: var(--col, 0px); padding: var(--space-6) var(--space-7); }
-#team-flow-home:not([hidden]):has(.team-setup-wizard) { flex: 1 1 auto; }
-#team-flow-home:not([hidden]):not(:has(.team-flow-home-card)) { display: none; }
-.chat:has(#team-flow-home .team-setup-wizard) > .messages { display: none; }
+#team-flow-home { flex: 0 0 auto; min-height: 0; overflow: auto; margin-right: var(--col, 0px); padding: var(--space-6) var(--space-7); }
+#team-flow-home:has(.team-setup-wizard) { flex: 1 1 auto; }
+#team-flow-home:not(:has(.team-flow-home-card)), #team-flow-home:has(> .team-flow-home-view[hidden]) { display: none; }
+.chat:has(#team-flow-home .team-flow-home-view:not([hidden]) .team-setup-wizard) > .messages { display: none; }
 .team-flow-home-card, .team-flow-settings { border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--bg-secondary); padding: 18px; }
 .team-flow-home-card { width: 100%; min-height: 100%; }
 .team-flow-modal { box-sizing: border-box; width: min(96vw, 960px); max-width: none; max-height: calc(100dvh - 40px); padding: 0; border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--bg-primary); color: var(--text-primary); font: inherit; overflow-y: auto; }
@@ -970,7 +970,7 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 .team-wizard-stopped { margin: var(--space-4) 0 0; color: var(--text-secondary); font-size: var(--font-md); }
 .team-flow-background-progress { margin: var(--space-4) 0 var(--space-6); padding: var(--space-4) var(--space-6); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-tertiary); }
 .team-wizard-progress-failed { color: var(--danger, var(--text-primary)); }
-@media (max-width: 720px) { .team-setup-target, .team-setup-defaults { grid-template-columns: 1fr; } #team-flow-home:not([hidden]) { padding: var(--space-4) var(--space-5); } }
+@media (max-width: 720px) { .team-setup-target, .team-setup-defaults { grid-template-columns: 1fr; } #team-flow-home { padding: var(--space-4) var(--space-5); } }
 .chat-references { display: grid; gap: var(--space-3); margin-top: var(--space-5); }
 .chat-reference { min-width: 0; padding: var(--space-4) var(--space-5); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--radius); background: var(--bg-tertiary); }
 .chat-reference header { display: flex; flex-wrap: wrap; gap: 5px var(--space-5); color: var(--text-muted); font-size: var(--font-sm); }

@@ -140,7 +140,7 @@ async function main() {
       // Hierarchy: Save is the primary button once there is something to save, and the plain buttons (Refresh, Deactivate) are the theme's, not a browser-light fill.
       assert.deepEqual(await page.evaluate(() => { const first = document.querySelector('.knowledge-record:first-child'), plain = first.querySelector('.knowledge-activation') || document.querySelector('#knowledge-refresh'); return [first.querySelector('.knowledge-save').classList.contains('btn-primary'), getComputedStyle(plain).backgroundColor !== 'rgb(239, 239, 239)']; }), [true, true], 'Save leads when enabled, and the plain buttons are not white');
       // A long record is shown whole (up to a limit), not cut after three lines behind a nested scroll.
-      assert.equal(await page.$eval('.knowledge-record:first-child textarea', el => { el.value = 'line\n'.repeat(12); el.dispatchEvent(new Event('input', { bubbles: true })); return el.clientHeight >= el.scrollHeight - 2; }), true, 'the record field grows with its text');
+      assert.equal(await page.$eval('.knowledge-record:first-child textarea', el => { el.value = 'line\n'.repeat(12); el.dispatchEvent(new Event('input', { bubbles: true })); return new Promise(resolve => requestAnimationFrame(() => resolve(el.clientHeight >= el.scrollHeight - 2))); }), true, 'the record field grows with its text');
       await page.$eval('.knowledge-record:first-child textarea', el => { el.value = 'Edited'; el.dispatchEvent(new Event('input', { bubbles: true })); });
       await page.$eval('.knowledge-record:first-child .knowledge-save', el => el.click());
       await page.waitForFunction(() => window.__requests.some(request => request.method === 'PUT'));

@@ -157,11 +157,17 @@ async function main() {
       main.classList.add('rooms-collapsed');
       states.sidebarCollapsed = await measure();
       main.classList.remove('rooms-collapsed');
-      // no room with the Usages overview open: the overview stands in for the members column and keeps its room (at every width)
+      // no room with the Usages overview open: the overview stands in for the members column and keeps its room (at every width).
+      // The overview is the panel's own render now: mount the real popover (its portal lands in the chat) and open it, then close it.
       main.classList.add('no-room');
-      main.querySelector('.chat').classList.add('usages-open');
+      // The banners fixture builds its own main (no topbar host spans), so the toggle has no host: hand the panel one.
+      const host = document.createElement('span'); host.id = 'usages-toggle-host'; host.style.display = 'contents';
+      main.querySelector('.topbar').append(host);
+      const { UsagesPopover } = await import('/js/usages-popover.js');
+      window.__bannersUsages = new UsagesPopover({ list: async () => ({ providers: [] }) }, () => {}, () => true, { chat: main.querySelector('.chat'), toggleHost: main.querySelector('.topbar #usages-toggle-host') });
+      await window.__bannersUsages.open();
       states.noRoomUsages = await measure();
-      main.querySelector('.chat').classList.remove('usages-open');
+      window.__bannersUsages.close();
       main.classList.remove('no-room');
       return states;
     });

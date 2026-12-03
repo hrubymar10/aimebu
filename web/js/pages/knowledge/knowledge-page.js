@@ -8,12 +8,15 @@ import { GLOBAL_SCOPES, VIEW_LABELS, VIEW_OPTIONS, awaitsApproval, emptyText, of
 function Record({ store, item, mode, names }) {
   const scope = recordScope(item, mode), [edited, setEdited] = useState(false), box = useRef(null);
   // The field is as tall as its text (up to a limit, then it scrolls): a record was cut off after three lines with the rest behind a nested scroll.
-  const fit = () => { const field = box.current; if (!field) return; field.style.height = 'auto'; field.style.height = `${Math.min(field.scrollHeight + 2, 360)}px`; };
+  // The height is the component's state, drawn through Preact; the one raw write is the reset to auto a measurement needs (the box must be
+  // unconstrained for scrollHeight to shrink with the text).
+  const [height, setHeight] = useState(null);
+  const fit = () => { const field = box.current; if (!field) return; field.style.height = 'auto'; setHeight(`${Math.min(field.scrollHeight + 2, 360)}px`); };
   useLayoutEffect(fit, [item.body, item._edit]);
   const when = item.updated_at ? new Date(item.updated_at).toLocaleDateString() : 'never';
   return html`<div class="memory-row knowledge-record" data-id=${item.id}>
     <div class="memory-row-header"><span class="memory-scope-badge">${VIEW_LABELS[scope] || scope}</span><code>${recordKey(item, mode, names)}</code><span class="memory-meta" data-time-tip=${absoluteTime(item.updated_at) || null}>${recordMeta(item, { mode, when })}</span></div>
-    <textarea class="memory-textarea" ref=${box} rows="3" maxlength="2000" aria-label=${`Record ${item.id}`} readOnly=${!item._edit} defaultValue=${item.body} onInput=${event => { setEdited(event.currentTarget.value !== item.body); fit(); }}></textarea>
+    <textarea class="memory-textarea" ref=${box} rows="3" maxlength="2000" aria-label=${`Record ${item.id}`} readOnly=${!item._edit} style=${height ? { height } : undefined} defaultValue=${item.body} onInput=${event => { setEdited(event.currentTarget.value !== item.body); fit(); }}></textarea>
     ${item._edit && html`<div class="memory-row-actions"><button type="button" class=${edited ? 'btn btn-sm btn-primary knowledge-save' : 'btn btn-sm knowledge-save'} disabled=${!edited} onClick=${event => store.save(item, event.currentTarget.closest('.knowledge-record').querySelector('textarea').value)}>Save</button>
       <button type="button" class="btn btn-sm btn-danger knowledge-delete" onClick=${() => store.remove(item)}>Delete</button>
       ${GLOBAL_SCOPES.includes(scope) && html`<button type="button" class="btn btn-sm knowledge-activation" onClick=${() => store.activate(item, !item.active)}>${item.active ? 'Deactivate' : awaitsApproval(item, scope) ? 'Approve for agents' : 'Activate for agents'}</button>`}</div>`}</div>`;

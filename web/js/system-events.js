@@ -139,19 +139,19 @@ const keep = 200;
 export class SystemEvents {
   constructor(names) {
     this.names = names; this.events = []; this.unread = 0; this.ticket = 0; this.opened = false;
-    this.host = document.querySelector('#system-events-toggle');
+    // The bell button itself is drawn by Preact into the static host span (its hidden and aria-expanded belong to the view now); the popover
+    // stays a portal into the topbar.
+    this.host = document.querySelector('#system-events-toggle-host');
     this.topbar = document.querySelector('.topbar');
-    this.toggle = this.host;
-    this.toggle.addEventListener('click', event => { event.stopPropagation(); this.opened ? this.close() : this.open(); });
     this.draw();
+    this.toggle = this.host.firstElementChild;
+    this.toggle.addEventListener('click', event => { event.stopPropagation(); this.opened ? this.close() : this.open(); });
     document.addEventListener('click', event => { if (this.opened && !this.popover.contains(event.target) && !this.toggle.contains(event.target) && !event.target.closest?.('#more-menu')) this.close(); });
     document.addEventListener('keydown', event => { if (event.key === 'Escape' && this.opened) { this.close(); this.toggle.focus(); } });
     document.addEventListener('chat-preferences-change', () => { if (!chatPreferenceState.value.showSystemEvents && this.opened) this.close(); else this.draw(); });
     applyChatPreferences();
   }
   draw() {
-    this.toggle.hidden = !chatPreferenceState.value.showSystemEvents;
-    this.toggle.setAttribute('aria-expanded', String(this.opened));
     render(html`<${SystemEventsView} owner=${this} revision=${(this.revision = (this.revision || 0) + 1)} />`, this.host);
     this.badge = this.host.querySelector('#system-events-count');
     this.popover = this.topbar.querySelector('#system-events-popover');
@@ -193,10 +193,7 @@ function SystemEventsView({ owner }) {
     if (last && last.view.text === view.text && last.view.where === view.where && last.view.details === view.details && last.event.kind === event.kind) last.count++;
     else groups.push({ event, view, count: 1 });
   }
-  return html`
-    <svg width="14" height="18" viewBox="0 0 400 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="25" stroke-linecap="round" stroke-linejoin="round" d="M222,240l92,248 -180-126 108-53m-84,0 108,53-180,126 92-248M80,318a172,172 0 1,1 240,0M130,266a100,100 0 1,1 140,0M199,144a50,50 0 1,0 2,0"/></svg>
-    <span id="system-events-count" class="badge" hidden=${!owner.unread}>${owner.unread}</span>
-  ${createPortal(html`<div id="system-events-popover" class="system-events-popover popover-panel popover-panel-sheet" role="dialog" aria-label="System events" tabIndex="-1" hidden=${!owner.opened || !chatPreferenceState.value.showSystemEvents}>
+  return html`<button id="system-events-toggle" class="btn-icon" type="button" title="System events" aria-label="System events" aria-haspopup="dialog" hidden=${!chatPreferenceState.value.showSystemEvents} aria-expanded=${String(owner.opened)}><span class="icon-mask icon-mask-bell" aria-hidden="true"></span><span id="system-events-count" class="badge" hidden=${!owner.unread}>${owner.unread}</span></button>${createPortal(html`<div id="system-events-popover" class="system-events-popover popover-panel popover-panel-sheet" role="dialog" aria-label="System events" tabIndex="-1" hidden=${!owner.opened || !chatPreferenceState.value.showSystemEvents}>
     <header><strong>System events</strong><button class="btn-icon system-events-close" type="button" title="Close system events" aria-label="Close system events" onClick=${() => { owner.close(); owner.toggle.focus(); }}><span class="icon-mask icon-mask-close" aria-hidden="true"></span></button></header>
     <div class="system-events-list">${groups.length ? groups.map(({ event, view, count }) => html`<${EventRow} key=${event.id} event=${event} view=${view} count=${count} />`) : html`<p class="system-events-empty">Nothing needs a look.</p>`}</div>
   </div>`, owner.topbar)}`;

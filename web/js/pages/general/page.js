@@ -3,6 +3,7 @@ import { savePreference } from '../../preferences.js';
 import { retention } from '../../retention.js';
 import { agentIsolation } from '../../agent-isolation.js';
 import { chatPreferences } from '../../chat-preferences.js';
+import { setRootState } from '../../root-state.js';
 import { mountPreactPage } from '../mount-page.js';
 import { GeneralPage } from './general-page.js';
 import { knownTheme, themeAttribute, themeKey, previewKey, winterKey } from './model.js';
@@ -24,9 +25,8 @@ export class GeneralSettings {
   }
 
   apply(theme) {
-    const value = themeAttribute(theme);
-    if (value === null) delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = value;
+    // The theme is documentElement state (the CSS keys on html[data-theme]): it goes through the one root-state helper.
+    setRootState('theme', themeAttribute(theme));
   }
 
   // What the chat switches hold now, for the person this browser is signed in as.

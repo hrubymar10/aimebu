@@ -149,8 +149,11 @@ function CronPreview({ cron, hidden }) {
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 export function RoomSchedules({ store }) {
-  const items = store.items.value, kind = store.kind.value, error = store.error.value;
-  return html`<h3>Schedules</h3>
+  const items = store.items.value, kind = store.kind.value, error = store.error.value, visible = store.visible.value;
+  // The view's own visibility: the panel's host section stays put, so the schedule content carries the hidden state; the section itself is
+  // display: none while the content is hidden (components-app.css's :has rule), as it was when the panel wrote the section's own hidden.
+  return html`<div class="room-schedules-view" hidden=${!visible}>
+    <h3>Schedules</h3>
     <div class="schedule-list">${items === null ? null : items.length ? items.map(item => html`<${ScheduleRow} key=${item.id} store=${store} item=${item} />`) : 'No schedules'}</div>
     <form class="schedule-form" key=${store.formKey.value} onSubmit=${event => { event.preventDefault(); store.create(event.currentTarget); }}>
       <h4>New schedule</h4>
@@ -167,16 +170,16 @@ export function RoomSchedules({ store }) {
       <${CronPreview} cron=${store.cron.value} hidden=${kind !== 'cron'} />
       <${IconButton} type="submit" name="check" label="Create schedule" className="schedule-submit" disabled=${store.closed} />
     </form>
-    <p class="schedule-error error" role="alert">${error}</p>`;
+    <p class="schedule-error error" role="alert">${error}</p></div>`;
 }
 
 // The settings dialog's Schedules section: the same two calls the dialog always made (load the room, reset), over the Preact view in the section's own element.
 export class SchedulesPanel {
   constructor(root) {
     this.root = root; this.store = new SchedulesStore();
-    clearHost(root); root.hidden = true;
+    clearHost(root);
     this.mount = mountPreactPage(root, () => html`<${RoomSchedules} store=${this.store} />`);
   }
-  reset() { this.store.reset(); this.root.hidden = true; }
-  async load(room) { const loading = this.store.load(room); this.root.hidden = !this.store.visible.peek(); await loading; }
+  reset() { this.store.reset(); }
+  async load(room) { await this.store.load(room); }
 }

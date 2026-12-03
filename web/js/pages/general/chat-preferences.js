@@ -1,11 +1,12 @@
-import { html } from '../../ui.js';
-import { openEmojiPicker } from '../../emoji-picker-lazy.js';
+import { html, useRef } from '../../ui.js';
+import { openEmojiPicker, emojiPickerAnchor } from '../../emoji-picker-lazy.js';
 import { quickReactions, chooseQuickReaction } from '../../quick-reactions.js';
 import { SettingsGroup, SettingsRow } from '../../components/settings-row.js';
 import { chatPreferences, applyChatPreferences } from '../../chat-preferences.js';
 
 export function ChatPreferences({ store }) {
   const chat = store.chat.value;
+  const slots = useRef([]);
   const toggle = (id, label, desc, checked, set) => html`
     <${SettingsRow} label=${label} desc=${desc} id=${id} className="settings-row-toggle">
       <input type="checkbox" checked=${checked} onChange=${event => { set(event.currentTarget.checked); applyChatPreferences(); store.readChat(); }} />
@@ -18,7 +19,7 @@ export function ChatPreferences({ store }) {
     <//>
     <${SettingsGroup} label="Quick reactions">
       <${SettingsRow} label="Quick reactions" desc="The three emoji in the message toolbar (and in a message's menu on a phone), one click to react. Saved to your account, so they follow you to other devices." id="pref-quick-reaction-1">
-          ${quickReactions.value.map((emoji, index) => html`<button type="button" id=${`pref-quick-reaction-${index + 1}`} class="btn quick-reaction-slot" key=${index} data-slot=${index} title=${`Quick reaction ${index + 1}: ${emoji} (change)`} aria-label=${`Quick reaction ${index + 1}: ${emoji}, change`} aria-haspopup="dialog" aria-describedby=${index === 0 ? 'pref-quick-reaction-1-desc' : undefined}
+          ${quickReactions.value.map((emoji, index) => html`<button type="button" key=${index} ref=${node => slots.current[index] = node} id=${`pref-quick-reaction-${index + 1}`} class="btn quick-reaction-slot" data-slot=${index} title=${`Quick reaction ${index + 1}: ${emoji} (change)`} aria-label=${`Quick reaction ${index + 1}: ${emoji}, change`} aria-haspopup="dialog" aria-expanded=${String(emojiPickerAnchor.value === slots.current[index])} aria-describedby=${index === 0 ? 'pref-quick-reaction-1-desc' : undefined}
             onClick=${event => openEmojiPicker({ anchor: event.currentTarget, onPick: glyph => chooseQuickReaction(index, glyph) })}><span aria-hidden="true">${emoji}</span></button>`)}
       <//>
     <//>

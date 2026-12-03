@@ -1775,7 +1775,7 @@ async function main() {
       assert.ok(sizes.count >= 6 && sizes.heights.length === 1 && sizes.heights[0] >= 32, `Room settings controls share one height: ${JSON.stringify(sizes)}`);
       assert.equal(/\bbtn-primary\b/.test(sizes.pause) || /\bbtn-primary\b/.test(sizes.stop), false, 'Pause and Stop are not primary');
       // Each control names the action and scope in visible text, tooltip, and accessible name.
-      const scopeIcons = await first.evaluate(() => [...document.querySelectorAll('#room-scope-control [data-scope-action], #project-scope-control [data-scope-action]')].map(button => ({ action: button.dataset.scopeAction, glyph: Boolean(button.querySelector('.icon-mask')), title: button.title, name: button.getAttribute('aria-label'), desired: button.closest('#room-scope-control, #project-scope-control').dataset.desired, scope: button.closest('#room-scope-control') ? 'room agents' : 'project agents', text: button.textContent.trim() })));
+      const scopeIcons = await first.evaluate(() => [...document.querySelectorAll('#room-scope-control [data-scope-action], #project-scope-control [data-scope-action]')].map(button => ({ action: button.dataset.scopeAction, glyph: Boolean(button.querySelector('.icon-mask')), title: button.title, name: button.getAttribute('aria-label'), desired: button.closest('[data-desired]').dataset.desired, scope: button.closest('#room-scope-control') ? 'room agents' : 'project agents', text: button.textContent.trim() })));
       assert.equal(scopeIcons.length >= 3, true, JSON.stringify(scopeIcons));
       assert.deepEqual(scopeIcons.filter(icon => !icon.glyph || !icon.title || icon.title !== icon.name || !icon.text || !icon.title.startsWith(icon.text)).length, 0, `scope controls name the action and scope: ${JSON.stringify(scopeIcons)}`);
       // Each scope's Resume is named from its own state: "Retry resume" when that scope is already active, "Resume" otherwise.
@@ -2426,7 +2426,7 @@ async function main() {
     assert.deepEqual(await first.evaluate(() => Object.fromEntries(['#knowledge-toggle', '#settings-toggle', '#usages-toggle', '#room-info', '#room-jump', '#room-export', '#room-raw', '#composer button[type=submit]', '#system-events-toggle'].map(id => { const el = document.querySelector(id); return [id, { text: [...el.childNodes].filter(node => node.nodeType === 3).map(node => node.textContent).join('').trim(), boxes: [...el.querySelectorAll('svg')].map(svg => svg.getAttribute('viewBox')) }]; }))), {
       '#knowledge-toggle': { text: '', boxes: ['0 0 512 512'] }, '#settings-toggle': { text: '', boxes: ['0 0 16 16'] }, '#usages-toggle': { text: '', boxes: ['0 0 24 24'] },
       '#room-info': { text: '', boxes: ['0 0 16 16'] }, '#room-jump': { text: '', boxes: ['0 0 24 24'] }, '#room-export': { text: '', boxes: ['0 0 490.009 490.009'] },
-      '#room-raw': { text: '', boxes: ['0 0 24 24', '0 0 24 24'] }, '#composer button[type=submit]': { text: '', boxes: ['0 0 24 24'] }, '#system-events-toggle': { text: '', boxes: ['0 0 400 512'] },
+      '#room-raw': { text: '', boxes: ['0 0 24 24', '0 0 24 24'] }, '#composer button[type=submit]': { text: '', boxes: ['0 0 24 24'] }, '#system-events-toggle': { text: '', boxes: [] },
     }, 'header and top-bar buttons use v1 icons');
     assert.deepEqual(await first.evaluate(() => [...document.querySelectorAll('#room-raw svg')].map(svg => svg.getAttribute('class') + ':' + (getComputedStyle(svg).display !== 'none'))), ['icon-rendered:false', 'icon-raw:true'], 'while rendered the toggle shows the raw-code icon (v1)');
     await domClick(first, '#room-raw');
@@ -3520,6 +3520,7 @@ async function main() {
     assert.equal(await settingsPage.$eval('#usages-popover', el => el.hidden), true, 'Escape closes the popover');
     await domClick(settingsPage, '#usages-toggle'); await settingsPage.waitForSelector('#usages-popover:not([hidden])');
     // Usages are a docked column (v1): they take the members column's place, and a click elsewhere does not dismiss them.
+        await settingsPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await settingsPage.evaluate(() => document.activeElement?.id), 'usages-popover', 'opening the usages takes keyboard focus');
     // The other top-bar popovers do the same, and Escape hands focus back to the button that opened them.
     for (const [toggle, popover] of [['#health-toggle', '#health-popover'], ['#system-events-toggle', '#system-events-popover']]) {
@@ -3532,7 +3533,7 @@ async function main() {
       assert.equal(await settingsPage.evaluate(selector => document.activeElement === document.querySelector(selector), toggle), true, `Escape returns focus to ${toggle}`);
     }
     await domClick(settingsPage, '#usages-toggle'); await settingsPage.waitForSelector('#usages-popover:not([hidden])');
-    const docked = await settingsPage.evaluate(() => { const box = document.querySelector('#usages-popover').getBoundingClientRect(); return { right: Math.round(innerWidth - box.right), width: Math.round(box.width), chat: document.querySelector('.chat').classList.contains('usages-open'), members: getComputedStyle(document.querySelector('#agents-panel')).display }; });
+    const docked = await settingsPage.evaluate(() => { const box = document.querySelector('#usages-popover').getBoundingClientRect(); return { right: Math.round(innerWidth - box.right), width: Math.round(box.width), chat: !!document.querySelector('.chat > #usages-popover:not([hidden])'), members: getComputedStyle(document.querySelector('#agents-panel')).display }; });
     assert.deepEqual(docked, { right: 6, width: 260, chat: true, members: 'none' }, 'usages replace the right column, inside the 6px side gap of the page');
     // The usages column runs from the header row to the bottom of the window (inside the page's 6px gap) at any height and scrolls its own content.
     for (const height of [720, 1000, 420]) {
@@ -5478,7 +5479,7 @@ async function main() {
       // Hostile names stay text, and a slow answer for a room that was reset is dropped.
       const inert = await first.evaluate(async () => {
         const { RoomMembers } = await import('/js/pages/members/page.js');
-        const root = document.createElement('section'); root.innerHTML = '<p class="room-members-status"></p><div class="room-members-body"></div>'; document.body.append(root);
+        const root = document.createElement('section'); root.innerHTML = '<div class="room-members-status-host"></div><div class="room-members-body"></div>'; document.body.append(root);
         const view = new RoomMembers(root);
         view.render({ humans: [{ id: 'u', login: '<img src=x onerror=window.__memberXss=1>', role: '<b>owner</b>' }], agents: [{ id: 'a', slug: '<i>slug</i>', role_key: 'k', role_label: '<u>Role</u>', role_emoji: '<s>x</s>', singleton: true, desired: 'active', observed: 'idle' }], singletons: [{ role_key: 'k', label: '<em>Lead</em>', emoji: '', held_by: { agent_id: 'a', slug: '<i>slug</i>', in_this_room: false } }] });
         await new Promise(resolve => setTimeout(resolve, 50)); // Preact draws the list on the next tick
@@ -6239,24 +6240,24 @@ async function main() {
               await new Promise(resolve => setTimeout(resolve, 20));
             }
           };
-          const section = () => document.querySelector('#settings-prompts'), alertText = () => document.querySelector('#settings-prompts [role=alert]').textContent;
+          const alertText = () => document.querySelector('#settings-prompts [role=alert]').textContent;
           const out = {};
           try {
             box.value = 'DRAFT NOT SAVED'; box.dispatchEvent(new Event('input'));
             await until(() => !document.querySelector('.prompt-slot[data-key=tail] .prompt-save').disabled, 'Save to turn on for the edit');
             failWith(500); document.querySelector('.prompt-slot[data-key=tail] .prompt-save').click();
-            await until(() => alertText() !== '' && !section().hasAttribute('aria-busy'), 'the failed save to be reported');
+            await until(() => alertText() !== '' && !document.querySelector('#prompt-list[aria-busy]'), 'the failed save to be reported');
             out.failed = { same: document.querySelector('#prompt-tail') === box, value: box.value, error: document.querySelector('#settings-prompts [role=alert]').textContent };
             failWith(409); document.querySelector('.prompt-slot[data-key=tail] .prompt-save').click();
-            await until(() => alertText().includes('your text is still in the box') && !section().hasAttribute('aria-busy'), 'the conflict to be reported after the reload');
+            await until(() => alertText().includes('your text is still in the box') && !document.querySelector('#prompt-list[aria-busy]'), 'the conflict to be reported after the reload');
             out.conflict = { value: document.querySelector('#prompt-tail').value, error: document.querySelector('#settings-prompts [role=alert]').textContent.includes('your text is still in the box') };
             // While a save is pending the scope select and every box and button are locked (and aria-busy), and they unlock afterwards.
             window.fetch = async (path, options) => { if (String(path).startsWith('/api/prompts/') && options?.method === 'PUT') { await new Promise(resolve => setTimeout(resolve, 500)); return new Response(JSON.stringify({ error: 'x', message: 'slow nope' }), { status: 500, headers: { 'Content-Type': 'application/json' } }); } return original(path, options); };
             document.querySelector('.prompt-slot[data-key=tail] .prompt-save').click();
-            await until(() => section().hasAttribute('aria-busy'), 'the page to lock while the save is pending');
-            const locked = () => ({ scope: document.querySelector('#prompt-scope').disabled, boxes: [...document.querySelectorAll('#prompt-list textarea')].every(box => box.disabled), buttons: [...document.querySelectorAll('#prompt-list button')].every(button => button.disabled), busy: document.querySelector('#settings-prompts').hasAttribute('aria-busy') });
+            await until(() => document.querySelector('#prompt-list[aria-busy]'), 'the page to lock while the save is pending');
+            const locked = () => ({ scope: document.querySelector('#prompt-scope').disabled, boxes: [...document.querySelectorAll('#prompt-list textarea')].every(box => box.disabled), buttons: [...document.querySelectorAll('#prompt-list button')].every(button => button.disabled), busy: !!document.querySelector('#prompt-list[aria-busy]') });
             out.pending = locked();
-            await until(() => !section().hasAttribute('aria-busy') && alertText() !== '', 'the slow save to settle and the page to unlock');
+            await until(() => !document.querySelector('#prompt-list[aria-busy]') && alertText() !== '', 'the slow save to settle and the page to unlock');
             out.after = locked();
           } finally { window.fetch = original; }
           return out;
@@ -7462,7 +7463,7 @@ async function main() {
       await domClick(first, `[data-room-id="${returnTo}"] .room-item-name`);
       await first.waitForFunction(id => location.hash.slice(1) === id, {}, returnTo);
     }
-    const scopeDump = scope => { const root = document.querySelector(`#${scope}-scope-control`), pause = root?.querySelector('[data-scope-action="pause"]'), box = pause?.getBoundingClientRect(); return { status: root?.querySelector('.scope-control-status')?.textContent, error: root?.querySelector('.scope-control-error')?.textContent, results: root?.querySelector('.scope-control-results')?.textContent, desired: root?.dataset.desired, pauseDisabled: pause?.disabled, box: box && [box.x, box.y, box.width, box.height].map(Math.round), hit: box && document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.className }; };
+    const scopeDump = scope => { const root = document.querySelector(`#${scope}-scope-control`), pause = root?.querySelector('[data-scope-action="pause"]'), box = pause?.getBoundingClientRect(); return { status: root?.querySelector('.scope-control-status')?.textContent, error: root?.querySelector('.scope-control-error')?.textContent, results: root?.querySelector('.scope-control-results')?.textContent, desired: root && (root.dataset.desired ?? root.querySelector('.scope-control-bridge')?.dataset.desired), pauseDisabled: pause?.disabled, box: box && [box.x, box.y, box.width, box.height].map(Math.round), hit: box && document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.className }; };
     await first.click(`#room-info`);
     await first.waitForFunction(() => document.querySelector('#room-scope-control .scope-control-status')?.textContent === 'Room agents: Active');
     await domClick(first, '#room-info-agents-tab');

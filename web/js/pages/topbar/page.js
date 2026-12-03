@@ -90,7 +90,10 @@ export class TopbarMenu {
 
   layout() {
     if (!this.bar || this.destroyed || !this.bar.getBoundingClientRect().width) return;
+    // A Preact-rendered control sits in a display:contents host span (system-events, usages), not directly in the nav: the tuck plan
+    // measures what is visually in the bar, so the wrappers flatten into the controls they hold.
     const entries = [...this.nav.children]
+      .flatMap(element => getComputedStyle(element).display === 'contents' && element.children.length ? [...element.children] : [element])
       .filter(element => element !== this.toggle && !element.hidden && (element.classList.contains('topbar-tucked') || getComputedStyle(element).display !== 'none'))
       .map(element => ({ item: this.targets.indexOf(element), width: this.width(element) }));
     const tucked = planTuck({ available: this.nav.clientWidth, gap: parseFloat(getComputedStyle(this.nav).columnGap) || 0, moreWidth: this.width(this.toggle), entries });

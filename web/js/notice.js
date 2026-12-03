@@ -1,5 +1,6 @@
 import { html, render } from './ui.js';
 import { IconButton } from './components/icon-button.js';
+import { mountHost } from './pages/mount-host.js';
 
 // A short-lived notice under a composer: "<file> is too big", a failed upload, a failed send. It is the one place those messages
 // go, so none of them can stay on screen after it stopped being true: it clears itself after a while, on the next action
@@ -15,8 +16,8 @@ export class Notice {
   // `after` is the element the notice is inserted after (the composer's form).
   constructor(after, id) {
     this.id = id; this.message = ''; this.shown = false;
-    this.host = document.createElement('div'); this.host.className = 'composer-notice-host'; // the notice itself is the one box; this only holds it
-    after.after(this.host);
+    // The notice itself is the one box; the host only holds it, placed after the composer's form (mountHost makes and places it).
+    this.host = mountHost({ className: 'composer-notice-host', after }).node;
     this.paint();
   }
   paint() { render(html`<${NoticeView} id=${this.id} text=${this.message} shown=${this.shown} onClose=${() => this.clear()} />`, this.host); }

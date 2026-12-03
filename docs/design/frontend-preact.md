@@ -102,6 +102,8 @@ A page's adapter builds no elements of its own. The two raw-DOM helpers in `web/
   `moveHost(node, { parent, before, after })` moves an existing element between its places (a page body two dialogs
   share, a header button a form borrows and gives back).
 - `pages/download-anchor.js`: `downloadAnchor(url, name)` is the transient link a download is clicked through.
+- `markdown-leaf.js`: the Markdown leaf a page renders instead of filling a host itself — the renderer's DOM (markdown.js, the raw-DOM
+  module) placed by Preact, so a page carries none of the fill.
 
 An island that must sit at an exact place in a foreign container (the folder field's list and button beside the input)
 takes its fixed shell from `mountHost` and draws everything inside it with Preact.
@@ -127,7 +129,7 @@ count that did not fall when a use was removed fails the test.
 
 The test is a text scan of `web/js`, so it has known blind spots it cannot see: a dynamic property name (`el[name] = …`), `Object.assign` onto a node, `setAttribute` or `classList` called through a variable, a node written through a stored reference obtained by `document.querySelector`, and markup built as a string in a tagged template. Reviews cover those.
 
-Leader decisions, 2026-12-02: the two not-DOM files (`inbox-notifications.js`, whose `onclick` is on Notification instances, and `pages/banners/model.js`, whose `onchange` is on the Permissions API's status) leave the allowlist entirely — the scanner now excludes those receivers, the way it already excludes FormData and URLSearchParams. Eight files are **leader-approved 2026-12-02** permanently: `input-modality.js`, `pages/general/page.js`, `native-bridge.js`, `build-version.js`, `time.js`, `telemetry.js`, `lazy.js` and `column-resize.js` — legitimate root or third-party writes, not Preact-migratable UI. Thirteen files are **leader-approved 2026-12-02 as debt** for alpha.21: `usages-popover.js`, `system-events.js`, `settings-dialog.js`, `emoji-picker.js`, `pages/project/handbook-view.js`, `pages/project/team-flow-home.js`, `pages/room-panel/schedules.js`, `pages/prompts/prompts-page.js`, `pages/members/page.js`, `pages/project/room-panels.js`, `components/chat-controls.js`, `notice.js` and `chat-preferences.js` — static index.html bridges, to be migrated into Preact-owned elements in alpha.22 together with shrinking the `chat.js` and `app.js` tier-2 counts. A later decision the same day approved the five files carol's review had moved to PENDING (`pages/topbar/brand.js`, `pages/knowledge/knowledge-page.js`, `pages/inbox/inbox-page.js`, `pages/project/handbook-page.js`, `pages/sidebar/project-status.js`) under the same debt tag, emptying the PENDING block.
+Leader decisions, 2026-12-02: the two not-DOM files (`inbox-notifications.js`, whose `onclick` is on Notification instances, and `pages/banners/model.js`, whose `onchange` is on the Permissions API's status) leave the allowlist entirely — the scanner now excludes those receivers, the way it already excludes FormData and URLSearchParams. Six files are **leader-approved 2026-12-02** permanently: `native-bridge.js`, `build-version.js`, `time.js`, `telemetry.js`, `lazy.js` and `column-resize.js` — legitimate root or third-party writes, not Preact-migratable UI. `root-state.js` is **leader-approved 2026-12-03** (relayed by the dispatcher): the one root-state write — the page's theme, input modality and debug inspector are documentElement attributes (`html[data-theme]`, `html[data-input]`, `html[data-debug-inspector]`), and all three go through its `setRootState`, replacing the three separate dataset writes the 2026-12-02 table carried in `input-modality.js`, `pages/general/page.js` and `chat-preferences.js` (the debug-inspector reclassification was requested as “same code path as theme/input”; the helper is that path). Thirteen files are **leader-approved 2026-12-02 as debt** for alpha.21; alpha.22 has since migrated all eighteen of them and emptied the debt list (`pages/members/page.js`, whose status line is a Preact render; `pages/prompts/prompts-page.js`, whose busy state is an attribute on the Preact-owned `#prompt-list`; `pages/project/room-panels.js`, whose desired state is an attribute on the Preact-owned bridge wrapper; and `pages/room-panel/schedules.js` and `pages/project/team-flow-home.js`, whose hosts' hidden states are carried by the Preact-rendered views inside them; and `system-events.js`, whose bell button the view renders whole, hidden and aria-expanded included; and `pages/project/handbook-view.js`, whose header button is left to the lazy bridge that renders it; and `components/chat-controls.js` and `notice.js`, whose hosts come from mountHost like every other; and `settings-dialog.js`, whose defensive usages-toggle hide moved to the settings shim that owns the toggle; and `emoji-picker.js`, whose open anchor is a signal the openers read for their aria-expanded). None remains: the last debt entry (`usages-popover.js`) left with alpha.22's migration of the whole panel — toggle and popover rendered by Preact, the visibility carried by the popover's own hidden (the chat-column layout CSS reads it with `:has(> #usages-popover:not([hidden]))`, per the leader's 2026-12-03 decision: no class write, `:has()` everywhere) — static index.html bridges, to be migrated into Preact-owned elements in alpha.22 together with shrinking the `chat.js` and `app.js` tier-2 counts. A later decision the same day approved the five files carol's review had moved to PENDING (`pages/topbar/brand.js`, `pages/knowledge/knowledge-page.js`, `pages/inbox/inbox-page.js`, `pages/project/handbook-page.js`, `pages/sidebar/project-status.js`) under the same debt tag, emptying the PENDING block.
 
 The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and the section and quoted key phrase that sanction it; the test fails when a quoted phrase is no longer in this doc, or when this table and the test disagree):
 
@@ -138,7 +140,7 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | File | T1 | T2 | Sanctioned by |
 | --- | --- | --- | --- |
 | `app.js` | 0 | 32 | Step 7: the shell: “remains imperative orchestration” (:622) |
-| `chat.js` | 11 | 73 | Raw-DOM files the Preact rule allows + Step 6: chat: “sets an attribute on” (:429) and “gives the store the DOM work as host methods” (:574) |
+| `chat.js` | 11 | 75 | Raw-DOM files the Preact rule allows + Step 6: chat: “sets an attribute on” (:429) and “gives the store the DOM work as host methods” (:574) |
 | `code-highlight.js` | 8 | 8 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
 | `markdown.js` | 87 | 35 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
 | `mermaid-island.js` | 6 | 11 | Step 6: chat (message content): “mermaid draws its SVG” (:557) |
@@ -161,6 +163,7 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `components/context-menu.js` | 2 | 2 | Step 5: sidebar and navigation (context menus): “body-level Preact root holding” (:538) |
 | `pages/mount-host.js` | 9 | 4 | 4. UI architecture / Hosts: “raw-DOM helper a page adapter may use” (:72) |
 | `pages/download-anchor.js` | 3 | 0 | 4. UI architecture / Hosts: “raw-DOM helper a download may use” (:74) |
+| `markdown-leaf.js` | 1 | 0 | 4. UI architecture / Hosts: “Markdown leaf a page renders” (:74) |
 | `pages/agents/page.js` | 0 | 22 | Step 4: agents and members: “Spawn button stay in” (:487) |
 | `pages/banners/page.js` | 3 | 3 | Step 7: the shell (three bars): “makes its bar” (:621) |
 | `pages/health/page.js` | 0 | 12 | Step 3: Health, Knowledge, Inbox: “toggle and count stay in” (:476) |
@@ -177,32 +180,14 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `pages/sidebar/sidebar-list.js` | 0 | 5 | Step 5: sidebar and navigation: “adapter that keeps the `Sidebar` API” (:528) |
 | `pages/topbar/page.js` | 0 | 8 | Step 7: the shell (top bar menu): “owns what stays outside the items” (:598) |
 | `pages/chat/rows.js` | 0 | 3 | Step 6: chat (thread panel): “The imperative leaves” (:576) |
-| `input-modality.js` | 0 | 1 | leader-approved 2026-12-02: dataset.input on documentElement |
-| `pages/general/page.js` | 0 | 1 | leader-approved 2026-12-02: dataset.theme on documentElement |
 | `native-bridge.js` | 0 | 2 | leader-approved 2026-12-02: the native classes on body and documentElement at boot |
 | `build-version.js` | 0 | 2 | leader-approved 2026-12-02: the #build-version text and tooltip |
 | `time.js` | 0 | 4 | leader-approved 2026-12-02: the <time> tips’ text and data-time-tip |
 | `telemetry.js` | 2 | 2 | leader-approved 2026-12-02: injects the Sentry browser script into head (createElement, append, onload/onerror) |
 | `lazy.js` | 0 | 1 | leader-approved 2026-12-02: the lazy chunk bridge’s onclick |
 | `column-resize.js` | 0 | 8 | leader-approved 2026-12-02: the col-grips and col-resizing drag classes on documentElement |
-| `usages-popover.js` | 1 | 20 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `system-events.js` | 0 | 2 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `settings-dialog.js` | 0 | 1 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `emoji-picker.js` | 0 | 2 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `pages/project/handbook-view.js` | 1 | 2 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `pages/project/team-flow-home.js` | 0 | 2 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `pages/room-panel/schedules.js` | 0 | 3 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `pages/prompts/prompts-page.js` | 0 | 1 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `pages/members/page.js` | 0 | 1 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `pages/project/room-panels.js` | 0 | 1 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `components/chat-controls.js` | 1 | 1 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `notice.js` | 2 | 1 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `chat-preferences.js` | 0 | 3 | The raw-DOM rule (leader-approved 2026-12-02 as debt): “leader-approved 2026-12-02” (:0) |
-| `pages/topbar/brand.js` | 0 | 7 | leader-approved 2026-12-02 as debt — migrate in a.22 |
-| `pages/knowledge/knowledge-page.js` | 0 | 2 | leader-approved 2026-12-02 as debt — migrate in a.22 |
-| `pages/inbox/inbox-page.js` | 1 | 0 | leader-approved 2026-12-02 as debt — migrate in a.22 |
-| `pages/project/handbook-page.js` | 1 | 0 | leader-approved 2026-12-02 as debt — migrate in a.22 |
-| `pages/sidebar/project-status.js` | 0 | 2 | leader-approved 2026-12-02 as debt — migrate in a.22 |
+| `root-state.js` | 0 | 2 | leader-approved 2026-12-03: the one root-state helper — theme, input and the debug inspector are documentElement attributes written here |
+| `pages/knowledge/knowledge-page.js` | 0 | 1 | leader-approved 2026-12-02 as debt — migrate in a.22 (the measure reset write is intrinsic to fit-to-content) |
 
 Proposed new entries, pending approval (the test pins them in a marked `PENDING` block so the gate stays green; the leader approves or rejects each, and an approved entry moves up with its doc line; each carries whether it could be migrated cheaply):
 

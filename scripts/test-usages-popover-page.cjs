@@ -41,7 +41,6 @@ async function main() {
         const original = source[name].bind(source);
         source[name] = (...args) => { window.__calls.push(name); return name !== 'list' && !owner ? Promise.reject(Object.assign(new Error('owner required'), { status: 403 })) : original(...args); };
       }
-      document.querySelector('#usages-toggle').hidden = false;
       window.__popover = new UsagesPopover(source, () => {}, () => owner);
     }, owner);
     return page;

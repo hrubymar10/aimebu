@@ -12,16 +12,12 @@ export class HandbookView {
     this.projectName = projectName;
     this.room = null;
     this.store = new HandbookStore();
-    // The app may have made the button already (it is there before this page's chunk is fetched, see lazy-panels.js); otherwise the shared
-    // HandbookButton component draws it here, in a host that takes no box of its own.
+    // The button is not ours to write: the app's LazyHandbook renders it (Preact, hidden and click included) and hands it in here; only when no
+    // button was made yet does this page draw its own, in a host that takes no box of its own.
     this.buttonPage = null;
-    if (button) {
-      this.button = button;
-      this.button.onclick = () => this.open();
-    } else {
+    if (!button) {
       this.buttonHost = mountHost({ after: document.querySelector('#room-info'), attrs: { style: 'display: contents' } });
       this.buttonPage = mountPreactPage(this.buttonHost.node, () => html`<${HandbookButton} hidden=${!this.home} onOpen=${() => this.open()} />`);
-      this.button = this.buttonHost.node.firstElementChild;
     }
     this.dialogHost = mountHost({ tag: 'dialog', id: 'handbook-dialog', className: 'handbook-dialog', labelledBy: 'project-handbook-title' });
     this.dialog = this.dialogHost.node;
@@ -35,7 +31,6 @@ export class HandbookView {
     if (this.room?.id !== room?.id && this.dialog.open) this.dialog.close();
     this.room = room?.kind === 'home' ? room : null;
     if (this.buttonPage) this.buttonPage.update({ hidden: !this.home });
-    else this.button.hidden = !this.home;
   }
 
   open() {
@@ -47,6 +42,6 @@ export class HandbookView {
   destroy() {
     if (this.dialog.open) this.dialog.close();
     this.store.destroy(); this.page.destroy(); this.dialogHost.destroy();
-    if (this.buttonPage) { this.buttonPage.destroy(); this.buttonHost.destroy(); } else this.button.remove();
+    if (this.buttonPage) { this.buttonPage.destroy(); this.buttonHost.destroy(); }
   }
 }

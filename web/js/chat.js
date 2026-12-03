@@ -19,7 +19,7 @@ import { renderRoomRefs } from './room-refs-highlight.js';
 import { EmojiAutocomplete } from './emoji-suggest.js';
 import { Notice } from './notice.js';
 import { enterSends } from './enter-key.js';
-import { closeEmojiPicker, openEmojiPicker } from './emoji-picker-lazy.js';
+import { closeEmojiPicker, openEmojiPicker, emojiPickerAnchor } from './emoji-picker-lazy.js';
 import { LiveAnnouncer } from './live-region.js';
 import { ComposerFormatting } from './composer.js';
 import { wakeMessageActions, releaseMessageActions, messageActionsBuilt, openActionsID } from './message-actions.js';
@@ -32,7 +32,7 @@ import { ChatStore } from './pages/chat/store.js';
 import { MessageList, ThreadList } from './pages/chat/rows.js';
 import { Frame } from './pages/chat/frame.js';
 import { mountPreactPage } from './pages/mount-page.js';
-import { html, render } from './ui.js';
+import { html, render, effect } from './ui.js';
 import { MENTION_LOGINS_TTL_MS, answerArea, answerEligible, answersThroughInbox as answersThrough, articleClass, groupReactions, latestLabel, liveArrival as isLiveArrival, messageSnippet, newestShownSeq as shownSeq, treeLayout, newRepliesLabel, plainText, recallCandidates as ownMessages, recallStep, threadChip, threadCount, threadLabel as threadLabelOf, threadTitle } from './pages/chat/model.js';
 
 export { plainText, messageSnippet };
@@ -159,6 +159,11 @@ export class Chat {
     this.emojiAutocomplete = new EmojiAutocomplete(this.formatting.input); this.threadEmojiAutocomplete = new EmojiAutocomplete(this.threadFormatting.input);
     this.emojiButton = document.querySelector('#emoji-button'); this.emojiButton.onclick = () => openEmojiPicker({ anchor: this.emojiButton, onPick: glyph => this.insertEmoji(glyph) });
     this.threadEmojiButton = document.querySelector('#thread-emoji-button'); this.threadEmojiButton.onclick = () => openEmojiPicker({ anchor: this.threadEmojiButton, onPick: glyph => this.insertEmoji(glyph, this.threadDraft) });
+    // The two static emoji buttons have no component to read the picker's open anchor, so the expanded state bridges to them here.
+    effect(() => {
+      this.emojiButton.setAttribute('aria-expanded', String(emojiPickerAnchor.value === this.emojiButton));
+      this.threadEmojiButton.setAttribute('aria-expanded', String(emojiPickerAnchor.value === this.threadEmojiButton));
+    });
     retention.onChange(() => this.store.scheduleExpiry());
     setInterval(() => this.store.syncExpiry(), 30000);
     if (window.__exposeChat) window.__chat = this; // test hook: the live-cap smoke reads the per-message maps

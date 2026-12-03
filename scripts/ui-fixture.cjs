@@ -194,8 +194,7 @@ const FIXTURE = async () => {
   // The usages column, rendered by the real popover over the mock snapshots (open, so the audits see it).
   const { UsagesPopover } = await import('/js/usages-popover.js'), { MockUsagesSource } = await import('/js/usages-source.js');
   const mockUsages = new MockUsagesSource(), usagesColumn = new UsagesPopover(mockUsages, () => {});
-  usagesColumn.popover.hidden = false; usagesColumn.chat.classList.add('usages-open'); usagesColumn.toggle.setAttribute('aria-expanded', 'true');
-  await usagesColumn.load();
+  await usagesColumn.open(); // the open panel is what the audits measure; the toggle and the popover are the component's
   // The import wizard's blocking notice (a missed number reservation: only the skip is offered), rendered by the real wizard.
   const { ImportV1Wizard } = await import('/js/import-v1.js');
   const blocked = new ImportV1Wizard(); blocked.dialog.id = 'import-v1-blocked';

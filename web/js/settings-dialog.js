@@ -106,7 +106,7 @@ export class SettingsDialog {
     catch (error) {
       if (error.status === 403) {
         this.shell.store.hideUsages();
-        document.querySelector('#usages-toggle').hidden = true;
+        this.owner.hideUsages(); // the shim owns the toggle's visibility (settings.js)
         // Fall back to General only while the reader is still looking at the Usages section this open() showed;
         // a tab they picked while the request was in flight must not be taken away.
         if (!this.usagesSection.hidden) this.show(this.shell.store.target('appearance'));

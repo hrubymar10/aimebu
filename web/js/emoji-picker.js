@@ -1,4 +1,5 @@
 import { request } from './api.js';
+import { emojiPickerAnchor } from './emoji-picker-lazy.js';
 import { CATEGORIES, SKIN_TONES, WORK_EMOJI, entryOf, loadEmoji, matchedAlias, saveTone, savedTone, searchEmoji, withTone } from './emoji-data.js';
 import { activeBlock, columnsFor, layoutRows, neighbour, placement, rowAt, rowOfCell, visibleRange } from './emoji-grid-model.js';
 import { useAlive } from './hooks/use-alive.js';
@@ -49,10 +50,12 @@ export function openEmojiPicker({ anchor, onPick }) {
   handle.close = (restoreFocus = true) => {
     if (current !== handle) return;
     current = null;
+    if (emojiPickerAnchor.value === anchor) emojiPickerAnchor.value = null;
     render(null, root);
     if (restoreFocus && anchor.isConnected) anchor.focus();
   };
   current = handle;
+  emojiPickerAnchor.value = anchor; // the openers' aria-expanded reads this
   // Inside a modal dialog (Settings) the rest of the page is inert, so the picker joins it.
   render(html`<${EmojiPicker} anchor=${anchor} onPick=${onPick} close=${handle.close} target=${anchor.closest('dialog[open]') || document.body} />`, root);
 }
@@ -100,8 +103,7 @@ function EmojiPicker({ anchor, onPick, close, target }) {
 
   // Between opens the picker has no cells at all, and nothing here is kept after close.
   useLayoutEffect(() => {
-    // The anchor and the person's focus belong to the page, not to this tree: the expanded state is its to show, and the search box takes focus on open.
-    anchor.setAttribute('aria-expanded', 'true');
+    // The anchor and the person's focus belong to the page, not to this tree: the search box takes focus on open.
     searchRef.current.focus();
     const outside = event => { if (!rootRef.current.contains(event.target) && !anchor.contains(event.target) && event.target !== scrimRef.current) close(false); };
     const resize = () => setTick(value => value + 1);
@@ -126,7 +128,7 @@ function EmojiPicker({ anchor, onPick, close, target }) {
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', escape);
     window.addEventListener('resize', resize);
-    return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape); window.removeEventListener('resize', resize); cancelAnimationFrame(frame.current); anchor.setAttribute('aria-expanded', 'false'); };
+    return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape); window.removeEventListener('resize', resize); cancelAnimationFrame(frame.current); };
   }, []);
   // The person's most used emoji come from the server; without them (an error, a server without the list) the picker simply has no such section.
   useLayoutEffect(() => {

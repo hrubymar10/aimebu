@@ -52,6 +52,13 @@ async function main() {
       });
       window.__answer = (index, status, body) => window.__requests[index].answer(status, body);
       document.addEventListener('aimebu:sidebar-preview', () => { window.__previews++; });
+      // The fixture's static bell stands in for the live one (SystemEvents renders its own hidden from the signal); the
+      // chat-preferences event bridges to it here, in the fixture, where the static controls live.
+      const { chatPreferenceState } = await import('/js/chat-preferences.js');
+      document.addEventListener('chat-preferences-change', () => {
+        document.querySelector('#system-events-toggle')?.toggleAttribute('hidden', !chatPreferenceState.value.showSystemEvents);
+        if (!chatPreferenceState.value.showSystemEvents) document.querySelector('#system-events-popover')?.setAttribute('hidden', '');
+      });
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'u1' });
       await (await import('/js/preferences.js')).loadPreferences('u1', { send: async () => ({ preferences: {} }) });
       const { GeneralSettings } = await import('/js/pages/general/page.js');

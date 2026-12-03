@@ -49,6 +49,14 @@ async function main() {
     // on the fixture page.
     await page.emulate({ viewport: { width: 744, height: 1000, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' });
     await gotoPage(page, `${origin}/fixture.html`);
+    // The fixture's toolbar button is static, so it has no component to read the picker's open anchor; mirror it the way chat.js bridges
+    // the two static composer buttons in the real page.
+    await page.evaluate(async () => {
+      const { effect } = await import('/js/ui.js');
+      const { emojiPickerAnchor } = await import('/js/emoji-picker-lazy.js');
+      const anchor = document.querySelector('.message-actions button');
+      effect(() => anchor.setAttribute('aria-expanded', String(emojiPickerAnchor.value === anchor)));
+    });
     const state = () => page.evaluate(() => {
       const row = document.querySelector('.chat-msg'), bar = row.querySelector('.message-actions'), button = bar.querySelector('button');
       const active = document.activeElement;

@@ -365,9 +365,11 @@ func TestAcceptsGzip(t *testing.T) {
 const entryCeiling = 604_500
 
 // Standing approval controls use a lazy chat action chunk: 1,193,571 total
-// script bytes with a 602,423-byte entry. The total ceiling rounds up to 500.
-const allScriptsCeiling = 1_194_000
-const gzipCeiling = 389_500
+// script bytes with a 602,423-byte entry. The tier-2 raw-DOM migration (usages panel,
+// root-state and markdown-leaf modules) brings the tree to 603,956 entry, 1,197,293 total
+// and 393,261 gzipped bytes; each ceiling rounds the measure up to 500.
+const allScriptsCeiling = 1_197_500
+const gzipCeiling = 393_500
 
 // gzipToolchainTolerance is the slack the gzip ceiling gets for the toolchains' differing compress/flate output, as a fraction of the ceiling (go1.26.1
 // packed alpha.16 about 0.8% larger than go1.27.3).

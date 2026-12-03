@@ -1,6 +1,7 @@
 import { signal } from './ui.js';
 import { savePreference } from './preferences.js';
 import { currentUser } from './api.js';
+import { setRootState } from './root-state.js';
 
 // Browser-side preferences for the chat view. All default to the v1 defaults:
 // system events visible, debug inspector off.
@@ -18,12 +19,7 @@ export const chatPreferenceState = signal({ showSystemEvents: true, debugInspect
 export function applyChatPreferences() {
   chatPreferenceState.value = { showSystemEvents: chatPreferences.showSystemEvents, debugInspector: chatPreferences.debugInspector };
   document.dispatchEvent(new Event('chat-preferences-change'));
-  // Standalone settings fixtures still use static controls; the live bell is owned by Preact.
-  if (document.querySelector('#system-events-toggle')?.closest('.system-events-host')) {
-    document.documentElement.dataset.debugInspector = chatPreferences.debugInspector ? 'on' : 'off';
-    return;
-  }
-  document.querySelector('#system-events-toggle')?.toggleAttribute('hidden', !chatPreferences.showSystemEvents);
-  if (!chatPreferences.showSystemEvents) document.querySelector('#system-events-popover')?.setAttribute('hidden', '');
-  document.documentElement.dataset.debugInspector = chatPreferences.debugInspector ? 'on' : 'off';
+  // The debug inspector is documentElement state (base.css keys on html[data-debug-inspector]): it goes through the one root-state helper. The
+  // live bell needs no bridge; standalone settings fixtures bridge the event to their static controls themselves (see test-general-page.cjs).
+  setRootState('debugInspector', chatPreferences.debugInspector ? 'on' : 'off');
 }

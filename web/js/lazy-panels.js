@@ -1,6 +1,6 @@
 import { html, render } from './ui.js';
 import { IconButton } from './components/icon-button.js';
-import { Lazy, bridgeClick, whenIdle, lazySession } from './lazy.js';
+import { Lazy, bridgeClick, whenIdle, lazySession, reportChunkFailure } from './lazy.js';
 
 // What app.js holds in place of the screens that are lazily fetched chunks: Knowledge, the project handbook, Health, and Onboarding. (The sign-in page is in the entry: a signed-out page must always be able to draw.)
 // Each keeps the few things that must be there at once (a button, its visibility, a flag the app reads) and queues the calls made before the chunk
@@ -36,9 +36,11 @@ export class LazyHandbook {
     this.host = document.querySelector('#room-handbook-host');
     this.renderButton(false);
     this.button = this.host.querySelector('#room-handbook');
-    bridgeClick(this.button, this.lazy);
   }
-  renderButton(visible) { render(html`<${IconButton} name="book-open" label="Project handbook" id="room-handbook" className="quiet" hidden=${!visible} />`, this.host); }
+  // The click opens through the lazy (loading the chunk when needed, replaying the queued setRoom first, so the view knows its room); the
+  // button's hidden state is this render, and the view never writes on the button.
+  open() { void this.lazy.load().then(view => view.open()).catch(error => reportChunkFailure(error, 'handbook')); }
+  renderButton(visible) { render(html`<${IconButton} name="book-open" label="Project handbook" id="room-handbook" className="quiet" hidden=${!visible} onClick=${() => this.open()} />`, this.host); }
   setRoom(room) {
     this.renderButton(room?.kind === 'home');
     this.lazy.run(view => view.setRoom(room), { key: 'room', load: false });

@@ -4,14 +4,14 @@ import { parsePath } from './pages/shell/registry.js';
 import { reportChunkFailure, lazySession } from './lazy.js';
 import { knownTheme, themeAttribute, themeKey } from './pages/general/model.js';
 import { setWinterMode } from './winter-mode.js';
+import { setRootState } from './root-state.js';
 
 // The signed-in person's theme is applied at sign-in, not when General is first opened (that page is in the lazy dialog and applies it again).
+// The theme is documentElement state (the CSS keys on html[data-theme]): it goes through the one root-state helper.
 function applyStoredTheme(userID) {
   let theme = 'dark';
   try { theme = localStorage.getItem(themeKey(userID)) || theme; localStorage.setItem('aimebu2.ui.last-user', userID); } catch { /* storage is off: the default stands */ }
-  const value = themeAttribute(knownTheme(theme));
-  if (value === null) delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = value;
+  setRootState('theme', themeAttribute(knownTheme(theme)));
 }
 
 // Settings as the rest of the app sees it. What the app reaches for at once stays here (the project's settings object, which the home room's settings
@@ -64,6 +64,8 @@ export class SettingsPanel {
     document.querySelector('#usages-toggle').hidden = !(rights.owner || rights.admin);
     this.dialogModule?.setRights(this.rights);
   }
+  // A usages read that answered 403 although the rights said otherwise: the toggle goes with it (the dialog calls this; the toggle is this panel's).
+  hideUsages() { document.querySelector('#usages-toggle').hidden = true; }
   setUser(userID) {
     this.userID = userID;
     applyStoredTheme(userID);

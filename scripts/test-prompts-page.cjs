@@ -81,7 +81,7 @@ async function main() {
   const locks = page => page.evaluate(() => ({
     scope: document.querySelector('#prompt-scope').disabled, inline: document.querySelector('#prompt-inline-plan').disabled,
     boxes: [...document.querySelectorAll('#prompt-list textarea')].every(box => box.disabled), buttons: document.querySelector('#prompt-list').dataset.locked === 'true' && [...document.querySelectorAll('#prompt-list button')].every(button => button.disabled),
-    busy: document.querySelector('#settings-prompts').hasAttribute('aria-busy'),
+    busy: !!document.querySelector('#prompt-list[aria-busy]'),
   }));
   const count = (page, method) => page.evaluate(method => window.__requests.filter(request => request.method === method).length, method);
   try {
@@ -183,7 +183,7 @@ async function main() {
       await click(page, '.prompt-slot[data-key=tail] .prompt-save');
       await answer(page, await pending(page, 'PUT', '/api/prompts/tail'), 204);
       await answer(page, await pending(page, 'GET', '/api/prompts?project_id='), 500, { message: 'read failed' });
-      await page.waitForFunction(() => !document.querySelector('#settings-prompts').hasAttribute('aria-busy'));
+      await page.waitForFunction(() => !document.querySelector('#prompt-list[aria-busy]'));
       assert.deepEqual(await shown(page), { scope: '', selected: '', tail: 'SAVED TEXT', error: 'read failed', status: 'Saved “TAIL”.' });
       assert.equal(await page.evaluate(() => window.__page.hasUnsavedChanges()), true, 'the text is kept until a read shows it saved');
       await click(page, '.prompt-slot[data-key=tail] .prompt-save');
@@ -224,7 +224,7 @@ async function main() {
       const made = await page.evaluate(() => window.__requests.length);
       await answer(page, put, 204);
       await settle(page);
-      assert.deepEqual(await page.evaluate(() => [document.querySelector('#settings-prompts').childElementCount, window.__requests.length, document.querySelector('#settings-prompts').hasAttribute('aria-busy')]), [0, made, false], 'a cleared page stays empty');
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#settings-prompts').childElementCount, window.__requests.length, !!document.querySelector('#prompt-list[aria-busy]')]), [0, made, false], 'a cleared page stays empty');
       await page.evaluate(() => window.__page.open());
       await page.waitForFunction(() => document.querySelectorAll('#prompt-list .prompt-slot').length === 6);
       assert.deepEqual([(await shown(page)).tail, (await locks(page)).busy], ['tail in global', false], 'a cleared page opens fresh');

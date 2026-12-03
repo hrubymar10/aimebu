@@ -26,7 +26,7 @@ export class ColumnResize {
   constructor({ app = document.querySelector('#app-view'), chat = document.querySelector('.chat'), thread = document.querySelector('#thread-panel'), storage = localStorage, gripHold = GRIP_HOLD_MS } = {}) {
     this.app = app; this.chat = chat; this.thread = thread; this.storage = storage;
     this.wanted = this.read();
-    this.handles = {}; this.hosts = {}; this.ends = []; this.starts = {}; this.dragging = {}; this.handleState = {};
+    this.handles = {}; this.hosts = {}; this.ends = []; this.starts = {}; this.dragging = {}; this.handleState = {}; this.popoverWatched = false;
     for (const name of Object.keys(SPECS)) this.build(name);
     window.addEventListener('resize', () => this.apply());
     // The grips show while the pointer moves over the window and for `gripHold` ms after it stops (html.col-grips; the CSS fades them).
@@ -40,6 +40,10 @@ export class ColumnResize {
     window.addEventListener('blur', () => { for (const end of this.ends) end(); });
     const watch = (node, attributeFilter) => node && new MutationObserver(() => this.apply()).observe(node, { attributes: true, attributeFilter });
     watch(this.app, ['class']); watch(this.chat, ['class']); watch(this.thread, ['hidden']);
+    // The Usages overview may not exist yet (the panel is made after this, and page tests make it later still): watch the chat's
+    // children so its arrival is seen, and its hidden attribute from then on (shown() below attaches that lazily).
+    new MutationObserver(() => this.apply()).observe(this.chat, { childList: true });
+    this.watch = watch;
     this.apply();
   }
   read() { try { const saved = JSON.parse(this.storage.getItem(STORAGE_KEY) || '{}'); return Object.fromEntries(Object.keys(SPECS).filter(name => Number.isFinite(saved[name])).map(name => [name, saved[name]])); } catch { return {}; } }
@@ -54,7 +58,11 @@ export class ColumnResize {
     return !this.chat.classList.contains('agents-collapsed') && !this.app.classList.contains('no-room') && !(this.threadOpen() && window.innerWidth < THREAD_BESIDE);
   }
   // Whether its handle is there to use: the column is present, and the Usages overview is not standing in for the members column.
-  shown(name) { if (name === 'thread') return this.threadOpen() && !this.phone(); return this.present(name) && (name === 'rooms' || !this.chat.classList.contains('usages-open')); }
+  shown(name) {
+    if (name === 'thread') return this.threadOpen() && !this.phone();
+    if (name !== 'rooms' && !this.popoverWatched) { const popover = this.chat.querySelector('#usages-popover'); if (popover) { this.popoverWatched = true; this.watch(popover, ['hidden']); } }
+    return this.present(name) && (name === 'rooms' || !this.chat.querySelector('#usages-popover:not([hidden])'));
+  }
   // What the gaps take from the chat on a desktop window: a gap at each side of the window and one beside each column that is there.
   chrome(columns) { return 2 * GAP + columns * GAP; }
   // What the chat gives up besides the two columns: the thread panel, which sits at the chat's right edge whenever it is open.

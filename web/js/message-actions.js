@@ -1,5 +1,5 @@
 import { html, h, render, useState, useRef, signal } from './ui.js';
-import { openEmojiPicker } from './emoji-picker-lazy.js';
+import { openEmojiPicker, emojiPickerAnchor } from './emoji-picker-lazy.js';
 import { openContextMenu } from './components/context-menu.js';
 import { messageMenu } from './pages/chat/message-menu.js';
 import { quickReactions } from './quick-reactions.js';
@@ -79,10 +79,11 @@ export function messageActionsProps(message) {
 
 function Toolbar({ chat, message, label, thread }) {
   const react = emoji => chat.toggleReaction(message.id, emoji);
+  const [find, setFind] = useState(null);
   // Inside the panel a send answers the conversation's last message, so neither a reply nor a thread button is offered there (reply to an older message from the room).
   // The person's three quick reactions come first: one click adds the reaction, the next removes it (hidden on a phone, where the message's menu has them).
   const quick = quickReactions.value.map(emoji => html`<button type="button" class="btn-icon message-action message-quick" key=${emoji} title=${`React ${emoji}`} aria-label=${`React ${emoji}`} data-emoji=${emoji} onClick=${() => react(emoji)}><span aria-hidden="true">${emoji}</span></button>`);
-  return html`${quick}<${IconButton} name="find" label="Find another reaction" className="message-find" aria-haspopup="dialog" aria-expanded="false" onClick=${event => findReaction(chat, message, event.currentTarget)} />
+  return html`${quick}<${IconButton} name="find" label="Find another reaction" className="message-find" ref=${setFind} aria-haspopup="dialog" aria-expanded=${String(emojiPickerAnchor.value === find)} onClick=${event => findReaction(chat, message, event.currentTarget)} />
     ${!thread && html`<${IconButton} name="reply" label=${`Reply to #${message.no}`} className="message-reply" onClick=${() => chat.setReply(message)} />
     <${IconButton} name="thread" label=${label ?? chat.threadLabel(message.id)} className="thread-action" onClick=${() => chat.openConversation(message)} />`}
     <${MoreButton} chat=${chat} message=${message} thread=${thread} />`;

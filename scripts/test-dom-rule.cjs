@@ -124,7 +124,7 @@ const ALLOWED = {
   // the leader-approved classes the approval itself. The test fails when a quoted phrase is not in the
   // doc (outside the tables), or when the doc's own tables disagree with the counts here.
   'app.js': { tier1: 0, tier2: 32, section: 'Step 7: the shell', quote: 'remains imperative orchestration', line: 622 },
-  'chat.js': { tier1: 11, tier2: 73, section: 'Raw-DOM files the Preact rule allows + Step 6: chat', quote: 'sets an attribute on', quote2: 'gives the store the DOM work as host methods', line: 429, line2: 574 },
+  'chat.js': { tier1: 11, tier2: 75, section: 'Raw-DOM files the Preact rule allows + Step 6: chat', quote: 'sets an attribute on', quote2: 'gives the store the DOM work as host methods', line: 429, line2: 574 },
   'code-highlight.js': { tier1: 8, tier2: 8, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
   'markdown.js': { tier1: 87, tier2: 35, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
   'mermaid-island.js': { tier1: 6, tier2: 11, section: 'Step 6: chat (message content)', quote: 'mermaid draws its SVG', line: 557 },
@@ -147,6 +147,7 @@ const ALLOWED = {
   'components/context-menu.js': { tier1: 2, tier2: 2, section: 'Step 5: sidebar and navigation (context menus)', quote: 'body-level Preact root holding', line: 538 },
   'pages/mount-host.js': { tier1: 9, tier2: 4, section: '4. UI architecture / Hosts', quote: 'raw-DOM helper a page adapter may use', line: 72 },
   'pages/download-anchor.js': { tier1: 3, tier2: 0, section: '4. UI architecture / Hosts', quote: 'raw-DOM helper a download may use', line: 74 },
+  'markdown-leaf.js': { tier1: 1, tier2: 0, section: '4. UI architecture / Hosts', quote: 'Markdown leaf a page renders', line: 74 },
   'pages/agents/page.js': { tier1: 0, tier2: 22, section: 'Step 4: agents and members', quote: 'Spawn button stay in', line: 487 },
   'pages/banners/page.js': { tier1: 3, tier2: 3, section: 'Step 7: the shell (three bars)', quote: 'makes its bar', line: 621 },
   'pages/health/page.js': { tier1: 0, tier2: 12, section: 'Step 3: Health, Knowledge, Inbox', quote: 'toggle and count stay in', line: 476 },
@@ -164,34 +165,19 @@ const ALLOWED = {
   'pages/topbar/page.js': { tier1: 0, tier2: 8, section: 'Step 7: the shell (top bar menu)', quote: 'owns what stays outside the items', line: 598 },
   'pages/chat/rows.js': { tier1: 0, tier2: 3, section: 'Step 6: chat (thread panel)', quote: 'The imperative leaves', line: 576 },
   // Leader-approved 2026-12-02, permanently: legitimate root or third-party writes, not Preact-migratable UI.
-  'input-modality.js': { tier1: 0, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02)', quote: 'leader-approved 2026-12-02', line: 0, approved: 'leader-approved 2026-12-02: dataset.input on documentElement' },
-  'pages/general/page.js': { tier1: 0, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02)', quote: 'leader-approved 2026-12-02', line: 0, approved: 'leader-approved 2026-12-02: dataset.theme on documentElement' },
   'native-bridge.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02)', quote: 'leader-approved 2026-12-02', line: 0, approved: 'leader-approved 2026-12-02: the native classes on body and documentElement at boot' },
   'build-version.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02)', quote: 'leader-approved 2026-12-02', line: 0, approved: 'leader-approved 2026-12-02: the #build-version text and tooltip' },
   'time.js': { tier1: 0, tier2: 4, section: 'The raw-DOM rule (leader-approved 2026-12-02)', quote: 'leader-approved 2026-12-02', line: 0, approved: 'leader-approved 2026-12-02: the <time> tips\u2019 text and data-time-tip' },
   'telemetry.js': { tier1: 2, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02)', quote: 'leader-approved 2026-12-02', line: 0, approved: 'leader-approved 2026-12-02: injects the Sentry browser script into head (createElement, append, onload/onerror)' },
   'lazy.js': { tier1: 0, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02)', quote: 'leader-approved 2026-12-02', line: 0, approved: 'leader-approved 2026-12-02: the lazy chunk bridge\u2019s onclick' },
   'column-resize.js': { tier1: 0, tier2: 8, section: 'The raw-DOM rule (leader-approved 2026-12-02)', quote: 'leader-approved 2026-12-02', line: 0, approved: 'leader-approved 2026-12-02: the col-grips and col-resizing drag classes on documentElement' },
+  // Leader-approved 2026-12-03 (relayed by the dispatcher): the one root-state write. The page's theme, input modality and debug inspector are
+  // documentElement attributes (html[data-theme], html[data-input], html[data-debug-inspector]); all three write through setRootState here,
+  // replacing the three separate dataset writes the 2026-12-02 table carried in input-modality.js, pages/general/page.js and chat-preferences.js.
+  'root-state.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-03)', quote: 'leader-approved 2026-12-03', line: 0, approved: 'leader-approved 2026-12-03: the one root-state helper (setAttribute/removeAttribute of data-theme, data-input, data-debug-inspector)' },
   // Leader-approved 2026-12-02 as DEBT for alpha.21: static index.html bridges, to be migrated into
   // Preact-owned elements in alpha.22 together with shrinking the chat.js and app.js tier-2 counts.
-  'usages-popover.js': { tier1: 1, tier2: 20, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the popover\u2019s place in .chat, the toggle\u2019s attributes and the usages-open class' },
-  'system-events.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the static bell toggle\u2019s hidden and aria-expanded' },
-  'settings-dialog.js': { tier1: 0, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the usages toggle\u2019s hidden in the lazy settings chunk\u2019s bridge' },
-  'emoji-picker.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the opener\u2019s aria-expanded' },
-  'pages/project/handbook-view.js': { tier1: 1, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the room handbook button\u2019s bridge (onclick, hidden, remove)' },
-  'pages/project/team-flow-home.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the team-flow home view\u2019s host hidden' },
-  'pages/room-panel/schedules.js': { tier1: 0, tier2: 3, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the schedules section\u2019s host hidden' },
-  'pages/prompts/prompts-page.js': { tier1: 0, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: aria-busy removed from the section when a read settles' },
-  'pages/members/page.js': { tier1: 0, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the members status line\u2019s text' },
-  'pages/project/room-panels.js': { tier1: 0, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: dataset.desired on the room panels\u2019 static section' },
-  'components/chat-controls.js': { tier1: 1, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the display:contents host box a Control makes' },
-  'notice.js': { tier1: 2, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the composer notice\u2019s host box after an anchor' },
-  'chat-preferences.js': { tier1: 0, tier2: 3, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the static-control bridge\u2019s attributes for standalone settings fixtures' },
-  'pages/topbar/brand.js': { tier1: 0, tier2: 7, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the version pill\u2019s label, tooltip and aria state on the brand toggle' },
-  'pages/knowledge/knowledge-page.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the memory viewer\u2019s markdown leaf fill' },
-  'pages/inbox/inbox-page.js': { tier1: 1, tier2: 0, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the inbox card\u2019s markdown leaf fill (replaceChildren of the rendered answer body)' },
-  'pages/project/handbook-page.js': { tier1: 1, tier2: 0, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the handbook viewer\u2019s markdown leaf fill' },
-  'pages/sidebar/project-status.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the project status row\u2019s tooltip and text' },
+  'pages/knowledge/knowledge-page.js': { tier1: 0, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the memory viewer\u2019s markdown leaf fill' },
 };
 
 // Proposed new allowlist entries, pending the leader's approval (carol's round-2 moves: no doc

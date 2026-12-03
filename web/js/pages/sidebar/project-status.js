@@ -46,20 +46,23 @@ export function ProjectStatus({ counts, id, projectName, folded, onOpen }) {
   const working = kindOf(counts) === 'working';
   const label = working ? `Open ${projectName} room — ${counts.workingAgents} ${counts.workingAgents === 1 ? 'agent' : 'agents'} working`
     : folded ? `Expand ${projectName}: ${rooms}.` : `${projectName}: ${rooms}. Click to open.`;
-  const pillRef = useRef(null), tooltipRef = useRef(null), [shown, setShown] = useState(false);
+  const pillRef = useRef(null), tooltipRef = useRef(null), [shown, setShown] = useState(false), [place, setPlace] = useState(null);
+  // The tooltip's coordinates are the component's state, drawn through Preact; the layout effect only measures and stores them.
   useLayoutEffect(() => {
     if (!shown) return;
     const place = () => {
       const pill = pillRef.current?.getBoundingClientRect(), tooltip = tooltipRef.current;
       if (!pill || !tooltip) return;
       const tip = tooltip.getBoundingClientRect();
-      tooltip.style.left = `${Math.max(6, Math.min(pill.right - tip.width, window.innerWidth - tip.width - 6))}px`;
-      tooltip.style.top = `${pill.bottom + tip.height + 6 <= window.innerHeight ? pill.bottom + 4 : Math.max(6, pill.top - tip.height - 4)}px`;
+      setPlace({
+        left: Math.max(6, Math.min(pill.right - tip.width, window.innerWidth - tip.width - 6)),
+        top: pill.bottom + tip.height + 6 <= window.innerHeight ? pill.bottom + 4 : Math.max(6, pill.top - tip.height - 4),
+      });
     };
     place();
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
   }, [shown, rooms, label]);
-  return html`<span class="project-status-wrap"><button ref=${pillRef} type="button" class="row-btn project-status" aria-label=${label} aria-describedby=${id} onClick=${() => { setShown(false); onOpen?.(statusFocus(counts)); }} onMouseEnter=${() => setShown(true)} onMouseLeave=${() => setShown(false)} onFocus=${() => setShown(true)} onBlur=${() => setShown(false)}><${VariantA} counts=${counts} /></button><span class="sr-only" id=${id}>${summary}</span>${shown && createPortal(html`<span ref=${tooltipRef} class="project-status-tooltip" role="tooltip"><span class="project-status-tooltip-rooms">${working ? label : rooms}</span><span class="project-status-tooltip-summary">${summary}</span></span>`, document.body)}</span>`;
+  return html`<span class="project-status-wrap"><button ref=${pillRef} type="button" class="row-btn project-status" aria-label=${label} aria-describedby=${id} onClick=${() => { setShown(false); onOpen?.(statusFocus(counts)); }} onMouseEnter=${() => setShown(true)} onMouseLeave=${() => setShown(false)} onFocus=${() => setShown(true)} onBlur=${() => setShown(false)}><${VariantA} counts=${counts} /></button><span class="sr-only" id=${id}>${summary}</span>${shown && createPortal(html`<span ref=${tooltipRef} class="project-status-tooltip" role="tooltip" style=${place ? { left: `${place.left}px`, top: `${place.top}px` } : undefined}><span class="project-status-tooltip-rooms">${working ? label : rooms}</span><span class="project-status-tooltip-summary">${summary}</span></span>`, document.body)}</span>`;
 }
