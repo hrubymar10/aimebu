@@ -475,9 +475,11 @@ func (s *Store) EventBounds(ctx context.Context) (min, max int64, err error) {
 // stream and the system-events history. It takes eventVisibleUsers user-ID arguments (eventVisibleArgs builds them) after
 // the membership join's own: the private-chat membership check, the owner
 // check, the removed-project and removed-chat checks (their removal events name
-// the people they are for after their rows are gone), then two for a
-// chat between agents: its members who still have a footing in it see all of its
-// events, and anyone with a footing sees that one was created (so the list of
+// the people they are for after their rows are gone), then for a
+// chat between agents: its members who still have a footing in it see its events,
+// except that a question's inbox changes stay with the asking project's owners
+// and operators among them (a person's private chat keeps its questions private,
+// dm_test), and anyone with a footing sees that one was created (so the list of
 // chats to join updates). A project event is visible to project members, with private
 // chats limited to their members (owners and operators also see recovery
 // inbox changes). An event with no project (user, machine, session, and agent
@@ -491,7 +493,7 @@ func (s *Store) EventBounds(ctx context.Context) (min, max int64, err error) {
 // see the room; the seventh user-ID argument is for that. The last one is for the gate on every event of a chat between agents (the final AND):
 // an event that carries the room of such a chat is for the people who have a footing in that chat (the one rule, agentChatPeopleSQL), whatever its
 // kind and whatever the clauses above say about its project, so a new kind is covered the day it is written.
-const eventVisibleUsers = 9
+const eventVisibleUsers = 19
 
 // eventVisibleArgs is the user-ID arguments eventVisible takes, so no caller counts them by hand.
 func eventVisibleArgs(userID string) []any {
@@ -502,12 +504,18 @@ func eventVisibleArgs(userID string) []any {
 	return args
 }
 
-var eventVisible = `(((m.user_id IS NOT NULL AND (r.kind IS NULL OR (r.kind!='dm' AND (r.restricted=0 OR m.role IN ('owner','operator'))) OR EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) OR (m.role IN ('owner','operator') AND e.kind IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND EXISTS (SELECT 1 FROM inbox_item i WHERE i.id=json_extract(e.payload_json,'$.inbox_item_id') AND i.kind='recovery')))) OR (COALESCE(e.project_id,'')='' AND e.kind NOT IN ('auth_session_created','auth_session_revoked','user_password_rehashed','auth_sessions_revoked','user_password_changed') AND EXISTS (SELECT 1 FROM user viewer WHERE viewer.id=? AND (viewer.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1) OR (e.kind='update_status' AND viewer.admin=1 AND viewer.disabled_at IS NULL))))
+var eventVisible = `(((m.user_id IS NOT NULL AND (r.kind IS NULL OR (r.kind!='dm' AND (r.restricted=0 OR m.role IN ('owner','operator'))) OR EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) OR (m.role IN ('owner','operator') AND e.kind IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND EXISTS (SELECT 1 FROM inbox_item i WHERE i.id=json_extract(e.payload_json,'$.inbox_item_id') AND (i.kind='recovery' OR (i.kind='approval' AND EXISTS (SELECT 1 FROM boundary_pending b WHERE b.inbox_id=i.id) AND m.role='owner'))))) OR (COALESCE(e.project_id,'')='' AND e.kind NOT IN ('auth_session_created','auth_session_revoked','user_password_rehashed','auth_sessions_revoked','user_password_changed') AND EXISTS (SELECT 1 FROM user viewer WHERE viewer.id=? AND (viewer.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1) OR (e.kind='update_status' AND viewer.admin=1 AND viewer.disabled_at IS NULL))))
 	OR (e.kind='project_removed' AND e.project_id IS NULL AND EXISTS (SELECT 1 FROM json_each(e.payload_json,'$.user_ids') WHERE value=?))
 	OR (e.kind='room_removed' AND e.project_id=` + agentDMProjectSQL + ` AND EXISTS (SELECT 1 FROM json_each(e.payload_json,'$.user_ids') WHERE value=?))
-	OR (r.project_id=` + agentDMProjectSQL + ` AND EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND ` + agentDMEligibleSQL + `)
+	OR (r.project_id=` + agentDMProjectSQL + ` AND e.kind IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND ` + agentDMEligibleSQL + ` AND (COALESCE(r.dm_key,'') LIKE '` + bugChatKeyPrefix + `%' OR (EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND NOT (EXISTS (SELECT 1 FROM inbox_item i WHERE i.id=json_extract(e.payload_json,'$.inbox_item_id') AND i.kind='question' AND NOT EXISTS (SELECT 1 FROM inbox_item i2 JOIN membership im ON im.project_id=i2.project_id AND im.user_id=? AND im.role IN ('owner','operator') WHERE i2.id=json_extract(e.payload_json,'$.inbox_item_id') AND i2.kind='question'))) AND NOT (EXISTS (SELECT 1 FROM inbox_item i4 WHERE i4.id=json_extract(e.payload_json,'$.inbox_item_id') AND i4.kind='approval' AND NOT EXISTS (SELECT 1 FROM inbox_item i5 JOIN membership im3 ON im3.project_id=i5.project_id AND im3.user_id=? AND im3.role='owner' WHERE i5.id=json_extract(e.payload_json,'$.inbox_item_id') AND i5.kind='approval')) OR (EXISTS (SELECT 1 FROM inbox_item i3 WHERE i3.id=json_extract(e.payload_json,'$.inbox_item_id') AND i3.kind='approval' AND EXISTS (SELECT 1 FROM boundary_pending b WHERE b.inbox_id=i3.id) AND EXISTS (SELECT 1 FROM membership im2 WHERE im2.project_id=i3.project_id AND im2.user_id=? AND im2.role='owner')))))))
+	OR (r.project_id=` + agentDMProjectSQL + ` AND e.kind NOT IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND (EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL AND COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%') OR (COALESCE(r.dm_key,'') LIKE '` + bugChatKeyPrefix + `%' AND ` + agentDMEligibleSQL + `)))
 	OR (r.project_id=` + agentDMProjectSQL + ` AND e.kind='room_created' AND ` + agentDMEligibleSQL + `)) AND (e.kind<>'read_cursor_moved' OR json_extract(e.payload_json,'$.user_id')=?)
-	AND (r.id IS NULL OR r.project_id<>` + agentDMProjectSQL + ` OR ` + agentDMEligibleSQL + `))`
+	AND (r.id IS NULL OR r.project_id<>` + agentDMProjectSQL + ` OR ` + agentDMEligibleSQL + `)
+	AND NOT (r.project_id=` + agentDMProjectSQL + ` AND e.kind IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND EXISTS (SELECT 1 FROM inbox_item i WHERE i.id=json_extract(e.payload_json,'$.inbox_item_id') AND i.kind IN ('question','approval')) AND NOT (
+		(EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND EXISTS (SELECT 1 FROM inbox_item i2 JOIN membership im ON im.project_id=i2.project_id AND im.user_id=? AND im.role IN ('owner','operator') WHERE i2.id=json_extract(e.payload_json,'$.inbox_item_id') AND i2.kind='question'))
+		OR (EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND EXISTS (SELECT 1 FROM inbox_item i3 JOIN membership im2 ON im2.project_id=i3.project_id AND im2.user_id=? AND im2.role='owner' WHERE i3.id=json_extract(e.payload_json,'$.inbox_item_id') AND i3.kind='approval'))
+		OR (EXISTS (SELECT 1 FROM inbox_item i4 JOIN membership im3 ON im3.project_id=i4.project_id AND im3.user_id=? AND im3.role='owner' WHERE i4.id=json_extract(e.payload_json,'$.inbox_item_id') AND i4.kind='approval') AND EXISTS (SELECT 1 FROM inbox_item i6 WHERE i6.id=json_extract(e.payload_json,'$.inbox_item_id') AND EXISTS (SELECT 1 FROM boundary_pending b WHERE b.inbox_id=i6.id)))
+	))))`
 
 func (s *Store) EventsAfter(ctx context.Context, userID string, after, through int64) ([]Event, error) {
 	if err := s.checkTxReentry(ctx); err != nil {

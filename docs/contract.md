@@ -1106,6 +1106,12 @@ Inbox, usage, events, settings
   controls stay active, and an inbox answer still resolves it
   (`superseded → resolved`). Migration 117 applies this rule once to existing
   open agent asks with a later qualifying room message.
+  A recovery raised in a chat between agents (other than a bug-report chat,
+  see above) is shown to every person who is a member of that chat and to every
+  owner or operator of the item's project, whether or not they are a member of
+  that chat; seeing it does not
+  widen who may decide it, which stays as the recovery rules above say. A
+  question raised there keeps the question rule above.
 - **usage_record**(id, source_event_id UNIQUE, turn_id, agent_id, room_id,
   project_id, tokens_in?, tokens_out?, tokens_cache_read?, tokens_cache_write?,
   context_used?, context_window?, compaction_threshold?, cost_est?, cost_total?, tokens_in_total?,

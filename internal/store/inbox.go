@@ -107,8 +107,9 @@ var inboxCountWhereSQL = inboxWhereSQL + ` AND NOT ` + inboxHiddenSQL
 var inboxSupersededWhereSQL = `WHERE (i.state='superseded' OR i.state='withdrawn' AND ` + reanswerableListSQL + `) AND i.lead_due_at IS NULL AND i.kind IN ('question','approval') AND i.requester_kind='agent'` + inboxVisibleSQL
 var inboxVisibleSQL = `
 		AND ` + agentChatPeopleSQL("member.user_id", chatItems) + `
-		AND (member.user_id IS NOT NULL AND (member.role IN ('owner','operator') OR i.kind='pool_change' OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit')))
-			OR member.user_id IS NULL AND COALESCE(r.dm_key,'') LIKE '` + bugChatKeyPrefix + `%' AND EXISTS (SELECT 1 FROM user u WHERE u.id=? AND u.disabled_at IS NULL AND u.id=` + firstUserSQL + `))
+		AND ((member.user_id IS NOT NULL AND (member.role IN ('owner','operator') OR i.kind='pool_change' OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit'))))
+			OR (member.user_id IS NULL AND COALESCE(r.dm_key,'') LIKE '` + bugChatKeyPrefix + `%' AND EXISTS (SELECT 1 FROM user u WHERE u.id=? AND u.disabled_at IS NULL AND u.id=` + firstUserSQL + `))
+			OR (r.project_id=` + agentDMProjectSQL + ` AND i.kind='recovery' AND COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%' AND EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL)))
 		AND (i.kind!='approval' OR member.role='owner' OR r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + `)
 		AND (i.kind!='pool_change' OR member.role='owner' OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL
 			AND (u.admin=1 OR u.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1))))
@@ -164,7 +165,7 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
         LEFT JOIN message msg ON msg.id=i.message_id
 		LEFT JOIN turn t ON t.id=i.turn_id
 		`+where+`
-        ORDER BY i.created_at,i.id`, userID, userID, userID, userID)
+        ORDER BY i.created_at,i.id`, userID, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
