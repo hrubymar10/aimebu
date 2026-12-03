@@ -492,7 +492,10 @@ func (s *Store) EventBounds(ctx context.Context) (min, max int64, err error) {
 // moved) is also limited to the person its payload names, whoever else could
 // see the room; the seventh user-ID argument is for that. The last one is for the gate on every event of a chat between agents (the final AND):
 // an event that carries the room of such a chat is for the people who have a footing in that chat (the one rule, agentChatPeopleSQL), whatever its
-// kind and whatever the clauses above say about its project, so a new kind is covered the day it is written.
+// kind and whatever the clauses above say about its project, so a new kind is covered the day it is written. The final deny keeps a non-bug chat's
+// question and approval inbox changes with the asking project's owners and operators; a bug-report chat is exempt from it, because its inbox
+// events belong to the instance owner alone — the owner has a footing in the chat but no membership in the item's project to point at, and the
+// bug-chat branch above already admits exactly the people who may read the chat.
 const eventVisibleUsers = 19
 
 // eventVisibleArgs is the user-ID arguments eventVisible takes, so no caller counts them by hand.
@@ -511,7 +514,7 @@ var eventVisible = `(((m.user_id IS NOT NULL AND (r.kind IS NULL OR (r.kind!='dm
 	OR (r.project_id=` + agentDMProjectSQL + ` AND e.kind NOT IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND (EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL AND COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%') OR (COALESCE(r.dm_key,'') LIKE '` + bugChatKeyPrefix + `%' AND ` + agentDMEligibleSQL + `)))
 	OR (r.project_id=` + agentDMProjectSQL + ` AND e.kind='room_created' AND ` + agentDMEligibleSQL + `)) AND (e.kind<>'read_cursor_moved' OR json_extract(e.payload_json,'$.user_id')=?)
 	AND (r.id IS NULL OR r.project_id<>` + agentDMProjectSQL + ` OR ` + agentDMEligibleSQL + `)
-	AND NOT (r.project_id=` + agentDMProjectSQL + ` AND e.kind IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND EXISTS (SELECT 1 FROM inbox_item i WHERE i.id=json_extract(e.payload_json,'$.inbox_item_id') AND i.kind IN ('question','approval')) AND NOT (
+	AND NOT (r.project_id=` + agentDMProjectSQL + ` AND COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%' AND e.kind IN ('inbox_item_created','inbox_item_updated','inbox_item_resolved') AND EXISTS (SELECT 1 FROM inbox_item i WHERE i.id=json_extract(e.payload_json,'$.inbox_item_id') AND i.kind IN ('question','approval')) AND NOT (
 		(EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND EXISTS (SELECT 1 FROM inbox_item i2 JOIN membership im ON im.project_id=i2.project_id AND im.user_id=? AND im.role IN ('owner','operator') WHERE i2.id=json_extract(e.payload_json,'$.inbox_item_id') AND i2.kind='question'))
 		OR (EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND EXISTS (SELECT 1 FROM inbox_item i3 JOIN membership im2 ON im2.project_id=i3.project_id AND im2.user_id=? AND im2.role='owner' WHERE i3.id=json_extract(e.payload_json,'$.inbox_item_id') AND i3.kind='approval'))
 		OR (EXISTS (SELECT 1 FROM inbox_item i4 JOIN membership im3 ON im3.project_id=i4.project_id AND im3.user_id=? AND im3.role='owner' WHERE i4.id=json_extract(e.payload_json,'$.inbox_item_id') AND i4.kind='approval') AND EXISTS (SELECT 1 FROM inbox_item i6 WHERE i6.id=json_extract(e.payload_json,'$.inbox_item_id') AND EXISTS (SELECT 1 FROM boundary_pending b WHERE b.inbox_id=i6.id)))

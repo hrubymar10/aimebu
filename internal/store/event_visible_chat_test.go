@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/goccy/go-json"
 )
 
 // roomEventKinds lists, from the code itself, every event kind that is appended with a room id: the Event composite literals of the store and of the
@@ -178,6 +180,66 @@ func TestEventVisibleGatesEveryKindOfABugChat(t *testing.T) {
 				t.Errorf("%s: the instance owner receives %d of the %d appended events of the bug chat", name, n, appended)
 			}
 		})
+	}
+}
+
+// A question or approval raised in a bug-report chat reaches the instance owner's event stream: the bug-chat branch of eventVisible admits the
+// chat's inbox events (the owner alone has a footing there), and the final deny — which keeps a chat's question and approval items with the
+// asking project's owners and operators — must not undo that for the chat the owner alone can read, where it has no membership to point at.
+// The Inbox lists the card either way (the unjoined-owner branch of inboxVisibleSQL), so the two readers must not drift apart.
+func TestBugChatQuestionAndApprovalEventsReachTheOwner(t *testing.T) {
+	f := newDMFixture(t)
+	ctx := context.Background()
+	var result BugReportResult
+	if err := f.s.Tx(ctx, func(tx *Tx) (err error) {
+		result, err = tx.ReportBug(f.lead1.ID, f.lead2.ID, BugReport{Summary: "s", Call: "c", Actual: "a", Expected: "e"})
+		return err
+	}); err != nil || result.DeliveredTo == "" {
+		t.Fatalf("report: %+v %v", result, err)
+	}
+	var room string
+	if err := f.s.db.QueryRow(`SELECT room_id FROM message WHERE id=?`, result.MessageID).Scan(&room); err != nil {
+		t.Fatal(err)
+	}
+	ask, err := json.Marshal(inboxAsk{Text: "which fix?", Options: []string{"A", "B"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,created_at)
+		VALUES ('inb_bug_q',?,?,?,?,?,'question',?,?)`, f.p1.ID, room, f.lead1.ID, "agent", f.lead1.ID, string(ask), timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Tx(ctx, func(tx *Tx) (err error) {
+		_, err = tx.AppendEvent(Event{Kind: "inbox_item_created", ProjectID: f.p1.ID, RoomID: room, AgentID: f.lead1.ID,
+			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": "inb_bug_q", "room_id": room})})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	count := func(user string) (created, any int) {
+		t.Helper()
+		events, err := f.s.EventsAfter(ctx, user, 0, 1<<40)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range events {
+			if event.RoomID != room {
+				continue
+			}
+			any++
+			if event.Kind == "inbox_item_created" && strings.Contains(event.PayloadJSON, "inb_bug_q") {
+				created++
+			}
+		}
+		return
+	}
+	if created, any := count(f.owner); created != 1 || any == 0 {
+		t.Errorf("the instance owner receives %d inbox_item_created events of the bug chat (%d events of the chat), want the question's one", created, any)
+	}
+	for _, person := range []struct{ name, id string }{{"owner of the reporter's project", f.alice}, {"operator of the target's project", f.bob}, {"viewer of the target's project", f.vera}, {"a stranger", f.carol}} {
+		if _, any := count(person.id); any != 0 {
+			t.Errorf("%s receives events of the bug chat, want 0", person.name)
+		}
 	}
 }
 
