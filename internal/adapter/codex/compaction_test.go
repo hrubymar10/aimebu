@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/goccy/go-json"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter/prompt"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
@@ -97,5 +99,23 @@ func TestUsageCarriesTheConfiguredCompactionLimit(t *testing.T) {
 	}
 	if got := usage(""); got.CompactionThreshold != nil {
 		t.Fatalf("no config names no threshold: %+v", got)
+	}
+}
+
+func TestCompactionInstructionAndWarmEvent(t *testing.T) {
+	config, err := codexConfig(adapter.TurnSpec{Mode: adapter.ModeNormal, CheckoutPath: t.TempDir(), Agent: adapter.AgentSpec{ID: "agt_compact"},
+		AgentTools: &adapter.AgentToolsAccess{AgentID: "agt_compact", ServerURL: "http://127.0.0.1:9897", Key: "aak_test", Command: "/usr/bin/aimebu"}})
+	if err != nil || !strings.Contains(string(config), `compact_prompt = "`) || !strings.Contains(string(config), "pending send and owed reply") {
+		t.Fatalf("private config = %q, err=%v", config, err)
+	}
+	turn := &codexWarmTurn{id: "turn_compact", events: make(chan adapter.Event, 1)}
+	turn.handleNotification("thread/compacted", []byte(`{}`))
+	event := <-turn.events
+	if event.Kind != adapter.EventCompaction || event.Compaction == nil || event.SourceEventID == "" {
+		t.Fatalf("compaction event = %+v", event)
+	}
+	if !strings.Contains(prompt.CompactInstructions, "every room, agent, person, message, turn, and command ID verbatim") ||
+		!strings.Contains(prompt.CompactInstructions, "pending send and owed reply") {
+		t.Fatalf("compaction instruction = %q", prompt.CompactInstructions)
 	}
 }

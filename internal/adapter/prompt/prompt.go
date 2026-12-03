@@ -26,7 +26,11 @@ const (
 	// quietHours is the machine's quiet-hours guidance, fixed text next to context.quiet_hours (the machine's current state). Not an
 	// override slot: it must read the same everywhere, because it says what the lock and the supervisor enforce regardless of wording.
 	quietHours = `Quiet hours are enforced by scripts/test-lock.sh and the supervisor. Keep working; run tests through the lock; do not pause work for the time of day; exclusive whole-machine runs wait by themselves.`
-	tail       = `A lead with a completed review should publish the home-room summary before any further task-room status. Other free text is always available.`
+	// CompactInstructions is used in each normal prompt and as Codex's
+	// compact_prompt. It must remain self-contained when the harness replaces
+	// its earlier conversation with a summary.
+	CompactInstructions = `When compacting context, summarize the current task, decisions, changed files, tests and remaining work. Keep every room, agent, person, message, turn, and command ID verbatim. List every pending send and owed reply with its exact target ID and message reference. Recheck current room membership before sending.`
+	tail                = `A lead with a completed review should publish the home-room summary before any further task-room status. Other free text is always available.`
 )
 
 // Sentences shared by some adapters.
@@ -131,7 +135,7 @@ func BuildWith(d Deltas, overrides map[string]string) string {
 	if d.Role != "" {
 		parts = append(parts, d.Role)
 	}
-	parts = append(parts, attachmentsLead+" "+d.Attachments, sentence("retry_notice", retryNotice), d.Output, HandoffOutcome, sentence("inbox_ask", inboxAsk), sentence("mentions", mentions), d.Ack, owedWork, quietHours, sentence("human_reply", humanReply), sentence("tail", tail), d.Closing)
+	parts = append(parts, attachmentsLead+" "+d.Attachments, sentence("retry_notice", retryNotice), d.Output, HandoffOutcome, sentence("inbox_ask", inboxAsk), sentence("mentions", mentions), d.Ack, owedWork, quietHours, CompactInstructions, sentence("human_reply", humanReply), sentence("tail", tail), d.Closing)
 	return strings.Join(parts, " ")
 }
 

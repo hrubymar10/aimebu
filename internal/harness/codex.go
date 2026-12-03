@@ -9,7 +9,7 @@ type CodexEvent struct {
 }
 
 var codexTypes = map[string]bool{
-	"thread.started": true, "turn.started": true, "turn.completed": true,
+	"thread.started": true, "thread.compacted": true, "turn.started": true, "turn.completed": true,
 	"turn.failed": true, "item.started": true, "item.updated": true,
 	"item.completed": true, "error": true,
 }

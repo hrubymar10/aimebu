@@ -32,6 +32,7 @@ var toolRoomReads = map[string]struct{ class, why string }{
 	"GET /api/agent/recoveries":                              {recordsRoomReads, "list_recoveries: the evidence is what a failed turn printed in its room"},
 	"GET /api/agent/agents/{id}/output":                      {recordsRoomReads, "agent_output: a worker's conversation, which carries every room its shown turns served"},
 	"GET /api/agent/rooms":                                   {noRoomContent, "list_rooms: ids and titles, which every turn's context already lists"},
+	"GET /api/agent/reorientation":                           {recordsRoomReads, "compaction context: recent home and routing messages"},
 	"GET /api/agent/agents":                                  {noRoomContent, "list_agents: agent cards"},
 	"GET /api/agent/macros":                                  {noRoomContent, "list_macros: project macros"},
 	"GET /api/agent/usage-left":                              {noRoomContent, "usage_left: quotas"},

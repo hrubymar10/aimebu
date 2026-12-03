@@ -228,6 +228,8 @@ func (t *codexWarmTurn) handleNotification(method string, raw json.RawMessage) {
 	}
 	t.lastOutput.Store(time.Now().UnixNano())
 	switch method {
+	case "thread/compacted":
+		t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{}})
 	case "turn/started":
 		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: "turn.started"})
 	case "item/started", "item/completed":

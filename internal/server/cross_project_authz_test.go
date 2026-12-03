@@ -87,7 +87,7 @@ func init() {
 	allow("the agent toolbox call that acts on the caller's own project and takes its ids from the body; its ID-taking tools are checked by TestCrossProjectAgentMCPTools",
 		"GET /api/agent/agents", "POST /api/agent/agents", "GET /api/agent/commands", "POST /api/agent/commands", "POST /api/agent/dms",
 		"GET /api/agent/handbook", "PUT /api/agent/handbook", "POST /api/agent/human-dms", "GET /api/agent/macros", "POST /api/agent/mcp",
-		"GET /api/agent/memory", "POST /api/agent/memory", "GET /api/agent/recall", "GET /api/agent/recoveries", "GET /api/agent/rooms",
+		"GET /api/agent/memory", "POST /api/agent/memory", "GET /api/agent/recall", "GET /api/agent/recoveries", "GET /api/agent/reorientation", "GET /api/agent/rooms",
 		"POST /api/agent/rooms", "GET /api/agent/usage-left")
 }
 
@@ -806,6 +806,7 @@ func TestCrossProjectAgentMCPTools(t *testing.T) {
 		"list_commands":   "the caller's own commands (same test)",
 		"dm_human":        "a person by login, answered by the project's membership rules; the body goes to the project, no object id",
 		"handbook_get":    "the caller's own project's handbook",
+		"reorientation":   "the caller's own identity, joined rooms and project handbook, checked by TestCrossProjectListsCarryNothingOfP2",
 		"handbook_update": "the caller's own project's handbook",
 		"memory_recall":   "searches the caller's own rooms; the query is checked by TestCrossProjectListsCarryNothingOfP2",
 	}

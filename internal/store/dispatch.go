@@ -572,6 +572,25 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		contextData := map[string]any{"role_body": roleContext, "rooms": contextRooms,
 			"control_changes": map[string]any{"desired": "active", "desired_rev": desiredRev}, "knowledge": knowledgeContext,
 			"team_roster": roster, "you_are": self}
+		// After an observed compaction the next turn gets a fresh block.
+		// This also repairs a failed Claude hook without a second wake.
+		var compacted bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event e WHERE e.kind='agent_context_compacted' AND e.turn_id=(
+				SELECT prior.id FROM turn prior WHERE prior.session_id=? AND prior.id<>? ORDER BY prior.id DESC LIMIT 1))`, sessionID, turn.ID).Scan(&compacted); err != nil {
+			return err
+		}
+		if compacted {
+			block, readRooms, err := tx.reorientation(agentID)
+			if err != nil {
+				return err
+			}
+			contextData["reorientation"] = block
+			for _, id := range readRooms {
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO turn_room_read(turn_id,room_id) VALUES (?,?)`, turn.ID, id); err != nil {
+					return err
+				}
+			}
+		}
 		if tool == "claude" {
 			// Claude takes the role body as a CLI argument (--append-system-prompt), part of the cached prefix: it rides on
 			// every turn so the system prompt and the warm process fingerprint stay stable while the stdin copy shrinks to the

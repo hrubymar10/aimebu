@@ -457,6 +457,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/local-supervisor/restart", s.restartLocalSupervisorDoctor)
 	mux.Handle("GET /api/inbox", s.Auth.RequireUser(http.HandlerFunc(s.inbox)))
 	mux.Handle("GET /api/agent/rooms", s.requireAgentTool(http.HandlerFunc(s.agentToolRooms)))
+	mux.Handle("GET /api/agent/reorientation", s.requireAgentToolScope(http.HandlerFunc(s.agentToolReorientation), false))
 	mux.Handle("GET /api/agent/agents", s.requireAgentTool(http.HandlerFunc(s.agentToolAgents)))
 	mux.Handle("GET /api/agent/agents/{id}/output", s.requireAgentTool(http.HandlerFunc(s.agentToolAgentOutput)))
 	mux.Handle("GET /api/agent/recoveries", s.requireAgentTool(http.HandlerFunc(s.agentToolRecoveries)))

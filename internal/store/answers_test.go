@@ -548,6 +548,23 @@ func TestInvalidBatchRequestsOneCorrectionThenCommits(t *testing.T) {
 	}
 }
 
+func TestUnknownRoomNoticeNamesValidRoomsAndEveryUnsentMessage(t *testing.T) {
+	s, f := answerFixture(t, false)
+	badRoom := "room_answers"
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"valid"},{"room":%q,"body":"bad"}]}`, f.room.ID, badRoom)
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+	if err != nil || receipt.Result != "held" || !strings.Contains(receipt.Error, "known person with prefix usr_") ||
+		!strings.Contains(receipt.Error, f.room.ID) {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	note := heldNote(t, s, f.room.ID)
+	for _, want := range []string{"None of the 2 messages in this answer were sent", "message 1 (" + f.room.ID + ")", "message 2 (" + badRoom + ")", "valid rooms: " + f.room.ID} {
+		if !strings.Contains(note.Body, want) {
+			t.Errorf("note %q lacks %q", note.Body, want)
+		}
+	}
+}
+
 func TestNeverStartedCorrectionSettlesParentAndRaisesBlockedFailure(t *testing.T) {
 	t.Parallel()
 	s, f := answerFixture(t, true)

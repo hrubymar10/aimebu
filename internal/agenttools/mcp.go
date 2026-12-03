@@ -181,6 +181,7 @@ var catalog = []tool{
 	{"react", "Add or remove a single-emoji reaction on an existing message.", map[string]any{"type": "object", "properties": map[string]any{
 		"message_id": map[string]string{"type": "string"}, "emoji": map[string]string{"type": "string"}, "remove": map[string]string{"type": "boolean"},
 	}, "required": []string{"message_id", "emoji"}}},
+	{"reorientation", "Read a fresh compact context snapshot: identity, valid rooms, lead handbook priorities, recent home and routing messages, open commands and unanswered asks.", empty},
 }
 
 // AnswerToolQuery is the endpoint query that offers submit_answer to one connection.
@@ -415,6 +416,8 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 			"label": getString("label"), "room_id": getString("room_id")}
 	case "list_commands":
 		path = "/api/agent/commands"
+	case "reorientation":
+		path = "/api/agent/reorientation"
 	case "command_log", "cancel_command":
 		jobID := getString("job_id")
 		if !strings.HasPrefix(jobID, "cmd_") || len(jobID) > 100 {

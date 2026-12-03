@@ -713,6 +713,17 @@ Roles, agents
   an earlier activity event proves nothing about the session's persistence,
   and neither does a background usage, and the turn's own
   outcome settles through the process exit, not here.
+
+On Claude SessionStart with source compact, a session-scoped hook calls the
+agent's authenticated reorientation tool. It returns current identity, open
+room IDs and titles; for a lead, handbook Current state and Open backlog; up
+to ten recent messages each from joined home and routing rooms; open command
+jobs; and unanswered asks. The server records quoted room content as a turn
+read before returning it. The compaction prompt tells agents to retain IDs
+verbatim and enumerate pending sends and owed replies. For a harness without
+a compaction hook, the agent receives the same block at the start of its next
+turn after a compaction is observed. The hook is registered per session and
+never written to the harness's own configuration home.
 - **agent_switch**(agent_id UNIQUE, room_id, tool, variant, launcher_id?, model,
   provider, machine_id?, checkout_path?, state[draining|starting|failed],
   error, requested_at) — durable target for an in-place tool, model, or
@@ -1509,7 +1520,12 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   the reason, as before. Any structural error (malformed JSON, schema errors,
   an unknown room, a bad reply reference or attachment, a missed mention, an
   `ask` with no recipient) still holds the whole reply, whatever else it
-  holds. A final answer may go into a private chat when the author is an active
+  holds. An unknown target room is a structural error and holds the entire
+  answer. Its repair notice lists currently open rooms the author belongs to,
+  identifies a room-prefixed ID whose suffix matches a known person or agent
+  ID, and opens with "None of the N messages in this answer were sent" before
+  enumerating every message that was not sent by index and target.
+  A final answer may go into a private chat when the author is an active
   member and every agent member of that chat belongs to the author's project,
   from a turn woken in any room.
   A final answer may also go into a cross-project agent chat the author is an active member of, from any turn; it is delivered exactly as

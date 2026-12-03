@@ -372,7 +372,8 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 		var projectID, lifecycle, itemKind string
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,lifecycle,kind FROM room WHERE id=?`, item.Room).Scan(&projectID, &lifecycle, &itemKind)
 		if errors.Is(err, sql.ErrNoRows) {
-			return "invalid_answer", fmt.Sprintf("message %d targets an unknown room", i), nil
+			detail, err := tx.unknownRoomDetail(turn.agentID, item.Room, i)
+			return "invalid_answer", detail, err
 		}
 		if err != nil {
 			return "", "", err
@@ -842,6 +843,34 @@ const notMemberDetail = "The agent is not a member of this room."
 
 const outsideProjectDetail = "This room is outside the agent's project. " + notMemberDetail
 
+// unknownRoomDetail gives a correction a bounded list of rooms this agent can
+// actually post in. A malformed target is never echoed without filtering.
+func (tx *Tx) unknownRoomDetail(agentID, target string, index int) (string, error) {
+	rooms, err := tx.agentRoomSnapshot(agentID)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "message %d targets an unknown room %s", index, safeReplyRef(target))
+	if strings.HasPrefix(target, "room_") {
+		suffix := strings.TrimPrefix(target, "room_")
+		for _, kind := range []struct{ prefix, table string }{{"usr_", "user"}, {"agt_", "agent"}} {
+			var exists bool
+			if err := tx.tx.QueryRowContext(tx.ctx, "SELECT EXISTS(SELECT 1 FROM "+kind.table+" WHERE id=?)", kind.prefix+suffix).Scan(&exists); err != nil {
+				return "", err
+			}
+			if exists {
+				fmt.Fprintf(&b, "; this ID matches a known %s with prefix %s, not a room", map[string]string{"usr_": "person", "agt_": "agent"}[kind.prefix], kind.prefix)
+			}
+		}
+	}
+	b.WriteString("; valid rooms:")
+	for _, room := range rooms {
+		fmt.Fprintf(&b, " %s;", room["room_id"])
+	}
+	return strings.TrimSuffix(b.String(), ";"), nil
+}
+
 // heldDetail makes a held-answer reason safe to put in a note the room can read: a parser error quotes what the agent wrote (a field name, a
 // character), so only fixed texts go in as they are and a quoting one is described instead.
 func heldDetail(detail string) string {
@@ -947,7 +976,15 @@ func (tx *Tx) invalidReplyNote(turn answerTurn, input AnswerInput, detail string
 	// A parser error quotes what the agent wrote (a field name, a character); the room can read this note, so only the fixed
 	// validation texts go in as they are and a quoting one is described instead.
 	detail = heldDetail(detail)
-	body := heldReplyNotePrefix + detail + ". Your previous answer is in your session; send your final answer again as exactly one JSON object with a messages array."
+	body := heldReplyNotePrefix
+	if input.Parsed != nil && len(input.Parsed.Messages) > 0 {
+		body += fmt.Sprintf("None of the %d messages in this answer were sent. Not delivered:", len(input.Parsed.Messages))
+		for i, item := range input.Parsed.Messages {
+			body += fmt.Sprintf(" message %d (%s);", i+1, safeReplyRef(item.Room))
+		}
+		body = strings.TrimSuffix(body, ";") + "."
+	}
+	body += " " + detail + ". Your previous answer is in your session; send your final answer again as exactly one JSON object with a messages array."
 	var tool, variant, launcherID, machineID, harnesses string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.tool,a.variant,COALESCE(a.launcher_id,''),COALESCE(a.machine_id,''),COALESCE(m.harnesses_json,'[]')
 		FROM agent a LEFT JOIN machine m ON m.id=a.machine_id WHERE a.id=?`, turn.agentID).Scan(&tool, &variant, &launcherID, &machineID, &harnesses); err != nil {

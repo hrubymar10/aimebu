@@ -178,6 +178,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		args = append(args, "-c", `mcp_servers.aimebu={command="true",enabled=false}`, "-c", config)
 	}
 	if spec.Mode == adapter.ModeNormal {
+		args = append(args, "-c", "compact_prompt="+strconv.Quote(prompt.CompactInstructions))
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 	} else {
 		args = append(args, "-a", "never", "-s", "read-only")
@@ -443,6 +444,9 @@ func codexConfig(spec adapter.TurnSpec) ([]byte, error) {
 		return nil, err
 	}
 	var b strings.Builder
+	b.WriteString("compact_prompt = ")
+	b.WriteString(strconv.Quote(prompt.CompactInstructions))
+	b.WriteString("\n")
 	b.WriteString("[mcp_servers.aimebu]\ncommand = ")
 	b.WriteString(strconv.Quote(command))
 	b.WriteString("\nargs = [")
@@ -666,6 +670,8 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			continue
 		}
 		switch event.Type {
+		case "thread.compacted":
+			t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{}})
 		case "thread.started":
 			id := harness.CodexThreadID(event)
 			if id == "" || t.started && id != t.expectedSession || sawThread && id != threadID {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter/prompt"
 )
 
 var _ adapter.WarmAdapter = (*Adapter)(nil)
@@ -99,6 +100,7 @@ func (a *Adapter) prepareWarm(spec adapter.TurnSpec) (warmLaunch, error) {
 		for _, override := range overrides {
 			l.args = append(l.args, "-c", override)
 		}
+		l.args = append(l.args, "-c", "compact_prompt="+strconv.Quote(prompt.CompactInstructions))
 		l.args = append(l.args, "-c", `mcp_servers.aimebu={command="true",enabled=false}`, "-c",
 			"mcp_servers.aimebu_docker={url="+strconv.Quote(endpoint)+",bearer_token_env_var="+strconv.Quote(adapter.AgentKeyEnv)+"}")
 	} else {

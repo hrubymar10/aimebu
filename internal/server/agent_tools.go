@@ -90,6 +90,19 @@ func (s *Server) agentToolRooms(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"rooms": rooms})
 }
 
+func (s *Server) agentToolReorientation(w http.ResponseWriter, r *http.Request) {
+	block, readRooms, err := s.Store.Reorientation(r.Context(), agentToolCaller(r).ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !s.recordToolRoomReads(w, r, readRooms...) {
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte(block))
+}
+
 func (s *Server) agentToolAgents(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
 	agents, err := s.Store.ProjectAgentsForTool(r.Context(), caller.ProjectID)

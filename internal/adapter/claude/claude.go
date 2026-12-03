@@ -265,6 +265,20 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 		return nil, err
 	}
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--append-system-prompt", systemPromptFor(spec), "--json-schema", string(responseSchema)}
+	if spec.Mode == adapter.ModeNormal {
+		// A SessionStart hook after native compaction reads current bus state through
+		// the agent's own MCP connection. It neither writes a harness home nor
+		// freezes a turn-start snapshot into a long-lived warm process.
+		settings, err := json.Marshal(map[string]any{"hooks": map[string]any{"SessionStart": []any{
+			map[string]any{"matcher": "compact", "hooks": []any{map[string]any{
+				"type": "mcp_tool", "server": toolboxServer, "tool": "reorientation", "input": map[string]any{},
+			}}},
+		}}})
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--settings", string(settings))
+	}
 	if warm {
 		// --replay-user-messages: the CLI repeats each input line when it reads it, which is how a result is matched to the turn it answers.
 		args = append(args, "--input-format", "stream-json", "--replay-user-messages")

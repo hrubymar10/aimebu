@@ -3,6 +3,9 @@ package harness
 import "testing"
 
 func TestCodexEventClassification(t *testing.T) {
+	if event, known := ParseCodex([]byte(`{"type":"thread.compacted"}`)); !known || event.Type != "thread.compacted" {
+		t.Fatalf("compaction classification = %+v, %t", event, known)
+	}
 	event, known := ParseCodex([]byte(`{"type":"thread.started","thread_id":"thread-1"}`))
 	if !known || CodexThreadID(event) != "thread-1" {
 		t.Fatalf("thread event=%+v known=%t", event, known)

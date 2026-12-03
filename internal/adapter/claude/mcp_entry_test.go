@@ -75,6 +75,30 @@ func flagValue(t *testing.T, args []string, flag string) string {
 	return ""
 }
 
+func TestCompactSessionHookUsesTheAgentToolbox(t *testing.T) {
+	for _, variant := range []string{"native", "docker"} {
+		t.Run(variant, func(t *testing.T) {
+			args, _ := launchArgs(t, variant, "")
+			var settings struct {
+				Hooks map[string][]struct {
+					Matcher string `json:"matcher"`
+					Hooks   []struct {
+						Type, Server, Tool string
+					} `json:"hooks"`
+				} `json:"hooks"`
+			}
+			if err := json.Unmarshal([]byte(flagValue(t, args, "--settings")), &settings); err != nil {
+				t.Fatal(err)
+			}
+			hooks := settings.Hooks["SessionStart"]
+			if len(hooks) != 1 || hooks[0].Matcher != "compact" || len(hooks[0].Hooks) != 1 ||
+				hooks[0].Hooks[0].Type != "mcp_tool" || hooks[0].Hooks[0].Server != toolboxServer || hooks[0].Hooks[0].Tool != "reorientation" {
+				t.Fatalf("settings = %+v", settings)
+			}
+		})
+	}
+}
+
 // The toolbox entry must survive a person's disabledMcpServers, which Claude applies by name to an inline --mcp-config entry too: a project
 // where a v1 bus called aimebu was switched off silently switched off the v2 toolbox of every agent working in it (Docker agents run in the
 // host's own spelling of the checkout, so they inherit that project's state through the mounted Claude home). The entry has a name of its

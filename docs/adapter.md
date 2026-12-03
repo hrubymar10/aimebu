@@ -84,6 +84,12 @@ When a final answer is invalid and the
 harness cannot be asked for a correction (no `no_action_mode`, as for Claude), the reply is held
 and the agent gets a system note that wakes it: "Your previous reply was held: <error>" (a known parser field is named; answer content is never echoed). For OpenCode and Pi the note includes the exact schema, and asks for `submit_answer` exactly when that turn was offered the tool: the supervisor reports the fact on the turn's answer frame, from the same mode-and-version test its adapter applied (a launcher agent's turn included, and the server keeps the fact on the turn). An answer that carries no report — an older supervisor's — falls back to the machine's probed version of that harness, which knows nothing about a launcher's and keeps the schema without the tool line, as do an older or unprobed version; it is a nonempty repair prompt. A turn woken by such a note and held again gets no further note.
 A message refused only for its target (a room in another project, a closed room, a room the agent is not in) never holds the whole reply: the other messages are delivered and the agent gets a note "Part of your previous reply was held: ..." with the held text and, for another project's room, the hint to use `dm_agent`. When the refusal is one a corrected answer cannot repair (a room the agent is not in, a closed room), the note ends with the line "If this looks wrong, or it blocks you and no tool can fix it, it may be an aimebu bug: tell the person in your home room what you called, the exact result and what you expected."
+An unknown room remains a structural error and holds the whole answer. The
+repair note names every unsent message by index and target room, lists the
+agent's currently valid room IDs, and points out a `room_` target whose suffix
+matches a known `usr_` or `agt_` ID. This keeps the existing atomic correction
+path for structural errors: no valid message is published before the agent
+corrects the batch, at the cost of delaying those valid messages.
 A final answer may go into a private chat between agents of one project, or into the private chat the turn was woken in, whichever room woke the turn; a chat that includes an agent of another project takes a final answer from any turn through the delivery rules `dm_agent` itself applies: the answer path runs the same gate and caps through the helpers `DMAgentAsTool` also uses (the caller-class permission, the people-behind-the-turn reach rule `leadMayReach`, the fan-out cap `AgentDMNewChatsPerHour` and the per-chat turn cap `AgentDMTurnsPerHour`), so the two paths share one implementation. A non-member of the chat keeps the membership sentence below; the gate and the caps apply only to an active member. A refusal there states `dm_agent`'s own error (for example, that the chat used its agent turns for the hour, or that the people behind the turn may not reach the other project); a chat or room the agent is not in, "The agent is not a member of this room."; a room of another project, "This room is outside the agent's project." followed by the membership sentence. When every message of a held reply goes to other agents (a private chat with an agent, a mention of an agent, a reply to an agent's message, and no person addressed, no ask) the failure raises no Inbox card: the author gets a note "Your previous reply was held: a message to another agent was not delivered, ..." in the room it was woken in, with the reason and the full text, to send again with `dm_agent`. A message to a person, one that names an agent and a person, an author that no longer exists, a room the note cannot be written in, or a turn already woken by such a note still raises the card.
 `Turn.Wait()` returns exit code,
 terminal-event evidence, and cancel intent separately. Exit code zero alone
@@ -436,6 +442,25 @@ records cancel intent independently of its exit code. A stdout line longer
 than the parser's 8 MiB limit stops parsing; the adapter then kills the
 process group, as the Codex, Pi, OpenCode, and Vibe adapters do, and reports a
 non-terminal exit instead of waiting on a child blocked on its unread pipe.
+
+Normal Claude turns register a `SessionStart` hook for the `compact` source in
+session-only `--settings`. The hook calls the agent's own `reorientation` MCP
+tool after Claude compacts; the server supplies a fresh, bounded block with
+identity, open room IDs and titles, the lead's handbook Current state and Open
+backlog, ten recent messages each from the joined home and routing rooms,
+open `run_command` jobs, and unanswered asks to people. Room content is
+recorded as a turn read before the hook receives it. The hook does not alter
+the person's Claude settings or home. Claude's MCP tool hooks are available
+after a compaction, even though they are unavailable at initial session start.
+The shared harness prompt tells agents to preserve IDs verbatim and list
+pending sends and owed replies when compaction occurs. Codex also receives
+that text as its `compact_prompt` in its private runtime config or a Docker
+launch override. Codex currently has no
+verified post-compaction context-injection hook in its CLI integration. Its
+app-server reports `thread/compacted`; after that event, the next turn carries
+the fresh re-orientation block. The same next-turn fallback applies to any
+other harness that reports a compaction without an injection hook. The gap is
+the interval between compaction and that next turn.
 
 The catalog probes `claude --version` at supervisor startup and advertises it
 only when the executable is available. CLI version is discovery data, not a
