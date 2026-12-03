@@ -161,15 +161,23 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	if err != nil || managerID == "" {
 		return err
 	}
-	room, err := tx.leadRoomFor(projectID, workerRoom, managerID)
-	if err != nil || room == "" {
+	room, err := tx.idleNoticeRoom(projectID, workerRoom, managerID)
+	if err != nil {
 		return err
+	}
+	if room == "" {
+		// The manager sits in no open room of the project, so no room would deliver to it: the notice falls through to an active lead a
+		// seat can reach (a lead is auto-joined to every open room of its project), still about the same worker.
+		managerID, room, err = tx.idleNoticeLead(projectID, agentID)
+		if err != nil || managerID == "" {
+			return err
+		}
 	}
 	since := "unknown"
 	if parsed, err := time.Parse(timestampLayout, endedAt); err == nil {
 		since = parsed.UTC().Format("15:04Z")
 	}
-	body := fmt.Sprintf("worker @%s idle since %s with no handoff", agentID, since)
+	body := fmt.Sprintf("worker @%s managed by @%s idle since %s with no handoff", agentID, managerID, since)
 	if lastNo.Valid {
 		body += fmt.Sprintf(", last message #%d", lastNo.Int64)
 	}
@@ -211,4 +219,50 @@ func (tx *Tx) workerIdleManager(workerID, projectID string) (string, error) {
 		return "", err
 	}
 	return managerID, nil
+}
+
+// idleNoticeRoom is the room an idle-worker notice reaches its manager in: the worker's room when the manager is seated there, else the
+// manager's home room while it is an open room of the project the manager is seated in, else the manager's oldest open seat in the project.
+// Dispatch delivers a note only to a current member of its room (the note query joins room_member), so a notice stored in a room the
+// manager never joined — the project home room a plain fall-back used to name — would sit unread forever, and the worker_idle_notice event
+// dedupes the stretch, so the stretch would never be noticed at all. Empty when no seat reaches the manager.
+func (tx *Tx) idleNoticeRoom(projectID, workerRoom, managerID string) (string, error) {
+	var joined bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL)`, workerRoom, managerID).Scan(&joined); err != nil {
+		return "", err
+	}
+	if joined {
+		return workerRoom, nil
+	}
+	var room string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.id FROM room r
+		JOIN room_member mb ON mb.room_id=r.id AND mb.member_kind='agent' AND mb.member_id=? AND mb.left_at IS NULL
+		WHERE r.project_id=? AND r.lifecycle='open' AND r.kind<>'dm'
+		ORDER BY (r.id=(SELECT home_room_id FROM agent WHERE id=?)) DESC, r.created_at, r.id LIMIT 1`, managerID, projectID, managerID).Scan(&room)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return room, nil
+}
+
+// idleNoticeLead is the active lead of the project that a seat can reach, for the notice a manager with no seat of its own falls through to:
+// the oldest active, healthy lead seated in an open room of the project. Empty when no such lead exists.
+func (tx *Tx) idleNoticeLead(projectID, workerID string) (string, string, error) {
+	var managerID, room string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id,mb.room_id FROM agent a JOIN role r ON r.id=a.role_id
+		JOIN room_member mb ON mb.member_kind='agent' AND mb.member_id=a.id AND mb.left_at IS NULL
+		JOIN room rr ON rr.id=mb.room_id AND rr.project_id=? AND rr.lifecycle='open' AND rr.kind<>'dm'
+		WHERE a.project_id=? AND a.id<>? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL
+		AND a.observed NOT IN ('stopped','lost')
+		ORDER BY a.created_at,a.id,mb.room_id LIMIT 1`, projectID, projectID, workerID).Scan(&managerID, &room)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return managerID, room, nil
 }

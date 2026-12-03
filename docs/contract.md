@@ -1548,10 +1548,12 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   manager — the agent that spawned it (a lead, or a role that can spawn, such
   as a flow's dispatcher) while it is active and healthy (not stopped, not
   lost — a spawner mid-turn still gets the notice), otherwise an active
-  project lead — one system line, "worker <agent> idle since HH:MMZ with no
-  handoff, last message #N" (HH:MMZ in UTC; the #N clause is dropped when the
-  agent never posted), in the worker's room when the manager is seated there,
-  else the project's home room, waking it (reason `worker_idle`). One notice
+  project lead — one system line, "worker @<agent> managed by @<manager> idle
+  since HH:MMZ with no handoff, last message #N" (HH:MMZ in UTC; the #N clause
+  is dropped when the agent never posted), in a room the manager belongs to —
+  the worker's room when the manager is seated there, else the manager's
+  home-room seat, else its oldest open seat in the project, else an active
+  lead's seat — waking it (reason `worker_idle`). One notice
   per idle stretch: a new turn starts a new stretch, and the event
   `worker_idle_notice` names the turn the stretch ended with. A stopped,
   paused or recovery-blocked agent, one not observed idle, one whose last turn

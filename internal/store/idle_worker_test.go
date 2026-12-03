@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -85,7 +86,7 @@ func TestIdleWorkerNoticesItsSpawner(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
-	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:35Z with no handoff, last message #"+strconv.FormatInt(message.No, 10))
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:35Z with no handoff, last message #"+strconv.Itoa(int(message.No)))
 }
 
 // The notice waits for the whole interval: nineteen minutes raise nothing.
@@ -103,7 +104,7 @@ func TestIdleWorkerNoticedOncePerStretch(t *testing.T) {
 	s, _, room, one, lead := wakeFixture(t)
 	idleSpawner(t, s, one, lead)
 	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
-	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:35Z with no handoff")
 	if err := s.SweepIdleWorkers(context.Background(), idleNow.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +232,7 @@ func TestIdleWorkerQuietAgentStates(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE agent SET revoked_at=NULL,observed='idle' WHERE id=?`, one.ID); err != nil {
 		t.Fatal(err)
 	}
-	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:25Z with no handoff")
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z with no handoff")
 }
 
 // A worker whose room is closing gives no notice.
@@ -263,7 +264,7 @@ func TestIdleWorkerOfAStoppedSpawnerGoesToTheLead(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
-	noticeRoom := expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+	noticeRoom := expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:35Z with no handoff")
 	if noticeRoom != room.ID {
 		t.Fatalf("notice room = %q, want the worker's room %q", noticeRoom, room.ID)
 	}
@@ -279,7 +280,7 @@ func TestIdleWorkerOfALostSpawnerGoesToTheLead(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
-	noticeRoom := expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+	noticeRoom := expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:35Z with no handoff")
 	if noticeRoom != room.ID {
 		t.Fatalf("notice room = %q, want the worker's room %q", noticeRoom, room.ID)
 	}
@@ -304,7 +305,7 @@ func TestIdleWorkerWithAnUnhealthySpawnerAndLeadsStaysQuiet(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE agent SET observed='idle' WHERE id IN (?,?)`, dispatcher.ID, lead.ID); err != nil {
 		t.Fatal(err)
 	}
-	noticeRoom := expectIdleNotice(t, s, one, dispatcher, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+	noticeRoom := expectIdleNotice(t, s, one, dispatcher, "worker @"+one.ID+" managed by @"+dispatcher.ID+" idle since 10:35Z with no handoff")
 	if noticeRoom != room.ID {
 		t.Fatalf("notice room = %q, want the worker's room %q", noticeRoom, room.ID)
 	}
@@ -338,7 +339,7 @@ func TestIdleWorkerOfAMidTurnSpawnerStillGetsTheNotice(t *testing.T) {
 			WHERE n.agent_id=? AND n.wake_reason='worker_idle' ORDER BY n.created_at DESC LIMIT 1`, dispatcher.ID).Scan(&body); err != nil {
 			t.Fatalf("no worker_idle note for the spawner: %v", err)
 		}
-		if body != "worker @"+one.ID+" idle since "+wantSince+" with no handoff" {
+		if body != "worker @"+one.ID+" managed by @"+dispatcher.ID+" idle since "+wantSince+" with no handoff" {
 			t.Fatalf("notice body = %q", body)
 		}
 		// The next observation needs a fresh stretch: a new turn for the worker starts one.
@@ -346,30 +347,89 @@ func TestIdleWorkerOfAMidTurnSpawnerStillGetsTheNotice(t *testing.T) {
 	}
 }
 
-// A manager not seated in the worker's room is told in the project's home room.
-func TestIdleWorkerNoticeReachesAnAbsentManagerInTheHomeRoom(t *testing.T) {
+// A manager not seated in the worker's room is told in a room its dispatch reaches: a seat of the manager's own, its home room first, then
+// its oldest seat in the project. Dispatch delivers a note only to a current member of its room, so a notice stored in a room the manager
+// never joined — the project home room a plain fall-back used to name — would sit unread forever while the worker_idle_notice event
+// deduped the stretch. The test asserts the delivery itself: PrepareDispatch hands the worker_idle note to the manager.
+func TestIdleWorkerNoticeReachesAnAbsentManagerInARoomItBelongsTo(t *testing.T) {
 	t.Parallel()
 	s, project, room, one, _ := wakeFixture(t)
+	ctx := context.Background()
 	dispatcher := turnBudgetDispatcher(t, s, project, room, one.ID)
-	home, err := s.CreateRoom(context.Background(), Room{ProjectID: project.ID, Kind: "home", Title: "home", CreatedBy: "owner"})
+	if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_idle_dispatch',?,0,'fresh_with_history',?)`, dispatcher.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	// A project home room exists, as it does in a real flow: the old fall-back stored the notice there, where the dispatcher has no seat
+	// and no dispatch ever delivered it.
+	if _, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "home", Title: "home", CreatedBy: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	// The worker works in its own room, which the dispatcher never joined; the dispatcher sits in the project's first task room.
+	own, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "own", CreatedBy: "owner"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The worker works in its own room, which the dispatcher never joined.
-	own, err := s.CreateRoom(context.Background(), Room{ProjectID: project.ID, Kind: "task", Title: "own", CreatedBy: "owner"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddMember(context.Background(), own.ID, "agent", one.ID); err != nil {
+	if err := s.AddMember(ctx, own.ID, "agent", one.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, own.ID, one.ID); err != nil {
 		t.Fatal(err)
 	}
 	settleIdleTurn(t, s, one, "ses_one", own.ID, 20)
-	noticeRoom := expectIdleNotice(t, s, one, dispatcher, "worker @"+one.ID+" idle since 10:35Z with no handoff")
-	if noticeRoom != home.ID {
-		t.Fatalf("notice room = %q, want the project home room %q", noticeRoom, home.ID)
+	noticeRoom := expectIdleNotice(t, s, one, dispatcher, "worker @"+one.ID+" managed by @"+dispatcher.ID+" idle since 10:35Z with no handoff")
+	if noticeRoom != room.ID {
+		t.Fatalf("notice room = %q, want the dispatcher's own seat %q", noticeRoom, room.ID)
+	}
+	idleNoteReaches(t, s, dispatcher, room.ID, "")
+	// A second stretch prefers the manager's home room once the manager has one it is seated in.
+	homeSeat, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "dispatch home", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, homeSeat.ID, "agent", dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, homeSeat.ID, dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", own.ID, 40)
+	if err := s.SweepIdleWorkers(ctx, idleNow); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, one.ID); got != 2 {
+		t.Fatalf("idle notices for the second stretch = %d, want 2", got)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id
+		WHERE n.agent_id=? AND n.wake_reason='worker_idle' ORDER BY n.created_at DESC LIMIT 1`, dispatcher.ID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != "worker @"+one.ID+" managed by @"+dispatcher.ID+" idle since 10:15Z with no handoff" {
+		t.Fatalf("second notice body = %q", body)
+	}
+	idleNoteReaches(t, s, dispatcher, homeSeat.ID, room.ID)
+}
+
+// idleNoteReaches prepares the manager's dispatch and asserts the worker_idle note of noticeRoom is among it, then cancels the prepared
+// turn so the note stays queued for whoever dispatches next. afterRoom is the room a previous dispatch delivered, when an older note's
+// room would otherwise be picked first.
+func idleNoteReaches(t *testing.T, s *Store, manager Agent, noticeRoom, afterRoom string) {
+	t.Helper()
+	delivery, ready, err := s.PrepareDispatch(context.Background(), manager.ID, afterRoom)
+	if err != nil || !ready {
+		t.Fatalf("dispatch for %s: ready=%t err=%v", manager.ID, ready, err)
+	}
+	reached := false
+	for _, note := range delivery.Notes {
+		if note.RoomID == noticeRoom && strings.Contains(note.Body, "idle since") {
+			reached = true
+		}
+	}
+	if err := s.CancelPreparedDispatch(context.Background(), delivery.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	if !reached {
+		t.Fatalf("the dispatch of %s carries no idle notice for room %s: %+v", manager.ID, noticeRoom, delivery.Notes)
 	}
 }
 
@@ -384,7 +444,7 @@ func TestIdleWorkerWatchesCustomRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
-	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:35Z with no handoff")
 }
 
 // A lead is never watched, and neither is a flow's coordinator: in the leader-dispatcher flow a dispatcher a leader spawned is quiet.
@@ -445,7 +505,7 @@ func TestIdleWorkerIntervalSettingIsHonored(t *testing.T) {
 	if settings.WorkerIdleNoticeMinutes != 5 {
 		t.Fatalf("worker_idle_notice_minutes = %d, want 5", settings.WorkerIdleNoticeMinutes)
 	}
-	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" idle since 10:10Z with no handoff")
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:10Z with no handoff")
 	// Out-of-range updates are refused.
 	zero := 0
 	if _, err := s.SetProjectRecoverySettings(context.Background(), project.ID, "usr_idle", ProjectSettingsUpdate{WorkerIdleNoticeMinutes: &zero}); err == nil {
