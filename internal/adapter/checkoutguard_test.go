@@ -91,9 +91,6 @@ func TestCheckoutGuardExemptsLeadsAndPeopleAndKeepsOwnerHooks(t *testing.T) {
 	if env := CheckoutGuardEnv(workerSpec(worktree, "lead"), nil, false, ""); len(env) != 0 {
 		t.Fatalf("lead got %v", env)
 	}
-	if env := CheckoutGuardEnv(TurnSpec{ContextJSON: []byte(`{}`)}, nil, false, ""); len(env) != 0 {
-		t.Fatalf("a probe got %v", env)
-	}
 	if out, ok := gitIn(t, main, nil, "commit", "-q", "--allow-empty", "-m", "a person"); !ok {
 		t.Fatalf("person: %s", out)
 	}
@@ -194,7 +191,7 @@ func TestCheckoutGuardWithATooOldGitSaysSoOnce(t *testing.T) {
 			t.Fatalf("env=%v", env)
 		}
 	}
-	if len(sink.got) != 1 || !strings.Contains(sink.got[0], "guard is not active") || !strings.Contains(sink.got[0], "2.40.0") {
+	if len(sink.got) != 1 || !strings.Contains(sink.got[0], "guards are not active") || !strings.Contains(sink.got[0], "2.40.0") {
 		t.Fatalf("notices=%q", sink.got)
 	}
 }

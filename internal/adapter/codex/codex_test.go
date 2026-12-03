@@ -65,7 +65,7 @@ func TestDockerLauncherReceivesInlineMCPAndMirroredSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(env) != "aak_secret\nAIMEBU_AGENT_KEY,GIT_CONFIG_COUNT,AIMEBU_GUARD_CHECKOUT,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0,GIT_CONFIG_KEY_1,GIT_CONFIG_VALUE_1\n" {
+	if string(env) != "aak_secret\nAIMEBU_AGENT_KEY,GIT_CONFIG_COUNT,AIMEBU_GUARD_CHECKOUT,AIMEBU_COMMIT_GUARD_URL,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0,GIT_CONFIG_KEY_1,GIT_CONFIG_VALUE_1,GIT_CONFIG_KEY_2,GIT_CONFIG_VALUE_2,GIT_CONFIG_KEY_3,GIT_CONFIG_VALUE_3,GIT_CONFIG_KEY_4,GIT_CONFIG_VALUE_4,GIT_CONFIG_KEY_5,GIT_CONFIG_VALUE_5\n" {
 		t.Fatalf("the key must reach the harness through the forwarded variable, got %q", env)
 	}
 	if strings.Contains(string(args), "aak_secret") {

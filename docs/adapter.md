@@ -1332,12 +1332,52 @@ Config hooks run in addition to the repository's `.git/hooks`
 (the owner's pre-push stays), the variables exist only in agent processes (a person's shell, in the same checkout, is not affected),
 and a Docker launcher forwards them by name.
 
-Leads are exempt (a lead fast-forwards master in the main checkout): the delivery carries the lead capability its role row names
-(`cap_is_lead`, as `agent_is_lead` on the S→M `deliver`, which the supervisor puts on the turn spec), and a context that names the
-`lead` role key is exempt too, which a supervisor that gets no field falls back to; an older supervisor ignores the field. Dispatchers and every other role are guarded. A turn with no
+Leads are exempt from this guard (a lead fast-forwards master in the main checkout; the commit guard below still applies to them): the
+delivery carries the lead capability its role row names (`cap_is_lead`, as `agent_is_lead` on the S→M `deliver`, which the supervisor puts
+on the turn spec), and a context that names the `lead` role key is exempt too, which a supervisor that gets no field falls back to; an older
+supervisor ignores the field. Dispatchers and every other role are guarded. A turn with no
 agent (a probe) and a diagnostic turn get no guard. A git older than 2.54 ignores the variables, so the adapter runs
 `git --version` once per machine (native) or per launcher (`HARNESS_DOCKER_RUN_COMMAND`, Docker); the probe runs synchronously
 on the agent's first turn for that machine or launcher, and its answer is cached after it. When the version is known and older it adds
-no guard, logs `adapter: the main-checkout guard is not active for agent <id>: <reason>`, and writes one notice per agent to the
-conversation log. A version that cannot be read counts as new enough (the guard is set; an old git ignores it). The guard stops an
+no guard (the commit guard below included), logs `adapter: the git guards (main-checkout, commit) are not active for agent <id>: <reason>`,
+and writes one notice per agent to the conversation log. A version that cannot be read counts as new enough (the guard is set; an old git
+ignores it). The guard stops an
 accident, not an agent that unsets its own environment.
+
+## Commit guard
+
+The owner's prohibited-substring list used to live in briefs and in the owner's own pre-push hook, so a slip was found late. The same
+injected git config as the main-checkout guard (`adapter.CheckoutGuardEnv`, internal/adapter/checkoutguard.go; the hooks themselves are in internal/adapter/commitguard.go) also defines a
+`commit-msg` and a `pre-commit` hook (`hook.aimebu-commit-msg.*`, `hook.aimebu-pre-commit.*`) in every agent's process, native and
+Docker, leads included (the lead exemption of the checkout guard is about a different concern), whenever the turn has agent access
+(a turn that cannot reach the server as the agent gets no commit hooks). The owner's own hooks keep running.
+
+- **The hooks do no matching.** They are POSIX sh, `git`, `curl`, `mktemp` and `cut`: the `commit-msg` hook posts the message file, the
+  `pre-commit` hook posts `git diff --cached -U0`, to the server's `POST /api/agent/commit-guard` (docs/api.md) as the agent. The agent's
+  own `AIMEBU_AGENT_KEY` goes in a header file, never an argument list; `AIMEBU_COMMIT_GUARD_URL` is the server address as the agent's
+  process reaches it (a container gets the launcher's address, or `host.docker.internal` for a loopback server). Both variables are
+  forwarded to a Docker launcher by name. One Go matcher (internal/commitguard) therefore serves every platform, and the pattern file never
+  enters a container.
+- **Pattern file:** `commit-guard-patterns` in the server's config directory (`AIMEBU_CONFIG_DIR`, default `~/.aimebu`), or the path in
+  `AIMEBU_COMMIT_GUARD_PATTERNS` in the server's environment. One case-insensitive regular expression per line (Go's `regexp` syntax,
+  which holds what an extended expression needs); `#` comment lines and blank lines are ignored, white space around a line is trimmed.
+  No file, or one without a pattern, means no check at all. The server reads the file at each check, so an edit needs no restart. It is
+  the owner's local file and is never committed (it contains the words it forbids).
+- **`message`** checks the commit message (the editor's `#` lines and anything under a scissors line are not the message); **`staged`**
+  checks only the lines the staged diff adds, never context or removed lines, and never file names. Matching is per line.
+- **The refusal** names the text that matched and where, and says to reword or remove it. It never prints the pattern list. A message
+  hit prints `commit guard: refused: the commit message contains "<text>": reword or remove it. This check is a slip guard, not a security
+  boundary.`; an added-line hit prints `commit guard: refused: the added line <file>:<line> contains "<text>": reword or remove it. ...` with the
+  same ending.
+- **A match of the empty string never counts.** A pattern that only matches nothing (`a*`) is a no-op, and one that can also match text
+  (`x|`) still refuses on that text and names it. This is knowing, not a gap to fix.
+- **The pattern list is not secret from the instance's agents.** The route tells any active agent which substring of what it sent matched, so an
+  agent can probe the list one commit text at a time. That is accepted: the guard stops a slip, and there is no rate limit.
+- **It fails closed.** A pattern file that exists but cannot be read, or holds an expression that does not compile, refuses the commit with
+  "commit guard: the owner's pattern file does not compile (or cannot be read); tell the person in your home room", naming no pattern and
+  never telling the agent to edit a file it does not own. A server that cannot be reached (or refuses the key) refuses it with "commit
+  guard could not reach aimebu (...); tell the person in your home room", and a text over the route's limit with "commit guard: the text to
+  check is too large; tell the person in your home room". The hook removes its temporary directory with a `trap`, however it ends.
+- **Too-old git** (before 2.54): no guard at all, with the notice of the main-checkout guard above.
+- **Limits:** `git commit --no-verify` skips both hooks, and an agent can unset its environment. This is a slip guard, not a security
+  boundary; the owner's pre-push hook stays the last line. Pattern syntax is Go's, not POSIX's, in the rare case they differ.

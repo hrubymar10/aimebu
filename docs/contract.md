@@ -1199,6 +1199,20 @@ Inbox, usage, events, settings
   that project's lead cited (`#N`) in their shared chat between agents, while both are leads and the citing
   lead reads the cited room; no other agent gets that;
   except a chat between agents the agent is a member of (it belongs to no project, so its text is readable by its two agents and its people only). `list_agents` lists only agents in the caller's project; an active lead also gets `other_leaders` (id, slug, project_slug, observed state of the active leads of other projects), filtered by the `dm_agent` reach rule, and no other caller gets that key. Only an active lead may use `set_role`; it cannot assign the lead role or change a lead, requires the target to be idle or stopped and the current desired revision, preserves role cardinality, and refuses reviewer-lineage roles while reviewers are disabled.
+- **Commit guard** (`POST /api/agent/commit-guard`, any active agent): the
+  agents' commit hooks ask whether a commit message (`kind: message`) or the
+  staged diff (`kind: staged`, `git diff --cached -U0`) holds a pattern of the
+  owner's list. The server reads the list itself, from `commit-guard-patterns`
+  in its config directory or the file `AIMEBU_COMMIT_GUARD_PATTERNS` names, at
+  each call; it answers `{ok: true}` or `{match, where}` (the matching
+  substring, and `message` or `file:line` of an added line) and never the list
+  or a pattern. The list is not secret from the instance's agents: any active
+  agent learns which substring of its own text matched, and the route has no
+  rate limit. A match of the empty string never counts: a pattern that only
+  matches nothing is a no-op, and `x|` still matches `x`. Matching is case-insensitive and per line, on added lines only.
+  No file, an empty one or one of comments only answers ok; a file that exists
+  but cannot be read, or holds a pattern that does not compile, answers 409 `pattern_file_unreadable` or
+  `pattern_file_does_not_compile`, so the hook refuses and never passes.
 - **`report_bug`** (`POST /api/agent/bug-reports`, any active agent):
   `{summary, call, actual, expected, tool?, error_code?}` →
   `{status: reported|already_reported, no, message_id, delivered_to?,

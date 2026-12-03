@@ -88,12 +88,7 @@ func dockerGitHooks(command string, spec TurnSpec) guardGit {
 	if v, ok := guardGitVersions.Load(key); ok {
 		return v.(guardGit)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, command, spec.LauncherArgs...)
-	cmd.Dir = spec.CheckoutPath
-	cmd.Env = append(DockerControlEnv(spec.LauncherEnvRefs), "HARNESS_DOCKER_RUN_COMMAND=git --version", "HARNESS_DOCKER_CWD=", "HARNESS_DOCKER_TIMEOUT_SECONDS=20")
-	out, err := cmdprobe.CombinedOutput(cmd)
+	out, err := dockerRun(command, spec, "git --version")
 	var got guardGit
 	switch {
 	case err != nil:
@@ -104,6 +99,16 @@ func dockerGitHooks(command string, spec TurnSpec) guardGit {
 	}
 	guardGitVersions.Store(key, got)
 	return got
+}
+
+// dockerRun runs one shell command in the launcher's container through its command mode (20 seconds at most) and gives its output.
+func dockerRun(command string, spec TurnSpec, line string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, command, spec.LauncherArgs...)
+	cmd.Dir = spec.CheckoutPath
+	cmd.Env = append(DockerControlEnv(spec.LauncherEnvRefs), "HARNESS_DOCKER_RUN_COMMAND="+line, "HARNESS_DOCKER_CWD=", "HARNESS_DOCKER_TIMEOUT_SECONDS=20")
+	return cmdprobe.CombinedOutput(cmd)
 }
 
 // guardNoticed holds the agents that have been told the guard is not active: one notice per agent.
@@ -122,14 +127,16 @@ func RoleOf(spec TurnSpec) string {
 	return context.YouAre.Role
 }
 
-// CheckoutGuardEnv adds the checkout guard to the environment of an agent's process: a config-based reference-transaction hook (see above) and
-// the agent's own checkout as its process sees it. A lead is exempt (it fast-forwards master in the main checkout): the turn's lead capability
-// (the role's cap_is_lead, carried on the spec) or a context that names the "lead" role key, as older contexts did, exempts the turn. A turn with
-// no agent (a probe) is exempt, as is a diagnostic turn. A Docker launcher is told by name to forward the variables. command is what a Docker
-// launcher is run as. When the git that will run is too old for config hooks, the env is returned unchanged (a version that cannot be found counts
-// as new enough), one line is logged and the agent's conversation log gets one notice that the guard is not active.
+// CheckoutGuardEnv adds the git guards to the environment of an agent's process: the checkout guard, a config-based reference-transaction
+// hook (see above) with the agent's own checkout as its process sees it, and the commit guard (commitguard.go), a commit-msg and a
+// pre-commit hook that ask the server (when the turn has agent access). A lead is exempt from the checkout guard only (it fast-forwards master
+// in the main checkout): the turn's lead capability (the role's cap_is_lead, carried on the spec) or a context that names the "lead" role key,
+// as older contexts did, exempts the turn. The commit guard runs for every agent. A turn with no agent (a probe) and a diagnostic turn get
+// neither. A Docker launcher is told by name to forward the variables. command is what a Docker launcher is run as. When the git that will run
+// is too old for config hooks, the env is returned unchanged (a version that cannot be found counts as new enough), one line is logged and the
+// agent's conversation log gets one notice that the guards are not active.
 func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) []string {
-	if spec.Agent.ID == "" || spec.AgentIsLead || RoleOf(spec) == "lead" || spec.Mode == ModeDiagnostic {
+	if spec.Agent.ID == "" || spec.Mode == ModeDiagnostic {
 		return env
 	}
 	var git guardGit
@@ -143,14 +150,37 @@ func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) 
 	}
 	if git.tooOld {
 		if _, told := guardNoticed.LoadOrStore(spec.Agent.ID, struct{}{}); !told {
-			log.Printf("adapter: the main-checkout guard is not active for agent %s: %s", spec.Agent.ID, git.reason)
-			ConversationFor(spec).Warning("The main-checkout guard is not active for this agent (" + git.reason + "): nothing stops a git command of yours from moving HEAD or a branch in a checkout that is not your own. Work only in your task worktree.")
+			log.Printf("adapter: the git guards (main-checkout, commit) are not active for agent %s: %s", spec.Agent.ID, git.reason)
+			ConversationFor(spec).Warning("The git guards are not active for this agent (" + git.reason + "): nothing stops a git command of yours from moving HEAD or a branch in a checkout that is not your own, and nothing checks your commits against the owner's prohibited-substring list. Work only in your task worktree.")
 		}
 		return env
 	}
-	checkout := spec.CheckoutPath
-	if spec.VisibleCheckoutPath != "" {
-		checkout = spec.VisibleCheckoutPath
+	var settings [][2]string // git config key and value, in order
+	var vars []string        // the variables that carry what the hooks read
+	if !spec.AgentIsLead && RoleOf(spec) != "lead" {
+		checkout := spec.CheckoutPath
+		if spec.VisibleCheckoutPath != "" {
+			checkout = spec.VisibleCheckoutPath
+		}
+		settings = append(settings, [2]string{"hook.aimebu-guard.event", "reference-transaction"}, [2]string{"hook.aimebu-guard.command", checkoutGuardHook})
+		vars = append(vars, checkoutGuardEnvName+"="+checkout)
+	}
+	forward := []string{}
+	if url := commitGuardURL(spec, docker); url != "" {
+		settings = append(settings, commitGuardSettings()...)
+		vars = append(vars, commitGuardURLEnvName+"="+url)
+		// The hooks ask the server as the agent, with its own key; a harness that did not put it in the process environment gets it here.
+		have := false
+		for _, item := range env {
+			have = have || strings.HasPrefix(item, AgentKeyEnv+"=")
+		}
+		if !have {
+			vars = append(vars, AgentKeyEnv+"="+spec.AgentTools.Key)
+		}
+		forward = append(forward, AgentKeyEnv)
+	}
+	if len(settings) == 0 {
+		return env
 	}
 	count := 0
 	for _, item := range env {
@@ -158,23 +188,30 @@ func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) 
 			count, _ = strconv.Atoi(v)
 		}
 	}
-	out := make([]string, 0, len(env)+4)
+	out := make([]string, 0, len(env)+2*len(settings)+len(vars)+1)
 	for _, item := range env {
-		if !strings.HasPrefix(item, "GIT_CONFIG_COUNT=") {
+		drop := strings.HasPrefix(item, "GIT_CONFIG_COUNT=")
+		for _, v := range vars {
+			drop = drop || strings.HasPrefix(item, v[:strings.IndexByte(v, '=')+1])
+		}
+		if !drop {
 			out = append(out, item)
 		}
 	}
-	out = append(out,
-		fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+2),
-		fmt.Sprintf("GIT_CONFIG_KEY_%d=hook.aimebu-guard.event", count), fmt.Sprintf("GIT_CONFIG_VALUE_%d=reference-transaction", count),
-		fmt.Sprintf("GIT_CONFIG_KEY_%d=hook.aimebu-guard.command", count+1), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", count+1, checkoutGuardHook),
-		checkoutGuardEnvName+"="+checkout)
-	names := []string{"GIT_CONFIG_COUNT", checkoutGuardEnvName}
-	for i := 0; i < count+2; i++ {
+	names := []string{"GIT_CONFIG_COUNT"}
+	out = append(out, fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+len(settings)))
+	for _, v := range vars {
+		out = append(out, v)
+		names = append(names, v[:strings.IndexByte(v, '=')])
+	}
+	for i, kv := range settings {
+		out = append(out, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", count+i, kv[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", count+i, kv[1]))
+	}
+	for i := 0; i < count+len(settings); i++ {
 		names = append(names, fmt.Sprintf("GIT_CONFIG_KEY_%d", i), fmt.Sprintf("GIT_CONFIG_VALUE_%d", i))
 	}
 	if docker {
-		out = AppendForwardEnv(out, names...)
+		out = AppendForwardEnv(out, append(names, forward...)...)
 	}
 	return out
 }

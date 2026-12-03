@@ -42,6 +42,12 @@ var environment = []envVar{
 	{[]string{"AIMEBU_GUARD_CHECKOUT"}, []string{
 		"Internal: the agent's own checkout, set by the adapter in an agent's process for the git guard that refuses",
 		"to move HEAD or a branch in a main checkout that is not its own; a person never sets it (docs/adapter.md)"}},
+	{[]string{"AIMEBU_COMMIT_GUARD_PATTERNS"}, []string{
+		"Path of the owner's commit-guard pattern file on the server's machine (default: commit-guard-patterns in the config directory):",
+		"one case-insensitive regex per line; an agent's commit message or added lines that match are refused (docs/adapter.md)"}},
+	{[]string{"AIMEBU_COMMIT_GUARD_URL"}, []string{
+		"Internal: the server address an agent's commit hooks ask, set by the adapter in an agent's process; a person never sets it",
+		"(docs/adapter.md)"}},
 	{[]string{"AIMEBU_OWNER_LOGIN", "AIMEBU_OWNER_PASSWORD"}, []string{"Bootstrap the owner account on first start (set both; without them the server prints a one-time setup token)"}},
 	{[]string{"AIMEBU_EMBEDDED_SUPERVISOR"}, []string{"Set 0 to run without the local supervisor; the host machine's Disabled setting also stops it"}},
 	{[]string{"AIMEBU_FORCE_ENABLE_REMOTE_MACHINES"}, []string{"Set 1 on the server to force-enable remote machines, which v2.0 disables (they are experimental and return in v2.1)"}},
