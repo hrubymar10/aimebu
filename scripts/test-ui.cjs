@@ -4761,8 +4761,9 @@ async function main() {
     });
     assert.deepEqual(wokenTag, { reply: 'Woken by reply · tool inspect', none: 'tool inspect', other: 'tool inspect' }, 'a card tags a turn woken by a reply');
     assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-live-chip', el => /^tool (\d+:\d\d|\d+[hd])$/.test(el.textContent)), true);
-    assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-context-value', el => el.textContent), '75%');
-    assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-context', el => el.title.includes('150,000 / 200,000 tokens') && el.title.includes('Cost so far $0.35')), true);
+    // The memory bar divides by the compaction threshold the harness compacts at (c1c1b697), not the model's window: 150k of a 160k threshold.
+    assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-context-value', el => el.textContent), '94%');
+    assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-context', el => el.title.includes('150,000 / 160,000 tokens') && el.title.includes('compaction threshold') && el.title.includes('Cost so far $0.35')), true);
     assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_reviewer"] .agent-context-value', el => el.textContent), '—');
     assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-switch', el => el.disabled), false, 'active turn should allow a switch');
     // The reviewer's last turn crashed and its recovery decision is waiting: it is not "idle". Orange dot, "needs decision", and the evidence in the tooltip.
