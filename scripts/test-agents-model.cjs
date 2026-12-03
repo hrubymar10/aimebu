@@ -130,7 +130,7 @@ assert.deepEqual([threshold.width, threshold.value], ['95%', '95%']);
 assert.equal(threshold.title, 'Context 380,000 / 400,000 tokens (compaction threshold) · Input — · Output — · Cost so far —');
 const learned = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000, compaction_threshold_source: 'learned' }));
 assert.match(learned.title, /Context 380,000 \/ 400,000 tokens \(learned from the last compaction on this model\)/);
-const modelWindow = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold_source: 'model_window' }));
+const modelWindow = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 1000000, compaction_threshold_source: 'model_window' }));
 assert.deepEqual([modelWindow.width, modelWindow.value], ['38%', '38%']);
 assert.match(modelWindow.title, /Context 380,000 \/ 1,000,000 tokens \(compaction point not known yet\)/);
 assert.doesNotMatch(modelWindow.title, /model window/, 'the fallback never implies the model window is the compaction point');

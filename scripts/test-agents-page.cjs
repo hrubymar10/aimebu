@@ -133,7 +133,7 @@ async function main() {
     const page = await mount();
     await show(page, 'r1', [
       agent('a1', 'ada', { observed: 'in_turn', latest_usage: { context_used: 380, context_window: 1000, compaction_threshold: 400, compaction_threshold_source: 'compaction_threshold' } }),
-      agent('a2', 'bert', { observed: 'in_turn', latest_usage: { context_used: 38, context_window: 100, compaction_threshold_source: 'model_window' } }),
+      agent('a2', 'bert', { observed: 'in_turn', latest_usage: { context_used: 38, context_window: 100, compaction_threshold: 100, compaction_threshold_source: 'model_window' } }),
     ]);
     await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
     await settle(page);
