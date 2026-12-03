@@ -1,0 +1,6 @@
+[
+  {"models":[{"slug":"claude-opus-5-5","label":"Opus 5.5"},{"slug":"claude-sonnet-4-5","label":"Sonnet 4.5"}],"wanted":"sonnet 4.5","slug":"claude-sonnet-4-5"},
+  {"models":[{"slug":"claude-opus-4-5-20251101","label":"Opus 4.5"}],"wanted":"claude-opus-4-5-20250101","slug":"claude-opus-4-5-20251101"},
+  {"models":[{"slug":"claude-opus-5-5","label":"Opus 5.5"}],"wanted":"opus5.5","slug":"claude-opus-5-5"},
+  {"models":[{"slug":"gpt-6-sol","label":"Fast coding"}],"wanted":"gpt-6-sol","slug":"gpt-6-sol"}
+]

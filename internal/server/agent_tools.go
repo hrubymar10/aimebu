@@ -345,6 +345,35 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 		// the caller supplied only launcher_id.
 		req.Tool, req.Variant = launcher.Tool, alias
 	}
+	// Resolve before the pool and approval checks: both compare the stored slug.
+	if req.Model != "" && req.Tool != "" && (req.Variant != "" || req.LauncherID != "") && req.Tool != "fake" {
+		machineID := req.MachineID
+		if machineID == "" {
+			host, err := s.Store.HostMachine(r.Context())
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			machineID = host.ID
+		}
+		launcherID := req.LauncherID
+		if launcherID == "" {
+			launcher, err := s.resolveLauncher(r.Context(), machineID, req.Tool, req.Variant, "")
+			if err == nil {
+				launcherID = launcher.ID
+			}
+		}
+		model, listed, err := s.checkSpawnModel(r.Context(), machineID, req.Tool, req.Variant, launcherID, req.Model)
+		if _, ambiguous := err.(ambiguousModelError); ambiguous || err == nil && !listed {
+			s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, true)
+			return
+		}
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		req.Model = model
+	}
 	// The model-approval gate: a harness choice outside the role's default pool needs a person's message as approved_by. A person's own
 	// spawn (the other route into spawnAgentRequest) is never gated and records no approval.
 	approvedBy := ""

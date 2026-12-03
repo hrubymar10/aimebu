@@ -80,12 +80,16 @@ func (s *Server) agentSwitchPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	model, ok, err := s.checkSpawnModel(r.Context(), machineID, req.Tool, req.Variant, launcherID, req.Model)
+	if _, ambiguous := err.(ambiguousModelError); ambiguous {
+		s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, false)
+		return
+	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	if !ok {
-		apiError(w, 400, "model_unlisted", "model is not offered by this harness")
+		s.writeSpawnModelRefusal(w, r.Context(), launcherID, nil, false)
 		return
 	}
 	preview, err := s.Store.AgentSwitchPreview(r.Context(), id, userID(r), req.RoomID)

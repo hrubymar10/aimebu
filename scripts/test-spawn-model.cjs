@@ -11,6 +11,9 @@ const context = {};
 vm.createContext(context);
 vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { modelFamily, modelVersion, matchModel, chooseModel, toolKey, sessionEntryState, modelChangeWarning, NEW_ROOM, toolRows, resumeToolChoice, worktreeOption, hintParts, spawnReason, validName, startRoomChoices, startRoomLabel, resumeBanner, spawnRequest, switchRows, switchStart, switchModel, switchUnchanged, switchReason, sortModelOptions };', context);
 const { modelFamily, modelVersion, matchModel, chooseModel, toolKey, modelChangeWarning } = context.api;
+for (const test of JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'internal', 'server', 'testdata', 'model_alias_cases.json'), 'utf8'))) {
+  assert.equal(matchModel(test.models.map(model => ({ value: model.slug, label: model.label })), test.wanted), test.slug, test.wanted);
+}
 const plain = value => JSON.parse(JSON.stringify(value)); // plain objects: a vm context has its own Object
 const { switchRows, switchStart, switchModel, switchUnchanged, switchReason } = context.api;
 const { NEW_ROOM, toolRows, resumeToolChoice, worktreeOption, hintParts, spawnReason, validName, startRoomChoices, startRoomLabel, resumeBanner, spawnRequest } = context.api;

@@ -75,6 +75,9 @@ func (s *Server) inheritRoleDefaultMachine(ctx context.Context, req *spawnReques
 	}
 	model, listed, err := s.checkSpawnModel(ctx, selection.Request.MachineID, req.Tool,
 		selection.Request.Variant, selection.Request.LauncherID, req.Model)
+	if _, ambiguous := err.(ambiguousModelError); ambiguous {
+		return nil // the selected harness cannot settle a machine for this name; the final spawn check reports 400
+	}
 	if err != nil {
 		return err
 	}

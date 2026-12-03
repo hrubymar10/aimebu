@@ -1073,12 +1073,16 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	}
 	{
 		model, ok, err := s.checkSpawnModel(r.Context(), machine.id, req.Tool, req.Variant, launcherID, req.Model)
+		if _, ambiguous := err.(ambiguousModelError); ambiguous {
+			s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, actorKind == "agent")
+			return
+		}
 		if err != nil {
 			fail(w, err)
 			return
 		}
 		if !ok {
-			apiError(w, 400, "model_unlisted", "the model is not one this harness offers; add it under Settings → Harnesses & models")
+			s.writeSpawnModelRefusal(w, r.Context(), launcherID, nil, actorKind == "agent")
 			return
 		}
 		req.Model = model
@@ -1376,19 +1380,14 @@ func (s *Server) listedAdapter(ctx context.Context, req spawnRequest) (bool, err
 	return false, nil
 }
 
-// modelListedByHarness checks that the model is one the harness offers; an empty model means the harness default, which is returned.
+// modelListedByHarness resolves a name against the harness's own list; an empty model means its default.
 // A harness with no models offers nothing to spawn.
 func (s *Server) modelListedByHarness(ctx context.Context, launcherID, model string) (string, bool, error) {
 	models, err := s.Store.HarnessModels(ctx, launcherID)
 	if err != nil {
 		return "", false, err
 	}
-	for _, item := range models {
-		if model == "" && item.Default || model != "" && item.Slug == model {
-			return item.Slug, true, nil
-		}
-	}
-	return "", false, nil
+	return resolveHarnessModel(models, model)
 }
 
 func (s *Server) ensureSpawnDelivery(w http.ResponseWriter, r *http.Request, card store.AgentCard) bool {
@@ -1786,12 +1785,16 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	{
 		model, ok, err := s.checkSpawnModel(r.Context(), targetID, req.Tool, req.Variant, launcherID, req.Model)
+		if _, ambiguous := err.(ambiguousModelError); ambiguous {
+			s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, false)
+			return
+		}
 		if err != nil {
 			fail(w, err)
 			return
 		}
 		if !ok {
-			apiError(w, 400, "model_unlisted", "the model is not one this harness offers; add it under Settings → Harnesses & models")
+			s.writeSpawnModelRefusal(w, r.Context(), launcherID, nil, false)
 			return
 		}
 		req.Model = model

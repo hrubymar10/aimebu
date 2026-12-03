@@ -18,9 +18,15 @@ var errTeamSetupFolder = errors.New("team setup folder unavailable")
 
 func teamSetupError(w http.ResponseWriter, err error) {
 	var refusal *legacyCheckError
+	var ambiguous ambiguousModelError
+	var unlisted unlistedModelError
 	switch {
 	case errors.As(err, &refusal):
 		apiError(w, refusal.status, refusal.code, refusal.msg)
+	case errors.As(err, &ambiguous):
+		apiError(w, 400, "ambiguous_model", ambiguous.Error())
+	case errors.As(err, &unlisted):
+		apiError(w, 400, "model_unlisted", unlisted.Error())
 	case errors.Is(err, store.ErrTeamFlowRev), errors.Is(err, store.ErrStaleRev):
 		apiError(w, 409, "stale_rev", "team flow changed; reload and try again")
 	case errors.Is(err, store.ErrTeamFlowSelection):
@@ -209,6 +215,13 @@ func (s *Server) preflightTeamSetup(r *http.Request, projectID string, input *st
 		if target == nil {
 			continue
 		}
+		if target.ResumeLegacy != "" {
+			if _, _, err := s.checkLegacyStart(r.Context(), projectID, "user", &spawnRequest{
+				Tool: target.Tool, Variant: target.Variant, ResumeLegacy: target.ResumeLegacy, ConfirmV1Idle: target.ConfirmV1Idle,
+			}); err != nil {
+				return err
+			}
+		}
 		choice := spawnRequest{Tool: target.Tool, Variant: target.Variant, LauncherID: target.LauncherID, Model: target.Model}
 		listed, err := s.listedAdapter(r.Context(), choice)
 		if err != nil {
@@ -246,7 +259,15 @@ func (s *Server) preflightTeamSetup(r *http.Request, projectID string, input *st
 			return err
 		}
 		if !ok {
-			return store.ErrTeamSetupInvalid
+			models, err := s.Store.HarnessModels(r.Context(), launcherID)
+			if err != nil {
+				return err
+			}
+			slugs := make([]string, 0, len(models))
+			for _, model := range models {
+				slugs = append(slugs, model.Slug)
+			}
+			return unlistedModelError{slugs}
 		}
 		target.Model, target.LauncherID = model, launcherID
 		resumed := false
