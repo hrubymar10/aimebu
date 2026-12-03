@@ -121,3 +121,38 @@ func TestArchiveSearchExcludesABugChatPlacedInTheSearchedProject(t *testing.T) {
 		t.Fatalf("the owner's bug-chat search misses the report; hits=%+v", ownerHits)
 	}
 }
+
+// An `@name` in the bug-chat search names agents of whatever project they belong to: the agents of a bug chat are not in the agent-chat
+// project, and a mention is stored by id, so resolving the name only inside that project finds nothing.
+func TestArchiveSearchBugChatsResolvesAnAgentNameAcrossProjects(t *testing.T) {
+	f := newDMFixture(t)
+	ctx := context.Background()
+	var result BugReportResult
+	if err := f.s.Tx(ctx, func(tx *Tx) (err error) {
+		result, err = tx.ReportBug(f.lead1.ID, f.lead2.ID, BugReport{Summary: "ping @boss, the scheduler drops Thursday runs", Call: "c", Actual: "a", Expected: "e"})
+		return err
+	}); err != nil || result.DeliveredTo == "" {
+		t.Fatalf("report: %+v %v", result, err)
+	}
+	var room, body string
+	if err := f.s.db.QueryRow(`SELECT room_id,body FROM message WHERE id=?`, result.MessageID).Scan(&room, &body); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.tx.ExecContext(tx.ctx, `UPDATE room SET lifecycle='closed' WHERE id=?`, room)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := f.s.ArchiveSearchBugChats(ctx, f.owner, "@boss", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, hit := range hits {
+		found = found || hit.RoomID == room
+	}
+	if !found {
+		t.Fatalf("searching @boss misses the bug chat that mentions that agent (stored body %q); hits=%+v", body, hits)
+	}
+}

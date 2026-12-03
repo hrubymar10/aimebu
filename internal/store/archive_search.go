@@ -86,7 +86,7 @@ func (s *Store) ArchiveSearchBugChats(ctx context.Context, userID, query string,
 	if limit <= 0 || limit > archiveHitLimit {
 		limit = archiveHitLimit
 	}
-	matchClause, matchArgs, err := archiveMatchPattern(ctx, s.db, AgentDMProjectID, query)
+	matchClause, matchArgs, err := archiveMatchPattern(ctx, s.db, "", query)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,10 @@ func (s *Store) ArchiveSearchBugChats(ctx context.Context, userID, query string,
 // stored body: the query itself, plus, for every `@name` in it, the stored ID
 // form of each not-removed agent of the project with that name and of each
 // member of the project with that login (person mentions are stored as
-// `@usr_<id>` the same way agent mentions are stored as `@agt_<id>`).
+// `@usr_<id>` the same way agent mentions are stored as `@agt_<id>`). An empty
+// projectID resolves a name across every project: the bug-chat search uses it,
+// because the agents of a bug chat belong to their own projects, not to the
+// agent-chat project the chat is filed under.
 func archiveMatchPattern(ctx context.Context, q rowQuerier, projectID, query string) (string, []any, error) {
 	clauses := []string{`m.body LIKE ? ESCAPE '\'`}
 	args := []any{likePattern(query)}
@@ -144,14 +147,23 @@ func archiveMatchPattern(ctx context.Context, q rowQuerier, projectID, query str
 		names = append(names, token)
 	}
 	if len(names) > 0 {
-		lookupArgs := append([]any{projectID}, namesToArgs(names)...)
-		lookupArgs = append(lookupArgs, projectID)
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
+		var lookupArgs []any
+		agentScope, userScope := "", ""
+		if projectID != "" {
+			agentScope, userScope = ` AND a.project_id=?`, ` AND mb.project_id=?`
+			lookupArgs = append(lookupArgs, projectID)
+		}
+		lookupArgs = append(lookupArgs, namesToArgs(names)...)
+		if projectID != "" {
+			lookupArgs = append(lookupArgs, projectID)
+		}
 		lookupArgs = append(lookupArgs, namesToArgs(names)...)
 		rows, err := q.QueryContext(ctx, `SELECT a.id,a.slug FROM agent a
-			WHERE a.project_id=? AND a.revoked_at IS NULL AND lower(a.slug) IN (`+strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")+`)
+			WHERE a.revoked_at IS NULL`+agentScope+` AND lower(a.slug) IN (`+marks+`)
 			UNION
-			SELECT u.id,u.login FROM user u JOIN membership mb ON mb.project_id=? AND mb.user_id=u.id
-			WHERE lower(u.login) IN (`+strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")+`)`,
+			SELECT u.id,u.login FROM user u JOIN membership mb ON mb.user_id=u.id`+userScope+`
+			WHERE lower(u.login) IN (`+marks+`)`,
 			lookupArgs...)
 		if err != nil {
 			return "", nil, err
