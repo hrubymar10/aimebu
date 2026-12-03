@@ -95,6 +95,62 @@ func TestDedupeSessionEnvLeavesOtherFilesAlone(t *testing.T) {
 	}
 }
 
+// An oversized file whose values hold an expanding tilde while the variable it expands against is reassigned is left as it is:
+// the rewrite keeps every name's last value in the order of the last occurrences, so HOME=/tmp/a, X=~/f, HOME=/tmp/b would make
+// the kept X=~/f expand against /tmp/b instead of /tmp/a on resume. With the base assigned once the same file is rewritten.
+func TestDedupeSessionEnvKeepsATildeValueWhoseBaseIsReassigned(t *testing.T) {
+	build := func(homeFirst, homeSecond bool) string {
+		var in strings.Builder
+		if homeFirst {
+			in.WriteString("HOME=/tmp/a\n")
+		}
+		in.WriteString("X=~/f\n")
+		for in.Len() < 200<<10 {
+			in.WriteString("export W=1\n")
+		}
+		if homeSecond {
+			in.WriteString("export HOME=/tmp/b\n")
+		}
+		return in.String()
+	}
+	// HOME reassigned: the file is left as it is, with one notice naming it and its size.
+	config, dir := envFixture(t)
+	reassigned := filepath.Join(dir, "reassigned.sh")
+	content := build(true, true)
+	writeEnv(t, reassigned, content, 0o600)
+	notices := dedupeSessionEnv(config, envSession)
+	if len(notices) != 1 || !strings.Contains(notices[0], reassigned) {
+		t.Fatalf("notices=%v", notices)
+	}
+	if data, _ := os.ReadFile(reassigned); string(data) != content {
+		t.Fatalf("the file was rewritten: %q", data)
+	}
+	// A PATH-like value whose expanding tilde's base is assigned once is rewritten like any other plain assignment.
+	config, dir = envFixture(t)
+	single := filepath.Join(dir, "single.sh")
+	singleContent := build(false, false)
+	writeEnv(t, single, singleContent, 0o600)
+	if got := dedupeSessionEnv(config, envSession); len(got) != 0 {
+		t.Fatalf("notices=%v", got)
+	}
+	data, _ := os.ReadFile(single)
+	if !strings.HasPrefix(string(data), "X=~/f\n") || strings.Count(string(data), "\n") > 3 {
+		t.Fatalf("content=%q", data)
+	}
+	// A quoted tilde is literal, and a file that holds one is rewritten even with HOME reassigned.
+	config, dir = envFixture(t)
+	quoted := filepath.Join(dir, "quoted.sh")
+	quotedContent := "HOME=/tmp/a\nX='~'/f\n" + strings.Repeat("export W=1\n", 100<<10) + "export HOME=/tmp/b\n"
+	writeEnv(t, quoted, quotedContent, 0o600)
+	if got := dedupeSessionEnv(config, envSession); len(got) != 0 {
+		t.Fatalf("notices=%v", got)
+	}
+	data, _ = os.ReadFile(quoted)
+	if !strings.HasPrefix(string(data), "X='~'/f\n") {
+		t.Fatalf("content=%q", data)
+	}
+}
+
 // A launch dedupes before it starts, for a native turn and for the Docker variant (which uses the host's own config dir).
 func TestPrepareDedupesSessionEnv(t *testing.T) {
 	for _, variant := range []string{"native", "docker"} {

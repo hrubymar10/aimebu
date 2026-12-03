@@ -69,14 +69,19 @@ func dedupeSessionEnv(configDir, sessionID string) []string {
 
 // simplified is the file's content with each name once, at its last value and in the order of the last occurrences, or false when a
 // non-empty line is not a plain assignment (see assignment): a value that could depend on an earlier line ($ or backtick outside single
-// quotes), run a command or continue on another line is not plain.
+// quotes), run a command or continue on another line is not plain. A value whose unquoted part holds an expanding tilde is plain only
+// while the variable it expands against (HOME, PWD, OLDPWD) is assigned once: the rewrite keeps every name's last value in the order
+// of the last occurrences, so a base reassigned later would make an earlier tilde value expand against a different home than the
+// original file gave it (docs/adapter.md, "Session-env guard"). Such a file is left as it is.
 func simplified(data []byte) (string, bool) {
 	type entry struct {
 		line   string
+		value  string
 		export bool
 		at     int
 	}
 	entries := map[string]*entry{}
+	counts := map[string]int{}
 	n := 0
 	for _, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSuffix(raw, "\r")
@@ -93,8 +98,14 @@ func simplified(data []byte) (string, bool) {
 			entries[m[2]] = e
 		}
 		e.export = e.export || m[1] != ""
-		e.line, e.at = m[2]+"="+m[3], n
+		e.line, e.value, e.at = m[2]+"="+m[3], m[3], n
 		n++
+		counts[m[2]]++
+	}
+	for _, e := range entries {
+		if base := expandingTildeBase(e.value); base != "" && counts[base] > 1 {
+			return "", false
+		}
 	}
 	ordered := make([]*entry, 0, len(entries))
 	for _, e := range entries {
@@ -149,6 +160,30 @@ func rewriteAssignments(path string, info os.FileInfo) (bool, error) {
 }
 
 var errChanged = errors.New("the file changed while it was being read")
+
+// expandingTildeBase names the variable an expanding tilde in an assignment value expands against: HOME for a leading `~` or
+// `~/` (a quote right after the tilde is its literal rest), PWD for `~+`, OLDPWD for `~-`, and "" when the value holds no
+// expanding tilde at all. A tilde expands only at the front of the value or after a `:` or `=` inside it (a PATH-like list); a
+// tilde inside quotes is literal, and `~name` names a user's home from passwd, which no assignment in the file changes.
+func expandingTildeBase(value string) string {
+	for i := 0; i < len(value); i++ {
+		if value[i] != '~' || (i != 0 && value[i-1] != ':' && value[i-1] != '=') {
+			continue
+		}
+		rest := value[i+1:]
+		switch {
+		case rest == "" || rest[0] == '/' || rest[0] == '\'':
+			return "HOME"
+		case rest[0] == '+':
+			return "PWD"
+		case rest[0] == '-':
+			return "OLDPWD"
+		default:
+			// ~name names a user's home from passwd; another tilde later in the value may still expand.
+		}
+	}
+	return ""
+}
 
 // envNotes holds, per session id, the notices a launch found that the next turn gives the agent; seenNotes keeps one notice per text.
 var (

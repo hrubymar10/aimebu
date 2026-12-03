@@ -292,7 +292,10 @@ less is never touched. A larger file whose every non-empty line is exactly one a
 or `NAME=value`, is rewritten so each name appears once, with its last value, in the order of the last occurrences: sourcing the
 result gives the same environment as the original. A value is plain characters, single-quoted strings and double-quoted strings
 without `$`, backtick or backslash; unquoted whitespace and shell operators (`; & | ( ) < > { } # \`) make the line a command, a
-list or several bindings, and so the whole file not plain. The rewrite is a
+list or several bindings, and so the whole file not plain. A value whose unquoted part holds an expanding tilde (`~`, `~/`, `~+`,
+`~-`) is plain only while the variable it expands against (`HOME`, `PWD`, `OLDPWD`) is assigned once in the file: with the base
+reassigned, the rewrite would make the value expand against a different home than the original gave it, so such a file is left as it is.
+The rewrite is a
 temporary file plus a rename with the old mode, skipped when the file changed after it was read (a line Claude appends between that
 check and the rename is still lost: a small window, before the launch). Any other file over 64 KB is left as it is:
 one log line, and the agent's conversation log and activity get one notice naming the file
