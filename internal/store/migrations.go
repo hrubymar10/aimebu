@@ -2393,6 +2393,13 @@ WHERE kind='task'
 -- before its manager is told once. 0 is not a value: the notice has no off switch, the interval is 1 to 1440 minutes.
 -- The column and the (agent_id, kind) event index its dedupe reads are added in Go after checking table_info /
 -- index_list, so replaying this migration is safe.
+`}, {163, `
+-- The agent card's memory bar divides the context in use by the size the harness compacts at, not by the model's context window:
+-- Claude Code and Codex auto-compact well below a long-context model's window, so the window alone read the bar far from the
+-- next compaction. The compaction threshold the harness's own configuration named travels with the usage report that measured
+-- the context (nil when the configuration names none, or the launch could not read it); the card falls back to the threshold
+-- learned from the agent's last observed compaction, then to the model window, and says which of the three it used.
+-- The column is added by ensureUsageThresholdColumn, so a replayed migration skips it when a database already has it.
 `}} // Attachment paths, machine scope and effort columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
@@ -2764,6 +2771,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 124 {
 			err = ensureUsageTotalColumns(ctx, tx)
+		}
+		if err == nil && m.version == 163 {
+			err = ensureUsageThresholdColumn(ctx, tx)
 		}
 		if err == nil && m.version == roleDefaultBaseMigrationVersion {
 			err = ensureRoleDefaultColumns(ctx, tx)

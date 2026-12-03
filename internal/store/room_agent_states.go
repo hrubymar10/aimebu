@@ -47,7 +47,8 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		CASE WHEN a.observed='in_turn' THEN COALESCE((SELECT CASE WHEN n.wake_reason='reply' AND wm.author_kind='agent' THEN 'reply' ELSE '' END
 			FROM turn t JOIN turn_note tn ON tn.turn_id=t.id JOIN note n ON n.id=tn.note_id JOIN message wm ON wm.id=n.message_id
 			WHERE t.agent_id=a.id AND t.exec IN ('pending','running') ORDER BY t.rowid DESC, n.created_at ASC, n.rowid ASC LIMIT 1),'') ELSE '' END,
-		u.rowid IS NOT NULL,u.tokens_in,u.tokens_out,u.context_used,u.context_window,
+		u.rowid IS NOT NULL,u.tokens_in,u.tokens_out,u.context_used,u.context_window,u.compaction_threshold,
+		COALESCE((SELECT json_extract(e.payload_json,'$.pre_tokens') FROM event e WHERE e.agent_id=a.id AND e.kind='agent_context_compacted' ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1),''),
 		(SELECT SUM(cost_est) FROM usage_record WHERE agent_id=a.id),
 		EXISTS(SELECT 1 FROM usage_record WHERE agent_id=a.id AND cost_est IS NOT NULL AND source='estimated'),
 		rt.id IS NOT NULL,COALESCE(rt.started_at,''),
@@ -85,7 +86,8 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		var hasSwitch, hasHandoff, turnOpen, hasUsage, hasRunning, hasLimit, held, recovery bool
 		var sw AgentSwitch
 		var handoffStatus, handoffSource, handoffBody, handoffDeadline, overallDeadline string
-		var input, output, used, window sql.NullInt64
+		var input, output, used, window, configured sql.NullInt64
+		var learnedRaw sql.NullString
 		var cost sql.NullFloat64
 		var estimated bool
 		var started, lastEvent, detected string
@@ -93,7 +95,7 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.EffortPreference,
 			&hasSwitch, &sw.State, &sw.Tool, &sw.Variant, &sw.Model, &sw.MachineID, &sw.Error,
 			&hasHandoff, &handoffStatus, &handoffSource, &handoffBody, &handoffDeadline, &overallDeadline, &turnOpen, &c.WokenBy,
-			&hasUsage, &input, &output, &used, &window, &cost, &estimated,
+			&hasUsage, &input, &output, &used, &window, &configured, &learnedRaw, &cost, &estimated,
 			&hasRunning, &started, &lastEvent, &hasLimit, &reset, &detected, &held, &recovery,
 			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &st.ViewerRole, &c.FinishedUnseen); err != nil {
 			return RoomAgentStates{}, err
@@ -134,6 +136,14 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 			if cost.Valid {
 				usage.CostSoFar = &cost.Float64
 				usage.CostEstimated = estimated
+			}
+			if hasUsage {
+				if configured.Valid {
+					usage.compactionConfigured = &configured.Int64
+				}
+				// The card's memory bar divides by the first threshold that names one: the harness's configuration, the agent's
+				// last observed compaction, or the model window (resolveCompactionThreshold).
+				resolveCompactionThreshold(usage, measuredTokenCount(learnedRaw.String))
 			}
 			st.Usage = usage
 		}

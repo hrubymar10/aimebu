@@ -154,10 +154,16 @@ export function grantsOf(agent) {
   return { hidden: !grants.length, text: grants.map(grant => `Approved: ${grant.machine_id} · ${grant.path}`).join(' · ') };
 }
 
-// The Memory bar: the share of the context window in use, and the title that spells out the numbers and the cost so far.
+// The Memory bar: the share of the compaction threshold in use, and the title that spells out the numbers, which threshold it is and the cost so far.
+// A harness compacts well below its model's window (Claude Code and Codex name the size they compact at in their own configuration), so the bar
+// divides by the compaction threshold when the card knows one, and says which source it used so the number is not mistaken for the model window.
 export function contextOf(usage) {
   const used = usage?.context_used, window = usage?.context_window;
-  const usedKnown = Number.isFinite(used) && used >= 0, windowKnown = Number.isFinite(window) && window > 0, known = usedKnown && windowKnown;
+  const threshold = usage?.compaction_threshold, source = usage?.compaction_threshold_source;
+  const usedKnown = Number.isFinite(used) && used >= 0, windowKnown = Number.isFinite(window) && window > 0;
+  const thresholdKnown = Number.isFinite(threshold) && threshold > 0, known = usedKnown && (thresholdKnown || windowKnown);
+  const sourceWords = { compaction_threshold: 'compaction threshold', learned: 'learned from the last compaction', model_window: 'model window' };
+  const note = known && sourceWords[source] ? ` (${sourceWords[source]})` : '';
   const number = amount => (Number.isFinite(amount) && amount >= 0 ? new Intl.NumberFormat().format(amount) : '—');
   const cost = Number.isFinite(usage?.cost_so_far) && usage.cost_so_far >= 0 ? `$${usage.cost_so_far.toFixed(usage.cost_so_far > 0 && usage.cost_so_far < 0.01 ? 4 : 2)}` : '—';
   const input = [usage?.tokens_in, usage?.tokens_cache_read, usage?.tokens_cache_write].filter(Number.isFinite);
@@ -166,8 +172,9 @@ export function contextOf(usage) {
   if (Number.isFinite(usage?.tokens_in)) split.push(`${number(usage.tokens_in)} uncached`);
   if (Number.isFinite(usage?.tokens_cache_read)) split.push(`${number(usage.tokens_cache_read)} cache read`);
   if (Number.isFinite(usage?.tokens_cache_write)) split.push(`${number(usage.tokens_cache_write)} cache write`);
-  const title = `Context ${usedKnown ? number(used) : '—'} / ${windowKnown ? number(window) : '—'} tokens · Input ${number(total)}${split.length ? ` (${split.join(', ')})` : ''} · Output ${number(usage?.tokens_out)} · Cost so far ${cost}${usage?.cost_estimated ? ' (includes estimates)' : ''}`;
-  return { known, width: known ? `${Math.min(100, used / window * 100)}%` : '0%', value: known ? `${Math.round(Math.min(100, used / window * 100))}%` : '—', title };
+  const title = `Context ${usedKnown ? number(used) : '—'} / ${thresholdKnown ? number(threshold) : windowKnown ? number(window) : '—'} tokens${note} · Input ${number(total)}${split.length ? ` (${split.join(', ')})` : ''} · Output ${number(usage?.tokens_out)} · Cost so far ${cost}${usage?.cost_estimated ? ' (includes estimates)' : ''}`;
+  const denominator = thresholdKnown ? threshold : windowKnown ? window : 0;
+  return { known, width: known ? `${Math.min(100, used / denominator * 100)}%` : '0%', value: known ? `${Math.round(Math.min(100, used / denominator * 100))}%` : '—', title };
 }
 
 export function liveOf(agent) {

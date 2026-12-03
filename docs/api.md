@@ -814,10 +814,28 @@ codex_minutes, stop_after_hours}` (defaults on, 50, 10, 24), which the owner cha
 off for that harness; the bounds are 0 to 55 minutes for Claude, 0 to 1440 for Codex and 0 to 720 hours; another user gets 403). A `PUT` that carries `codex_warm_enabled` still answers 200 and ignores the field: that setting is gone, and Codex warms within the shared window (a body of only that field is accepted too).
 Listed room agent cards also include optional `latest_usage` with nullable
 `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`,
-`context_used`, `context_window`, and
+`context_used`, `context_window`,
+`compaction_threshold`, `compaction_threshold_source`, and
 `cost_so_far`, and `cost_estimated` when any of that cost used the price list.
 Context values come from the latest reported usage in the agent's current
 generation; cost is the sum of recorded turn costs for the agent.
+`compaction_threshold` is what the memory bar divides the context in use by:
+the size the harness auto-compacts at, not the model's context window (Claude
+Code and Codex compact well below a long-context model's window).
+`compaction_threshold_source` says where it came from, in the order the first
+available one wins: `compaction_threshold` (the harness's own configuration
+named it, read read-only from the agent's own config dir — Claude Code's
+`settings.json` `autoCompactWindow` and its served `.claude.json` window cache,
+Codex's `config.toml` `model_auto_compact_token_limit` — and the harness
+carried it on the latest usage report; a turn whose container's configuration
+the host cannot name — a Docker Claude turn, a Docker Codex turn — reports
+none), `learned` (the pre-compaction context of the agent's last observed
+compaction), or `model_window` (the model's context window, which is not when
+a compaction happens; the tooltip says so). An absent `compaction_threshold`
+names no denominator. Claude Code's own in-process default (which a
+default-only install compacts at) is never persisted, so a default-only
+install shows the model window, labelled as such, until its first observed
+compaction teaches the learned threshold.
 For Claude Code, context used comes from the last assistant message's prompt
 usage in the main thread when present; assistant events from sub-agents are
 ignored. The result's usage can sum several model calls. The web

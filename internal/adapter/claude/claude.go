@@ -209,7 +209,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	input := l.input
 	go func() { _, _ = stdin.Write(input); _ = stdin.Close() }()
-	t := &turn{id: spec.TurnID, cmd: cmd, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, forkOf: forkOf(spec), events: make(chan adapter.Event, 32), done: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), conv: adapter.ConversationFor(spec)}
+	t := &turn{id: spec.TurnID, cmd: cmd, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, forkOf: forkOf(spec), events: make(chan adapter.Event, 32), done: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(l.configDir)}
 	t.flushEnvNotes()
 	go t.run(stdout, stderr)
 	return t, nil
@@ -224,6 +224,7 @@ type launch struct {
 	input     []byte // what a one-turn process reads on standard input
 	sessionAt [2]int // args[sessionAt[0]:sessionAt[1]] say which session to continue: not part of what a warm process is started with
 	agentKey  string // the agent's key as an environment entry: never in an argument list, and only a hash of it in a fingerprint
+	configDir string // the Claude state directory this launch reads its configuration from, when the host can name it
 }
 
 func (l *launch) command(ctx context.Context) *exec.Cmd {
@@ -292,6 +293,8 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 		queueEnvNotes(spec.NativeSessionHandle, dedupeSessionEnv(sessionEnvDir(spec, a.variant() == "docker", env), spec.NativeSessionHandle))
 	}
 	resume := a.resumeOrFresh(spec, env, cwd)
+	// The agent's own configuration dir, read-only, is where its auto-compact window is configured (compaction.go).
+	configDir, _ := hostConfigDir(spec, a.variant() == "docker", env)
 	sessionStart := len(args)
 	if resume {
 		args = append(args, "--resume", spec.NativeSessionHandle)
@@ -379,7 +382,7 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 	env = adapter.CheckoutGuardEnv(spec, env, a.variant() == "docker", command)
 	full := adapter.LauncherArgs(spec, args)
 	shift := len(full) - len(args) // what the launcher puts before the protocol arguments
-	l := &launch{name: command, args: full, env: env, dir: dir, input: input, sessionAt: [2]int{shift + sessionStart, shift + sessionEnd}}
+	l := &launch{name: command, args: full, env: env, dir: dir, input: input, sessionAt: [2]int{shift + sessionStart, shift + sessionEnd}, configDir: configDir}
 	if agentKey != "" {
 		l.agentKey = agentKey
 	}
@@ -422,6 +425,11 @@ type turn struct {
 	// echoMarker is how this turn's own input begins (`{"turn_id":"…"`), set for a turn in a live process: there the CLI repeats each input
 	// line it reads (--replay-user-messages), and only a result that follows that repeat answers this turn (see ignoreResult).
 	echoMarker string
+	// compact is what this turn read of the agent's auto-compact configuration (compaction.go); nil when the config dir could not be
+	// named or read. The result event resolves it by the model its modelUsage names.
+	compact *compactionSources
+	// model is the model the turn was started with: the fallback key when a result's modelUsage names no single model.
+	model string
 	// conv is the turn's conversation log (nil when it has none); see adapter.TurnSpec.ConversationSink.
 	conv *adapter.Conversation
 }
@@ -710,6 +718,11 @@ func (t *turn) handleLine(s *runState, line []byte) {
 		}
 		if windowKnown {
 			usage.ContextWindow = &window
+			// The model window is not the compaction threshold: when the agent's configuration names the window Claude Code
+			// compacts at (compaction.go), the report carries it, and the card divides by it instead.
+			if threshold := t.compact.thresholdFor(cmp.Or(usage.Model, t.model)); threshold != nil {
+				usage.CompactionThreshold = threshold
+			}
 		}
 		if ignore != "" {
 			// The CLI's own query still spent tokens and money in the session: that is reported as a usage event of its own (the store

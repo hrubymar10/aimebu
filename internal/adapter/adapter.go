@@ -148,11 +148,15 @@ const (
 type Usage struct {
 	// TokensIn is uncached input only. Prompt-cache reads and writes are separate
 	// categories; total input is their sum with TokensIn when reported.
-	TokensIn      *int64   `json:"tokens_in,omitempty"`
-	TokensOut     *int64   `json:"tokens_out,omitempty"`
-	ContextUsed   *int64   `json:"context_used,omitempty"`
-	ContextWindow *int64   `json:"context_window,omitempty"`
-	CostEstimate  *float64 `json:"cost_estimate,omitempty"`
+	TokensIn      *int64 `json:"tokens_in,omitempty"`
+	TokensOut     *int64 `json:"tokens_out,omitempty"`
+	ContextUsed   *int64 `json:"context_used,omitempty"`
+	ContextWindow *int64 `json:"context_window,omitempty"`
+	// CompactionThreshold is the context size the harness compacts at, read from the harness's own configuration when it names
+	// one (nil when it does not, or the launch's config cannot be read): the context window is not the threshold, and a harness
+	// that compacts well below its window (Claude Code, Codex) would otherwise be shown far from its next compaction.
+	CompactionThreshold *int64   `json:"compaction_threshold,omitempty"`
+	CostEstimate        *float64 `json:"cost_estimate,omitempty"`
 	// CostSource is "estimated" when the price list, rather than the harness,
 	// supplied CostEstimate. An empty value means a harness-reported cost.
 	CostSource string `json:"cost_source,omitempty"`

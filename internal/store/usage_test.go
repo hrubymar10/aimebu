@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goccy/go-json"
 )
@@ -163,5 +164,91 @@ func TestAgentUsageSkipsPartialRecords(t *testing.T) {
 	usage, err := s.AgentUsage(ctx, f.agent.ID)
 	if err != nil || usage == nil || usage.ContextUsed == nil || *usage.ContextUsed != 5000 || usage.TokensIn == nil || *usage.TokensIn != 10 {
 		t.Fatalf("the card must show the last complete report: %+v %v", usage, err)
+	}
+}
+
+// The memory bar divides by the first compaction threshold that names one: the one the harness's configuration carried on the
+// latest usage report, else the pre-compaction context of the agent's last measured compaction, else the model window.
+func TestAgentUsageCompactionThresholdSources(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	record := func(sourceID string, usage map[string]any) {
+		t.Helper()
+		frame, _ := json.Marshal(map[string]any{"type": "usage", "usage": usage})
+		if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, sourceID, "usage", "", frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compact := func(sourceID string, pre, post int64) {
+		t.Helper()
+		frame, _ := json.Marshal(map[string]any{"type": "compaction", "compaction": map[string]any{"pre_tokens": pre, "post_tokens": post}})
+		if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, sourceID, "compaction", "", frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No threshold anywhere yet: the model window is the last fallback, and the card says so.
+	record("thr-usage-1", map[string]any{"context_used": 150000, "context_window": 1000000})
+	usage, err := s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 1000000 || usage.CompactionThresholdSource != "model_window" {
+		t.Fatalf("the model window is the last fallback: %+v err=%v", usage, err)
+	}
+	// A measured compaction is the learned threshold while the configuration names none.
+	compact("thr-compact-1", 400000, 40000)
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("the last measured compaction is the learned threshold: %+v err=%v (threshold=%d)", usage, err, *usage.CompactionThreshold)
+	}
+	// The threshold the harness's configuration named travels with the latest usage report and wins over the learned one.
+	record("thr-usage-2", map[string]any{"context_used": 390000, "context_window": 1000000, "compaction_threshold": 400000})
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "compaction_threshold" {
+		t.Fatalf("the configured threshold wins: %+v err=%v", usage, err)
+	}
+	// A newer report without one, and a newest compaction whose counts were never measured, fall back to the window again.
+	compact("thr-compact-2", 0, 0)
+	record("thr-usage-3", map[string]any{"context_used": 395000, "context_window": 1000000})
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 1000000 || usage.CompactionThresholdSource != "model_window" {
+		t.Fatalf("an unmeasured compaction learns nothing: %+v err=%v", usage, err)
+	}
+	// The room's agent list carries the same resolution as the single-agent read.
+	if err := s.AddMember(ctx, f.room.ID, "agent", f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	states, err := s.AgentRoomStates(ctx, f.room.ID, "someone", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range states.Agents {
+		if state.Card.ID != f.agent.ID {
+			continue
+		}
+		if state.Usage == nil || state.Usage.CompactionThreshold == nil || *state.Usage.CompactionThreshold != 1000000 || state.Usage.CompactionThresholdSource != "model_window" {
+			t.Fatalf("the room list resolves the threshold like the single read: %+v", state.Usage)
+		}
+	}
+}
+
+// measuredTokenCount reads back what the compaction notice was written with.
+func TestMeasuredTokenCountReadsBack(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]int64{"900": 900, "180k": 180000, "9.1k": 9100} {
+		got := measuredTokenCount(text)
+		if want == 0 {
+			if got != nil {
+				t.Fatalf("measuredTokenCount(%q)=%v, want none", text, *got)
+			}
+			continue
+		}
+		if got == nil || *got != want {
+			t.Fatalf("measuredTokenCount(%q)=%v, want %d", text, got, want)
+		}
+	}
+	for _, text := range []string{"", "—", "abc", "0", "-4", "4k2", "1,200k"} {
+		if got := measuredTokenCount(text); got != nil {
+			t.Fatalf("measuredTokenCount(%q)=%v, want none", text, *got)
+		}
 	}
 }

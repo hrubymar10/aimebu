@@ -55,6 +55,8 @@ type codexWarmTurn struct {
 	total               codexTokenUsage
 	resumedBaseline     codexTokenUsage
 	conv                *adapter.Conversation // the turn's conversation log, nil when it has none
+	// autoCompact is the context size Codex auto-compacts at, from the person's config.toml (compaction.go); nil when it names none.
+	autoCompact *int64
 }
 
 // ProcessIdentity is the warm session's process, which this turn runs in. The process leads its own group (Setpgid, in the warm launch), so
@@ -86,7 +88,7 @@ func (w *codexWarmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 		return nil, fmt.Errorf("Codex warm thread differs from the requested session")
 	}
 	t := &codexWarmTurn{id: spec.TurnID, model: spec.Agent.Model, warm: w, firstResumed: w.threadID == "" && spec.NativeSessionStarted,
-		events: make(chan adapter.Event, 128), done: make(chan struct{}), conv: adapter.ConversationFor(spec)}
+		events: make(chan adapter.Event, 128), done: make(chan struct{}), conv: adapter.ConversationFor(spec), autoCompact: w.autoCompactLimit()}
 	w.cur = t
 	threadID := w.threadID
 	w.mu.Unlock()
@@ -362,5 +364,7 @@ func (t *codexWarmTurn) reportUsage() {
 	if cost := pricing.Estimate(t.model, &fresh, &output, &cached, written); cost != nil {
 		usage.CostEstimate, usage.CostSource = cost, "estimated"
 	}
+	// The person's config.toml names the context Codex auto-compacts at (compaction.go); the card divides the bar by it.
+	usage.CompactionThreshold = t.autoCompact
 	t.emit(adapter.Event{Kind: adapter.EventUsage, Usage: usage})
 }

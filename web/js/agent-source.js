@@ -11,7 +11,7 @@ export class MockAgentSource {
     if (this.seed && !this.seeded) {
       this.seeded = true;
       this.agents.set('agt_mock_worker', { id: 'agt_mock_worker', room_id: roomID, name: 'Ada', slug: 'ada', role: 'worker', role_key: 'worker', tool: 'codex', model: 'fake-model', desired: 'active', observed: 'in_turn', activity: 'tool inspect', activity_at: new Date(Date.now() - 12000).toISOString(), recovery_block: false, health_flags: [{ code: 'stuck' }],
-        latest_usage: { tokens_in: 5000, tokens_out: 1200, context_used: 150000, context_window: 200000, cost_so_far: 0.35 } });
+        latest_usage: { tokens_in: 5000, tokens_out: 1200, context_used: 150000, context_window: 200000, compaction_threshold: 160000, compaction_threshold_source: 'compaction_threshold', cost_so_far: 0.35 } });
       this.agents.set('agt_mock_reviewer', { id: 'agt_mock_reviewer', room_id: roomID, name: 'Bert', slug: 'bert', role: 'reviewer', role_key: 'reviewer', tool: 'fake', model: 'fake-model', desired: 'active', observed: 'idle', activity: 'Waiting', recovery_block: true, recovery_inbox_id: 'mock_approval', health_flags: [{ code: 'recovery_waiting' }, ...(new URLSearchParams(location.search).has('mock_held') ? [{ code: 'held_answer' }] : [])], last_exit_evidence: 'Process exited with code 17.\nCheckout is not mounted.' });
     }
     return [...this.agents.values()].filter(agent => agent.room_id === roomID).map(agent => ({ ...agent }));

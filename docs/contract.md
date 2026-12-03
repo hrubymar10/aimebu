@@ -1067,7 +1067,7 @@ Inbox, usage, events, settings
   open agent asks with a later qualifying room message.
 - **usage_record**(id, source_event_id UNIQUE, turn_id, agent_id, room_id,
   project_id, tokens_in?, tokens_out?, tokens_cache_read?, tokens_cache_write?,
-  context_used?, context_window?, cost_est?, cost_total?, tokens_in_total?,
+  context_used?, context_window?, compaction_threshold?, cost_est?, cost_total?, tokens_in_total?,
   tokens_out_total?, tokens_cache_read_total?, tokens_cache_write_total?,
   model?, partial,
   source[measured|estimated|unavailable], created_at) — `cost_est` is what one
@@ -1100,6 +1100,15 @@ Inbox, usage, events, settings
   reported by a harness has `source=measured` (a report the store cannot turn
   into the turn's own spend is marked `estimated` too). `model` is the one the harness
   named, else the agent's.
+  `compaction_threshold?` is the context size the harness auto-compacts at, as the
+  harness's own configuration named it when the turn ran and carried it on the usage
+  report (nil when its configuration names none, or the launch could not read it).
+  The agent card's memory bar divides `context_used` by the first threshold that
+  names one — this column, else the pre-compaction context of the agent's last
+  observed compaction event (`learned`), else `context_window` (`model_window`) —
+  and says which of the three it used: a harness that compacts well below its
+  model's window (Claude Code, Codex) would otherwise read far from its next
+  compaction.
   Indexed by
   (agent_id, created_at), (room_id, created_at), (project_id, created_at) and (turn_id) (migration 75),
   with turn(room_id, started_at) and room(project_id), so the limit checks, the
@@ -2521,7 +2530,7 @@ CLI takes that same lock before opening the database to snapshot it.
 - M→S `ack{v, agent_id, generation, ref, level[persisted|accepted]}`
 - M→S `activity{…, turn_id, source_event_id, kind, summary}`,
   `usage{…, source_event_id, tokens_in?, tokens_out?, tokens_cache_read?,
-  tokens_cache_write?, context_used?, context_window?, cost_est?,
+  tokens_cache_write?, context_used?, context_window?, compaction_threshold?, cost_est?,
   cost_source?, cost_cumulative?, tokens_cumulative?, model?, partial?,
   background?}`,
   `compaction{…,
@@ -2533,6 +2542,19 @@ CLI takes that same lock before opening the database to snapshot it.
   a background task, which can come before the CLI reads the turn's input, or
   the partial spend of a turn that ended before the CLI read its input): it is
   recorded like any usage but does not confirm the turn's context delivery.
+  `compaction_threshold?` is the context size the harness auto-compacts at, read
+  read-only from the harness's own configuration for the turn (Claude Code's
+  per-model `/autocompact` window — `settings.json`'s `modelSettings.<model>.autoCompactWindow`,
+  else its top-level `autoCompactWindow`, else the served window cache in `.claude.json`;
+  Codex's `config.toml` `model_auto_compact_token_limit`, native turns only). A turn
+  whose container's configuration the host cannot name reports no threshold: a Docker
+  Claude turn's config dir has no host path map, and a Docker Codex turn ignores the
+  person's config (`--ignore-user-config`). An omitted value names no threshold — Claude
+  Code's own in-process default (which a default-only install compacts at) is never
+  persisted, so a default-only install reports none until its first observed compaction
+  teaches the learned fallback — and the card then falls back to the threshold learned
+  from the agent's last observed compaction, then to the model window, labelling which
+  source it used.
 - M→S `answer{v, agent_id, generation, turn_id, answer_rev, digest,
   candidate}`. `candidate` is the raw final-answer string, including malformed
   output or an empty string. The digest covers its exact UTF-8 bytes. The

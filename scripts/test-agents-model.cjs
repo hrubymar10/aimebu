@@ -122,6 +122,18 @@ assert.equal(usage.title, 'Context 150,000 / 200,000 tokens · Input 5,000 (5,00
 assert.match(m.contextOf({ tokens_in: 12, tokens_cache_read: 90, tokens_cache_write: 4 }).title, /Input 106 \(12 uncached, 90 cache read, 4 cache write\)/);
 assert.equal(m.contextOf({ context_used: 300, context_window: 200 }).width, '100%', 'the bar never passes its end');
 assert.match(m.contextOf({ cost_so_far: 0.004 }).title, /\$0\.0040/);
+// A harness compacts below its model's window, so the bar divides by the compaction threshold when the card knows one, and says
+// which source named it: the harness's configuration, the agent's last observed compaction, or the model window.
+const threshold = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000, compaction_threshold_source: 'compaction_threshold' }));
+assert.deepEqual([threshold.width, threshold.value], ['95%', '95%']);
+assert.equal(threshold.title, 'Context 380,000 / 400,000 tokens (compaction threshold) · Input — · Output — · Cost so far —');
+const learned = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000, compaction_threshold_source: 'learned' }));
+assert.match(learned.title, /Context 380,000 \/ 400,000 tokens \(learned from the last compaction\)/);
+const modelWindow = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold_source: 'model_window' }));
+assert.deepEqual([modelWindow.width, modelWindow.value], ['38%', '38%']);
+assert.match(modelWindow.title, /Context 380,000 \/ 1,000,000 tokens \(model window\)/);
+assert.doesNotMatch(m.contextOf({ context_used: 150000, context_window: 200000 }).title, /\(/, 'a card without a source says nothing new');
+assert.deepEqual(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000 }).width, '95%', 'the threshold is the denominator even when the source is missing (an older card)');
 assert.deepEqual(plain(m.liveOf({ observed: 'in_turn', activity: 'tool inspect', activity_at: at })), { at, label: 'tool' });
 assert.deepEqual(plain(m.liveOf({ observed: 'idle', activity_at: at })), { at: '', label: 'working' });
 
