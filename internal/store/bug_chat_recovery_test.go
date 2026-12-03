@@ -184,6 +184,69 @@ func TestBugChatRecoveryInboxVisibility(t *testing.T) {
 			t.Errorf("%s sees the bug-chat recovery=%v, want %v", person.name, found, want)
 		}
 	}
+	// The owner decides the bug-chat recovery (decideRecoveryActor admits the instance owner alone), so its card must say so: the web
+	// renders a card without can_decide read-only and asks for a project owner or operator.
+	items, err := f.s.InboxForUser(ctx, f.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.ID == itemID && !item.CanDecide {
+			t.Errorf("the bug-chat recovery reaches the instance owner with can_decide=false, want true")
+		}
+	}
+	// The owner's own membership row in the reporter's project — a viewer's, the role that decides least — must not drop the item: the
+	// unjoined-owner branch is the bug chat's, and the owner reads the chat whatever memberships it holds. Carol, a viewer of the same
+	// project who is not the owner, must still see nothing.
+	if _, err := f.s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?, 'viewer'),(?,?, 'viewer')`, f.p1.ID, f.owner, f.p1.ID, f.carol); err != nil {
+		t.Fatal(err)
+	}
+	var result2 BugReportResult
+	if err := f.s.Tx(ctx, func(tx *Tx) (err error) {
+		result2, err = tx.ReportBug(f.lead1.ID, f.lead2.ID, BugReport{Summary: "s2", Call: "c", Actual: "a", Expected: "e"})
+		return err
+	}); err != nil || result2.DeliveredTo == "" {
+		t.Fatalf("second report: %+v %v", result2, err)
+	}
+	var room2 string
+	if err := f.s.db.QueryRow(`SELECT room_id FROM message WHERE id=?`, result2.MessageID).Scan(&room2); err != nil {
+		t.Fatal(err)
+	}
+	turn2, err := f.s.RecordTurn(ctx, Turn{AgentID: f.lead1.ID, SessionID: session, Generation: 0, RoomID: room2, Attempt: 2, Mode: "normal", Exec: "lost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Tx(ctx, func(tx *Tx) error { return tx.ensureRecoveryItem(turn2.ID, "lost") }); err != nil {
+		t.Fatal(err)
+	}
+	var item2 string
+	if err := f.s.db.QueryRow(`SELECT id FROM inbox_item WHERE turn_id=? AND kind='recovery'`, turn2.ID).Scan(&item2); err != nil {
+		t.Fatal(err)
+	}
+	items, err = f.s.InboxForUser(ctx, f.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found2, decided := false, false
+	for _, item := range items {
+		if item.ID == item2 {
+			found2, decided = true, item.CanDecide
+		}
+	}
+	if !found2 || !decided {
+		t.Errorf("the owner with a viewer membership in the reporter's project: sees the bug-chat recovery=%v can_decide=%v, want true true", found2, decided)
+	}
+	for _, person := range []struct{ name, id string }{{"a p1 viewer who is not the owner", f.carol}, {"owner of the reporter's project", f.alice}} {
+		items, err := f.s.InboxForUser(ctx, person.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.ID == item2 {
+				t.Errorf("%s sees the bug-chat recovery, want nothing", person.name)
+			}
+		}
+	}
 }
 
 // A NON-lead worker whose failed turn lands in a bug chat is routed to nobody: workerRecoveryLead must not hand the item to a manager of the
