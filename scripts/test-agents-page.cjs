@@ -131,11 +131,18 @@ async function main() {
   // The bar row draws on an expanded card only (components-app.css: .agent-card .agent-context { display: none }), so the card is opened first.
   {
     const page = await mount();
-    await show(page, 'r1', [agent('a1', 'ada', { observed: 'in_turn', latest_usage: { context_used: 380, context_window: 1000, compaction_threshold: 400, compaction_threshold_source: 'compaction_threshold' } })]);
+    await show(page, 'r1', [
+      agent('a1', 'ada', { observed: 'in_turn', latest_usage: { context_used: 380, context_window: 1000, compaction_threshold: 400, compaction_threshold_source: 'compaction_threshold' } }),
+      agent('a2', 'bert', { observed: 'in_turn', latest_usage: { context_used: 38, context_window: 100, compaction_threshold_source: 'model_window' } }),
+    ]);
     await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
     await settle(page);
     assert.equal(await page.$eval('[data-agent-id=a1] .agent-context', node => node.title), 'Context 380 / 400 tokens (compaction threshold) · Input — · Output — · Cost so far —', 'the tooltip names the compaction threshold');
     assert.equal(await page.$eval('[data-agent-id=a1] .agent-context-fill', node => Math.round(node.getBoundingClientRect().width / node.parentElement.getBoundingClientRect().width * 100)), 95, 'the bar divides by the compaction threshold');
+    await page.$eval('#agent-profile-close', node => node.click()); await settle(page);
+    await page.$eval('[data-agent-id=a2] .agent-expand', node => node.click());
+    await settle(page);
+    assert.equal(await page.$eval('[data-agent-id=a2] .agent-context', node => node.title), 'Context 38 / 100 tokens (compaction point not known yet) · Input — · Output — · Cost so far —', 'a default-only install says the compaction point is not known yet, not that the window is it');
     await page.close();
   }
 

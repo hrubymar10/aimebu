@@ -118,21 +118,23 @@ assert.equal(m.grantsOf({}).hidden, true);
 assert.deepEqual(plain(m.contextOf(undefined)), { known: false, width: '0%', value: '—', title: 'Context — / — tokens · Input — · Output — · Cost so far —' });
 const usage = plain(m.contextOf({ tokens_in: 5000, tokens_out: 1200, context_used: 150000, context_window: 200000, cost_so_far: 0.35, cost_estimated: true }));
 assert.deepEqual([usage.known, usage.width, usage.value], [true, '75%', '75%']);
-assert.equal(usage.title, 'Context 150,000 / 200,000 tokens · Input 5,000 (5,000 uncached) · Output 1,200 · Cost so far $0.35 (includes estimates)');
+assert.equal(usage.title, 'Context 150,000 / 200,000 tokens (compaction point not known yet) · Input 5,000 (5,000 uncached) · Output 1,200 · Cost so far $0.35 (includes estimates)', 'a window-only bar says the compaction point is not known yet, whatever card supplied it');
 assert.match(m.contextOf({ tokens_in: 12, tokens_cache_read: 90, tokens_cache_write: 4 }).title, /Input 106 \(12 uncached, 90 cache read, 4 cache write\)/);
 assert.equal(m.contextOf({ context_used: 300, context_window: 200 }).width, '100%', 'the bar never passes its end');
 assert.match(m.contextOf({ cost_so_far: 0.004 }).title, /\$0\.0040/);
 // A harness compacts below its model's window, so the bar divides by the compaction threshold when the card knows one, and says
-// which source named it: the harness's configuration, the agent's last observed compaction, or the model window.
+// which source named it: the harness's configuration, the most recent compaction of the same harness and model in the project,
+// or — labelled honestly, since a default-only install's window is not where the harness compacts — "compaction point not known yet".
 const threshold = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000, compaction_threshold_source: 'compaction_threshold' }));
 assert.deepEqual([threshold.width, threshold.value], ['95%', '95%']);
 assert.equal(threshold.title, 'Context 380,000 / 400,000 tokens (compaction threshold) · Input — · Output — · Cost so far —');
 const learned = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000, compaction_threshold_source: 'learned' }));
-assert.match(learned.title, /Context 380,000 \/ 400,000 tokens \(learned from the last compaction\)/);
+assert.match(learned.title, /Context 380,000 \/ 400,000 tokens \(learned from the last compaction on this model\)/);
 const modelWindow = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold_source: 'model_window' }));
 assert.deepEqual([modelWindow.width, modelWindow.value], ['38%', '38%']);
-assert.match(modelWindow.title, /Context 380,000 \/ 1,000,000 tokens \(model window\)/);
-assert.doesNotMatch(m.contextOf({ context_used: 150000, context_window: 200000 }).title, /\(/, 'a card without a source says nothing new');
+assert.match(modelWindow.title, /Context 380,000 \/ 1,000,000 tokens \(compaction point not known yet\)/);
+assert.doesNotMatch(modelWindow.title, /model window/, 'the fallback never implies the model window is the compaction point');
+assert.doesNotMatch(m.contextOf({ context_used: 150000, context_window: 200000, compaction_threshold: 400000 }).title, /\(/, 'a threshold without a named source divides quietly (an older card)');
 assert.deepEqual(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000 }).width, '95%', 'the threshold is the denominator even when the source is missing (an older card)');
 assert.deepEqual(plain(m.liveOf({ observed: 'in_turn', activity: 'tool inspect', activity_at: at })), { at, label: 'tool' });
 assert.deepEqual(plain(m.liveOf({ observed: 'idle', activity_at: at })), { at: '', label: 'working' });

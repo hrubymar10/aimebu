@@ -829,13 +829,19 @@ named it, read read-only from the agent's own config dir — Claude Code's
 Codex's `config.toml` `model_auto_compact_token_limit` — and the harness
 carried it on the latest usage report; a turn whose container's configuration
 the host cannot name — a Docker Claude turn, a Docker Codex turn — reports
-none), `learned` (the pre-compaction context of the agent's last observed
-compaction), or `model_window` (the model's context window, which is not when
-a compaction happens; the tooltip says so). An absent `compaction_threshold`
+none), `learned` (the pre-compaction context of the most recent compaction
+observed for the same harness and model from any agent in the project —
+Claude Code computes its default in-process and does not report it, so one
+agent's observed compaction is what teaches every card on that model), or
+`model_window` (the model's context window, which is not when a compaction
+happens; the tooltip says "compaction point not known yet" rather than
+implying the window is the compaction point). An absent `compaction_threshold`
 names no denominator. Claude Code's own in-process default (which a
-default-only install compacts at) is never persisted, so a default-only
-install shows the model window, labelled as such, until its first observed
-compaction teaches the learned threshold.
+default-only install compacts at) is never persisted and is not reported in
+any stream-json event aimebu reads, so a default-only install shows the model
+window with the "compaction point not known yet" label until the first
+observed compaction on its harness and model teaches the learned threshold —
+which then fixes every card on that model in the project at once.
 For Claude Code, context used comes from the last assistant message's prompt
 usage in the main thread when present; assistant events from sub-agents are
 ignored. The result's usage can sum several model calls. The web

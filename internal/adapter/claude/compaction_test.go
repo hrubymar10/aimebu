@@ -105,7 +105,9 @@ func TestADockerTurnReportsNoThreshold(t *testing.T) {
 // settings.json window the usage carries no threshold. The card then divides by the model window and labels it "model window"
 // until the agent's first observed compaction teaches the learned threshold (the store's TestAgentUsageCompactionThresholdSources
 // covers that order; the web model test covers the label). No default is hard-coded here: the adapter reports only what a
-// configuration file actually names.
+// configuration file actually names. This relies on Claude Code not persisting its in-process default: if a newer CLI starts
+// writing the served cache for a default-only install, the behaviour correctly becomes that served value, and "default-only"
+// then means the value the CLI serves rather than none.
 func TestADefaultOnlyInstallNamesNoThreshold(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("script fixture")

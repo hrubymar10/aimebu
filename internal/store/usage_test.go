@@ -168,7 +168,8 @@ func TestAgentUsageSkipsPartialRecords(t *testing.T) {
 }
 
 // The memory bar divides by the first compaction threshold that names one: the one the harness's configuration carried on the
-// latest usage report, else the pre-compaction context of the agent's last measured compaction, else the model window.
+// latest usage report, else the pre-compaction context of the most recent compaction of the agent's harness and model from
+// any agent in the project, else the model window.
 func TestAgentUsageCompactionThresholdSources(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})
@@ -194,7 +195,8 @@ func TestAgentUsageCompactionThresholdSources(t *testing.T) {
 	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 1000000 || usage.CompactionThresholdSource != "model_window" {
 		t.Fatalf("the model window is the last fallback: %+v err=%v", usage, err)
 	}
-	// A measured compaction is the learned threshold while the configuration names none.
+	// A measured compaction is the learned threshold while the configuration names none (learning looks across all agents'
+	// measured compactions on the harness and model; TestAgentUsageLearnsAcrossAgentsOnTheModel covers the cross-agent read).
 	compact("thr-compact-1", 400000, 40000)
 	usage, err = s.AgentUsage(ctx, f.agent.ID)
 	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "learned" {
@@ -206,7 +208,8 @@ func TestAgentUsageCompactionThresholdSources(t *testing.T) {
 	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "compaction_threshold" {
 		t.Fatalf("the configured threshold wins: %+v err=%v", usage, err)
 	}
-	// A newer report without one, and a newest compaction whose counts were never measured, fall back to the window again.
+	// A newer report without one, and a newest compaction whose counts were never measured (its "—" pre-count is
+	// not a learned value, measuredTokenCount), fall back to the window again: only a MEASURED compaction teaches.
 	compact("thr-compact-2", 0, 0)
 	record("thr-usage-3", map[string]any{"context_used": 395000, "context_window": 1000000})
 	usage, err = s.AgentUsage(ctx, f.agent.ID)
@@ -228,6 +231,66 @@ func TestAgentUsageCompactionThresholdSources(t *testing.T) {
 		if state.Usage == nil || state.Usage.CompactionThreshold == nil || *state.Usage.CompactionThreshold != 1000000 || state.Usage.CompactionThresholdSource != "model_window" {
 			t.Fatalf("the room list resolves the threshold like the single read: %+v", state.Usage)
 		}
+	}
+}
+
+// Learning is per harness and model, not per agent: the most recent compaction of the same harness and model from any agent
+// in the project is every such agent's learned threshold, so on a default-only install the first observed compaction fixes
+// every card on that model at once. A different model does not learn from it.
+func TestAgentUsageLearnsAcrossAgentsOnTheModel(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	compact := func(sourceID string, pre, post int64) {
+		t.Helper()
+		frame, _ := json.Marshal(map[string]any{"type": "compaction", "compaction": map[string]any{"pre_tokens": pre, "post_tokens": post}})
+		if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, sourceID, "compaction", "", frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compact("x-compact-1", 400000, 40000)
+	selfFrame, _ := json.Marshal(map[string]any{"type": "usage", "usage": map[string]any{"context_used": 390000, "context_window": 1000000}})
+	if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, "x-usage-self", "usage", "", selfFrame); err != nil {
+		t.Fatal(err)
+	}
+	sibling := func(slug, model string) string {
+		t.Helper()
+		agent, err := s.CreateAgent(ctx, Agent{Slug: slug, ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex",
+			Variant: "native", Model: model, Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash", CreatedBy: "usr_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := "ses-" + slug
+		if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,0,'fresh_with_history','now')`, session, agent.ID); err != nil {
+			t.Fatal(err)
+		}
+		turn, err := s.RecordTurn(ctx, Turn{AgentID: agent.ID, SessionID: session, Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, _ := json.Marshal(map[string]any{"type": "usage", "usage": map[string]any{"context_used": 380000, "context_window": 1000000}})
+		if err := s.RecordTurnEvent(ctx, turn.ID, agent.ID, "x-usage-"+slug, "usage", "", frame); err != nil {
+			t.Fatal(err)
+		}
+		return agent.ID
+	}
+	// The same harness and model on another agent learns the first agent's compaction.
+	same := sibling("worker2", "test")
+	usage, err := s.AgentUsage(ctx, same)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("a second agent on the model learns the first one's compaction: %+v err=%v", usage, err)
+	}
+	// A different model does not: it falls back to its own model window.
+	other := sibling("worker3", "gpt-6-other")
+	usage, err = s.AgentUsage(ctx, other)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 1000000 || usage.CompactionThresholdSource != "model_window" {
+		t.Fatalf("another model does not learn it: %+v err=%v", usage, err)
+	}
+	// And the first agent still reads the same learned value.
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("the compacting agent keeps its learned threshold: %+v err=%v", usage, err)
 	}
 }
 

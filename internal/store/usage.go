@@ -43,16 +43,21 @@ const latestUsageSQL = `SELECT u.tokens_in,u.tokens_out,u.tokens_cache_read,u.to
 // agentCostSQL is the agent's cost over its lifetime.
 const agentCostSQL = `SELECT SUM(cost_est) FROM usage_record WHERE agent_id=?`
 
-// learnedCompactionSQL reads the pre-compaction context of the agent's last observed compaction (the store records one event
-// per compaction; its payload names the tokens the context held before it, formatted as the notice shows them). That size is
-// the threshold the harness was approaching when it compacted: the learned fallback of the memory bar. No row, or one whose
-// pre-count was never measured, learns nothing.
-const learnedCompactionSQL = `SELECT json_extract(e.payload_json,'$.pre_tokens') FROM event e
-	WHERE e.agent_id=? AND e.kind='agent_context_compacted'
+// learnedCompactionSQL reads the pre-compaction context of the most recent compaction observed for the agent's harness
+// and model from any agent of the project (the store records one event per compaction; its payload names the tokens the
+// context held before it, formatted as the notice shows them). A harness compacts by harness and model, not per agent, so
+// one agent's compaction teaches every card on that harness and model: on a default-only install, where the configuration
+// names no threshold, the first observed compaction fixes every card at once. The model comes from the agent row (the
+// configured model), so an agent switched to another model learns from the new model's compactions; a compaction observed
+// under the old model is not re-attributed. No row, or one whose pre-count was never measured, learns nothing. Driven
+// from agent (the project's agents are few) into event's (agent_id, created_at) index, so no event scan.
+const learnedCompactionSQL = `SELECT json_extract(e.payload_json,'$.pre_tokens') FROM agent a JOIN event e ON e.agent_id=a.id AND e.kind='agent_context_compacted'
+	WHERE a.project_id=? AND a.tool=? AND a.model=?
 	ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1`
 
 // resolveCompactionThreshold fills the card's compaction threshold from the first source that names one: the threshold the
-// latest usage record carries (the harness's configuration), else the agent's last observed compaction, else the model window.
+// latest usage record carries (the harness's configuration), else the most recent compaction of the agent's harness and
+// model in the project, else the model window.
 func resolveCompactionThreshold(usage *AgentUsage, learned *int64) {
 	usage.CompactionThreshold, usage.CompactionThresholdSource = nil, ""
 	switch {
@@ -65,9 +70,15 @@ func resolveCompactionThreshold(usage *AgentUsage, learned *int64) {
 	}
 }
 
+// agentLearnedCompaction reads the learned threshold for an agent: its project, harness and model name the compactions to
+// learn from (learnedCompactionSQL).
 func (s *Store) agentLearnedCompaction(ctx context.Context, agentID string) (*int64, error) {
+	var projectID, tool, model string
+	if err := s.db.QueryRowContext(ctx, `SELECT project_id,tool,COALESCE(model,'') FROM agent WHERE id=?`, agentID).Scan(&projectID, &tool, &model); err != nil {
+		return nil, err
+	}
 	var learned sql.NullString
-	err := s.db.QueryRowContext(ctx, learnedCompactionSQL, agentID).Scan(&learned)
+	err := s.db.QueryRowContext(ctx, learnedCompactionSQL, projectID, tool, model).Scan(&learned)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, err
 	}

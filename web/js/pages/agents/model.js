@@ -157,13 +157,15 @@ export function grantsOf(agent) {
 // The Memory bar: the share of the compaction threshold in use, and the title that spells out the numbers, which threshold it is and the cost so far.
 // A harness compacts well below its model's window (Claude Code and Codex name the size they compact at in their own configuration), so the bar
 // divides by the compaction threshold when the card knows one, and says which source it used so the number is not mistaken for the model window.
+// When only the model window is known (a default-only install whose first compaction has not been observed yet), the bar says the compaction
+// point is not known yet instead of implying the window is where the harness compacts.
 export function contextOf(usage) {
   const used = usage?.context_used, window = usage?.context_window;
   const threshold = usage?.compaction_threshold, source = usage?.compaction_threshold_source;
   const usedKnown = Number.isFinite(used) && used >= 0, windowKnown = Number.isFinite(window) && window > 0;
   const thresholdKnown = Number.isFinite(threshold) && threshold > 0, known = usedKnown && (thresholdKnown || windowKnown);
-  const sourceWords = { compaction_threshold: 'compaction threshold', learned: 'learned from the last compaction', model_window: 'model window' };
-  const note = known && sourceWords[source] ? ` (${sourceWords[source]})` : '';
+  const sourceWords = { compaction_threshold: 'compaction threshold', learned: 'learned from the last compaction on this model' };
+  const note = known && sourceWords[source] ? ` (${sourceWords[source]})` : known && !thresholdKnown ? ' (compaction point not known yet)' : '';
   const number = amount => (Number.isFinite(amount) && amount >= 0 ? new Intl.NumberFormat().format(amount) : '—');
   const cost = Number.isFinite(usage?.cost_so_far) && usage.cost_so_far >= 0 ? `$${usage.cost_so_far.toFixed(usage.cost_so_far > 0 && usage.cost_so_far < 0.01 ? 4 : 2)}` : '—';
   const input = [usage?.tokens_in, usage?.tokens_cache_read, usage?.tokens_cache_write].filter(Number.isFinite);

@@ -1104,11 +1104,14 @@ Inbox, usage, events, settings
   harness's own configuration named it when the turn ran and carried it on the usage
   report (nil when its configuration names none, or the launch could not read it).
   The agent card's memory bar divides `context_used` by the first threshold that
-  names one — this column, else the pre-compaction context of the agent's last
-  observed compaction event (`learned`), else `context_window` (`model_window`) —
-  and says which of the three it used: a harness that compacts well below its
-  model's window (Claude Code, Codex) would otherwise read far from its next
-  compaction.
+  names one — this column, else the pre-compaction context of the most recent
+  compaction observed for the same harness and model from any agent in the project
+  (`learned`; a harness compacts by harness and model, not per agent, so one
+  agent's compaction teaches every card on that model), else `context_window`
+  (`model_window`) — and says which of the three it used: a harness that compacts
+  well below its model's window (Claude Code, Codex) would otherwise read far from
+  its next compaction. The model-window fallback is labelled "compaction point
+  not known yet", never as the compaction point.
   Indexed by
   (agent_id, created_at), (room_id, created_at), (project_id, created_at) and (turn_id) (migration 75),
   with turn(room_id, started_at) and room(project_id), so the limit checks, the
@@ -2551,10 +2554,10 @@ CLI takes that same lock before opening the database to snapshot it.
   Claude turn's config dir has no host path map, and a Docker Codex turn ignores the
   person's config (`--ignore-user-config`). An omitted value names no threshold — Claude
   Code's own in-process default (which a default-only install compacts at) is never
-  persisted, so a default-only install reports none until its first observed compaction
-  teaches the learned fallback — and the card then falls back to the threshold learned
-  from the agent's last observed compaction, then to the model window, labelling which
-  source it used.
+  persisted, and no stream-json event reports it (the init, result and compaction
+  events carry none) — so the card falls back to the threshold learned from the most
+  recent compaction of the same harness and model by any agent in the project, then
+  to the model window labelled "compaction point not known yet".
 - M→S `answer{v, agent_id, generation, turn_id, answer_rev, digest,
   candidate}`. `candidate` is the raw final-answer string, including malformed
   output or an empty string. The digest covers its exact UTF-8 bytes. The
