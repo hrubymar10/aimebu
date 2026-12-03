@@ -187,7 +187,6 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `lazy.js` | 0 | 1 | leader-approved 2026-12-02: the lazy chunk bridge’s onclick |
 | `column-resize.js` | 0 | 8 | leader-approved 2026-12-02: the col-grips and col-resizing drag classes on documentElement |
 | `root-state.js` | 0 | 2 | leader-approved 2026-12-03: the one root-state helper — theme, input and the debug inspector are documentElement attributes written here |
-| `pages/knowledge/knowledge-page.js` | 0 | 1 | leader-approved 2026-12-02 as debt — migrate in a.22 (the measure reset write is intrinsic to fit-to-content) |
 
 Proposed new entries, pending approval (the test pins them in a marked `PENDING` block so the gate stays green; the leader approves or rejects each, and an approved entry moves up with its doc line; each carries whether it could be migrated cheaply):
 

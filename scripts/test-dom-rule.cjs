@@ -175,9 +175,6 @@ const ALLOWED = {
   // documentElement attributes (html[data-theme], html[data-input], html[data-debug-inspector]); all three write through setRootState here,
   // replacing the three separate dataset writes the 2026-12-02 table carried in input-modality.js, pages/general/page.js and chat-preferences.js.
   'root-state.js': { tier1: 0, tier2: 2, section: 'The raw-DOM rule (leader-approved 2026-12-03)', quote: 'leader-approved 2026-12-03', line: 0, approved: 'leader-approved 2026-12-03: the one root-state helper (setAttribute/removeAttribute of data-theme, data-input, data-debug-inspector)' },
-  // Leader-approved 2026-12-02 as DEBT for alpha.21: static index.html bridges, to be migrated into
-  // Preact-owned elements in alpha.22 together with shrinking the chat.js and app.js tier-2 counts.
-  'pages/knowledge/knowledge-page.js': { tier1: 0, tier2: 1, section: 'The raw-DOM rule (leader-approved 2026-12-02 as debt)', quote: 'leader-approved 2026-12-02', line: 0, debt: 'migrate in a.22: the memory viewer\u2019s markdown leaf fill' },
 };
 
 // Proposed new allowlist entries, pending the leader's approval (carol's round-2 moves: no doc
