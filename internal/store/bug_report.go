@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -336,7 +337,16 @@ const notBugChatSQL = ` AND id NOT IN (SELECT room_id FROM bug_report WHERE room
 // message of a bug chat never creates a citation grant (F005) -- the chat is the instance owner's alone, and a grant here would hand the
 // recipient a cross-project citation the report never meant to give. The check fails closed: a read error refuses the grant branches, so a
 // broken read can never open a citation.
+//
+// bugChatLookupWatch is the seam that keeps the read honest where it is run: InsertMessage decides which messages pay this room read (only
+// ones a grant branch could fire for), and a test registers a callback here to count the reads its own rooms were charged, so the narrowing
+// cannot quietly widen or cut a grant path. Production code never registers one.
+var bugChatLookupWatch atomic.Pointer[func(string)]
+
 func (tx *Tx) messageInBugChat(roomID string) (bool, error) {
+	if note := bugChatLookupWatch.Load(); note != nil {
+		(*note)(roomID)
+	}
 	var bug bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(dm_key,'') LIKE '`+bugChatKeyPrefix+`%' FROM room WHERE id=?`, roomID).Scan(&bug); err != nil {
 		return false, err
