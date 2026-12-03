@@ -225,17 +225,19 @@ Projects, rooms, people
   An unrelated, expired, unreadable, agent-authored, unknown, or other-project
   message is refused with the reason named. The validated message id is
   recorded on the agent (`agent.approved_by`, migration 133), shown on its
-  card, and carried by the `agent_spawn_requested` event. A person can mark an
-  exact-choice message as a standing approval when posting it with
-  `approval_scope:"standing"`, or afterwards with
-  `POST /api/messages/{id}/standing-approval`. The message's
-  `approval_scope` is `24h` by default or `standing` (migration 165). A standing
-  approval has no age limit until its author or the project owner revokes it
-  with `POST /api/messages/{id}/revoke-approval`; a revoked
-  message cannot be granted again, so renewal needs a new message. Its scope
-  and revocation are visible on the message, and the scope is shown beside
-  `approved_by` on agent cards, spawn responses and audit events, including
-  agents spawned before revocation. A choice that is in
+  card, and carried by the `agent_spawn_requested` event. A person can make an
+  exact-choice message of their own a standing approval when posting it, with
+  `approval_scope: "standing"`, or afterwards with the message's "Make standing
+  approval" action, which only its author has. A message's approval scope is
+  `24h` (the default) or `standing`. A standing approval stays valid until its
+  author or an owner of its project uses "Revoke standing approval". Revocation
+  is permanent for that message; renewing needs a new message. The message
+  shows its scope and its revocation state. Agent cards, spawn responses and
+  audit events show the scope beside `approved_by`; revoking leaves the agents
+  it already let start running. The same actions are available through
+  `POST /api/messages/{id}/standing-approval` (the author only) and
+  `POST /api/messages/{id}/revoke-approval` (the author or a project owner). A
+  choice that is in
   the pool is always allowed, with or without `approved_by`; a role with no
   configured pool has nothing to be outside of and keeps the existing
   unavailable-default rule (an explicit choice then needs `reason`). A

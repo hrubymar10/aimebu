@@ -330,6 +330,47 @@ func TestStandingModelApprovalCanBeGrantedAndRevoked(t *testing.T) {
 	}
 }
 
+func TestStandingGrantRequiresMessageAuthor(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	cookie, csrf := registerSecondUser(t, f, "coowner")
+	member, err := f.db.UserByLogin(t.Context(), "coowner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,'owner')`, f.project.ID, member.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	posted := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/messages", map[string]any{"body": "fake test model-b is approved"}, true)
+	var message struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(posted.Body).Decode(&message); err != nil || posted.StatusCode != 201 {
+		t.Fatalf("post: status=%d id=%q err=%v", posted.StatusCode, message.ID, err)
+	}
+	posted.Body.Close()
+	path := "/api/messages/" + message.ID
+	grant := f.requestAs(t, cookie, csrf, http.MethodPost, path+"/standing-approval", map[string]any{})
+	grant.Body.Close()
+	if grant.StatusCode != 403 {
+		t.Fatalf("other project owner granted standing approval: %d", grant.StatusCode)
+	}
+	grant = f.request(http.MethodPost, path+"/standing-approval", map[string]any{}, true)
+	grant.Body.Close()
+	if grant.StatusCode != 200 {
+		t.Fatalf("author grant: %d", grant.StatusCode)
+	}
+	revoke := f.requestAs(t, cookie, csrf, http.MethodPost, path+"/revoke-approval", map[string]any{})
+	revoke.Body.Close()
+	if revoke.StatusCode != 200 {
+		t.Fatalf("other project owner revoke: %d", revoke.StatusCode)
+	}
+}
+
 // TestPersonSpawnIsNeverGated shows the model-approval gate is an agent-tool
 // rule: a person's own spawn of the same role answers as it always did, and
 // never with model_not_approved.

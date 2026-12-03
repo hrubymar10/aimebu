@@ -1334,6 +1334,7 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 .icon-mask-edit { -webkit-mask-image: url("/icons/edit.svg"); mask-image: url("/icons/edit.svg"); }
 .icon-mask-link { -webkit-mask-image: url("/icons/link.svg"); mask-image: url("/icons/link.svg"); }
 .icon-mask-archive { -webkit-mask-image: url("/icons/archive.svg"); mask-image: url("/icons/archive.svg"); }
+.icon-mask-key { -webkit-mask-image: url("/icons/key.svg"); mask-image: url("/icons/key.svg"); }
 .icon-mask-key-off { -webkit-mask-image: url("/icons/key-off.svg"); mask-image: url("/icons/key-off.svg"); }
 .icon-mask-stop { -webkit-mask-image: url("/icons/stop.svg"); mask-image: url("/icons/stop.svg"); }
 .icon-mask-pause { -webkit-mask-image: url("/icons/pause.svg"); mask-image: url("/icons/pause.svg"); }

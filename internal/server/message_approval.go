@@ -17,7 +17,7 @@ func (s *Server) messageApproval(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, sql.ErrNoRows):
 			apiError(w, 404, "not_found", "message not found")
 		case errors.Is(err, store.ErrForbidden):
-			apiError(w, 403, "forbidden", "only the message author or project owner may change its approval")
+			apiError(w, 403, "forbidden", "only the message author may grant standing approval; the author or a project owner may revoke it")
 		case errors.Is(err, store.ErrInvalidTransition):
 			apiError(w, 409, "approval_state", "the standing approval is already revoked or was never granted; post a new message to renew it")
 		default:

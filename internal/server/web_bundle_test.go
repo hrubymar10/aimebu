@@ -363,7 +363,10 @@ func TestAcceptsGzip(t *testing.T) {
 // bytes under go1.27.3 (what a development machine had). gzipToolchainTolerance gives the gzip ceiling that much slack, so a different toolchain cannot
 // fail a tree whose bundle did not grow; a real growth of a few KB still fails (the raw ceilings carry it).
 const entryCeiling = 604_500
-const allScriptsCeiling = 1_191_000
+
+// Standing approval controls use a lazy chat action chunk: 1,193,571 total
+// script bytes with a 602,423-byte entry. The total ceiling rounds up to 500.
+const allScriptsCeiling = 1_194_000
 const gzipCeiling = 389_500
 
 // gzipToolchainTolerance is the slack the gzip ceiling gets for the toolchains' differing compress/flate output, as a fraction of the ceiling (go1.26.1

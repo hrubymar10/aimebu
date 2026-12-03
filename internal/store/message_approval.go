@@ -22,6 +22,11 @@ func (s *Store) SetMessageApproval(ctx context.Context, messageID, actorID strin
 			return ErrForbidden
 		}
 		if actorID != authorID {
+			// Only the author may widen an approval. A project owner may stop
+			// another author's standing approval, but cannot create one.
+			if !revoke {
+				return ErrForbidden
+			}
 			var owner bool
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM membership WHERE project_id=? AND user_id=? AND role='owner')`, projectID, actorID).Scan(&owner); err != nil {
 				return err

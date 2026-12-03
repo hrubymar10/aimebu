@@ -16,6 +16,7 @@ function newerMessageCopy(current, incoming) {
   const before = rawIDs(current.body || ''), after = rawIDs(incoming.body || '');
   if (before !== after) return after < before;
   if (!current.answer_state && incoming.answer_state) return true;
+  if (current.approval_scope !== incoming.approval_scope || current.approval_revoked_at !== incoming.approval_revoked_at) return true;
   return (incoming.mentions?.length || 0) + (incoming.entities?.length || 0) >
     (current.mentions?.length || 0) + (current.entities?.length || 0);
 }

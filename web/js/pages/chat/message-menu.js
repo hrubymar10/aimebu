@@ -3,6 +3,7 @@ import { Icon } from '../../message-actions.js';
 import { copyText } from '../../markdown.js';
 import { openEmojiPicker } from '../../emoji-picker-lazy.js';
 import { quickReactions } from '../../quick-reactions.js';
+import { currentUser } from '../../api.js';
 
 // The context menu of a message, in the list and in the thread panel: Mark unread from here, then what the message's toolbar and header already
 // do (react, reply, the conversation, copy the text and the link, and the debug inspector while it is switched on). A system notice has no
@@ -10,6 +11,9 @@ import { quickReactions } from '../../quick-reactions.js';
 // reply nor the conversation is offered there, as on the toolbar.
 export function messageMenu(chat, message, { thread = false, anchor = null } = {}) {
   const system = message.author_kind === 'system';
+  const author = message.author_kind === 'user' && message.author_id === currentUser;
+  const canRevoke = message.author_kind === 'user' && (author || chat.projectRole?.(chat.room?.project_id) === 'owner');
+  const approvalAction = revoke => import('./approval-action.js').then(({ changeApproval }) => changeApproval(chat, message, revoke));
   const copy = text => copyText(text).catch(() => chat.say('Could not copy to the clipboard.'));
   return {
     label: `Actions for message #${message.no}`,
@@ -21,6 +25,8 @@ export function messageMenu(chat, message, { thread = false, anchor = null } = {
       { id: 'react', label: 'Add reaction…', icon: html`<${Icon} name="react" />`, hidden: system, onSelect: () => openEmojiPicker({ anchor: anchor?.querySelector('.message-actions') || anchor, onPick: glyph => chat.toggleReaction(message.id, glyph) }) },
       { id: 'reply', label: `Reply to #${message.no}`, icon: html`<${Icon} name="reply" />`, hidden: system || thread, onSelect: () => chat.setReply(message) },
       { id: 'thread', label: chat.threadLabel(message.id), icon: html`<${Icon} name="thread" />`, hidden: system || thread, onSelect: () => chat.openConversation(message) },
+      { id: 'make-standing', label: 'Make standing approval', icon: 'key', hidden: !author || message.approval_scope === 'standing' || !!message.approval_revoked_at, onSelect: () => approvalAction(false) },
+      { id: 'revoke-standing', label: 'Revoke standing approval', icon: 'key-off', hidden: !canRevoke || message.approval_scope !== 'standing' || !!message.approval_revoked_at, onSelect: () => approvalAction(true) },
       { separator: true },
       { id: 'copy-text', label: 'Copy message text', icon: 'copy', onSelect: () => copy(message.body || '') },
       { id: 'copy-link', label: `Copy link to #${message.no}`, icon: 'link', onSelect: () => copy(`#${message.no}`) },

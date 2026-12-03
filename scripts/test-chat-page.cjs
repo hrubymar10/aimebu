@@ -67,6 +67,14 @@ function installServer() {
       if (method === 'DELETE') { const emoji = decodeURIComponent(parts[4]); window.__data.reactions[id] = list.filter(entry => !(entry.emoji === emoji && entry.member_id === 'usr_me')); return { status: 204, body: null }; }
       return ok(list);
     }
+    if (method === 'POST' && parts[1] === 'messages' && ['standing-approval', 'revoke-approval'].includes(parts[3])) {
+      const message = Object.values(window.__data.rooms).flatMap(room => room.messages).find(item => item.id === parts[2]);
+      if (!message) return { status: 404, body: { message: 'message not found' } };
+      if (message.approval_revoked_at || parts[3] === 'revoke-approval' && message.approval_scope !== 'standing') return { status: 409, body: { message: 'post a new message to renew it' } };
+      message.approval_scope = 'standing';
+      if (parts[3] === 'revoke-approval') message.approval_revoked_at = '2026-01-10T12:00:00Z';
+      return ok({ message_id: message.id, approval_scope: message.approval_scope, approval_revoked_at: message.approval_revoked_at || '' });
+    }
     if (method === 'GET' && parts[1] === 'message-numbers') {
       for (const [id, room] of Object.entries(window.__data.rooms)) { const found = room.messages.find(message => message.no === Number(parts[2])); if (found) return ok({ id: found.id, room_id: id, no: found.no }); }
       return { status: 404, body: { message: 'not found' } };
@@ -3210,6 +3218,24 @@ async function main() {
     const native = await page.evaluate(() => { const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }); document.querySelector('[data-message-id=rm_s_m3] .chat-msg-body a').dispatchEvent(event); return event.defaultPrevented; });
     assert.equal(native, false, 'a right-click on a link is left to the browser');
     assert.equal(await menu(), null);
+    await page.close();
+  }
+
+  // The message menu changes an existing approval, updates both the row and its next menu, and never offers a revoked grant again.
+  {
+    const page = await mount({ rooms: { rm_a: 1 } });
+    await page.evaluate(() => { window.__data.rooms.rm_a.messages[0].author_id = 'usr_me'; });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    const item = label => page.evaluate(label => [...document.querySelectorAll('.context-menu [role=menuitem]')].find(node => node.textContent.trim() === label)?.click(), label);
+    const open = () => page.click('[data-message-id=rm_a_m1] .chat-msg-body', { button: 'right' });
+    await open(); await item('Make standing approval');
+    await page.waitForFunction(() => document.querySelector('[data-message-id=rm_a_m1] .chat-msg-header')?.textContent.includes('Standing approval'));
+    assert.equal(await count(page, 'POST', 'messages/rm_a_m1/standing-approval'), 1);
+    await open(); await item('Revoke standing approval');
+    await page.waitForFunction(() => document.querySelector('[data-message-id=rm_a_m1] .chat-msg-header')?.textContent.includes('Approval revoked'));
+    assert.equal(await count(page, 'POST', 'messages/rm_a_m1/revoke-approval'), 1);
+    await open();
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('.context-menu [role=menuitem]')].some(node => /standing approval/i.test(node.textContent))), false);
     await page.close();
   }
 
