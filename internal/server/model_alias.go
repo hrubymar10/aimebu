@@ -70,6 +70,17 @@ func resolveHarnessModel(models []store.HarnessModel, wanted string) (string, bo
 			return model.Slug, true, nil
 		}
 	}
+	// A name that is one entry's slug or label, ignoring case, settles it before any family guess (the browser's matchModel does the same):
+	// "Opus" is the entry "opus", not also every other Claude Opus the list has.
+	var loose []string
+	for _, model := range models {
+		if strings.EqualFold(model.Slug, wanted) || strings.EqualFold(model.Label, wanted) {
+			loose = append(loose, model.Slug)
+		}
+	}
+	if len(loose) == 1 {
+		return loose[0], true, nil
+	}
 	wantedFamily, wantedVersion := claudeFamily(wanted), claudeVersion(wanted)
 	var matches, familyMatches, aliasMatches []string
 	for _, model := range models {
