@@ -9363,14 +9363,30 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
       });
       // Expiry markers use the populated task room from this smoke; a clean browser would open no room.
       await login(expiryPage, `${origin}/#${encodeURIComponent(roomID)}`);
-      const expiryState = () => expiryPage.evaluate(() => {
+      // The rows' layout is read only once it has stopped moving: fonts loaded and every row's top the same over three animation frames
+      // (a gate that runs this beside other lanes can catch a late relayout mid-read, which the assertions below would blame on the label).
+      const expiryLayoutSettled = () => expiryPage.evaluate(() => new Promise((resolve, reject) => {
+        const tops = () => [...document.querySelectorAll('#messages > article')].map(item => item.offsetTop).join(',');
+        const deadline = performance.now() + 10000;
+        let last = null, same = 0;
+        const frame = async () => {
+          await document.fonts.ready;
+          const now = tops();
+          same = now === last ? same + 1 : 0; last = now;
+          if (same >= 3) return resolve(true);
+          if (performance.now() > deadline) return reject(new Error('the message layout never settled'));
+          requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      }));
+      const expiryState = async () => { await expiryLayoutSettled(); return expiryPage.evaluate(() => {
         const order = [...document.querySelectorAll('#messages > article.chat-msg')].map(item => item.dataset.messageId);
         return { old: window.__oldIDs, order, expired: [...document.querySelectorAll('#messages > article.chat-msg-expired')].map(item => item.dataset.messageId),
           marks: document.querySelectorAll('#messages .chat-msg-expired-icon').length, dividers: document.querySelectorAll('#messages > article.expiry-boundary').length,
           after: document.querySelector('#messages > article.expiry-boundary')?.dataset.messageId || null,
           tops: [...document.querySelectorAll('#messages > article.chat-msg')].map(item => item.offsetTop),
           boxes: [...document.querySelectorAll('#messages > article.chat-msg')].map(item => [item.getBoundingClientRect().top, item.querySelector('.chat-msg-header, .chat-msg-system-row')?.getBoundingClientRect().height, item.querySelector('.chat-msg-bubble')?.getBoundingClientRect().height, getComputedStyle(item).borderTopWidth].join(' ')) };
-      });
+      }); };
       await waitDump(expiryPage, 'expired marks', () => window.__oldIDs?.length === 3 && document.querySelectorAll('#messages > article.chat-msg-expired').length === 3, () => ({ old: window.__oldIDs, expired: document.querySelectorAll('#messages > article.chat-msg-expired').length, messages: document.querySelectorAll('#messages > article').length }));
       let state = await expiryState();
       assert.deepEqual(state.expired, state.old, 'only the three old messages are expired');
