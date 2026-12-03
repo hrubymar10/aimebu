@@ -14,7 +14,7 @@ try { puppeteer = require('puppeteer-core'); } catch { puppeteer = require('/usr
 const root = path.join(__dirname, '..', 'web');
 const INBOX = fs.existsSync(path.join(root, 'js', 'pages', 'inbox', 'page.js')) ? '/js/pages/inbox/page.js' : '/js/inbox.js';
 const importMap = /<script type="importmap">.*?<\/script>/s.exec(fs.readFileSync(path.join(root, 'index.html'), 'utf8'))[0];
-const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head>
+const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/components-extra.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head>
 <body><main id="app-view" class="app"><header class="topbar"><button id="inbox-toggle" class="btn-icon" type="button" title="Inbox" aria-label="Inbox"><span id="inbox-count" class="badge" hidden>0</span></button></header>
 <aside class="sidebar"></aside><section class="chat"></section>
 <section id="inbox-view" class="inbox-view" hidden><header><div><h1>Inbox</h1><p>Questions, approvals, and agent recovery</p></div></header><div id="inbox-list" class="inbox-list"></div><p id="inbox-error" class="error" role="alert"></p></section></main></body></html>`;
@@ -247,19 +247,34 @@ async function main() {
     // whose provider has no data draws no chart and no error, and the chart follows the usage data when it changes.
     {
       const alert = (id, provider, profile, window) => ({ id, project_id: '', room_id: '', kind: 'usage_alert', question: `${provider} · ${profile} · ${window}: projected to run out; 98.0% remaining.`, provider, profile, window, rev: 0, state: 'open' });
-      const page = await mount({ list: [alert('uc1', 'codex', 'main', 'session'), alert('uc2', 'mistral', 'local', 'local'), { ...alert('uc3', 'codex', 'main', 'weekly'), window: 'weekly' }] });
+      const page = await mount({ list: [alert('uc1', 'codex', 'main', 'session'), alert('uc2', 'mistral', 'local', 'local'), { ...alert('uc3', 'codex', 'main', 'weekly'), window: 'weekly' }, alert('uc4', 'claude-code', 'work', 'session'), alert('uc5', 'mistral', 'local', 'session')] });
       await page.evaluate(() => {
-        window.__usage = { settings: { percent_display: 'remaining', refresh_interval_sec: 300 }, providers: [{ provider_name: 'codex', profiles: [{ profile_name: 'main', last_refresh_at: new Date().toISOString(),
-          windows: [{ key: 'session', percent_used: 40, reset_at: new Date(Date.now() + 3 * 3600e3).toISOString(), pace: { state: 'deficit', delta_percent: 20, expected_percent: 20, eta_seconds: 3600 } }] }] }] };
+        const now = new Date().toISOString();
+        window.__usage = { settings: { percent_display: 'remaining', refresh_interval_sec: 300 }, providers: [
+          { provider_name: 'codex', profiles: [{ profile_name: 'main', last_refresh_at: now,
+            windows: [{ key: 'session', percent_used: 40, reset_at: new Date(Date.now() + 3 * 3600e3).toISOString(), pace: { state: 'deficit', delta_percent: 20, expected_percent: 20, eta_seconds: 3600 } }] }] },
+          { provider_name: 'claude-code', profiles: [{ profile_name: 'work', last_refresh_at: now, windows: [{ key: 'session', percent_used: 30 }] }] },
+          { provider_name: 'mistral', profiles: [{ profile_name: 'local', last_refresh_at: now, windows: [{ key: 'session', percent_used: 20 }] }] },
+        ] };
         window.__inbox.setUsageList(async () => structuredClone(window.__usage));
         return window.__inbox.refresh({ notify: false });
       });
       await page.waitForSelector('[data-inbox-id=uc1] .inbox-usage-chart .usages-progress');
       assert.deepEqual(await page.$eval('[data-inbox-id=uc1] .inbox-usage-chart', node => [node.querySelector('.usages-window-meta strong').textContent, /Runs out in/.test(node.querySelector('.usages-pace-text')?.textContent || '')]), ['60% left', true]);
+      assert.deepEqual(await page.$$eval('[data-inbox-id="uc1"] .inbox-usage-chart, [data-inbox-id="uc4"] .inbox-usage-chart, [data-inbox-id="uc5"] .inbox-usage-chart', nodes => nodes.map(node => {
+        const fill = getComputedStyle(node.querySelector('.usages-progress span')).backgroundColor;
+        const track = getComputedStyle(node.querySelector('.usages-progress')).backgroundColor;
+        const card = getComputedStyle(node.closest('.inbox-card')).backgroundColor;
+        const accent = getComputedStyle(node.closest('.inbox-card').querySelector('small')).color;
+        return [node.dataset.provider, fill, track !== card, fill === accent];
+      })), [['codex', 'rgb(91, 186, 196)', true, false], ['claude-code', 'rgb(219, 139, 112)', true, false], ['mistral', 'rgb(88, 166, 255)', true, true]], 'provider fill, default fill and visible track');
       assert.deepEqual(await page.$$eval('[data-inbox-id=uc2] .inbox-usage-chart, [data-inbox-id=uc3] .inbox-usage-chart', nodes => nodes.length), 0, 'no data for the window: no chart');
       assert.deepEqual(await page.$$eval('.error:not(:empty)', nodes => nodes.length), 0, 'a missing chart is not an error');
       await page.evaluate(() => { window.__usage.providers[0].profiles[0].windows[0].percent_used = 70; return window.__inbox.usagesChanged(); });
       await page.waitForFunction(() => document.querySelector('[data-inbox-id=uc1] .usages-window-meta strong')?.textContent === '30% left');
+      await page.evaluate(() => { window.__usage.providers[0].profiles[0].last_refresh_at = new Date(Date.now() - 3600e3).toISOString(); return window.__inbox.usagesChanged(); });
+      await page.waitForSelector('[data-inbox-id=uc1] .inbox-usage-chart.is-stale');
+      assert.equal(await page.$eval('[data-inbox-id=uc1] .inbox-usage-chart', node => getComputedStyle(node.querySelector('.usages-progress span')).backgroundColor === getComputedStyle(node.querySelector('.usages-window-meta strong')).color), true, 'stale fill stays muted');
       await page.close();
     }
     // A new list keeps the cards that did not change (the same nodes, what was typed in them), replaces a changed one, drops a gone one and

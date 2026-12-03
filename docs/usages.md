@@ -156,6 +156,8 @@ server, and turning a toggle off closes what it had opened.
   restarts that clock), the first episode of a reset cycle included, so a
   data-poor first reading or a jittery projection cannot raise or flip the
   alert. A new reset cycle closes it and restarts that clock.
+  The alert card shows that window's usage bar in the provider's colour on a
+  visible track. An old reading uses the same muted bar as the Usages panel.
 - **Reset notices**: one notice per provider, profile and window when a
   new reset cycle is observed (never for the very first observation). A
   fresh allowance is good news, not a task, so it never enters the Inbox:

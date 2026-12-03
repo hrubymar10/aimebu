@@ -39,7 +39,8 @@ function UsageChart({ item, store }) {
   const window = profile?.windows?.find(entry => entry.key === item.window);
   if (!window) return null;
   const refreshSec = usage?.settings?.refresh_interval_sec;
-  return html`<div class="inbox-usage-chart usages-b"><${WindowRow} window=${window} usedDisplay=${usage?.settings?.percent_display === 'used'} fetchedAt=${profile.last_refresh_at} stale=${!!staleAge(profile.last_refresh_at, refreshSec)} /></div>`;
+  const stale = !!staleAge(profile.last_refresh_at, refreshSec);
+  return html`<div class=${`inbox-usage-chart usages-b${stale ? ' is-stale' : ''}`} data-provider=${item.provider}><${WindowRow} window=${window} usedDisplay=${usage?.settings?.percent_display === 'used'} fetchedAt=${profile.last_refresh_at} stale=${stale} /></div>`;
 }
 
 function Card({ item, store, rooms, onJump, openUsages }) {

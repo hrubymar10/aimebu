@@ -444,6 +444,7 @@ label > :is(.settings-text-input, .settings-select) { display: block; margin-top
 
 /* An Inbox recovery card: the summary line and the decision first, what the harness left behind folded under Details. */
 .inbox-card .inbox-usage-chart { margin: var(--space-4) 0 var(--space-5); max-width: 420px; }
+.inbox-usage-chart .usages-progress { background: var(--bg-tertiary); }
 .inbox-card .inbox-summary { margin: var(--space-3) 0 var(--space-5); color: var(--text-primary); font-size: var(--font-xl); }
 /* A long question: the heading is its first line, this is the rest, as rendered Markdown in the body text size, never as heading text. */
 .inbox-card .inbox-question-body { margin: -4px 0 var(--space-6); color: var(--text-primary); font-size: var(--font-xl); line-height: 1.5; overflow-wrap: anywhere; }
@@ -571,10 +572,12 @@ label > :is(.settings-text-input, .settings-select) { display: block; margin-top
 .usages-b-spark circle { fill: currentColor; }
 /* The mark of a rejected login on the 48-hour line: a small dashed tick where the samples stopped, named by its tooltip and the line's aria-label, never by colour alone. */
 .usages-b-spark .usages-spark-rejected { stroke: currentColor; stroke-width: 1.4; stroke-dasharray: 2 2; opacity: .9; }
-.usages-b-profile.is-stale { --usage-provider-color: var(--text-muted); }
-.usages-b-profile.is-stale .usages-progress span { background: var(--text-muted); }
-.usages-b-profile.is-stale .usages-window-meta, .usages-b-profile.is-stale .usages-window-meta strong { color: var(--text-muted); }
-.usages-b-profile.is-stale .usages-b-spark, .usages-b-profile.is-stale .usages-pace-tick { opacity: .45; }
+:is(.usages-b-profile, .inbox-usage-chart).is-stale { --usage-provider-color: var(--text-muted); }
+:is(.usages-b-profile, .inbox-usage-chart).is-stale .usages-progress span { background: var(--text-muted); }
+:is(.usages-b-profile, .inbox-usage-chart).is-stale .usages-window-meta,
+:is(.usages-b-profile, .inbox-usage-chart).is-stale .usages-window-meta strong { color: var(--text-muted); }
+:is(.usages-b-profile, .inbox-usage-chart).is-stale .usages-b-spark,
+:is(.usages-b-profile, .inbox-usage-chart).is-stale .usages-pace-tick { opacity: .45; }
 .usages-b-status, .usages-b-profile .usages-stale-line { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: 0.66rem; }
 .usages-b-profile .usages-credits-row { margin-top: var(--space-3); padding-top: var(--space-3); font-size: 0.72rem; }
 .usages-b-profile .usages-window-row + .usages-window-row { margin-top: var(--space-3); }
