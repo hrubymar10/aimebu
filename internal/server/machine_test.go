@@ -506,6 +506,22 @@ func TestMachineRejectedFrameReachesSentry(t *testing.T) {
 	}
 	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agentA.ID, Generation: 0}, {AgentID: agentB.ID, Generation: 0}})
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	// The reporter is process-global (telemetry.Current()), so a rejected frame from another machine lands in this same capture: the
+	// load-timing shape that used to break the count below (a busy run had a previous test's connection still draining its queued
+	// frames into it). The test makes one itself, deterministically, and counts only its own frame.
+	other := newFixture(t)
+	otherConn := other.dialMachine(t, nil)
+	defer otherConn.Close(websocket.StatusNormalClosure, "")
+	foreignRaw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: "agt_not_on_that_machine", Generation: 0})
+	foreignCtx, foreignCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer foreignCancel()
+	if err := otherConn.Write(foreignCtx, websocket.MessageText, foreignRaw); err != nil {
+		t.Fatal(err)
+	}
+	// The error frame back proves the server read and refused it before the assertion runs.
+	if _, _, err := otherConn.Read(foreignCtx); err != nil {
+		t.Fatal(err)
+	}
 	candidate := `{"messages":[]}`
 	sum := sha256.Sum256([]byte(candidate))
 	digest := hex.EncodeToString(sum[:])
@@ -534,12 +550,20 @@ func TestMachineRejectedFrameReachesSentry(t *testing.T) {
 	transport.mu.Lock()
 	var events []*sentry.Event
 	for _, event := range transport.events {
-		if len(event.Exception) > 0 { // (the server also sends transactions of its own)
-			events = append(events, event)
+		if len(event.Exception) == 0 { // (the server also sends transactions of its own)
+			continue
 		}
+		// The only tag the reporter sets on the event is `area` (internal/telemetry/report.go), and a report
+		// carries no machine id (ids are redacted out of the text before it is sent): the test's own frame
+		// is told by its exception value, so a second machine's rejection in the same process-global
+		// capture — the load-timing shape above — does not count.
+		if !strings.HasPrefix(event.Exception[0].Value, "agent frame rejected: type=answer code=") {
+			continue
+		}
+		events = append(events, event)
 	}
 	transport.mu.Unlock()
-	if len(events) != 1 || events[0].Level != sentry.LevelWarning || events[0].Tags["area"] != "machine" || !strings.HasPrefix(events[0].Exception[0].Value, "agent frame rejected: type=answer code=") {
+	if len(events) != 1 || events[0].Level != sentry.LevelWarning || events[0].Tags["area"] != "machine" {
 		t.Fatalf("the rejected frame must reach Sentry once, as a machine warning: %+v", events)
 	}
 }

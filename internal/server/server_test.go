@@ -72,6 +72,19 @@ func newFixtureWith(t *testing.T, opts store.Options, wrap func(http.Handler) ht
 	s.Auth.Policy = a.Policy
 	s.PollInterval = 5 * time.Millisecond
 	s.WriteTimeout = 100 * time.Millisecond
+	// A fixture's websocket connections outlive its test: httptest does not wait for hijacked
+	// connections, so the machine handlers are still reading queued frames when the store closes
+	// under them, and every in-flight frame turns into a reported `agent frame rejected` in the
+	// next sequential test's process-global telemetry. Production shuts the sockets down before
+	// the store closes too (cmd/aimebu/main.go), so join the handlers here, before db.Close runs
+	// (cleanups run last-in first-out).
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.ShutdownSockets(ctx); err != nil {
+			t.Logf("fixture socket shutdown: %v", err)
+		}
+	})
 	handler := s.Handler()
 	if wrap != nil {
 		handler = wrap(handler)
