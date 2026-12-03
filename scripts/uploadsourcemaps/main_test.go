@@ -208,6 +208,22 @@ func TestUploadNeverSendsTheTokenToAnotherHost(t *testing.T) {
 	}
 }
 
+// An https Sentry that names its own host with http would get the bearer token in plaintext: the scheme must match the configured address too.
+func TestUploadNeverSendsTheTokenOverPlainHTTP(t *testing.T) {
+	f := &sentry{chunks: map[string][]byte{}, states: []string{"not_found", "ok"}, auth: map[string]bool{}}
+	srv := httptest.NewTLSServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	cfg := config{URL: srv.URL, Token: "test-token", Org: "acme", Project: "web", Poll: time.Millisecond, Polls: 100}
+	f.uploadAt = "http://" + strings.TrimPrefix(srv.URL, "https://") + "/api/0/organizations/acme/chunk-upload/"
+	err := upload(context.Background(), srv.Client(), cfg, fake)
+	if err == nil || !strings.Contains(err.Error(), "not on") {
+		t.Errorf("an upload address that downgrades to http: %v", err)
+	}
+	if f.posted != 0 || len(f.chunks) != 0 {
+		t.Errorf("the bundle was offered (%d) or chunks sent (%d) before the address was trusted", f.posted, len(f.chunks))
+	}
+}
+
 // A redirect is not followed: the token would travel with it, to a subdomain at least (Go keeps Authorization for a subdomain of the first host).
 func TestUploadFollowsNoRedirect(t *testing.T) {
 	var elsewhere []string

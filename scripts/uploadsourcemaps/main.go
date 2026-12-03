@@ -92,6 +92,8 @@ func configFromEnv(get func(string) string) (config, error) {
 
 func mustHost(raw string) string { parsed, _ := url.Parse(raw); return parsed.Host }
 
+func mustScheme(raw string) string { parsed, _ := url.Parse(raw); return parsed.Scheme }
+
 func isLoopback(host string) bool { return host == "localhost" || host == "127.0.0.1" || host == "::1" }
 
 // bundleZip is the artifact bundle: a manifest and, under files/_/_/, every script and map.
@@ -174,8 +176,10 @@ func upload(ctx context.Context, client *http.Client, cfg config, artifacts []se
 			uploadURL = base.ResolveReference(ref).String()
 		}
 	}
-	if target, err := url.Parse(uploadURL); err != nil || target.Host != mustHost(cfg.URL) {
-		return fmt.Errorf("sentry's upload address %q is not on %s: the token goes nowhere else", options.URL, cfg.URL)
+	// Scheme and host must both equal the configured address's: that scheme is https (http only for a loopback host, checked in configFromEnv), so the token
+	// never travels over plain http to a host that is not loopback.
+	if target, err := url.Parse(uploadURL); err != nil || target.Host != mustHost(cfg.URL) || target.Scheme != mustScheme(cfg.URL) {
+		return fmt.Errorf("sentry's upload address %q is not on %s: it must match SENTRY_URL's scheme and host, so the token goes nowhere else", options.URL, cfg.URL)
 	}
 	chunks := map[string][]byte{}
 	var order []string
