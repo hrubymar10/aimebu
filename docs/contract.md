@@ -236,7 +236,8 @@ Projects, rooms, people
   audit events show the scope beside `approved_by`; revoking leaves the agents
   it already let start running. The same actions are available through
   `POST /api/messages/{id}/standing-approval` (the author only) and
-  `POST /api/messages/{id}/revoke-approval` (the author or a project owner). A
+  `POST /api/messages/{id}/revoke-approval` (the author or a project owner); both ask the room write access the reactions routes ask, so a
+  person the project dropped or demoted to viewer is refused with 403, the author included. A
   choice that is in
   the pool is always allowed, with or without `approved_by`; a role with no
   configured pool has nothing to be outside of and keeps the existing
