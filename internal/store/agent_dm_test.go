@@ -325,7 +325,7 @@ func TestAgentDMVisibleToItsAgentsOnly(t *testing.T) {
 		if err != nil || len(page.Messages) != 1 {
 			t.Fatalf("%s history: %+v err=%v", agent.Slug, page, err)
 		}
-		rooms, err := f.s.RoomsForAgent(ctx, agent.ID, agent.ProjectID)
+		rooms, err := f.s.RoomsForAgent(ctx, agent.ID, agent.ProjectID, "")
 		if err != nil {
 			t.Fatal(err)
 		}

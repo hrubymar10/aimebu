@@ -59,7 +59,7 @@ func TestLeadRoomToolsCreateListAndClose(t *testing.T) {
 	if resp.StatusCode != 409 {
 		t.Fatalf("key conflict status=%d", resp.StatusCode)
 	}
-	rooms, err := f.db.RoomsForAgent(t.Context(), lead.ID, f.project.ID)
+	rooms, err := f.db.RoomsForAgent(t.Context(), lead.ID, f.project.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,9 +123,16 @@ func TestLeadRoomToolsCreateListAndClose(t *testing.T) {
 		t.Fatalf("close replay status=%d", resp.StatusCode)
 	}
 	resp = f.toolPost(t, "/api/agent/rooms/"+room.ID+"/close", key, "close-stale", map[string]any{"lifecycle_rev": 0})
+	var stale struct {
+		Error        string `json:"error"`
+		LifecycleRev int64  `json:"lifecycle_rev"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&stale); err != nil {
+		t.Fatal(err)
+	}
 	resp.Body.Close()
-	if resp.StatusCode != 409 {
-		t.Fatalf("stale close status=%d", resp.StatusCode)
+	if resp.StatusCode != 409 || stale.Error != "stale_rev" || stale.LifecycleRev != 1 {
+		t.Fatalf("stale close status=%d body=%+v", resp.StatusCode, stale)
 	}
 	notices, err = f.db.ListMessagesAfter(t.Context(), homeID, 0)
 	if err != nil {
@@ -151,6 +158,90 @@ func TestLeadRoomToolsCreateListAndClose(t *testing.T) {
 
 // A caller that names a parent gets a room under the home room all the same, and the answer shows the home room as the parent: a lead through
 // create_room (even a parent it is not a member of) and a person through the room route.
+// A stale close_room 409 names the room's current lifecycle_rev, so the caller can retry without reading the whole list.
+func TestCloseRoomToolStaleRevCarriesCurrentRev(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_leader_default")
+	resp := f.toolPost(t, "/api/agent/rooms", key, "create-stale-rev", map[string]string{"title": "Stale rev room"})
+	var room store.Room
+	if err := json.NewDecoder(resp.Body).Decode(&room); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Fatalf("create status=%d", resp.StatusCode)
+	}
+	resp = f.toolPost(t, "/api/agent/rooms/"+room.ID+"/close", key, "close-stale-rev", map[string]any{"lifecycle_rev": 5})
+	var stale struct {
+		Error        string `json:"error"`
+		LifecycleRev int64  `json:"lifecycle_rev"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&stale); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 409 || stale.Error != "stale_rev" || stale.LifecycleRev != 0 {
+		t.Fatalf("stale tool close status=%d body=%+v", resp.StatusCode, stale)
+	}
+}
+
+// list_rooms answers one room alone with a room_id filter (its lifecycle_rev without the whole list), and an empty list for an
+// unknown id; the whole list comes back without the filter. A room whose caller is not a member answers empty at the store
+// (TestRoomsForAgentReportsPurpose), since rooms auto-join the project's leads.
+func TestListRoomsToolFiltersByRoomID(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_leader_default")
+	resp := f.toolPost(t, "/api/agent/rooms", key, "filter-create", map[string]string{"title": "Filtered room"})
+	var room store.Room
+	if err := json.NewDecoder(resp.Body).Decode(&room); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Fatalf("create status=%d", resp.StatusCode)
+	}
+	list := func(roomID string) []store.Room {
+		t.Helper()
+		path := "/api/agent/rooms"
+		if roomID != "" {
+			path += "?room_id=" + roomID
+		}
+		resp := f.toolRequest(t, path, key)
+		var out struct {
+			Rooms []store.Room `json:"rooms"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("list status=%d", resp.StatusCode)
+		}
+		return out.Rooms
+	}
+	all := list("")
+	found := false
+	for _, item := range all {
+		if item.ID == room.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("created room missing from the full list: %+v", all)
+	}
+	one := list(room.ID)
+	if len(one) != 1 || one[0].ID != room.ID || one[0].LifecycleRev != room.LifecycleRev {
+		t.Fatalf("filtered list=%+v, want the one room at rev %d", one, room.LifecycleRev)
+	}
+	if got := list("room_unknown"); len(got) != 0 {
+		t.Fatalf("unknown room_id list=%+v, want empty", got)
+	}
+}
+
 func TestCreateRoomIgnoresTheNamedParent(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

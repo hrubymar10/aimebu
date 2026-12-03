@@ -498,7 +498,10 @@ func (s *Store) AgentToolIdentityByKeyHash(ctx context.Context, hash string) (Ag
 
 // RoomsForAgent lists only active memberships and omits message previews.
 // Agent toolbox credentials must not expose other rooms' conversation text.
-func (s *Store) RoomsForAgent(ctx context.Context, agentID, projectID string) ([]Room, error) {
+// A non-empty roomID narrows the list to that one room (still only when the
+// agent is a member of it), so a caller can read one room's lifecycle_rev
+// without pulling the whole list.
+func (s *Store) RoomsForAgent(ctx context.Context, agentID, projectID, roomID string) ([]Room, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
@@ -509,7 +512,8 @@ func (s *Store) RoomsForAgent(ctx context.Context, agentID, projectID string) ([
 		(SELECT COUNT(*) FROM message m WHERE m.room_id=r.id AND m.author_kind!='system')
 		FROM room r JOIN room_member own ON own.room_id=r.id AND own.member_kind='agent'
 			AND own.member_id=? AND own.left_at IS NULL
-		WHERE r.project_id IN (?,`+agentDMProjectSQL+`) ORDER BY r.depth,r.created_at,r.id`, agentID, projectID)
+		WHERE r.project_id IN (?,`+agentDMProjectSQL+`) AND (?='' OR r.id=?)
+		ORDER BY r.depth,r.created_at,r.id`, agentID, projectID, roomID, roomID)
 	if err != nil {
 		return nil, err
 	}

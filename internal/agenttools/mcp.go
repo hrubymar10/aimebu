@@ -73,7 +73,7 @@ var catalog = []tool{
 	{"submit_answer", "End this turn with the final answer envelope. If the result reports an error, correct the named field and call again.", answerSchema()},
 	{"list_recoveries", "Active project lead, or an active role that can spawn agents (such as a flow's dispatcher), only. List worker recoveries awaiting your decision.", empty},
 	{"resolve_recovery", "Active project lead, or an active role that can spawn agents (such as a flow's dispatcher), only; the recovery must be assigned to you. Resolve a worker recovery with resume, retry, abandon, or abandon_stop (abandon plus stopping the agent, in one step; needs the permission stop_agent needs, or nothing is applied); retries are idempotent. A broken-session recovery takes restart (a fresh session) or abandon; a held answer takes retry (ask the agent to resend) or abandon.", map[string]any{"type": "object", "properties": map[string]any{"item_id": map[string]string{"type": "string"}, "choice": map[string]any{"type": "string", "enum": []string{"resume", "retry", "abandon", "abandon_stop", "restart"}}, "note": map[string]string{"type": "string"}}, "required": []string{"item_id", "choice"}}},
-	{"list_rooms", "List rooms where you are an active member, including archived rooms, without message previews.", empty},
+	{"list_rooms", "List rooms where you are an active member, including archived rooms, without message previews. An optional room_id narrows the answer to that one room, so one room's lifecycle_rev can be read without the whole list.", map[string]any{"type": "object", "properties": map[string]any{"room_id": map[string]string{"type": "string"}}}},
 	{"list_agents", "List agents in your project, including their roles and current state. An active lead also gets other_leaders: the active leads of other projects it may message with dm_agent (id, slug, project_slug, observed), limited to projects the people behind this turn have access to; write them as slug@project_slug or use the id.", empty},
 	{"room_history", "Read a page of messages in a project room. Private chats require current membership. Use before_no to page backward.", map[string]any{"type": "object", "properties": map[string]any{"room_id": map[string]string{"type": "string"}, "before_no": map[string]string{"type": "integer"}, "limit": map[string]string{"type": "integer"}}, "required": []string{"room_id"}}},
 	{"list_macros", "Read the shared composer macro key-to-text map. Macros are expanded only when a human selects one in the web composer.", empty},
@@ -346,6 +346,9 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		body = map[string]any{"choice": choice, "note": getString("note")}
 	case "list_rooms":
 		path = "/api/agent/rooms"
+		if roomID := getString("room_id"); roomID != "" {
+			path += "?room_id=" + url.QueryEscape(roomID)
+		}
 	case "list_agents":
 		path = "/api/agent/agents"
 	case "room_history":

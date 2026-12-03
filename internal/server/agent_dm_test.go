@@ -139,7 +139,7 @@ func TestDMAgentToolOpensAChatIdempotently(t *testing.T) {
 		t.Fatalf("empty body: %d", status)
 	}
 	// The lead sees the chat in its toolbox next to its project's rooms.
-	rooms, err := f.db.RoomsForAgent(t.Context(), lead.ID, f.project.ID)
+	rooms, err := f.db.RoomsForAgent(t.Context(), lead.ID, f.project.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

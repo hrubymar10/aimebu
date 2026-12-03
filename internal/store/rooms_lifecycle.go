@@ -16,6 +16,15 @@ var ErrHomeRoom = errors.New("home_room")
 var ErrFlowRoom = errors.New("flow_room")
 var ErrOpenChildren = errors.New("open_children")
 
+// StaleRoomRevError is ErrStaleRev carrying the room's current lifecycle_rev,
+// read in the same transaction that refused the stale one, so the 409 can hand
+// the caller the revision to retry with without a second read.
+type StaleRoomRevError struct{ Rev int64 }
+
+func (e *StaleRoomRevError) Error() string { return ErrStaleRev.Error() }
+
+func (e *StaleRoomRevError) Is(target error) bool { return target == ErrStaleRev }
+
 // LeadHomeRoomError refuses a close of a room that is an active lead's or
 // dispatcher's home room: the close would stop that agent, and a stopped one
 // cannot be resumed. Slugs names the agents the room would strand.
@@ -98,7 +107,7 @@ func (tx *Tx) beginRoomCloseWithPermission(id, actor string, rev int64, cascade,
 			return ErrHomeRoom
 		}
 		if rev != currentRev {
-			return ErrStaleRev
+			return &StaleRoomRevError{Rev: currentRev}
 		}
 		if lifecycle != "open" {
 			return nil
@@ -708,7 +717,7 @@ func (s *Store) ReopenRoom(ctx context.Context, id, actor string, rev int64) (Ro
 			return err
 		}
 		if rev != currentRev {
-			return ErrStaleRev
+			return &StaleRoomRevError{Rev: currentRev}
 		}
 		if lifecycle == "open" {
 			return nil

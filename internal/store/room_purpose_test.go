@@ -263,7 +263,7 @@ func TestRoomsForAgentReportsPurpose(t *testing.T) {
 	if err := s.AddMember(ctx, room.ID, "agent", "agent_example"); err != nil {
 		t.Fatal(err)
 	}
-	rooms, err := s.RoomsForAgent(ctx, "agent_example", project.ID)
+	rooms, err := s.RoomsForAgent(ctx, "agent_example", project.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,6 +271,21 @@ func TestRoomsForAgentReportsPurpose(t *testing.T) {
 		if r.ID == room.ID {
 			if r.Purpose != "general" {
 				t.Fatalf("agent room list purpose = %q, want general", r.Purpose)
+			}
+			// The room_id filter answers the one room, with its lifecycle_rev, and a room the agent is not a member of answers empty.
+			other, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, ParentID: home.ID, Kind: "task", Title: "not joined", CreatedBy: "usr_test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			one, err := s.RoomsForAgent(ctx, "agent_example", project.ID, room.ID)
+			if err != nil || len(one) != 1 || one[0].ID != room.ID || one[0].Purpose != "general" {
+				t.Fatalf("filtered rooms=%+v err=%v", one, err)
+			}
+			if none, err := s.RoomsForAgent(ctx, "agent_example", project.ID, other.ID); err != nil || len(none) != 0 {
+				t.Fatalf("unjoined room filter=%+v err=%v", none, err)
+			}
+			if none, err := s.RoomsForAgent(ctx, "agent_example", project.ID, "room_unknown"); err != nil || len(none) != 0 {
+				t.Fatalf("unknown filter rooms=%+v err=%v", none, err)
 			}
 			return
 		}

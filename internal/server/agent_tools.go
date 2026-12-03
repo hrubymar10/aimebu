@@ -81,7 +81,8 @@ func (s *Server) recordToolRoomReads(w http.ResponseWriter, r *http.Request, roo
 
 func (s *Server) agentToolRooms(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
-	rooms, err := s.Store.RoomsForAgent(r.Context(), caller.ID, caller.ProjectID)
+	// An optional room_id narrows the answer to that one room, so a caller can read its lifecycle_rev without the whole list.
+	rooms, err := s.Store.RoomsForAgent(r.Context(), caller.ID, caller.ProjectID, r.URL.Query().Get("room_id"))
 	if err != nil {
 		fail(w, err)
 		return
@@ -515,7 +516,7 @@ func (s *Server) agentToolReact(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	rooms, err := s.Store.RoomsForAgent(r.Context(), caller.ID, caller.ProjectID)
+	rooms, err := s.Store.RoomsForAgent(r.Context(), caller.ID, caller.ProjectID, "")
 	if err != nil {
 		fail(w, err)
 		return

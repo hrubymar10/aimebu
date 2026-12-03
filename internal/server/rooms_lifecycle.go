@@ -80,7 +80,14 @@ func roomLifecycleError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrOpenChildren):
 		apiError(w, 409, "open_children", "close child rooms first or confirm cascade")
 	case errors.Is(err, store.ErrStaleRev):
-		apiError(w, 409, "stale_rev", "room lifecycle revision changed")
+		// The store carries the room's current lifecycle_rev in the error (read in the same transaction
+		// that refused the stale one), so the 409 hands the caller the revision to retry with.
+		body := map[string]any{"error": "stale_rev", "message": "room lifecycle revision changed"}
+		var stale *store.StaleRoomRevError
+		if errors.As(err, &stale) {
+			body["lifecycle_rev"] = stale.Rev
+		}
+		writeJSON(w, http.StatusConflict, body)
 	case errors.Is(err, store.ErrInvalidTransition):
 		apiError(w, 409, "invalid_transition", "room state disallows this operation")
 	default:

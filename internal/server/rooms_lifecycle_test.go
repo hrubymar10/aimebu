@@ -17,10 +17,19 @@ func TestRoomCloseAndReopenAPI(t *testing.T) {
 	f.seed()
 	path := "/api/rooms/" + f.room.ID
 	resp := f.request(http.MethodPost, path+"/close", map[string]any{"lifecycle_rev": 1}, true)
-	if resp.StatusCode != 409 {
-		t.Fatalf("stale close status=%d", resp.StatusCode)
+	var stale struct {
+		Error        string `json:"error"`
+		LifecycleRev int64  `json:"lifecycle_rev"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&stale); err != nil {
+		t.Fatal(err)
 	}
 	resp.Body.Close()
+	if resp.StatusCode != 409 || stale.Error != "stale_rev" || stale.LifecycleRev != 0 {
+		t.Fatalf("stale close status=%d body=%+v", resp.StatusCode, stale)
+	}
+	// The close that succeeds moves the room to closing (rev 1); a repeated stale
+	// close then answers the current revision, so the caller can retry with it.
 	resp = f.request(http.MethodPost, path+"/close", map[string]any{"lifecycle_rev": 0}, true)
 	var closing store.Room
 	if err := json.NewDecoder(resp.Body).Decode(&closing); err != nil {
@@ -29,6 +38,14 @@ func TestRoomCloseAndReopenAPI(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 202 || closing.Lifecycle != "closing" || closing.LifecycleRev != 1 {
 		t.Fatalf("close status=%d room=%+v", resp.StatusCode, closing)
+	}
+	resp = f.request(http.MethodPost, path+"/close", map[string]any{"lifecycle_rev": 0}, true)
+	if err := json.NewDecoder(resp.Body).Decode(&stale); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 409 || stale.Error != "stale_rev" || stale.LifecycleRev != 1 {
+		t.Fatalf("stale close of a closing room status=%d body=%+v", resp.StatusCode, stale)
 	}
 	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 30*time.Second); err != nil || len(failures) != 0 {
 		t.Fatal(err)
@@ -50,6 +67,14 @@ func TestRoomCloseAndReopenAPI(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 || reopened.Lifecycle != "open" || reopened.Gate != "open" || reopened.ClosedAt != "" || reopened.LifecycleRev != 3 {
 		t.Fatalf("reopen status=%d room=%+v", resp.StatusCode, reopened)
+	}
+	resp = f.request(http.MethodPost, path+"/reopen", map[string]any{"lifecycle_rev": 2}, true)
+	if err := json.NewDecoder(resp.Body).Decode(&stale); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 409 || stale.Error != "stale_rev" || stale.LifecycleRev != 3 {
+		t.Fatalf("stale reopen status=%d body=%+v", resp.StatusCode, stale)
 	}
 }
 
