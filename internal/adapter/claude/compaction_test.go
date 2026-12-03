@@ -52,7 +52,7 @@ func TestCompactionSourcesIgnoreWhatNamesNoWindow(t *testing.T) {
 	}
 	write("settings.json", `{"autoCompactWindow":0,"modelSettings":{"claude-haiku-4-5":{"autoCompactWindow":"auto"}}}`)
 	write(".claude.json", `{"autoCompactWindowsCache":{"claude-haiku-4-5":1.5,"claude-sonnet-5-5":400000}}`)
-	sources := readCompactionSources(dir)
+	sources := readCompactionSources(dir, filepath.Join(dir, ".claude.json"))
 	if sources == nil || sources.thresholdFor("claude-haiku-4-5") != nil {
 		t.Fatalf("a fraction and a zero name no window: %+v", sources)
 	}
@@ -61,14 +61,14 @@ func TestCompactionSourcesIgnoreWhatNamesNoWindow(t *testing.T) {
 	}
 	write("settings.json", "{not json")
 	write(".claude.json", "{not json")
-	if sources := readCompactionSources(dir); sources != nil {
+	if sources := readCompactionSources(dir, filepath.Join(dir, ".claude.json")); sources != nil {
 		t.Fatalf("an unparsable file contributes nothing: %+v", sources)
 	}
-	if sources := readCompactionSources(filepath.Join(dir, "missing")); sources != nil {
+	if sources := readCompactionSources(filepath.Join(dir, "missing"), filepath.Join(dir, "missing", ".claude.json")); sources != nil {
 		t.Fatalf("a missing config dir contributes nothing: %+v", sources)
 	}
 	write("settings.json", `{"modelSettings":{"claude-haiku-4-5":{"autoCompactWindow":400000}}}`)
-	if sources := readCompactionSources(dir); sources == nil || sources.thresholdFor("claude-haiku-4-5") == nil || *sources.configured["claude-haiku-4-5"] != 400000 {
+	if sources := readCompactionSources(dir, filepath.Join(dir, ".claude.json")); sources == nil || sources.thresholdFor("claude-haiku-4-5") == nil || *sources.configured["claude-haiku-4-5"] != 400000 {
 		t.Fatalf("a whole configuration is read beside an unparsable .claude.json: %+v", sources)
 	}
 }
@@ -78,7 +78,7 @@ func TestCompactionSourcesIgnoreWhatNamesNoWindow(t *testing.T) {
 // dir, since the container's config home has no host path map — so a Docker Claude turn reports no threshold, like a Docker
 // Codex turn, whatever the configuration inside the container names.
 func TestADockerTurnReportsNoThreshold(t *testing.T) {
-	if readCompactionSources("") != nil {
+	if readCompactionSources("", "") != nil {
 		t.Fatal("an unnamed config dir contributes nothing")
 	}
 	if runtime.GOOS == "windows" {
@@ -121,6 +121,30 @@ func TestADefaultOnlyInstallNamesNoThreshold(t *testing.T) {
 	got := usageEvents(t, result)
 	if len(got) != 1 || got[0].CompactionThreshold != nil {
 		t.Fatalf("a default-only install names no threshold; the card shows the model window, labelled as such: %+v", got)
+	}
+}
+
+// A default install sets no CLAUDE_CONFIG_DIR: Claude Code keeps its account-state .claude.json beside the home directory
+// itself (~/.claude.json), not inside ~/.claude — the same rule usages.ClaudeAccountFile defines for the usage email label,
+// which reads the same file. The served window cache must be found there.
+func TestAServedWindowIsReadFromTheDefaultHomeLayout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := filepath.Join(home, ".claude.json")
+	if err := os.WriteFile(account, []byte(`{"autoCompactWindowsCache":{"claude-haiku-4-5":400000}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(account) })
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	result := `{"type":"result","result":"{\"messages\":[]}","usage":{"input_tokens":5,"output_tokens":7},"modelUsage":{"claude-haiku-4-5":{"contextWindow":1000000,"costUSD":0.002172}}}`
+	got := usageEvents(t, result)
+	if len(got) != 1 || got[0].CompactionThreshold == nil || *got[0].CompactionThreshold != 400000 {
+		t.Fatalf("the served window is read from the home's own .claude.json: %+v", got)
 	}
 }
 

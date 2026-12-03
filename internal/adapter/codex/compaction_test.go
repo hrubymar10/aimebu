@@ -50,8 +50,10 @@ func TestCodexAutoCompactLimit(t *testing.T) {
 	}
 }
 
-// A turn's usage carries the limit the person's config.toml names, so the card divides the memory bar by it; without one the
-// usage carries no threshold and the card falls back.
+// A warm session's usage carries the limit of the config its process runs with: a containerized session's app-server reads the
+// person's mounted config.toml, so its turns count the limit; a native session runs a private CODEX_HOME whose generated
+// config.toml never carries it, and a cold native turn does not load the person's config.toml either — a native turn reports no
+// threshold from it, and the card falls back.
 func TestUsageCarriesTheConfiguredCompactionLimit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
@@ -94,11 +96,22 @@ func TestUsageCarriesTheConfiguredCompactionLimit(t *testing.T) {
 		}
 		return usage
 	}
-	if got := usage(filepath.Join(home, "auth.json")); got.CompactionThreshold == nil || *got.CompactionThreshold != 272000 {
-		t.Fatalf("the configured limit travels with the usage: %+v", got)
+	// A native turn's Codex runs with a private CODEX_HOME and never loads the person's config.toml (user_mcp.go), so the
+	// limit it names must not be reported: the card would divide by a value the process never applies.
+	if got := usage(filepath.Join(home, "auth.json")); got.CompactionThreshold != nil {
+		t.Fatalf("a native turn reports no threshold from a config.toml its process never loads: %+v", got)
 	}
 	if got := usage(""); got.CompactionThreshold != nil {
 		t.Fatalf("no config names no threshold: %+v", got)
+	}
+	// The warm session's limit follows the config its process runs with, not the person's own file.
+	session := &codexWarmSession{authPath: filepath.Join(home, "auth.json")}
+	if got := session.autoCompactLimit(); got != nil {
+		t.Fatalf("a native warm session reports no threshold: %v", got)
+	}
+	session.containerized = true
+	if got := session.autoCompactLimit(); got == nil || *got != 272000 {
+		t.Fatalf("a containerized warm session counts the limit its mounted config names: %v", got)
 	}
 }
 

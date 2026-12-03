@@ -209,7 +209,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	input := l.input
 	go func() { _, _ = stdin.Write(input); _ = stdin.Close() }()
-	t := &turn{id: spec.TurnID, cmd: cmd, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, forkOf: forkOf(spec), events: make(chan adapter.Event, 32), done: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(l.configDir)}
+	t := &turn{id: spec.TurnID, cmd: cmd, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, forkOf: forkOf(spec), events: make(chan adapter.Event, 32), done: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(l.configDir, l.account)}
 	t.flushEnvNotes()
 	go t.run(stdout, stderr)
 	return t, nil
@@ -225,6 +225,7 @@ type launch struct {
 	sessionAt [2]int // args[sessionAt[0]:sessionAt[1]] say which session to continue: not part of what a warm process is started with
 	agentKey  string // the agent's key as an environment entry: never in an argument list, and only a hash of it in a fingerprint
 	configDir string // the Claude state directory this launch reads its configuration from, when the host can name it
+	account   string // the .claude.json account-state file of that state, when the host can name it (accountFile)
 }
 
 func (l *launch) command(ctx context.Context) *exec.Cmd {
@@ -309,6 +310,7 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 	resume := a.resumeOrFresh(spec, env, cwd)
 	// The agent's own configuration dir, read-only, is where its auto-compact window is configured (compaction.go).
 	configDir, _ := hostConfigDir(spec, a.variant() == "docker", env)
+	account := accountFile(spec, configDir, env)
 	sessionStart := len(args)
 	if resume {
 		args = append(args, "--resume", spec.NativeSessionHandle)
@@ -396,7 +398,7 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 	env = adapter.CheckoutGuardEnv(spec, env, a.variant() == "docker", command)
 	full := adapter.LauncherArgs(spec, args)
 	shift := len(full) - len(args) // what the launcher puts before the protocol arguments
-	l := &launch{name: command, args: full, env: env, dir: dir, input: input, sessionAt: [2]int{shift + sessionStart, shift + sessionEnd}, configDir: configDir}
+	l := &launch{name: command, args: full, env: env, dir: dir, input: input, sessionAt: [2]int{shift + sessionStart, shift + sessionEnd}, configDir: configDir, account: account}
 	if agentKey != "" {
 		l.agentKey = agentKey
 	}

@@ -829,9 +829,13 @@ Code and Codex compact well below a long-context model's window).
 available one wins: `compaction_threshold` (the harness's own configuration
 named it, read read-only from the agent's own config dir — Claude Code's
 `settings.json` `autoCompactWindow` and its served `.claude.json` window cache,
-Codex's `config.toml` `model_auto_compact_token_limit` — and the harness
+Codex's `config.toml` `model_auto_compact_token_limit`, which only a turn whose
+Codex process actually loads that config counts: a warm session's app-server
+reads the person's mounted `config.toml`, while a native turn runs a private
+`CODEX_HOME` whose generated config never carries it and a cold Docker turn runs
+`--ignore-user-config`, so those report none — and the harness
 carried it on the latest usage report; a turn whose container's configuration
-the host cannot name — a Docker Claude turn, a Docker Codex turn — reports
+the host cannot name — a Docker Claude turn — reports
 none), `learned` (the pre-compaction context of the most recent compaction
 observed for the same harness and model from any agent in the project —
 Claude Code computes its default in-process and does not report it, so one

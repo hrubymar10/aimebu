@@ -258,11 +258,6 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		return nil, err
 	}
 	t := &turn{id: spec.TurnID, model: spec.Agent.Model, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), stdoutCapture: a.stdoutCapture, conv: adapter.ConversationFor(spec)}
-	if a.variant() == "native" {
-		// The person's own config.toml is where Codex's auto-compact limit is configured (compaction.go); a Docker turn
-		// ignores it, so a Docker turn reports no threshold.
-		t.autoCompact = codexAutoCompactLimit(a.AuthPath)
-	}
 	go func() { _, _ = stdin.Write(input); _ = stdin.Close() }()
 	go func() {
 		select {
@@ -528,8 +523,6 @@ type turn struct {
 	stderrCapture              io.Writer
 	stdoutCapture              io.Writer
 	conv                       *adapter.Conversation // the turn's conversation log, nil when it has none
-	// autoCompact is the context size Codex auto-compacts at, from the person's config.toml (compaction.go); nil when it names none.
-	autoCompact *int64
 }
 
 // LastOutput is when the harness last wrote any stdout line, parsed or not.
@@ -753,8 +746,6 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			if usage.CostEstimate != nil {
 				usage.CostCumulative = true
 			}
-			// The person's config.toml names the context Codex auto-compacts at (compaction.go); the card divides the bar by it.
-			usage.CompactionThreshold = t.autoCompact
 			t.emit(adapter.Event{Kind: adapter.EventUsage, Usage: usage})
 		case "turn.failed":
 			failed = true

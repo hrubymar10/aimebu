@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 
 	"github.com/goccy/go-json"
+
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/usages"
 )
 
 // The compaction threshold a Claude Code process compacts at is not its context window: Claude Code compacts as the context
@@ -28,10 +31,11 @@ type compactionSources struct {
 	served     map[string]*int64 // .claude.json: model or "default" key -> served auto-compact window
 }
 
-// readCompactionSources reads the two configuration files of configDir. A config dir that cannot be named (a Docker turn's
-// container config dir has no host path map), a missing file, an unparsable one, or one over claudeConfigMax contributes
-// nothing: the turn reports no threshold rather than a guess, and the card falls back.
-func readCompactionSources(configDir string) *compactionSources {
+// readCompactionSources reads the two configuration files of the launch's Claude state: settings.json in configDir, and the
+// account-state .claude.json at accountFile. A config dir that cannot be named (a Docker turn's container config dir has no
+// host path map), a missing file, an unparsable one, or one over claudeConfigMax contributes nothing: the turn reports no
+// threshold rather than a guess, and the card falls back.
+func readCompactionSources(configDir, accountFile string) *compactionSources {
 	if configDir == "" {
 		return nil
 	}
@@ -56,7 +60,11 @@ func readCompactionSources(configDir string) *compactionSources {
 			}
 		}
 	}
-	if global := readJSONFile(filepath.Join(configDir, ".claude.json")); global != nil {
+	var global []byte
+	if accountFile != "" {
+		global = readJSONFile(accountFile)
+	}
+	if global != nil {
 		var parsed struct {
 			AutoCompactWindowsCache map[string]json.RawMessage `json:"autoCompactWindowsCache"`
 			AutoCompactWindows      map[string]json.RawMessage `json:"auto_compact_windows"`
@@ -86,6 +94,23 @@ func readCompactionSources(configDir string) *compactionSources {
 		return nil
 	}
 	return sources
+}
+
+// accountFile is the host path of the .claude.json account-state file the launch's Claude state keeps, or "" when the
+// launch's config dir cannot be named on the host. Claude Code keeps the file inside $CLAUDE_CONFIG_DIR when the launch
+// sets that variable, and beside the home directory itself when it does not; usages.ClaudeAccountFile is the one definition
+// of that rule (the usage email label reads the same file). A launcher that remaps CLAUDE_CONFIG_DIR into its container
+// names the host spelling of the dir through configDir (hostConfigDir mapped it), so the override is taken from there when
+// the two differ.
+func accountFile(spec adapter.TurnSpec, configDir string, env []string) string {
+	if configDir == "" {
+		return ""
+	}
+	override := envValue(env, "CLAUDE_CONFIG_DIR")
+	if spec.LauncherContainerized && override != "" && override != configDir {
+		override = configDir
+	}
+	return usages.ClaudeAccountFile(override, envValue(env, "HOME"))
 }
 
 // thresholdFor is the auto-compact window the source named for model, in the read order above.

@@ -20,11 +20,19 @@ func ClaudeLiveCredPath(home string) string {
 	return filepath.Join(dir, ".credentials.json")
 }
 
-func ClaudeAccountFilePath(home string) string {
-	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
+// ClaudeAccountFile names the account-state file (.claude.json) of the Claude state a process with the given config-dir
+// override and home uses: Claude Code keeps it inside $CLAUDE_CONFIG_DIR when that variable is set, and beside the home
+// directory itself when it is not (not inside ~/.claude). One helper for every reader of the file — the usage email label
+// and the auto-compact window cache — so the two can never disagree again.
+func ClaudeAccountFile(configDirOverride, home string) string {
+	if dir := strings.TrimSpace(configDirOverride); dir != "" {
 		return filepath.Join(dir, ".claude.json")
 	}
 	return filepath.Join(home, ".claude.json")
+}
+
+func ClaudeAccountFilePath(home string) string {
+	return ClaudeAccountFile(os.Getenv("CLAUDE_CONFIG_DIR"), home)
 }
 
 // ValidateClaudeCredentials checks structure, while allowing expired tokens. It

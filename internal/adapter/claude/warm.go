@@ -120,7 +120,7 @@ func (a *Adapter) StartWarm(ctx context.Context, spec adapter.TurnSpec) (adapter
 		go container.ReadEndReport(endRead)
 		endRead = nil
 	}
-	w := &warmSession{fp: l.fingerprint(), cmd: cmd, stdin: stdin, exited: make(chan struct{}), capture: adapter.JoinWriters(spec.StderrSink, a.stderrCapture), containerized: containerized, container: container, onBackground: spec.OnBackgroundResult, configDir: l.configDir}
+	w := &warmSession{fp: l.fingerprint(), cmd: cmd, stdin: stdin, exited: make(chan struct{}), capture: adapter.JoinWriters(spec.StderrSink, a.stderrCapture), containerized: containerized, container: container, onBackground: spec.OnBackgroundResult, configDir: l.configDir, account: l.account}
 	w.lastOutput.Store(time.Now().UnixNano())
 	go w.run(stdout, stderr)
 	if spec.LauncherReportsSessionEnd {
@@ -174,6 +174,8 @@ type warmSession struct {
 	// configDir is the Claude state directory the process was started with (the launch's, compaction.go): each turn reads the
 	// agent's auto-compact configuration from it afresh, so a /autocompact change applies to the next turn.
 	configDir string
+	// account is that state's .claude.json account-state file (the launch's, accountFile), read the same way.
+	account string
 }
 
 // strayOutput is a bounded record of the output a live process writes between turns: the type of each event and the start of the first few.
@@ -297,7 +299,7 @@ func (w *warmSession) Run(spec adapter.TurnSpec) (adapter.Turn, error) {
 		w.mu.Unlock()
 		return nil, adapter.ErrWarmBusy
 	}
-	t := &turn{id: spec.TurnID, warm: w, echoMarker: `{"turn_id":` + string(marker), expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted || w.confirmed, events: make(chan adapter.Event, 32), done: make(chan struct{}), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(w.configDir)}
+	t := &turn{id: spec.TurnID, warm: w, echoMarker: `{"turn_id":` + string(marker), expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted || w.confirmed, events: make(chan adapter.Event, 32), done: make(chan struct{}), conv: adapter.ConversationFor(spec), model: spec.Agent.Model, compact: readCompactionSources(w.configDir, w.account)}
 	t.cmd = w.cmd
 	w.cur, w.state = t, newRunState()
 	if w.killTimer != nil {

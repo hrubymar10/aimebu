@@ -13,21 +13,24 @@ import (
 
 // launchConfigDir is the Claude state directory a process started with env will use: the last CLAUDE_CONFIG_DIR entry, else HOME/.claude.
 func launchConfigDir(env []string) string {
-	var configDir, home string
-	for _, item := range env {
-		if v, ok := strings.CutPrefix(item, "CLAUDE_CONFIG_DIR="); ok {
-			configDir = v
-		} else if v, ok := strings.CutPrefix(item, "HOME="); ok {
-			home = v
-		}
-	}
-	if configDir != "" {
+	if configDir := envValue(env, "CLAUDE_CONFIG_DIR"); configDir != "" {
 		return configDir
 	}
-	if home == "" {
-		return ""
+	if home := envValue(env, "HOME"); home != "" {
+		return filepath.Join(home, ".claude")
 	}
-	return filepath.Join(home, ".claude")
+	return ""
+}
+
+// envValue is the last value env gives the variable, or "" when it names none.
+func envValue(env []string, name string) string {
+	value := ""
+	for _, item := range env {
+		if v, ok := strings.CutPrefix(item, name+"="); ok {
+			value = v
+		}
+	}
+	return value
 }
 
 // transcriptExists says whether Claude's transcript of session id is in configDir: first the folder Claude would name for cwd (one stat),
