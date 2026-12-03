@@ -332,6 +332,18 @@ const bugChatKeyPrefix = "bugreport:"
 // they must not count against the new-chats-an-hour limit of dm_agent.
 const notBugChatSQL = ` AND id NOT IN (SELECT room_id FROM bug_report WHERE room_id<>'')`
 
+// messageInBugChat says whether the message's room is a bug-report chat: the report's free text may carry "#N" from pasted diagnostics, and a
+// message of a bug chat never creates a citation grant (F005) -- the chat is the instance owner's alone, and a grant here would hand the
+// recipient a cross-project citation the report never meant to give. The check fails closed: a read error refuses the grant branches, so a
+// broken read can never open a citation.
+func (tx *Tx) messageInBugChat(roomID string) (bool, error) {
+	var bug bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(dm_key,'') LIKE '`+bugChatKeyPrefix+`%' FROM room WHERE id=?`, roomID).Scan(&bug); err != nil {
+		return false, err
+	}
+	return bug, nil
+}
+
 func bugChatKey(recipientID, agentID string) string {
 	return bugChatKeyPrefix + agentID + ":" + recipientID
 }

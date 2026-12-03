@@ -711,13 +711,18 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT no FROM message WHERE id = ?`, message.ID).Scan(&message.No); err != nil {
 		return Message{}, err
 	}
+	bugChat, bugErr := false, error(nil)
 	if message.AuthorKind == "agent" {
 		var role, flowKey string
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key,p.team_flow_key FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id WHERE a.id=?`, message.AuthorID).Scan(&role, &flowKey); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Message{}, err
 		}
+		bugChat, bugErr = tx.messageInBugChat(message.RoomID)
+		if bugErr != nil {
+			return Message{}, bugErr
+		}
 		flow, ok := teamFlowTemplate(flowKey)
-		if ok && flowAllows(flow.GrantRoles, role) {
+		if ok && flowAllows(flow.GrantRoles, role) && !bugChat {
 			for _, ref := range extractMessageRefs([]string{message.Body}, nil, 100) {
 				if _, err := tx.Exec(`INSERT OR IGNORE INTO message_reference_grant(source_message_id,target_no)
 					SELECT ?,target.no FROM message target JOIN room tr ON tr.id=target.room_id JOIN room sr ON sr.id=?
@@ -729,9 +734,11 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 			}
 		}
 	}
-	if message.AuthorKind == "agent" {
+	if message.AuthorKind == "agent" && !bugChat {
 		// A lead's "#N" in a chat with another project's lead lets that lead read the message, if it is one of the author's own project that the
 		// author reads (a normal room, or a restricted one it sits in). The read re-checks both leads, so a lead that is no longer one grants nothing.
+		// A bug-report chat is excluded (F005): the report's free text may carry "#N" from pasted diagnostics, and the chat is the instance
+		// owner's alone -- a grant here would give the recipient agent (or, through it, its project) a cross-project citation the report never meant.
 		for _, ref := range extractMessageRefs([]string{message.Body}, nil, 100) {
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO message_reference_grant(source_message_id,target_no)
 				SELECT ?,target.no FROM message target JOIN room tr ON tr.id=target.room_id JOIN room sr ON sr.id=?
