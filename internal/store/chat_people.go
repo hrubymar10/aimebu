@@ -23,7 +23,10 @@ const (
 func agentChatPeopleSQL(user string, use chatUse) string {
 	if use == chatItems {
 		// An Inbox item reaches the people of the asking agent's project through their own roles; a bug-report chat is the exception again.
-		return `(COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%' OR ` + user + `=` + firstUserSQL + `)`
+		// user is an SQL expression that may be NULL (the LEFT JOIN of inboxFromSQL leaves member NULL for the instance owner when it
+		// belongs to none of the item's project), so the owner clause reads the caller's own user id, not the joined column: the chat of a
+		// bug report admits the instance owner alone, whoever the join produced (F007).
+		return `(COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%' OR COALESCE(` + user + `,` + firstUserSQL + `)=` + firstUserSQL + `)`
 	}
 	role := ""
 	switch use {

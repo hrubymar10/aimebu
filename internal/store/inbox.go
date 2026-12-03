@@ -79,12 +79,16 @@ type inboxAsk struct {
 	PoolFingerprint string `json:"pool_fingerprint,omitempty"`
 }
 
-// inboxFromSQL and inboxVisibleSQL say which items a person can access (two ? placeholders: the user, twice). They are shared by the full
+// inboxFromSQL and inboxVisibleSQL say which items a person can access (the user three times: the membership join, the agent-chat visibility
+// rule and the owner check inboxVisibleSQL adds for the unjoined instance owner). They are shared by the full
 // inbox read, by the read of the superseded asks that keep their answer controls, and by the per-room unseen count, so the badge uses the
 // same visibility rules. The joins the full read adds between them (the message and the turn, both by primary key) neither add nor drop rows.
 // The two item sets each add their own state filter: inboxWhereSQL is the Inbox itself (open items), inboxSupersededWhereSQL the superseded
-// agent asks that leave the Inbox but stay answerable in the chat.
-const inboxFromSQL = `FROM inbox_item i JOIN room r ON r.id=i.room_id JOIN membership member ON member.project_id=i.project_id
+// agent asks that leave the Inbox but stay answerable in the chat. The membership join is a LEFT JOIN and keeps the instance owner even when
+// it belongs to none of the item's project: a recovery raised in a bug-report chat (whose room belongs to a project the owner need not belong
+// to, but whose chat the owner alone has a footing in) must reach the owner's Inbox, and member.role is NULL for it, which every role clause
+// in inboxVisibleSQL treats as no role (F007).
+const inboxFromSQL = `FROM inbox_item i JOIN room r ON r.id=i.room_id LEFT JOIN membership member ON member.project_id=i.project_id
         AND member.user_id=?`
 
 // An attention message (needs_attention, proposed answers, open questions; no structured ask) keeps its item in every room, and /api/inbox keeps
@@ -103,7 +107,8 @@ var inboxCountWhereSQL = inboxWhereSQL + ` AND NOT ` + inboxHiddenSQL
 var inboxSupersededWhereSQL = `WHERE (i.state='superseded' OR i.state='withdrawn' AND ` + reanswerableListSQL + `) AND i.lead_due_at IS NULL AND i.kind IN ('question','approval') AND i.requester_kind='agent'` + inboxVisibleSQL
 var inboxVisibleSQL = `
 		AND ` + agentChatPeopleSQL("member.user_id", chatItems) + `
-		AND (member.role IN ('owner','operator') OR i.kind='pool_change' OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit')))
+		AND (member.user_id IS NOT NULL AND (member.role IN ('owner','operator') OR i.kind='pool_change' OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit')))
+			OR member.user_id IS NULL AND COALESCE(r.dm_key,'') LIKE '` + bugChatKeyPrefix + `%' AND EXISTS (SELECT 1 FROM user u WHERE u.id=? AND u.disabled_at IS NULL AND u.id=` + firstUserSQL + `))
 		AND (i.kind!='approval' OR member.role='owner' OR r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + `)
 		AND (i.kind!='pool_change' OR member.role='owner' OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL
 			AND (u.admin=1 OR u.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1))))
@@ -147,7 +152,7 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
 				WHERE child.parent_turn_id=i.turn_id AND child.mode='correction' ORDER BY r.answer_rev DESC LIMIT 1),''),
 			'') ELSE '' END,i.kind,
 		COALESCE(i.options_json,''),COALESCE(msg.body,''),i.state,i.rev,i.created_at,
-		member.role,CASE WHEN r.project_id=`+agentDMProjectSQL+` THEN 'agent_chat' ELSE r.kind END,
+		COALESCE(member.role,''),CASE WHEN r.project_id=`+agentDMProjectSQL+` THEN 'agent_chat' ELSE r.kind END,
 		EXISTS(SELECT 1 FROM boundary_pending b WHERE b.inbox_id=i.id),
 		COALESCE((SELECT b.machine_id FROM boundary_pending b WHERE b.inbox_id=i.id),''),
 		COALESCE((SELECT b.canonical_path FROM boundary_pending b WHERE b.inbox_id=i.id),''),
@@ -159,7 +164,7 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
         LEFT JOIN message msg ON msg.id=i.message_id
 		LEFT JOIN turn t ON t.id=i.turn_id
 		`+where+`
-        ORDER BY i.created_at,i.id`, userID, userID, userID)
+        ORDER BY i.created_at,i.id`, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
