@@ -167,6 +167,7 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	}
 	cases := selfTestCaseCount(selected, chosen, reps)
 	fmt.Fprint(stdout, selfTestSummary(mode, selected, chosen, targetSource, reps, cases, *parallel, *maxUSD, *stopAbove, hasUsages, reading, scratch))
+	fmt.Fprint(stdout, selfTestScratchNote(scratch, chosen, rows))
 	if !*yes {
 		if !selfTestIsTerminal(stdin) {
 			fmt.Fprintln(stderr, "self-test spends real subscription quota and asks first, but there is no terminal to ask on: pass --yes to run without asking")
@@ -388,8 +389,10 @@ func selfTestTargets(doc protocol.DoctorSelfTest, names string, allModels bool) 
 	return chosen, "--targets", nil
 }
 
-// selfTestScratch is the folder the run makes its checkouts in: --scratch, or an aimebu-self-test folder in the first root every chosen
-// launcher mounts (their visible roots), which the launchers need to see the checkout.
+// selfTestScratch is the folder the run makes its checkouts in: --scratch, or an aimebu-self-test folder in the first existing, canonical
+// folder every chosen launcher is given. The candidates are the launchers' visible roots, then the host sides of their path maps; a launcher
+// with no visible roots is given every folder, as the server and supervisor treat it. A path map only translates a host path (the
+// supervisor does not check that the container mounts it), so a mapped folder is a best guess; the printed container path is what the launcher would be given.
 func selfTestScratch(flagValue string, targets []live.Target, rows []protocol.LauncherRow) (string, error) {
 	if flagValue != "" {
 		abs, err := filepath.Abs(flagValue)
@@ -399,18 +402,21 @@ func selfTestScratch(flagValue string, targets []live.Target, rows []protocol.La
 	for _, row := range rows {
 		byID[row.ID] = row
 	}
-	var candidates []string
+	var roots, hosts []string
 	for _, t := range targets {
 		row, ok := byID[t.LauncherID]
 		if !ok {
 			return "", fmt.Errorf("target %s: the server did not send its launcher %s", t.Name, t.LauncherID)
 		}
-		candidates = append(candidates, row.VisibleRoots...)
+		roots = append(roots, row.VisibleRoots...)
+		for _, m := range row.PathMaps {
+			hosts = append(hosts, m.Host)
+		}
 	}
-	for _, root := range candidates {
+	for _, candidate := range append(roots, hosts...) {
 		shared := true
 		for _, t := range targets {
-			if !rootsHold(byID[t.LauncherID].VisibleRoots, root) {
+			if !launcherReaches(byID[t.LauncherID], candidate) {
 				shared = false
 				break
 			}
@@ -418,12 +424,17 @@ func selfTestScratch(flagValue string, targets []live.Target, rows []protocol.La
 		if !shared {
 			continue
 		}
-		if info, err := os.Stat(root); err == nil && info.IsDir() {
-			return filepath.Join(root, "aimebu-self-test"), nil
+		scratch := filepath.Join(candidate, "aimebu-self-test")
+		if selfTestCanonicalDir(candidate) && selfTestCanonicalOrAbsent(scratch) {
+			return scratch, nil
 		}
 	}
 	var detail strings.Builder
-	detail.WriteString("no folder is shared by the selected launchers on this machine; their visible roots are:\n")
+	if len(roots) == 0 && len(hosts) == 0 {
+		detail.WriteString("no folder can be derived: the selected launchers are unrestricted (no visible_roots and no path_maps), so aimebu cannot tell which folders their containers mount:\n")
+	} else {
+		detail.WriteString("no folder is shared by the selected launchers on this machine; what each is given:\n")
+	}
 	seen := map[string]bool{}
 	for _, t := range targets {
 		if seen[t.LauncherID] {
@@ -431,18 +442,102 @@ func selfTestScratch(flagValue string, targets []live.Target, rows []protocol.La
 		}
 		seen[t.LauncherID] = true
 		row := byID[t.LauncherID]
-		roots := strings.Join(row.VisibleRoots, ", ")
-		if roots == "" {
-			roots = "(none)"
+		var maps []string
+		for _, m := range row.PathMaps {
+			maps = append(maps, m.Host)
+		}
+		var roots string
+		switch {
+		case len(row.VisibleRoots) > 0:
+			roots = strings.Join(row.VisibleRoots, ", ")
+			if len(maps) > 0 {
+				roots += "; path maps: " + strings.Join(maps, ", ")
+			}
+		case len(maps) > 0:
+			roots = "path maps only: " + strings.Join(maps, ", ")
+		default:
+			roots = "unrestricted (any folder)"
 		}
 		fmt.Fprintf(&detail, "  %s/%s: %s\n", row.Tool, row.Name, roots)
 	}
-	detail.WriteString("Pass --scratch <folder> with a folder all selected launchers can see, or select fewer targets with --targets.")
+	detail.WriteString("Pass --scratch <a folder the containers mount, e.g. one under your agents' worktrees>, or select fewer targets with --targets.")
 	return "", errors.New(detail.String())
 }
 
-// rootsHold says one of the roots is path or a parent of it.
+// selfTestCanonicalDir says path is an existing folder that is its own symlink-free spelling, as the supervisor requires of a checkout path.
+func selfTestCanonicalDir(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	return err == nil && canonical == path
+}
+
+// selfTestCanonicalOrAbsent says path does not exist yet (the run creates it) or is already canonical.
+func selfTestCanonicalOrAbsent(path string) bool {
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return true
+	}
+	return selfTestCanonicalDir(path)
+}
+
+// selfTestContainerPath is path as the launcher is given it: the longest path-map host prefix replaced by its visible side, as
+// internal/supervisor/launcher.go does, or path itself when no map holds it.
+func selfTestContainerPath(row protocol.LauncherRow, path string) string {
+	best, out := "", path
+	for _, m := range row.PathMaps {
+		if len(m.Host) > len(best) && rootsHold([]string{m.Host}, path) {
+			if rel, err := filepath.Rel(m.Host, path); err == nil {
+				best, out = m.Host, filepath.Join(m.Visible, rel)
+			}
+		}
+	}
+	return out
+}
+
+// selfTestScratchNote names the container path of the scratch folder for each launcher whose path maps translate it.
+func selfTestScratchNote(scratch string, targets []live.Target, rows []protocol.LauncherRow) string {
+	byID := map[string]protocol.LauncherRow{}
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	var b strings.Builder
+	seen := map[string]bool{}
+	for _, t := range targets {
+		row := byID[t.LauncherID]
+		if seen[t.LauncherID] || len(row.PathMaps) == 0 {
+			continue
+		}
+		seen[t.LauncherID] = true
+		if got := selfTestContainerPath(row, scratch); got != scratch {
+			fmt.Fprintf(&b, "  %s/%s would be given %s (path map)\n", row.Tool, row.Name, got)
+		}
+	}
+	return b.String()
+}
+
+// launcherReaches says the launcher can be given path: inside its visible roots (no roots means every folder) and, when it has path maps,
+// inside the host side of one of them.
+func launcherReaches(row protocol.LauncherRow, path string) bool {
+	if !rootsHold(row.VisibleRoots, path) {
+		return false
+	}
+	if len(row.PathMaps) == 0 {
+		return true
+	}
+	var hosts []string
+	for _, m := range row.PathMaps {
+		hosts = append(hosts, m.Host)
+	}
+	return rootsHold(hosts, path)
+}
+
+// rootsHold says one of the roots is path or a parent of it; no roots means no restriction, so every path.
 func rootsHold(roots []string, path string) bool {
+	if len(roots) == 0 {
+		return true
+	}
 	for _, root := range roots {
 		if rel, err := filepath.Rel(root, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return true

@@ -356,7 +356,7 @@ func TestSelfTestKeepsExistingScratchPath(t *testing.T) {
 }
 
 func TestSelfTestFindsNestedSharedVisibleRoot(t *testing.T) {
-	root := t.TempDir()
+	root := canonicalTempDir(t)
 	nested := filepath.Join(root, "project")
 	if err := os.Mkdir(nested, 0o700); err != nil {
 		t.Fatal(err)
@@ -374,7 +374,7 @@ func TestSelfTestFindsNestedSharedVisibleRoot(t *testing.T) {
 
 func TestSelfTestUsesNestedSharedRootAndCleansIt(t *testing.T) {
 	s := newSelfTestServer(t, "outer", "inner")
-	root := t.TempDir()
+	root := canonicalTempDir(t)
 	nested := filepath.Join(root, "project")
 	if err := os.Mkdir(nested, 0o700); err != nil {
 		t.Fatal(err)
@@ -640,5 +640,113 @@ func TestSelfTestUsageErrors(t *testing.T) {
 		if code != 2 || stderr == "" {
 			t.Errorf("%v: code %d stderr %q", args, code, stderr)
 		}
+	}
+}
+
+// canonicalTempDir is a temp folder spelled without symlinks (macOS temp folders sit behind one), as a scratch candidate must be.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func selfTestRow(id string, roots []string, maps ...string) protocol.LauncherRow {
+	def := protocol.LauncherDefinition{ID: id, Tool: "claude", Name: "harness-docker", VisibleRoots: roots}
+	for _, host := range maps {
+		def.PathMaps = append(def.PathMaps, protocol.LauncherPathMap{Host: host, Visible: "/work"})
+	}
+	return protocol.LauncherRow{LauncherDefinition: def}
+}
+
+func TestRootsHoldTreatsNoRootsAsEveryPath(t *testing.T) {
+	if !rootsHold(nil, "/any/folder") || !rootsHold([]string{}, "/any/folder") {
+		t.Fatal("an unrestricted launcher must hold every path")
+	}
+	if rootsHold([]string{"/srv"}, "/any/folder") {
+		t.Fatal("a restricted launcher holds only its roots")
+	}
+}
+
+func TestSelfTestScratchUnrestrictedLaunchersUsePathMapHost(t *testing.T) {
+	host := canonicalTempDir(t)
+	rows := []protocol.LauncherRow{selfTestRow("a", nil, host), selfTestRow("b", nil, host)}
+	got, err := selfTestScratch("", []live.Target{{LauncherID: "a"}, {LauncherID: "b"}}, rows)
+	if err != nil || got != filepath.Join(host, "aimebu-self-test") {
+		t.Fatalf("scratch=%q err=%v", got, err)
+	}
+}
+
+func TestSelfTestScratchUnrestrictedWithMapsRejectsFolderOutsideTheMaps(t *testing.T) {
+	one, two := canonicalTempDir(t), canonicalTempDir(t)
+	rows := []protocol.LauncherRow{selfTestRow("a", nil, one), selfTestRow("b", nil, two)}
+	_, err := selfTestScratch("", []live.Target{{LauncherID: "a"}, {LauncherID: "b"}}, rows)
+	if err == nil || !strings.Contains(err.Error(), "--scratch <a folder the containers mount") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestSelfTestScratchMixedUsesTheRestrictedLaunchersRoot(t *testing.T) {
+	root := canonicalTempDir(t)
+	rows := []protocol.LauncherRow{selfTestRow("free", nil), selfTestRow("tight", []string{root})}
+	got, err := selfTestScratch("", []live.Target{{LauncherID: "free"}, {LauncherID: "tight"}}, rows)
+	if err != nil || got != filepath.Join(root, "aimebu-self-test") {
+		t.Fatalf("scratch=%q err=%v", got, err)
+	}
+}
+
+func TestSelfTestScratchUnrestrictedWithoutAnySourceNamesTheFix(t *testing.T) {
+	rows := []protocol.LauncherRow{selfTestRow("a", nil), selfTestRow("b", nil)}
+	_, err := selfTestScratch("", []live.Target{{LauncherID: "a"}, {LauncherID: "b"}}, rows)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, want := range []string{"no visible_roots and no path_maps", "unrestricted (any folder)", "--scratch <a folder the containers mount"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "(none)") {
+		t.Fatalf("error still says (none): %v", err)
+	}
+}
+
+func TestSelfTestScratchSkipsMissingAndNonCanonicalCandidates(t *testing.T) {
+	real := t.TempDir()
+	real, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(real, "missing")
+	rows := []protocol.LauncherRow{selfTestRow("a", []string{missing, link, real})}
+	got, err := selfTestScratch("", []live.Target{{LauncherID: "a"}}, rows)
+	if err != nil || got != filepath.Join(real, "aimebu-self-test") {
+		t.Fatalf("scratch=%q err=%v", got, err)
+	}
+	if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+		t.Fatalf("a candidate was created: %v", err)
+	}
+}
+
+func TestSelfTestScratchNoteNamesTheContainerPath(t *testing.T) {
+	host := "/srv/host"
+	rows := []protocol.LauncherRow{selfTestRow("a", nil, host), selfTestRow("b", nil)}
+	note := selfTestScratchNote(host+"/aimebu-self-test", []live.Target{{LauncherID: "a"}, {LauncherID: "b"}}, rows)
+	if !strings.Contains(note, "would be given /work/aimebu-self-test") || strings.Count(note, "\n") != 1 {
+		t.Fatalf("note %q", note)
+	}
+}
+
+func TestSelfTestScratchErrorSaysPathMapsOnly(t *testing.T) {
+	rows := []protocol.LauncherRow{selfTestRow("a", nil, "/srv/one"), selfTestRow("b", nil, "/srv/two")}
+	_, err := selfTestScratch("", []live.Target{{LauncherID: "a"}, {LauncherID: "b"}}, rows)
+	if err == nil || !strings.Contains(err.Error(), "path maps only: /srv/one") || strings.Contains(err.Error(), "unrestricted (any folder); path maps") {
+		t.Fatalf("err=%v", err)
 	}
 }

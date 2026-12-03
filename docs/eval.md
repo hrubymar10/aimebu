@@ -276,12 +276,21 @@ checked between cases; turns already in progress can raise the final reported co
 | `-p [N]`, `--parallel[=N]` | run at most N cases concurrently (default: 4; bare flag: ceil(NumCPU × 1.5); `1` runs them in sequence) |
 | `--max-usd N` | stop when the cost the harnesses report passes N (default 30; 0 is no cap) |
 | `--stop-above PCT` | stop when a weekly window of an active profile of a target's provider passes PCT (default 90) |
-| `--scratch DIR` | the folder for the run's checkouts; default: `aimebu-self-test` in a visible root every chosen launcher mounts, including nested roots |
+| `--scratch DIR` | the folder for the run's checkouts; default: `aimebu-self-test` in a folder every chosen launcher reaches (see below) |
 | `--visible-host HOST` | container-visible address of this host for the MCP stand-in; defaults to the selected launchers' common `agent_server_url` host, then `host.docker.internal` |
 
-Before asking to run or spending quota, self-test finds an existing local visible root shared by every selected launcher. A root inside another root
-qualifies. If none is shared, it exits 1 and lists each selected launcher with its visible roots. Pass `--scratch <folder>` for a folder all selected
-launchers can see, or use `--targets` to select fewer targets. A pre-existing `--scratch` folder is kept after the run.
+Before asking to run or spending quota, self-test finds an existing local folder every selected launcher can reach. A launcher with empty
+`visible_roots` is unrestricted and reaches every folder, as on the server and the supervisor; a launcher with `path_maps` is also limited to
+the host side of its maps. A path map translates a host path for the container; aimebu cannot check that the container mounts it, and the
+run prints the container path each map would give the scratch folder. A candidate must be an existing, canonical (symlink-free) folder.
+Candidates are the selected launchers' `visible_roots` first (a root inside another root qualifies), then the `host` side of their
+`path_maps`. With one restricted launcher among unrestricted ones, the restricted launcher's roots are the candidates. With an unrestricted
+launcher that has no `path_maps` next to a mapped launcher, the mapped host is accepted as a candidate and the unrestricted launcher's
+container gets the host path untranslated; nothing checks the mount, so `--scratch` stays the override. If no candidate is reachable by all
+(or every launcher is unrestricted and has no `path_maps`, so nothing says which folders its container mounts), it exits 1, lists each
+selected launcher (`unrestricted (any folder)` when it has no roots, `path maps only: ...` when it has only maps) and says that
+unrestricted launchers give aimebu no way to tell which folders their containers mount: pass `--scratch <a folder the containers mount,
+e.g. one under your agents' worktrees>`; or use `--targets` to select fewer targets. A pre-existing `--scratch` folder is kept after the run.
 
 The terminal gets one block per target: PASS or FAIL (PASS when every case is correct after its repair, no harness failure), or `not run` when a target never started because the run stopped early. The saved report lists unstarted targets too. An unstarted target adds no separate exit failure. The correct rate on the
 first try and after repairs, and the three most common errors. The full report, `report.md` and `results.json`, is in
