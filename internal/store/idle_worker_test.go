@@ -285,6 +285,31 @@ func TestIdleWorkerOfALostSpawnerGoesToTheLead(t *testing.T) {
 	}
 }
 
+// When the spawner and every other lead are unhealthy at once, nobody can be woken with the notice: no line is written at all,
+// so a fallback that merely moves the notice to a lead that cannot take a turn does not paper over the gap.
+func TestIdleWorkerWithAnUnhealthySpawnerAndLeadsStaysQuiet(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, lead := wakeFixture(t)
+	dispatcher := turnBudgetDispatcher(t, s, project, room, one.ID)
+	if _, err := s.db.Exec(`UPDATE agent SET observed='lost' WHERE id=?`, dispatcher.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET observed='lost' WHERE id=?`, lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
+	expectNoIdleNotice(t, s, one)
+	// Healthy again, the same stretch notices: the quiet stretch was the exclusion, not a lost notice. The spawner query now
+	// succeeds, so the notice goes back to the spawner (the dispatcher), which is the manager rule working as designed.
+	if _, err := s.db.Exec(`UPDATE agent SET observed='idle' WHERE id IN (?,?)`, dispatcher.ID, lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	noticeRoom := expectIdleNotice(t, s, one, dispatcher, "worker @"+one.ID+" idle since 10:35Z with no handoff")
+	if noticeRoom != room.ID {
+		t.Fatalf("notice room = %q, want the worker's room %q", noticeRoom, room.ID)
+	}
+}
+
 // A spawner mid-turn (observed in_turn, or the stopping-boundary interrupting) is healthy: it still gets the notice, whose note
 // queues behind its running turn.
 func TestIdleWorkerOfAMidTurnSpawnerStillGetsTheNotice(t *testing.T) {
