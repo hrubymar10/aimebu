@@ -49,7 +49,6 @@ var toolRoomReads = map[string]struct{ class, why string }{
 	"POST /api/agent/rooms/{room}/schedules":                 {noRoomContent, "create_schedule: echoes what the agent wrote"},
 	"DELETE /api/agent/rooms/{room}/schedules/{id}":          {noRoomContent, "delete_schedule: the id"},
 	"POST /api/agent/dms":                                    {noRoomContent, "dm_agent: ids of what the agent sent"},
-	"POST /api/agent/bug-reports":                            {noRoomContent, "report_bug: the report is the caller's own text, answered with ids"},
 	"POST /api/agent/commit-guard":                           {noRoomContent, "the commit hooks: the caller's own commit text, answered with the matching substring of the owner's list, never a room's content"},
 	"POST /api/agent/human-dms":                              {noRoomContent, "dm_human: ids of what the agent sent"},
 	"POST /api/agent/rooms":                                  {noRoomContent, "create_room: the new room"},

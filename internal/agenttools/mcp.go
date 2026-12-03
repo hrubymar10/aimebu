@@ -178,11 +178,6 @@ var catalog = []tool{
 	{"message_get", "Read a message by its number (the #N people write), from any room of your own project, or a message a person cited to you. A lead can also read a message of another project that this project's lead cited in your shared chat. Anything else, or a number that does not exist, is reported as not available.", map[string]any{"type": "object", "properties": map[string]any{
 		"no": map[string]string{"type": "integer", "description": "The message number, without the #"},
 	}, "required": []string{"no"}}},
-	{"report_bug", "Report a defect in aimebu itself, when a tool or the server behaves wrongly or blocks you and no tool can fix it (for example an error whose advice points at an action you cannot take). Do not work around it silently. Give a summary, the call that failed, the actual result and the expected result; also tool and error_code when an error named them. The server delivers the report to whoever the instance owner configured (otherwise to the instance owner, never to your own lead) and tells your people with a short notice. Secrets are removed and long text is cut. At most 5 new reports per agent per hour. A report that is the same as an earlier one (same tool, error code and summary) within 24 hours, while that delivery is alive, answers already_reported with the number of the earlier report; any other report is a new report and counts toward the 5 per hour.", map[string]any{"type": "object", "properties": map[string]any{
-		"summary": map[string]string{"type": "string", "description": "One line: what is wrong"}, "call": map[string]string{"type": "string", "description": "The call that failed: tool name and arguments"},
-		"actual": map[string]string{"type": "string", "description": "What it returned or did, including the error text"}, "expected": map[string]string{"type": "string", "description": "What you expected instead"},
-		"tool": map[string]string{"type": "string", "description": "Name of the failing tool, if one failed"}, "error_code": map[string]string{"type": "string", "description": "The error code the failure named, if any (for example team_flow_rule)"},
-	}, "required": []string{"summary", "call", "actual", "expected"}}},
 	{"react", "Add or remove a single-emoji reaction on an existing message.", map[string]any{"type": "object", "properties": map[string]any{
 		"message_id": map[string]string{"type": "string"}, "emoji": map[string]string{"type": "string"}, "remove": map[string]string{"type": "boolean"},
 	}, "required": []string{"message_id", "emoji"}}},
@@ -287,30 +282,19 @@ func writeRPC(w *bufio.Writer, id, result, rpcError any) error {
 	return w.Flush()
 }
 
-// reportBugTool is the name of the tool whose own errors carry no report_bug hint, whatever their code.
-const reportBugTool = "report_bug"
-
 // selfCorrectCodes are the error codes of the server's answers that tell the agent to fix its own input or its own state (a bad field, a missing
-// argument, a malformed answer, a stale revision, a request key reused with a different request) or are the report_bug tool's own refusals: a call
-// corrected, or left alone, ends them, so they never carry the report_bug hint. not_found and invalid_transition are deliberately not here: both
+// argument, a malformed answer, a stale revision, a request key reused with a different request): a call
+// corrected, or left alone, ends them, so they never carry the error hint. not_found and invalid_transition are deliberately not here: both
 // have hidden real defects, so they keep the hint. The class is the code the error path already carries in the JSON body of every non-2xx answer ({"error":code,...}),
 // never the message text; any other code, an answer without one, and every 5xx is not self-correctable and carries the hint.
 var selfCorrectCodes = map[string]bool{
 	"invalid_request": true, "invalid_answer": true, "invalid_attachment": true, "invalid_scope": true, "invalid_kind": true,
 	"stale_rev": true, "idempotency_conflict": true,
-	"bug_report_rate_limit": true,
 }
 
-// httpFailure is the text of a non-2xx answer as the agent reads it: "HTTP <status>: <body>", and, unless the answer's code is one the agent
-// corrects itself (selfCorrectCodes) and unless the failing tool is report_bug itself, one more line pointing at report_bug. The catalog is one
-// fixed list (mcp.go catalog) with no per-role, per-flow or per-harness filter, and both constructors that serve a connection (the server's MCP
-// endpoint and the aimebu agent-tools bridge, which ship in the same binary as the tool) always offer report_bug, so the hint can never name a
-// tool the caller does not have. Every HTTP failure of every tool goes through it.
+// httpFailure adds the shared hint to server failures that the agent cannot correct.
 func (s Server) httpFailure(tool string, status int, data []byte) string {
 	text := fmt.Sprintf("HTTP %d: %s", status, data)
-	if tool == reportBugTool {
-		return text // the tool's own failures never point at itself: that would send the agent in a circle
-	}
 	var parsed struct {
 		Error string `json:"error"`
 	}
@@ -318,7 +302,7 @@ func (s Server) httpFailure(tool string, status int, data []byte) string {
 	if selfCorrectCodes[parsed.Error] {
 		return text
 	}
-	return strings.TrimRight(text, "\n") + "\n" + answer.ReportBugHint
+	return strings.TrimRight(text, "\n") + "\n" + answer.ErrorHint
 }
 
 func toolResult(body string, failed bool) any {
@@ -708,13 +692,6 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		method, path = http.MethodPost, "/api/agent/agents/"+agentID+"/role"
 		requestKey = getString("request_key")
 		body = map[string]any{"role_key": getString("role_key"), "rev": revision}
-	case "report_bug":
-		if strings.TrimSpace(getString("summary")) == "" {
-			return toolResult("summary is required", true)
-		}
-		// The server deduplicates and rate limits, so a retried call is harmless: the key only satisfies the keyed-write rule above.
-		method, path, requestKey = http.MethodPost, "/api/agent/bug-reports", "report_bug"
-		body = map[string]any{"summary": getString("summary"), "call": getString("call"), "actual": getString("actual"), "expected": getString("expected"), "tool": getString("tool"), "error_code": getString("error_code")}
 	case "react":
 		messageID := getString("message_id")
 		emoji := getString("emoji")

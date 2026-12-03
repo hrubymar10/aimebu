@@ -79,15 +79,11 @@ type inboxAsk struct {
 	PoolFingerprint string `json:"pool_fingerprint,omitempty"`
 }
 
-// inboxFromSQL and inboxVisibleSQL say which items a person can access (the user three times: the membership join, the agent-chat visibility
-// rule and the owner check inboxVisibleSQL adds for the unjoined instance owner). They are shared by the full
+// inboxFromSQL and inboxVisibleSQL say which items a person can access. They are shared by the full
 // inbox read, by the read of the superseded asks that keep their answer controls, and by the per-room unseen count, so the badge uses the
 // same visibility rules. The joins the full read adds between them (the message and the turn, both by primary key) neither add nor drop rows.
 // The two item sets each add their own state filter: inboxWhereSQL is the Inbox itself (open items), inboxSupersededWhereSQL the superseded
-// agent asks that leave the Inbox but stay answerable in the chat. The membership join is a LEFT JOIN and keeps the instance owner even when
-// it belongs to none of the item's project: a recovery raised in a bug-report chat (whose room belongs to a project the owner need not belong
-// to, but whose chat the owner alone has a footing in) must reach the owner's Inbox, and member.role is NULL for it, which every role clause
-// in inboxVisibleSQL treats as no role (F007).
+// agent asks that leave the Inbox but stay answerable in the chat.
 const inboxFromSQL = `FROM inbox_item i JOIN room r ON r.id=i.room_id LEFT JOIN membership member ON member.project_id=i.project_id
         AND member.user_id=?`
 
@@ -106,16 +102,11 @@ var inboxWhereSQL = `WHERE i.state='open' AND i.lead_due_at IS NULL AND i.kind I
 var inboxCountWhereSQL = inboxWhereSQL + ` AND NOT ` + inboxHiddenSQL
 var inboxSupersededWhereSQL = `WHERE (i.state='superseded' OR i.state='withdrawn' AND ` + reanswerableListSQL + `) AND i.lead_due_at IS NULL AND i.kind IN ('question','approval') AND i.requester_kind='agent'` + inboxVisibleSQL
 
-// The unjoined-owner branch of inboxVisibleSQL is the bug chat's: the instance owner reads every bug chat whatever memberships it holds, so a
-// membership row of its own (any role, a viewer included) must not drop the item — member.user_id is then the owner's own id, not a stranger's
-// (the join is on the reader), and the branch's user clause still requires the reader to be the first account. The seat branch for a non-bug
-// chat's recovery asks the chat's footing too (agentChatPeopleSQL, chatRead): the room_member row alone survives a lost project membership,
-// and the card would outlive the access every other reader asks.
 var inboxVisibleSQL = `
+		-- chatItems is always true for the joined room now that bug chats are retired.
 		AND ` + agentChatPeopleSQL("member.user_id", chatItems) + `
 		AND ((member.user_id IS NOT NULL AND (member.role IN ('owner','operator') OR i.kind='pool_change' OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit'))))
-			OR ((member.user_id IS NULL OR member.user_id=` + firstUserSQL + `) AND COALESCE(r.dm_key,'') LIKE '` + bugChatKeyPrefix + `%' AND EXISTS (SELECT 1 FROM user u WHERE u.id=? AND u.disabled_at IS NULL AND u.id=` + firstUserSQL + `))
-			OR (r.project_id=` + agentDMProjectSQL + ` AND i.kind='recovery' AND COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%' AND EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND ` + agentChatPeopleSQL("?", chatRead) + `))
+			OR (r.project_id=` + agentDMProjectSQL + ` AND i.kind='recovery' AND EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND ` + agentChatPeopleSQL("?", chatRead) + `))
 		AND (i.kind!='approval' OR member.role='owner' OR r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + `)
 		AND (i.kind!='pool_change' OR member.role='owner' OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL
 			AND (u.admin=1 OR u.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1))))
@@ -160,7 +151,6 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
 			'') ELSE '' END,i.kind,
 		COALESCE(i.options_json,''),COALESCE(msg.body,''),i.state,i.rev,i.created_at,
 		COALESCE(member.role,''),CASE WHEN r.project_id=`+agentDMProjectSQL+` THEN 'agent_chat' ELSE r.kind END,
-		CASE WHEN COALESCE(r.dm_key,'') LIKE '`+bugChatKeyPrefix+`%' AND EXISTS(SELECT 1 FROM user u WHERE u.id=? AND u.disabled_at IS NULL AND u.id=`+firstUserSQL+`) THEN 1 ELSE 0 END,
 		EXISTS(SELECT 1 FROM boundary_pending b WHERE b.inbox_id=i.id),
 		COALESCE((SELECT b.machine_id FROM boundary_pending b WHERE b.inbox_id=i.id),''),
 		COALESCE((SELECT b.canonical_path FROM boundary_pending b WHERE b.inbox_id=i.id),''),
@@ -172,7 +162,7 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
         LEFT JOIN message msg ON msg.id=i.message_id
 		LEFT JOIN turn t ON t.id=i.turn_id
 		`+where+`
-        ORDER BY i.created_at,i.id`, userID, userID, userID, userID, userID, userID, userID)
+        ORDER BY i.created_at,i.id`, userID, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -182,17 +172,12 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
 	for rows.Next() {
 		var item InboxEntry
 		var options, fallback, report, memberRole, roomKind string
-		var bugChatOwner int
 		if err := rows.Scan(&item.ID, &item.ProjectID, &item.RoomID, &item.RoomLifecycle, &item.MessageID, &item.AgentID, &item.TurnID,
-			&item.TurnExec, &item.TurnOutcome, &item.Evidence, &item.ResultText, &item.DefiniteFailure, &item.StartFailure, &report, &item.HeldReason, &item.DeliveryError, &item.Kind, &options, &fallback, &item.State, &item.Rev, &item.CreatedAt, &memberRole, &roomKind, &bugChatOwner,
+			&item.TurnExec, &item.TurnOutcome, &item.Evidence, &item.ResultText, &item.DefiniteFailure, &item.StartFailure, &report, &item.HeldReason, &item.DeliveryError, &item.Kind, &options, &fallback, &item.State, &item.Rev, &item.CreatedAt, &memberRole, &roomKind,
 			&item.BoundaryPending, &item.BoundaryMachine, &item.BoundaryPath, &item.BoundaryRequester, &item.NoteID, &item.Seen, &item.InboxHidden); err != nil {
 			return nil, err
 		}
-		// A bug-report chat's recovery belongs to the instance owner alone (decideRecoveryActor): no project membership gives a footing in
-		// the chat, so the owner's role in the item's project decides nothing — an owner, operator or viewer row alike must leave can_decide
-		// standing on the owner's own say-so, or the web renders the card read-only to the one person who may decide it.
-		item.CanDecide = memberRole == "owner" || item.Kind == "pool_change" || memberRole == "operator" && !item.BoundaryPending || roomKind == "dm" && (item.Kind == "question" || item.Kind == "delivery_failed" || item.Kind == "approval" && !item.BoundaryPending) ||
-			bugChatOwner == 1 && (item.Kind == "recovery" || item.Kind == "delivery_failed")
+		item.CanDecide = memberRole == "owner" || item.Kind == "pool_change" || memberRole == "operator" && !item.BoundaryPending || roomKind == "dm" && (item.Kind == "question" || item.Kind == "delivery_failed" || item.Kind == "approval" && !item.BoundaryPending)
 		if json.Valid([]byte(report)) {
 			item.DiagnosticReport = json.RawMessage(report)
 		}

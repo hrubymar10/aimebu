@@ -7,14 +7,14 @@ import (
 	"testing"
 )
 
-// F004 (Option C): an Inbox item raised in a non-bug chat between agents is shown to every person who is a member of that chat and to every
+// F004 (Option C): an Inbox item raised in a chat between agents is shown to every person who is a member of that chat and to every
 // owner or operator of the item's project, member or not; seeing it does not widen who may decide it. The event gate already read that rule
 // (chat members see the chat's events; the item's-project owner/operator see a recovery item's inbox changes without membership), so this test
 // pins all four probe users on BOTH the Inbox and the event feed, so the two cannot drift apart again.
 func TestAgentChatItemVisibilityMatchesTheEventGate(t *testing.T) {
 	f := newDMFixture(t)
 	ctx := context.Background()
-	// A non-bug agent chat: lead1 (p1) with lead2 (p2).
+	// An agent chat: lead1 (p1) with lead2 (p2).
 	room := f.open(t, f.lead1, f.lead2).ID
 	rec, err := json.Marshal(inboxAsk{Text: "chat recovery", Options: []string{"Resume", "Abandon"}})
 	if err != nil {

@@ -2435,7 +2435,7 @@ UPDATE event SET payload_json=json_set(payload_json,'$.tool',(SELECT a.tool FROM
 	'$.model',COALESCE((SELECT a.model FROM agent a WHERE a.id=event.agent_id),''))
 	WHERE kind='agent_context_compacted' AND json_extract(payload_json,'$.tool') IS NULL
 	AND EXISTS(SELECT 1 FROM agent a WHERE a.id=event.agent_id)
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {167, `DROP TABLE IF EXISTS bug_report;`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2799,7 +2799,7 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if limit > 0 && m.version > limit {
 			break
 		}
-		if m.version == 103 || m.version == 117 || m.version == 123 || m.version == 137 || m.version == 143 {
+		if m.version == 103 || m.version == 117 || m.version == 123 || m.version == 137 || m.version == 143 || m.version == 167 {
 			if err := migrateWithForeignKeysOff(ctx, db, m); err != nil {
 				return fmt.Errorf("migration %d: %w", m.version, err)
 			}
@@ -3051,6 +3051,11 @@ func migrateWithForeignKeysOff(ctx context.Context, db *sql.DB, m migration) (re
 	if err != nil {
 		return err
 	}
+	if m.version == 167 {
+		if err := removeReportChats(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 		return err
 	}
@@ -3282,4 +3287,108 @@ func harnessMigrationFacts(ctx context.Context, tx *sql.Tx) ([]string, error) {
 		lines = append(lines, "models agents already use that the old list lacked are added to their harness (not as the default): "+strings.Join(added, "; "))
 	}
 	return lines, nil
+}
+
+// removeReportChats retires report rooms, their notices, and rows owned by
+// turns in those rooms. Surviving rows keep their identity when they only
+// cite removed data: nullable message, outbox, inbox, memory, schedule-run,
+// turn-parent and room-parent references are cleared. Anomalous agent homes
+// are repaired below. The explicit list is deliberate: this migration runs
+// on existing databases and must never infer a delete from a new foreign key.
+func removeReportChats(ctx context.Context, tx *sql.Tx) error {
+	statements := []string{
+		`CREATE TEMP TABLE report_rooms AS SELECT id FROM room WHERE dm_key LIKE 'bugreport:%'`,
+		`CREATE TEMP TABLE report_messages AS SELECT id,no FROM message WHERE room_id IN (SELECT id FROM report_rooms) OR id IN (SELECT message_id FROM bug_report)`,
+		`CREATE TEMP TABLE report_turns AS SELECT id FROM turn WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`CREATE TEMP TABLE report_notes AS SELECT id FROM note WHERE room_id IN (SELECT id FROM report_rooms) OR message_id IN (SELECT id FROM report_messages)`,
+		`CREATE TEMP TABLE report_inbox AS SELECT id FROM inbox_item WHERE room_id IN (SELECT id FROM report_rooms) OR message_id IN (SELECT id FROM report_messages)`,
+		`CREATE TEMP TABLE report_schedules AS SELECT id FROM schedule WHERE room_id IN (SELECT id FROM report_rooms)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("report chat migration prepare: %w", err)
+		}
+	}
+	// A DM cannot become an agent's home through the normal seat rule (content.go).
+	// Repair an anomalous old home to the project's home, or NULL when there is none.
+	if _, err := tx.ExecContext(ctx, `UPDATE agent SET home_room_id=(
+		SELECT r.id FROM room r WHERE r.project_id=agent.project_id AND r.kind='home'
+		ORDER BY r.created_at,r.id LIMIT 1)
+		WHERE home_room_id IN (SELECT id FROM report_rooms)`); err != nil {
+		return fmt.Errorf("report chat migration rehome agent: %w", err)
+	}
+	// These nullable references belong to surviving rows. In particular, an
+	// ordinary inbox item's answer_message_id must lose its removed answer.
+	updates := []string{
+		`UPDATE room SET parent_id=NULL WHERE id NOT IN (SELECT id FROM report_rooms) AND parent_id IN (SELECT id FROM report_rooms)`,
+		`UPDATE message SET reply_to=NULL WHERE room_id NOT IN (SELECT id FROM report_rooms) AND reply_to IN (SELECT id FROM report_messages)`,
+		`UPDATE message SET thread_root=NULL WHERE room_id NOT IN (SELECT id FROM report_rooms) AND thread_root IN (SELECT id FROM report_messages)`,
+		`UPDATE outbox SET reply_to=NULL WHERE room_id NOT IN (SELECT id FROM report_rooms) AND reply_to IN (SELECT id FROM report_messages)`,
+		`UPDATE outbox SET thread_root=NULL WHERE room_id NOT IN (SELECT id FROM report_rooms) AND thread_root IN (SELECT id FROM report_messages)`,
+		`UPDATE inbox_item SET answer_message_id=NULL WHERE id NOT IN (SELECT id FROM report_inbox) AND answer_message_id IN (SELECT id FROM report_messages)`,
+		`UPDATE inbox_item SET turn_id=NULL WHERE id NOT IN (SELECT id FROM report_inbox) AND turn_id IN (SELECT id FROM report_turns)`,
+		`UPDATE project_memory SET source_message_id=NULL WHERE source_message_id IN (SELECT id FROM report_messages)`,
+		`UPDATE global_memory SET source_message_id=NULL WHERE source_message_id IN (SELECT id FROM report_messages)`,
+		`UPDATE schedule_run SET message_id=NULL WHERE schedule_id NOT IN (SELECT id FROM report_schedules) AND message_id IN (SELECT id FROM report_messages)`,
+		`UPDATE turn SET parent_turn_id=NULL WHERE id NOT IN (SELECT id FROM report_turns) AND parent_turn_id IN (SELECT id FROM report_turns)`,
+	}
+	for _, statement := range updates {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("report chat migration clear reference: %w", err)
+		}
+	}
+	// Every DELETE names the table and exactly the report-owned rows. A report
+	// turn owns its outbox, read log and usage even when they name ordinary rooms;
+	// usage of report-chat turns is intentionally dropped. A surviving turn's
+	// read log naming a removed room also goes with that room. Attachment rows
+	// are removed, but their files remain on disk for separate file cleanup.
+	// Rows attached to a report notice in an ordinary home room are report-owned.
+	deletes := []string{
+		`DELETE FROM boundary_pending WHERE inbox_id IN (SELECT id FROM report_inbox)`,
+		`DELETE FROM inbox_item_seen WHERE item_id IN (SELECT id FROM report_inbox)`,
+		`DELETE FROM provider_limit_retry WHERE note_id IN (SELECT id FROM report_notes) OR source_turn_id IN (SELECT id FROM report_turns)`,
+		`DELETE FROM turn_note WHERE note_id IN (SELECT id FROM report_notes) OR turn_id IN (SELECT id FROM report_turns)`,
+		`DELETE FROM receipt WHERE turn_id IN (SELECT id FROM report_turns)`,
+		`DELETE FROM provider_limit WHERE turn_id IN (SELECT id FROM report_turns)`,
+		`DELETE FROM switch_handoff_turn WHERE turn_id IN (SELECT id FROM report_turns)`,
+		`DELETE FROM turn_room_read WHERE room_id IN (SELECT id FROM report_rooms) OR turn_id IN (SELECT id FROM report_turns)`,
+		`DELETE FROM usage_record WHERE room_id IN (SELECT id FROM report_rooms) OR turn_id IN (SELECT id FROM report_turns)`,
+		`DELETE FROM outbox WHERE room_id IN (SELECT id FROM report_rooms) OR turn_id IN (SELECT id FROM report_turns)`,
+		`DELETE FROM schedule_run WHERE schedule_id IN (SELECT id FROM report_schedules)`,
+		`DELETE FROM message_reference_grant WHERE source_message_id IN (SELECT id FROM report_messages) OR target_no IN (SELECT no FROM report_messages)`,
+		`DELETE FROM reaction WHERE message_id IN (SELECT id FROM report_messages)`,
+		`DELETE FROM attachment WHERE room_id IN (SELECT id FROM report_rooms) OR message_id IN (SELECT id FROM report_messages)`,
+		`DELETE FROM note WHERE id IN (SELECT id FROM report_notes)`,
+		`DELETE FROM inbox_item WHERE id IN (SELECT id FROM report_inbox)`,
+		`DELETE FROM event WHERE room_id IN (SELECT id FROM report_rooms) OR (json_valid(payload_json) AND json_extract(payload_json,'$.message_id') IN (SELECT id FROM report_messages))`,
+		`DELETE FROM task_note WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM room_read_cursor WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM room_view_preference WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM room_member WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM agent_room_seen WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM agent_switch WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM agent_worktree WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM command_job WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM legacy_room_member WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM legacy_room WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM role_spawn_warning WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM room_worktree_instance WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM room_worktree WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM schedule WHERE id IN (SELECT id FROM report_schedules)`,
+		`DELETE FROM switch_handoff WHERE room_id IN (SELECT id FROM report_rooms)`,
+		`DELETE FROM turn WHERE id IN (SELECT id FROM report_turns)`,
+		`DELETE FROM message WHERE id IN (SELECT id FROM report_messages)`,
+		`DELETE FROM room WHERE id IN (SELECT id FROM report_rooms)`,
+	}
+	for _, statement := range deletes {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("report chat migration delete %s: %w", statement, err)
+		}
+	}
+	for _, table := range []string{"report_schedules", "report_inbox", "report_notes", "report_turns", "report_messages", "report_rooms"} {
+		if _, err := tx.ExecContext(ctx, `DROP TABLE `+table); err != nil {
+			return err
+		}
+	}
+	return nil
 }

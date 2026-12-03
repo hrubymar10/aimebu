@@ -19,8 +19,7 @@ var ErrRoomNotClosed = errors.New("room_not_closed")
 
 // DMRemovalAllowed permits a chat's human member who still belongs to its project,
 // or an administrator who belongs to that project. An agent chat admits an
-// owner or administrator who belongs to either agent's project, and the instance owner: agentChatPeopleSQL (chat_people.go), where a bug-report
-// chat is the instance owner's alone.
+// owner or administrator who belongs to either agent's project, and the instance owner: agentChatPeopleSQL (chat_people.go).
 func (s *Store) DMRemovalAllowed(ctx context.Context, roomID, actor string) (bool, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return false, err

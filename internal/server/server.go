@@ -481,7 +481,6 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/agent/attachments/{attachment}/save", s.requireAgentTool(http.HandlerFunc(s.agentAttachmentSave)))
 	mux.Handle("POST /api/agent/rooms/{room}/attachments", s.requireAgentTool(http.HandlerFunc(s.agentUploadAttachment)))
 	mux.Handle("POST /api/agent/rooms/{room}/attachments/from-path", s.requireAgentTool(http.HandlerFunc(s.agentAttachmentFromPath)))
-	mux.Handle("POST /api/agent/bug-reports", s.requireAgentTool(http.HandlerFunc(s.agentToolReportBug)))
 	mux.Handle("POST /api/agent/commit-guard", s.requireAgentTool(http.HandlerFunc(s.agentToolCommitGuard)))
 	mux.Handle("GET /api/agent/usage-left", s.requireAgentTool(http.HandlerFunc(s.agentToolUsageLeft)))
 	mux.Handle("POST /api/agent/commands", s.requireAgentTool(http.HandlerFunc(s.agentToolCommandRun)))

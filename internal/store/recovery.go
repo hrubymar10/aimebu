@@ -507,16 +507,6 @@ func (tx *Tx) handRecoveryToLead(id, projectID, roomID, agentID, originID, reaso
 }
 
 func (tx *Tx) workerRecoveryLead(projectID, roomID, workerID string) (string, string, string, error) {
-	// A recovery raised in a bug-report chat is never routed to a manager: the chat is the instance owner's alone (chat_people.go gives no
-	// project membership a footing in it), so the bug report's evidence must not reach the reporter's own lead, and the item goes to the
-	// people directly -- to the owner (F007).
-	var bugChat bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(dm_key,'') LIKE '`+bugChatKeyPrefix+`%' FROM room WHERE id=?`, roomID).Scan(&bugChat); err != nil {
-		return "", "", "", err
-	}
-	if bugChat {
-		return "", "", "", nil
-	}
 	var targetIsLead bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, workerID).Scan(&targetIsLead); err != nil {
 		return "", "", "", err

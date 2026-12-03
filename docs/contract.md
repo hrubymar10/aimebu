@@ -1022,20 +1022,6 @@ Execution
   turn may reach, `not_found` is answered only for a reachable project, and a note from an agent of another project carries its agent ID), dm_human (an agent's private message to a person of
   its project) and command_run (an agent's long command outside its turn).
 
-- **bug_report**(id, agent_id, project_id, dedup_key, tool, code, message_id,
-  message_no, summary_hash, room_id, delivered_to, wake_skipped 0|1,
-  kind[report|notice], created_at) — migration 164; one row per accepted `report_bug`
-  report. The per-agent rate limit (5 new reports per agent per hour) counts
-  rows by agent_id, of either kind; the deduplication (24 hours) looks up dedup_key, which is
-  `k1:<tool>/<error code>/<sha256 of the normalised summary>`, a part empty
-  when the report lacks it (rows of an earlier draft stored `code:...` and
-  `text:...` keys: they never match and age out of the window). summary_hash is
-  that hash of the summary; room_id and delivered_to name the chat and the recipient of the
-  report. A `notice` row is a project's home-room notice: it is not a
-  report for the deduplication, but it counts against the same per-agent
-  limit as a report, checked before the notice is written, so the notices of undeliverable reports and of known bugs are limited too. message_id and message_no point at the delivered report.
-  No request_key kind is used: a retried report deduplicates.
-
 Inbox, usage, events, settings
 - **inbox_item**(id, project_id, room_id, message_id?, turn_id?,
   agent_id?, requester_kind, requester_id,
@@ -1043,7 +1029,6 @@ Inbox, usage, events, settings
   options_json?, state[open|resolved|withdrawn|superseded], rev, answer_message_id?,
   resolved_by?, resolved_at?, created_at, lead_due_at?, recovery_lead_id?) — `assignee` returns in slice 4.
   A worker recovery is assigned to whoever manages the worker when `worker_recovery_to_lead` is on: the agent that spawned it (a lead, or a role that can spawn, such as a flow's dispatcher) while it is active and healthy, otherwise an active project lead. While `lead_due_at` is set it is hidden from the people's Inbox and cannot be decided by a person; a `worker_recovery` note wakes that manager. It may list and decide only its project's assigned recoveries (`list_recoveries`, `resolve_recovery`). The periodic dispatcher sweep clears `lead_due_at` after the configured interval or when the manager becomes unavailable, and emits `inbox_item_created` so the ordinary human card and notification appear. A lead's own recovery goes directly to people. A worker paused by the loop budget (60 turns woken by another agent's message in one room within ten minutes) raises the same kind of item — choices Continue and Abandon, no `turn_id`, reason `turn_budget` — and is routed to its manager the same way, except in the project's home room, where it stays with people. Only a wake caused by another agent's message counts toward that budget: a finished `run_command`, a scheduled or any other system note, and a person's message never do.
-  A recovery raised by a turn in a bug-report chat belongs to the instance owner (the first account) alone: the server refuses the agent path for it, a manager's included, and on the person path admits only the instance owner, whatever project roles anyone holds. It never gets `lead_due_at`, is never routed to a manager, and appears in the instance owner's Inbox directly.
   A `pool_change` item (requester `system`, `requester_id` `pool:<project>`, in the
   project's home room, at most one open per project) lists the agents a pool
   change left on a model the pool no longer lists. Every transition emits the
@@ -1107,9 +1092,8 @@ Inbox, usage, events, settings
   controls stay active, and an inbox answer still resolves it
   (`superseded → resolved`). Migration 117 applies this rule once to existing
   open agent asks with a later qualifying room message.
-  A recovery raised in a chat between agents (other than a bug-report chat,
-  see above) is shown to every person who is a member of that chat and to every
-  owner or operator of the item's project, whether or not they are a member of
+  A recovery raised in a chat between agents is shown to every person who is
+  a member of that chat and to every owner or operator of the item's project, whether or not they are a member of
   that chat; seeing it does not
   widen who may decide it, which stays as the recovery rules above say. A
   question raised there keeps the question rule above.
@@ -1213,49 +1197,12 @@ Inbox, usage, events, settings
   No file, an empty one or one of comments only answers ok; a file that exists
   but cannot be read, or holds a pattern that does not compile, answers 409 `pattern_file_unreadable` or
   `pattern_file_does_not_compile`, so the hook refuses and never passes.
-- **`report_bug`** (`POST /api/agent/bug-reports`, any active agent):
-  `{summary, call, actual, expected, tool?, error_code?}` →
-  `{status: reported|already_reported, no, message_id, delivered_to?,
-  delivered_as?, notice}`. Free text is redacted and truncated before storage.
-  A new report is written as the reporter's message in a private chat, and
-  carries the reporter's agent id, project, room and turn. It goes to the agent
-  named by the server's `AIMEBU_BUG_REPORT_TARGET` (an agent id or
-  `slug@project`, read at each report), which it wakes (`delivered_as: agent`).
-  When that is unset, does not resolve, is the reporter itself, or is not an
-  active agent, it goes to the instance owner (the first account) in a
-  private chat between that person and the reporter, a room of the
-  chats-between-agents project, which the owner as the first account can read
-  whether or not they belong to the reporter's project (`delivered_as: owner`,
-  `delivered_to` their user id); it is never delivered to the reporter's own
-  lead. With nobody to take it (no active owner) `delivered_to` is absent and
-  no bug_report row is written, so a retry is neither deduplicated nor counted
-  against the rate limit. One system notice with a summary line only goes to the reporter's
-  project home room. A report that nobody could take leaves no report row; its home-room notice is posted once per project and dedup key within the window (recorded as a `notice` row), not once per call. A report whose normalised summary
-  matches an earlier report with the same tool and error code (a part
-  that a report lacks must be lacking in both) within 24 hours, from any project, answers
-  `already_reported` with the number of the earlier report and posts nothing,
-  while that report's delivery is alive: its chat is open, its recipient is
-  still who a report would go to now (the configured target while it is
-  active, otherwise the instance owner) and is still in the chat, and its
-  recipient was woken (a report written into a chat over its hourly
-  agent-turn limit wakes nobody, and is recorded with `wake_skipped`; a person
-  needs no wake). When the chat was
-  archived, closing or deleted, or the target stopped or changed, the report is
-  delivered again as a new report, counted and with a new bug_report row. A
-  report with that key but another summary is a new report in its own chat,
-  with a new bug_report row, counted and delivered as usual. Every bug-report chat can be read by the reporting agent, its recipient (the instance owner or the configured target agent) and the instance owner only: no project membership gives access to it and it is never offered to a project's members. A recovery raised in a bug-report chat is the instance owner's to decide, never an agent's or a project owner's (see the recovery rules above); the Inbox shows it to the instance owner alone. The instance owner may delete any chat between agents, bug-report chats included, without a membership in one of the projects of its agents (the same footing as for reading and writing); anybody else needs the owner role in one of those projects, and never for a bug-report chat. The
-  delivery is deduplicated instance-wide: a second project's reporter gets `already_reported` with the
-  first report's number; the home-room notice is deduplicated per project, so
-  each project's people are told once, with that number (a bug_report row of
-  kind `notice`, which counts against the same per-agent limit); over 5 new
-  reports or notices per agent per hour is 429 `bug_report_rate_limit`. Every non-2xx toolbox error, and a
-  held-answer note whose refusal an agent cannot repair by correcting its
-  answer (`not_member`, `room_closed`), ends with the line "If this looks
-  wrong, or it blocks you and no tool can fix it, report it with report_bug."
-  unless its error code is `invalid_request`, `invalid_answer`,
-  `invalid_attachment`, `invalid_scope`, `invalid_kind`, `stale_rev`,
-  `idempotency_conflict` or `bug_report_rate_limit` (`not_found` and
-  `invalid_transition` keep the line); the failures of `report_bug` itself never carry it.
+- Every non-2xx toolbox error that an agent cannot fix by correcting its
+  input, and a held-answer note refused for a room it cannot post in, ends
+  with: "If this looks wrong, or it blocks you and no tool can fix it, it may
+  be an aimebu bug: tell the person in your home room what you called, the
+  result and what you expected." The `selfCorrectCodes` list in
+  `internal/agenttools/mcp.go` defines the exclusions.
 - **`agent_output`** (`GET /api/agent/agents/{id}/output?turns=1..10`) is for
   an active lead (any non-lead agent of its project) or the flow's coordinator
   (an agent it may manage under the `stop_agent` rule); others get 403, and

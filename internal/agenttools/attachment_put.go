@@ -57,7 +57,7 @@ func (s Server) putFromFile(ctx context.Context, roomID, path string) any {
 	return toolResult(string(answer), false)
 }
 
-// uploadAttachmentBytes is UploadAttachmentBytes with the Server's own httpFailure, so a refused upload carries the tool's name in the report_bug hint.
+// uploadAttachmentBytes is UploadAttachmentBytes with the Server's own httpFailure, so a refused upload carries the tool's name in the error hint.
 func (s Server) uploadAttachmentBytes(ctx context.Context, roomID, name string, data []byte) ([]byte, error) {
 	req, err := attachmentUploadRequest(ctx, s.URL, s.Key, roomID, name, data)
 	if err != nil {
@@ -85,7 +85,7 @@ func (s Server) uploadAttachmentBytes(ctx context.Context, roomID, name string, 
 	return answer, nil
 }
 
-// hintlessFailure is the plain HTTP-failure text without the report_bug hint, for the shared sender a test or an external caller uses.
+// hintlessFailure is the plain HTTP-failure text without the shared error hint, for the shared sender a test or an external caller uses.
 func hintlessFailure(status int, body []byte) string {
 	return fmt.Sprintf("HTTP %d: %s", status, body)
 }

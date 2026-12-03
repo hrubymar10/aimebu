@@ -36,7 +36,6 @@ var toolBodyRoutes = map[string]toolBodyRoute{
 	"POST /api/agent/commands":                           {"agentToolCommandRun", func() any { return new(commandRunRequest) }},
 	"POST /api/agent/rooms":                              {"agentToolCreateRoom", func() any { return new(agentCreateRoomRequest) }},
 	"POST /api/agent/dms":                                {"agentToolDM", func() any { return new(agentDMRequest) }},
-	"POST /api/agent/bug-reports":                        {"agentToolReportBug", func() any { return new(agentBugReportRequest) }},
 	"POST /api/agent/human-dms":                          {"agentToolDMHuman", func() any { return new(agentHumanDMRequest) }},
 	"POST /api/agent/rooms/{room}/close":                 {"agentToolCloseRoom", func() any { return new(agentCloseRoomRequest) }},
 	"PUT /api/agent/handbook":                            {"agentHandbook", func() any { return new(agentHandbookUpdateRequest) }},

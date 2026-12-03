@@ -63,7 +63,7 @@ func Isolate() (root string, cleanup func()) {
 	// the host's AIMEBU_URL may point at a live bus on another machine. The test lock's own variables go too: the lock has already applied
 	// the quiet window and holds the marker, so a test must not run under them a second time (the supervisor puts them into a run_command
 	// environment).
-	for _, name := range []string{"AIMEBU_URL", "AIMEBU_PORT", "AIMEBU_TLS_PORT", "AIMEBU_BIND", "AIMEBU_ALLOW", "AIMEBU_ALLOWED_HOSTS", "AIMEBU_TLS_CERT", "AIMEBU_TLS_KEY", "AIMEBU_PUBLIC_URL", "AIMEBU_AGENT_DEBUG", "AIMEBU_FORCE_BUILD", "AIMEBU_UPDATE_RESTARTED", "AIMEBU_OWNER_LOGIN", "AIMEBU_OWNER_PASSWORD", "AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "AIMEBU_BUG_REPORT_TARGET", "AIMEBU_TEST_LOCK_QUIET", "AIMEBU_TEST_LOCK_QUIET_TZ", "AIMEBU_TEST_LOCK_HELD"} {
+	for _, name := range []string{"AIMEBU_URL", "AIMEBU_PORT", "AIMEBU_TLS_PORT", "AIMEBU_BIND", "AIMEBU_ALLOW", "AIMEBU_ALLOWED_HOSTS", "AIMEBU_TLS_CERT", "AIMEBU_TLS_KEY", "AIMEBU_PUBLIC_URL", "AIMEBU_AGENT_DEBUG", "AIMEBU_FORCE_BUILD", "AIMEBU_UPDATE_RESTARTED", "AIMEBU_OWNER_LOGIN", "AIMEBU_OWNER_PASSWORD", "AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "AIMEBU_TEST_LOCK_QUIET", "AIMEBU_TEST_LOCK_QUIET_TZ", "AIMEBU_TEST_LOCK_HELD"} {
 		if err := os.Unsetenv(name); err != nil {
 			panic(err)
 		}

@@ -7,7 +7,7 @@ const (
 	chatRead   chatUse = iota // see it, be offered it, join it, receive its events
 	chatWrite                 // post in it, archive or reopen it
 	chatRemove                // delete it
-	chatItems                 // be told of an Inbox item raised in it (user is then a column, the person's membership of the item's project decides the rest)
+	chatItems                 // be told of an Inbox item raised in it; the item's project role decides the rest
 )
 
 // agentChatPeopleSQL is THE rule for who has a footing in a chat between agents, for each use of it. Every reader and every room event of such a
@@ -17,16 +17,11 @@ const (
 //
 // user is an SQL expression for the person (a placeholder or a column) and the room is aliased r. The instance owner (the first account) has a
 // footing in every chat. Anybody else has one when they belong to the project of at least one agent still in the chat: at any role to read, as
-// owner or operator to write, as owner (or global administrator) to remove. A bug-report chat (a key that starts with bugChatKeyPrefix,
-// whoever its recipient is) is the exception: no project membership gives a footing in it, so only the instance owner has one, and it is
-// neither offered nor joinable nor readable by, nor addressed to, anybody else.
 func agentChatPeopleSQL(user string, use chatUse) string {
 	if use == chatItems {
-		// An Inbox item reaches the people of the asking agent's project through their own roles; a bug-report chat is the exception again.
-		// user is an SQL expression that may be NULL (the LEFT JOIN of inboxFromSQL leaves member NULL for the instance owner when it
-		// belongs to none of the item's project), so the owner clause reads the caller's own user id, not the joined column: the chat of a
-		// bug report admits the instance owner alone, whoever the join produced (F007).
-		return `(COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%' OR COALESCE(` + user + `,` + firstUserSQL + `)=` + firstUserSQL + `)`
+		// With bug chats retired, this clause is always true for a joined room.
+		// The item's project role below still decides who receives it.
+		return `r.id IS NOT NULL`
 	}
 	role := ""
 	switch use {
@@ -36,7 +31,7 @@ func agentChatPeopleSQL(user string, use chatUse) string {
 		role = ` AND (mb.role='owner' OR ux.admin=1)`
 	}
 	return `EXISTS (SELECT 1 FROM user ux WHERE ux.id=` + user + ` AND ux.disabled_at IS NULL AND (ux.id=` + firstUserSQL + `
-	OR COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%' AND EXISTS (SELECT 1 FROM room_member am JOIN agent ag ON ag.id=am.member_id JOIN membership mb ON mb.project_id=ag.project_id AND mb.user_id=ux.id` + role + `
+	OR EXISTS (SELECT 1 FROM room_member am JOIN agent ag ON ag.id=am.member_id JOIN membership mb ON mb.project_id=ag.project_id AND mb.user_id=ux.id` + role + `
 		WHERE am.room_id=r.id AND am.member_kind='agent' AND am.left_at IS NULL)))`
 }
 

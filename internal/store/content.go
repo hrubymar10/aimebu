@@ -711,29 +711,14 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT no FROM message WHERE id = ?`, message.ID).Scan(&message.No); err != nil {
 		return Message{}, err
 	}
-	bugChat := false
 	if message.AuthorKind == "agent" {
 		var role, flowKey string
-		var lead int
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key,r.cap_is_lead,p.team_flow_key FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id WHERE a.id=?`, message.AuthorID).Scan(&role, &lead, &flowKey); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.role_key,p.team_flow_key FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id WHERE a.id=?`, message.AuthorID).Scan(&role, &flowKey); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Message{}, err
 		}
 		refs := extractMessageRefs([]string{message.Body}, nil, 100)
-		// messageInBugChat is a room read inside the write transaction, and both grant branches below are no-ops for a message that cites
-		// nothing, or whose author is neither a lead nor a grant-eligible role of a flow — so the lookup runs only then, not for every
-		// agent message. It stays ahead of both branches and fails closed (a read error refuses the grants), so the narrowing cannot open
-		// a citation the old order closed.
-		if len(refs) > 0 && (lead == 1 || func() bool {
-			flow, ok := teamFlowTemplate(flowKey)
-			return ok && flowAllows(flow.GrantRoles, role)
-		}()) {
-			var bugErr error
-			if bugChat, bugErr = tx.messageInBugChat(message.RoomID); bugErr != nil {
-				return Message{}, bugErr
-			}
-		}
 		flow, ok := teamFlowTemplate(flowKey)
-		if ok && flowAllows(flow.GrantRoles, role) && !bugChat {
+		if ok && flowAllows(flow.GrantRoles, role) {
 			for _, ref := range refs {
 				if _, err := tx.Exec(`INSERT OR IGNORE INTO message_reference_grant(source_message_id,target_no)
 					SELECT ?,target.no FROM message target JOIN room tr ON tr.id=target.room_id JOIN room sr ON sr.id=?
@@ -746,18 +731,14 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 		}
 		// A lead's "#N" in a chat with another project's lead lets that lead read the message, if it is one of the author's own project that the
 		// author reads (a normal room, or a restricted one it sits in). The read re-checks both leads, so a lead that is no longer one grants nothing.
-		// A bug-report chat is excluded (F005): the report's free text may carry "#N" from pasted diagnostics, and the chat is the instance
-		// owner's alone -- a grant here would give the recipient agent (or, through it, its project) a cross-project citation the report never meant.
-		if !bugChat {
-			for _, ref := range refs {
-				if _, err := tx.Exec(`INSERT OR IGNORE INTO message_reference_grant(source_message_id,target_no)
+		for _, ref := range refs {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO message_reference_grant(source_message_id,target_no)
 					SELECT ?,target.no FROM message target JOIN room tr ON tr.id=target.room_id JOIN room sr ON sr.id=?
 					JOIN agent au ON au.id=? JOIN role ro ON ro.id=au.role_id
 					WHERE target.no=? AND target.no>0 AND sr.kind='dm' AND ro.cap_is_lead=1 AND tr.project_id=au.project_id AND tr.kind<>'dm'
 					AND (tr.restricted=0 OR EXISTS(SELECT 1 FROM room_member own WHERE own.room_id=tr.id
 						AND own.member_kind='agent' AND own.member_id=au.id AND own.left_at IS NULL))`, message.ID, message.RoomID, message.AuthorID, ref); err != nil {
-					return Message{}, err
-				}
+				return Message{}, err
 			}
 		}
 	}

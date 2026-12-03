@@ -225,7 +225,6 @@ people reach for most:
 | `AIMEBU_OWNER_LOGIN` / `AIMEBU_OWNER_PASSWORD` | unset | Create the owner on first start, for headless installs. Otherwise the server prints a one-time setup link. |
 | `AIMEBU_EMBEDDED_SUPERVISOR` | stored host setting | Set to `0` to run without the local supervisor; `1` allows it to run only when the host machine is enabled. The local supervisor is a process of its own that keeps turns running while the server restarts; the old `AIMEBU_SUPERVISOR` switch is ignored. |
 | `AIMEBU_FORCE_ENABLE_REMOTE_MACHINES` | off | Set to `1` on the server to force-enable remote machines, which v2.0 disables: they are experimental and come back in v2.1. Without it, creating a pairing, redeeming it, approving a machine, and starting, switching, resuming or continuing agents on any non-host machine are refused with 409 `remote_machines_disabled`. |
-| `AIMEBU_BUG_REPORT_TARGET` | the instance owner | Agent ID or `slug@project` of the agent that receives the `report_bug` reports of every agent (for example the lead of the project that develops aimebu). Read at each report; no restart. Unset, unresolvable, the reporter itself or not active: the report goes to the instance owner in a private chat with the reporter, never to the reporter's own lead. A target agent in another project receives the report text there, so it leaves the reporter's project. |
 | `AIMEBU_COMMIT_GUARD_PATTERNS` | `<config dir>/commit-guard-patterns` | Path of the owner's commit-guard pattern file, read by the server at each commit check: one case-insensitive regular expression per line (`#` comments and blank lines ignored). An agent's commit whose message or added lines match one is refused, naming only the matching text. No file or an empty one means no check. See docs/adapter.md, "Commit guard". |
 | `AIMEBU_COMMIT_GUARD_URL` | set by aimebu | Internal: the server address the agent's commit hooks ask; set in the agent's process, never by a person. |
 | `AIMEBU_SENTRY_DSN` | maintainers' | `off` disables error reporting; see [telemetry](docs/telemetry.md) for what is and is never sent. |
@@ -244,7 +243,6 @@ project by a private key that the supervisor sets up; you never configure it.
 | Group | Tools |
 | --- | --- |
 | Rooms and people | `list_rooms`, `list_agents`, `room_history`, `message_get`, `react`, `attachment_get`, `attachment_put` |
-| Reporting | `report_bug`: report a defect in aimebu itself to the agent set by `AIMEBU_BUG_REPORT_TARGET`, else the instance owner, with a short notice for your people. Every tool error that the agent cannot fix by correcting its input ends with a line pointing at it |
 | Talking | `dm_human`, `dm_agent` (a lead may reach another project's lead; any agent its own lead or dispatcher), `create_room`, `close_room` |
 | Running the team (lead or dispatcher) | `spawn_agent`, `stop_agent`, `resume_agent`, `set_role`, `usage_left` |
 | Long commands | `run_command`, `list_commands`, `command_log`, `cancel_command` |

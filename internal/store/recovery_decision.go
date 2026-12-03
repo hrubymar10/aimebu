@@ -75,23 +75,15 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 		var currentRev int
 		var leadID sql.NullString
 		var leadDue sql.NullString
-		var bugChat sql.NullInt64
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT i.project_id,i.room_id,i.agent_id,i.kind,i.state,i.turn_id,i.rev,i.created_at,COALESCE(i.options_json,''),m.role,i.recovery_lead_id,i.lead_due_at,
-			COALESCE((SELECT r.dm_key LIKE '`+bugChatKeyPrefix+`%' FROM room r WHERE r.id=i.room_id),0)
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT i.project_id,i.room_id,i.agent_id,i.kind,i.state,i.turn_id,i.rev,i.created_at,COALESCE(i.options_json,''),m.role,i.recovery_lead_id,i.lead_due_at
 			FROM inbox_item i LEFT JOIN membership m ON m.project_id=i.project_id AND m.user_id=? WHERE i.id=?`, actorID, itemID).
-			Scan(&projectID, &roomID, &agentID, &kind, &state, &source, &currentRev, &createdAt, &options, &role, &leadID, &leadDue, &bugChat); err != nil {
+			Scan(&projectID, &roomID, &agentID, &kind, &state, &source, &currentRev, &createdAt, &options, &role, &leadID, &leadDue); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return "", ErrForbidden
 			}
 			return "", err
 		}
 		if actorKind == "agent" {
-			// A recovery raised in a bug-report chat belongs to the instance owner, never to an agent: the chat is the owner's, no project
-			// membership gives a footing in it (chat_people.go), and nobody else may even read it, so the reporter's lead could act on
-			// evidence it cannot see. F007.
-			if bugChat.Valid && bugChat.Int64 == 1 {
-				return "", ErrForbidden
-			}
 			// Whoever manages the worker may decide its recovery: a lead, or a role that can spawn (a flow's dispatcher). The item itself
 			// names the manager it was handed to.
 			var allowed bool
@@ -110,18 +102,6 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 				return "", tx.settledRecoveryError(itemID, agentID, state)
 			}
 			if !leadDue.Valid {
-				return "", ErrForbidden
-			}
-		} else if bugChat.Valid && bugChat.Int64 == 1 {
-			// A bug-report chat's recovery belongs to the instance owner alone (F007): no project membership gives a footing in the chat
-			// (chat_people.go), so the owner decides it regardless of role, and an operator of the reporter's or the target's project
-			// does not. leadDue cannot be set here: workerRecoveryLead looks for a manager in the item's project, and handRecoveryToLead
-			// only marks the item when it finds one, so the item stays with the people.
-			var isOwner bool
-			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS (SELECT 1 FROM user u WHERE u.id=? AND u.disabled_at IS NULL AND u.id=`+firstUserSQL+`)`, actorID).Scan(&isOwner); err != nil {
-				return "", err
-			}
-			if !isOwner {
 				return "", ErrForbidden
 			}
 		} else if !role.Valid || role.String != "owner" && role.String != "operator" || leadDue.Valid {

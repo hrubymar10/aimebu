@@ -1116,18 +1116,18 @@ func (tx *Tx) partialHeldNote(turn answerTurn, receipt AnswerReceipt) (bool, err
 	b.WriteString(partialHeldNotePrefix)
 	b.WriteString("the other messages were delivered and must not be sent again. Not delivered:")
 	writeHeldMessages(&b, receipt.HeldMessages, false)
-	writeReportBugHint(&b, receipt.HeldMessages)
+	writeErrorHint(&b, receipt.HeldMessages)
 	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), OnlyTargets: []string{turn.agentID}})
 	return err == nil, err
 }
 
-// writeReportBugHint ends a held-answer note with the report_bug line when a message was refused for a reason the agent cannot repair by
+// writeErrorHint ends a held-answer note with the shared error hint when a message was refused for a reason the agent cannot repair by
 // correcting its answer (a room it may not post in, a closed room). The class is the held reason, never the text: an invalid_answer or a
 // missed_mention is the agent's to fix and gets no hint.
-func writeReportBugHint(b *strings.Builder, held []HeldMessage) {
+func writeErrorHint(b *strings.Builder, held []HeldMessage) {
 	for _, h := range held {
 		if h.Reason != "invalid_answer" && h.Reason != "missed_mention" {
-			b.WriteString("\n" + answer.ReportBugHint)
+			b.WriteString("\n" + answer.ErrorHint)
 			return
 		}
 	}
@@ -1273,7 +1273,7 @@ func (tx *Tx) undeliverableAgentNote(turn answerTurn, input AnswerInput, dropped
 	b.WriteString(heldReplyNotePrefix)
 	b.WriteString("a message to another agent was not delivered, and no person was asked about it. Send it again to that agent with the `dm_agent` tool. Not delivered:")
 	writeHeldMessages(&b, held, true)
-	writeReportBugHint(&b, held)
+	writeErrorHint(&b, held)
 	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), OnlyTargets: []string{turn.agentID}})
 	return err == nil, err
 }

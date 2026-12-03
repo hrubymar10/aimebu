@@ -294,7 +294,7 @@ func (tx *Tx) agentChatReady(callerID, targetID string) (room Room, created bool
 	case errors.Is(err, sql.ErrNoRows):
 		var opened int
 		cutoff := time.Now().UTC().Add(-time.Hour).Format(timestampLayout)
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room WHERE project_id=`+agentDMProjectSQL+` AND created_by=? AND created_at>=?`+notBugChatSQL, callerID, cutoff).Scan(&opened); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room WHERE project_id=`+agentDMProjectSQL+` AND created_by=? AND created_at>=?`, callerID, cutoff).Scan(&opened); err != nil {
 			return Room{}, false, err
 		}
 		if opened >= AgentDMNewChatsPerHour {

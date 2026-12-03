@@ -48,8 +48,7 @@ const firstUserSQL = `(SELECT id FROM user ORDER BY created_at,id LIMIT 1)`
 
 // agentDMEligibleSQL says (for the room as r and the user as one placeholder) that a person still has a footing in a chat between agents, for
 // reading it: the instance owner, or somebody who belongs, at any role, to the project of at least one agent still in the chat (membership of
-// the room alone is not enough, so someone removed from every involved project stops seeing it without anyone editing the room), except a
-// bug-report chat, which is the instance owner's alone. It is one use of agentChatPeopleSQL (chat_people.go), the rule every reader asks.
+// the room alone is not enough, so someone removed from every involved project stops seeing it without anyone editing the room). It is one use of agentChatPeopleSQL (chat_people.go), the rule every reader asks.
 var agentDMEligibleSQL = agentChatPeopleSQL("?", chatRead)
 
 // agentDMWriterSQL is the same rule for writing: the instance owner or an owner or operator of an agent's project (a viewer reads).

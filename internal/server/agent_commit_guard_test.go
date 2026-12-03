@@ -45,8 +45,8 @@ func (f *fixture) commitGuardCall(t *testing.T, key, kind, text string, plain bo
 // The route answers with the matching substring and its place, never the list; no file or an empty one passes; a file that cannot be read or
 // compiled answers 409; any active agent's key works, from any project, and no key does not.
 func TestAgentCommitGuardRoute(t *testing.T) {
-	b := newBugReportFixture(t)
-	_, otherKey := b.secondProjectReporter(t, "guardother")
+	b := newCommitGuardFixture(t)
+	_, otherKey := b.secondProjectAgent(t, "guardother")
 	patterns := filepath.Join(t.TempDir(), "patterns")
 	t.Setenv(commitguard.EnvPatterns, patterns)
 
@@ -134,7 +134,7 @@ func TestCommitGuardHooksAgainstTheRoute(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	b := newBugReportFixture(t)
+	b := newCommitGuardFixture(t)
 	patterns := filepath.Join(t.TempDir(), "patterns")
 	t.Setenv(commitguard.EnvPatterns, patterns)
 

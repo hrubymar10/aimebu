@@ -717,16 +717,3 @@ func (tx *Tx) revokeAgent(id string, extra map[string]string) error {
 	_, err = tx.AppendEvent(Event{Kind: "agent_revoked", AgentID: id, PayloadJSON: payloadJSON(payload)})
 	return err
 }
-
-// IsInstanceOwner reports whether the user is the first account, the instance owner: the only footing in a bug-report chat (chat_people.go)
-// and the only searcher of their archive (F005's archive-search item).
-func (s *Store) IsInstanceOwner(ctx context.Context, userID string) (bool, error) {
-	if err := s.checkTxReentry(ctx); err != nil {
-		return false, err
-	}
-	var owner string
-	if err := s.db.QueryRowContext(ctx, `SELECT id FROM user ORDER BY created_at,id LIMIT 1`).Scan(&owner); err != nil {
-		return false, err
-	}
-	return owner == userID, nil
-}
