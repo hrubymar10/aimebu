@@ -570,21 +570,23 @@ type DesiredAgent struct {
 }
 
 type Delivery struct {
-	AgentID              string            `json:"agent_id"`
-	Generation           int               `json:"generation"`
-	DesiredRev           int64             `json:"desired_rev"`
-	TurnID               string            `json:"turn_id"`
-	Mode                 adapter.Mode      `json:"mode"`
-	ParentTurnID         string            `json:"parent_turn_id,omitempty"`
-	Notes                []DeliveryNote    `json:"notes"`
-	Context              json.RawMessage   `json:"context"`
-	AllowedTools         []string          `json:"allowed_tools,omitempty"`
-	Agent                adapter.AgentSpec `json:"agent"`
-	NativeSessionHandle  string            `json:"native_session,omitempty"`
-	NativeSessionStarted bool              `json:"native_session_started,omitempty"`
-	ImportLegacySession  bool              `json:"import_legacy_session,omitempty"`
-	ForkSession          bool              `json:"fork_session,omitempty"`
-	CheckoutPath         string            `json:"checkout_path,omitempty"`
+	AgentID      string            `json:"agent_id"`
+	Generation   int               `json:"generation"`
+	DesiredRev   int64             `json:"desired_rev"`
+	TurnID       string            `json:"turn_id"`
+	Mode         adapter.Mode      `json:"mode"`
+	ParentTurnID string            `json:"parent_turn_id,omitempty"`
+	Notes        []DeliveryNote    `json:"notes"`
+	Context      json.RawMessage   `json:"context"`
+	AllowedTools []string          `json:"allowed_tools,omitempty"`
+	Agent        adapter.AgentSpec `json:"agent"`
+	// AgentIsLead says the agent holds the lead capability (its role's cap_is_lead), so the supervisor's checkout guard exempts it.
+	AgentIsLead          bool   `json:"agent_is_lead,omitempty"`
+	NativeSessionHandle  string `json:"native_session,omitempty"`
+	NativeSessionStarted bool   `json:"native_session_started,omitempty"`
+	ImportLegacySession  bool   `json:"import_legacy_session,omitempty"`
+	ForkSession          bool   `json:"fork_session,omitempty"`
+	CheckoutPath         string `json:"checkout_path,omitempty"`
 	// LaunchPath: see Frame.LaunchPath.
 	LaunchPath       string `json:"launch_path,omitempty"`
 	AttachmentBearer string `json:"attachment_bearer,omitempty"`

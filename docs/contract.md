@@ -2307,6 +2307,11 @@ CLI takes that same lock before opening the database to snapshot it.
   The checkout stays the canonical path; the supervisor ignores a `launch_path` that does
   not resolve to exactly it. Sent only to supervisors whose hello has `supports_launch_path`,
   with the same per-delivery check and hold as `fork_session`.
+- S→M `deliver` carries `agent_is_lead` for a turn whose agent's role holds `cap_is_lead`:
+  a bool, omitted when false. The supervisor's main-checkout guard exempts such a turn
+  (a lead fast-forwards master in the project's main checkout). A supervisor that gets no
+  field falls back to the `lead` role key in the turn context, and an older supervisor
+  ignores the field.
 - S→M `deliver` carries `providers[{id,name,npm,base_url,key_env?,context_tokens?,output_tokens?,
   models[{id,name}]}]` for an OpenCode agent whose model id starts with `<id>/` of a custom
   provider of its harness: the one provider the turn's model names, with the harness's models of

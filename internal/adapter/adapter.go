@@ -73,8 +73,11 @@ type TurnSpec struct {
 	CheckoutPath   string
 	// LaunchPath, when set, is the folder the harness is started in instead of CheckoutPath: another spelling of the same directory, which a
 	// Claude Code session was saved under. The supervisor sets it only after checking it resolves to CheckoutPath.
-	LaunchPath            string
-	Mode                  Mode
+	LaunchPath string
+	Mode       Mode
+	// AgentIsLead says the turn's agent holds the lead capability (its role row's cap_is_lead), which the store knows and the
+	// dispatch carries; the checkout guard exempts a lead, whose fast-forwards of master in the main checkout are its work.
+	AgentIsLead           bool
 	NotesJSON             json.RawMessage
 	ContextJSON           json.RawMessage
 	AllowedTools          []string

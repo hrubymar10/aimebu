@@ -1318,19 +1318,23 @@ main checkout is writable from a container; a native agent has no sandbox. Every
 opencode, vibe; native, Docker, warm) therefore adds a guard to the agent's process environment
 (`adapter.CheckoutGuardEnv`, internal/adapter/checkoutguard.go): `GIT_CONFIG_COUNT/KEY/VALUE` define a config-based
 `reference-transaction` hook (`hook.aimebu-guard.*`, git 2.54+) and `AIMEBU_GUARD_CHECKOUT` holds the agent's checkout as its
-process sees it. In the `prepared` phase the hook refuses a transaction that moves `HEAD` or a `refs/heads/*` branch when the working
-tree git runs in is a main checkout (its git directory is the common one) that is not the toplevel of the agent's own checkout:
-`git checkout`, `switch`, `commit`, `reset` and `branch` fail in the project's main checkout, with a message that names the agent's own worktree.
-A linked worktree is never refused, so everything in the agent's own worktree works, `held/*` branches and `git worktree add`
+process sees it. In the `prepared` phase the hook refuses a transaction that moves `HEAD` or a `refs/heads/*` branch when the working tree git runs in is the main working
+tree (its git directory is the common one) of the repository the agent's own checkout belongs to, and not the toplevel of the agent's own checkout:
+`git checkout`, `switch`, `commit`, `reset` and `branch` fail in the project's main checkout, with a message that names the agent's own worktree. A repository
+of its own is never refused — the guard's variables reach every subprocess of the agent, so a scratch repository a test fixture builds, or a clone of the
+agent's own checkout, must work; only the main checkout of the project's own repository is refused. A linked worktree is never refused, so everything in the agent's own worktree works, `held/*` branches and `git worktree add`
 (from its own checkout, for a scratch worktree) included; reading is never refused. `git worktree add` run inside the main checkout
 is refused like any other ref move there.
 Config hooks run in addition to the repository's `.git/hooks`
 (the owner's pre-push stays), the variables exist only in agent processes (a person's shell, in the same checkout, is not affected),
 and a Docker launcher forwards them by name.
 
-Leads are exempt (a lead fast-forwards master in the main checkout); dispatchers and every other role are guarded. A turn with no
+Leads are exempt (a lead fast-forwards master in the main checkout): the delivery carries the lead capability its role row names
+(`cap_is_lead`, as `agent_is_lead` on the S→M `deliver`, which the supervisor puts on the turn spec), and a context that names the
+`lead` role key is exempt too, which a supervisor that gets no field falls back to; an older supervisor ignores the field. Dispatchers and every other role are guarded. A turn with no
 agent (a probe) and a diagnostic turn get no guard. A git older than 2.54 ignores the variables, so the adapter runs
-`git --version` once per machine (native) or per launcher (`HARNESS_DOCKER_RUN_COMMAND`, Docker). When the version is known and older it adds
+`git --version` once per machine (native) or per launcher (`HARNESS_DOCKER_RUN_COMMAND`, Docker); the probe runs synchronously
+on the agent's first turn for that machine or launcher, and its answer is cached after it. When the version is known and older it adds
 no guard, logs `adapter: the main-checkout guard is not active for agent <id>: <reason>`, and writes one notice per agent to the
 conversation log. A version that cannot be read counts as new enough (the guard is set; an old git ignores it). The guard stops an
 accident, not an agent that unsets its own environment.

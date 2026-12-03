@@ -26,13 +26,17 @@ import (
 const checkoutGuardEnvName = "AIMEBU_GUARD_CHECKOUT"
 
 // checkoutGuardHook is the hook's command. Git appends the phase to it as an argument, so it ends in a call of the function that reads it.
-// In the prepared phase it refuses a transaction that moves HEAD or a branch when the working tree git runs in is a main working tree (its git
-// directory is the common one) and not the toplevel of the agent's own checkout. A linked worktree is never refused: an agent adds its own
-// (`git worktree add` writes the new worktree's HEAD from inside it) and the main checkout is what the guard protects. A checkout that is no git repository, or a git that cannot tell, refuses nothing.
+// In the prepared phase it refuses a transaction that moves HEAD or a branch when the working tree git runs in is the main working tree (its git
+// directory is the common one) of THIS project's repository — the repository the agent's own checkout shares — and not the toplevel of the agent's
+// own checkout. Every other repository, a scratch repo a test fixture builds and a clone of the agent's own checkout included, has a common git
+// directory of its own and is never refused: the environment reaches every subprocess of the agent, so a guard on every standalone checkout would
+// fail the agent's own tests. A linked worktree is never refused: an agent adds its own (`git worktree add` writes the new worktree's HEAD from
+// inside it) and the main checkout is what the guard protects. A checkout that is no git repository, or a git that cannot tell, refuses nothing.
 const checkoutGuardHook = `g() { [ "$1" = prepared ] || return 0; [ -n "$` + checkoutGuardEnvName + `" ] || return 0; ` +
 	`own=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$` + checkoutGuardEnvName + `" rev-parse --show-toplevel 2>/dev/null) || return 0; ` +
+	`owncd=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$` + checkoutGuardEnvName + `" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; ` +
 	`here=$(git rev-parse --show-toplevel 2>/dev/null) || return 0; [ "$here" != "$own" ] || return 0; ` +
-	`gd=$(git rev-parse --absolute-git-dir 2>/dev/null) || return 0; cd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; [ "$gd" = "$cd" ] || return 0; ` +
+	`gd=$(git rev-parse --absolute-git-dir 2>/dev/null) || return 0; cd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; [ "$gd" = "$cd" ] || return 0; [ "$cd" = "$owncd" ] || return 0; ` +
 	`while read -r old new ref; do case "$ref" in HEAD|refs/heads/*) ` +
 	`echo "aimebu: refused: $here is a main checkout that is not yours, and an agent never moves HEAD or a branch there. Work in your task worktree: $own" >&2; return 1;; esac; done; return 0; }; g`
 
@@ -119,12 +123,13 @@ func RoleOf(spec TurnSpec) string {
 }
 
 // CheckoutGuardEnv adds the checkout guard to the environment of an agent's process: a config-based reference-transaction hook (see above) and
-// the agent's own checkout as its process sees it. A lead is exempt (it fast-forwards master in the main checkout), as is a turn with no
-// agent (a probe). A Docker launcher is told by name to forward the variables. command is what a Docker launcher is run as. When the git
-// that will run is too old for config hooks, the env is returned unchanged (a version that cannot be found counts as new enough), one line is logged and the
-// agent's conversation log gets one notice that the guard is not active.
+// the agent's own checkout as its process sees it. A lead is exempt (it fast-forwards master in the main checkout): the turn's lead capability
+// (the role's cap_is_lead, carried on the spec) or a context that names the "lead" role key, as older contexts did, exempts the turn. A turn with
+// no agent (a probe) is exempt, as is a diagnostic turn. A Docker launcher is told by name to forward the variables. command is what a Docker
+// launcher is run as. When the git that will run is too old for config hooks, the env is returned unchanged (a version that cannot be found counts
+// as new enough), one line is logged and the agent's conversation log gets one notice that the guard is not active.
 func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) []string {
-	if spec.Agent.ID == "" || RoleOf(spec) == "lead" || spec.Mode == ModeDiagnostic {
+	if spec.Agent.ID == "" || spec.AgentIsLead || RoleOf(spec) == "lead" || spec.Mode == ModeDiagnostic {
 		return env
 	}
 	var git guardGit

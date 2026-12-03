@@ -117,6 +117,55 @@ func TestCheckoutGuardExemptsLeadsAndPeopleAndKeepsOwnerHooks(t *testing.T) {
 	}
 }
 
+// A repository of its own — a scratch repository a test fixture builds, or a clone of the agent's own checkout — is never refused:
+// the guard's variables reach every subprocess of the agent, and its tests build temp repositories and clone checkouts. Only
+// the main checkout of the project's own repository is refused.
+func TestCheckoutGuardLeavesEveryOtherRepositoryAlone(t *testing.T) {
+	main, worktree := guardFixture(t)
+	env := CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, "")
+	root := t.TempDir()
+	scratch := filepath.Join(root, "scratch")
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "x"}, {"branch", "scratch/x"}} {
+		if out, ok := gitIn(t, scratch, env, args...); !ok {
+			t.Fatalf("git %v in a scratch repository: %s", args, out)
+		}
+	}
+	clone := filepath.Join(root, "clone")
+	if out, ok := gitIn(t, root, env, "clone", "-q", main, clone); ok {
+		for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", "in clone"}, {"checkout", "-q", "-b", "clone/x"}} {
+			if out, ok := gitIn(t, clone, env, args...); !ok {
+				t.Fatalf("git %v in a clone: %s", args, out)
+			}
+		}
+	} else if strings.Contains(out, "aimebu: refused") {
+		// A local clone's transport is broken on some git builds (its upload-pack child misparses command-line config), which
+		// fails the clone without aimebu; the hook's own decision is what this test holds: the fresh destination repository, a
+		// standalone one like the clone's, is exercised above, and aimebu's refusal may not be the reason a clone fails.
+		t.Fatalf("the guard refused a clone: %s", out)
+	}
+	// The project's main checkout stays refused.
+	if out, ok := gitIn(t, main, env, "commit", "-q", "--allow-empty", "-m", "refused"); ok || !strings.Contains(out, "Work in your task worktree: "+worktree) {
+		t.Fatalf("main: ok=%t out=%q", ok, out)
+	}
+}
+
+// The lead capability exempts a turn whatever its role key is named (the store knows a lead by its role row's cap_is_lead,
+// which the dispatch carries on the turn spec); the context's "lead" role key keeps exempting too.
+func TestCheckoutGuardExemptsTheLeadCapability(t *testing.T) {
+	_, worktree := guardFixture(t)
+	if env := CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, ""); len(env) == 0 {
+		t.Fatal("a worker got no guard")
+	}
+	spec := workerSpec(worktree, "worker")
+	spec.AgentIsLead = true
+	if env := CheckoutGuardEnv(spec, nil, false, ""); len(env) != 0 {
+		t.Fatalf("a lead capability got %v", env)
+	}
+}
+
 // A Docker launcher is told to forward the variables by name, with the owner's own list kept.
 func TestCheckoutGuardEnvIsForwardedToADockerLauncher(t *testing.T) {
 	guardGitVersions.Store("docker\x00pi-docker-test\x00", guardGit{})
