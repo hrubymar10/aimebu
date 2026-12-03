@@ -1322,8 +1322,11 @@ opencode, vibe; native, Docker, warm) therefore adds a guard to the agent's proc
 (`adapter.CheckoutGuardEnv`, internal/adapter/checkoutguard.go): `GIT_CONFIG_COUNT/KEY/VALUE` define a config-based
 `reference-transaction` hook (`hook.aimebu-guard.*`, git 2.54+) and `AIMEBU_GUARD_CHECKOUT` holds the agent's checkout as its
 process sees it. In the `prepared` phase the hook refuses a transaction that moves `HEAD` or a `refs/heads/*` branch when the working tree git runs in is the main working
-tree (its git directory is the common one) of the repository the agent's own checkout belongs to, and not the toplevel of the agent's own checkout:
-`git checkout`, `switch`, `commit`, `reset` and `branch` fail in the project's main checkout, with a message that names the agent's own worktree. A repository
+tree (its git directory is the common one) of the repository the agent's own checkout belongs to, and not the agent's own checkout; the hook compares
+directories by file identity (`test -ef`: same device and inode), never by path string, so one checkout reached through two paths (a firmlink, a bind mount, a symlinked
+parent) is one checkout:
+`git checkout`, `switch`, `commit`, `reset` and `branch` fail in the project's main checkout, with a message that names the agent's own worktree. The hook needs a shell whose `[` supports `-ef`; on one that lacks it `[` exits 2 and the hook fails
+open (allows the move), as it does for any check git cannot answer. A repository
 of its own is never refused — the guard's variables reach every subprocess of the agent, so a scratch repository a test fixture builds, or a clone of the
 agent's own checkout, must work; only the main checkout of the project's own repository is refused. A linked worktree is never refused, so everything in the agent's own worktree works, `held/*` branches and `git worktree add`
 (from its own checkout, for a scratch worktree) included; reading is never refused. `git worktree add` run inside the main checkout

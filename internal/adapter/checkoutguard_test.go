@@ -223,3 +223,44 @@ func TestCheckoutGuardAllowsWorktreeAdd(t *testing.T) {
 		t.Fatalf("worktree add run in the main checkout was allowed: %s", out)
 	}
 }
+
+// aliasGit puts a git as git's exec path that spells the toplevel a `git -C` call reports (the hook's reading of the agent's own checkout)
+// through alias instead of root, the way git on a firmlinked or bind-mounted volume names one directory by two paths (the common directory
+// is left alone: git reports it from the resolved git directory). It gives the env to use.
+func aliasGit(t *testing.T, root, alias string) []string {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = -C ] && [ \"$3\" = rev-parse ] && [ \"$4\" = --show-toplevel ]; then out=$('" + real + "' \"$@\") || exit $?; printf '%s\\n' \"$out\" | sed 's#^" + root + "#" + alias + "#'; exit 0; fi\nexec '" + real + "' \"$@\"\n"
+	if err := testenv.WriteExecutable(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// git puts its exec path in front of PATH for a hook, so the shim has to be that exec path.
+	return []string{"GIT_EXEC_PATH=" + dir}
+}
+
+// One checkout reached through two paths is one checkout: an agent whose own checkout is the main checkout, named through a symlinked
+// path, is not refused there, while a different main checkout of the project (the agent's own is its worktree) still is.
+func TestCheckoutGuardTreatsTwoPathsToOneCheckoutAsOne(t *testing.T) {
+	main, worktree := guardFixture(t)
+	root := filepath.Dir(main)
+	alias := root + "-alias"
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	shim := aliasGit(t, root, alias)
+	env := append(CheckoutGuardEnv(workerSpec(main, "worker"), nil, false, ""), shim...)
+	if out, ok := gitIn(t, main, env, "commit", "-q", "--allow-empty", "-m", "own main"); !ok {
+		t.Fatalf("the agent's own main checkout, spelled through another path, was refused: %s", out)
+	}
+	env = append(CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, ""), shim...)
+	if out, ok := gitIn(t, main, env, "commit", "-q", "--allow-empty", "-m", "foreign"); ok || !strings.Contains(out, "main checkout that is not yours") {
+		t.Fatalf("a different main checkout was allowed: ok=%t out=%q", ok, out)
+	}
+	if out, ok := gitIn(t, worktree, env, "commit", "-q", "--allow-empty", "-m", "own worktree"); !ok {
+		t.Fatalf("the agent's own worktree was refused: %s", out)
+	}
+}
