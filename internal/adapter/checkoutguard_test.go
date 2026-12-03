@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 type noteSink struct{ got []string }
@@ -97,7 +99,7 @@ func TestCheckoutGuardExemptsLeadsAndPeopleAndKeepsOwnerHooks(t *testing.T) {
 	}
 	marker := filepath.Join(t.TempDir(), "ran")
 	hook := "#!/bin/sh\necho \"$1\" >> " + marker + "\n"
-	if err := os.WriteFile(filepath.Join(main, ".git", "hooks", "reference-transaction"), []byte(hook), 0o755); err != nil {
+	if err := testenv.WriteExecutable(filepath.Join(main, ".git", "hooks", "reference-transaction"), []byte(hook), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	env := CheckoutGuardEnv(workerSpec(worktree, "worker"), []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.abbrev", "GIT_CONFIG_VALUE_0=9"}, false, "")
