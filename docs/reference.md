@@ -1429,7 +1429,10 @@ lead
 choosing a different harness or model from an available
 default supplies a reason, recorded in the room. Using a default is recorded
 there too. An explicit choice is required when the role has no available
-default. One agent is started per call; the response identifies a default
+default; the 400 `invalid_request` for an incomplete harness choice lists the
+tool/variant pairs of the project's own default-pool entries for the role, each
+with its model and the entry's launcher id, all spawnable without `approved_by`, or says
+the role has none. One agent is started per call; the response identifies a default
 that was used, and names the pool entries skipped because their provider's active login is known rejected. `join_parent` was removed: a request that sends it is refused with 400 `invalid_request`.
 `run_command` starts a long command outside the turn: it runs under the
 supervisor in the agent's own checkout (the same rights its Bash has there,

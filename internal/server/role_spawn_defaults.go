@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"strings"
@@ -91,6 +92,31 @@ func (s *Server) inheritRoleDefaultMachine(ctx context.Context, req *spawnReques
 // reports (reason "login_rejected"): a worker spawned there would die at once and cost a recovery. When every entry the pool could start
 // was skipped that way it does not loop or fail: it falls back to the first skipped entry in rotation order and says so (AllUnhealthy).
 // A successful spawn advances the durable cursor in the same transaction as the agent.
+// rolePoolChoicesText lists the tool/variant pairs a role's configured default
+// pool offers, each with its model and launcher id, so the invalid_request
+// refusal of the agent spawn route names the choices the caller may spawn
+// without approved_by (an in-pool choice is always allowed). Entries whose
+// launcher no longer exists are skipped, as the pool pick skips them; a role
+// with no configured pool, or one whose every entry lost its launcher, says so.
+func (s *Server) rolePoolChoicesText(ctx context.Context, projectID, roleKey string) string {
+	defaults, err := s.Store.RoleSpawnDefaults(ctx, projectID, roleKey)
+	if err != nil || len(defaults.DefaultAgents) == 0 {
+		return "this role has no configured default pool; pass tool and variant and model (or launcher_id) yourself"
+	}
+	parts := make([]string, 0, len(defaults.DefaultAgents))
+	for _, choice := range defaults.DefaultAgents {
+		launcher, err := s.Store.SpawnDefaultLauncher(ctx, choice.LauncherID)
+		if err != nil {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s/%s (model %s, launcher %s)", launcher.Tool, launcherAlias(launcher.Name), choice.Model, choice.LauncherID))
+	}
+	if len(parts) == 0 {
+		return "this role has no usable default pool entry; pass tool and variant and model (or launcher_id) yourself"
+	}
+	return defaults.RoleKey + " accepts without approved_by: " + strings.Join(parts, ", ")
+}
+
 func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, requestedMachineID string) (roleSpawnSelection, bool, error) {
 	defaults, err := s.Store.RoleSpawnDefaults(ctx, projectID, roleKey)
 	if err != nil {

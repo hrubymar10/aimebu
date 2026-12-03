@@ -1017,7 +1017,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 			apiError(w, 400, "invalid_request", "add variant (e.g. docker) for the tool and model, or give launcher_id")
 			return
 		}
-		apiError(w, 400, "invalid_request", "tool, and either launcher_id (model optional: the harness default) or variant and model required; no available role default could fill them")
+		apiError(w, 400, "invalid_request", "tool, and either launcher_id (model optional: the harness default) or variant and model required; no available role default could fill them; "+s.rolePoolChoicesText(r.Context(), room.ProjectID, req.RoleKey))
 		return
 	}
 	if req.Effort != nil && req.Tool != "fake" && !adapter.EffortSupported(req.Tool, *req.Effort) {

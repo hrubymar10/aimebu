@@ -155,3 +155,32 @@ func TestSpawnAgentJoinParentIsRefused(t *testing.T) {
 		t.Fatalf("room route: %d %s", resp.StatusCode, raw)
 	}
 }
+
+// The invalid_request refusal of the spawn route lists the tool/variant pairs
+// the role's configured pool offers, or says the role has none, so the caller
+// can act on the refusal without another round trip.
+func TestSpawnInvalidRequestNamesRolePoolChoices(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	lead, key := f.createToolAgent(t, "role_leader_default")
+	seedFakePool(t, f, "worker")
+	connectFakeSupervisor(t, f, map[string]string{lead.ID: key})
+
+	text, failed := mcpToolCall(t, f, key, "spawn_agent", map[string]any{"room_id": f.room.ID, "role_key": "worker",
+		"tool": "fake", "request_key": "pool-list-1"})
+	if !failed || !strings.Contains(text, "invalid_request") {
+		t.Fatalf("incomplete spawn accepted: failed=%v %s", failed, text)
+	}
+	if !strings.Contains(text, "worker accepts without approved_by: fake/test (model test, launcher lnch_fake)") {
+		t.Fatalf("refusal does not list the pool choices: %s", text)
+	}
+
+	unknown, failed := mcpToolCall(t, f, key, "spawn_agent", map[string]any{"room_id": f.room.ID, "role_key": "researcher",
+		"tool": "fake", "request_key": "pool-list-2"})
+	if !failed || !strings.Contains(unknown, "invalid_request") {
+		t.Fatalf("no-pool spawn accepted: failed=%v %s", failed, unknown)
+	}
+	if !strings.Contains(unknown, "no configured default pool") {
+		t.Fatalf("refusal does not say the role has no pool: %s", unknown)
+	}
+}
