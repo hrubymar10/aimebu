@@ -76,3 +76,18 @@ func TestSpawnModelRefusalMessagesByCaller(t *testing.T) {
 		})
 	}
 }
+
+func TestDefinitionErrorAmbiguousModel(t *testing.T) {
+	w := httptest.NewRecorder()
+	definitionError(w, ambiguousModelError{slugs: []string{"claude-opus-4-5", "claude-opus-5-5"}})
+	var body struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 400 || body.Error != "ambiguous_model" || !strings.Contains(body.Message, "claude-opus-4-5") || !strings.Contains(body.Message, "claude-opus-5-5") {
+		t.Fatalf("definition refusal: %d %+v", w.Code, body)
+	}
+}
