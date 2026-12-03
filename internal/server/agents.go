@@ -1518,9 +1518,12 @@ func spawnErrorFor(w http.ResponseWriter, err error, actorKind string) {
 
 func spawnError(w http.ResponseWriter, err error) {
 	var unknownRole *store.UnknownRoleError
+	var flowRule *store.TeamFlowRuleError
 	switch {
 	case errors.As(err, &unknownRole):
 		apiError(w, 400, "unknown_role", unknownRole.Error())
+	case errors.As(err, &flowRule):
+		apiError(w, 409, "team_flow_rule", flowRule.Detail)
 	case errors.Is(err, store.ErrMachineScope):
 		apiError(w, 409, "machine_scope", err.Error())
 	case errors.Is(err, store.ErrReviewerAgentsDisabled):

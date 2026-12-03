@@ -1424,7 +1424,7 @@ entries, with `team_roster_more` counting any remaining agents. A
 `launcher_id` names the launcher to run the agent on: it is validated like on
 the person's spawn route (an unknown one answers 409 `launcher_unavailable`)
 and counts as a harness choice for the model-approval gate, so one outside the
-role's default pool needs `approved_by` like a tool, variant or model does. The approving message must name the model, the tool and the variant the request sets, each as a separate word; a message that names only the model is refused with the missing name. An unknown `role_key` is refused with 400 `unknown_role`, naming the role keys that exist. A
+role's default pool needs `approved_by` like a tool, variant or model does. The approving message must name the model, the tool and the variant the request sets, each as a separate word; a message that names only the model is refused with the missing name. An unknown `role_key` is refused with 400 `unknown_role`, naming the role keys that exist. A flow refusal (409 `team_flow_rule`) names what the project's flow allows the caller: the roles it may spawn and the room kinds each may join, or the roles the target room admits; a role the flow does not offer is named as the project owner's flow choice, never as a change the caller could make. A
 lead
 choosing a different harness or model from an available
 default supplies a reason, recorded in the room. Using a default is recorded

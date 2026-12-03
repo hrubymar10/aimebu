@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 type FlowRoom struct {
@@ -90,6 +91,149 @@ type TeamFlowApplied struct {
 var ErrTeamFlowRule = errors.New("team flow rule forbids this action")
 var ErrTeamFlowRev = errors.New("team flow revision changed")
 var ErrTeamFlowSelection = errors.New("selected room membership is no longer a conflict")
+
+// TeamFlowRuleError is a team_flow_rule refusal that names what the caller can
+// do instead: the roles its flow lets it spawn and the rooms each may join, or
+// the roles the target room admits. It wraps ErrTeamFlowRule, so every
+// errors.Is(ErrTeamFlowRule) check keeps working; the server handlers prefer
+// the detail over the generic sentinel text.
+type TeamFlowRuleError struct{ Detail string }
+
+func (e *TeamFlowRuleError) Error() string { return e.Detail }
+func (e *TeamFlowRuleError) Unwrap() error { return ErrTeamFlowRule }
+
+// flowRoomKindsFor lists the room kinds the template's join rules admit a role
+// into, in the template's order.
+func flowRoomKindsFor(t TeamFlowTemplate, role string) []string {
+	var kinds []string
+	for _, rule := range t.JoinRules {
+		if flowAllows(rule.AllowedRoles, role) {
+			kinds = append(kinds, rule.RoomKind)
+		}
+	}
+	return kinds
+}
+
+// flowKindsText renders room kinds for an error: "general or task rooms" for
+// two, the one kind for one, and "no room" for none.
+func flowKindsText(kinds []string) string {
+	parts := make([]string, 0, len(kinds))
+	for _, kind := range kinds {
+		switch kind {
+		case "home":
+			parts = append(parts, "the home room")
+		case "task":
+			parts = append(parts, "task rooms")
+		case "research":
+			parts = append(parts, "research rooms")
+		default:
+			parts = append(parts, kind)
+		}
+	}
+	switch len(parts) {
+	case 0:
+		return "no room"
+	case 1:
+		return parts[0]
+	default:
+		return strings.Join(parts[:len(parts)-1], ", ") + " or " + parts[len(parts)-1]
+	}
+}
+
+// flowSpawnRuleDetail describes what actorRole may spawn under the flow and
+// where each role may join, so a refused spawn names an action the caller can
+// take. Consecutive roles the flow sends to the same rooms are grouped, as in
+// "in the leader-workers flow a leader may spawn worker, reviewer (into general
+// or task rooms)"; a role the flow does not offer at all is named as the
+// project owner's flow choice, never as a change the spawning caller could
+// make.
+func flowSpawnRuleDetail(t TeamFlowTemplate, actorRole, targetRole string) string {
+	var parts []string
+	for _, rule := range t.SpawnRules {
+		if rule.ActorRole != actorRole {
+			continue
+		}
+		for start := 0; start < len(rule.AllowedRoles); {
+			kinds := flowKindsText(flowRoomKindsFor(t, rule.AllowedRoles[start]))
+			end := start + 1
+			for end < len(rule.AllowedRoles) && flowKindsText(flowRoomKindsFor(t, rule.AllowedRoles[end])) == kinds {
+				end++
+			}
+			group := strings.Join(rule.AllowedRoles[start:end], ", ")
+			if kinds == "no room" {
+				parts = append(parts, group)
+			} else {
+				parts = append(parts, fmt.Sprintf("%s (into %s)", group, kinds))
+			}
+			start = end
+		}
+	}
+	var detail string
+	if len(parts) == 0 {
+		detail = fmt.Sprintf("in the %s flow a %s may not spawn agents", t.Key, actorRole)
+	} else {
+		detail = fmt.Sprintf("in the %s flow a %s may spawn %s", t.Key, actorRole, strings.Join(parts, ", "))
+	}
+	for _, other := range TeamFlowTemplates() {
+		if other.Key == t.Key || other.Key == "custom" {
+			continue
+		}
+		if flowActorRole(other, actorRole) && flowAllows(spawnRuleRoles(other, actorRole), targetRole) {
+			return detail + fmt.Sprintf("; %s is not available in this project's flow; the project owner chooses the flow", targetRole)
+		}
+	}
+	return detail + fmt.Sprintf("; no flow lets a %s spawn %s", actorRole, targetRole)
+}
+
+// spawnRuleRoles collects the roles one actor role may spawn in a template.
+func spawnRuleRoles(t TeamFlowTemplate, actorRole string) []string {
+	for _, rule := range t.SpawnRules {
+		if rule.ActorRole == actorRole {
+			return rule.AllowedRoles
+		}
+	}
+	return nil
+}
+
+// flowJoinRuleDetail describes who may join a room kind the refused role may
+// not, so a refused join or spawn-into names the room's actual rule. Example:
+// "in the leader-dispatcher flow a worker may not join the home room; it
+// admits leader".
+func flowJoinRuleDetail(t TeamFlowTemplate, roomKind, role string) string {
+	rule, ok := flowJoinRule(t, roomKind)
+	if !ok {
+		return fmt.Sprintf("in the %s flow a %s may not join %s; the flow defines no %s rooms", t.Key, role, flowRoomKindSingular(roomKind), roomKind)
+	}
+	admits := strings.Join(rule.AllowedRoles, ", ")
+	if admits == "" {
+		admits = "no role"
+	}
+	return fmt.Sprintf("in the %s flow a %s may not join %s; it admits %s", t.Key, role, flowRoomKindSingular(roomKind), admits)
+}
+
+// flowJoinRefusalDetail builds the join refusal for a flow key, falling back to
+// the generic sentinel text for a flow the templates do not know.
+func flowJoinRefusalDetail(flowKey, roomKind, role string) string {
+	if t, ok := teamFlowTemplate(flowKey); ok {
+		return flowJoinRuleDetail(t, roomKind, role)
+	}
+	return "this team flow does not allow that role in this room"
+}
+
+// flowRoomKindSingular names one room kind in an error: "a task room",
+// "the home room", "general".
+func flowRoomKindSingular(kind string) string {
+	switch kind {
+	case "home":
+		return "the home room"
+	case "task":
+		return "a task room"
+	case "research":
+		return "a research room"
+	default:
+		return kind
+	}
+}
 
 func TeamFlowTemplates() []TeamFlowTemplate {
 	base := TeamFlowTemplate{Key: "leader-workers", Label: "Leader and workers", Description: "The leader plans with you and manages workers and reviewers.", Recommendation: "Recommended for small to medium projects."}
@@ -256,7 +400,7 @@ func (tx *Tx) flowActorMayTarget(projectID, actorID, targetRole string) error {
 			return nil
 		}
 	}
-	return ErrTeamFlowRule
+	return &TeamFlowRuleError{Detail: flowSpawnRuleDetail(t, actorRole, targetRole)}
 }
 
 // flowActorMayTargetAgent is flowActorMayTarget for an existing agent. An
@@ -280,7 +424,6 @@ func (tx *Tx) flowActorMayTargetAgent(projectID, actorID, targetID, targetRole s
 	}
 	return err
 }
-
 func flowRoomKind(kind, key, title, purpose string) string {
 	if kind == "home" {
 		return "home"

@@ -927,6 +927,8 @@ func fail(w http.ResponseWriter, err error) {
 		apiError(w, 400, "unknown_role", unknownRole.Error())
 	} else if errors.Is(err, store.ErrForbidden) {
 		apiError(w, 403, "forbidden", "forbidden")
+	} else if flowRule := (*store.TeamFlowRuleError)(nil); errors.As(err, &flowRule) {
+		apiError(w, 409, "team_flow_rule", flowRule.Detail)
 	} else if errors.Is(err, store.ErrTeamFlowRule) {
 		apiError(w, 409, "team_flow_rule", "this team flow does not allow that role in this room")
 	} else if errors.Is(err, store.ErrScopeMismatch) {

@@ -273,12 +273,13 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT kind,team_flow_room_key,title,purpose FROM room WHERE id=?`, in.RoomID).Scan(&kind, &key, &title, &purpose); err != nil {
 			return AgentCard{}, err
 		}
-		allowed, err := tx.flowJoinAllowed(projectID, flowRoomKind(kind, key, title, purpose), in.RoleKey)
+		roomKind := flowRoomKind(kind, key, title, purpose)
+		allowed, err := tx.flowJoinAllowed(projectID, roomKind, in.RoleKey)
 		if err != nil {
 			return AgentCard{}, err
 		}
 		if !allowed {
-			return AgentCard{}, ErrTeamFlowRule
+			return AgentCard{}, &TeamFlowRuleError{Detail: flowJoinRefusalDetail(flowKey, roomKind, in.RoleKey)}
 		}
 	}
 	var roleID string

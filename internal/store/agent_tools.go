@@ -421,7 +421,7 @@ func (tx *Tx) SetAgentRoleAsTool(agentID, actorID, roleKey string, rev int64) (A
 			}
 			if !allowed {
 				rows.Close()
-				return AgentCard{}, ErrTeamFlowRule
+				return AgentCard{}, &TeamFlowRuleError{Detail: flowJoinRefusalDetail(flowKey, selector, roleKey)}
 			}
 		}
 		err = rows.Err()

@@ -467,7 +467,7 @@ func (tx *Tx) addMemberOnly(roomID, kind, memberID string, auto bool) error {
 				return err
 			}
 			if !allowed {
-				return ErrTeamFlowRule
+				return &TeamFlowRuleError{Detail: flowJoinRefusalDetail(flowKey, flowRoomKind(roomKind, key, title, purpose), role)}
 			}
 		}
 		// Whenever a lead or dispatcher is seated in its role's flow room, that room becomes its home: the project home room for a lead
