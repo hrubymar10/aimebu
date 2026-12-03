@@ -444,6 +444,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/system-events", s.Auth.RequireUser(http.HandlerFunc(s.systemEvents)))
 	mux.Handle("GET /api/message-numbers/{no}", s.Auth.RequireUser(http.HandlerFunc(s.messageByNo)))
 	mux.Handle("GET /api/messages/{message}/debug", s.Auth.RequireUser(http.HandlerFunc(s.messageDebug)))
+	mux.Handle("POST /api/messages/{message}/standing-approval", s.Auth.RequireUser(http.HandlerFunc(s.messageApproval)))
+	mux.Handle("POST /api/messages/{message}/revoke-approval", s.Auth.RequireUser(http.HandlerFunc(s.messageApproval)))
 	mux.Handle("GET /api/messages/{message}/reactions", s.Auth.RequireUser(http.HandlerFunc(s.reactions)))
 	mux.Handle("PUT /api/messages/{message}/reactions/{emoji}", s.Auth.RequireUser(http.HandlerFunc(s.reactions)))
 	mux.Handle("DELETE /api/messages/{message}/reactions/{emoji}", s.Auth.RequireUser(http.HandlerFunc(s.reactions)))
@@ -829,6 +831,12 @@ func messageView(m store.Message) map[string]any {
 	targets := []string{}
 	_ = json.Unmarshal([]byte(m.TargetsJSON), &targets)
 	view := map[string]any{"id": m.ID, "seq": m.Seq, "no": m.No, "room_id": m.RoomID, "author_kind": m.AuthorKind, "author_id": m.AuthorID, "body": m.Body, "targets": targets, "created_at": m.CreatedAt}
+	if m.ApprovalScope == "standing" {
+		view["approval_scope"] = "standing"
+	}
+	if m.ApprovalRevokedAt != "" {
+		view["approval_revoked_at"] = m.ApprovalRevokedAt
+	}
 	if m.ReplyTo != "" {
 		view["reply_to"] = m.ReplyTo
 	}
@@ -1825,10 +1833,11 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Body        string   `json:"body"`
-		ReplyTo     string   `json:"reply_to"`
-		ThreadRoot  string   `json:"thread_root"` // read and ignored: the conversation follows reply_to
-		Attachments []string `json:"attachments"`
+		Body          string   `json:"body"`
+		ReplyTo       string   `json:"reply_to"`
+		ThreadRoot    string   `json:"thread_root"` // read and ignored: the conversation follows reply_to
+		Attachments   []string `json:"attachments"`
+		ApprovalScope string   `json:"approval_scope"`
 	}
 	if !readJSONTooLarge(w, r, &req, messageJSONLimit, messageTooLarge()) {
 		return
@@ -1839,6 +1848,10 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Body) > messageBodyLimit {
 		apiError(w, 400, "invalid_answer", messageTooLarge())
+		return
+	}
+	if req.ApprovalScope != "" && req.ApprovalScope != "24h" && req.ApprovalScope != "standing" {
+		apiError(w, 400, "invalid_request", "approval_scope must be 24h or standing")
 		return
 	}
 	// One concept, the reply: thread_root is derived from reply_to, so one in the body (an older client) is read and ignored.
@@ -1857,7 +1870,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	m, err := s.Store.InsertMessage(r.Context(), store.Message{RoomID: room.ID, AuthorKind: "user", AuthorID: userID(r), Body: req.Body, ReplyTo: req.ReplyTo, AttachmentIDs: req.Attachments})
+	m, err := s.Store.InsertMessage(r.Context(), store.Message{RoomID: room.ID, AuthorKind: "user", AuthorID: userID(r), Body: req.Body, ReplyTo: req.ReplyTo, AttachmentIDs: req.Attachments, ApprovalScope: req.ApprovalScope})
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidAttachment) {
 			apiError(w, 400, "invalid_attachment", "invalid attachment")

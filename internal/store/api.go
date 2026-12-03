@@ -409,12 +409,12 @@ func (s *Store) SpawnApprovalMessage(ctx context.Context, id, agentID, projectID
 	var message Message
 	var roomProject string
 	var readable bool
-	err := s.db.QueryRowContext(ctx, `SELECT m.id,m.author_kind,m.body,m.created_at,r.project_id,
+	err := s.db.QueryRowContext(ctx, `SELECT m.id,m.author_kind,m.body,m.created_at,m.approval_scope,COALESCE(m.approval_revoked_at,''),r.project_id,
 		(r.project_id IN (?,`+agentDMProjectSQL+`) AND
 		 (r.kind<>'dm' AND r.restricted=0 OR EXISTS (SELECT 1 FROM room_member own
 		 WHERE own.room_id=r.id AND own.member_kind='agent' AND own.member_id=? AND own.left_at IS NULL)))
 		FROM message m JOIN room r ON r.id=m.room_id WHERE m.id=?`, projectID, agentID, id).
-		Scan(&message.ID, &message.AuthorKind, &message.Body, &message.CreatedAt, &roomProject, &readable)
+		Scan(&message.ID, &message.AuthorKind, &message.Body, &message.CreatedAt, &message.ApprovalScope, &message.ApprovalRevokedAt, &roomProject, &readable)
 	return message, roomProject, readable, err
 }
 

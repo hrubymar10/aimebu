@@ -266,6 +266,70 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 	spawnViaTool(t, f, key, args("ma-pool", inPool, ""))
 }
 
+func TestStandingModelApprovalCanBeGrantedAndRevoked(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, key := f.createToolAgent(t, "role_leader_default")
+	seedFakePool(t, f, "worker")
+	connectFakeSupervisor(t, f, map[string]string{lead.ID: key})
+	approvedID, _ := personMessage(t, f, f.room.ID, "fake test model-b is approved")
+	if _, err := f.exec(`UPDATE message SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour).Format(time.RFC3339Nano), approvedID); err != nil {
+		t.Fatal(err)
+	}
+	choice := func(requestKey string) map[string]any {
+		return map[string]any{"room_id": f.room.ID, "role_key": "worker", "tool": "fake", "variant": "test", "model": "model-b", "reason": "approved choice", "approved_by": approvedID, "request_key": requestKey}
+	}
+	if text, failed := mcpToolCall(t, f, key, "spawn_agent", choice("standing-before")); !failed || !strings.Contains(text, "expired after 24 hours") {
+		t.Fatalf("old ordinary approval: failed=%v %s", failed, text)
+	}
+	grant := f.request(http.MethodPost, "/api/messages/"+approvedID+"/standing-approval", map[string]any{}, true)
+	grant.Body.Close()
+	if grant.StatusCode != 200 {
+		t.Fatalf("grant status=%d", grant.StatusCode)
+	}
+	if text, failed := mcpToolCall(t, f, key, "spawn_agent", choice("standing-after")); !failed || !strings.Contains(text, "adapter_unlisted") || strings.Contains(text, "model_not_approved") {
+		t.Fatalf("standing approval did not open gate: failed=%v %s", failed, text)
+	}
+	inPool := map[string]any{"room_id": f.room.ID, "role_key": "worker", "tool": "fake", "variant": "test", "model": "test", "approved_by": approvedID, "request_key": "standing-card"}
+	card := spawnViaTool(t, f, key, inPool)
+	if card.ApprovedByScope != "standing" {
+		t.Fatalf("spawn card scope=%q", card.ApprovedByScope)
+	}
+	stored, err := f.db.AgentCardByID(t.Context(), card.ID)
+	if err != nil || stored.ApprovedByScope != "standing" {
+		t.Fatalf("stored card scope=%q err=%v", stored.ApprovedByScope, err)
+	}
+	message, _, _, err := f.db.SpawnApprovalMessage(t.Context(), approvedID, lead.ID, f.project.ID)
+	if err != nil || message.ApprovalScope != "standing" {
+		t.Fatalf("message scope=%q err=%v", message.ApprovalScope, err)
+	}
+	revoke := f.request(http.MethodPost, "/api/messages/"+approvedID+"/revoke-approval", map[string]any{}, true)
+	revoke.Body.Close()
+	if revoke.StatusCode != 200 {
+		t.Fatalf("revoke status=%d", revoke.StatusCode)
+	}
+	if text, failed := mcpToolCall(t, f, key, "spawn_agent", choice("standing-revoked")); !failed || !strings.Contains(text, "revoked") {
+		t.Fatalf("revoked approval opened gate: failed=%v %s", failed, text)
+	}
+	stored, err = f.db.AgentCardByID(t.Context(), card.ID)
+	if err != nil || stored.ApprovedByScope != "standing" {
+		t.Fatalf("past card lost scope=%q err=%v", stored.ApprovedByScope, err)
+	}
+	regain := f.request(http.MethodPost, "/api/messages/"+approvedID+"/standing-approval", map[string]any{}, true)
+	regain.Body.Close()
+	if regain.StatusCode != 409 {
+		t.Fatalf("revoked message regained scope: %d", regain.StatusCode)
+	}
+	posted := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/messages", map[string]any{
+		"body": "fake test model-b is approved", "approval_scope": "standing"}, true)
+	defer posted.Body.Close()
+	var created map[string]any
+	if err := json.NewDecoder(posted.Body).Decode(&created); err != nil || posted.StatusCode != 201 || created["approval_scope"] != "standing" {
+		t.Fatalf("standing API field: status=%d body=%v err=%v", posted.StatusCode, created, err)
+	}
+}
+
 // TestPersonSpawnIsNeverGated shows the model-approval gate is an agent-tool
 // rule: a person's own spawn of the same role answers as it always did, and
 // never with model_not_approved.

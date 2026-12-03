@@ -593,6 +593,8 @@ type Message struct {
 	AppendixPagesJSON   string       `json:"-"`
 	SourceOutID         string       `json:"source_out_id,omitempty"`
 	CreatedAt           string       `json:"created_at"`
+	ApprovalScope       string       `json:"approval_scope,omitempty"`
+	ApprovalRevokedAt   string       `json:"approval_revoked_at,omitempty"`
 	Handoff             bool         `json:"-"`
 	OnlyTargets         []string     `json:"-"`
 	AttachmentIDs       []string     `json:"-"`
@@ -673,6 +675,12 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 	if message.TargetsJSON == "" {
 		message.TargetsJSON = "[]"
 	}
+	if message.ApprovalScope == "" {
+		message.ApprovalScope = "24h"
+	}
+	if message.ApprovalScope != "24h" && message.ApprovalScope != "standing" || message.ApprovalScope == "standing" && message.AuthorKind != "user" {
+		return Message{}, ErrForbidden
+	}
 	message.CreatedAt = timestamp()
 	if message.AuthorKind == "agent" && message.AuthorHarness == "" && message.AuthorModel == "" {
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT tool,model FROM agent WHERE id=?`, message.AuthorID).
@@ -684,14 +692,14 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 		(id, seq, room_id, author_kind, author_id, body, reply_to,
 		 thread_root, targets_json, ask_json, source_out_id, created_at,
 		 visual_plan_json, appendix_pages_json, needs_attention, proposed_answers_json, open_questions_json,
-		 author_harness, author_model, switch_handoff_json, outcome)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 author_harness, author_model, switch_handoff_json, outcome, approval_scope)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		message.ID, message.Seq, message.RoomID, message.AuthorKind, message.AuthorID,
 		message.Body, nullable(message.ReplyTo), nullable(message.ThreadRoot),
 		message.TargetsJSON, nullable(message.AskJSON), nullable(message.SourceOutID),
 		message.CreatedAt, nullable(message.VisualPlanJSON), nullable(message.AppendixPagesJSON),
 		message.NeedsAttention, nullable(message.ProposedAnswersJSON), nullable(message.OpenQuestionsJSON),
-		message.AuthorHarness, message.AuthorModel, nullable(message.SwitchHandoffJSON), nullable(message.Outcome))
+		message.AuthorHarness, message.AuthorModel, nullable(message.SwitchHandoffJSON), nullable(message.Outcome), message.ApprovalScope)
 	if err != nil {
 		return Message{}, err
 	}
@@ -818,7 +826,8 @@ const messageSelect = `SELECT id, seq, no, room_id, author_kind, author_id,
 		(SELECT COALESCE(NULLIF(removed_slug,''),slug) FROM agent WHERE agent.id=message.author_id AND message.author_kind='agent' AND agent.revoked_at IS NOT NULL),''),
 	COALESCE((SELECT project_id FROM agent WHERE agent.id=message.author_id AND message.author_kind='agent' AND agent.revoked_at IS NOT NULL),''),
 	COALESCE(visual_plan_json,''), COALESCE(appendix_pages_json,''),
-	needs_attention, COALESCE(proposed_answers_json,''), COALESCE(open_questions_json,''), COALESCE(outcome,'')
+	needs_attention, COALESCE(proposed_answers_json,''), COALESCE(open_questions_json,''), COALESCE(outcome,''),
+	approval_scope, COALESCE(approval_revoked_at,'')
 	FROM message `
 
 func (s *Store) listMessages(ctx context.Context, clause string, args ...any) ([]Message, error) {
@@ -839,7 +848,8 @@ func (s *Store) listMessages(ctx context.Context, clause string, args ...any) ([
 			&threadRoot, &message.TargetsJSON, &askJSON, &sourceOutID,
 			&message.CreatedAt, &message.AuthorHarness, &message.AuthorModel, &message.SwitchHandoffJSON, &message.AuthorName, &message.AuthorProjectID,
 			&message.VisualPlanJSON, &message.AppendixPagesJSON, &message.NeedsAttention,
-			&message.ProposedAnswersJSON, &message.OpenQuestionsJSON, &message.Outcome); err != nil {
+			&message.ProposedAnswersJSON, &message.OpenQuestionsJSON, &message.Outcome,
+			&message.ApprovalScope, &message.ApprovalRevokedAt); err != nil {
 			return nil, err
 		}
 		message.ReplyTo, message.ThreadRoot = replyTo.String, threadRoot.String

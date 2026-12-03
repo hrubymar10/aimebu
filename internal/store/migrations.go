@@ -2424,7 +2424,7 @@ CREATE TABLE IF NOT EXISTS bug_report (
 );
 CREATE INDEX IF NOT EXISTS bug_report_agent ON bug_report(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS bug_report_dedup ON bug_report(dedup_key, created_at);
-`}} // Attachment paths, machine scope and effort columns are migrated in Go.
+`}, {165, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2746,6 +2746,27 @@ func ensureWorkerIdleNoticeMinutes(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// ensureMessageApprovalColumns permits migration replays over a database whose
+// version rows were reset after these columns had already been added.
+func ensureMessageApprovalColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, column := range []struct{ name, definition string }{
+		{"approval_scope", "TEXT NOT NULL DEFAULT '24h' CHECK (approval_scope IN ('24h','standing'))"},
+		{"approval_revoked_at", "TEXT"},
+	} {
+		var present int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('message') WHERE name=?`, column.name).Scan(&present); err != nil {
+			return err
+		}
+		if present > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE message ADD COLUMN `+column.name+` `+column.definition); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // migrateUpTo applies the pending migrations up to and including version limit (0 means all); tests use it to stop before a migration.
 func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_version (
@@ -2816,6 +2837,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 162 {
 			err = ensureWorkerIdleNoticeMinutes(ctx, tx)
+		}
+		if err == nil && m.version == 165 {
+			err = ensureMessageApprovalColumns(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {

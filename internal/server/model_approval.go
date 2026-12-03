@@ -86,12 +86,15 @@ func (s *Server) validatedApprovalMessage(ctx context.Context, projectID, agentI
 	if !readable {
 		return "", fmt.Errorf("approved_by is in a room the requesting agent cannot read")
 	}
+	if message.ApprovalRevokedAt != "" {
+		return "", fmt.Errorf("approved_by standing approval was revoked; ask a person for a new approval message")
+	}
 	created, err := time.Parse(time.RFC3339Nano, message.CreatedAt)
 	now := time.Now().UTC()
 	if err != nil || created.After(now) {
 		return "", fmt.Errorf("approved_by has an invalid or future date; ask a person for a new approval message")
 	}
-	if created.Before(now.Add(-24 * time.Hour)) {
+	if message.ApprovalScope != "standing" && created.Before(now.Add(-24*time.Hour)) {
 		return "", fmt.Errorf("approved_by expired after 24 hours; ask a person for a new approval message and use its number as approved_by")
 	}
 	if req.Model == "" {

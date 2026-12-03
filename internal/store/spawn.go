@@ -86,7 +86,8 @@ type AgentCard struct {
 	WokenBy string `json:"woken_by,omitempty"`
 	// ApprovedBy is the message of a person that approved this agent's exact harness and model choice outside its role's default pool;
 	// empty for every other spawn.
-	ApprovedBy string `json:"approved_by,omitempty"`
+	ApprovedBy      string `json:"approved_by,omitempty"`
+	ApprovedByScope string `json:"approved_by_scope,omitempty"`
 	// FinishedUnseen is set on a room's agent list for the asking person while this agent is not in a turn and has written a message for them
 	// (see messageForPersonSQL) after their read cursor in the room. It clears when that person's cursor reaches the message.
 	FinishedUnseen bool `json:"finished_unseen,omitempty"`
@@ -507,6 +508,11 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 		return AgentCard{}, err
 	}
 	card := AgentCard{ID: agent.ID, Slug: slug, RoomID: in.RoomID, ProjectID: projectID, RoleKey: in.RoleKey, Tool: in.Tool, Variant: in.Variant, LauncherID: in.LauncherID, Model: in.Model, Provider: provider, MachineID: in.MachineID, Desired: "active", Observed: "idle", ApprovedBy: in.ApprovedBy, EffortPreference: effort}
+	if in.ApprovedBy != "" {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT approval_scope FROM message WHERE id=?`, in.ApprovedBy).Scan(&card.ApprovedByScope); err != nil {
+			return AgentCard{}, err
+		}
+	}
 	if !allowed {
 		if _, err := tx.Exec(`UPDATE agent SET desired='not_accepting',desired_rev=desired_rev+1 WHERE id=?`, agent.ID); err != nil {
 			return AgentCard{}, err
@@ -517,7 +523,7 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 			return AgentCard{}, err
 		}
 	} else if _, err = tx.AppendEvent(Event{Kind: "agent_spawn_requested", ProjectID: projectID, RoomID: in.RoomID, AgentID: agent.ID,
-		PayloadJSON: spawnRequestedPayload(actorKind, in.ActorID, agent.ID, in.ApprovedBy)}); err != nil {
+		PayloadJSON: spawnRequestedPayload(actorKind, in.ActorID, agent.ID, in.ApprovedBy, card.ApprovedByScope)}); err != nil {
 		return AgentCard{}, err
 	}
 	return card, nil
@@ -525,10 +531,11 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 
 // spawnRequestedPayload is the agent_spawn_requested event's payload; the
 // approving message is on it when the spawn carried a person's approval.
-func spawnRequestedPayload(actorKind, actorID, agentID, approvedBy string) string {
+func spawnRequestedPayload(actorKind, actorID, agentID, approvedBy, approvedByScope string) string {
 	payload := map[string]string{"agent_id": agentID, "actor_kind": actorKind, "actor_id": actorID}
 	if approvedBy != "" {
 		payload["approved_by"] = approvedBy
+		payload["approved_by_scope"] = approvedByScope
 	}
 	return payloadJSON(payload)
 }
@@ -683,7 +690,8 @@ func (s *Store) AgentCardsForRoom(ctx context.Context, roomID string) ([]AgentCa
 		a.tool,a.variant,COALESCE(a.launcher_id,''),a.model,a.provider,a.machine_id,a.desired,a.desired_rev,a.observed,a.generation,a.recovery_block,
 		COALESCE((SELECT MAX(e.created_at) FROM event e WHERE e.agent_id=a.id AND `+agentOwnActivitySQL+`),''),COALESCE(machine.last_seen,''),machine.is_host,
 		COALESCE((SELECT json_extract(e.payload_json,'$.evidence') FROM event e WHERE e.turn_id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.outcome='unknown' ORDER BY t.id DESC LIMIT 1) AND e.kind='turn_process_exit' LIMIT 1),''),
-		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),COALESCE(a.approved_by,''),a.effort_preference
+		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),COALESCE(a.approved_by,''),
+		COALESCE((SELECT approval_scope FROM message WHERE id=a.approved_by),''),a.effort_preference
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL
 		LEFT JOIN machine ON machine.id=a.machine_id WHERE m.room_id=? ORDER BY a.created_at,a.id`, roomID)
 	if err != nil {
@@ -694,7 +702,7 @@ func (s *Store) AgentCardsForRoom(ctx context.Context, roomID string) ([]AgentCa
 	for rows.Next() {
 		var c AgentCard
 		c.RoomID = roomID
-		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.MachineIsHost, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.EffortPreference); err != nil {
+		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.MachineIsHost, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.ApprovedByScope, &c.EffortPreference); err != nil {
 			return nil, err
 		}
 		cards = append(cards, c)
@@ -732,8 +740,9 @@ func (s *Store) AgentCardByID(ctx context.Context, id string) (AgentCard, error)
 		EXISTS(SELECT 1 FROM role current WHERE current.project_id IS NULL AND current.role_key=r.role_key AND current.id<>r.id AND current.deleted_at IS NULL AND (current.body<>r.body OR current.extends<>r.extends OR current.label<>r.label OR current.emoji<>r.emoji OR current.cardinality<>r.cardinality OR current.cap_is_lead<>r.cap_is_lead OR current.cap_can_spawn<>r.cap_can_spawn OR current.cap_singleton_writer<>r.cap_singleton_writer)),
 		a.tool,a.variant,COALESCE(a.launcher_id,''),a.model,a.provider,a.machine_id,COALESCE(machine.is_host,0),a.desired,a.desired_rev,a.observed,a.generation,a.recovery_block, m.room_id,
 		COALESCE((SELECT json_extract(e.payload_json,'$.evidence') FROM event e WHERE e.turn_id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.outcome='unknown' ORDER BY t.id DESC LIMIT 1) AND e.kind='turn_process_exit' LIMIT 1),''),
-		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),COALESCE(a.approved_by,''),a.effort_preference
-		FROM agent a JOIN role r ON r.id=a.role_id LEFT JOIN machine ON machine.id=a.machine_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL WHERE a.id=? ORDER BY m.joined_at LIMIT 1`, id).Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.MachineIsHost, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.RoomID, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.EffortPreference)
+		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),COALESCE(a.approved_by,''),
+		COALESCE((SELECT approval_scope FROM message WHERE id=a.approved_by),''),a.effort_preference
+		FROM agent a JOIN role r ON r.id=a.role_id LEFT JOIN machine ON machine.id=a.machine_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL WHERE a.id=? ORDER BY m.joined_at LIMIT 1`, id).Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.MachineIsHost, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.RoomID, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.ApprovedByScope, &c.EffortPreference)
 	if err == nil {
 		c.Switch, err = s.agentSwitch(ctx, id)
 		if err == nil {

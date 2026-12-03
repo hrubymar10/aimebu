@@ -225,7 +225,17 @@ Projects, rooms, people
   An unrelated, expired, unreadable, agent-authored, unknown, or other-project
   message is refused with the reason named. The validated message id is
   recorded on the agent (`agent.approved_by`, migration 133), shown on its
-  card, and carried by the `agent_spawn_requested` event. A choice that is in
+  card, and carried by the `agent_spawn_requested` event. A person can mark an
+  exact-choice message as a standing approval when posting it with
+  `approval_scope:"standing"`, or afterwards with
+  `POST /api/messages/{id}/standing-approval`. The message's
+  `approval_scope` is `24h` by default or `standing` (migration 165). A standing
+  approval has no age limit until its author or the project owner revokes it
+  with `POST /api/messages/{id}/revoke-approval`; a revoked
+  message cannot be granted again, so renewal needs a new message. Its scope
+  and revocation are visible on the message, and the scope is shown beside
+  `approved_by` on agent cards, spawn responses and audit events, including
+  agents spawned before revocation. A choice that is in
   the pool is always allowed, with or without `approved_by`; a role with no
   configured pool has nothing to be outside of and keeps the existing
   unavailable-default rule (an explicit choice then needs `reason`). A
