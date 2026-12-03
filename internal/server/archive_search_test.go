@@ -69,3 +69,36 @@ func TestArchiveSearchEndpointProjectAndDMPrivacy(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+// The route checks access BEFORE it validates the query (the 2fb98837 defect: the early 400 "q required" answered a cross-project caller and
+// told a non-member something about the route's shape), so the refusals come first: a non-member's empty q is still 403, a non-owner's
+// bug_chats=1 is 403 with or without q, and only the owner's empty q gets the 400.
+func TestArchiveSearchChecksAccessBeforeTheQuery(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	cookie, csrf := registerSecondUser(t, f, "archive-stranger")
+	cases := []struct {
+		name string
+		path string
+		code int
+	}{
+		{"non-member, empty q", "/api/projects/" + f.project.ID + "/archive/search?q=", 403},
+		{"non-member, no q at all", "/api/projects/" + f.project.ID + "/archive/search", 403},
+		{"non-owner bug_chats, empty q", "/api/projects/" + f.project.ID + "/archive/search?bug_chats=1&q=", 403},
+		{"non-owner bug_chats, no q", "/api/projects/" + f.project.ID + "/archive/search?bug_chats=1", 403},
+	}
+	for _, c := range cases {
+		resp := f.requestAs(t, cookie, csrf, http.MethodGet, c.path, nil)
+		if resp.StatusCode != c.code {
+			t.Errorf("%s: %d, want %d", c.name, resp.StatusCode, c.code)
+		}
+		resp.Body.Close()
+	}
+	// The owner (the fixture's requester is the instance owner) still gets the query validation on the bug-chat form: no q, 400.
+	resp := f.request(http.MethodGet, "/api/projects/"+f.project.ID+"/archive/search?bug_chats=1", nil, false)
+	if resp.StatusCode != 400 {
+		t.Errorf("owner bug_chats with no q: %d, want 400", resp.StatusCode)
+	}
+	resp.Body.Close()
+}

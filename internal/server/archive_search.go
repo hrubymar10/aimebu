@@ -29,24 +29,29 @@ func (s *Server) bugChatSearchAccess(w http.ResponseWriter, r *http.Request) boo
 // only searcher is the instance owner (a bug chat belongs to no project, so
 // the project-scoped form never sees one).
 func (s *Server) archiveSearch(w http.ResponseWriter, r *http.Request) {
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	if query == "" {
-		apiError(w, 400, "invalid_request", "q required")
-		return
-	}
+	// Access before validation: a caller without a footing in the project, or without the owner's bug-chat footing, must get the refusal
+	// whatever the query carries -- even no query -- so the route's early error never distinguishes "not yours" from "bad request".
 	var hits []store.ArchiveHit
 	var err error
 	if r.URL.Query().Get("bug_chats") == "1" {
 		if !s.bugChatSearchAccess(w, r) {
 			return
 		}
-		hits, err = s.Store.ArchiveSearchBugChats(r.Context(), userID(r), query, 50)
 	} else {
 		project := r.PathValue("project")
 		if !s.projectAccess(w, r, project) {
 			return
 		}
-		hits, err = s.Store.ArchiveSearch(r.Context(), project, userID(r), query, 50)
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		apiError(w, 400, "invalid_request", "q required")
+		return
+	}
+	if r.URL.Query().Get("bug_chats") == "1" {
+		hits, err = s.Store.ArchiveSearchBugChats(r.Context(), userID(r), query, 50)
+	} else {
+		hits, err = s.Store.ArchiveSearch(r.Context(), r.PathValue("project"), userID(r), query, 50)
 	}
 	if err != nil {
 		fail(w, err)
