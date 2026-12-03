@@ -796,6 +796,9 @@ periodic settling then resolves as `agent stopped` if the agent stays stopped.
 Live process goroutines send through the current machine socket after reconnect.
 The supervisor replays each unacknowledged process exit and unreceipted answer
 after `hello`, so a disconnect cannot strand those frames or rerun the tool.
+A replayed answer to a cross-project agent chat checks the people behind the
+answered turn, including its continuation chain. A newer active turn does not
+change which project the earlier answer may reach.
 Attachments remain under the server's private storage; the supervisor does
 not fetch or stage them ahead of a turn. A normal agent turn can use the
 `attachment_get` MCP tool, which checks the delivered note and current room

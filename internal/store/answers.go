@@ -406,7 +406,7 @@ func (tx *Tx) validateAnswer(turn answerTurn, input AnswerInput, requireOutcome 
 				if foreignPeer {
 					// The same gate, caps and wake a dm_agent call into this chat would meet: a refusal there is a held answer carrying
 					// dm_agent's own error text, a pass lets the message commit into the chat like dm_agent's own.
-					detail, err := tx.agentChatAnswerRefusal(turn.agentID, item.Room)
+					detail, err := tx.agentChatAnswerRefusal(turn.agentID, item.Room, turn.id)
 					if err != nil {
 						return "", "", err
 					}

@@ -837,6 +837,64 @@ func TestCrossChatAnswerRefusedWhenTheReachFails(t *testing.T) {
 	}
 }
 
+// A journaled answer can arrive after a newer turn starts. Its authorization
+// must use the people who caused the answered turn, not the current turn.
+func TestCrossChatReplayedAnswerUsesAnsweringTurn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, answeredBy, newerBy, want string
+	}{
+		{"authorized answer, unauthorized newer turn", "bob", "alice", "committed"},
+		{"unauthorized answer, authorized newer turn", "alice", "bob", "held"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testCrossChatReplayedAnswerUsesAnsweringTurn(t, tc.answeredBy, tc.newerBy, tc.want)
+		})
+	}
+}
+
+func testCrossChatReplayedAnswerUsesAnsweringTurn(t *testing.T, answeredBy, newerBy, want string) {
+	t.Helper()
+	f := newDMFixture(t)
+	chat := f.open(t, f.lead1, f.lead2)
+	var session string
+	if err := f.s.db.QueryRow(`SELECT id FROM session WHERE agent_id=?`, f.lead1.ID).Scan(&session); err != nil {
+		t.Fatal(err)
+	}
+	makeTurn := func(person string) Turn {
+		turn, err := f.s.RecordTurn(t.Context(), Turn{AgentID: f.lead1.ID, SessionID: session, Generation: 0, RoomID: f.task1.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, err := f.s.InsertMessage(t.Context(), Message{RoomID: f.task1.ID, AuthorKind: "user", AuthorID: person, Body: "please talk to the other project"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var note string
+		if err := f.s.db.QueryRow(`SELECT id FROM note WHERE agent_id=? AND message_id=?`, f.lead1.ID, message.ID).Scan(&note); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note); err != nil {
+			t.Fatal(err)
+		}
+		return turn
+	}
+	person := map[string]string{"bob": f.bob, "alice": f.alice}
+	answered := makeTurn(person[answeredBy])
+	if _, err := f.s.db.Exec(`UPDATE turn SET exec='exited' WHERE id=?`, answered.ID); err != nil {
+		t.Fatal(err)
+	}
+	_ = makeTurn(person[newerBy]) // this is the current turn at replay
+	receipt, err := applyCandidate(t, f.s, answered, f.lead1.ID, 0,
+		`{"messages":[{"room":"`+chat.ID+`","body":"replayed answer"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.Result != want {
+		t.Fatalf("replayed answer authorized against another turn: got %+v, want %s", receipt, want)
+	}
+}
+
 // A chat that used its agent turns for the hour refuses a final answer into it with dm_agent's own error, from another room as from the
 // chat itself: the answer is held, nothing is written into the chat and nothing wakes the peer.
 func TestCrossChatAnswerRefusedOverTheTurnCap(t *testing.T) {

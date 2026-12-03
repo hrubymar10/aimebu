@@ -216,6 +216,10 @@ func (tx *Tx) agentDMCallerClass(callerID string) (agentDMCaller, error) {
 // coordinator the people who caused the turn must reach the target's project (see leadMayReach), and the target must be live and its project
 // not archived. dm_agent and a final answer into a chat between agents share it. It returns the target's project.
 func (tx *Tx) agentDMGate(c agentDMCaller, targetID string) (string, error) {
+	return tx.agentDMGateForTurn(c, targetID, "")
+}
+
+func (tx *Tx) agentDMGateForTurn(c agentDMCaller, targetID, answeringTurnID string) (string, error) {
 	var targetProject, targetDesired, targetRole string
 	var targetRevoked, targetArchived, targetLead bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,a.desired,a.revoked_at IS NOT NULL,p.archived_at IS NOT NULL,r.role_key,r.cap_is_lead
@@ -244,7 +248,7 @@ func (tx *Tx) agentDMGate(c agentDMCaller, targetID string) (string, error) {
 		}
 	}
 	if !c.member {
-		allowed, err := tx.leadMayReach(c.id, c.project, targetProject)
+		allowed, err := tx.leadMayReachForTurn(c.id, c.project, targetProject, answeringTurnID)
 		if err != nil {
 			return "", err
 		}
@@ -357,7 +361,7 @@ func (tx *Tx) DMAgentAsTool(callerID, targetID, body string) (AgentDMResult, err
 // agentChatAnswerRefusal runs a final answer to a cross-project agent chat through dm_agent's own delivery rules — the same gate
 // (agentDMGate) and the same per-chat turn cap — and returns dm_agent's refusal text when it would refuse the write, "" when it would
 // deliver it. The message itself commits through the answer's own path, whose insert wakes the peer exactly as dm_agent's does.
-func (tx *Tx) agentChatAnswerRefusal(agentID, chatRoomID string) (string, error) {
+func (tx *Tx) agentChatAnswerRefusal(agentID, chatRoomID, answeringTurnID string) (string, error) {
 	var peer string
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT rm.member_id FROM room_member rm JOIN agent a ON a.id=rm.member_id
 		WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id<>? AND rm.left_at IS NULL AND a.project_id<>(SELECT project_id FROM agent WHERE id=?)
@@ -376,7 +380,7 @@ func (tx *Tx) agentChatAnswerRefusal(agentID, chatRoomID string) (string, error)
 		}
 		return "", err
 	}
-	if _, err := tx.agentDMGate(c, peer); err != nil {
+	if _, err := tx.agentDMGateForTurn(c, peer, answeringTurnID); err != nil {
 		return AgentDMRefusalText(err), nil
 	}
 	if err := tx.agentChatTurnCap(chatRoomID); err != nil {
@@ -390,12 +394,29 @@ func (tx *Tx) agentChatAnswerRefusal(agentID, chatRoomID string) (string, error)
 // the lead), an owner of the lead's own project must. Reach is owner or operator of the target project, and the instance owner reaches
 // everything. A viewer does not: a chat makes the target work and spend.
 func (tx *Tx) leadMayReach(leadID, leadProject, targetProject string) (bool, error) {
-	var turn string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM turn WHERE agent_id=? AND exec IN ('pending','running') ORDER BY id DESC LIMIT 1`, leadID).Scan(&turn); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
+	return tx.leadMayReachForTurn(leadID, leadProject, targetProject, "")
+}
+
+// leadMayReachForTurn uses the answer's journaled turn when supplied. A replay
+// may arrive after another turn begins, so querying the current turn would
+// authorize the old answer against unrelated people.
+func (tx *Tx) leadMayReachForTurn(leadID, leadProject, targetProject, answeringTurnID string) (bool, error) {
+	turn := answeringTurnID
+	if turn == "" {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM turn WHERE agent_id=? AND exec IN ('pending','running') ORDER BY id DESC LIMIT 1`, leadID).Scan(&turn); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			return false, err
 		}
-		return false, err
+	} else {
+		var owner string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT agent_id FROM turn WHERE id=?`, turn).Scan(&owner); err != nil {
+			return false, err
+		}
+		if owner != leadID {
+			return false, ErrForbidden
+		}
 	}
 	rows, err := tx.tx.QueryContext(tx.ctx, `WITH RECURSIVE chain(id) AS (
 			SELECT ? UNION SELECT t.parent_turn_id FROM turn t JOIN chain c ON t.id=c.id WHERE t.parent_turn_id IS NOT NULL)
