@@ -345,9 +345,22 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 		// the caller supplied only launcher_id.
 		req.Tool, req.Variant = launcher.Tool, alias
 	}
+	// A keyed retry is a replay: spawnAgentRequest returns the stored result of the spawn that already happened, so none of the checks below may
+	// refuse it (the model left the harness's list, the role's pool changed, the approval expired). For a known key the model is only resolved
+	// when it still can be, so the digest there can also be taken the way older rows stored it (the resolved slug); the digest is otherwise taken
+	// over the model as written (askedModel).
+	askedModel := req.Model
+	keyKnown := false
+	if key := r.Header.Get("Idempotency-Key"); key != "" && len(key) <= 200 {
+		var err error
+		if keyKnown, err = s.Store.SpawnRequestKeyKnown(r.Context(), "agent", caller.ID, key); err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	// Resolve before the pool and approval checks: both compare the stored slug.
 	if req.Model != "" && req.Tool != "" && (req.Variant != "" || req.LauncherID != "") && req.Tool != "fake" {
-		machineID := req.MachineID
+		machineID, variant := req.MachineID, req.Variant
 		if machineID == "" {
 			host, err := s.Store.HostMachine(r.Context())
 			if err != nil {
@@ -355,29 +368,50 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			machineID = host.ID
+			// spawnAgentRequest lets an omitted machine follow a matching role default (inheritRoleDefaultMachine), so the model is resolved on
+			// the machine it will choose, not on the host's launcher.
+			if selection, available, err := s.nextRoleSpawnDefault(r.Context(), room.ProjectID, req.RoleKey, ""); err == nil && available {
+				inherit := spawnRequest{Tool: req.Tool, Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model}
+				if err := s.inheritRoleDefaultMachine(r.Context(), &inherit, selection); err == nil && inherit.MachineID != "" {
+					machineID, variant = inherit.MachineID, inherit.Variant
+				}
+			}
 		}
 		launcherID := req.LauncherID
 		if launcherID == "" {
-			launcher, err := s.resolveLauncher(r.Context(), machineID, req.Tool, req.Variant, "")
+			launcher, err := s.resolveLauncher(r.Context(), machineID, req.Tool, variant, "")
 			if err == nil {
 				launcherID = launcher.ID
 			}
 		}
-		model, listed, err := s.checkSpawnModel(r.Context(), machineID, req.Tool, req.Variant, launcherID, req.Model)
-		if _, ambiguous := err.(ambiguousModelError); ambiguous || err == nil && !listed {
+		model, listed, err := s.checkSpawnModel(r.Context(), machineID, req.Tool, variant, launcherID, req.Model)
+		_, ambiguous := err.(ambiguousModelError)
+		switch {
+		case keyKnown:
+			if err == nil && listed {
+				req.Model = model
+			}
+		case ambiguous || err == nil && !listed:
 			s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, true)
 			return
-		}
-		if err != nil {
+		case err != nil:
 			fail(w, err)
 			return
+		default:
+			req.Model = model
 		}
-		req.Model = model
 	}
 	// The model-approval gate: a harness choice outside the role's default pool needs a person's message as approved_by. A person's own
 	// spawn (the other route into spawnAgentRequest) is never gated and records no approval.
 	approvedBy := ""
-	if req.RoleKey != "" && (req.Tool != "" || req.Variant != "" || req.Model != "" || req.LauncherID != "" || req.ApprovedBy != "") {
+	if keyKnown {
+		// A replay: the approval message only names the id the stored digest holds.
+		if req.ApprovedBy != "" {
+			if id, err := s.Store.ResolveMessageRef(r.Context(), req.ApprovedBy); err == nil {
+				approvedBy = id
+			}
+		}
+	} else if req.RoleKey != "" && (req.Tool != "" || req.Variant != "" || req.Model != "" || req.LauncherID != "" || req.ApprovedBy != "") {
 		inPool, err := s.spawnChoiceInPool(r.Context(), room.ProjectID, req.RoleKey, req)
 		if err != nil {
 			fail(w, err)
@@ -397,7 +431,7 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.spawnAgentRequest(w, r, room, spawnRequest{RoleKey: req.RoleKey, Tool: req.Tool,
-		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: approvedBy, Effort: req.Effort}, "agent", caller.ID)
+		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: approvedBy, Effort: req.Effort, askedModel: askedModel}, "agent", caller.ID)
 }
 
 func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {

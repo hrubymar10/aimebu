@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -175,7 +176,7 @@ var ErrSlugTaken = errors.New("agent name in use")
 // ErrLegacyStarted is a v1 agent that another request started as a v2 agent first.
 var ErrLegacyStarted = errors.New("v1 agent already started")
 
-func (s *Store) SpawnRequestResult(ctx context.Context, actorKind, actorID, key, digest string) (string, bool, error) {
+func (s *Store) SpawnRequestResult(ctx context.Context, actorKind, actorID, key, digest string, alternates ...string) (string, bool, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return "", false, err
 	}
@@ -187,10 +188,24 @@ func (s *Store) SpawnRequestResult(ctx context.Context, actorKind, actorID, key,
 	if err != nil {
 		return "", false, err
 	}
-	if storedDigest != digest {
+	if storedDigest != digest && !slices.Contains(alternates, storedDigest) {
 		return "", false, ErrConflict
 	}
 	return result, true, nil
+}
+
+// SpawnRequestKeyKnown reports whether the actor already has a stored spawn result under the Idempotency-Key: a retry the spawn route replays
+// (or refuses as a conflict) before it looks at the request's model.
+func (s *Store) SpawnRequestKeyKnown(ctx context.Context, actorKind, actorID, key string) (bool, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return false, err
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM request_key WHERE actor_kind=? AND actor_id=? AND kind='spawn' AND key=?`, actorKind, actorID, key).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {

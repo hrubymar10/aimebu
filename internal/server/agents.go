@@ -62,6 +62,9 @@ type spawnRequest struct {
 	// WorkOnCopy starts a continued session as a copy in a worktree of its own (a copy of the session is put under that folder's Claude
 	// project directory and forked there) instead of in the folder it was made in. It implies resume_mode fork.
 	WorkOnCopy bool `json:"work_on_copy,omitempty"`
+	// askedModel is the model as the caller wrote it, when a route resolved it to a slug before spawnAgentRequest (the agent tool does). The
+	// idempotency digest is taken over it, so a keyed retry matches whether or not the name still resolves.
+	askedModel string
 }
 
 const (
@@ -944,13 +947,27 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		apiError(w, 400, "invalid_request", "Idempotency-Key required (at most 200 characters)")
 		return
 	}
+	digestRequest := req
+	if req.askedModel != "" {
+		digestRequest.Model = req.askedModel
+	}
 	requestBytes, _ := json.Marshal(struct {
 		Room    string       `json:"room"`
 		Request spawnRequest `json:"request"`
-	}{room.ID, req})
+	}{room.ID, digestRequest})
 	digestBytes := sha256.Sum256(requestBytes)
 	digest := hex.EncodeToString(digestBytes[:])
-	prior, found, err := s.Store.SpawnRequestResult(r.Context(), actorKind, actorID, key, digest)
+	// Rows stored before the digest took the model as written hold the resolved slug: either form is the same request.
+	var alternates []string
+	if req.askedModel != "" && req.askedModel != req.Model {
+		oldBytes, _ := json.Marshal(struct {
+			Room    string       `json:"room"`
+			Request spawnRequest `json:"request"`
+		}{room.ID, req})
+		oldDigest := sha256.Sum256(oldBytes)
+		alternates = append(alternates, hex.EncodeToString(oldDigest[:]))
+	}
+	prior, found, err := s.Store.SpawnRequestResult(r.Context(), actorKind, actorID, key, digest, alternates...)
 	if err != nil {
 		spawnErrorFor(w, err, actorKind)
 		return
@@ -1538,7 +1555,7 @@ func spawnError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrRoleSpawnCursorChanged):
 		apiError(w, 409, "role_default_changed", "another agent used this role default first; retry the spawn")
 	case errors.Is(err, store.ErrConflict):
-		apiError(w, 409, "idempotency_conflict", "key reused with different request")
+		apiError(w, 409, "idempotency_conflict", "key reused with different request; use a new request key")
 	case errors.Is(err, store.ErrScopeMismatch):
 		apiError(w, 409, "checkout_scope_mismatch", "the selected checkout does not belong to this project and machine")
 	case errors.Is(err, store.ErrStaleRev):
