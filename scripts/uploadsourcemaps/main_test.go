@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +31,7 @@ type sentry struct {
 	auth     map[string]bool
 	posted   int
 	uploadAt string
+	batch    int // when > 0, not_found lists at most this many of the chunks sentry still lacks
 }
 
 func newSentry(t *testing.T, states ...string) (*sentry, config) {
@@ -37,7 +39,7 @@ func newSentry(t *testing.T, states ...string) (*sentry, config) {
 	f := &sentry{chunks: map[string][]byte{}, states: states, auth: map[string]bool{}, uploadAt: "/api/0/organizations/acme/chunk-upload/"}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
-	return f, config{URL: srv.URL, Token: "test-token", Org: "acme", Project: "web", Poll: time.Millisecond, Polls: 20}
+	return f, config{URL: srv.URL, Token: "test-token", Org: "acme", Project: "web", Poll: time.Millisecond, Polls: 100}
 }
 
 func (f *sentry) serve(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +75,19 @@ func (f *sentry) serve(w http.ResponseWriter, r *http.Request) {
 		state := f.states[min(f.posted-1, len(f.states)-1)]
 		answer := map[string]any{"state": state}
 		if state == "not_found" {
-			answer["missingChunks"] = offer.Chunks
+			var missing []string
+			for _, checksum := range offer.Chunks {
+				if _, have := f.chunks[checksum]; !have {
+					missing = append(missing, checksum)
+				}
+			}
+			if len(missing) == 0 && f.batch > 0 {
+				answer["state"] = "ok" // a batching sentry has everything now
+			}
+			if f.batch > 0 && len(missing) > f.batch {
+				missing = missing[:f.batch]
+			}
+			answer["missingChunks"] = missing
 		}
 		if state == "error" {
 			answer["detail"] = "the bundle is broken"
@@ -139,6 +153,21 @@ func TestUploadSendsTheBundleInChunksAndWaitsForSentry(t *testing.T) {
 	}
 }
 
+// Sentry may ask for the missing chunks in batches: whatever it lists on each answer is sent, and the upload keeps asking until it is assembled.
+func TestUploadSendsMissingChunksInBatches(t *testing.T) {
+	f, cfg := newSentry(t, strings.Split(strings.Repeat("not_found,", 40)+"ok", ",")...)
+	f.batch = 1
+	if err := upload(context.Background(), http.DefaultClient, cfg, fake); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.offered) < 3 || len(f.chunks) != len(f.offered) {
+		t.Fatalf("offered %d chunks, sentry holds %d", len(f.offered), len(f.chunks))
+	}
+	if f.posted != len(f.offered)+1 {
+		t.Errorf("assemble was asked %d times for %d chunks sent one at a time", f.posted, len(f.offered))
+	}
+}
+
 func TestUploadSendsNothingSentryAlreadyHas(t *testing.T) {
 	f, cfg := newSentry(t, "ok")
 	if err := upload(context.Background(), http.DefaultClient, cfg, fake); err != nil {
@@ -176,6 +205,29 @@ func TestUploadNeverSendsTheTokenToAnotherHost(t *testing.T) {
 	}
 	if f.posted != 0 {
 		t.Errorf("the bundle was offered (%d) before the address was trusted", f.posted)
+	}
+}
+
+// A redirect is not followed: the token would travel with it, to a subdomain at least (Go keeps Authorization for a subdomain of the first host).
+func TestUploadFollowsNoRedirect(t *testing.T) {
+	var elsewhere []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere = append(elsewhere, r.Method+" "+r.URL.Path+" auth="+r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(other.Close)
+	for _, status := range []int{301, 302, 307, 308} {
+		redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL+r.URL.Path, status)
+		}))
+		cfg := config{URL: redirecting.URL, Token: "test-token", Org: "acme", Project: "web", Poll: time.Millisecond, Polls: 3}
+		err := upload(context.Background(), http.DefaultClient, cfg, fake)
+		redirecting.Close()
+		if err == nil || !strings.Contains(err.Error(), strconv.Itoa(status)) {
+			t.Errorf("a %d answer: %v", status, err)
+		}
+	}
+	if len(elsewhere) != 0 {
+		t.Errorf("the redirect was followed: %v", elsewhere)
 	}
 }
 

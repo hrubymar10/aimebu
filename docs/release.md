@@ -198,6 +198,13 @@ Notes:
   environment, and `SENTRY_URL` when the organization is not on `https://sentry.io` (for example `https://de.sentry.io`). It builds the bundle as the server does
   (`go run ./scripts/uploadsourcemaps`, no new tool; `make upload-sourcemaps DRY=1` lists the files and sends nothing) and uploads one artifact bundle over
   Sentry's chunk upload API. The token is read from the environment only and is sent to the `SENTRY_URL` host alone. Its tests use a fake local endpoint.
+  The upload follows Sentry's documented artifact bundle assemble call (`POST /api/0/organizations/{org}/artifactbundle/assemble/` with `projects`,
+  `checksum` and `chunks`, polled until `state` is `ok` or `error`) sending whatever chunks Sentry lists as missing on each answer, and follows no redirect, so the token never leaves the `SENTRY_URL` host. It is stricter than
+  Sentry's API on purpose: if the chunk upload address Sentry returns is on another host than `SENTRY_URL`, the upload stops with a message naming both
+  addresses rather than sending the token there (set `SENTRY_URL` to the host Sentry names, if it is one you trust). **Checklist
+  (manual, once per release, the owner):** run one real `make upload-sourcemaps` with the release's credentials, then trigger or find a web error of that
+  release in Sentry and check that a frame resolves to a `web/js/...` file and not to `/bundle/app.js`; a frame that stays minified means the upload or the
+  id match failed.
   Skipping the step costs nothing at runtime: errors then show the minified frames with their function names (docs/telemetry.md).
 - `go.mod` says `go 1.26.1`; CI uses `go-version-file: go.mod`, so releases build
   with the same toolchain as CI.

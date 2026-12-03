@@ -151,6 +151,11 @@ func upload(ctx context.Context, client *http.Client, cfg config, artifacts []se
 	if err != nil {
 		return err
 	}
+	// No redirect is followed, to any host, a subdomain of the Sentry address included: Go would forward the token to a subdomain, and Sentry's API has no
+	// reason to redirect an upload. A 3xx answer is an error that names the status.
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client = &noRedirect
 	api := cfg.URL + "/api/0/organizations/" + url.PathEscape(cfg.Org)
 	var options struct {
 		URL       string `json:"url"`
@@ -186,7 +191,6 @@ func upload(ctx context.Context, client *http.Client, cfg config, artifacts []se
 	if err != nil {
 		return err
 	}
-	sent := false
 	for attempt := 0; attempt < cfg.Polls; attempt++ {
 		var state struct {
 			State         string   `json:"state"`
@@ -202,9 +206,7 @@ func upload(ctx context.Context, client *http.Client, cfg config, artifacts []se
 		case "error":
 			return fmt.Errorf("sentry could not assemble the bundle: %s", state.Detail)
 		case "not_found":
-			if sent {
-				return fmt.Errorf("sentry still lacks chunks after they were sent: %v", state.MissingChunks)
-			}
+			// Whatever sentry lists as missing is sent, on every answer (it may ask in batches), and the wait below applies as for any other state.
 			for _, checksum := range state.MissingChunks {
 				piece, ok := chunks[checksum]
 				if !ok {
@@ -214,8 +216,6 @@ func upload(ctx context.Context, client *http.Client, cfg config, artifacts []se
 					return fmt.Errorf("sending chunk %s: %w", checksum, err)
 				}
 			}
-			sent = true
-			continue // ask again at once: sentry starts assembling
 		case "created", "assembling":
 		default:
 			return fmt.Errorf("sentry answered an unknown state %q", state.State)
