@@ -59,8 +59,8 @@ var toolRoomReads = map[string]struct{ class, why string }{
 	"DELETE /api/agent/messages/{message}/reactions/{emoji}": {noRoomContent, "react: 204"},
 	"GET /api/agent/attachments/{attachment}":                {noRoomContent, "attachment_get: only an attachment of a note in the live turn, whose room the turn already served"},
 	"POST /api/agent/attachments/{attachment}/save":          {noRoomContent, "attachment_get: same rule; answers a path"},
-	"POST /api/agent/rooms/{room}/attachments":                {noRoomContent, "attachment_put: returns metadata for a file the agent uploaded"},
-	"POST /api/agent/rooms/{room}/attachments/from-path":      {noRoomContent, "attachment_put: returns metadata for a file the agent uploaded"},
+	"POST /api/agent/rooms/{room}/attachments":               {noRoomContent, "attachment_put: returns metadata for a file the agent uploaded"},
+	"POST /api/agent/rooms/{room}/attachments/from-path":     {noRoomContent, "attachment_put: returns metadata for a file the agent uploaded"},
 	"GET /api/agent/turns/{turn}/attachments/{attachment}":   {noRoomContent, "attachment by turn capability: same rule as attachment_get"},
 	"POST /api/agent/mcp":                                    {noRoomContent, "the MCP endpoint answers through the routes above, which record for themselves"},
 }
