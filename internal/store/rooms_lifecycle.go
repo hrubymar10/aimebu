@@ -402,12 +402,20 @@ func (tx *Tx) CloseTaskRoomAsTool(id, actor string, rev int64, cascade bool) (Ro
 	}
 	var room Room
 	var parent, dm, closed sql.NullString
-	err = tx.tx.QueryRowContext(tx.ctx, `SELECT id,project_id,parent_id,depth,kind,dm_key,title,created_by,lifecycle,gate,lifecycle_rev,closed_at FROM room WHERE id=?`, id).
-		Scan(&room.ID, &room.ProjectID, &parent, &room.Depth, &room.Kind, &dm, &room.Title, &room.CreatedBy, &room.Lifecycle, &room.Gate, &room.LifecycleRev, &closed)
+	var memory sql.NullBool
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT r.id,r.project_id,r.parent_id,r.depth,r.kind,r.dm_key,r.title,r.created_by,r.lifecycle,r.gate,r.lifecycle_rev,r.closed_at,r.purpose,r.team_flow_room_key,r.restricted,r.memory_enabled,
+		`+roomMemberCountSQL+`,
+		(SELECT COUNT(*) FROM message m WHERE m.room_id=r.id),(SELECT COUNT(*) FROM message m WHERE m.room_id=r.id AND m.author_kind!='system')
+		FROM room r WHERE r.id=?`, id).
+		Scan(&room.ID, &room.ProjectID, &parent, &room.Depth, &room.Kind, &dm, &room.Title, &room.CreatedBy, &room.Lifecycle, &room.Gate, &room.LifecycleRev, &closed,
+			&room.Purpose, &room.TeamFlowRoomKey, &room.Restricted, &memory, &room.MemberCount, &room.MessageCount, &room.UserMessageCount)
 	if err != nil {
 		return Room{}, nil, err
 	}
 	room.ParentID, room.DMKey, room.ClosedAt = parent.String, dm.String, closed.String
+	if memory.Valid {
+		room.MemoryEnabled = &memory.Bool
+	}
 	if wasOpen && room.Lifecycle == "closing" && room.ParentID != "" {
 		// The notice names the closer and the closed room by their stored tokens (an agent name or a title is reusable);
 		// the human view translates them.

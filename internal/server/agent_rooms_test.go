@@ -390,3 +390,61 @@ func TestCloseRoomToolCascadeDoesNotReachSiblingRooms(t *testing.T) {
 		t.Fatalf("closing a room reached its sibling: %+v err=%v", siblingRoom, err)
 	}
 }
+
+// The close_room answer carries the room as stored: its purpose and its
+// member and message counts, not zero values dressed up by the marshaler's
+// defaults.
+func TestCloseRoomAnswerCarriesPurposeAndCounts(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	lead, key := f.createToolAgent(t, "role_leader_default")
+	var homeID string
+	allRooms, err := f.db.RoomsForProject(t.Context(), f.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range allRooms {
+		if item.Kind == "home" {
+			homeID = item.ID
+		}
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		return tx.AddMember(homeID, "agent", lead.ID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.toolPost(t, "/api/agent/rooms", key, "create-research", map[string]string{"title": "Investigate", "purpose": "research"})
+	var room store.Room
+	if err := json.NewDecoder(resp.Body).Decode(&room); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 201 || room.Purpose != "research" {
+		t.Fatalf("created status=%d room=%+v", resp.StatusCode, room)
+	}
+	if _, err := f.db.InsertMessage(t.Context(), store.Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "usr_owner", Body: "the question to investigate"}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.toolPost(t, "/api/agent/rooms/"+room.ID+"/close", key, "close-research", map[string]any{"lifecycle_rev": 0})
+	var closing struct {
+		store.Room
+		GraceSeconds *int   `json:"grace_seconds"`
+		ClosesAt     string `json:"closes_at"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&closing); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 202 {
+		t.Fatalf("close status=%d body=%+v", resp.StatusCode, closing.Room)
+	}
+	if closing.Room.Purpose != "research" {
+		t.Fatalf("close answer purpose=%q, want research", closing.Room.Purpose)
+	}
+	if closing.Room.MessageCount < 1 {
+		t.Fatalf("close answer message_count=%d, want the room's messages", closing.Room.MessageCount)
+	}
+	if closing.Room.MemberCount < 1 {
+		t.Fatalf("close answer member_count=%d, want the room's members", closing.Room.MemberCount)
+	}
+}
