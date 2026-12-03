@@ -158,6 +158,13 @@ func runServerAction(action string) (int, string, string) {
 
 func TestServerDaemonStartStatusStop(t *testing.T) {
 	root, port := daemonFixture(t)
+	// The production 30 s limit is what an unloaded machine needs many times over (a fresh-DB start answers in well under a second
+	// without the race detector, and in about 8 s with it, measured at GOMAXPROCS=2), but under the whole race suite a start has
+	// taken about 40 s (testwait_test.go) and a loaded runner more, so the test waits like the other daemon tests do: generously,
+	// and only here.
+	previousStartLimit := daemonStartLimit
+	daemonStartLimit = 90 * time.Second
+	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
 
 	if code, out, _ := runServerAction("status"); code != 1 || !strings.Contains(out, "not running") {
 		t.Fatalf("status of nothing: %d %q", code, out)
@@ -441,6 +448,11 @@ func TestServerStartIsNotFooledByAnotherServiceOnThePort(t *testing.T) {
 // pid file.
 func TestServerConcurrentStartsRunOneServer(t *testing.T) {
 	root, _ := daemonFixture(t)
+	// Same generous test-only wait as the other daemon tests: two starts race for one port and one lock while the whole race
+	// suite grinds on the same cores, so the winner's start can take far longer than an unloaded machine needs.
+	previousStartLimit := daemonStartLimit
+	daemonStartLimit = 90 * time.Second
+	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
 	type result struct {
 		code        int
 		out, errOut string
