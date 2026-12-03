@@ -49,7 +49,7 @@ func (s *Store) MarkRoomRead(ctx context.Context, userID, roomID string, seq int
 		marked, err := tx.Exec(`INSERT OR IGNORE INTO inbox_item_seen(item_id,user_id,seen_at)
 			SELECT i.id,?,? `+inboxFromSQL+` LEFT JOIN message msg ON msg.id=i.message_id `+inboxCountWhereSQL+`
 			AND i.room_id=? AND (i.message_id IS NULL OR msg.seq<=?)`,
-			userID, timestamp(), userID, userID, userID, userID, roomID, state.ReadCursor)
+			userID, timestamp(), userID, userID, userID, userID, userID, roomID, state.ReadCursor)
 		if err != nil {
 			return err
 		}
@@ -136,7 +136,7 @@ func (tx *Tx) readCounts(userID, roomID string, state *ReadState) error {
 	}
 	return tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) `+inboxFromSQL+` `+inboxCountWhereSQL+`
 		AND i.room_id=? AND NOT EXISTS (SELECT 1 FROM inbox_item_seen seen WHERE seen.item_id=i.id AND seen.user_id=?)`,
-		userID, userID, userID, userID, roomID, userID).Scan(&state.AttentionCount)
+		userID, userID, userID, userID, userID, roomID, userID).Scan(&state.AttentionCount)
 }
 
 // messageForPersonSQL narrows a message row aliased fm to the ones meant for one person, whose user id is its single placeholder: the message
@@ -148,7 +148,7 @@ const messageForPersonSQL = `(fm.needs_attention=1 OR EXISTS (SELECT 1 FROM json
 // openAttentionByRoom counts every open inbox entry the user can see per room, seen or not: a room still waits for a person while an
 // entry is open, whether or not they have looked at it.
 func (s *Store) openAttentionByRoom(ctx context.Context, userID string) (map[string]int, error) {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT i.room_id, COUNT(*) `+inboxFromSQL+` `+inboxCountWhereSQL+` GROUP BY i.room_id`, userID, userID, userID, userID)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT i.room_id, COUNT(*) `+inboxFromSQL+` `+inboxCountWhereSQL+` GROUP BY i.room_id`, userID, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +172,7 @@ func (s *Store) attentionByRoom(ctx context.Context, userID string) (map[string]
 	// receipts, options) is wasted work when only the number is shown.
 	rows, err := s.readDB.QueryContext(ctx, `SELECT i.room_id, COUNT(*) `+inboxFromSQL+` `+inboxCountWhereSQL+`
 		AND NOT EXISTS (SELECT 1 FROM inbox_item_seen seen WHERE seen.item_id=i.id AND seen.user_id=?)
-		GROUP BY i.room_id`, userID, userID, userID, userID, userID)
+		GROUP BY i.room_id`, userID, userID, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}

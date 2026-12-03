@@ -342,3 +342,53 @@ func index(s, sub string) int {
 	}
 	return -1
 }
+
+// A seat in a non-bug agent chat shows its recovery only while the seat still has the chat's footing: the room_member row alone survives
+// SetProjectMember with an empty role (users.go removes only the membership row), and the card would otherwise outlive the access every
+// other reader asks (UserRoomAccess). A member who still has a footing keeps the card.
+func TestAgentChatRecoveryStopsAtTheChatFooting(t *testing.T) {
+	f := newDMFixture(t)
+	ctx := context.Background()
+	// A non-bug agent chat: lead1 (p1) with lead2 (p2).
+	room := f.open(t, f.lead1, f.lead2).ID
+	rec, err := json.Marshal(inboxAsk{Text: "chat recovery", Options: []string{"Resume", "Abandon"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,created_at)
+		VALUES ('inb_ac_r',?,?,?,?,?,'recovery',?,?)`, f.p1.ID, room, f.lead1.ID, "agent", f.lead1.ID, string(rec), timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	f.join(t, room, f.vera)
+	sees := func(user string) bool {
+		t.Helper()
+		items, err := f.s.InboxForUser(ctx, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.ID == "inb_ac_r" {
+				return true
+			}
+		}
+		return false
+	}
+	if !sees(f.vera) {
+		t.Fatal("vera (a chat member with a footing) does not see the chat's recovery")
+	}
+	// Vera loses her p2 membership: the seat stays, the footing goes, and the card must go with it.
+	if _, err := f.s.db.Exec(`DELETE FROM membership WHERE project_id=? AND user_id=?`, f.p2.ID, f.vera); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.UserRoomAccess(ctx, f.vera, room); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("vera without a project membership still reads the chat: %v", err)
+	}
+	if sees(f.vera) {
+		t.Error("vera without a project membership still sees the chat's recovery card")
+	}
+	// Alice (p1's owner, so a footing through the asking agent's project) joins and keeps the card.
+	f.join(t, room, f.alice)
+	if !sees(f.alice) {
+		t.Error("alice (p1's owner, seated in the chat) does not see the chat's recovery")
+	}
+}

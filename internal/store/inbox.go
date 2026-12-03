@@ -108,12 +108,14 @@ var inboxSupersededWhereSQL = `WHERE (i.state='superseded' OR i.state='withdrawn
 
 // The unjoined-owner branch of inboxVisibleSQL is the bug chat's: the instance owner reads every bug chat whatever memberships it holds, so a
 // membership row of its own (any role, a viewer included) must not drop the item — member.user_id is then the owner's own id, not a stranger's
-// (the join is on the reader), and the branch's user clause still requires the reader to be the first account.
+// (the join is on the reader), and the branch's user clause still requires the reader to be the first account. The seat branch for a non-bug
+// chat's recovery asks the chat's footing too (agentChatPeopleSQL, chatRead): the room_member row alone survives a lost project membership,
+// and the card would outlive the access every other reader asks.
 var inboxVisibleSQL = `
 		AND ` + agentChatPeopleSQL("member.user_id", chatItems) + `
 		AND ((member.user_id IS NOT NULL AND (member.role IN ('owner','operator') OR i.kind='pool_change' OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit'))))
 			OR ((member.user_id IS NULL OR member.user_id=` + firstUserSQL + `) AND COALESCE(r.dm_key,'') LIKE '` + bugChatKeyPrefix + `%' AND EXISTS (SELECT 1 FROM user u WHERE u.id=? AND u.disabled_at IS NULL AND u.id=` + firstUserSQL + `))
-			OR (r.project_id=` + agentDMProjectSQL + ` AND i.kind='recovery' AND COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%' AND EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL)))
+			OR (r.project_id=` + agentDMProjectSQL + ` AND i.kind='recovery' AND COALESCE(r.dm_key,'') NOT LIKE '` + bugChatKeyPrefix + `%' AND EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND ` + agentChatPeopleSQL("?", chatRead) + `))
 		AND (i.kind!='approval' OR member.role='owner' OR r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + `)
 		AND (i.kind!='pool_change' OR member.role='owner' OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL
 			AND (u.admin=1 OR u.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1))))
@@ -170,7 +172,7 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
         LEFT JOIN message msg ON msg.id=i.message_id
 		LEFT JOIN turn t ON t.id=i.turn_id
 		`+where+`
-        ORDER BY i.created_at,i.id`, userID, userID, userID, userID, userID, userID)
+        ORDER BY i.created_at,i.id`, userID, userID, userID, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
