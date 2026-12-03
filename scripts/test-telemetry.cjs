@@ -45,6 +45,13 @@ for (const leak of ['a@b.c', '10.0.0.1', 'secret', 'sid=1', 'Bearer abc', 'room=
 for (const kept of ['/app', '/rooms/…', '/js/app.js', 'macOS', 'trace_id', '/api/rooms/…', 'GET /api/me', 'http.response.status_code', '"POST"', '/b']) assert.ok(out.includes(kept), `${kept} must survive: ${out}`);
 for (const leak of ['/api/rooms/1/messages', 'room=secret', 'server.address', 'url.full', 'deviceMemory', 'token=secret']) assert.ok(!out.includes(leak), `${leak} must not survive: ${out}`);
 assert.equal(api.scrubEvent(null), null);
+// The debug ids of the page's scripts leave with their path only: the host of the person's server stays home, and nothing but sourcemap images goes.
+{
+  const id = '0a1b2c3d-4e5f-4a6b-a7c8-9d0e1f2a3b4c';
+  const debug = plain(api.scrubEvent(plain({ debug_meta: { images: [{ type: 'sourcemap', code_file: 'https://192.168.1.20:8443/bundle/app.js?v=9', debug_id: id, extra: 'x' }, { type: 'macho', debug_id: 'native' }, null], sdk_info: { sdk_name: 'x' } } })).debug_meta);
+  assert.deepEqual(debug, { images: [{ type: 'sourcemap', code_file: '/bundle/app.js', debug_id: id }] }, 'debug ids keep the script path, not its host');
+  assert.equal(api.scrubEvent({ message: 'm' }).debug_meta, undefined, 'an event with no debug ids gets none');
+}
 // A URL becomes a route: no host, query, fragment, id or chosen name.
 for (const [raw, route] of [['https://h.example/api/switcher/claude/profiles/my-private-profile?token=x#frag', '/api/switcher/…'], ['/api/me', '/api/me'], ['/rooms/3?x=1', '/rooms/…'], ['/', '/'], ['', '/'], ['https://h.example', '/']]) assert.equal(api.routeOf(raw), route, raw);
 // Bare tokens are redacted wherever they appear.

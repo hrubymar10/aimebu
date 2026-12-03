@@ -139,7 +139,13 @@ transport inside a test binary.
 
 - Uncaught errors and unhandled promise rejections, with stack frames reduced to the script path. The page's own code is one bundled entry script
   (`/bundle/app.js`) and a few chunks beside it (`/bundle/<name>-<hash>.js`), so the path says no more than that; the bundle keeps function and class names (esbuild's `keepNames`), so a frame still names
-  the function, and its source map is served beside it but is not uploaded anywhere.
+  the function. Each script and its source map also share a **debug id** (a UUID made from the two files, so the same sources always get the same one): the
+  script's first line registers it for the Sentry SDK (`_sentryDebugIds`), a `//# debugId=` comment before the map link and the map's `debugId` member carry
+  it. An event then names the id and the script's path (`debug_meta.images`, scrubbed like the frames, so no host leaves) and Sentry symbolicates the
+  frames with the map uploaded under that id, whichever release or host the browser was on. The server does not upload anything: the maps are served beside
+  the scripts (`/bundle/app.js.map`, `/bundle/<name>-<hash>.js.map`, open like the scripts, never counted against the bundle size ceilings) and the release
+  step `make upload-sourcemaps` (docs/release.md) sends that build's scripts and maps to the web project, reading the Sentry token from the environment.
+  A frame of a script whose map was not uploaded stays readable by its function names.
 - Errors the page catches and carries on from (`captureError` in `web/js/telemetry.js`): a page's render error (its `ErrorBoundary` shows nothing and
   reports it, tag `source: render`), a failed workspace startup or a read the page tolerates (`startup`, `usages.load`, `preferences.upload`, ... one
   fixed place name each, never an id or a name). Each cause goes out once per page load, fingerprinted by place, error name and HTTP status. Not

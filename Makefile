@@ -1,4 +1,4 @@
-.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch test-ui test-web e2e gate dev
+.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web e2e gate dev
 
 # A bare `make` runs the Go tests, as it did before the progress runner.
 .DEFAULT_GOAL := test
@@ -95,6 +95,11 @@ test-release: ## Check release archives and the standalone server
 			AIMEBU_RELEASE_DIST="$$scratch" go run ./scripts/releasecheck "$$tag"; \
 			go run ./scripts/standalonecheck "$$scratch/aimebu"; \
 		fi
+
+# Part of a release: sends the web bundle's source maps to Sentry (SENTRY_AUTH_TOKEN, SENTRY_ORG, SENTRY_PROJECT, optionally SENTRY_URL from the
+# environment; docs/release.md). `make upload-sourcemaps DRY=1` builds the bundle and lists what would go, without credentials or network.
+upload-sourcemaps: ## Upload the web source maps of this checkout to Sentry (a release step)
+	@go run ./scripts/uploadsourcemaps $(if $(DRY),--dry-run,)
 
 test-release-scratch: ## Check the default release recipe in a clean checkout
 	@scripts/test-release-scratch.sh

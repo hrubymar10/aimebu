@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path"
@@ -172,10 +174,13 @@ func runEsbuild(raw map[string][]byte) (webBundle, error) {
 		MinifyWhitespace:  true,
 		MinifyIdentifiers: true,
 		MinifySyntax:      true,
-		// Function and class names are kept: a stack frame in an error report names the function, and the names are all it can say once the lines and
-		// columns are the minified ones (the source map is not uploaded anywhere).
+		// Function and class names are kept: a stack frame in an error report names the function, so a report is readable even where its map was not
+		// uploaded. When it was, the debug id every file carries (see stampDebugID) is what ties a frame to the map that symbolicates it.
 		KeepNames: true,
 		Sourcemap: api.SourceMapLinked,
+		// Every script starts with the snippet that registers its debug id. esbuild writes it before the code and moves the map's mappings for the line it adds,
+		// so frames still point at the right source; stampDebugID then swaps the placeholder for the file's own id.
+		Banner: map[string]string{"js": debugIDBanner},
 		// Splitting puts what only a lazily imported module needs (Settings, the wizards, ...) in chunks the page fetches when it opens them.
 		Splitting:  true,
 		Outdir:     "/bundle",
@@ -191,9 +196,20 @@ func runEsbuild(raw map[string][]byte) (webBundle, error) {
 		return webBundle{}, fmt.Errorf("bundling the web modules: %s%s", message.Text, locationOf(message))
 	}
 	bundle := webBundle{chunks: map[string]bundleChunk{}}
+	files := map[string][]byte{}
 	for _, out := range result.OutputFiles {
-		name := path.Base(out.Path)
-		contents := append([]byte(nil), out.Contents...)
+		files[path.Base(out.Path)] = append([]byte(nil), out.Contents...)
+	}
+	for name, contents := range files {
+		if mapBody, ok := files[name+".map"]; ok && strings.HasSuffix(name, ".js") {
+			stamped, stampedMap, err := stampDebugID(contents, mapBody)
+			if err != nil {
+				return webBundle{}, fmt.Errorf("%s: %w", name, err)
+			}
+			files[name], files[name+".map"] = stamped, stampedMap
+		}
+	}
+	for name, contents := range files {
 		switch {
 		case name == "app.js.map":
 			bundle.smap = contents
@@ -222,6 +238,73 @@ func runEsbuild(raw map[string][]byte) (webBundle, error) {
 		return webBundle{}, err
 	}
 	return bundle, nil
+}
+
+// debugIDBanner is the first line of every script of the bundle: it records the file's debug id under the stack it was evaluated from, which is where the
+// Sentry browser SDK looks (`_sentryDebugIds`) to name the map of a frame's file in the event. It does what the snippet Sentry's own tooling injects does, in fewer bytes (every script carries it, and the size ceilings count them). The all-zero
+// id is a placeholder of the id's own length, replaced once the file is known (stampDebugID).
+const (
+	debugIDPlaceholder = "00000000-0000-0000-0000-000000000000"
+	debugIDBanner      = `(globalThis._sentryDebugIds??={})[new Error().stack]="` + debugIDPlaceholder + `";`
+)
+
+// stampDebugID gives a script and its map one debug id, so that Sentry can find the map of a file an error came from by that id (the url of the file is
+// no help: the page is served from the person's own host, which Sentry cannot reach). The id is made from the two files, so the same sources always get
+// the same id and a changed file gets a new one. It is written in the banner (where the browser reports it), in a `//# debugId=` comment before the
+// source map's link and in the map's `debugId` member (where Sentry reads it); the comment goes after the last mapped line, so no mapping moves.
+func stampDebugID(js, smap []byte) ([]byte, []byte, error) {
+	sum := sha256.Sum256(append(append([]byte(nil), js...), smap...))
+	raw := hex.EncodeToString(sum[:16])
+	id := raw[:8] + "-" + raw[8:12] + "-4" + raw[13:16] + "-a" + raw[17:20] + "-" + raw[20:32]
+	if bytes.Count(js, []byte(debugIDPlaceholder)) != 1 {
+		return nil, nil, fmt.Errorf("the debug id banner is missing or not alone")
+	}
+	link := bytes.LastIndex(js, []byte("\n//# sourceMappingURL="))
+	if link < 0 || len(smap) == 0 || smap[0] != '{' {
+		return nil, nil, fmt.Errorf("no source map link to put the debug id before")
+	}
+	stamped := bytes.Replace(js, []byte(debugIDPlaceholder), []byte(id), 1)
+	link = bytes.LastIndex(stamped, []byte("\n//# sourceMappingURL="))
+	stamped = append(stamped[:link:link], append([]byte("\n//# debugId="+id), stamped[link:]...)...)
+	return stamped, append([]byte(`{"debugId":"`+id+`",`), smap[1:]...), nil
+}
+
+// BundleArtifact is one script of the web bundle with its source map and the debug id the two share (name is the file name under /bundle/).
+type BundleArtifact struct {
+	Name    string
+	DebugID string
+	Script  []byte
+	Map     []byte
+}
+
+// BundleArtifacts builds the bundle of the given web files as the server does when it starts and returns every script with its map, sorted by name.
+// scripts/uploadsourcemaps sends them to Sentry at a release; the bundle is the one any install of the same sources serves (the build is
+// deterministic, and so are the debug ids).
+func BundleArtifacts(files fs.FS) ([]BundleArtifact, error) {
+	assets, err := prepareWebAssets(files, true)
+	if err != nil {
+		return nil, err
+	}
+	if assets.bundle == nil {
+		return nil, fmt.Errorf("the web bundle was not built")
+	}
+	out := []BundleArtifact{{Name: "app.js", Script: assets.bundle.js, Map: assets.bundle.smap}}
+	for name, chunk := range assets.bundle.chunks {
+		if strings.HasSuffix(name, ".js") {
+			out = append(out, BundleArtifact{Name: name, Script: chunk.body, Map: assets.bundle.chunks[name+".map"].body})
+		}
+	}
+	for index := range out {
+		var parsed struct {
+			DebugID string `json:"debugId"`
+		}
+		if err := json.Unmarshal(out[index].Map, &parsed); err != nil || parsed.DebugID == "" {
+			return nil, fmt.Errorf("the map of %s has no debug id (%v)", out[index].Name, err)
+		}
+		out[index].DebugID = parsed.DebugID
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
 }
 
 // embeddedNamespace is the esbuild namespace of the embedded files.

@@ -338,6 +338,11 @@ func TestAcceptsGzip(t *testing.T) {
 	}
 }
 
+// Removing the sidebar layout experiment took the tree to 600,996 entry bytes, 1,184,890 bytes across scripts and 385,628 gzipped (from 604,283, 1,190,030 and
+// 387,336). Giving every script its debug id (the one-line banner and the `//# debugId=` comment: web_bundle.go, stampDebugID, and the debug_meta scrub in
+// web/js/telemetry.js) then measures 601,138 entry bytes, 1,190,560 bytes across scripts and 389,193 gzipped: +142 entry bytes, +5,670 across the build's 39
+// scripts (the banner and the comment are in each, so the cost grows with the number of chunks) and +3,565 gzipped (the ids do not pack). The
+// all-scripts ceiling goes up to the next 500 above that measure; the entry and gzip ceilings stand.
 // The size ceilings count every script of the build: the entry and every chunk (the lazily fetched ones and the ones the entry imports at load), the maps
 // left out. At alpha.20 the tree measures 596,546 entry bytes, 1,178,100 bytes across scripts, and 381,383 bytes gzipped.
 // On the alpha.21 tree with the D1 pages package (the shared mount-host and download-anchor helpers, the folder field's and notify settings' islands,
@@ -357,7 +362,7 @@ func TestAcceptsGzip(t *testing.T) {
 // bytes under go1.27.3 (what a development machine had). gzipToolchainTolerance gives the gzip ceiling that much slack, so a different toolchain cannot
 // fail a tree whose bundle did not grow; a real growth of a few KB still fails (the raw ceilings carry it).
 const entryCeiling = 604_500
-const allScriptsCeiling = 1_190_500
+const allScriptsCeiling = 1_191_000
 const gzipCeiling = 387_500
 
 // gzipToolchainTolerance is the slack the gzip ceiling gets for the toolchains' differing compress/flate output, as a fraction of the ceiling (go1.26.1
@@ -401,6 +406,129 @@ func TestTheBundleStaysWithinItsCeilings(t *testing.T) {
 	t.Logf("entry %d bytes, all scripts %d bytes, %d gzipped", len(assets.bundle.js), total, packed)
 	if message := bundleSizeFailure(len(assets.bundle.js), total, packed); message != "" {
 		t.Error(message)
+	}
+}
+
+// Sentry finds the map of a script by the debug id the script and its map share: the banner registers it in the browser, a comment and the map's
+// own member carry it for the upload. Every script of the build has its own, and the map is still shifted by the banner's line.
+func TestEveryBundleScriptCarriesItsDebugID(t *testing.T) {
+	t.Parallel()
+	assets, err := prepareWebAssets(aimebu.Web(), true)
+	if err != nil || assets.bundle == nil {
+		t.Fatalf("bundle: %v", err)
+	}
+	type pair struct{ js, smap []byte }
+	pairs := map[string]pair{"app.js": {assets.bundle.js, assets.bundle.smap}}
+	for name, chunk := range assets.bundle.chunks {
+		if strings.HasSuffix(name, ".js") {
+			pairs[name] = pair{chunk.body, assets.bundle.chunks[name+".map"].body}
+		}
+	}
+	if len(pairs) < 3 {
+		t.Fatalf("the build has %d scripts, want the entry and its chunks", len(pairs))
+	}
+	banner := regexp.MustCompile(`^\(globalThis\._sentryDebugIds\?\?=\{\}\)\[new Error\(\)\.stack\]="([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12})";\n`)
+	seen := map[string]string{}
+	for name, p := range pairs {
+		found := banner.FindSubmatch(p.js)
+		if found == nil {
+			t.Errorf("%s does not start with the debug id banner", name)
+			continue
+		}
+		id := string(found[1])
+		if other, dup := seen[id]; dup {
+			t.Errorf("%s and %s share the debug id %s", name, other, id)
+		}
+		seen[id] = name
+		if !bytes.Contains(p.js, []byte("\n//# debugId="+id+"\n//# sourceMappingURL="+name+".map")) {
+			t.Errorf("%s has no debugId comment before its source map link", name)
+		}
+		var parsed struct {
+			DebugID  string `json:"debugId"`
+			Version  int    `json:"version"`
+			Mappings string `json:"mappings"`
+		}
+		if err := json.Unmarshal(p.smap, &parsed); err != nil || parsed.DebugID != id || parsed.Version != 3 {
+			t.Errorf("%s: its map has debugId %q (want %s), version %d, %v", name, parsed.DebugID, id, parsed.Version, err)
+		}
+		// The banner is one line the map does not map: the first generated line has no segment, so every later line still points at its source (a script with nothing to map has no mappings at all).
+		if parsed.Mappings != "" && !strings.HasPrefix(parsed.Mappings, ";") {
+			t.Errorf("%s: the map does not leave the banner's line unmapped", name)
+		}
+		if bytes.Contains(p.js, []byte(debugIDPlaceholder)) {
+			t.Errorf("%s still holds the placeholder id", name)
+		}
+	}
+}
+
+// The ids come from the bundled content, not from the start: bundling the same files twice (the build a release uploads, the one an install serves) makes the same
+// scripts, maps and ids, and a changed source makes a different id.
+func TestBundlingTwiceGivesTheSameDebugIDs(t *testing.T) {
+	t.Parallel()
+	raw, _, err := readWebFiles(aimebu.Web())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := runEsbuild(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := runEsbuild(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first.js, second.js) || !bytes.Equal(first.smap, second.smap) || len(first.chunks) != len(second.chunks) {
+		t.Fatal("two builds of the same files differ")
+	}
+	for name, chunk := range first.chunks {
+		if !bytes.Equal(chunk.body, second.chunks[name].body) {
+			t.Errorf("%s differs between two builds", name)
+		}
+	}
+	changed := map[string][]byte{}
+	for name, body := range raw {
+		changed[name] = body
+	}
+	changed["js/app.js"] = append(append([]byte(nil), raw["js/app.js"]...), []byte("\nglobalThis.__changed = 1;\n")...)
+	third, err := runEsbuild(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := regexp.MustCompile(`"debugId":"([^"]+)"`)
+	if string(id.FindSubmatch(first.smap)[1]) == string(id.FindSubmatch(third.smap)[1]) {
+		t.Error("a changed source kept the entry's debug id")
+	}
+	artifacts, err := BundleArtifacts(aimebu.Web())
+	if err != nil || len(artifacts) < 3 || artifacts[0].DebugID == "" {
+		t.Fatalf("BundleArtifacts: %d, %v", len(artifacts), err)
+	}
+}
+
+func TestStampDebugID(t *testing.T) {
+	t.Parallel()
+	js := []byte(debugIDBanner + "\nconsole.log(1);\n//# sourceMappingURL=a.js.map\n")
+	smap := []byte(`{"version":3,"mappings":";AAAA"}`)
+	stamped, stampedMap, err := stampDebugID(js, smap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, againMap, _ := stampDebugID(js, smap)
+	if !bytes.Equal(stamped, again) || !bytes.Equal(stampedMap, againMap) {
+		t.Error("the same files got two different debug ids")
+	}
+	other, _, _ := stampDebugID(js, []byte(`{"version":3,"mappings":";AAAB"}`))
+	if bytes.Equal(stamped, other) {
+		t.Error("a changed map kept the debug id")
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(stampedMap, &parsed); err != nil || parsed["mappings"] != ";AAAA" || parsed["debugId"] == "" {
+		t.Errorf("the stamped map: %s (%v)", stampedMap, err)
+	}
+	if _, _, err := stampDebugID([]byte("console.log(1);\n//# sourceMappingURL=a.js.map\n"), smap); err == nil {
+		t.Error("a script without the banner was stamped")
+	}
+	if _, _, err := stampDebugID(js[:len(debugIDBanner)], smap); err == nil {
+		t.Error("a script without a source map link was stamped")
 	}
 }
 

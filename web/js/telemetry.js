@@ -81,6 +81,10 @@ export function scrubEvent(event) {
     scrubFrames(exception.stacktrace?.frames);
   }
   scrubFrames(event.stacktrace?.frames);
+  // The debug ids the SDK found for the page's scripts (the banner of each, see internal/server/web_bundle.go) name the maps that symbolicate a frame: the
+  // id and the script's path, as in the frames above, never the host it came from.
+  if (event.debug_meta) event.debug_meta = { images: (Array.isArray(event.debug_meta.images) ? event.debug_meta.images : []).filter(image => image?.type === 'sourcemap' && typeof image.debug_id === 'string')
+    .map(image => ({ type: 'sourcemap', code_file: scrubUrl(image.code_file) || scrubText(String(image.code_file ?? '')), debug_id: image.debug_id.slice(0, 64) })) };
   if (Array.isArray(event.breadcrumbs)) event.breadcrumbs = event.breadcrumbs.map(scrubBreadcrumb).filter(Boolean);
   if (event.tags) delete event.tags.server_name;
   if (Array.isArray(event.spans)) event.spans = event.spans.filter(span => !isNoiseSpan(span));
