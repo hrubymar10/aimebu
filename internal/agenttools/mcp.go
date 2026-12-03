@@ -162,7 +162,7 @@ var catalog = []tool{
 		"worktree":    map[string]string{"type": "boolean", "description": "Create or use this task room's Git worktree"},
 		"base_ref":    map[string]string{"type": "string", "description": "Committed base ref for a newly created worktree"},
 		"effort":      map[string]string{"type": "string", "description": "Optional reasoning effort preference for the new agent"},
-		"approved_by": map[string]string{"type": "string", "description": "The number or id of the person's message that approved this exact choice of tool, variant or model outside the role's default pool; without it such a choice is refused (409 model_not_approved)"},
+		"approved_by": map[string]string{"type": "string", "description": "The number or id of the person's message that approved this exact choice of tool, variant or model outside the role's default pool; without it such a choice is refused (409 model_not_approved). The message must name the model (id or label), and the tool and variant you pass, each as a separate word, e.g. 'claude native claude-opus-5-5'"},
 		"request_key": map[string]string{"type": "string", "description": "Stable idempotency key for this spawn request"},
 	}, "required": []string{"room_id", "request_key", "role_key"}}},
 	{"stop_agent", "Active lead, or the flow's coordinator (the dispatcher). Stop a non-lead agent in your project that you manage (one the flow lets you manage, one you spawned, or one in a room you created), or yourself, using the current desired_rev. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{

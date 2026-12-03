@@ -221,7 +221,10 @@ Projects, rooms, people
   and the requested variant (the alias `docker` for `harness-docker` counts),
   each as a separate word, case-insensitively; a tool or variant it names
   that differs from the request, or one it leaves out, is refused with the
-  missing name in the error.
+  missing name in the error. Every refusal of the gate states the rule once,
+  with an example built from the request ("the approval message must name
+  the model (id or label), and the tool and variant you pass, each as a
+  separate word, e.g. 'claude native claude-opus-5-5'").
   An unrelated, expired, unreadable, agent-authored, unknown, or other-project
   message is refused with the reason named. The validated message id is
   recorded on the agent (`agent.approved_by`, migration 133), shown on its

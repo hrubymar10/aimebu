@@ -155,7 +155,8 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 	// the model, even though each is a valid message reference.
 	unrelatedID, _ := personMessage(t, f, f.room.ID, "Please finish the review")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-unrelated", outOfPool, unrelatedID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "does not name") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "does not name") ||
+		!strings.Contains(text, "each as a separate word") || !strings.Contains(text, "'fake test model-b'") {
 		t.Fatalf("unrelated approval: failed=%v %s", failed, text)
 	}
 	toolOnlyID, _ := personMessage(t, f, f.room.ID, "FAKE is fine for this task")
@@ -177,7 +178,8 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 	// with only one of the tool and variant, is refused with what is missing.
 	modelOnlyID, _ := personMessage(t, f, f.room.ID, "model-b is fine for this task")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-model-only", outOfPool, modelOnlyID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "requested tool fake") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "requested tool fake") ||
+		!strings.Contains(text, "each as a separate word") || !strings.Contains(text, "'fake test model-b'") {
 		t.Fatalf("model-only approval: failed=%v %s", failed, text)
 	}
 	noVariantID, _ := personMessage(t, f, f.room.ID, "fake model-b is fine for this task")
@@ -226,6 +228,15 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-label", outOfPool, labelID)); !failed ||
 		!strings.Contains(text, "adapter_unlisted") || strings.Contains(text, "model_not_approved") {
 		t.Fatalf("spawn approved by model label: failed=%v %s", failed, text)
+	}
+
+	// The example the refusals give (approvalRuleText) must itself pass the
+	// gate: a message made of exactly the words the refusal suggests opens it,
+	// so the example never leads to a second refusal.
+	exampleID, _ := personMessage(t, f, f.room.ID, "fake test model-b")
+	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-example", outOfPool, exampleID)); !failed ||
+		!strings.Contains(text, "adapter_unlisted") || strings.Contains(text, "model_not_approved") {
+		t.Fatalf("spawn approved by the refusal's own example words: failed=%v %s", failed, text)
 	}
 
 	// The approval is recorded on the agent: on the answered card, on the

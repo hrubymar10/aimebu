@@ -109,7 +109,7 @@ func (s *Server) validatedApprovalMessage(ctx context.Context, projectID, agentI
 		modelNamed = modelNamed || approvalNamesChoice(message.Body, label)
 	}
 	if !modelNamed {
-		return "", fmt.Errorf("approved_by does not name the requested model")
+		return "", fmt.Errorf("approved_by does not name the requested model: %s", approvalRuleText(req))
 	}
 	harnessNames, err := s.Store.SpawnApprovalHarnessNames(ctx)
 	if err != nil {
@@ -128,12 +128,27 @@ func (s *Server) validatedApprovalMessage(ctx context.Context, projectID, agentI
 	// not merely not contradicted. Name the model, tool and variant as separate
 	// words ("claude docker claude-sonnet-5-5"): a slash or hyphen joins words.
 	if req.Tool != "" && !approvalNamesChoice(message.Body, req.Tool) {
-		return "", fmt.Errorf("approved_by does not name the requested tool %s: the message must name the model, tool and variant as separate words", req.Tool)
+		return "", fmt.Errorf("approved_by does not name the requested tool %s: %s", req.Tool, approvalRuleText(req))
 	}
 	if req.Variant != "" && !approvalNamesChoice(message.Body, req.Variant) && !approvalNamesChoice(message.Body, launcherAlias(req.Variant)) {
-		return "", fmt.Errorf("approved_by does not name the requested variant %s: the message must name the model, tool and variant as separate words", req.Variant)
+		return "", fmt.Errorf("approved_by does not name the requested variant %s: %s", req.Variant, approvalRuleText(req))
 	}
 	return id, nil
+}
+
+// approvalRuleText states the gate's naming rule with an example built from
+// the request itself, so the first refusal explains the rule instead of
+// leaving the caller to learn it from a later one.
+func approvalRuleText(req agentSpawnRequest) string {
+	words := make([]string, 0, 3)
+	if req.Tool != "" {
+		words = append(words, req.Tool)
+	}
+	if req.Variant != "" {
+		words = append(words, req.Variant)
+	}
+	words = append(words, req.Model)
+	return "the approval message must name the model (id or label), and the tool and variant you pass, each as a separate word, e.g. '" + strings.Join(words, " ") + "'"
 }
 
 func approvalNamesChoice(body, choice string) bool {
