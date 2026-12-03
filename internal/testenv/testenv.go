@@ -21,6 +21,22 @@ import (
 // Variables names every environment variable a command takes a home or a data directory from.
 var Variables = []string{"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "VIBE_HOME", "AIMEBU_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG"}
 
+// dropAgentGitGuards removes an agent's own git guards as environment: the checkout guard carried as git config (GIT_CONFIG_COUNT with the numbered
+// GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n, and GIT_CONFIG_PARAMETERS), plus AIMEBU_GUARD_CHECKOUT and AIMEBU_COMMIT_GUARD_URL. Without
+// removing them, in a live run too, every git a test runs in its temporary repository inherits whoever runs the tests' guard: its hooks
+// refuse the commit ("refused: … is a main checkout that is not yours") or post to the real server. A set GIT_CONFIG_COUNT would also be
+// read together with the config a test sets itself, breaking the count it wrote.
+func dropAgentGitGuards() {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS" || name == "AIMEBU_GUARD_CHECKOUT" || name == "AIMEBU_COMMIT_GUARD_URL" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+			if err := os.Unsetenv(name); err != nil {
+				panic(err)
+			}
+		}
+	}
+}
+
 // Isolate points HOME and the tool and server data directories at a new temporary root, so every default that starts at the home directory
 // lands there, and returns the root and the function that removes it. Go's own caches stay where they were: a test that runs the go tool
 // (the install wrapper's) must not start from an empty build cache. Inherited credentials are removed unless an AIMEBU_LIVE_ variable
@@ -83,6 +99,8 @@ func Isolate() (root string, cleanup func()) {
 			panic(err)
 		}
 	}
+	// An agent process carries its own guards as environment; drop them, in a live run too (see dropAgentGitGuards).
+	dropAgentGitGuards()
 	if err := Check(); err != nil {
 		_ = os.RemoveAll(root)
 		panic(err)

@@ -145,12 +145,7 @@ func TestCommitGuardHooksAgainstTheRoute(t *testing.T) {
 	git := func(env []string, args ...string) (string, bool) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = repo
-		// An agent running this test has the guards in its own environment: they must not reach the repository under test.
-		for _, item := range os.Environ() {
-			if !strings.HasPrefix(item, "GIT_CONFIG_") && !strings.HasPrefix(item, "AIMEBU_GUARD_CHECKOUT=") && !strings.HasPrefix(item, "AIMEBU_COMMIT_GUARD_URL=") {
-				cmd.Env = append(cmd.Env, item)
-			}
-		}
+		cmd.Env = os.Environ() // testenv.Isolate has dropped this agent's own guards (GIT_CONFIG_*, AIMEBU_GUARD_CHECKOUT, AIMEBU_COMMIT_GUARD_URL).
 		cmd.Env = append(cmd.Env, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t", "GIT_CONFIG_NOSYSTEM=1")
 		cmd.Env = append(cmd.Env, env...)
 		out, err := cmd.CombinedOutput()

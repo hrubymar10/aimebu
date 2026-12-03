@@ -117,7 +117,12 @@ the helper keeps its credentials, but still redirects HOME and XDG homes.
 It also removes `AIMEBU_TEST_LOCK_QUIET`, `AIMEBU_TEST_LOCK_QUIET_TZ` and
 `AIMEBU_TEST_LOCK_HELD`, in a live run too: the test lock has already applied
 them, and a run_command environment carries them, so a test must not inherit
-them (a test that needs one sets it itself).
+them (a test that needs one sets it itself). It also removes the agent's own
+git guards — `GIT_CONFIG_COUNT` with its numbered `GIT_CONFIG_KEY_n` and
+`GIT_CONFIG_VALUE_n`, `GIT_CONFIG_PARAMETERS`, `AIMEBU_GUARD_CHECKOUT` and
+`AIMEBU_COMMIT_GUARD_URL` — in a live run too: otherwise a test that commits in
+its temporary repository inherits whoever runs the tests' guard, whose hooks
+refuse the commit or post to the real server.
 Ordinary tests needing a login set a fixture value themselves. The helper
 preserves the effective Go cache paths, PATH, and the temporary root.
 Write substantive commit messages through a shell heredoc. Before committing,

@@ -602,3 +602,24 @@ func TestIsolateClearsTheRemoteMachinesSwitch(t *testing.T) {
 		t.Fatal("Isolate returned no root")
 	}
 }
+
+// Isolate removes an agent's git guards (the checkout guard as environment git
+// config and the commit guard's URL), in a live run too: with them, a test that
+// commits in its temporary repository inherits whoever runs the tests' guard,
+// whose hooks refuse the commit or post to the real server.
+func TestIsolateDropsTheAgentGitGuards(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "2")
+	t.Setenv("GIT_CONFIG_KEY_0", "hook.aimebu-guard.event")
+	t.Setenv("GIT_CONFIG_VALUE_0", "reference-transaction")
+	t.Setenv("GIT_CONFIG_KEY_1", "hook.aimebu-guard.checkout")
+	t.Setenv("GIT_CONFIG_VALUE_1", "/box/wt")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'hook.aimebu-guard.event=reference-transaction'")
+	t.Setenv("AIMEBU_GUARD_CHECKOUT", "/box/wt")
+	t.Setenv("AIMEBU_COMMIT_GUARD_URL", "http://127.0.0.1:9997")
+	Isolate()
+	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_PARAMETERS", "AIMEBU_GUARD_CHECKOUT", "AIMEBU_COMMIT_GUARD_URL"} {
+		if value := os.Getenv(name); value != "" {
+			t.Errorf("%s = %q after Isolate, want unset", name, value)
+		}
+	}
+}
