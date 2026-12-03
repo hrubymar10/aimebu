@@ -49,11 +49,37 @@ func TestSupersededAskRidesAlongAndStaysAnswerable(t *testing.T) {
 		t.Fatalf("open ask=%+v", items)
 	}
 	item := items[0]
-	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/messages", map[string]string{"body": "A newer message"}, true)
-	if resp.StatusCode != 201 {
-		t.Fatalf("superseding message status=%d", resp.StatusCode)
+	// A person's message, threaded or plain, no longer supersedes an explicit ask (the ask waits for its answer through the ask
+	// itself), so the asking agent's own newer message does the superseding here: a second turn for the same agent commits a
+	// plain message, which supersedeAsks matches with reason 'newer message'.
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_t6b',?,1,'fresh_with_history','2026-10-13T00:00:00.000000000Z')`, agent.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
-	resp.Body.Close()
+	// Only one pending turn per agent (the turn_one_active_per_agent index), so the first turn leaves the active set first.
+	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE turn SET exec='exited' WHERE id=?`, turn.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.db.RecordTurn(ctx, store.Turn{AgentID: agent.ID, SessionID: "ses_t6b", Generation: 1, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := `{"messages":[{"room":"` + f.room.ID + `","body":"A newer message","reply_to":"` + item.MessageID + `"}]}`
+	newerParsed, err := answer.Parse([]byte(newer), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newerDigest := sha256.Sum256([]byte(newer))
+	receipt, err = f.db.ApplyAnswer(ctx, store.AnswerInput{TurnID: second.ID, AgentID: agent.ID, Generation: second.Generation,
+		Digest: hex.EncodeToString(newerDigest[:]), Candidate: []byte(newer), Parsed: &newerParsed})
+	if err != nil || receipt.Result != "committed" {
+		t.Fatalf("newer message receipt=%+v err=%v", receipt, err)
+	}
 	items = list()
 	if len(items) != 1 || items[0].ID != item.ID || items[0].State != "superseded" || items[0].Rev != item.Rev+1 {
 		t.Fatalf("superseded ask=%+v", items)
@@ -67,7 +93,7 @@ func TestSupersededAskRidesAlongAndStaysAnswerable(t *testing.T) {
 	req.Header.Set("X-CSRF-Token", f.csrf)
 	req.Header.Set("Idempotency-Key", "superseded-answer")
 	req.AddCookie(f.cookie)
-	resp, err = http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -158,12 +158,14 @@ func TestHandbookLineLimit(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
 	_, key := f.createToolAgentNamed(t, "role_leader_default", "leader")
+	// A content edit replaces the section, so its over-long line is line 1. The patch case seeds "prefix" first and a patch
+	// starts on a new line (the handbook append separator), so the patch's over-long line is line 2.
 	for _, edit := range []struct {
-		name string
-		body map[string]any
+		name, wantLine string
+		body           map[string]any
 	}{
-		{"content", map[string]any{"section": "current_state", "content": strings.Repeat("x", 8<<10+1), "rev": 0}},
-		{"patch", map[string]any{"section": "current_state", "patch": strings.Repeat("x", 8<<10+1), "rev": 1}},
+		{"content", "line 1 of section current_state is longer than 8 KiB; split it into shorter lines", map[string]any{"section": "current_state", "content": strings.Repeat("x", 8<<10+1), "rev": 0}},
+		{"patch", "line 2 of section current_state is longer than 8 KiB; split it into shorter lines", map[string]any{"section": "current_state", "patch": strings.Repeat("x", 8<<10+1), "rev": 1}},
 	} {
 		if edit.name == "patch" {
 			resp := handbookToolPut(t, f, key, map[string]any{"section": "current_state", "content": "prefix", "rev": 0})
@@ -178,7 +180,7 @@ func TestHandbookLineLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != 400 || got.Error != "invalid_request" || got.Message != "line 1 of section current_state is longer than 8 KiB; split it into shorter lines" {
+		if resp.StatusCode != 400 || got.Error != "invalid_request" || got.Message != edit.wantLine {
 			t.Fatalf("%s: status=%d body=%+v", edit.name, resp.StatusCode, got)
 		}
 	}
