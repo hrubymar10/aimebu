@@ -294,6 +294,61 @@ func TestAgentUsageLearnsAcrossAgentsOnTheModel(t *testing.T) {
 	}
 }
 
+// A compaction event records the tool and model it was observed under, and the learned threshold matches those, not the agent
+// row's current columns: an agent switch rewrites the row in place (agent_switch.go), so after a model switch the old model's
+// compactions must not count as the new model's learned threshold — the card falls back to the model window until the new
+// model's own compaction is observed.
+func TestAgentUsageLearnedThresholdSurvivesAModelSwitch(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	usageFrame, _ := json.Marshal(map[string]any{"type": "usage", "usage": map[string]any{"context_used": 390000, "context_window": 1000000}})
+	if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, "sw-usage-1", "usage", "", usageFrame); err != nil {
+		t.Fatal(err)
+	}
+	frame, _ := json.Marshal(map[string]any{"type": "compaction", "compaction": map[string]any{"pre_tokens": 400000, "post_tokens": 40000}})
+	if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, "sw-compact-1", "compaction", "", frame); err != nil {
+		t.Fatal(err)
+	}
+	usage, err := s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("the compaction is the learned threshold before the switch: %+v err=%v", usage, err)
+	}
+	// The switch rewrites the agent row's model in place; the recorded event keeps the model it was observed under.
+	if _, err := s.db.Exec(`UPDATE agent SET model='gpt-6-other' WHERE id=?`, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 1000000 || usage.CompactionThresholdSource != "model_window" {
+		t.Fatalf("the old model's compaction is not the new model's learned threshold: %+v err=%v", usage, err)
+	}
+	// The room's agent list resolves the threshold the same way.
+	if err := s.AddMember(ctx, f.room.ID, "agent", f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	states, err := s.AgentRoomStates(ctx, f.room.ID, "someone", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range states.Agents {
+		if state.Card.ID != f.agent.ID {
+			continue
+		}
+		if state.Usage == nil || state.Usage.CompactionThreshold == nil || *state.Usage.CompactionThreshold != 1000000 || state.Usage.CompactionThresholdSource != "model_window" {
+			t.Fatalf("the room list does not learn across the switch: %+v", state.Usage)
+		}
+	}
+	// Switched back, the compaction teaches again.
+	if _, err := s.db.Exec(`UPDATE agent SET model='test' WHERE id=?`, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("the learned threshold is back with the model it was observed under: %+v err=%v", usage, err)
+	}
+}
+
 // measuredTokenCount reads back what the compaction notice was written with.
 func TestMeasuredTokenCountReadsBack(t *testing.T) {
 	t.Parallel()

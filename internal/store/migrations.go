@@ -2424,7 +2424,18 @@ CREATE TABLE IF NOT EXISTS bug_report (
 );
 CREATE INDEX IF NOT EXISTS bug_report_agent ON bug_report(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS bug_report_dedup ON bug_report(dedup_key, created_at);
-`}, {165, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {165, ``}, {166, `
+-- A compaction event recorded the pre- and post-compaction token counts only, and the learned compaction threshold matched
+-- the events to agents through each agent row's CURRENT tool and model -- which an agent switch rewrites in place, so after a
+-- switch the old harness or model's compactions counted as the new one's learned threshold. Events now record the tool and
+-- model the compaction was observed under, and the matching reads them from the event. This migration backfills the recorded
+-- events from the agent's current row, which is exactly what the old matching read; a compaction whose agent row is gone
+-- matched nothing before and matches nothing now.
+UPDATE event SET payload_json=json_set(payload_json,'$.tool',(SELECT a.tool FROM agent a WHERE a.id=event.agent_id),
+	'$.model',COALESCE((SELECT a.model FROM agent a WHERE a.id=event.agent_id),''))
+	WHERE kind='agent_context_compacted' AND json_extract(payload_json,'$.tool') IS NULL
+	AND EXISTS(SELECT 1 FROM agent a WHERE a.id=event.agent_id)
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

@@ -45,14 +45,15 @@ const agentCostSQL = `SELECT SUM(cost_est) FROM usage_record WHERE agent_id=?`
 
 // learnedCompactionSQL reads the pre-compaction context of the most recent compaction observed for the agent's harness
 // and model from any agent of the project (the store records one event per compaction; its payload names the tokens the
-// context held before it, formatted as the notice shows them). A harness compacts by harness and model, not per agent, so
-// one agent's compaction teaches every card on that harness and model: on a default-only install, where the configuration
-// names no threshold, the first observed compaction fixes every card at once. The model comes from the agent row (the
-// configured model), so an agent switched to another model learns from the new model's compactions; a compaction observed
-// under the old model is not re-attributed. No row, or one whose pre-count was never measured, learns nothing. Driven
-// from agent (the project's agents are few) into event's (agent_id, created_at) index, so no event scan.
+// context held before it, formatted as the notice shows them, and the tool and model the compaction was observed under).
+// A harness compacts by harness and model, not per agent, so one agent's compaction teaches every card on that harness and
+// model: on a default-only install, where the configuration names no threshold, the first observed compaction fixes every
+// card at once. The tool and model come from the event, not from the agent row: an agent switch rewrites those columns in
+// place, so a compaction observed under the old model must not count as the new model's learned threshold. No row, or one
+// whose pre-count was never measured, learns nothing. Driven from agent (the project's agents are few) into event's
+// (agent_id, created_at) index, so no event scan.
 const learnedCompactionSQL = `SELECT json_extract(e.payload_json,'$.pre_tokens') FROM agent a JOIN event e ON e.agent_id=a.id AND e.kind='agent_context_compacted'
-	WHERE a.project_id=? AND a.tool=? AND a.model=?
+	WHERE a.project_id=? AND json_extract(e.payload_json,'$.tool')=? AND json_extract(e.payload_json,'$.model')=?
 	ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1`
 
 // resolveCompactionThreshold fills the card's compaction threshold from the first source that names one: the threshold the
@@ -261,8 +262,15 @@ func (tx *Tx) recordUsageOrCompaction(turnID, agentID, projectID, roomID, source
 		return tx.evaluateUsageFor(roomID, projectID)
 	}
 	if kind == "compaction" && frame.Compaction != nil {
+		// The compaction is observed under the tool and model the agent runs with now, and the event records both: the learned
+		// threshold matches them against the event, not against the agent row, whose tool and model an agent switch rewrites in
+		// place (a compaction observed under the old model would otherwise count as the new model's learned threshold).
+		var compactTool, compactModel string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT tool,COALESCE(model,'') FROM agent WHERE id=?`, agentID).Scan(&compactTool, &compactModel); err != nil {
+			return err
+		}
 		if _, err := tx.AppendEvent(Event{Kind: "agent_context_compacted", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
-			PayloadJSON: payloadJSON(map[string]string{"pre_tokens": formatMeasuredTokenCount(frame.Compaction.PreTokens), "post_tokens": formatMeasuredTokenCount(frame.Compaction.PostTokens)})}); err != nil {
+			PayloadJSON: payloadJSON(map[string]string{"pre_tokens": formatMeasuredTokenCount(frame.Compaction.PreTokens), "post_tokens": formatMeasuredTokenCount(frame.Compaction.PostTokens), "tool": compactTool, "model": compactModel})}); err != nil {
 			return err
 		}
 		// The notice names the agent by its stored @agt_<id> token (names are reusable); the human view translates it.

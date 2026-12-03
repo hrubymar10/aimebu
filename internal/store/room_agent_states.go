@@ -49,7 +49,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 			WHERE t.agent_id=a.id AND t.exec IN ('pending','running') ORDER BY t.rowid DESC, n.created_at ASC, n.rowid ASC LIMIT 1),'') ELSE '' END,
 		u.rowid IS NOT NULL,u.tokens_in,u.tokens_out,u.context_used,u.context_window,u.compaction_threshold,
 		COALESCE((SELECT json_extract(e.payload_json,'$.pre_tokens') FROM agent a2 JOIN event e ON e.agent_id=a2.id AND e.kind='agent_context_compacted'
-			WHERE a2.project_id=a.project_id AND a2.tool=a.tool AND a2.model=a.model ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1),''),
+			WHERE a2.project_id=a.project_id AND json_extract(e.payload_json,'$.tool')=a.tool AND json_extract(e.payload_json,'$.model')=a.model ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1),''),
 		(SELECT SUM(cost_est) FROM usage_record WHERE agent_id=a.id),
 		EXISTS(SELECT 1 FROM usage_record WHERE agent_id=a.id AND cost_est IS NOT NULL AND source='estimated'),
 		rt.id IS NOT NULL,COALESCE(rt.started_at,''),
