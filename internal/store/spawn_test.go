@@ -168,3 +168,52 @@ func TestSuggestAgentSlugNeverAnswersTheExcludedName(t *testing.T) {
 		t.Fatalf("suggestion without exclude = %q, %v", got, err)
 	}
 }
+
+// The spawn card fills machine_is_host from machine.is_host like the other
+// card paths, so the spawn answer and the room's cards cannot disagree about
+// the same agent.
+func TestSpawnCardCarriesMachineIsHost(t *testing.T) {
+	s, _ := testStore(t, Options{})
+	fixture := seedExecution(t, s)
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_spawnhost','spawnowner','hash','{}','now')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_spawnhost','owner')`, fixture.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host) VALUES ('mch_remote','remote','hash',1,0)`); err != nil {
+		t.Fatal(err)
+	}
+	sp := fixture
+	err := s.Tx(context.Background(), func(tx *Tx) error {
+		room, err := tx.CreateRoom(Room{ProjectID: fixture.project.ID, Kind: "task", Title: "tasks", CreatedBy: "usr_spawnhost"})
+		if err != nil {
+			return err
+		}
+		sp.room = room
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawn := func(machineID string) AgentCard {
+		var card AgentCard
+		err := s.Tx(context.Background(), func(tx *Tx) error {
+			var err error
+			card, err = tx.SpawnAgent(SpawnInput{RoomID: sp.room.ID, ActorKind: "user", ActorID: "usr_spawnhost",
+				RoleKey: "worker", Tool: "fake", Variant: "test", Model: "test", Provider: "test",
+				MachineID: machineID, Path: "/tmp/spawn-host", KeyHash: "key"})
+			return err
+		})
+		if err != nil {
+			t.Fatalf("spawn on %s: %v", machineID, err)
+		}
+		return card
+	}
+	if card := spawn("mch_test"); !card.MachineIsHost {
+		t.Fatalf("spawn card on the host machine says machine_is_host=false: %+v", card)
+	}
+	if card := spawn("mch_remote"); card.MachineIsHost {
+		t.Fatalf("spawn card on a remote machine says machine_is_host=true: %+v", card)
+	}
+}

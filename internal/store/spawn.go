@@ -524,6 +524,12 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 		return AgentCard{}, err
 	}
 	card := AgentCard{ID: agent.ID, Slug: slug, RoomID: in.RoomID, ProjectID: projectID, RoleKey: in.RoleKey, Tool: in.Tool, Variant: in.Variant, LauncherID: in.LauncherID, Model: in.Model, Provider: provider, MachineID: in.MachineID, Desired: "active", Observed: "idle", ApprovedBy: in.ApprovedBy, EffortPreference: effort}
+	// The other card paths (AgentCardsForRoom, AgentCardByID) read
+	// machine.is_host; the spawn card fills it the same way, so the answer and
+	// the room's cards cannot disagree about the same agent.
+	if card.MachineIsHost, err = tx.MachineIsHostByID(in.MachineID); err != nil {
+		return AgentCard{}, err
+	}
 	if in.ApprovedBy != "" {
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT approval_scope FROM message WHERE id=?`, in.ApprovedBy).Scan(&card.ApprovedByScope); err != nil {
 			return AgentCard{}, err
