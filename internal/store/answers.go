@@ -854,9 +854,16 @@ func (tx *Tx) unknownRoomDetail(agentID, target string, index int) (string, erro
 	fmt.Fprintf(&b, "message %d targets an unknown room %s", index, safeReplyRef(target))
 	if strings.HasPrefix(target, "room_") {
 		suffix := strings.TrimPrefix(target, "room_")
-		for _, kind := range []struct{ prefix, table string }{{"usr_", "user"}, {"agt_", "agent"}} {
+		var projectID string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, agentID).Scan(&projectID); err != nil {
+			return "", err
+		}
+		// Only ids of the caller's own project are confirmed: the hint must not tell an agent whether an id exists in another project.
+		for _, kind := range []struct{ prefix, query string }{
+			{"usr_", `SELECT EXISTS(SELECT 1 FROM membership WHERE user_id=? AND project_id=?)`},
+			{"agt_", `SELECT EXISTS(SELECT 1 FROM agent WHERE id=? AND project_id=?)`}} {
 			var exists bool
-			if err := tx.tx.QueryRowContext(tx.ctx, "SELECT EXISTS(SELECT 1 FROM "+kind.table+" WHERE id=?)", kind.prefix+suffix).Scan(&exists); err != nil {
+			if err := tx.tx.QueryRowContext(tx.ctx, kind.query, kind.prefix+suffix, projectID).Scan(&exists); err != nil {
 				return "", err
 			}
 			if exists {
