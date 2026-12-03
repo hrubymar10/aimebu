@@ -722,9 +722,9 @@ func TestSentenceEnd(t *testing.T) {
 	}
 }
 
-// A turn that ends with a context-length error is a broken session: the item offers Restart and Abandon (Resume and Retry would hit the same
-// limit at once), no diagnostic turn is run, and a restart clears the native session, requeues the task, releases the agent and tells the fresh
-// session where the checkout stood and which commands are open.
+// A turn that ends with a context-length error is a broken session once the session's one automatic continuation is used up: the item offers
+// Restart and Abandon (Resume and Retry would hit the same limit at once), no diagnostic turn is run, and a restart clears the native
+// session, requeues the task, releases the agent and tells the fresh session where the checkout stood and which commands are open.
 func TestContextOverflowOffersRestartWithHandoffNote(t *testing.T) {
 	t.Parallel()
 	// The opencode line is the first line of a recorded death of a real session.
@@ -749,11 +749,20 @@ func TestContextOverflowOffersRestartWithHandoffNote(t *testing.T) {
 			t.Fatal(err)
 		}
 		const tip = "tip ab31772 fix(x): the last commit, tree clean"
-		if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, ErrorEvent: line, WorkTree: tip}); err != nil {
+		exit := adapter.ExitInfo{ExitCode: 1, ErrorEvent: line, WorkTree: tip}
+		// The first overflow of the session is continued on its own; the second one raises the recovery item.
+		if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, exit); err != nil {
+			t.Fatal(err)
+		}
+		var childID string
+		if err := s.db.QueryRow(`SELECT id FROM turn WHERE parent_turn_id=? AND mode='normal'`, f.turn.ID).Scan(&childID); err != nil {
+			t.Fatalf("%s: no overflow continuation turn: %v", tool, err)
+		}
+		if err := s.RecordProcessInfo(ctx, childID, f.agent.ID, 0, exit); err != nil {
 			t.Fatal(err)
 		}
 		var diagnostics int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM turn WHERE parent_turn_id=? AND mode='diagnostic'`, f.turn.ID).Scan(&diagnostics); err != nil || diagnostics != 0 {
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM turn WHERE parent_turn_id=? AND mode='diagnostic'`, childID).Scan(&diagnostics); err != nil || diagnostics != 0 {
 			t.Fatalf("%s: a diagnostic was run for a context overflow: %d %v", tool, diagnostics, err)
 		}
 		items, err := s.InboxForUser(ctx, owner)
@@ -783,7 +792,7 @@ func TestContextOverflowOffersRestartWithHandoffNote(t *testing.T) {
 			t.Fatalf("%s: block=%d observed=%q err=%v, want released", tool, block, observed, err)
 		}
 		var body string
-		if err := s.db.QueryRow(`SELECT body FROM message WHERE room_id=? AND body LIKE 'Handoff:%'`, f.room.ID).Scan(&body); err != nil {
+		if err := s.db.QueryRow(`SELECT body FROM message WHERE room_id=? AND body LIKE 'Handoff:%' ORDER BY id DESC LIMIT 1`, f.room.ID).Scan(&body); err != nil {
 			t.Fatalf("%s: no handoff note: %v", tool, err)
 		}
 		if !strings.Contains(body, tip) || !strings.Contains(body, "cmd_open (gate): make gate") {
@@ -797,7 +806,15 @@ func TestContextOverflowAbandonReleasesAndOtherErrorsAreUnchanged(t *testing.T) 
 	t.Parallel()
 	s, f, owner := recoveryFixture(t, false)
 	ctx := context.Background()
+	// The first overflow is continued on its own; the second one raises the item the Abandon decides.
 	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, ErrorEvent: "Prompt is too long"}); err != nil {
+		t.Fatal(err)
+	}
+	var childID string
+	if err := s.db.QueryRow(`SELECT id FROM turn WHERE parent_turn_id=? AND mode='normal'`, f.turn.ID).Scan(&childID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(ctx, childID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, ErrorEvent: "Prompt is too long"}); err != nil {
 		t.Fatal(err)
 	}
 	items, err := s.InboxForUser(ctx, owner)

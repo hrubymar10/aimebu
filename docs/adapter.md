@@ -859,6 +859,17 @@ candidate can be final. The parser takes the terminal assistant text from
 forwards usage and `compaction_end` token counts. The adapter's explicit
 `Compact` operation uses Pi RPC `{"type":"compact"}`; sending `/compact` as a
 print prompt does not compact a session.
+Compaction threshold: Pi compacts at `contextWindow - reserveTokens` from the
+agent directory's settings. A turn's private agent directory gets a
+`compaction.modelOverrides` entry for the turn's model that pulls that threshold
+down to `adapter.CompactionTriggerTokens`, computed from the model's declared
+window in `models.json` (an exact `provider/model` entry wins over a bare model
+id). A native turn reads the person's linked `models.json` and never copies
+their settings in; a Docker turn merges the copy the layer step makes of the
+container's own `settings.json` and `models.json`, so the person's settings ride
+along in the merged file that replaces the linked-in one for the turn. A model
+the catalog does not name, or one whose declared window is at or below the
+trigger, is left alone.
 
 Pi retries retryable provider failures itself (three retries, 2, 4 and 8
 seconds apart) and can exit 0 when they run out, with no settled run. The
@@ -1000,6 +1011,15 @@ the agent gets a private `XDG_CONFIG_HOME`, a private session database
 config with autoupdate and sharing disabled, project config and Claude Code
 compatibility files ignored, and the title-generation call turned off. Only a
 bounded list of provider API-key variables passes through.
+Compaction: a custom provider's models are configured with a request-size
+ceiling (`limit.input`, never above a context limit the delivery itself
+declares) and the config pins `compaction.reserved`, so the harness
+auto-compacts at `adapter.CompactionTriggerTokens` — below the request size the
+provider is known to accept — instead of at whatever the model's declared
+window implies. A delivery that declares no token limits gets the ceiling as
+the model's whole `limit` block (with the harness's own default output
+assumption), since the harness would otherwise never compact at all. Turns
+without custom providers are unchanged.
 When an imported v1 OpenCode session is continued natively, the supervisor
 snapshots the user's database read-only and keeps only the selected session,
 its project, and their related rows before placing the result at the agent's

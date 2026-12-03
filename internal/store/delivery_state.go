@@ -560,10 +560,22 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				return err
 			}
 		}
+		// A context-length error kills the native session itself: Resume and Retry would fail the same way at once. The first overflow
+		// of a session is continued on its own (a fresh native session with the overflow handoff), the way a limit stall is; a second
+		// one in the same chain raises the recovery item as before.
+		overflowContinued := false
+		if !terminal && !cancel && mode == "normal" && !limitStall && !limitContinued && !requeued && !threadMissing && !providerLimited &&
+			adapter.ContextOverflow(errorEvent, info.ErrorSummary, stderr) {
+			continued, err := tx.createOverflowContinuation(turnID, workTree)
+			if err != nil {
+				return err
+			}
+			overflowContinued = continued
+		}
 		if sessionRecreated && terminal {
 			// The answer receipt may arrive after the process exit. Reset the
 			// lost native context now without changing that answer's outcome.
-			if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, tool); err != nil {
+			if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool)); err != nil {
 				return err
 			}
 		}
@@ -587,6 +599,13 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				return err
 			}
 		} else if limitContinued {
+			if err := TurnOutcomeTransitions.Transition("none", "unknown"); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE turn SET outcome='unknown' WHERE id=?`, turnID); err != nil {
+				return err
+			}
+		} else if overflowContinued {
 			if err := TurnOutcomeTransitions.Transition("none", "unknown"); err != nil {
 				return err
 			}
@@ -671,7 +690,7 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				return err
 			}
 		}
-		if limitContinued || requeued {
+		if limitContinued || requeued || overflowContinued {
 			// The continuation turn carries the notes (or they are queued again) and the recovery path is not taken: there is no card to resolve.
 		} else if stoppedByStop {
 			// The deliberate stop cancelled the turn: no recovery item, no Inbox card, no lead note.

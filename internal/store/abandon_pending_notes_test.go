@@ -208,7 +208,15 @@ func TestContextOverflowAbandonWithdrawsQueuedNotes(t *testing.T) {
 	s, f, owner := recoveryFixture(t, false)
 	ctx := context.Background()
 	queued := queueUnrelatedNote(t, s, f)
+	// The first overflow is continued on its own; the second one raises the item the Abandon decides.
 	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, ErrorEvent: "Prompt is too long"}); err != nil {
+		t.Fatal(err)
+	}
+	var childID string
+	if err := s.db.QueryRow(`SELECT id FROM turn WHERE parent_turn_id=? AND mode='normal'`, f.turn.ID).Scan(&childID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(ctx, childID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, ErrorEvent: "Prompt is too long"}); err != nil {
 		t.Fatal(err)
 	}
 	items, err := s.InboxForUser(ctx, owner)

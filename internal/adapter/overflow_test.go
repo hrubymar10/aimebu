@@ -12,6 +12,8 @@ func TestContextOverflowRecognisesEachHarness(t *testing.T) {
 		"litellm":           `litellm.ContextWindowExceededError: ContextWindowExceededError: AnthropicException - prompt is too long: 213456 tokens > 200000 maximum`,
 		"opencode captured": `OpenCode error: ContextOverflowError: litellm.BadRequestError: OpenAIException - Requested token count exceeds the model's maximum context length of 1048576 tokens. You requested a total of 1051866 tokens: 1019866 tokens from the input messages and 32000 tokens for the completion. Please reduce the number of tokens in the input messages or the completion to fit within the limit.`,
 		"api":               `{"error":{"code":"context_length_exceeded","message":"This model's maximum context length is 128000 tokens."}}`,
+		"gateway routing":   `Pi provider error: 400: {"message":"sealed_routing_request_too_large","type":"invalid_request_error","param":"routing","code":"400"}`,
+		"gateway code":      `OpenCode error: APIError (HTTP 400): {"error":{"code":"request_too_large","message":"this request is too large for routing"}}`,
 	} {
 		if !ContextOverflow("", line) {
 			t.Errorf("%s: %q not classified as context overflow", name, line)
@@ -24,6 +26,8 @@ func TestContextOverflowLeavesOtherErrorsAlone(t *testing.T) {
 		"", "Failed to authenticate: OAuth session expired · Please run /login", "Overloaded: try again later",
 		"exit status 1", "the command line is too long", "context deadline exceeded", "rate limit reached, context unchanged",
 		"Process exited with code 137.",
+		// A bare mention of the generic code (the server's own 413 wording) is not a provider refusal.
+		"413 request_too_large: the message body is over the route's limit",
 	} {
 		if ContextOverflow(line) {
 			t.Errorf("%q wrongly classified as context overflow", line)

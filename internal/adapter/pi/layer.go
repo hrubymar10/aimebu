@@ -25,6 +25,9 @@ src="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 [ -d "$src" ] || { echo "no Pi agent directory at $src" >&2; exit 3; }
 [ "$src" != "$dst" ] || { echo "the private Pi agent directory is the container's own" >&2; exit 4; }
 mkdir -p "$dst" || exit 5
+# The compaction launch configuration is merged on the host from the container's own settings.json and models.json (a container path
+# cannot be read from the host), so both are copied out for it first. Best effort: a missing file leaves the host to skip the override.
+mkdir -p "$dst/.aimebu-probe" 2>/dev/null && cp "$src/settings.json" "$src/models.json" "$dst/.aimebu-probe/" 2>/dev/null
 for l in "$dst"/* "$dst"/.[!.]*; do
   if [ -L "$l" ] && [ ! -e "$l" ]; then rm -f "$l" || exit 5; fi
 done

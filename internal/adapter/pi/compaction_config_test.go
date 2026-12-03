@@ -1,0 +1,186 @@
+package pi
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+)
+
+func overrideTestCatalog(window int64) []byte {
+	return []byte(`{"providers":{"prov-a":{"models":[{"id":"small","contextWindow":262144},{"id":"big","contextWindow":` +
+		itoa(window) + `}]},"prov-b":{"models":[{"id":"big","contextWindow":1000}]}}}`)
+}
+
+func itoa(v int64) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// The override is computed from the model's declared window: an exact provider/model match wins over a bare id match, a window at or below
+// the trigger writes nothing, and the base settings survive the merge.
+func TestCompactionOverride(t *testing.T) {
+	settings, ok := compactionOverride(overrideTestCatalog(1048576), nil, "prov-a/big")
+	if !ok {
+		t.Fatal("no override for the exact match")
+	}
+	var doc map[string]any
+	if json.Unmarshal(settings, &doc) != nil {
+		t.Fatal("the settings are not JSON")
+	}
+	compaction := doc["compaction"].(map[string]any)
+	overrides := compaction["modelOverrides"].(map[string]any)
+	entry := overrides["prov-a/big"].(map[string]any)
+	if entry["reserveTokens"] != float64(1048576-adapter.CompactionTriggerTokens) {
+		t.Fatalf("reserveTokens: %+v", entry)
+	}
+	// A bare id match only fills in when no exact match exists, and takes the first provider's entry in sorted order.
+	settings, ok = compactionOverride(overrideTestCatalog(1048576), nil, "big")
+	if !ok {
+		t.Fatal("no override for the bare id match")
+	}
+	if json.Unmarshal(settings, &doc) != nil || doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)["prov-a/big"] == nil {
+		t.Fatalf("the override names the wrong model: %s", settings)
+	}
+	// A window at or below the trigger, and a catalog without the model, write nothing.
+	if _, ok := compactionOverride(overrideTestCatalog(adapter.CompactionTriggerTokens), nil, "prov-a/big"); ok {
+		t.Fatal("an override was written for a window at the trigger")
+	}
+	if _, ok := compactionOverride(overrideTestCatalog(1048576), nil, "prov-a/absent"); ok {
+		t.Fatal("an override was written for an unknown model")
+	}
+	// The base settings survive.
+	base := []byte(`{"theme":"dark","compaction":{"enabled":false}}`)
+	settings, ok = compactionOverride(overrideTestCatalog(1048576), base, "prov-a/big")
+	if !ok {
+		t.Fatal("no override with a base")
+	}
+	if json.Unmarshal(settings, &doc) != nil || doc["theme"] != "dark" {
+		t.Fatalf("the base settings were lost: %s", settings)
+	}
+	if doc["compaction"].(map[string]any)["enabled"] != false {
+		t.Fatalf("the base's compaction.enabled was overwritten: %s", settings)
+	}
+	if _, ok := compactionOverride([]byte(`not json`), nil, "prov-a/big"); ok {
+		t.Fatal("an unreadable catalog wrote an override")
+	}
+}
+
+// A native turn writes the override into its private agent directory from the person's models.json, and never copies the person's
+// settings in; a real settings.json already in the private directory is merged in place.
+func TestApplyCompactionConfigNative(t *testing.T) {
+	agentDir, userDir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(userDir, "models.json"), overrideTestCatalog(1048576), 0600); err != nil {
+		t.Fatal(err)
+	}
+	applyCompactionConfig(agentDir, userDir, "prov-a/big")
+	raw, err := os.ReadFile(filepath.Join(agentDir, "settings.json"))
+	if err != nil {
+		t.Fatalf("no settings written: %v", err)
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc["compaction"] == nil {
+		t.Fatalf("settings: %s", raw)
+	}
+	if _, ok := doc["theme"]; ok {
+		t.Fatalf("the person's settings were copied in: %s", raw)
+	}
+	// An existing real settings.json is merged, not replaced.
+	if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(`{"quietStartup":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	applyCompactionConfig(agentDir, userDir, "prov-a/big")
+	raw, err = os.ReadFile(filepath.Join(agentDir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal(raw, &doc) != nil || doc["quietStartup"] != true || doc["compaction"] == nil {
+		t.Fatalf("the merge lost the existing settings: %s", raw)
+	}
+	// A model the catalog does not name, or one at or below the trigger, writes nothing.
+	if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(`{"quietStartup":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	applyCompactionConfig(agentDir, userDir, "prov-a/small")
+	raw, _ = os.ReadFile(filepath.Join(agentDir, "settings.json"))
+	if string(raw) != `{"quietStartup":true}` {
+		t.Fatalf("an override was written for a small model: %s", raw)
+	}
+	// A dangling models.json link in the agent directory is no source: the user directory's file is.
+	if err := os.WriteFile(filepath.Join(userDir, "models.json"), []byte(`{"providers":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	applyCompactionConfig(agentDir, userDir, "prov-a/big")
+	raw, _ = os.ReadFile(filepath.Join(agentDir, "settings.json"))
+	if string(raw) != `{"quietStartup":true}` {
+		t.Fatalf("an override was written without a catalog entry: %s", raw)
+	}
+}
+
+// A Docker turn merges the copy the layer script made of the container's own settings and models: the linked-in settings.json is replaced
+// by the merged copy for the turn, the person's settings ride along, and the probe directory is removed. A model at or below the trigger
+// leaves the link untouched.
+func TestApplyCompactionConfigFromProbe(t *testing.T) {
+	agentDir := t.TempDir()
+	probe := filepath.Join(agentDir, ".aimebu-probe")
+	if err := os.MkdirAll(probe, 0700); err != nil {
+		t.Fatal(err)
+	}
+	personalSettings := `{"theme":"dark","packages":["git:example.com/pkg"]}`
+	if err := os.WriteFile(filepath.Join(probe, "settings.json"), []byte(personalSettings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(probe, "models.json"), overrideTestCatalog(1048576), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(agentDir, "elsewhere", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte(personalSettings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(agentDir, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	applyCompactionConfigFromProbe(agentDir, "prov-a/big")
+	raw, err := os.ReadFile(filepath.Join(agentDir, "settings.json"))
+	if err != nil {
+		t.Fatalf("no merged settings: %v", err)
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc["theme"] != "dark" {
+		t.Fatalf("the merged settings lost the person's settings: %s", raw)
+	}
+	if info, err := os.Lstat(filepath.Join(agentDir, "settings.json")); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("the merged settings are not a real file: %v", err)
+	}
+	if _, err := os.Stat(probe); !os.IsNotExist(err) {
+		t.Fatalf("the probe directory survived: %v", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("the link target was touched: %v", err)
+	}
+	// A model at or below the trigger leaves the link (and everything else) alone.
+	if err := os.Remove(filepath.Join(agentDir, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(agentDir, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(probe, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(probe, "models.json"), overrideTestCatalog(adapter.CompactionTriggerTokens), 0600); err != nil {
+		t.Fatal(err)
+	}
+	applyCompactionConfigFromProbe(agentDir, "prov-a/big")
+	if info, err := os.Lstat(filepath.Join(agentDir, "settings.json")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced without an override: %v", err)
+	}
+	if _, err := os.Stat(probe); !os.IsNotExist(err) {
+		t.Fatalf("the probe directory survived: %v", err)
+	}
+}

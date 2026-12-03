@@ -1461,7 +1461,15 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   docs/api.md) raises the same lead recovery (phase `broken_session`, choices
   `restart` and `abandon` only, no diagnostic turn); `restart` starts a fresh
   native session in the same checkout, requeues the turn's notes and sends it
-  a `Handoff:` system note naming the last commit and the open commands. Only a lead's own failure, or a worker's with no lead
+  a `Handoff:` system note naming the last commit and the open commands. A
+  context-length error includes a provider request-size rejection
+  (`sealed_routing_request_too_large`, the 400 `request_too_large` wording): it
+  sets `context_overflow` like every other wording, and the first such exit of
+  a session continues by itself — the server resets the native session, requeues
+  the turn's notes and sends the `Handoff:` note with the re-orientation block
+  attached — while a second one raises the recovery item; the launch config
+  keeps each harness's compaction trigger below the request size the provider is
+  known to accept. Only a lead's own failure, or a worker's with no lead
   to hand to, is a card for people, and only once its repair failed too: a lead
   or a worker with no lead gets the same note and fresh turn first, so a hold
   that the agent's own next answer settles raises no Inbox item and no room

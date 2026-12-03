@@ -202,6 +202,8 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			if err := layerAgentDir(ctx, command, spec.LauncherArgs, spec.CheckoutPath, visibleAgentDir, dockerLauncherRefs(spec.LauncherEnvRefs)); err != nil {
 				return nil, err
 			}
+			// The compaction launch configuration, merged from the container's own settings and models (see the probe copy in the layer).
+			applyCompactionConfigFromProbe(agentDir, spec.Agent.Model)
 		} else {
 			if a.RuntimeRoot == "" {
 				return nil, errors.New("Pi runtime root required")
@@ -218,6 +220,8 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 			if err := linkUserFiles(agentDir, userAgentDir(), nativeLinked...); err != nil {
 				return nil, err
 			}
+			// The compaction launch configuration, from the person's models.json (linked above); their settings stay out.
+			applyCompactionConfig(agentDir, userAgentDir(), spec.Agent.Model)
 			var aerr error
 			endpoint, _, aerr = adapter.NativeMCP(spec.AgentTools, spec.Agent.ID)
 			if aerr != nil {

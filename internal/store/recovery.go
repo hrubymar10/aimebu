@@ -121,6 +121,7 @@ func turnInterruptedNote(reason string) string {
 const (
 	eventLimitContinuation       = "turn_limit_continuation"
 	eventInterruptedContinuation = "turn_interrupted_continuation"
+	eventOverflowContinuation    = "turn_overflow_continuation"
 )
 
 // createLimitContinuation continues once, on its own, a turn the supervisor's turn-limit watchdog killed: the turn's notes are
@@ -152,6 +153,121 @@ func (tx *Tx) createRequestedContinuation(originID, reason string, exitCode int)
 		map[string]string{"reason": "turn_interrupted", "detail": reason, "exit_code": fmt.Sprint(exitCode), "requested": "1"}, true)
 }
 
+// overflowContinuationNote is what the agent is told with an automatic context-overflow continuation: the note a restart after a context
+// overflow carries (where the checkout stood, which commands are open), with the compaction re-orientation block appended, since the fresh
+// native session remembers neither the rooms it may address nor what it still owes.
+func (tx *Tx) overflowContinuationNote(agentID, workTree string) (string, []string, error) {
+	body, err := tx.contextOverflowHandoff(agentID, workTree)
+	if err != nil {
+		return "", nil, err
+	}
+	block, rooms, err := tx.reorientation(agentID)
+	if err != nil {
+		// Best effort: the handoff alone still restarts the agent on a fresh session.
+		return body, nil, nil
+	}
+	return body + "\n\n" + block, rooms, nil
+}
+
+// createOverflowContinuation continues once, on its own, a normal turn whose harness ended with a context-length error: like a restart
+// decision it forgets the dead native session, and the turn's notes move to a child turn whose note carries the overflow handoff and the
+// re-orientation block, so a session that outgrew its context does not leave the agent behind a recovery card. The chain's one
+// continuation applies (see createAutoContinuation): a second overflow of the same chain raises the recovery item as before. It reports
+// whether it continued.
+func (tx *Tx) createOverflowContinuation(originID, workTree string) (bool, error) {
+	var agentID, roomID, projectID, sessionID, desired string
+	var attempt, generation int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT t.agent_id,t.room_id,a.project_id,t.session_id,t.attempt,t.generation,a.desired
+		FROM turn t JOIN agent a ON a.id=t.agent_id WHERE t.id=?`, originID).
+		Scan(&agentID, &roomID, &projectID, &sessionID, &attempt, &generation, &desired); err != nil {
+		return false, err
+	}
+	if desired != "active" {
+		return false, nil
+	}
+	var existing int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM turn WHERE parent_turn_id=? AND mode='normal'`, originID).Scan(&existing); err != nil {
+		return false, err
+	}
+	if existing > 0 {
+		return false, nil
+	}
+	var already bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `WITH RECURSIVE chain(id,parent) AS (
+			SELECT id,parent_turn_id FROM turn WHERE id=?
+			UNION ALL
+			SELECT t.id,t.parent_turn_id FROM turn t JOIN chain c ON t.id=c.parent
+		) SELECT EXISTS(SELECT 1 FROM event e JOIN chain c ON e.turn_id=c.id WHERE e.kind IN ('turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation')
+			AND COALESCE(json_extract(e.payload_json,'$.requested'),'')<>'1')`, originID).Scan(&already); err != nil {
+		return false, err
+	}
+	if already {
+		return false, nil
+	}
+	// The native session the turn ran in is dead: every later turn of the session would resume it and fail the same way. Forget it, so
+	// the child starts a fresh native session with the room's history, and forget what the dead session had been delivered and spent.
+	if err := tx.resetNativeSessionState(originID, agentID, projectID, roomID, "context_overflow"); err != nil {
+		return false, err
+	}
+	noteBody, readRooms, err := tx.overflowContinuationNote(agentID, workTree)
+	if err != nil {
+		return false, err
+	}
+	turn, err := tx.RecordTurn(Turn{AgentID: agentID, SessionID: sessionID, Generation: generation,
+		RoomID: roomID, ParentTurnID: originID, Attempt: attempt + 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		return false, err
+	}
+	for _, id := range readRooms {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO turn_room_read(turn_id,room_id) VALUES (?,?)`, turn.ID, id); err != nil {
+			return false, err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE note SET state='queued' WHERE id IN(SELECT note_id FROM turn_note WHERE turn_id=?) AND state IN ('in_turn','unknown')`, originID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO turn_note(turn_id,note_id) SELECT ?,note_id FROM turn_note WHERE turn_id=?`, turn.ID, originID); err != nil {
+		return false, err
+	}
+	message, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{agentID},
+		Body: noteBody})
+	if err != nil {
+		return false, err
+	}
+	// A message addressed to the agent wakes it through the addressing machinery, which creates its note; this turn carries that note.
+	// (Should the machinery ever have skipped the agent, the note is made here instead.)
+	var noteID string
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM note WHERE agent_id=? AND message_id=?`, agentID, message.ID).Scan(&noteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		note, err := tx.InsertNote(Note{AgentID: agentID, MessageID: message.ID, RoomID: roomID, WakeReason: "turn_overflow"})
+		if err != nil {
+			return false, err
+		}
+		noteID = note.ID
+	} else if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, noteID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE agent SET recovery_block=0,observed='idle' WHERE id=?`, agentID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE turn SET settle='settled' WHERE id=? AND settle='pending'`, originID); err != nil {
+		return false, err
+	}
+	payload := map[string]string{"reason": "context_overflow", "origin_turn_id": originID}
+	if workTree != "" {
+		payload["work_tree"] = workTree
+	}
+	_, err = tx.AppendEvent(Event{Kind: eventOverflowContinuation, ProjectID: projectID, RoomID: roomID,
+		AgentID: agentID, TurnID: turn.ID, PayloadJSON: payloadJSON(payload)})
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (tx *Tx) createAutoContinuation(originID, eventKind, wakeReason, noteBody string, payload map[string]string, requested bool) (bool, error) {
 	var agentID, roomID, projectID, sessionID, desired string
 	var attempt, generation int
@@ -177,7 +293,7 @@ func (tx *Tx) createAutoContinuation(originID, eventKind, wakeReason, noteBody s
 			SELECT id,parent_turn_id FROM turn WHERE id=?
 			UNION ALL
 			SELECT t.id,t.parent_turn_id FROM turn t JOIN chain c ON t.id=c.parent
-		) SELECT EXISTS(SELECT 1 FROM event e JOIN chain c ON e.turn_id=c.id WHERE e.kind IN ('turn_limit_continuation','turn_interrupted_continuation')
+		) SELECT EXISTS(SELECT 1 FROM event e JOIN chain c ON e.turn_id=c.id WHERE e.kind IN ('turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation')
 			AND COALESCE(json_extract(e.payload_json,'$.requested'),'')<>'1')`, originID).Scan(&already); err != nil {
 		return false, err
 	}

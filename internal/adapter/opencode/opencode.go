@@ -202,6 +202,12 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if err != nil {
 		return nil, err
 	}
+	if len(spec.Providers) > 0 {
+		// A custom provider's models carry the request-size ceiling (see ProviderDocument), and the buffer the trigger subtracts is
+		// pinned here so the effective compaction point is adapter.CompactionTriggerTokens rather than whatever the model's output
+		// limit implies. `auto` stays the harness's own default (true); `prune` is left alone.
+		config["compaction"] = map[string]any{"auto": true, "reserved": opencodeReservedTokens()}
+	}
 	configJSON, err := json.Marshal(config)
 	if err != nil {
 		return nil, err
@@ -436,6 +442,27 @@ func addCustomProviders(config map[string]any, spec adapter.TurnSpec) ([]string,
 	return keys, nil
 }
 
+// opencodeDefaultOutputTokens is OpenCode's own default assumption about a model's output limit (its fallback when a model declares
+// none), written here so a model whose delivery declared no token limits still gets a complete `limit` block.
+const opencodeDefaultOutputTokens = 32000
+
+// opencodeReservedTokens is the buffer the launch configuration keeps out of the harness's compaction trigger (its config
+// `compaction.reserved`): OpenCode's own default, so the trigger lands on adapter.CompactionTriggerTokens.
+func opencodeReservedTokens() int64 {
+	return adapter.OpencodeCompactionInputLimit() - adapter.CompactionTriggerTokens
+}
+
+// inputLimit is the per-model `limit.input` a custom provider's model is configured with: the request-size ceiling the harness
+// auto-compacts under (adapter.CompactionTriggerTokens plus the buffer the harness keeps out of its trigger), never above a context
+// limit the delivery itself declared.
+func inputLimit(contextTokens int) int64 {
+	limit := adapter.OpencodeCompactionInputLimit()
+	if contextTokens > 0 && int64(contextTokens) < limit {
+		return int64(contextTokens)
+	}
+	return limit
+}
+
 // ProviderDocument is the "provider" section of an OpenCode config for custom providers, and the names of their key variables. The key is
 // only the reference {env:NAME}. Anything a config built from a delivery must not trust is refused: the server checks it when it saves a
 // provider, and this checks again because the providers arrive over the wire.
@@ -463,7 +490,16 @@ func ProviderDocument(providers []adapter.CustomProvider) (document map[string]a
 		for _, m := range p.Models {
 			model := map[string]any{"name": m.Name}
 			if p.ContextTokens > 0 && p.OutputTokens > 0 {
-				model["limit"] = map[string]any{"context": p.ContextTokens, "output": p.OutputTokens}
+				model["limit"] = map[string]any{"context": p.ContextTokens, "output": p.OutputTokens,
+					// The request-size ceiling: the harness auto-compacts at `limit.input - compaction.reserved`
+					// (adapter.CompactionTriggerTokens), before the provider refuses an over-large request.
+					"input": inputLimit(p.ContextTokens)}
+			} else {
+				// The delivery declared no token limits, so the harness would never auto-compact (its trigger needs the model's
+				// limit): write the safety ceiling as the model's limit instead, with the harness's own default output
+				// assumption, so compaction still fires at the trigger.
+				model["limit"] = map[string]any{"context": inputLimit(0), "output": opencodeDefaultOutputTokens,
+					"input": inputLimit(0)}
 			}
 			models[m.ID] = model
 		}

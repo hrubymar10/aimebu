@@ -106,6 +106,11 @@ func TestNativeTurnOnACustomProvider(t *testing.T) {
 	if len(models) != 2 || fast["name"] != "Fast" || limit["context"] != float64(128000) || limit["output"] != float64(8192) {
 		t.Fatalf("models: %+v", models)
 	}
+	// The request-size ceiling rides the declared limits: the harness compacts at `limit.input - compaction.reserved`, below the size the
+	// provider is known to accept. The declared context is smaller than the ceiling, so the input limit is clamped to it.
+	if limit["input"] != float64(128000) {
+		t.Fatalf("the declared limit lost its input ceiling: %+v", limit)
+	}
 	if !strings.Contains(raw, "[-m][corp-llm/fast]") {
 		t.Fatalf("the turn does not run the provider's model:\n%s", raw)
 	}
@@ -129,8 +134,9 @@ func TestNativeTurnOnACustomProvider(t *testing.T) {
 	}
 }
 
-// The limits are written only as a pair; a provider that takes no key writes no apiKey at all.
-func TestCustomProviderOptionalParts(t *testing.T) {
+// A delivery that declares no usable token pair still gets the request-size ceiling as the model's limit (the harness would otherwise never
+// auto-compact), and the compaction config pins the buffer the trigger subtracts.
+func TestCustomProviderWithoutLimitsGetsTheRequestSizeCeiling(t *testing.T) {
 	root := t.TempDir()
 	path, record := providerRecorder(t, root, false)
 	s := spec(t, t.TempDir())
@@ -147,8 +153,26 @@ func TestCustomProviderOptionalParts(t *testing.T) {
 	if _, ok := options["apiKey"]; ok || options["baseURL"] != "http://127.0.0.1:8080/v1" || entry["name"] != "local-llm" {
 		t.Fatalf("a provider without a key: %+v", entry)
 	}
-	if _, ok := entry["models"].(map[string]any)["x"].(map[string]any)["limit"]; ok {
-		t.Fatalf("a lone limit was written: %+v", entry)
+	limit, ok := entry["models"].(map[string]any)["x"].(map[string]any)["limit"].(map[string]any)
+	if !ok {
+		t.Fatalf("the request-size ceiling was not written: %+v", entry["models"])
+	}
+	// The declared lone context is not honored (a limit needs the pair); the ceiling stands in for it.
+	if limit["context"] != float64(adapter.OpencodeCompactionInputLimit()) || limit["input"] != float64(adapter.OpencodeCompactionInputLimit()) ||
+		limit["output"] != float64(32000) {
+		t.Fatalf("limit: %+v", limit)
+	}
+	compaction, _ := config["compaction"].(map[string]any)
+	if compaction["auto"] != true || compaction["reserved"] != float64(adapter.OpencodeCompactionInputLimit()-adapter.CompactionTriggerTokens) {
+		t.Fatalf("compaction config: %+v", config["compaction"])
+	}
+	// A turn with no providers is unchanged: no compaction config, no provider section.
+	plain := spec(t, t.TempDir())
+	if _, err := runProviderTurn(t, &Adapter{Command: path, RuntimeRoot: filepath.Join(root, "runtime")}, plain); err != nil {
+		t.Fatal(err)
+	}
+	if config, _ := recordedConfig(t, record); config["compaction"] != nil || config["provider"] != nil {
+		t.Fatalf("a turn without providers got a provider or compaction section: %+v", config)
 	}
 }
 

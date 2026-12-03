@@ -30,7 +30,7 @@ func nativeSessionMissingEvidence(tool, stderr, errorEvent string) bool {
 // becoming a recovery item. Callers must only invoke it for a session that
 // had started natively, which keeps a failing fresh start from looping.
 func (tx *Tx) recordNativeSessionReset(turnID, agentID, projectID, roomID, tool string) error {
-	if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, tool); err != nil {
+	if err := tx.resetNativeSessionState(turnID, agentID, projectID, roomID, nativeSessionMissingReason(tool)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE turn SET outcome='failed',settle='settled' WHERE id=?`, turnID); err != nil {
@@ -60,7 +60,8 @@ func (tx *Tx) recordNativeSessionReset(turnID, agentID, projectID, roomID, tool 
 // resetNativeSessionState forgets the lost native thread without deciding the
 // turn's outcome. Pi can finish its answer after silently recreating a session;
 // that answer remains completed while the next wake must start with full context.
-func (tx *Tx) resetNativeSessionState(turnID, agentID, projectID, roomID, tool string) error {
+// reason names why the thread was lost; it rides the native_session_reset event.
+func (tx *Tx) resetNativeSessionState(turnID, agentID, projectID, roomID, reason string) error {
 	var sessionID string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT session_id FROM turn WHERE id=?`, turnID).Scan(&sessionID); err != nil {
 		return err
@@ -87,7 +88,7 @@ func (tx *Tx) resetNativeSessionState(turnID, agentID, projectID, roomID, tool s
 		return err
 	}
 	_, err := tx.AppendEvent(Event{Kind: "native_session_reset", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
-		PayloadJSON: payloadJSON(map[string]string{"reason": nativeSessionMissingReason(tool), "cost_reset": "1"})})
+		PayloadJSON: payloadJSON(map[string]string{"reason": reason, "cost_reset": "1"})})
 	return err
 }
 
