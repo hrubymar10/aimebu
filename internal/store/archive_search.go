@@ -36,7 +36,7 @@ func (s *Store) ArchiveSearch(ctx context.Context, projectID, userID, query stri
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT m.id,m.room_id,m.body,m.created_at,r.title
 		FROM message m JOIN room r ON r.id=m.room_id
-		WHERE r.project_id=? AND r.lifecycle='closed'
+		WHERE r.project_id=? AND r.lifecycle='closed' AND COALESCE(r.dm_key,'') NOT LIKE '`+bugChatKeyPrefix+`%'
 		  AND (r.kind!='dm' OR EXISTS (
 			SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user'
 			AND own.member_id=? AND own.left_at IS NULL))
@@ -48,6 +48,55 @@ func (s *Store) ArchiveSearch(ctx context.Context, projectID, userID, query stri
 		  AND (`+matchClause+`)
 		ORDER BY m.created_at DESC,m.seq DESC LIMIT ?`,
 		append([]any{projectID, userID, userID, userID}, append(matchArgs, any(limit))...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ArchiveHit{}
+	var messages []Message
+	for rows.Next() {
+		var hit ArchiveHit
+		var body string
+		if err := rows.Scan(&hit.MessageID, &hit.RoomID, &body, &hit.CreatedAt, &hit.RoomName); err != nil {
+			return nil, err
+		}
+		messages = append(messages, Message{RoomID: hit.RoomID, Body: body})
+		out = append(out, hit)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // before the entity rewrite: it queries this database too
+	if err := displayMentions(ctx, s.db, messages); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Snippet = snippetAround(messages[i].Body, query)
+	}
+	return out, nil
+}
+
+// ArchiveSearchBugChats finds message bodies in closed bug-report chats for one person, the archive-search counterpart of the
+// agent-chat list: the person's footing decides (agentChatPeopleSQL, chatRead), which for a bug chat is the instance owner alone. The hits keep
+// the ArchiveHit shape so the server route can serve both searches with one response body; the snippets come back as display text.
+func (s *Store) ArchiveSearchBugChats(ctx context.Context, userID, query string, limit int) ([]ArchiveHit, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > archiveHitLimit {
+		limit = archiveHitLimit
+	}
+	matchClause, matchArgs, err := archiveMatchPattern(ctx, s.db, AgentDMProjectID, query)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT m.id,m.room_id,m.body,m.created_at,r.title
+		FROM message m JOIN room r ON r.id=m.room_id
+		WHERE r.project_id=`+agentDMProjectSQL+` AND r.lifecycle='closed' AND COALESCE(r.dm_key,'') LIKE '`+bugChatKeyPrefix+`%'
+		  AND `+agentChatPeopleSQL("?", chatRead)+`
+		  AND (`+matchClause+`)
+		ORDER BY m.created_at DESC,m.seq DESC LIMIT ?`,
+		append([]any{userID}, append(matchArgs, any(limit))...)...)
 	if err != nil {
 		return nil, err
 	}

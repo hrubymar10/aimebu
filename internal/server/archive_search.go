@@ -3,21 +3,51 @@ package server
 import (
 	"net/http"
 	"strings"
+
+	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
-// archiveSearch finds text in this project's closed rooms for one member,
-// keeping other members' private chats out like the room lists do.
-func (s *Server) archiveSearch(w http.ResponseWriter, r *http.Request) {
-	project := r.PathValue("project")
-	if !s.projectAccess(w, r, project) {
-		return
+// bugChatSearchAccess admits the instance owner to the bug-chat archive search: a bug chat's footing (agentChatPeopleSQL, chatRead) is the
+// owner's alone, so the search must not answer anyone else, and a refusal must not name another project's rooms.
+func (s *Server) bugChatSearchAccess(w http.ResponseWriter, r *http.Request) bool {
+	user := userID(r)
+	owner, err := s.Store.IsInstanceOwner(r.Context(), user)
+	if err != nil {
+		fail(w, err)
+		return false
 	}
+	if !owner {
+		apiError(w, 403, "forbidden", "the bug-chat archive search is the instance owner's")
+		return false
+	}
+	return true
+}
+
+// archiveSearch finds text in this project's closed rooms for one member,
+// keeping other members' private chats out like the room lists do. The
+// query's bug_chats=1 form searches closed bug-report chats instead, whose
+// only searcher is the instance owner (a bug chat belongs to no project, so
+// the project-scoped form never sees one).
+func (s *Server) archiveSearch(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	if query == "" {
 		apiError(w, 400, "invalid_request", "q required")
 		return
 	}
-	hits, err := s.Store.ArchiveSearch(r.Context(), project, userID(r), query, 50)
+	var hits []store.ArchiveHit
+	var err error
+	if r.URL.Query().Get("bug_chats") == "1" {
+		if !s.bugChatSearchAccess(w, r) {
+			return
+		}
+		hits, err = s.Store.ArchiveSearchBugChats(r.Context(), userID(r), query, 50)
+	} else {
+		project := r.PathValue("project")
+		if !s.projectAccess(w, r, project) {
+			return
+		}
+		hits, err = s.Store.ArchiveSearch(r.Context(), project, userID(r), query, 50)
+	}
 	if err != nil {
 		fail(w, err)
 		return
