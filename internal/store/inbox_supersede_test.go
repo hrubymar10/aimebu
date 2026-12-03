@@ -36,7 +36,9 @@ func TestNewRoomMessageSupersedesOnlyItsOpenAsk(t *testing.T) {
 		name, kind, author string
 		otherRoom, closed  bool
 	}{
-		{"person", "user", "usr_answers", false, true},
+		// A person's message never supersedes an explicit ask (TestPersonMessageNeverSupersedesAnAsk covers the kinds);
+		// only the asking agent's own later message does.
+		{"person", "user", "usr_answers", false, false},
 		{"asking agent", "agent", "asker", false, true},
 		{"other agent", "agent", "other agent", false, false},
 		{"system", "system", "system", false, false},
@@ -127,6 +129,59 @@ func TestNewRoomMessageSupersedesOnlyItsOpenAsk(t *testing.T) {
 				if err != nil || len(items) != 0 {
 					t.Fatalf("resolved ask in inbox=%+v err=%v", items, err)
 				}
+			}
+		})
+	}
+}
+
+// A person's message — a threaded reply to the ask's card or a plain message
+// in the room — never supersedes an explicit ask, whatever its kind: the ask
+// keeps its answer controls until it is answered through the ask itself or the
+// asking agent's own later message supersedes it.
+func TestPersonMessageNeverSupersedesAnAsk(t *testing.T) {
+	for _, tc := range []struct{ name, ask string }{
+		{"approval with options", `"kind":"approval","text":"Deploy?","options":["Approve","Reject"]`},
+		{"question with options", `"kind":"question","text":"Which?","options":["A","B"]`},
+		{"free-text question", `"kind":"question","text":"Why?","free_text":true`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := answerFixture(t, false)
+			ctx := context.Background()
+			raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"Asking","ask":{%s}}]}`, f.room.ID, tc.ask)
+			receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+			if err != nil || receipt.Result != "committed" {
+				t.Fatalf("ask receipt=%+v err=%v", receipt, err)
+			}
+			items, err := s.InboxForUser(ctx, "usr_answers")
+			if err != nil || len(items) != 1 {
+				t.Fatalf("open ask=%+v err=%v", items, err)
+			}
+			item := items[0]
+			// A threaded reply to the ask's card (a reply that did not go through the ask's controls).
+			if _, err := s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "user", AuthorID: "usr_answers", Body: "Looks good to me", ReplyTo: item.MessageID}); err != nil {
+				t.Fatal(err)
+			}
+			// A plain message in the room.
+			if _, err := s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "user", AuthorID: "usr_answers", Body: "Any news?"}); err != nil {
+				t.Fatal(err)
+			}
+			if state, rev, by := inboxState(t, s, item.ID); state != "open" || rev != 0 || by != "" {
+				t.Fatalf("person messages left state=%q rev=%d by=%q; want open rev=0", state, rev, by)
+			}
+			kept, err := s.InboxForUser(ctx, "usr_answers")
+			if err != nil || len(kept) != 1 {
+				t.Fatalf("inbox after person messages=%+v err=%v", kept, err)
+			}
+			// The untouched ask still answers through the ask itself.
+			answer := "Approve"
+			if tc.name != "approval with options" {
+				answer = "an answer"
+			}
+			if _, reused, err := s.AnswerInbox(ctx, item.ID, "usr_answers", "through-ask", answer, 0); err != nil || reused {
+				t.Fatalf("answer through the ask: reused=%v err=%v", reused, err)
+			}
+			if state, rev, by := inboxState(t, s, item.ID); state != "resolved" || rev != 1 || by != "usr_answers" {
+				t.Fatalf("answered ask state=%q rev=%d by=%q", state, rev, by)
 			}
 		})
 	}

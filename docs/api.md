@@ -841,16 +841,23 @@ chats. In a private chat its human peer may answer either ordinary kind
 regardless of project role. Boundary admission remains owner-only. A repeated
 idempotency key returns the original message; a changed
 answer with that key returns `conflict`. A stale revision returns `stale_rev`.
-An ordinary agent ask is superseded when a later message from a person or the
-asking agent commits in the same room. System messages and messages in other
-rooms leave it open. Superseding only removes the ask from the Inbox listing
+An explicit ask (one carrying an ask object: an approval, a question with
+options, or a free-text question) is superseded only by the asking agent's
+later message in the same room; a person's message, threaded or plain, never
+supersedes it, so its answer controls stay until the person answers through
+the ask itself. System messages and messages in other rooms leave it open.
+Superseding only removes the ask from the Inbox listing
 and the unseen count: its chat answer controls stay active and look like an
 open ask's, and `POST /api/inbox/{item}/answer` still accepts the answer,
 resolves the item, and reaches the requester as usual. "No longer pending" in
 chat marks a resolved or withdrawn item only. Existing open asks with such a
 later message are superseded once by migration 117.
 A message with `needs_attention`, `proposed_answers` or `open_questions` and no
-`ask` creates its item in any room (the chat shows the card's controls).
+`ask` creates its item in any room (the chat shows the card's controls). An
+attention card keeps the conversation rules: a later message from a person in
+the same room supersedes it only when it replies anywhere in the card's
+thread, or when it is a plain message and the room's only open card of this
+kind.
 `GET /api/inbox` returns it either way, with `inbox_hidden: true` outside the
 project's home room; the Inbox view omits a hidden item and the per-room
 attention counts, the read cursor's attention count and the seen-marking exclude

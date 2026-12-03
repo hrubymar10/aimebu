@@ -13,9 +13,18 @@ const onlyOpenAttentionSQL = `(SELECT COUNT(*) FROM inbox_item o JOIN message om
 const structuredAnswersSQL = `(COALESCE(TRIM(ask.proposed_answers_json),'') NOT IN ('','null','[]','{}')
 	OR COALESCE(TRIM(ask.open_questions_json),'') NOT IN ('','null','[]','{}'))`
 
-// supersedeAsks closes ordinary agent asks when a person, or the agent that
-// asked, writes a later message in the same room. It runs in InsertMessage's
-// transaction so inbox state and message history cannot disagree.
+// supersedeAsks closes ordinary agent asks when the agent that asked writes a
+// later message in the same room. It runs in InsertMessage's transaction so
+// inbox state and message history cannot disagree.
+//
+// An explicit ask (a card carrying an ask object: an approval, a question with
+// options, or a free-text question) waits for its answer through the ask
+// itself — a person picking an option, or answering a free-text question, by
+// the Inbox answer route. No message of a person's supersedes it, threaded or
+// plain: a threaded reply that does not go through the ask leaves the ask and
+// its answer controls in place, so an approval can still be decided after it.
+// Only the asking agent's own later message (its way of saying the ask is
+// moot) supersedes it.
 //
 // A question that carries no structured ask (a message flagged needs_attention
 // or offering proposed answers) is a message in a conversation rather than a
@@ -49,7 +58,7 @@ func (tx *Tx) supersedeAsks(message Message) error {
 		JOIN message ask ON ask.id=i.message_id
 		WHERE i.room_id=:room_id AND i.state='open' AND i.kind IN ('question','approval')
 		AND i.requester_kind='agent' AND ask.seq<:seq
-		AND (ask.ask_json IS NOT NULL AND (:author_kind='user' OR i.requester_id=:author_id)
+		AND (ask.ask_json IS NOT NULL AND :author_kind='agent' AND i.requester_id=:author_id
 			OR ask.ask_json IS NULL AND (
 				:author_kind='user' AND (`+inThreadSQL+` OR :reply_to='' AND NOT `+structuredAnswersSQL+` AND `+onlyOpenAttentionSQL+`)
 				OR :author_kind='agent' AND i.requester_id=:author_id AND (:new_card=1 OR :reply_to<>'' AND :reply_to=ask.id)))
