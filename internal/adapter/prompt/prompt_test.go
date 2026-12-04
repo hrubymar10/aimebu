@@ -75,6 +75,16 @@ func TestNonblockingChoicesGuidanceFitsPrompt(t *testing.T) {
 	}
 }
 
+func TestBlockingAskOptionsGuidanceFitsPrompt(t *testing.T) {
+	got := Build(Deltas{Opening: "O", Attachments: "A", Output: HumanResponse("choices"), Ack: "K", Closing: "C"})
+	if !strings.Contains(got, "A blocking ask with known choices must include 2-8 concrete options; do not leave options empty.") {
+		t.Fatal("blocking ask guidance missing")
+	}
+	if len(got) > 8192 {
+		t.Fatalf("shared prompt grew to %d bytes", len(got))
+	}
+}
+
 func TestOverridesReplaceOnlyTheirSentenceAndFallBack(t *testing.T) {
 	t.Parallel()
 	d := Deltas{Opening: "O", Attachments: "A", Output: "OUT", Ack: "K", Closing: "C"}

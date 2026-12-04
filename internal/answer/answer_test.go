@@ -442,3 +442,12 @@ func TestResponseSchemaExplainsNonblockingChoices(t *testing.T) {
 		t.Fatalf("response schema grew to %d bytes", len(ResponseSchema))
 	}
 }
+
+func TestResponseSchemaExplainsBlockingAskOptions(t *testing.T) {
+	if !strings.Contains(string(ResponseSchema), `"description":"For a blocking ask with known choices, include 2-8 concrete options; do not leave this empty."`) {
+		t.Fatal("blocking ask guidance missing from response schema")
+	}
+	if len(ResponseSchema) > 4096 {
+		t.Fatalf("response schema grew to %d bytes", len(ResponseSchema))
+	}
+}

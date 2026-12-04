@@ -99,6 +99,15 @@ func TestResponseSchemaExplainsNonblockingChoices(t *testing.T) {
 	}
 }
 
+func TestResponseSchemaExplainsBlockingAskOptions(t *testing.T) {
+	if !strings.Contains(string(responseSchema), `"description":"For a blocking ask with known choices, include 2-8 concrete options; do not leave this empty."`) {
+		t.Fatal("blocking ask guidance missing from Codex response schema")
+	}
+	if len(responseSchema) > 4096 {
+		t.Fatalf("response schema grew to %d bytes", len(responseSchema))
+	}
+}
+
 func TestOutputSchemasUseStrictObjectRules(t *testing.T) {
 	for name, schema := range map[string][]byte{"normal": responseSchema, "diagnostic": diagnosticSchema} {
 		t.Run(name, func(t *testing.T) { adaptertest.AssertStrictOutputSchema(t, schema) })
