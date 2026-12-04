@@ -142,7 +142,7 @@ var catalog = []tool{
 	{"memory_update", "Revise one curated record using its current revision.", map[string]any{"type": "object", "properties": map[string]any{
 		"scope": map[string]string{"type": "string"}, "room_id": map[string]string{"type": "string"}, "scope_key": map[string]string{"type": "string"},
 		"id": map[string]string{"type": "string"}, "rev": map[string]string{"type": "integer"}, "body": map[string]string{"type": "string"}}, "required": []string{"scope", "id", "rev", "body"}}},
-	{"memory_remove", "Delete one curated record using its current revision.", map[string]any{"type": "object", "properties": map[string]any{
+	{"memory_remove", "Delete one curated record using its current revision. Answers the removed record itself with its fields flat, active:false and deleted:true.", map[string]any{"type": "object", "properties": map[string]any{
 		"scope": map[string]string{"type": "string"}, "room_id": map[string]string{"type": "string"}, "scope_key": map[string]string{"type": "string"},
 		"id": map[string]string{"type": "string"}, "rev": map[string]string{"type": "integer"}}, "required": []string{"scope", "id", "rev"}}},
 	{"memory_recall", "Search curated project memory, task notes in joined rooms, and messages in joined rooms. Does not advance read state.", map[string]any{"type": "object", "properties": map[string]any{

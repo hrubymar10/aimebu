@@ -670,11 +670,23 @@ func (s *Server) agentToolMemoryRecord(w http.ResponseWriter, r *http.Request) {
 		knowledgeError(w, err)
 		return
 	}
-	// The answer echoes the note: the pre-delete row on a removal, the stored row otherwise.
+	// The answer echoes the note: on a removal the deleted record itself (flat, inactive, marked deleted), the stored row otherwise.
 	if scope == "task" && !s.recordToolRoomReads(w, r, key) {
 		return
 	}
+	if r.Method == http.MethodDelete {
+		item.Active = false
+		writeJSON(w, 200, deletedKnowledgeRecord{KnowledgeRecord: item, Deleted: true})
+		return
+	}
 	writeJSON(w, 200, item)
+}
+
+// deletedKnowledgeRecord is the memory_remove answer: the removed record's own fields, flat, so callers that read
+// the record fields keep working, with active:false and deleted:true instead of the pre-delete live row.
+type deletedKnowledgeRecord struct {
+	store.KnowledgeRecord
+	Deleted bool `json:"deleted"`
 }
 
 func (s *Server) agentToolRecall(w http.ResponseWriter, r *http.Request) {

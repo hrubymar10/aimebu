@@ -189,6 +189,62 @@ func TestKnowledgeAPIAndAgentToolScope(t *testing.T) {
 	resp.Body.Close()
 }
 
+func TestMemoryRemoveResponse(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	f.startMemoryTurn(t, agent)
+	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("enable memory: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	resp = f.toolPost(t, "/api/agent/memory", key, "", map[string]string{"scope": "project", "body": "fact to delete"})
+	if resp.StatusCode != 201 {
+		t.Fatalf("add fact: %d", resp.StatusCode)
+	}
+	var fact store.KnowledgeRecord
+	if err := json.NewDecoder(resp.Body).Decode(&fact); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	req, err := http.NewRequest(http.MethodDelete, f.http.URL+"/api/agent/memory/"+fact.ID+"?scope=project&rev=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("remove fact: %d", resp.StatusCode)
+	}
+	// The answer is the record itself, flat, marked inactive and deleted: no wrapper key, so callers reading the record fields keep working.
+	var answer map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		t.Fatal(err)
+	}
+	if answer["id"] != fact.ID {
+		t.Fatalf("expected the record flat with id %s, got %+v", fact.ID, answer["id"])
+	}
+	if body, _ := answer["body"].(string); body != "fact to delete" {
+		t.Fatalf("expected the record body flat, got %+v", answer["body"])
+	}
+	if active, ok := answer["active"].(bool); !ok || active {
+		t.Fatalf("expected active false, got %+v", answer["active"])
+	}
+	if deleted, ok := answer["deleted"].(bool); !ok || !deleted {
+		t.Fatalf("expected deleted true, got %+v", answer["deleted"])
+	}
+	if _, wrapped := answer["record"]; wrapped {
+		t.Fatalf("expected no record wrapper, got key record in %+v", answer)
+	}
+}
+
 func TestKnowledgeAgentCannotWriteUnjoinedTask(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

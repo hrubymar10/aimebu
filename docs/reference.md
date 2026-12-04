@@ -1391,7 +1391,8 @@ answers an empty list with `project_memory_enabled:false` instead of the `memory
 keep. The shared-notes scope is global for every project, so `memory_list` and `memory_update` default an omitted
 `scope_key` to `global`, while `user_profile` requires the person's `usr_` id and says so when it is missing. A
 project `memory_list` with a `scope_key` naming another project is refused with 403 instead of being answered with
-the caller's own project. An error a tool returns ends, unless its error code is one the agent corrects itself, with this line: "If this looks wrong, or it blocks you and no tool can fix it, it may be an aimebu bug: tell the person in your home room what you called, the result and what you expected.". Its HTTP routes use the agent's key and scope
+the caller's own project. `memory_remove` answers the removed record itself with its fields flat, `active:false` and
+`deleted:true`, not wrapped. An error a tool returns ends, unless its error code is one the agent corrects itself, with this line: "If this looks wrong, or it blocks you and no tool can fix it, it may be an aimebu bug: tell the person in your home room what you called, the result and what you expected.". Its HTTP routes use the agent's key and scope
 reads and mutations to that agent's project; only an active lead, or an
 active coordinator the flow lets manage agents (the dispatcher in the
 leader-dispatcher flow), can manage rooms, schedules or agents. The
