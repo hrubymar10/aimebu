@@ -58,7 +58,7 @@ const (
 
 // HandoffOutcome is the rule for a handoff's outcome, in every adapter's prompt right after its output contract. It belongs to that contract, so it
 // is not an overridable slot: a supervisor that reports supports_handoff_outcome makes the server reject a handoff without one.
-const HandoffOutcome = `Every message with handoff true needs outcome: done when the task is complete and verified, partial when some of it is done and the body names what remains, failed when the task could not be done and the body says why. A handoff without an outcome is rejected; leave outcome null on any other message.`
+const HandoffOutcome = `Every message with handoff true needs outcome: done when the task is complete and verified, partial when some of it is done and the body names what remains, failed when the task could not be done and the body says why. A handoff without an outcome is rejected; leave outcome null on any other message. If a required command failed and the task cannot be completed, report that failure with handoff:true, outcome:"failed", and the cause in the body.`
 
 // HumanResponse is the sentence on answering a human. choices names the
 // proposed-answer count, such as "choices" or "short choices".

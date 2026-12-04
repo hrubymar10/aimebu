@@ -451,3 +451,12 @@ func TestResponseSchemaExplainsBlockingAskOptions(t *testing.T) {
 		t.Fatalf("response schema grew to %d bytes", len(ResponseSchema))
 	}
 }
+
+func TestResponseSchemaExplainsFailedCommandHandoff(t *testing.T) {
+	if !strings.Contains(string(ResponseSchema), `"description":"If a required command fails and prevents completion, hand off with outcome failed and explain the cause in the body."`) {
+		t.Fatal("failed-command handoff guidance missing from response schema")
+	}
+	if len(ResponseSchema) > 4096 {
+		t.Fatalf("response schema grew to %d bytes", len(ResponseSchema))
+	}
+}

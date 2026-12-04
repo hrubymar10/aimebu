@@ -108,6 +108,15 @@ func TestResponseSchemaExplainsBlockingAskOptions(t *testing.T) {
 	}
 }
 
+func TestResponseSchemaExplainsFailedCommandHandoff(t *testing.T) {
+	if !strings.Contains(string(responseSchema), `"description":"If a required command fails and prevents completion, hand off with outcome failed and explain the cause in the body."`) {
+		t.Fatal("failed-command handoff guidance missing from Codex response schema")
+	}
+	if len(responseSchema) > 4096 {
+		t.Fatalf("response schema grew to %d bytes", len(responseSchema))
+	}
+}
+
 func TestOutputSchemasUseStrictObjectRules(t *testing.T) {
 	for name, schema := range map[string][]byte{"normal": responseSchema, "diagnostic": diagnosticSchema} {
 		t.Run(name, func(t *testing.T) { adaptertest.AssertStrictOutputSchema(t, schema) })

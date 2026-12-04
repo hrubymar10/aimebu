@@ -47,7 +47,9 @@ like an absent agent; code, an email-shaped `@`, a package-style name and a
 role key are not mentions. A message with `handoff:true`
 needs `outcome`: `done` (the task is complete and verified), `partial` (some
 of it is done; the body names the rest) or `failed` (the task could not be
-done; the body says why). Every adapter's prompt states this rule right after
+done; the body says why). If a required command fails and prevents completion,
+the agent hands off with `outcome:"failed"` and explains the cause in
+the body. Every adapter's prompt states this rule right after
 its output contract (`prompt.HandoffOutcome`, not an overridable sentence),
 and the Claude and Codex response schemas carry `outcome` as a nullable enum.
 A supervisor with these prompts reports `supports_handoff_outcome` in `hello`,
