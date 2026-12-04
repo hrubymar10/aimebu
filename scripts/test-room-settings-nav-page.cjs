@@ -117,13 +117,23 @@ async function main() {
     assert.deepEqual(await page.$$eval('#project-scope-control .btn-glyph', nodes => nodes.filter(node => { const box = node.getBoundingClientRect(), label = node.querySelector('span:not(.icon-mask)').getBoundingClientRect(); return label.top < box.top || label.bottom > box.bottom; }).map(node => node.dataset.scopeAction)), [], 'no button label spills out of its button');
     // The live agents limit is saved when the person is done with the field, not on every key.
     const liveAgents = async () => (await call(`/api/projects/${project.id}/settings`, 'GET')).body.max_live_agents;
-    const before_ = await liveAgents();
+    const liveBefore = await liveAgents();
     await page.$eval('#project-max-live-agents', el => { el.value = '25'; el.dispatchEvent(new Event('input', { bubbles: true })); });
     await settle();
-    assert.equal(await liveAgents(), before_, 'typing alone saves nothing');
+    assert.equal(await liveAgents(), liveBefore, 'typing alone saves nothing');
     await page.$eval('#project-max-live-agents', el => el.dispatchEvent(new Event('change', { bubbles: true })));
     await settle();
     assert.equal(await liveAgents(), 25, 'the change is saved through the project settings');
+    // Out of range, or refused by the server: the field shows the saved value again, and nothing is saved on a refusal.
+    const field = () => page.$eval('#project-max-live-agents', el => el.value);
+    await page.$eval('#project-max-live-agents', el => { el.value = '500'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+    await settle();
+    assert.deepEqual([await field(), await liveAgents()], ['25', 25], 'an out-of-range value gives way to the saved one');
+    await page.evaluate(() => { const real = window.fetch; window.fetch = (url, options = {}) => (options.method === 'PUT' && /\/settings$/.test(String(url)) ? Promise.resolve(new Response(JSON.stringify({ error: 'refused' }), { status: 409, headers: { 'Content-Type': 'application/json' } })) : real(url, options)); window.__realFetch = real; });
+    await page.$eval('#project-max-live-agents', el => { el.value = '40'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+    await settle();
+    await page.evaluate(() => { window.fetch = window.__realFetch; });
+    assert.deepEqual([await field(), await liveAgents()], ['25', 25], 'a refused save shows the saved value again');
     // The category head scrolls with the settings; it is not a pinned block that the content slides under.
     const headTop = () => page.$eval('#room-info-dialog .settings-cat-host', el => el.getBoundingClientRect().top);
     const top0 = await headTop();
@@ -131,6 +141,8 @@ async function main() {
     await page.$eval('#room-info-dialog .settings-section.active', el => { el.scrollTop = 400; });
     await settle();
     assert.ok(await headTop() < top0 - 100, 'scrolling the category moves its subcategory rows away with the content');
+    // Nothing is pinned between the top bar and the scrolled settings: the point just under the bar is the content, not the subcategory rows.
+    assert.equal(await page.evaluate(() => { const bar = document.querySelector('#room-info-dialog .settings-body-header').getBoundingClientRect(); return !!document.elementFromPoint(bar.left + bar.width / 2, bar.bottom + 10)?.closest('.settings-cat-host'); }), false, 'the subcategory rows do not sit over the scrolled settings');
     await page.$eval('#room-info-dialog .settings-body', el => { el.scrollTop = 0; });
     await page.$eval('#room-info-dialog .settings-section.active', el => { el.scrollTop = 0; });
     await click('#room-info-close');
