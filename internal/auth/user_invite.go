@@ -75,6 +75,16 @@ func (service *Service) RedeemUserInvite(ctx context.Context, token, login, pass
 		return store.UserInvite{}, "", "", store.ErrInvalidTransition
 	}
 	if password != "" {
+		// The invite is checked read-only before the password is hashed: hashing costs hundreds of milliseconds at the
+		// saved policy, and a caller naming a dead token must not collect that work. The refusal is the one the redeem
+		// would give anyway, so nothing is given away; a live invite stays live, and a dead one still counts against the
+		// throttle below.
+		if _, err := service.Store.InspectUserInvite(ctx, hashToken(token), now); err != nil {
+			if errors.Is(err, store.ErrInviteInvalid) {
+				service.PairThrottle.fail(throttleKey, remoteIP, service.Now().UTC())
+			}
+			return store.UserInvite{}, "", "", err
+		}
 		var err error
 		hash, params, err = HashPassword(password, service.Policy)
 		if err != nil {
