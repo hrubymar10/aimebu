@@ -1894,6 +1894,16 @@ compare-and-set on (state, rev) — an answer to an open item matches
   except a card with structured choices in an open room whose agent exists: its
   choices wait for an answer, which is only a reply, so it answers like a
   superseded ask and `GET /api/inbox` keeps listing it for the chat.
+  The author agent may call `withdraw_ask{item_id,reason}` on its own explicit
+  open question or approval after it was resolved elsewhere. The reason is
+  required, trimmed, and at most 500 characters. The agent route
+  `POST /api/agent/inbox/{item}/withdraw` changes `open → withdrawn`, records
+  the author and reason, emits `inbox_item_resolved`, and writes a system notice
+  in the room in one transaction. Other authors and non-ask cards get 403;
+  answered, withdrawn or superseded asks get 409 with their state named.
+  An author withdraw (`withdraw_ask`) is final: it does not use the
+  structured-choices exception, so the item leaves the Inbox listing and the
+  chat's answer controls close with the reason shown.
 - Close vs answer: closing a room withdraws its open question/approval
   items in the close transaction (an answer committed first wins). A
   recovery decision after close is stored as a control/audit decision
