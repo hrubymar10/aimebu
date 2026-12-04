@@ -416,12 +416,20 @@ func (s *Store) SetProjectMember(ctx context.Context, actorID, projectID, target
 		if role != "" && role != "owner" && role != "operator" && role != "viewer" {
 			return ErrInvalidTransition
 		}
-		// An admin works on ordinary people and on their own membership, not on the owner's or a peer admin's.
+		// An admin works on ordinary people and on their own membership, not on the owner's or a peer admin's. A project owner
+		// who is not one manages their project's people, but never a member the account ranks above them (the instance owner,
+		// an admin): the project role would otherwise strip a higher account's membership and reach.
 		if level, err := tx.privilege(actorID); err != nil {
 			return err
-		} else if level == privAdmin && targetID != actorID {
-			if err := tx.mayActOn(actorID, targetID); err != nil {
+		} else if targetID != actorID {
+			if level == privAdmin {
+				if err := tx.mayActOn(actorID, targetID); err != nil {
+					return err
+				}
+			} else if targetLevel, err := tx.privilege(targetID); err != nil {
 				return err
+			} else if targetLevel > level {
+				return ErrForbidden
 			}
 		}
 		var oldRole string

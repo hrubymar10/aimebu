@@ -203,6 +203,85 @@ func TestExistingAccountRedeemsGrantAndResetRevokesSessions(t *testing.T) {
 	resp.Body.Close()
 }
 
+// A project's owner manages their project's people, but not an account the installation ranks above them: the instance
+// owner and the admins. Demoting or removing such a member would let an ordinary account strip a higher account's reach
+// from a project it owns.
+func TestProjectOwnerCannotDemoteHigherAccounts(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	login := func(name string) (*http.Cookie, string) {
+		t.Helper()
+		token := readInvite(t, f.request("POST", "/api/invites", map[string]string{"project_id": f.project.ID, "role": "operator"}, true))
+		resp := userRequest(t, f, nil, "", "POST", "/api/invites/redeem", map[string]string{"token": token, "login": name, "password": "a secure password"})
+		if resp.StatusCode != 201 {
+			t.Fatalf("signup %s=%d", name, resp.StatusCode)
+		}
+		resp.Body.Close()
+		resp = userRequest(t, f, nil, "", "POST", "/api/login", map[string]string{"login": name, "password": "a secure password"})
+		if resp.StatusCode != 200 {
+			t.Fatalf("login %s=%d", name, resp.StatusCode)
+		}
+		var session struct {
+			CSRF string `json:"csrf_token"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&session); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.Cookies()[0], session.CSRF
+	}
+	user := func(login string) store.User {
+		t.Helper()
+		u, err := f.db.UserByLogin(context.Background(), login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	_, _ = login("plain")
+	_, _ = login("rootsafe")
+	root := user("rootsafe")
+	resp := f.request("PUT", "/api/users/"+root.ID+"/admin", map[string]any{"admin": true}, true)
+	if resp.StatusCode != 204 {
+		t.Fatalf("flag admin=%d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	bossCookie, bossCSRF := login("bosssafe")
+	boss := user("bosssafe")
+	resp = f.request("PUT", "/api/projects/"+f.project.ID+"/members/"+boss.ID, map[string]string{"role": "owner"}, true)
+	if resp.StatusCode != 204 {
+		t.Fatalf("promote project owner=%d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	owner := user("owner")
+	for _, change := range []struct {
+		method, path string
+		name         string
+	}{
+		{"PUT", "/api/projects/" + f.project.ID + "/members/" + root.ID, "demote admin"},
+		{"DELETE", "/api/projects/" + f.project.ID + "/members/" + root.ID, "remove admin"},
+		{"PUT", "/api/projects/" + f.project.ID + "/members/" + owner.ID, "demote instance owner"},
+		{"DELETE", "/api/projects/" + f.project.ID + "/members/" + owner.ID, "remove instance owner"},
+	} {
+		var body any
+		if change.method == "PUT" {
+			body = map[string]string{"role": "viewer"}
+		}
+		resp := userRequest(t, f, bossCookie, bossCSRF, change.method, change.path, body)
+		resp.Body.Close()
+		if resp.StatusCode != 403 {
+			t.Fatalf("%s=%d, want 403", change.name, resp.StatusCode)
+		}
+	}
+	plain := user("plain")
+	resp = userRequest(t, f, bossCookie, bossCSRF, "PUT", "/api/projects/"+f.project.ID+"/members/"+plain.ID, map[string]string{"role": "viewer"})
+	resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Fatalf("ordinary member=%d", resp.StatusCode)
+	}
+}
+
 func TestUserInviteExpiryAndLastOwner(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

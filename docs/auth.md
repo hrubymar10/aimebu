@@ -171,7 +171,8 @@ revoked session fails its next HTTP request, and an open event socket closes
 within its 30-second check.
 
 Settings → Server → Users & invites lets a project owner issue a single-use invitation for that
-project, change member roles, or remove members. The first account is the
+project, change member roles, or remove members. A project owner manages the people of their own project, but not a
+member the account ranks above them: the instance owner's and the admins' memberships stay out of their reach. The first account is the
 global owner and can also list all accounts, issue password-reset links, and
 deactivate accounts. An invitation can grant viewer, operator, or owner access;
 the issuer must still be a project owner when it is redeemed. Links expire
@@ -237,7 +238,7 @@ says; taking the flag away ends it at once.
 | create projects, change a project's folder | yes | yes | no | no |
 | set a project's folder on a paired machine | yes | yes | no | no |
 | rename a project | yes | yes | their own project | no |
-| list every account; invites into any project at any role; change anyone's project role | yes | yes (not the owner's or another admin's role) | their own project | no |
+| list every account; invites into any project at any role; change anyone's project role | yes | yes (not the owner's or another admin's role) | their own project, except the owner's and the admins' memberships | no |
 | password-reset link, deactivate | any account but the owner can be deactivated | ordinary accounts only | no | no |
 | appoint or remove admins | yes | no | no | no |
 | macros, message expiry, sounds, curate global memory and read all profiles, global roles/prompts, cleanup and disk report, settings export, the machine list and a harness's launchers (read-only), the usage limits (read-only: no e-mail, host, error text or credential state) | yes | yes | no | no |
