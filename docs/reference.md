@@ -1388,9 +1388,11 @@ agent-tools`, a stdio MCP server with `list_rooms`, `list_agents`,
 other file up to 10 MB to `.aimebu/attachments/<id>/<name>` in the agent's checkout, for Docker agents through
 their supervisor; see [the adapter guide](adapter.md)). `memory_list` of a project while its memory is disabled
 answers an empty list with `project_memory_enabled:false` instead of the `memory_disabled` error, which writes
-keep. The shared-notes scope is global for every project, so `memory_list` and `memory_update` default an omitted
-`scope_key` to `global`, while `user_profile` requires the person's `usr_` id and says so when it is missing. A
-project `memory_list` with a `scope_key` naming another project is refused with 403 instead of being answered with
+keep. The shared-notes scope is global for every project, so `memory_list` defaults an omitted `scope_key` to
+`global`, while `user_profile` requires the person's `usr_` id and says so when it is missing; `memory_update`
+and `memory_remove` keep the base rules, so an omitted `scope_key` there stays an invalid-scope error and a
+project write always means the caller's own project. A project `memory_list` with a `scope_key` naming another
+project is refused with 403 instead of being answered with
 the caller's own project. `memory_remove` answers the removed record itself with its fields flat, `active:false` and
 `deleted:true`, not wrapped. An error a tool returns ends, unless its error code is one the agent corrects itself, with this line: "If this looks wrong, or it blocks you and no tool can fix it, it may be an aimebu bug: tell the person in your home room what you called, the result and what you expected.". Its HTTP routes use the agent's key and scope
 reads and mutations to that agent's project; only an active lead, or an

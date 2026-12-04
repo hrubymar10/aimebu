@@ -245,6 +245,110 @@ func TestMemoryRemoveResponse(t *testing.T) {
 	}
 }
 
+func TestAgentMemoryRecordScopesStayOnBase(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	f.startMemoryTurn(t, agent)
+	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("enable memory: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	resp = f.toolPost(t, "/api/agent/memory", key, "", map[string]string{"scope": "project", "body": "fact for the write routes"})
+	if resp.StatusCode != 201 {
+		t.Fatalf("add fact: %d", resp.StatusCode)
+	}
+	var fact store.KnowledgeRecord
+	if err := json.NewDecoder(resp.Body).Decode(&fact); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	// The write routes keep the base scope rules: a project scope_key is ignored and the caller's own project is acted on.
+	req, err := http.NewRequest(http.MethodPut, f.http.URL+"/api/agent/memory/"+fact.ID+"?scope=project&scope_key=prj_anotherproject", bytes.NewReader([]byte(`{"body":"revised regardless of the scope_key","rev":1}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 for a PUT with a foreign project scope_key, got %d", resp.StatusCode)
+	}
+	var revised store.KnowledgeRecord
+	if err := json.NewDecoder(resp.Body).Decode(&revised); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if revised.Body != "revised regardless of the scope_key" || revised.Rev != 2 || revised.ScopeID != f.project.ID {
+		t.Fatalf("expected the caller's own project record revised, got %+v", revised)
+	}
+
+	req, err = http.NewRequest(http.MethodDelete, f.http.URL+"/api/agent/memory/"+fact.ID+"?scope=project&scope_key=prj_anotherproject&rev=2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 for a DELETE with a foreign project scope_key, got %d", resp.StatusCode)
+	}
+	var removed map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&removed); err != nil {
+		t.Fatal(err)
+	}
+	if removed["id"] != fact.ID || removed["active"] != false || removed["deleted"] != true {
+		t.Fatalf("expected the caller's own project record removed, got %+v", removed)
+	}
+
+	// A profile write without its person's usr_ id keeps the base refusal, wording included.
+	req, err = http.NewRequest(http.MethodPut, f.http.URL+"/api/agent/memory/knw_x?scope=user_profile", bytes.NewReader([]byte(`{"body":"x","rev":1}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failure map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 409 || failure["error"] != "invalid_scope" || failure["message"] != "knowledge scope must be a project or task room" {
+		t.Fatalf("expected the base 409 invalid_scope refusal, got %d %+v", resp.StatusCode, failure)
+	}
+
+	// A shared-notes write without a scope_key keeps the base refusal too; no default applies on a write.
+	req, err = http.NewRequest(http.MethodDelete, f.http.URL+"/api/agent/memory/knw_y?scope=agent_shared_notes&rev=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 409 || failure["error"] != "invalid_scope" || failure["message"] != "knowledge scope must be a project or task room" {
+		t.Fatalf("expected the base 409 invalid_scope refusal, got %d %+v", resp.StatusCode, failure)
+	}
+}
+
 func TestKnowledgeAgentCannotWriteUnjoinedTask(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

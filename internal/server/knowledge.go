@@ -498,15 +498,14 @@ func (s *Server) agentToolMemoryAdd(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, item)
 }
 
+// agentMemoryScope resolves the scope of every agent memory route: list, update and remove. It keeps the base
+// semantics: a project scope always means the caller's own project, and a missing user_profile or shared-notes
+// scope_key is a plain invalid scope.
 func agentMemoryScope(r *http.Request) (string, string, error) {
 	caller := agentToolCaller(r)
 	scope := r.URL.Query().Get("scope")
 	switch scope {
 	case "project":
-		if key := r.URL.Query().Get("scope_key"); key != "" && key != caller.ProjectID {
-			// Refuse instead of quietly answering the caller's own project for a foreign scope_key.
-			return "", "", errForeignProjectScope
-		}
 		return scope, caller.ProjectID, nil
 	case "task":
 		roomID := r.URL.Query().Get("room_id")
@@ -516,14 +515,7 @@ func agentMemoryScope(r *http.Request) (string, string, error) {
 		return scope, roomID, nil
 	case "user_profile", "agent_shared_notes":
 		key := r.URL.Query().Get("scope_key")
-		if scope == "agent_shared_notes" && key == "" {
-			// The shared notes scope is global for every project, so an omitted scope_key is unambiguous.
-			key = "global"
-		}
-		if key == "" {
-			return "", "", errUserProfileScopeKey
-		}
-		if scope == "agent_shared_notes" && key != "global" {
+		if key == "" || scope == "agent_shared_notes" && key != "global" {
 			return "", "", store.ErrInvalidScope
 		}
 		return scope, key, nil
@@ -532,8 +524,32 @@ func agentMemoryScope(r *http.Request) (string, string, error) {
 	}
 }
 
+// agentMemoryListScope layers the list-only rules on agentMemoryScope: a foreign project scope_key is refused
+// instead of quietly answering the caller's own project, an omitted agent_shared_notes scope_key defaults to the
+// global bucket, and a missing user_profile scope_key names itself. The update and remove routes keep base
+// behavior exactly.
+func agentMemoryListScope(r *http.Request) (string, string, error) {
+	caller := agentToolCaller(r)
+	scope := r.URL.Query().Get("scope")
+	if scope == "project" {
+		if key := r.URL.Query().Get("scope_key"); key != "" && key != caller.ProjectID {
+			return "", "", errForeignProjectScope
+		}
+	}
+	if scope == "agent_shared_notes" && r.URL.Query().Get("scope_key") == "" {
+		// The shared notes scope is global for every project, so an omitted scope_key is unambiguous.
+		q := r.URL.Query()
+		q.Set("scope_key", "global")
+		r.URL.RawQuery = q.Encode()
+	}
+	if scope == "user_profile" && r.URL.Query().Get("scope_key") == "" {
+		return "", "", errUserProfileScopeKey
+	}
+	return agentMemoryScope(r)
+}
+
 func (s *Server) agentToolMemoryList(w http.ResponseWriter, r *http.Request) {
-	scope, key, err := agentMemoryScope(r)
+	scope, key, err := agentMemoryListScope(r)
 	if err != nil {
 		knowledgeError(w, err)
 		return
