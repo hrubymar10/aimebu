@@ -14,7 +14,7 @@ export const SECTIONS = [
 
 export const CATEGORIES = [
   { id: 'details', section: 'project', title: 'General', icon: 'folder', blocks: ['#project-details'], description: 'The folder the project\'s agents work in (its name is the room\'s title)' },
-  { id: 'project-agents', section: 'project', title: 'Agents', icon: 'bot', blocks: ['#project-scope-control', '#project-role-defaults', '#project-reviewers', '#project-home-room'],
+  { id: 'project-agents', section: 'project', title: 'Agents', icon: 'bot', blocks: ['#project-scope-control', '#project-role-defaults', '#project-role-prompts', '#project-reviewers', '#project-home-room'],
     description: 'Who may run in the project, the default agents per role and the home room',
     subs: [{ id: 'control', title: 'Control', anchor: 'project-scope-control' }, { id: 'role-defaults', title: 'Role defaults', anchor: 'project-role-defaults' },
       { id: 'reviewers', title: 'Reviewers', anchor: 'project-reviewer-agents' }, { id: 'home-room', title: 'Home room', anchor: 'project-home-lead-only' }] },

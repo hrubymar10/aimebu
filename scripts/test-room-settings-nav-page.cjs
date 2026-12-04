@@ -106,6 +106,35 @@ async function main() {
     await page.keyboard.press('Escape'); await settle();
     assert.deepEqual([(await state()).hash, (await state()).open], [`#${home.id}`, false]);
 
+    // The project's role prompt extensions belong to the Agents category alone; a category shows only its own blocks.
+    await click('#room-info'); await click('#room-info-limits-tab');
+    assert.equal(await shown('#project-role-prompts'), false, 'limits does not show the role prompt extensions');
+    await click('#room-info-details-tab');
+    assert.equal(await shown('#project-role-prompts'), false, 'General does not show the role prompt extensions');
+    await click('#room-info-project-agents-tab');
+    assert.deepEqual([await shown('#project-role-prompts'), await shown('#project-max-live-agents')], [true, true], 'Agents shows the role prompt extensions and the live agents limit');
+    // The pause, stop and resume buttons keep their icon and label inside their box.
+    assert.deepEqual(await page.$$eval('#project-scope-control .btn-glyph', nodes => nodes.filter(node => { const box = node.getBoundingClientRect(), label = node.querySelector('span:not(.icon-mask)').getBoundingClientRect(); return label.top < box.top || label.bottom > box.bottom; }).map(node => node.dataset.scopeAction)), [], 'no button label spills out of its button');
+    // The live agents limit is saved when the person is done with the field, not on every key.
+    const liveAgents = async () => (await call(`/api/projects/${project.id}/settings`, 'GET')).body.max_live_agents;
+    const before_ = await liveAgents();
+    await page.$eval('#project-max-live-agents', el => { el.value = '25'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+    await settle();
+    assert.equal(await liveAgents(), before_, 'typing alone saves nothing');
+    await page.$eval('#project-max-live-agents', el => el.dispatchEvent(new Event('change', { bubbles: true })));
+    await settle();
+    assert.equal(await liveAgents(), 25, 'the change is saved through the project settings');
+    // The category head scrolls with the settings; it is not a pinned block that the content slides under.
+    const headTop = () => page.$eval('#room-info-dialog .settings-cat-host', el => el.getBoundingClientRect().top);
+    const top0 = await headTop();
+    await page.$eval('#room-info-dialog .settings-body', el => { el.scrollTop = 400; });
+    await page.$eval('#room-info-dialog .settings-section.active', el => { el.scrollTop = 400; });
+    await settle();
+    assert.ok(await headTop() < top0 - 100, 'scrolling the category moves its subcategory rows away with the content');
+    await page.$eval('#room-info-dialog .settings-body', el => { el.scrollTop = 0; });
+    await page.$eval('#room-info-dialog .settings-section.active', el => { el.scrollTop = 0; });
+    await click('#room-info-close');
+
     // The project's danger zone is the owner's, and the usage link goes from the room's usage to the project's.
     await click('#room-info'); await click('#room-info-danger-tab');
     assert.deepEqual([await shown('#project-lifecycle'), await shown('#project-archive')], [true, true]);

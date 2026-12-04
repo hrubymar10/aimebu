@@ -82,7 +82,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .scope-control-status, .scope-control-results { color: var(--text-secondary); font-size: var(--font-lg); margin: var(--space-4) 0; overflow-wrap: anywhere; }
 .scope-control-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); }
 .scope-control-actions button:disabled { opacity: .45; cursor: default; }
-.scope-control-actions .btn-glyph { display: inline-grid; place-items: center; min-width: 40px; }
+.scope-control-actions .btn-glyph { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); min-width: 40px; }
 .scope-control-actions .btn-glyph .icon-mask { width: 16px; height: 16px; }
 .usage-limit { border-top: 1px solid var(--border); margin: var(--space-7) 0; padding-top: 14px; }
 .usage-limit h3, .usage-limit h4 { margin: 0 0 var(--space-4); font-size: var(--font-xl); }

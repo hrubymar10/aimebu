@@ -8,6 +8,9 @@ import { UsageLimit } from './usage-limit.js';
 import { RoleDefaults } from './role-defaults.js';
 import { RolePrompts } from './role-prompts.js';
 import { TeamFlowSettings } from './team-flow-settings.js';
+import { lazyComponent } from '../../lazy.js';
+
+const LiveAgents = lazyComponent(() => import('./live-agents.js').then(module => module.LiveAgents), 'live-agents');
 
 function Toggle({ id, label, desc, risk, flag, onChange }) {
   const described = risk ? `${id}-desc ${id}-risk` : `${id}-desc`;
@@ -37,7 +40,8 @@ export function ProjectPage({ store }) {
   const off = key => !allowed || busy === key;
   return html`<${Details} store=${store} />
     <section id="project-scope-control" class="scope-control settings-subsection" aria-labelledby="project-scope-control-title" data-desired=${store.scope.state.value?.desired || ''}>
-      <h3 id="project-scope-control-title">Agents in this project</h3><div class="settings-card"><${ScopeControl} store=${store.scope} /></div></section>
+      <h3 id="project-scope-control-title">Agents in this project</h3><div class="settings-card"><${ScopeControl} store=${store.scope} /></div>
+      <${LiveAgents} store=${store} /></section>
     <section id="project-usage-limit" class="usage-limit settings-subsection" aria-labelledby="project-usage-limit-title"><${UsageLimit} store=${store.limit} /></section>
     <${RoleDefaults} store=${store} />
     <${RolePrompts} store=${store} />
