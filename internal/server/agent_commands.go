@@ -261,14 +261,16 @@ func (s *Server) agentToolCommandLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, response)
 }
 
-// agentToolCommandCancel ends one of the caller's jobs. Its end still arrives as a CommandEnded frame, which wakes the agent with a note.
+// agentToolCommandCancel ends one of the caller's jobs, or any job of the project when the caller is an active lead or dispatcher.
+// Its end still arrives as a CommandEnded frame, which wakes the job's agent with a note; a cancel by another agent also posts a
+// notice in the job's room naming who cancelled it.
 func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
 	if key := r.Header.Get("Idempotency-Key"); key == "" || len(key) > 200 {
 		apiError(w, 400, "invalid_request", "Idempotency-Key required")
 		return
 	}
-	job, ok := s.ownedCommand(w, r, caller)
+	job, ok := s.cancellableCommand(w, r, caller)
 	if !ok {
 		return
 	}
@@ -287,6 +289,7 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 		if conn, err := s.machineForOwner(job.MachineID, job.JournalID); err == nil && conn.supportsCommands {
 			_ = conn.send(protocol.Frame{V: protocol.Version, Type: protocol.CommandCancel, ReqID: newRequestNonce(), JobID: job.ID, AgentID: job.AgentID})
 		}
+		s.noticeCommandCancelledByOther(r.Context(), caller, job)
 		writeJSON(w, 200, cancelled)
 		return
 	}
@@ -303,6 +306,7 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 			fail(w, err)
 			return
 		}
+		s.noticeCommandCancelledByOther(r.Context(), caller, job)
 		writeJSON(w, 200, lost)
 		return
 	}
@@ -315,7 +319,37 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 		fail(w, err)
 		return
 	}
+	s.noticeCommandCancelledByOther(r.Context(), caller, job)
 	writeJSON(w, 200, current)
+}
+
+// cancellableCommand finds the job a cancel may end: the caller's own, or, for an active lead or dispatcher, any job of its project.
+// Any other job answers 404, as an unknown id does.
+func (s *Server) cancellableCommand(w http.ResponseWriter, r *http.Request, caller store.AgentToolIdentity) (store.CommandJob, bool) {
+	job, err := s.Store.CommandJobByAnyAgent(r.Context(), r.PathValue("id"))
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && job.AgentID != caller.ID &&
+		!((caller.IsLead || caller.CanManage) && caller.Desired == "active" && job.ProjectID == caller.ProjectID)) {
+		apiError(w, 404, "not_found", "no such command")
+		return store.CommandJob{}, false
+	}
+	if err != nil {
+		fail(w, err)
+		return store.CommandJob{}, false
+	}
+	return job, true
+}
+
+// noticeCommandCancelledByOther tells the job's room who ended another agent's command, best effort: the job is already cancelled.
+func (s *Server) noticeCommandCancelledByOther(ctx context.Context, caller store.AgentToolIdentity, job store.CommandJob) {
+	if caller.ID == job.AgentID {
+		return
+	}
+	label := job.Label
+	if label == "" {
+		label = job.Cmd
+	}
+	body := fmt.Sprintf("Command %s (job %s) of agent %s was cancelled by %s (%s).", label, job.ID, job.AgentID, caller.Slug, caller.ID)
+	_ = s.Store.PostSystemNotice(ctx, job.RoomID, body)
 }
 
 func (s *Server) ownedCommand(w http.ResponseWriter, r *http.Request, caller store.AgentToolIdentity) (store.CommandJob, bool) {

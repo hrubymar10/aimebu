@@ -93,7 +93,7 @@ var catalog = []tool{
 	{"command_log", "Read a bounded tail of the full log of one of your commands. For a running job, do not poll; end your turn. Its completion will wake you.", map[string]any{"type": "object", "properties": map[string]any{
 		"job_id": map[string]string{"type": "string"}, "lines": map[string]string{"type": "integer"}, "max_bytes": map[string]string{"type": "integer"},
 	}, "required": []string{"job_id"}}},
-	{"cancel_command", "Cancel one of your running commands. Its end still wakes you with a note. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+	{"cancel_command", "Cancel one of your running commands; an active lead or dispatcher may cancel any command of its project (the room is told who did). Its end still wakes the job's agent with a note. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
 		"job_id": map[string]string{"type": "string"}, "request_key": map[string]string{"type": "string"},
 	}, "required": []string{"job_id", "request_key"}}},
 	{"create_room", "Active lead, or the flow's coordinator (the dispatcher). Create a task room in your project. The room is always created directly under the project home room (a parent_id is ignored; the answer's parent_id shows the home room). Set purpose to research for a read-only investigation that ends in a report (it shows with a magnifier and counts as done once the report is delivered), general for a project-wide or coordination room, or omit it for an ordinary task room. Join the room and announce it in the home room. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{

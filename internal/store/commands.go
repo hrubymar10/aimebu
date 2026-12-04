@@ -838,3 +838,19 @@ func (s *Store) RunningCommandsByRoom(ctx context.Context, roomIDs []string) (ma
 	}
 	return out, rows.Err()
 }
+
+// PostSystemNotice adds a system message to a room that wakes nobody (it carries no mention), for a note people and agents read in the
+// room's history. A room that is not open gets none.
+func (s *Store) PostSystemNotice(ctx context.Context, roomID, body string) error {
+	return s.Tx(ctx, func(tx *Tx) error {
+		var lifecycle string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle FROM room WHERE id=?`, roomID).Scan(&lifecycle); err != nil {
+			return err
+		}
+		if lifecycle != "open" {
+			return nil
+		}
+		_, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body})
+		return err
+	})
+}

@@ -1471,7 +1471,7 @@ agent's checkout, while a chat with an agent of another project (a cross-project
 lead-to-lead chat included) is refused (`scope_mismatch`, 403 `forbidden`) with what is wrong and what to do: run the command with a room of the agent's own project (the refusal names the destination: the `room_id` given, or by default the room that woke the turn) — the
 scope is the agent and its checkout, not the room's project, and one project's
 output never lands in another project's room. `list_commands`, `command_log` and
-`cancel_command` list, read and end them; at most two run at a time per agent.
+`cancel_command` list, read and end them; at most two run at a time per agent. An active lead or dispatcher may also cancel any command of its project (a runaway job of a stuck worker would otherwise hold the test lock): the room gets a system notice naming who cancelled it, and the job's own agent is woken by the end as usual. A worker still cancels only its own commands.
 After starting a command, end the turn; its completion wakes the agent. A
 `command_log` read of a running job advises this when repeated without new
 output, and escalates after three unchanged repeats in the same turn.

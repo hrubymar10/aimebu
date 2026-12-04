@@ -851,3 +851,108 @@ func TestCancelOfAJobTheSupervisorDoesNotKnowClosesItAsLost(t *testing.T) {
 		t.Fatalf("the freed slot must take a command: %d %s", call.status, call.body)
 	}
 }
+
+// A lead or dispatcher may cancel any job of its project and the room is told who did; a worker may not cancel another worker's job.
+func TestLeadOrDispatcherCancelsAnotherAgentsCommand(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	owner, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "stuckworker")
+	_, otherKey := f.createToolAgentNamed(t, "role_worker_default", "otherworker")
+	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "thelead")
+	_, dispatcherKey := f.createToolAgentNamed(t, "role_dispatcher_default", "thedispatcher")
+	if _, err := f.exec(`UPDATE project SET team_flow_key='leader-dispatcher' WHERE id=?`, f.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	conn := f.dialCommandMachine(t, nil, nil)
+	cancelBy := func(key, jobID, requestKey string) (int, string) {
+		resp := f.toolPost(t, "/api/agent/commands/"+jobID+"/cancel", key, requestKey, map[string]any{})
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	notices := func(slug string) int {
+		var count int
+		rows, err := f.db.ListMessagesLatest(t.Context(), f.room.ID, 200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range rows {
+			if m.AuthorKind == "system" && strings.Contains(m.Body, "was cancelled by "+slug) {
+				count++
+			}
+		}
+		return count
+	}
+	_, run := f.startCommandCall(t, conn, ownerKey, "stuck-1")
+	if status, body := cancelBy(otherKey, run.JobID, "c-worker"); status != 404 {
+		t.Fatalf("a worker cancelling another worker's job: %d %s", status, body)
+	}
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); job.State == "cancelled" {
+		t.Fatal("the refused cancel ended the job")
+	}
+	if notices("otherworker") != 0 {
+		t.Fatal("a refused cancel posted a notice")
+	}
+	if status, body := cancelBy(leadKey, run.JobID, "c-lead"); status != 200 || !strings.Contains(body, `"state":"cancelled"`) {
+		t.Fatalf("lead cancel: %d %s", status, body)
+	}
+	if notices("thelead") != 1 {
+		t.Fatal("the room notice must name the lead who cancelled")
+	}
+	_, run2 := f.startCommandCall(t, conn, ownerKey, "stuck-2")
+	if status, body := cancelBy(dispatcherKey, run2.JobID, "c-disp"); status != 200 || !strings.Contains(body, `"state":"cancelled"`) {
+		t.Fatalf("dispatcher cancel: %d %s", status, body)
+	}
+	if notices("thedispatcher") != 1 {
+		t.Fatal("the room notice must name the dispatcher who cancelled")
+	}
+	_, run3 := f.startCommandCall(t, conn, ownerKey, "own-1")
+	if status, _ := cancelBy(ownerKey, run3.JobID, "c-own"); status != 200 {
+		t.Fatalf("own cancel %d", status)
+	}
+	if notices("stuckworker") != 0 {
+		t.Fatal("cancelling one's own job posts no notice")
+	}
+	_ = owner
+}
+
+// A lead cancelling a job its supervisor does not know closes it as lost and the room is still told who cancelled it.
+func TestLeadCancelOfAGhostJobPostsTheNotice(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, ownerKey := f.createToolAgentNamed(t, "role_worker_default", "ghostowner")
+	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "ghostlead")
+	conn := f.dialCommandMachine(t, nil, nil)
+	answer, run := f.startCommandCall(t, conn, ownerKey, "ghost-notice")
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != 201 {
+		t.Fatalf("run_command %d %s", call.status, call.body)
+	}
+	status := make(chan int, 1)
+	go func() {
+		resp := f.toolPost(t, "/api/agent/commands/"+run.JobID+"/cancel", leadKey, "ghost-cancel", map[string]any{})
+		resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	frame := readCommandFrame(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.CommandCancel })
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandCancelResult, ReqID: frame.ReqID, JobID: run.JobID,
+		Result: protocol.CommandCancelNotRunning, Message: "no such command is running here"})
+	if got := <-status; got != 200 {
+		t.Fatalf("lead cancel %d", got)
+	}
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); job.State != "lost" {
+		t.Fatalf("job %+v", job)
+	}
+	msgs, err := f.db.ListMessagesLatest(t.Context(), f.room.ID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.AuthorKind == "system" && strings.Contains(m.Body, "was cancelled by ghostlead") {
+			return
+		}
+	}
+	t.Fatal("no notice naming the lead")
+}
