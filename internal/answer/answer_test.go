@@ -139,6 +139,8 @@ func TestChartBlockValidation(t *testing.T) {
 		{"bar", `{"kind":"bar","labels":["Jan","Feb"],"series":[{"name":"Sales","values":[2,-3]}]}`, true},
 		{"line", `{"kind":"line","title":"Trend","x_label":"Month","y_label":"Count","unit":"items","labels":["Jan"],"series":[{"name":"Sales","values":[0]}]}`, true},
 		{"stacked", `{"kind":"stacked_bar","labels":["Jan"],"series":[{"name":"A","values":[2]},{"name":"B","values":[-1]}]}`, true},
+		{"stacked negative series", `{"kind":"stacked_bar","labels":["Jan","Feb"],"series":[{"name":"A","values":[-2,-3]},{"name":"B","values":[-1,4]}]}`, true},
+		{"all zero series", `{"kind":"line","labels":["Jan","Feb"],"series":[{"name":"A","values":[0,0]}]}`, true},
 		{"bad kind", `{"kind":"pie","labels":["Jan"],"series":[{"name":"A","values":[1]}]}`, false},
 		{"bad shape", `{"kind":"bar","labels":["Jan"],"series":[{"name":"A","values":[1,2]}]}`, false},
 		{"bad number", `{"kind":"bar","labels":["Jan"],"series":[{"name":"A","values":["1"]}]}`, false},

@@ -2774,6 +2774,56 @@ async function main() {
       assert.deepEqual(same, [true], 'each leaf equals its root plus fill');
       await page.close();
     }
+    // Chart plans draw all three kinds and leave malformed data visible.
+    {
+      const page = await mount();
+      await page.evaluate(async () => {
+        const { renderVisualPlan } = await import('/js/visual-plan.js');
+        const blocks = [
+          { type: 'chart', data: { kind: 'bar', labels: ['Jan', 'Feb'], series: [{ name: 'A', values: [2, -3] }] } },
+          { type: 'chart', data: { kind: 'line', labels: ['Jan', 'Feb'], series: [{ name: 'A', values: [0, 4] }, { name: 'A', values: [1, 2] }] } },
+          { type: 'chart', data: { kind: 'stacked_bar', labels: ['Jan'], series: [{ name: 'A', values: [2] }, { name: 'B', values: [-1] }] } },
+          { type: 'chart', data: { kind: 'bar', labels: ['Jan', 'Feb'], series: [{ name: 'Zeros', values: [0, 0] }] } },
+          { type: 'chart', data: { kind: 'bar', labels: ['Jan'], series: [{ name: 'A', values: [1, 2] }] } },
+          { type: 'chart', data: { kind: 'line', labels: Array(201).fill('x'), series: [{ name: 'A', values: Array(201).fill(1) }] } },
+        ];
+        document.body.append(renderVisualPlan({ visual_plan: blocks }));
+      });
+      await page.waitForSelector('.visual-plan-chart svg');
+      const charts = await page.evaluate(() => ({
+        kinds: [...document.querySelectorAll('.visual-plan-chart')].map(node => node.dataset.kind),
+        titles: document.querySelectorAll('.visual-plan-chart svg > title').length,
+        raw: document.querySelectorAll('.visual-plan-raw-fallback').length,
+        marks: document.querySelectorAll('.visual-plan-chart [tabindex="0"]').length,
+      }));
+      assert.deepEqual(charts.kinds, ['bar', 'line', 'stacked_bar', 'bar']);
+      assert.equal(charts.titles, 4);
+      assert.equal(charts.raw, 2);
+      assert.equal(charts.marks, 10);
+      assert.deepEqual(await page.$$eval('.visual-plan-chart[data-kind="line"] .visual-plan-chart-legend span', nodes => nodes.map(node => node.textContent)), ['A (1)', 'A (2)']);
+      const positions = await page.evaluate(() => {
+        const svg = document.querySelector('.visual-plan-chart[data-kind="stacked_bar"] svg');
+        const zero = Number(svg.querySelectorAll('.visual-plan-chart-axis')[1].getAttribute('y1'));
+        const bars = [...svg.querySelectorAll('rect')].map(bar => ({ y: Number(bar.getAttribute('y')), h: Number(bar.getAttribute('height')) }));
+        return { zero, bars };
+      });
+      assert.equal(positions.bars.length, 2);
+      assert.ok(positions.bars[0].y + positions.bars[0].h <= positions.zero + 1, 'positive stack ends at zero');
+      assert.ok(positions.bars[1].y >= positions.zero - 1, 'negative stack starts at zero');
+      const zeroBars = await page.evaluate(() => [...document.querySelectorAll('.visual-plan-chart[data-kind="bar"]')][1].querySelectorAll('rect').length);
+      assert.equal(zeroBars, 2, 'an all-zero series still draws visible marks');
+      const palette = await page.evaluate(() => {
+        const mark = document.querySelector('.visual-plan-chart-mark');
+        return ['light', 'dark', 'high-contrast-dark', 'high-contrast-light'].map(theme => {
+          document.documentElement.dataset.theme = theme;
+          return getComputedStyle(mark).fill;
+        });
+      });
+      assert.equal(new Set(palette).size, 4, 'chart colours follow all four theme palettes');
+      assert.equal(await page.evaluate(() => { const mark = document.querySelector('.visual-plan-chart [tabindex="0"]'); mark.focus(); return document.activeElement === mark; }), true, 'a chart mark accepts keyboard focus');
+      assert.match(await page.$eval('.visual-plan-chart-tooltip', node => node.textContent), /2/);
+      await page.close();
+    }
     // a pick of several files stops once the room has changed
     {
       const page = await mount();

@@ -962,6 +962,20 @@
   padding: var(--space-4);
 }
 
+.visual-plan-chart { position: relative; margin: 0; color: var(--text-primary); }
+.visual-plan-chart figcaption { margin-bottom: var(--space-3); font-weight: 600; }
+.visual-plan-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.visual-plan-chart-grid { stroke: var(--border); stroke-width: 1; }
+.visual-plan-chart-axis { stroke: var(--text-secondary); stroke-width: 1.5; }
+.visual-plan-chart svg text { fill: var(--text-secondary); font-size: 11px; }
+.visual-plan-chart svg .visual-plan-chart-axis-label { fill: var(--text-primary); font-size: 12px; }
+.visual-plan-chart-mark { cursor: crosshair; }
+.visual-plan-chart-mark:focus-visible { outline: 3px solid var(--text-primary); outline-offset: 3px; }
+.visual-plan-chart-legend { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-7); margin-top: var(--space-3); font-size: 12px; }
+.visual-plan-chart-legend span { display: inline-flex; align-items: center; gap: var(--space-2); }
+.visual-plan-chart-legend i { width: 12px; height: 12px; border: 1px solid var(--text-primary); border-radius: 2px; }
+.visual-plan-chart-tooltip { position: absolute; z-index: 1; transform: translate(-50%, -110%); max-width: min(280px, 85%); padding: var(--space-3) var(--space-4); border: 1px solid var(--text-primary); border-radius: var(--radius); background: var(--bg-secondary); color: var(--text-primary); box-shadow: 0 2px 8px var(--overlay-shadow); font-size: 12px; overflow-wrap: anywhere; pointer-events: none; }
+
 .visual-plan-render-error {
   display: block;
   margin-bottom: var(--space-3);

@@ -1,14 +1,15 @@
-import { html, render, createContext, useContext, useLayoutEffect, useRef, useState } from './ui.js';
+import { html, render, createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from './ui.js';
 import { renderMarkdown } from './markdown.js';
 import { renderDiff } from './code-highlight.js';
 import { queueMermaid } from './mermaid-island.js';
+import { reportChunkFailure } from './lazy.js';
 
 // A message's visual plan: its blocks (markdown, file tree, data model, endpoint, annotated code, diff, checklist, questions, diagram, canvas, prototype) and
 // the collapsed full plan. Every block is a Preact component. Three things are not Preact's and stay islands, each a node a component renders empty or as a
 // placeholder and a layout effect fills once: markdown (markdown.js builds DOM), a diff (code-highlight.js) and a diagram (mermaid-island.js).
 export { queueMermaid };
 
-const kinds = new Set(['markdown', 'file-tree', 'data-model', 'api-endpoint', 'annotated-code', 'diff', 'checklist', 'question-form', 'diagram', 'canvas', 'prototype']);
+const kinds = new Set(['markdown', 'file-tree', 'data-model', 'api-endpoint', 'annotated-code', 'diff', 'checklist', 'question-form', 'diagram', 'canvas', 'prototype', 'chart']);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const display = value => typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? String(value);
 const Code = ({ value, className = 'visual-plan-code-block' }) => html`<pre class=${className}><code>${display(value)}</code></pre>`;
@@ -18,6 +19,18 @@ const Fallback = ({ value }) => html`<${Code} value=${value} className="visual-p
 // A block whose markdown cannot be drawn shows its raw text block instead of its body (renderBlock's catch in the version before this one): the block gives
 // its Markdown hosts `onFail`, which swaps its whole body.
 const BlockFail = createContext(null);
+let chartModule = null, chartLoading = null;
+function ChartLazy({ data, block }) {
+  const [loaded, setLoaded] = useState(chartModule);
+  useEffect(() => {
+    let active = true;
+    chartLoading ||= import('./chart.js').then(module => { chartModule = module; return module; }, error => { chartLoading = null; reportChunkFailure(error, 'chart'); return null; });
+    chartLoading.then(module => { if (active) setLoaded(module || false); });
+    return () => { active = false; };
+  }, []);
+  if (loaded === false || loaded && !loaded.validChartData(data)) return html`<${Fallback} value=${block} />`;
+  return loaded ? html`<${loaded.Chart} data=${data} />` : html`<span class="visual-plan-chart-loading">Loading chart…</span>`;
+}
 // The failure is kept with the source it happened to, so a new source is tried again.
 function Markdown({ source, className, rawOnFail }) {
   const host = useRef(null), onFail = useContext(BlockFail), [failedFor, setFailedFor] = useState(null);
@@ -58,6 +71,7 @@ function treeEntry(entry, depth = 0) {
 }
 function wellFormedData(type, data) {
   switch (type) {
+    case 'chart': return true; // Full bounded validation lives in the lazy chart chunk.
     case 'markdown': return typeof (data.markdown ?? data.text) === 'string';
     case 'diff': return typeof (data.diff ?? data.text) === 'string';
     case 'diagram': return typeof (data.mermaid ?? data.source ?? data.text) === 'string';
@@ -174,6 +188,7 @@ function blockBody(block) {
   if (!data || !kinds.has(block.type) || !wellFormedData(block.type, data)) return html`<${Fallback} value=${block} />`;
   let rendered = null;
   switch (block.type) {
+    case 'chart': rendered = html`<${ChartLazy} data=${data} block=${block} />`; break;
     case 'markdown': if (usable(data, 'markdown', 'text')) rendered = html`<${Markdown} source=${data.markdown || data.text} />`; break;
     case 'file-tree': rendered = fileTree(data); break;
     case 'data-model': rendered = model(data); break;
