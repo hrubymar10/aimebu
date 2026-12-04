@@ -521,7 +521,8 @@ Content
   attach a `source_message_id` only from a joined room in their project whose
   room memory setting is not off.
 - **global_memory**(id, scope[user_profile|agent_shared_notes], scope_key,
-  body, approved_body?, pending_action[none|add|update|remove], rev,
+  body, approved_body?, pending_action[none|add|update|remove],
+  proposal_room_id?, rev,
   author_kind[user|agent], author_id, source_message_id?,
   active[0|1], created_at, updated_at) — profiles key by v2 user ID and shared notes use the fixed
   `global` key. Only the installation owner or an admin can curate global records as a
@@ -534,8 +535,11 @@ Content
   approved text. A pending update or remove keeps `active=1` and delivers
   `approved_body` until approval. Approval promotes the proposal or removes
   the row; rejection restores `body` from `approved_body` and keeps it active,
-  or removes a rejected add. An agent edits or removes only the profile notes
-  or shared notes it wrote, never the owner's or another agent's, and
+  or removes a rejected add. `proposal_room_id` records the calling room of
+  the waiting change and clears when the proposal is decided; the review read
+  returns its id and title only to a reader who may see that room. An agent edits
+  or removes only the profile notes or shared notes it wrote, never the
+  owner's or another agent's, and
   approving a note keeps its author. Active shared notes
   are visible to all project members. A person reads active profiles only for
   people with whom they share a current project; the owner and admins can read
