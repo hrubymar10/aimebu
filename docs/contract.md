@@ -521,18 +521,22 @@ Content
   attach a `source_message_id` only from a joined room in their project whose
   room memory setting is not off.
 - **global_memory**(id, scope[user_profile|agent_shared_notes], scope_key,
-  body, rev, author_kind[user|agent], author_id, source_message_id?,
+  body, approved_body?, pending_action[none|add|update|remove], rev,
+  author_kind[user|agent], author_id, source_message_id?,
   active[0|1], created_at, updated_at) — profiles key by v2 user ID and shared notes use the fixed
   `global` key. Only the installation owner or an admin can curate global records as a
   human, even while project memory is disabled. An agent in a memory-enabled
   project can create or edit the profile of a person who is an active member of
   that project (any other person's profile is refused, 403), and its context
   carries the profiles of that project's members and no others. What an agent
-  adds to profile notes or shared notes, or changes in one, is created or set `active=0`: it
-  waits until the owner or an admin switches it on (the same toggle as
-  "Deactivate"). An agent edits or deletes only the profile notes or shared notes it wrote
-  (waiting for approval or approved; an edit sends an approved one back to waiting), never the owner's or another
-  agent's, and approving a note keeps its author. Active shared notes
+  adds to profile notes or shared notes, or changes or removes in one, waits
+  for the owner or an admin to decide. A pending add has `active=0` and no
+  approved text. A pending update or remove keeps `active=1` and delivers
+  `approved_body` until approval. Approval promotes the proposal or removes
+  the row; rejection restores `body` from `approved_body` and keeps it active,
+  or removes a rejected add. An agent edits or removes only the profile notes
+  or shared notes it wrote, never the owner's or another agent's, and
+  approving a note keeps its author. Active shared notes
   are visible to all project members. A person reads active profiles only for
   people with whom they share a current project; the owner and admins can read
   every profile. Shared notes enter agent context and recall in every
@@ -540,14 +544,28 @@ Content
   knowledge the notes are for, now behind that approval. Imported records are
   ordinary and active on arrival; the owner's or an admin's own notes are active at
   once. `active=0` is the owner's or an admin's explicit "Deactivate", or an
-  agent's pending note (the memory viewer says "Waiting for approval" for the latter and "Inactive" for the former). The per-scope caps are 2048 bytes
-  for one profile and 4096 bytes for shared notes; each body is at most 2000 Unicode characters. Notes waiting for approval do not count against the
-  applicable scope cap (an agent could otherwise fill it with notes nobody has read); each agent's waiting notes have a cap of their own: 4096 bytes for shared notes and 2048 bytes for a profile, and
-  approving a note counts it, refused with the limit error when it no longer fits. A waiting note has an open inbox item (kind `approval`, system requester `note:<id>`, in the agent's project's home room) for the owner and the admins who own that project; approving or declining it from the inbox, or changing the note anywhere else (an edit replaces the card, a delete or the writer taking it back withdraws it), closes it. `memory_recall` returns profiles of the agent's project's active members only.
+  agent's pending add (the memory viewer says "Waiting for approval" for the latter and "Inactive" for the former). The per-scope caps are 2048 bytes
+  for one profile and 4096 bytes for shared notes; each body is at most 2000
+  Unicode characters. An accepted note's bytes count against the scope cap
+  while an update or remove waits. Proposed bytes count against a separate
+  per-agent pending budget of 2048 profile bytes or 4096 shared-note bytes;
+  pending adds do not count against the active cap. Approving a proposal that
+  exceeds the active cap is refused with a limit error. A waiting note has an
+  open inbox item (kind `approval`, system requester `note:<id>`, in the
+  agent's project's home room) for the owner and the admins who own that
+  project. A later edit replaces the card; taking back a pending add withdraws
+  it. A decision closes it. `memory_recall` returns profiles of the agent's
+  project's active members only.
   Agents can list active global records, and revise and remove those they may
   touch (profile notes or shared notes they wrote, provided the profile's person
   belongs to their project), with revision
   checks. Agent-tool stale revisions return the current record.
+  A review read for profile or shared notes returns the approved text,
+  proposed text, action, author, calling room, and source message to an
+  authorized approver. Its Inbox card
+  shows Review and Reject, while approval happens only inside the review
+  modal. The same modal opens from Settings and from the calling-room event.
+  An optional rejection reason is delivered to the authoring agent.
 - **task_note**(id, room_id, body, rev, author_kind[user|agent], author_id,
   created_at, updated_at) — curated notes attached to a task room; separate
   from delivery `note` and `turn_note`
