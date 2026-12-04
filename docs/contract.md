@@ -1026,7 +1026,8 @@ Execution
   wakes); `lost` is one whose end a supervisor restart could not learn, or whose
   supervisor answered a cancel that it runs no such command;
   `cancelled_unconfirmed` is a cancel in a container that could not be
-  confirmed gone.
+  confirmed gone. A running job that its supervisor's latest `command_report`
+  (§4.1) does not list also ends `lost`, with an unknown exit.
 - **outbox**(id, turn_id, answer_rev, idx, agent_id, room_id, body,
   visual_plan_json?, appendix_pages_json?,
   reply_to?, thread_root?, ask_json?, needs_attention,
@@ -2185,7 +2186,7 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
   supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_launchers?, supports_providers?, supports_detect?,
-  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_container_commands?, supports_warm?, supports_turn_interrupt?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
+  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
   digest?}]}], command_open?[{job_id, agent_id, generation, pid, pid_start?,
@@ -2537,6 +2538,21 @@ CLI takes that same lock before opening the database to snapshot it.
   `command_log_result{v,req_id,log_path,log?,log_truncated?,result,
   message?}` — a bounded tail of one job's log (default 64 KiB, never more
   than 1 MiB), cut at a line start and redacted.
+- M→S `command_report{v,command_open?[{job_id,agent_id,generation,pid,
+  pid_start?,log_path,started_at}],command_exits?[{job_id,agent_id,
+  generation}]}` — every 60 s, sent only when the hello advertised
+  `supports_command_report`; a frame from a supervisor that did not is ignored.
+  It lists the commands the supervisor runs and the ids of the ends it still
+  owes (not yet acknowledged). The server keeps the latest report per
+  connection. Every 10 s it closes as `lost` (exit unknown; the agent is woken
+  and its slot freed) each job of that supervisor instance it holds as
+  `running` that was created more than two minutes before the report arrived
+  and is not in the report, when the report is at most three minutes old. A
+  report speaks only for the jobs of the instance (journal) that sent it: a job
+  of another instance of the machine, or one no instance owns, is left alone.
+  A supervisor that never sends the report is never swept, and a
+  `command_ended` arriving later for a job closed this way is acknowledged and
+  changes nothing.
 - M⇄S `ping/pong` every 15 s → `machine.last_seen`; offline after 60 s.
 - S→M `spawn{v, req_id, agent_id, generation, desired_rev,
   agent:{id, tool, variant, launcher_id?, model, provider}, agent_key,
