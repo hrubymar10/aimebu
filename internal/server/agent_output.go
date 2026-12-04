@@ -108,6 +108,7 @@ func (s *Server) agentOutput(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 502, "output_unavailable", "the machine could not read the agent's output")
 		return
 	}
+	page.Text = redactOutput(page.Text)
 	withheld := 0
 	if stream == agentlog.StreamConversation {
 		// The log is one per agent, whichever room a turn served, and this route checks only the room it was asked through. A turn that

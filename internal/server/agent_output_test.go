@@ -130,6 +130,25 @@ func TestAgentOutputIsReadFromTheMachineForTheOwner(t *testing.T) {
 	}
 }
 
+func TestAgentOutputRedactsMachineTextBeforeReturningIt(t *testing.T) {
+	o := newOutputFixture(t)
+	secret := "aak_0123456789abcdef"
+	o.conversationTurn(t, "trn_redact", o.room.ID)
+	o.mu.Lock()
+	o.answer = func(request protocol.Frame) protocol.Frame {
+		page, _ := json.Marshal(agentlog.Page{Text: "2026-10-22T12:00:00Z turn_start turn trn_redact gen 0 normal claude/native test\n" +
+			"2026-10-22T12:00:01Z assistant first " + secret + " last\n", Turn: "trn_redact"})
+		return protocol.Frame{V: protocol.Version, Type: protocol.AgentLogResult, ReqID: request.ReqID, AgentID: request.AgentID, Details: page}
+	}
+	o.mu.Unlock()
+	for _, stream := range []string{"stderr", "conversation"} {
+		status, body, _ := o.get(t, o.path(o.agent.ID)+"?stream="+stream)
+		if status != 200 || strings.Contains(fmt.Sprint(body["text"]), secret) || !strings.Contains(fmt.Sprint(body["text"]), "[redacted]") {
+			t.Fatalf("%s read: %d %+v", stream, status, body)
+		}
+	}
+}
+
 // Only a project's owner or an admin may read it: it can hold whatever the agent's tools printed.
 func TestAgentOutputIsForOwnersAndAdminsOnly(t *testing.T) {
 	o := newOutputFixture(t)
