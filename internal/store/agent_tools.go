@@ -225,6 +225,7 @@ type AgentToolIdentity struct {
 	CanSpawn  bool
 	CanManage bool
 	Desired   string
+	Running   bool
 }
 
 type ProjectAgent struct {
@@ -487,11 +488,13 @@ func (s *Store) AgentToolIdentityByKeyHash(ctx context.Context, hash string) (Ag
 	}
 	var identity AgentToolIdentity
 	var roleKey, flowKey string
-	err := s.db.QueryRowContext(ctx, `SELECT a.id,a.slug,a.project_id,a.tool,a.provider,r.cap_is_lead,r.cap_can_spawn,a.desired,r.role_key,p.team_flow_key
+	err := s.db.QueryRowContext(ctx, `SELECT a.id,a.slug,a.project_id,a.tool,a.provider,r.cap_is_lead,r.cap_can_spawn,a.desired,
+		(a.observed IN ('in_turn','interrupting') OR EXISTS(SELECT 1 FROM turn t WHERE t.agent_id=a.id AND t.exec IN ('pending','running'))),
+		r.role_key,p.team_flow_key
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id
 		JOIN machine m ON m.id=a.machine_id AND m.approved=1 AND m.revoked_at IS NULL
 		WHERE a.key_hash=? AND a.revoked_at IS NULL AND p.archived_at IS NULL`, hash).
-		Scan(&identity.ID, &identity.Slug, &identity.ProjectID, &identity.Tool, &identity.Provider, &identity.IsLead, &identity.CanSpawn, &identity.Desired, &roleKey, &flowKey)
+		Scan(&identity.ID, &identity.Slug, &identity.ProjectID, &identity.Tool, &identity.Provider, &identity.IsLead, &identity.CanSpawn, &identity.Desired, &identity.Running, &roleKey, &flowKey)
 	identity.CanManage = flowManages(flowKey, roleKey, identity.IsLead, identity.CanSpawn)
 	return identity, err
 }

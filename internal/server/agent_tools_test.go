@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -1089,6 +1090,107 @@ func TestNotAcceptingAgentToolWritesRefusedAtScopeGuard(t *testing.T) {
 		if resp.StatusCode != http.StatusForbidden || body["error"] != "forbidden" || body["message"] != "agent is not accepting toolbox writes" {
 			t.Fatalf("%s %s: status=%d body=%v", tc.method, tc.path, resp.StatusCode, body)
 		}
+	}
+}
+
+func TestPausedRunningAgentCanFinishToolWrites(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	enable := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	if enable.StatusCode != http.StatusOK {
+		t.Fatalf("enable memory status=%d", enable.StatusCode)
+	}
+	enable.Body.Close()
+	conn := f.dialCommandMachine(t, nil, nil)
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,0,'fresh_with_history',?)`,
+			"ses_paused_write", agent.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at)
+			VALUES ('trn_paused_write',?, 'ses_paused_write',0,?,1,'normal','running',?)`,
+			agent.ID, f.room.ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE agent SET desired='not_accepting',observed='in_turn' WHERE id=?`, agent.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	firstMemory := f.toolPost(t, "/api/agent/memory", key, "paused-running-first-memory", map[string]string{"scope": "project", "body": "paused turn can write"})
+	firstBody, _ := io.ReadAll(firstMemory.Body)
+	firstMemory.Body.Close()
+	if firstMemory.StatusCode != http.StatusCreated {
+		t.Fatalf("paused running memory status=%d body=%s", firstMemory.StatusCode, firstBody)
+	}
+
+	answer, run := f.startCommandCall(t, conn, key, "paused-running-command")
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != http.StatusCreated {
+		t.Fatalf("paused running command status=%d body=%s", call.status, call.body)
+	}
+	writeCommandFrame(t, conn, commandEndedFrame(run, 0, 0))
+	waitCommandAck(t, conn, run.JobID)
+
+	var upload bytes.Buffer
+	form := multipart.NewWriter(&upload)
+	file, err := form.CreateFormFile("file", "paused.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte("turn output")); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	uploadReq, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/agent/rooms/"+f.room.ID+"/attachments", &upload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadReq.Header.Set("Authorization", "Bearer "+key)
+	uploadReq.Header.Set("Content-Type", form.FormDataContentType())
+	uploadResp, err := http.DefaultClient.Do(uploadReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadBody, _ := io.ReadAll(uploadResp.Body)
+	uploadResp.Body.Close()
+	if uploadResp.StatusCode != http.StatusCreated {
+		t.Fatalf("paused running attachment status=%d body=%s", uploadResp.StatusCode, uploadBody)
+	}
+
+	memory := func(body string) (int, string) {
+		t.Helper()
+		resp := f.toolPost(t, "/api/agent/memory", key, "memory-"+body, map[string]string{"scope": "project", "body": body})
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode, string(raw)
+	}
+	if status, body := memory("paused running"); status != http.StatusCreated {
+		t.Fatalf("paused running memory status=%d body=%s", status, body)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE turn SET exec='exited',settle='settled' WHERE id='trn_paused_write'`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE agent SET observed='idle' WHERE id=?`, agent.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := memory("paused idle"); status != http.StatusForbidden {
+		t.Fatalf("paused idle memory status=%d body=%s", status, body)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET desired='stopped',observed='stopped' WHERE id=?`, agent.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := memory("stopped"); status != http.StatusForbidden {
+		t.Fatalf("stopped memory status=%d body=%s", status, body)
 	}
 }
 

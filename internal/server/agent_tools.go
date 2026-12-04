@@ -58,7 +58,7 @@ func (s *Server) requireAgentToolScope(next http.Handler, refuseScoped bool) htt
 			apiError(w, http.StatusForbidden, "forbidden", "stopped agent cannot use toolbox")
 			return
 		}
-		if refuseScoped && r.Method != http.MethodGet && caller.Desired != "active" {
+		if refuseScoped && r.Method != http.MethodGet && caller.Desired == "not_accepting" && !caller.Running {
 			apiError(w, http.StatusForbidden, "forbidden", "agent is not accepting toolbox writes")
 			return
 		}

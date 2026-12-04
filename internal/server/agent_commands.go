@@ -56,8 +56,8 @@ func (s *Server) agentToolCommandRun(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if agent.Desired != "active" {
-		apiError(w, 403, "forbidden", "only an active agent may start commands")
+	if agent.Desired == "stopped" || agent.Desired == "not_accepting" && !caller.Running {
+		apiError(w, 403, "forbidden", "only an active agent or a draining turn may start commands")
 		return
 	}
 	roomID := req.RoomID
