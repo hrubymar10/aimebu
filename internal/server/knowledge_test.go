@@ -87,6 +87,31 @@ func TestAgentMemoryScopeKey(t *testing.T) {
 	}
 }
 
+func TestAgentMemoryListForeignProject(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_worker_default")
+	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("enable memory: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// A scope_key naming another project must never be answered with the caller's own project.
+	resp = f.toolRequest(t, "/api/agent/memory?scope=project&scope_key=prj_otherproject", key)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for a foreign project scope_key, got %d", resp.StatusCode)
+	}
+	var failure map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if failure["error"] != "forbidden" {
+		t.Fatalf("expected forbidden, got %+v", failure)
+	}
+}
+
 func TestKnowledgeAPIAndAgentToolScope(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

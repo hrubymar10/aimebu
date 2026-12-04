@@ -13,6 +13,7 @@ import (
 
 // errUserProfileScopeKey refines store.ErrInvalidScope for the agent memory routes: only knowledgeError turns it into a message that says what the caller is missing.
 var errUserProfileScopeKey = errors.New("user_profile requires the person's usr_ id as scope_key")
+var errForeignProjectScope = errors.New("a project memory scope_key names another project")
 
 func knowledgeError(w http.ResponseWriter, err error) {
 	switch {
@@ -42,6 +43,8 @@ func knowledgeError(w http.ResponseWriter, err error) {
 		apiError(w, 404, "not_found", "memory record no longer exists")
 	case errors.Is(err, errUserProfileScopeKey):
 		apiError(w, 409, "invalid_scope", "user_profile requires the person's usr_ id as scope_key")
+	case errors.Is(err, errForeignProjectScope):
+		apiError(w, 403, "forbidden", "a project memory read names only the caller's own project")
 	case errors.Is(err, store.ErrInvalidScope):
 		apiError(w, 409, "invalid_scope", "knowledge scope must be a project or task room")
 	case errors.Is(err, store.ErrInvalidTransition):
@@ -500,6 +503,10 @@ func agentMemoryScope(r *http.Request) (string, string, error) {
 	scope := r.URL.Query().Get("scope")
 	switch scope {
 	case "project":
+		if key := r.URL.Query().Get("scope_key"); key != "" && key != caller.ProjectID {
+			// Refuse instead of quietly answering the caller's own project for a foreign scope_key.
+			return "", "", errForeignProjectScope
+		}
 		return scope, caller.ProjectID, nil
 	case "task":
 		roomID := r.URL.Query().Get("room_id")
