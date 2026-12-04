@@ -1062,6 +1062,16 @@ Inbox, usage, events, settings
   kind[question|approval|recovery|delivery_failed|usage_info|usage_limit|pool_change],
   options_json?, state[open|resolved|withdrawn|superseded], rev, answer_message_id?,
   resolved_by?, resolved_at?, created_at, lead_due_at?, recovery_lead_id?) — `assignee` returns in slice 4.
+  A provider usage-limit exit holds the agent's new turns and leaves the failed
+  turn's notes queued. It creates no recovery item while the limit holds. The
+  owner sees one open `usage_info` notice per machine, tool, account and limit
+  window; it names the account, reset time when known, and number of waiting
+  agents. The notice updates as agents join or leave and resolves when none
+  remain. Retry now and Abandon remain available by hand. A repeated limit
+  after an automatic retry raises an ordinary recovery item instead of
+  automatically retrying again in the same window. If it repeats within three
+  minutes, that item explains that the automatic retry failed again within
+  three minutes.
   A worker recovery is assigned to whoever manages the worker when `worker_recovery_to_lead` is on: the agent that spawned it (a lead, or a role that can spawn, such as a flow's dispatcher) while it is active and healthy, otherwise an active project lead. While `lead_due_at` is set it is hidden from the people's Inbox and cannot be decided by a person; a `worker_recovery` note wakes that manager. It may list and decide only its project's assigned recoveries (`list_recoveries`, `resolve_recovery`). The periodic dispatcher sweep clears `lead_due_at` after the configured interval or when the manager becomes unavailable, and emits `inbox_item_created` so the ordinary human card and notification appear. A lead's own recovery goes directly to people. A worker paused by the loop budget (60 turns woken by another agent's message in one room within ten minutes) raises the same kind of item — choices Continue and Abandon, no `turn_id`, reason `turn_budget` — and is routed to its manager the same way, except in the project's home room, where it stays with people. Only a wake caused by another agent's message counts toward that budget: a finished `run_command`, a scheduled or any other system note, and a person's message never do.
   A `pool_change` item (requester `system`, `requester_id` `pool:<project>`, in the
   project's home room, at most one open per project) lists the agents a pool
@@ -3000,6 +3010,19 @@ CC/Codex, prompt-only on pi):
    - operation-level idempotency contract → retry (no current adapter provides
      one; HTTP `request_key` replay does not make a harness turn safe to repeat);
    - else `unknown` / `partial_failed`.
+   A normal turn ending on the provider's usage-limit error is a distinct
+   known failure, even if its answer receipt exists: the answer does not mark
+   its notes done. The server records the account and limit window, holds the
+   agent and queues those notes. An account switch to a usable account releases
+   the hold immediately; when the error gives a reset time, release waits until
+   that time passes and, if the tool has a usage snapshot, until a fresh snapshot
+   confirms headroom (without a usage snapshot, the reset time alone releases
+   it); when the error gives no reset time, a fresh snapshot confirming headroom
+   releases the hold. On release,
+   waiting agents retry in order of their oldest queued note, with agent ID
+   breaking ties. Each agent gets at most one automatic retry per limit
+   window; the retry time and window survive a server restart. A person may
+   still choose Retry now or Abandon while the agent is held.
 3. `unknown`/`partial_failed` → agent `recovery_block=true` (dispatch
    blocker separate from `desired`) → if capability
    `readonly_verified` for (tool, variant): diagnostic turn
