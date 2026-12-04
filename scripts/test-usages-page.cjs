@@ -539,16 +539,16 @@ async function main() {
     {
       const page = await mount();
       const under = (direction, offset) => page.evaluate((direction, offset) => {
-        const section = document.querySelector('#settings-usages'), card = section.querySelector('[data-provider="claude-code"]');
-        section.scrollTop += card.getBoundingClientRect().top - section.getBoundingClientRect().top - offset;
+        const section = document.querySelector('#settings-usages'), scroller = section.closest('.settings-body'), card = section.querySelector('[data-provider="claude-code"]'); // the dialog body scrolls the section
+        scroller.scrollTop += card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset;
         const button = [...card.querySelectorAll('.usages-b-manage-row button')].find(node => (node.getAttribute('aria-label') || '').endsWith(direction));
         const box = button.getBoundingClientRect();
         return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
       }, direction, offset);
       const drawn = () => page.evaluate(() => {
-        const section = document.querySelector('#settings-usages'), card = section.querySelector('[data-provider="claude-code"]');
-        const box = card.getBoundingClientRect(), frame = section.getBoundingClientRect();
-        return { order: [...section.querySelectorAll('.usages-b-tile')].map(item => item.dataset.provider), top: Math.round(box.top - frame.top), scrollTop: section.scrollTop, inView: box.top >= frame.top && box.bottom <= frame.bottom, focus: document.activeElement?.getAttribute('aria-label') || document.activeElement?.tagName };
+        const section = document.querySelector('#settings-usages'), scroller = section.closest('.settings-body'), card = section.querySelector('[data-provider="claude-code"]');
+        const box = card.getBoundingClientRect(), frame = scroller.getBoundingClientRect();
+        return { order: [...section.querySelectorAll('.usages-b-tile')].map(item => item.dataset.provider), top: Math.round(box.top - frame.top), scrollTop: scroller.scrollTop, inView: box.top >= frame.top && box.bottom <= frame.bottom, focus: document.activeElement?.getAttribute('aria-label') || document.activeElement?.tagName };
       });
       await manage(page, 'claude-code');
       const at = await under('up', 40);

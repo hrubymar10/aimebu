@@ -101,9 +101,10 @@ function Tile({ store, provider, profiles, order, providers, state, usedDisplay,
     refocus.current = null;
     const button = pending.node;
     if (!button.isConnected) return;
-    // The moved tile may land a screen away: keep the pressed button where it was in the settings section, so the order can be walked click by click.
-    const section = button.closest('.settings-section');
-    if (section) section.scrollTop += button.getBoundingClientRect().top - pending.top;
+    // The moved tile may land a screen away: keep the pressed button where it was in the settings dialog's scrolling part (the section, or the dialog body that holds it), so the order can be walked click by click.
+    let scroller = button.parentElement;
+    while (scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    if (scroller) scroller.scrollTop += button.getBoundingClientRect().top - pending.top;
     button.focus({ preventScroll: true });
   });
   const owner = !!state.owner && !readOnly, switchable = isSwitchable(tool), configured = providerConfigured(provider);
