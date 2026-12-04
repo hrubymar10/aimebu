@@ -11,7 +11,7 @@ vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { TOOLS, 
 const plain = value => JSON.parse(JSON.stringify(value));
 const m = Object.fromEntries(Object.entries(context.api).map(([name, value]) => [name, typeof value === 'function' ? (...args) => { const out = value(...args); return out === undefined ? undefined : plain(out); } : plain(value)]));
 
-const draft = () => ({ enabled: true, profiles: [{ name: 'a', session_max: 95, weekly_max: 90 }, { name: 'b', session_max: 80, weekly_max: 70 }], protected: ['p'], after_reset: null, warmup_seconds: 60, min_dwell_minutes: 5 });
+const draft = () => ({ enabled: true, new_profile_limit: 95, profiles: [{ name: 'a', session_max: 95, weekly_max: 90 }, { name: 'b', session_max: 80, weekly_max: 70 }], protected: ['p'], after_reset: null, warmup_seconds: 60, min_dwell_minutes: 5 });
 
 // Equality ignores key order; a draft is dirty against the stored copy, and unsaved defaults can be saved as they are.
 assert.equal(m.same({ a: 1, b: [{ x: 1, y: 2 }] }, { b: [{ y: 2, x: 1 }], a: 1 }), true);
@@ -20,13 +20,14 @@ const data = { tools: { claude: { config: draft(), saved: false }, codex: { conf
 assert.deepEqual([m.isDirty(data, { claude: draft() }, 'claude'), m.isDirty(data, { claude: { ...draft(), enabled: false } }, 'claude'), m.isDirty(data, {}, 'claude'), m.isDirty(null, { claude: draft() }, 'claude')], [false, true, false, false]);
 assert.deepEqual([m.isSavable(data, { claude: draft() }, 'claude'), m.isSavable(data, { codex: draft() }, 'codex'), m.isSavable(data, { codex: { ...draft(), enabled: false } }, 'codex')], [true, false, true]);
 
-// A number box: empty is not a number, and a number that is not finite shows as empty.
+// A number box: blank remains invalid while zero means no limit, and a number that is not finite shows as empty.
 assert.equal(Number.isNaN(context.api.numberOf('')), true, 'an empty box is NaN');
 assert.deepEqual([m.numberOf('9'), m.numberOf('1.5'), m.boxText(NaN), m.boxText(95), m.boxText(0)], [9, 1.5, '', '95', '0']);
 
 // What stops a draft from being saved.
 assert.equal(m.numbersProblem(draft()), '');
-assert.match(m.numbersProblem({ ...draft(), profiles: [{ name: 'a', session_max: 0, weekly_max: 90 }] }), /limits for a must be whole numbers from 1 to 100/);
+assert.match(m.numbersProblem({ ...draft(), profiles: [{ name: 'a', session_max: -1, weekly_max: 90 }] }), /limits for a must be whole numbers from 0 to 100/);
+assert.equal(m.numbersProblem({ ...draft(), profiles: [{ name: 'a', session_max: 0, weekly_max: 100 }] }), '');
 assert.match(m.numbersProblem({ ...draft(), profiles: [{ name: 'a', session_max: 95, weekly_max: 101 }] }), /limits for a/);
 assert.match(m.numbersProblem({ ...draft(), profiles: [{ name: 'a', session_max: 9.5, weekly_max: 90 }] }), /limits for a/);
 assert.match(m.numbersProblem({ ...draft(), after_reset: { profile: 'a', drop_points: 20, profiles: [{ name: 'a', session_max: 95, weekly_max: 95 }] } }), /after the reset needs at least two profiles/);

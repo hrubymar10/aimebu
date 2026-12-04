@@ -41,7 +41,7 @@ var systemEventKinds = []string{
 	"credential_alert",
 	"update_status",
 	"quota_switch", "quota_switch_dry_run", "quota_dry_run_removed", "quota_hold", "quota_switch_failed", "quota_reset_seen", "quota_switcher_tripped",
-	"limit_guard_soft", "limit_guard_hard", "limit_guard_clear",
+	"limit_guard_soft", "limit_guard_hard", "limit_guard_clear", "limit_guard_reached",
 	"switch_overwritten",
 }
 

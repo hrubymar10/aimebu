@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	json "github.com/goccy/go-json"
-	"github.com/hrubymar10/aimebu/v2/internal/quota"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
@@ -443,16 +442,11 @@ func TestResetLinksAreRecheckedWhenUsed(t *testing.T) {
 	})
 }
 
-// The export an admin downloads leaves out what an admin cannot apply: the quota switcher and the limit guard.
+// The export an admin downloads leaves out what an admin cannot apply: the quota switcher.
 func TestAnAdminsSettingsExportLeavesOutTheOwnersLoginRules(t *testing.T) {
 	t.Parallel()
 	w := newAdminWorld(t)
-	// Make both sections exist: the quota switcher runs over a fake source and the guard has saved settings.
-	guard := quota.NewGuard(w.f.srv.Store, &quotaFakeSource{}, w.f.srv.Store, nil)
-	w.f.srv.guard.Store(guard)
-	if _, err := guard.Save(t.Context(), quota.ToolClaude, quota.GuardConfig{Enabled: true, Soft: 70, Hard: 85, Profiles: map[string]quota.GuardLimit{}}); err != nil {
-		t.Fatal(err)
-	}
+	// The status-only guard is not an exportable setting.
 	read := func(who adminActor) map[string]any {
 		code, out := w.json(t, who, "GET", "/api/settings-backup", nil)
 		if code != 200 {
@@ -460,8 +454,8 @@ func TestAnAdminsSettingsExportLeavesOutTheOwnersLoginRules(t *testing.T) {
 		}
 		return out
 	}
-	if _, has := read(w.owner)["limit_guard"]; !has {
-		t.Fatal("the owner's export must carry the limit guard")
+	if _, has := read(w.owner)["limit_guard"]; has {
+		t.Fatal("legacy guard settings must not be exported")
 	}
 	adminExport := read(w.admin)
 	for _, section := range []string{"limit_guard", "quota_switcher"} {

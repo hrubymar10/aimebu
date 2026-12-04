@@ -41,6 +41,9 @@ type AfterReset struct {
 // Config is one tool's settings.
 type Config struct {
 	Enabled bool `json:"enabled"`
+	// NewProfileLimit applies to accounts added after this config is saved. It
+	// bounds both windows; existing entries keep their own values.
+	NewProfileLimit float64 `json:"new_profile_limit"`
 	// Profiles is the order: the first usable entry wins.
 	Profiles []Limit `json:"profiles"`
 	// Protected profiles are never switched away from or to; while one is active the
@@ -66,7 +69,7 @@ const (
 // the order given: today's thresholds by position (Claude 95/95 for every entry;
 // Codex 93/98 for the first entry and 98/98 for the rest). It is disabled, and it names nothing but the profiles it was given.
 func Default(tool string, names []string) Config {
-	c := Config{WarmupSeconds: DefaultWarmupSeconds, MinDwellMinutes: DefaultMinDwellMinutes, Profiles: []Limit{}, Protected: []string{}}
+	c := Config{NewProfileLimit: DefaultGuardSoft(tool), WarmupSeconds: DefaultWarmupSeconds, MinDwellMinutes: DefaultMinDwellMinutes, Profiles: []Limit{}, Protected: []string{}}
 	for i, name := range names {
 		l := Limit{Name: name, SessionMax: 95, WeeklyMax: 95}
 		if tool == ToolCodex {
@@ -91,6 +94,38 @@ func (c *Config) Normalize() {
 	}
 	if c.AfterReset != nil && c.AfterReset.Profiles == nil {
 		c.AfterReset.Profiles = []Limit{}
+	}
+}
+
+// AccountLimit is the one saved limit pair for a profile. An account present
+// only in the after-reset order uses its pair there.
+func (c Config) AccountLimit(name string) Limit {
+	for _, entry := range c.Profiles {
+		if entry.Name == name {
+			return entry
+		}
+	}
+	if c.AfterReset != nil {
+		for _, entry := range c.AfterReset.Profiles {
+			if entry.Name == name {
+				return entry
+			}
+		}
+	}
+	return Limit{Name: name, SessionMax: c.NewProfileLimit, WeeklyMax: c.NewProfileLimit}
+}
+
+func (c *Config) syncAfterResetLimits() {
+	if c.AfterReset == nil {
+		return
+	}
+	for i, entry := range c.AfterReset.Profiles {
+		for _, main := range c.Profiles {
+			if entry.Name == main.Name {
+				c.AfterReset.Profiles[i] = main
+				break
+			}
+		}
 	}
 }
 
@@ -122,14 +157,17 @@ func (c Config) Validate(known []string) error {
 				return invalid("%s lists %q twice", label, l.Name)
 			}
 			seen[l.Name] = true
-			if !(l.SessionMax >= 1 && l.SessionMax <= 100) || !(l.WeeklyMax >= 1 && l.WeeklyMax <= 100) {
-				return invalid("%s: the limits of %q must be between 1 and 100", label, l.Name)
+			if !(l.SessionMax >= 0 && l.SessionMax <= 100) || !(l.WeeklyMax >= 0 && l.WeeklyMax <= 100) {
+				return invalid("%s: the limits of %q must be between 0 and 100", label, l.Name)
 			}
 		}
 		return nil
 	}
 	if err := checkList("profiles", c.Profiles); err != nil {
 		return err
+	}
+	if !(c.NewProfileLimit >= 0 && c.NewProfileLimit <= 100) {
+		return invalid("new_profile_limit must be between 0 and 100")
 	}
 	protected := map[string]bool{}
 	for _, name := range c.Protected {

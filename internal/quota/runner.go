@@ -235,8 +235,32 @@ func (r *Runner) loadConfig(ctx context.Context, tool string) (Config, bool, err
 	if err := json.Unmarshal([]byte(doc), &cfg); err != nil {
 		return Config{}, false, fmt.Errorf("stored %s config: %w", tool, err)
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(doc), &fields); err != nil {
+		return Config{}, false, err
+	}
+	if _, has := fields["new_profile_limit"]; !has {
+		cfg.NewProfileLimit = DefaultGuardSoft(tool)
+	}
+	if _, has := fields["profiles"]; !has {
+		// A migration of guard settings without a saved switcher order carries
+		// only the new-account default. Keep the order suggested from live names.
+		names, err := r.src.Profiles(ctx, tool)
+		if err != nil {
+			return Config{}, false, err
+		}
+		defaults := Default(tool, names)
+		defaults.NewProfileLimit = cfg.NewProfileLimit
+		return defaults, false, nil
+	}
 	cfg.Normalize()
 	return cfg, true, nil
+}
+
+// ConfigForGuard reads the active configuration without taking the runner's
+// evaluation lock; the guard evaluates on its own schedule.
+func (r *Runner) ConfigForGuard(ctx context.Context, tool string) (Config, bool, error) {
+	return r.loadConfig(ctx, tool)
 }
 
 func (r *Runner) loadState(ctx context.Context, tool string) (persisted, error) {
@@ -737,6 +761,7 @@ func (r *Runner) SaveConfig(ctx context.Context, tool string, cfg Config) (ToolV
 		r.mu.Unlock()
 		return ToolView{}, err
 	}
+	cfg.syncAfterResetLimits()
 	old, _, err := r.loadConfig(ctx, tool)
 	if err != nil {
 		r.mu.Unlock()

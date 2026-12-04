@@ -541,9 +541,10 @@ scheduled idle-profile warmup opens five-hour usage windows through a short CLI
 request ([warmup settings](usages.md#scheduled-idle-account-warmup-account-maintenance)). The optional account
 switcher can capture and swap Codex and Claude file-based logins on the host
 machine. The server can also switch accounts for you when a profile runs out of
-quota ([automatic account switching](quota-switcher.md), off by default), and a
-[limit guard](quota-switcher.md#limit-guard-acting-before-100) holds new turns, and moves the account, at the tool's own switch limit and
-says so at 99% of a window (on by default). Separately, **daily limits** cap what a
+quota ([automatic account switching](quota-switcher.md), off by default). Each account has
+one Session % and Weekly % limit in the switcher; reaching either holds new turns
+on the active account, and a persisted `limit_guard_reached` event alerts the owner
+once until usage falls below the limit. Separately, **daily limits** cap what a
 project may spend in a day (cost and turns, all its rooms together): the owner sets a
 default in Settings → Server → Accounts & usage, and each project inherits it, sets its own, or has no
 limit in Project settings. Fresh provider windows at or below 20% and 10%

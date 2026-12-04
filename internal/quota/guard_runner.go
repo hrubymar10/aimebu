@@ -16,6 +16,11 @@ type GuardStore interface {
 	SetGlobalSettingValue(ctx context.Context, key, value string) error
 }
 
+type quotaLimitNotices interface {
+	ReachQuotaLimit(ctx context.Context, tool, profile string) (bool, error)
+	ClearQuotaLimit(ctx context.Context, tool, profile string) error
+}
+
 // HoldSetter is where the guard's soft verdict takes effect: while a tool is held the
 // dispatcher starts no new turn on it. An empty reason releases it.
 type HoldSetter interface {
@@ -39,11 +44,13 @@ func guardKey(tool string) string { return "limit_guard." + tool }
 // is usable. One goroutine (Run) judges;
 // the API methods read and write the stored settings.
 type Guard struct {
-	store GuardStore
-	src   Source
-	hold  HoldSetter
-	ev    Events
-	now   func() time.Time
+	store   GuardStore
+	limits  func(context.Context, string) (Config, error)
+	notices quotaLimitNotices
+	src     Source
+	hold    HoldSetter
+	ev      Events
+	now     func() time.Time
 	// CanSwitch reports whether the quota switcher could move tool off its active profile now; it
 	// only words the owner's notice ("switching" or "held"). Nil means no.
 	CanSwitch func(ctx context.Context, tool string, obs Observation, g GuardConfig) bool
@@ -80,9 +87,16 @@ type GuardView struct {
 
 // NewGuard builds a guard. ev and hold may be nil.
 func NewGuard(store GuardStore, src Source, hold HoldSetter, ev Events) *Guard {
-	return &Guard{store: store, src: src, hold: hold, ev: ev, now: time.Now, trigger: make(chan struct{}, 1),
+	g := &Guard{store: store, src: src, hold: hold, ev: ev, now: time.Now, trigger: make(chan struct{}, 1),
 		view: map[string]GuardView{}, since: map[string]time.Time{}, announced: map[string]string{}}
+	if notices, ok := store.(quotaLimitNotices); ok {
+		g.notices = notices
+	}
+	return g
 }
+
+// SetLimits makes the guard use the switcher's one pair per active profile.
+func (g *Guard) SetLimits(read func(context.Context, string) (Config, error)) { g.limits = read }
 
 // SetClock replaces the clock (tests).
 func (g *Guard) SetClock(now func() time.Time) { g.now = now }
@@ -174,6 +188,15 @@ func (g *Guard) View(ctx context.Context, tool string) (GuardView, error) {
 	if !validTool(tool) {
 		return GuardView{}, ErrUnknownTool
 	}
+	if g.limits != nil {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		v := g.view[tool]
+		if v.Result.State == "" {
+			v.Result = GuardResult{State: GuardUnknown}
+		}
+		return v, nil
+	}
 	cfg, saved, err := g.Config(ctx, tool)
 	if err != nil {
 		return GuardView{}, err
@@ -219,6 +242,9 @@ func (g *Guard) evaluateAll(ctx context.Context) {
 }
 
 func (g *Guard) evaluateTool(ctx context.Context, tool string) error {
+	if g.limits != nil {
+		return g.evaluateUnifiedTool(ctx, tool)
+	}
 	cfg, _, err := g.Config(ctx, tool)
 	if err != nil {
 		return err
@@ -248,6 +274,96 @@ func (g *Guard) evaluateTool(ctx context.Context, tool string) error {
 	}
 	g.apply(ctx, tool, cfg, EvaluateGuard(cfg, active), obs)
 	return nil
+}
+
+func (g *Guard) evaluateUnifiedTool(ctx context.Context, tool string) error {
+	cfg, err := g.limits(ctx, tool)
+	if err != nil {
+		return err
+	}
+	obs, err := g.src.Observe(ctx, tool)
+	if err != nil {
+		g.applyUnified(ctx, tool, GuardResult{State: GuardUnknown})
+		return err
+	}
+	AgeObs(obs.Profiles, g.now(), obs.MaxAge)
+	if obs.Solo != nil {
+		solo := []Obs{*obs.Solo}
+		AgeObs(solo, g.now(), obs.MaxAge)
+		obs.Solo = &solo[0]
+	}
+	active := Obs{}
+	for _, profile := range obs.Profiles {
+		if profile.Name == obs.Active {
+			active = profile
+			break
+		}
+	}
+	if active.Name == "" && obs.Solo != nil {
+		active = *obs.Solo
+	}
+	limit := cfg.AccountLimit(active.Name)
+	g.applyUnified(ctx, tool, EvaluateLimit(active, limit))
+	return nil
+}
+
+func (g *Guard) applyUnified(ctx context.Context, tool string, res GuardResult) {
+	held := res.State == GuardLimitReached
+	if g.hold != nil {
+		reason := ""
+		if held {
+			reason = ReasonGuardHard
+		}
+		g.hold.SetToolHold(tool, reason)
+	}
+	g.mu.Lock()
+	previous := g.view[tool]
+	now := g.now()
+	if held && !previous.Held {
+		g.since[tool] = now
+	}
+	if !held {
+		delete(g.since, tool)
+	}
+	view := GuardView{Result: res, Held: held}
+	if since, ok := g.since[tool]; ok && held {
+		view.Since = &since
+	}
+	g.view[tool] = view
+	g.mu.Unlock()
+	if previous.Held != held && g.OnHoldChange != nil {
+		g.OnHoldChange(tool, held)
+	}
+	if res.Profile == "" || res.State == GuardUnknown {
+		return
+	}
+	if !held {
+		if g.notices != nil {
+			if err := g.notices.ClearQuotaLimit(ctx, tool, res.Profile); err != nil {
+				log.Printf("quota: clear limit notice %s: %v", tool, err)
+			}
+		}
+		return
+	}
+	first := !previous.Held || previous.Result.Profile != res.Profile
+	if g.notices != nil {
+		var err error
+		first, err = g.notices.ReachQuotaLimit(ctx, tool, res.Profile)
+		if err != nil {
+			log.Printf("quota: record limit notice %s: %v", tool, err)
+			return
+		}
+	}
+	if first && g.ev != nil {
+		percent := ""
+		if res.Percent != nil {
+			percent = fmt.Sprintf("%.0f", *res.Percent)
+		}
+		g.ev.Event("limit_guard_reached", map[string]string{"tool": tool, "profile": res.Profile, "window": res.Window, "percent": percent})
+	}
+	if first && g.OnHold != nil {
+		g.OnHold()
+	}
 }
 
 func (g *Guard) apply(ctx context.Context, tool string, cfg GuardConfig, res GuardResult, obs Observation) {

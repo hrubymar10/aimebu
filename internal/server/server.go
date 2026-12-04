@@ -262,7 +262,6 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/quota-switcher/{tool}/rearm", s.Auth.RequireUser(s.quotaClear(true)))
 	mux.Handle("POST /api/quota-switcher/{tool}/reenable", s.Auth.RequireUser(s.quotaClear(false)))
 	mux.Handle("GET /api/limit-guard", s.Auth.RequireUser(http.HandlerFunc(s.guardOverview)))
-	mux.Handle("PUT /api/limit-guard/{tool}", s.Auth.RequireUser(http.HandlerFunc(s.guardSave)))
 	mux.Handle("GET /api/usages", s.Auth.RequireUser(http.HandlerFunc(s.usages)))
 	mux.Handle("POST /api/usages/refresh", s.Auth.RequireUser(http.HandlerFunc(s.usageRefresh)))
 	mux.Handle("POST /api/usages/providers", s.Auth.RequireUser(http.HandlerFunc(s.usageProvider)))

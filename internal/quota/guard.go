@@ -106,6 +106,45 @@ type GuardResult struct {
 	Window  string   `json:"window"`  // "session" or "weekly"
 	Soft    float64  `json:"soft"`
 	Hard    float64  `json:"hard"`
+	Limit   float64  `json:"limit,omitempty"`
+}
+
+const GuardLimitReached = "limit"
+
+// EvaluateLimit checks the active profile against its switcher row. A zero
+// bound leaves that window unlimited, including when its reading is absent.
+func EvaluateLimit(active Obs, limit Limit) GuardResult {
+	res := GuardResult{State: GuardUnknown, Profile: active.Name}
+	if active.Name == "" || !active.OK() {
+		return res
+	}
+	res.State = GuardOK
+	for _, window := range []struct {
+		name  string
+		usage *float64
+		max   float64
+	}{
+		{"session", active.Session, limit.SessionMax},
+		{"weekly", active.Weekly, limit.WeeklyMax},
+	} {
+		if window.max <= 0 || window.usage == nil {
+			continue
+		}
+		if res.Percent == nil || *window.usage > *res.Percent {
+			value := *window.usage
+			res.Percent, res.Window = &value, window.name
+			res.Limit = window.max
+		}
+		if *window.usage >= window.max {
+			res.State = GuardLimitReached
+			res.Window = window.name
+			res.Limit = window.max
+			value := *window.usage
+			res.Percent = &value
+			break
+		}
+	}
+	return res
 }
 
 // EvaluateGuard judges the active profile. Only a healthy, fresh reading is acted on.

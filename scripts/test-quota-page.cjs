@@ -37,13 +37,11 @@ async function main() {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(async (held, fail) => {
-      const config = (names, extra = {}) => ({ enabled: false, profiles: names.map(name => ({ name, session_max: 95, weekly_max: 95 })), protected: [], after_reset: null, warmup_seconds: 60, min_dwell_minutes: 5, ...extra });
+      const config = (names, extra = {}) => ({ enabled: false, new_profile_limit: 95, profiles: names.map(name => ({ name, session_max: 95, weekly_max: 95 })), protected: [], after_reset: null, warmup_seconds: 60, min_dwell_minutes: 5, ...extra });
       const tool = (names, extra = {}, top = {}) => ({ config: config(names, extra), saved: false, state: { evaluated_at: '2026-01-01T10:00:00Z' }, last_decision: null, decisions: [], ...top });
       window.__quotaData = { profiles: { claude: ['local', 'spare', 'parked'], codex: ['main', 'backup'] }, tools: {
         claude: tool(['local', 'spare'], { protected: ['parked'] }, { state: { evaluated_at: '2026-01-01T10:00:00Z', reset_latched_at: '2026-01-01T09:00:00Z', weekly_max_seen: 91, hold: 'warming up' }, decisions: [{ at: '2026-01-01T10:00:00Z', action: 'hold', from: 'local', reason: 'warming up' }] }),
         codex: tool(['main', 'backup']) } };
-      const guard = (soft, hard, state = 'ok') => ({ config: { enabled: true, soft, hard, profiles: {} }, saved: false, result: { state, profile: 'local', percent: 40, window: 'session' }, held: false });
-      window.__guardData = { profiles: { claude: ['local', 'spare'], codex: ['main'] }, tools: { claude: guard(95, 99), codex: guard(98, 99) } };
       window.__guardState = { can_edit: true, daily_cost_cap: null, daily_turn_cap: null };
       window.__calls = []; window.__waiting = {};
       const wrap = (target, names, base) => { for (const name of names) target[name] = (...args) => { window.__calls.push([name, ...args]); const run = () => base[name](...args);
@@ -53,21 +51,18 @@ async function main() {
       const quota = { async load() { if (fail) throw failure(); return copy(window.__quotaData); },
         async save(name, body) { window.__quotaData.tools[name] = { ...window.__quotaData.tools[name], config: copy(body), saved: true }; return copy(window.__quotaData.tools[name]); },
         async rearm(name) { const next = window.__quotaData.tools[name]; delete next.state.reset_latched_at; return copy(next); }, async reenable(name) { return copy(window.__quotaData.tools[name]); } };
-      const guards = { async load() { if (fail) throw failure(); return copy(window.__guardData); },
-        async save(name, body) { if (window.__guardRefuse) throw new Error(window.__guardRefuse); window.__guardData.tools[name] = { ...window.__guardData.tools[name], config: copy(body), saved: true }; return copy(window.__guardData.tools[name]); } };
-      const sources = { quota: {}, guard: {} };
-      wrap(sources.quota, ['load', 'save', 'rearm', 'reenable'], quota); wrap(sources.guard, ['load', 'save'], guards);
+      const sources = { quota: {} };
+      wrap(sources.quota, ['load', 'save', 'rearm', 'reenable'], quota);
       window.__release = name => { (window.__waiting[name] || []).shift()?.(); };
       const send = async (path, options = {}) => { window.__calls.push(['default', path, options.method || 'GET', options.body]); if (fail) throw failure();
         if (options.method === 'PUT') { if (window.__defaultRefuse) throw new Error(window.__defaultRefuse); window.__guardState = { ...window.__guardState, ...options.body }; } return copy(window.__guardState); };
       const v = new URL(document.querySelector('script[type=module]')?.src || location.href).search;
       const { QuotaStore } = await import(`/js/pages/usages/quota-store.js${v}`), { QuotaBlock } = await import(`/js/pages/usages/quota-block.js${v}`);
-      const { GuardStore } = await import(`/js/pages/usages/guard-store.js${v}`), { GuardBlock } = await import(`/js/pages/usages/guard-block.js${v}`);
       const { LimitDefaultStore, LimitDefault } = await import(`/js/pages/usages/limit-default.js${v}`), { html, render } = await import(`/js/ui.js${v}`);
       const section = document.querySelector('#settings-usages');
       const focused = (store, selector) => !!store.node && store.node.contains(document.activeElement) && document.activeElement.matches(selector);
-      const stores = window.__stores = { quota: new QuotaStore({ source: sources.quota, isEditing: () => focused(stores.quota, 'input, select, textarea') }), guard: new GuardStore({ source: sources.guard, isEditing: () => focused(stores.guard, 'input, select') }), limit: new LimitDefaultStore({ send }) };
-      render(html`<${QuotaBlock} store=${stores.quota} /><${GuardBlock} store=${stores.guard} /><${LimitDefault} store=${stores.limit} />`, section);
+      const stores = window.__stores = { quota: new QuotaStore({ source: sources.quota, isEditing: () => focused(stores.quota, 'input, select, textarea') }), limit: new LimitDefaultStore({ send }) };
+      render(html`<${QuotaBlock} store=${stores.quota} /><${LimitDefault} store=${stores.limit} />`, section);
       window.__render = () => new Promise(resolve => setTimeout(resolve, 80));
     }, held, fail);
     return page;
@@ -83,12 +78,15 @@ async function main() {
     // Hidden until the owner of an enabled switcher asks; then each tool, its notes and its order.
     {
       const page = await mount();
-      assert.deepEqual(await page.evaluate(() => [document.querySelector('.quota-settings').hidden, document.querySelector('.quota-settings').childElementCount, document.querySelector('.limit-guard-settings').hidden, document.querySelector('.usage-limit-default').hidden]), [true, 0, true, true]);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('.quota-settings').hidden, document.querySelector('.quota-settings').childElementCount, document.querySelector('.limit-guard-settings'), document.querySelector('.usage-limit-default').hidden]), [true, 0, null, true]);
       await sync(page, 'quota', { owner: false, enabled: true });
       assert.equal(await calls(page, 'load'), 0, 'a non-owner is not asked');
       await sync(page, 'quota', { owner: true, enabled: false });
       assert.equal(await calls(page, 'load'), 0, 'a switcher that is off is not asked');
       await sync(page, 'quota', { owner: true, enabled: true });
+      assert.equal(await page.$('.limit-guard-settings'), null, 'the old threshold editor is removed');
+      assert.equal(await page.$eval(`${claude} .quota-new-profile-default`, el => el.open), false, 'the new-profile default starts collapsed');
+      assert.match(await page.$eval(`${claude} .quota-new-profile-default`, el => el.textContent), /applies only to accounts added later/i);
       assert.deepEqual(await page.evaluate(() => ({ titles: [...document.querySelectorAll('.quota-tool-title')].map(el => el.textContent), defaults: document.querySelectorAll('.quota-defaults').length, hold: document.querySelector('.quota-tool[data-tool="claude"] .quota-hold').textContent,
         reset: document.querySelectorAll('.quota-tool[data-tool="claude"] .quota-reset button').length, noReset: document.querySelector('.quota-tool[data-tool="codex"] .quota-reset'), parked: document.querySelector('[data-quota-focus="protect:parked"]').checked,
         add: document.querySelector('#quota-claude-order-add').disabled && document.querySelector('#quota-claude-order-add').options[0].textContent, save: document.querySelector('.quota-tool[data-tool="claude"] .quota-save').disabled, discard: document.querySelector('.quota-tool[data-tool="claude"] .quota-discard').disabled,
@@ -99,6 +97,21 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => [document.querySelector('.quota-settings').hidden, document.querySelector('.quota-settings').childElementCount]), [true, 0], 'turning the switcher off hides and empties the block');
       await page.close();
     }
+    // The collapsed default seeds later additions without changing existing rows.
+    {
+      const page = await mount();
+      await sync(page, 'quota', { owner: true, enabled: true });
+      assert.equal(await page.$eval(`${claude} .quota-new-profile-default`, el => el.open), false);
+      await click(page, `${claude} .quota-new-profile-default > summary`);
+      await type(page, '#quota-claude-new-profile-limit', '77');
+      await click(page, `${claude} [aria-label="Remove spare from the order"]`);
+      await page.select('#quota-claude-order-add', 'spare');
+      await click(page, `${claude} [aria-label="Add the chosen profile to the claude profile order"]`);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('[aria-label="local session limit (%)"]').value, document.querySelector('[aria-label="spare session limit (%)"]').value, document.querySelector('[aria-label="spare weekly limit (%)"]').value]), ['95', '77', '77']);
+      await click(page, `${claude} .quota-save`);
+      await page.waitForFunction(() => window.__quotaData.tools.claude.config.new_profile_limit === 77);
+      await page.close();
+    }
     // Editing: a move keeps focus on the row, a bad limit is refused before anything is sent, a save says it waits and goes once.
     {
       const page = await mount({ held: ['save'] });
@@ -107,14 +120,14 @@ async function main() {
       await settle(page);
       assert.deepEqual([await names(page, claude), await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))], [['spare', 'local'], 'Move local up'], 'focus stayed with the moved row');
       assert.equal(await page.$eval(`${claude} .quota-unsaved`, el => !el.hidden), true);
-      await type(page, `${claude} [aria-label="spare weekly limit (%)"]`, '0');
+      await type(page, `${claude} [aria-label="spare weekly limit (%)"]`, '-1');
       await click(page, `${claude} .quota-save`);
       await settle(page);
-      assert.match(await page.$eval(`${claude} .quota-error`, el => el.textContent), /limits for spare must be whole numbers from 1 to 100/);
+      assert.match(await page.$eval(`${claude} .quota-error`, el => el.textContent), /limits for spare must be whole numbers from 0 to 100/);
       assert.equal(await calls(page, 'save'), 0, 'a refused draft is not sent');
       await type(page, `${claude} [aria-label="spare weekly limit (%)"]`, '80');
       await settle(page);
-      assert.equal(await page.$eval(`${claude} .quota-error`, el => el.textContent), 'The limits for spare must be whole numbers from 1 to 100.', 'typing alone leaves the message');
+      assert.equal(await page.$eval(`${claude} .quota-error`, el => el.textContent), 'The limits for spare must be whole numbers from 0 to 100.', 'typing alone leaves the message');
       await click(page, '#quota-claude-enabled');
       await settle(page);
       assert.equal(await page.$eval(`${claude} .quota-error`, el => el.textContent), '', 'a change to the draft clears it');
@@ -223,42 +236,6 @@ async function main() {
       await settle(page);
       assert.equal(await page.evaluate(() => document.querySelector('#settings-usages').childElementCount), 0);
       await page.close();
-    }
-    // Limits before 100%: defaults, soft below hard, save, a per-profile override, and a server that refuses.
-    {
-      const page = await mount();
-      await sync(page, 'guard', { owner: true });
-      assert.deepEqual(await page.evaluate(() => ({ titles: [...document.querySelectorAll('.guard-tool-title')].map(el => el.textContent), live: document.querySelector('.guard-tool[data-tool="claude"] .guard-live').textContent, values: [document.querySelector('#guard-claude-soft').value, document.querySelector('#guard-claude-hard').value, document.querySelector('#guard-claude-enabled').checked], save: document.querySelector('.guard-tool[data-tool="claude"] .guard-save').disabled })),
-        { titles: ['Claude', 'Codex'], live: 'Claude (local) is at 40% of its session window.', values: ['95', '99', true], save: false });
-      const guard = '.guard-tool[data-tool="claude"]';
-      await type(page, '#guard-claude-soft', '100');
-      await click(page, `${guard} .guard-save`);
-      await settle(page);
-      assert.match(await page.$eval(`${guard} .guard-error`, el => el.textContent), /soft threshold must be below the hard one/);
-      assert.equal(await calls(page, 'save'), 0);
-      await type(page, '#guard-claude-soft', '80'); await type(page, '#guard-claude-hard', '90');
-      await click(page, `${guard} .guard-save`);
-      await page.waitForFunction(() => document.querySelector('.guard-tool[data-tool="claude"] .guard-note')?.textContent === 'Saved.');
-      assert.deepEqual(await page.evaluate(() => [window.__guardData.tools.claude.config.soft, window.__guardData.tools.claude.config.hard, document.querySelector('.guard-tool[data-tool="claude"] .guard-save').disabled]), [80, 90, true]);
-      await page.select('#guard-claude-add', 'spare');
-      await click(page, `${guard} [aria-label="Give the chosen Claude profile its own thresholds"]`);
-      await settle(page);
-      assert.deepEqual(await page.$eval(guard, el => [el.querySelector('#guard-claude-o0-soft').value, el.querySelector('#guard-claude-o0-hard').value]), ['80', '90'], 'an override starts from the tool thresholds');
-      await click(page, `${guard} [aria-label="Remove the own thresholds of spare"]`);
-      await click(page, `${guard} .guard-discard`);
-      await settle(page);
-      assert.equal(await page.$('#guard-claude-o0-soft'), null);
-      await page.evaluate(() => { window.__guardRefuse = 'Refused here'; });
-      await type(page, '#guard-claude-soft', '70');
-      await click(page, `${guard} .guard-save`);
-      await page.waitForFunction(() => document.querySelector('.guard-tool[data-tool="claude"] .guard-error')?.textContent === 'Refused here');
-      assert.equal(await page.$eval('#guard-claude-soft', el => el.value), '70', 'a refused save keeps what was typed');
-      await page.close();
-      const gone = await mount({ fail: 503 });
-      await sync(gone, 'guard', { owner: true });
-      assert.equal(await gone.evaluate(() => document.querySelector('.limit-guard-settings').hidden), true, 'a server without the guard hides the block');
-      await sync(gone, 'guard', { owner: false });
-      await gone.close();
     }
     // Default daily limits: only for someone who may change them; blank is no limit; a bad value is refused; the saved note and a refusal.
     {

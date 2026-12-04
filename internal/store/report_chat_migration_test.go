@@ -44,7 +44,7 @@ func TestMigration167RemovesReportChatsAndKeepsOrdinaryChats(t *testing.T) {
 		}
 	}
 	before := reportMigrationTableCounts(t, db)
-	if err := migrateUpTo(context.Background(), db, 0); err != nil {
+	if err := migrateUpTo(context.Background(), db, 167); err != nil {
 		t.Fatal(err)
 	}
 	assertReportMigrationCounts(t, before, reportMigrationTableCounts(t, db))

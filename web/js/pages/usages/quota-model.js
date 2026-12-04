@@ -1,7 +1,7 @@
 // Import-free: scripts/test-quota-model.cjs runs this module in a vm.
 
 export const TOOLS = [['claude', 'Claude'], ['codex', 'Codex']];
-export const RANGES = { session_max: [1, 100], weekly_max: [1, 100], drop_points: [1, 100], warmup_seconds: [0, 600], min_dwell_minutes: [0, 120] };
+export const RANGES = { session_max: [0, 100], weekly_max: [0, 100], new_profile_limit: [0, 100], drop_points: [1, 100], warmup_seconds: [0, 600], min_dwell_minutes: [0, 120] };
 export const DEFAULT_LIMIT = 95;
 
 export const clone = value => JSON.parse(JSON.stringify(value));
@@ -37,6 +37,7 @@ export function numbersProblem(draft) {
   for (const entry of [...draft.profiles, ...(draft.after_reset?.profiles || [])]) {
     if (bad('session_max', entry.session_max) || bad('weekly_max', entry.weekly_max)) return `The limits for ${entry.name} must be whole numbers from ${range('session_max')}.`;
   }
+  if (bad('new_profile_limit', draft.new_profile_limit)) return 'The new-profile default must be a whole number from 0 to 100.';
   if (draft.enabled && draft.after_reset && draft.after_reset.profiles.length < 2) return 'The order after the reset needs at least two profiles to turn switching on.';
   if (draft.after_reset && bad('drop_points', draft.after_reset.drop_points)) return `The reset drop must be a whole number from ${range('drop_points')}.`;
   if (bad('warmup_seconds', draft.warmup_seconds)) return `Warm-up must be a whole number of seconds from ${range('warmup_seconds')}.`;
@@ -62,7 +63,7 @@ export const afterResetFor = draft => ({ profile: draft.profiles[0]?.name || '',
 export const addable = (stored, entries, protectedNames) => stored.filter(name => !entries.some(entry => entry.name === name) && !protectedNames.includes(name));
 export const protectNames = (stored, draft) => [...new Set([...stored, ...draft.protected])];
 export const watchChoices = after => [...new Set([...after.profiles.map(entry => entry.name), after.profile].filter(Boolean))];
-export const orderEntry = name => ({ name, session_max: DEFAULT_LIMIT, weekly_max: DEFAULT_LIMIT });
+export const orderEntry = (name, value = DEFAULT_LIMIT) => ({ name, session_max: value, weekly_max: value });
 
 export function moveEntry(entries, index, delta) {
   const target = index + delta;

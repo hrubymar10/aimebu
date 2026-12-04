@@ -2435,7 +2435,14 @@ UPDATE event SET payload_json=json_set(payload_json,'$.tool',(SELECT a.tool FROM
 	'$.model',COALESCE((SELECT a.model FROM agent a WHERE a.id=event.agent_id),''))
 	WHERE kind='agent_context_compacted' AND json_extract(payload_json,'$.tool') IS NULL
 	AND EXISTS(SELECT 1 FROM agent a WHERE a.id=event.agent_id)
-`}, {167, `DROP TABLE IF EXISTS bug_report;`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {167, `DROP TABLE IF EXISTS bug_report;`}, {168, `
+CREATE TABLE IF NOT EXISTS quota_limit_notice (
+  tool TEXT NOT NULL,
+  profile TEXT NOT NULL,
+  reached_at TEXT NOT NULL,
+  PRIMARY KEY (tool, profile)
+);
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2877,6 +2884,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 155 {
 			err = ensureEventRawHash(ctx, tx)
+		}
+		if err == nil && m.version == 168 {
+			err = migrateQuotaLimits(ctx, tx)
 		}
 		if err == nil && m.version == 42 {
 			// Seed the shipped default macros once, in the same transaction.

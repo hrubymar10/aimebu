@@ -34,7 +34,10 @@ func (s *Server) StartQuotaSwitcher(ctx context.Context) *quota.Runner {
 	guard.CanSwitch = runner.CanSwitch
 	guard.OnHold = runner.Trigger
 	guard.OnHoldChange = s.guardHoldChanged
-	runner.SetGuard(guard.ConfigOrDefault)
+	guard.SetLimits(func(ctx context.Context, tool string) (quota.Config, error) {
+		config, _, err := runner.ConfigForGuard(ctx, tool)
+		return config, err
+	})
 	s.guard.Store(guard)
 	runner.MigrateDryRun(ctx)
 	telemetry.Go(ctx, func() { runner.Run(ctx) })
@@ -321,6 +324,9 @@ func (s *Server) quotaSave(w http.ResponseWriter, r *http.Request) {
 		quotaError(w, err)
 		return
 	}
+	if guard := s.limitGuard(); guard != nil {
+		guard.Trigger()
+	}
 	writeJSON(w, 200, view)
 }
 
@@ -374,14 +380,11 @@ func (s *Server) guardOverview(w http.ResponseWriter, r *http.Request) {
 		quotaError(w, err)
 		return
 	}
-	profiles := map[string][]string{}
-	for _, tool := range quota.Tools() {
-		names, err := quotaSource{s}.Profiles(r.Context(), tool)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		profiles[tool] = names
+	status := map[string]any{}
+	for tool, view := range tools {
+		result := map[string]any{"state": view.Result.State, "profile": view.Result.Profile,
+			"percent": view.Result.Percent, "window": view.Result.Window, "limit": view.Result.Limit}
+		status[tool] = map[string]any{"result": result, "held": view.Held, "since": view.Since}
 	}
 	// The owner's percent-left or percent-used choice (Settings -> Usages), so every place that says where a tool stands says it the same way.
 	display := "left"
@@ -390,25 +393,7 @@ func (s *Server) guardOverview(w http.ResponseWriter, r *http.Request) {
 			display = shown
 		}
 	}
-	writeJSON(w, 200, map[string]any{"profiles": profiles, "tools": tools, "percent_display": display})
-}
-
-// PUT /api/limit-guard/{tool}
-func (s *Server) guardSave(w http.ResponseWriter, r *http.Request) {
-	guard, ok := s.guardReady(w, r)
-	if !ok {
-		return
-	}
-	var cfg quota.GuardConfig
-	if !readJSON(w, r, &cfg) {
-		return
-	}
-	view, err := guard.Save(r.Context(), r.PathValue("tool"), cfg)
-	if err != nil {
-		quotaError(w, err)
-		return
-	}
-	writeJSON(w, 200, view)
+	writeJSON(w, 200, map[string]any{"tools": status, "percent_display": display})
 }
 
 // reportQuota is quota.Report: what the quota switcher and the limit guard say went wrong, to Sentry (area `quota`), once per cause. Only the package's fixed

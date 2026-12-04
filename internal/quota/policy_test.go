@@ -334,7 +334,7 @@ func TestValidate(t *testing.T) {
 	for name, c := range map[string]Config{
 		"unknown profile":      mut(func(c *Config) { c.Profiles[0].Name = "zzz" }),
 		"duplicate":            mut(func(c *Config) { c.Profiles[1].Name = "a" }),
-		"limit zero":           mut(func(c *Config) { c.Profiles[0].SessionMax = 0 }),
+		"limit negative":       mut(func(c *Config) { c.Profiles[0].SessionMax = -1 }),
 		"limit over 100":       mut(func(c *Config) { c.Profiles[0].WeeklyMax = 101 }),
 		"listed and protected": mut(func(c *Config) { c.Protected = []string{"a"} }),
 		"unknown protected":    mut(func(c *Config) { c.Protected = []string{"zzz"} }),

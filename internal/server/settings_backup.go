@@ -48,21 +48,20 @@ type backupRetention struct {
 }
 
 type settingsBackup struct {
-	Schema        string                       `json:"schema"`
-	Version       int                          `json:"version"`
-	ExportedAt    string                       `json:"exported_at,omitempty"`
-	Macros        map[string]string            `json:"macros,omitempty"`
-	Roles         []backupRole                 `json:"roles,omitempty"`
-	Retention     *backupRetention             `json:"retention,omitempty"`
-	QuotaSwitcher map[string]quota.Config      `json:"quota_switcher,omitempty"`
-	LimitGuard    map[string]quota.GuardConfig `json:"limit_guard,omitempty"`
+	Schema        string                  `json:"schema"`
+	Version       int                     `json:"version"`
+	ExportedAt    string                  `json:"exported_at,omitempty"`
+	Macros        map[string]string       `json:"macros,omitempty"`
+	Roles         []backupRole            `json:"roles,omitempty"`
+	Retention     *backupRetention        `json:"retention,omitempty"`
+	QuotaSwitcher map[string]quota.Config `json:"quota_switcher,omitempty"`
 	// UIPrefs are browser preferences the web UI adds on export and applies itself on import; the server only
 	// checks their shape and counts them.
 	UIPrefs map[string]string `json:"ui_prefs,omitempty"`
 }
 
 // backupSections is the order sections are listed and applied in: teams after the roles they name.
-var backupSections = []string{"macros", "retention", "quota_switcher", "limit_guard", "roles", "ui_prefs"}
+var backupSections = []string{"macros", "retention", "quota_switcher", "roles", "ui_prefs"}
 
 var backupUIPrefNames = map[string]bool{"theme": true, "winter_mode": true, "inbox_muted": true, "inbox_sound": true, "inbox_volume": true,
 	"rooms_collapsed": true, "usages_group": true, "left_collapsed": true, "right_collapsed": true}
@@ -151,20 +150,6 @@ func (s *Server) exportSettingsBackup(ctx context.Context, user string) (setting
 					b.QuotaSwitcher = map[string]quota.Config{}
 				}
 				b.QuotaSwitcher[tool] = view.Config
-			}
-		}
-	}
-	if guard := s.limitGuard(); guard != nil && ownerExport {
-		views, err := guard.Overview(ctx)
-		if err != nil {
-			return b, err
-		}
-		for tool, view := range views {
-			if view.Saved {
-				if b.LimitGuard == nil {
-					b.LimitGuard = map[string]quota.GuardConfig{}
-				}
-				b.LimitGuard[tool] = view.Config
 			}
 		}
 	}
@@ -319,56 +304,6 @@ func (s *Server) planSettingsBackup(ctx context.Context, user string, b settings
 					for _, tool := range sortedKeys(changed) {
 						if _, err := runner.SaveConfig(ctx, tool, changed[tool]); err != nil {
 							failed = append(failed, backupFailure{Section: "quota_switcher", Key: tool, Error: err.Error()})
-						} else {
-							applied++
-						}
-					}
-					return applied, failed
-				}
-			}
-		}
-	}
-
-	// The limit guard's per-tool thresholds, when it is running (it starts with the quota switcher).
-	if len(b.LimitGuard) > 0 {
-		guard := s.limitGuard()
-		if guard == nil {
-			sections["limit_guard"].Unavailable = "the limit guard is not running on this instance"
-		} else {
-			views, err := guard.Overview(ctx)
-			if err != nil {
-				return nil, err
-			}
-			changed := map[string]quota.GuardConfig{}
-			for _, tool := range sortedKeys(b.LimitGuard) {
-				view, known := views[tool]
-				switch {
-				case !known:
-					sections["limit_guard"].Invalid = append(sections["limit_guard"].Invalid, backupIssue{Key: tool, Reason: "unknown tool"})
-				case view.Saved && hashOf(view.Config) == hashOf(b.LimitGuard[tool]):
-					sections["limit_guard"].Unchanged++
-				default:
-					if view.Saved {
-						sections["limit_guard"].Overwrite++
-					} else {
-						sections["limit_guard"].New++
-					}
-					changed[tool] = b.LimitGuard[tool]
-					note("limit_guard", "set", tool, hashOf(b.LimitGuard[tool]), func() string {
-						if view.Saved {
-							return hashOf(view.Config)
-						}
-						return "absent"
-					}())
-				}
-			}
-			if len(changed) > 0 {
-				p.run["limit_guard"] = func(ctx context.Context) (int, []backupFailure) {
-					var failed []backupFailure
-					applied := 0
-					for _, tool := range sortedKeys(changed) {
-						if _, err := guard.Save(ctx, tool, changed[tool]); err != nil {
-							failed = append(failed, backupFailure{Section: "limit_guard", Key: tool, Error: err.Error()})
 						} else {
 							applied++
 						}

@@ -33,9 +33,9 @@ const agents = [
   { id: 'a2', name: 'rex', room_ids: ['r2'], flags: [{ code: 'out_of_quota', reset_at: reset }] },
   { id: 'a3', name: 'fine', room_ids: ['r1'], flags: [] },
 ];
-const guard = (soft = 'soft', display) => ({ ...(display ? { percent_display: display } : {}), profiles: {}, tools: {
-  claude: { config: {}, held: soft === 'soft', result: { state: soft, profile: 'local', percent: 96, window: 'weekly', soft: 95, hard: 99 } },
-  codex: { config: {}, held: false, result: { state: 'ok', profile: 'main', percent: 40, window: 'session', soft: 98, hard: 99 } } } });
+const guard = (state = 'limit', display) => ({ ...(display ? { percent_display: display } : {}), profiles: {}, tools: {
+  claude: { config: {}, held: state === 'limit', result: { state, profile: 'local', percent: 96, window: 'weekly', limit: 95 } },
+  codex: { config: {}, held: false, result: { state: 'ok', profile: 'main', percent: 40, window: 'session', limit: 98 } } } });
 const disk = (patch = {}) => ({ total_bytes: 4096, free_bytes: 5 * 1024 ** 3, volume_bytes: 100 * 1024 ** 3, low_disk: false, warnings: [], projects: [{ project_id: 'p1', name: 'Alpha', bytes: 3000, attachments: 1000, worktrees: 2000 }],
   categories: [{ label: 'Attachments', bytes: 1000 }], machines: [], worktrees: [{ room: 'task', room_id: 'r9', state: 'dirty', dirty_files: 3, bytes: 2000, path: '/tmp/w/task' }],
   settings: { enabled: true, hour: 4, attachment_days: 90 }, last_cleanup: null, ...patch });
@@ -105,8 +105,8 @@ async function main() {
       const heldBadge = await badge(page);
       await page.evaluate(async () => {
         window.__auto['GET /api/limit-guard'] = { status: 200, body: { percent_display: 'used', profiles: {}, tools: {
-          claude: { config: {}, held: false, result: { state: 'unknown', profile: 'local', soft: 95, hard: 99 } },
-          codex: { config: {}, held: false, result: { state: 'ok', profile: 'main', percent: 40, window: 'session', soft: 98, hard: 99 } },
+          claude: { config: {}, held: false, result: { state: 'unknown', profile: 'local', limit: 95 } },
+          codex: { config: {}, held: false, result: { state: 'ok', profile: 'main', percent: 40, window: 'session', limit: 98 } },
         } } };
         await window.__health.refreshLimits();
       });
@@ -147,22 +147,14 @@ async function main() {
       assert.match(await page.$eval('#health-popover .health-warning', el => el.textContent), /Restart the server to finish/);
       await page.close();
     }
-    // The owner's percent-left setting is honoured: the sentence, the bar and its marks all say what is left. (Both tools soft, so both
-    // have a Health row here; an ok tool has none, wherever the display is turned.)
+    // Percent-left display uses one limit mark for each held tool.
     {
-      const guardBothSoft = display => ({ ...(display ? { percent_display: display } : {}), profiles: {}, tools: {
-        claude: { config: {}, held: true, result: { state: 'soft', profile: 'local', percent: 96, window: 'weekly', soft: 95, hard: 99 } },
-        codex: { config: {}, held: false, result: { state: 'soft', profile: 'main', percent: 40, window: 'session', soft: 98, hard: 99 } } } });
-      const page = await mount({ auto: answerAll({ 'GET /api/limit-guard': guardBothSoft('left') }) });
+      const page = await mount({ auto: answerAll({ 'GET /api/limit-guard': guard('limit', 'left') }) });
       await page.$eval('#health-toggle', button => button.click());
       await page.waitForSelector('#health-popover .health-limit');
-      // Marks within a few percent of each other step apart in the direction the bar runs: drawn as percent left the hard mark is the one on the left.
-      assert.deepEqual(await page.evaluate(() => { const hard = document.querySelector('#health-popover .health-limit[data-tool=codex] [data-mark=hard]'); return hard && [hard.classList.contains('is-near'), hard.classList.contains('is-near-left')]; }), [false, true], 'percent left: the near hard mark steps left');
       assert.deepEqual(await page.$$eval('#health-popover .health-limit', nodes => nodes.map(node => [node.querySelector('.health-limit-text').textContent, node.querySelector('.health-limit-fill').style.width, [...node.querySelectorAll('.health-limit-tick')].map(t => t.style.left)])),
-        [['Claude (local) has 4% left of its weekly window: new turns are held, running ones finish.', '4%', ['5%', '1%']], ['Codex (main) has 60% left of its session window: new turns are held, running ones finish.', '60%', ['2%', '1%']]]);
-      // The two marks of a limit bar are told apart (colour and height), so they do not read as one when the thresholds are close.
-      assert.deepEqual(await page.$$eval('#health-popover .health-limit-bar', bars => bars.map(bar => { const soft = bar.querySelector('[data-mark=soft]'), hard = bar.querySelector('[data-mark=hard]'); return [getComputedStyle(soft).backgroundColor !== getComputedStyle(hard).backgroundColor, hard.getBoundingClientRect().height > soft.getBoundingClientRect().height]; })).then(list => [...new Set(list.map(String))]), ['true,true'], 'the soft and hard marks differ in colour and height');
-      assert.ok((await page.$eval('.health-limit-legend', el => el.textContent)).includes('two marks'), 'the marks are explained');
+        [['Claude (local) has 4% left of its weekly window: new turns are held, running ones finish.', '4%', ['5%']]]);
+      assert.match(await page.$eval('.health-limit-legend', el => el.textContent), /active profile’s limit/);
       await page.close();
     }
     // Problems: one entry per flag in plain words, the sidebar told which agents are affected, the badge counting agents plus held tools.
@@ -176,7 +168,7 @@ async function main() {
       assert.deepEqual(await badge(page), ['3', false, '3 need attention', 'Health, 3 need attention', true, 'false', 'dialog']);
       assert.deepEqual(await page.evaluate(() => window.__sidebar.health), ['a1', 'a2']);
       assert.deepEqual(await page.$$eval('#health-popover .health-limit', nodes => nodes.map(node => [node.dataset.tool, node.dataset.state, node.querySelector('.health-limit-text').textContent, node.querySelector('.health-limit-fill').style.width, [...node.querySelectorAll('.health-limit-tick')].map(t => t.style.left)])),
-        [['claude', 'soft', 'Claude (local) is at 96% of its weekly window: new turns are held, running ones finish.', '96%', ['95%', '99%']]], 'Health lists only the tools the guard is holding: the ok tool stays in Settings -> Usages');
+        [['claude', 'limit', 'Claude (local) is at 96% of its weekly window: new turns are held, running ones finish.', '96%', ['95%']]], 'Health lists only the tools the guard is holding: the ok tool stays in Settings -> Usages');
       assert.deepEqual(await page.$$eval('#health-popover > *', nodes => nodes.map(node => node.className || node.tagName.toLowerCase())), ['health-title', 'health-disk', 'health-limits', 'row-btn health-item', 'row-btn health-item', 'row-btn health-item']);
       await page.close();
     }
@@ -226,7 +218,7 @@ async function main() {
       const page = await mount();
       await page.waitForFunction(() => document.querySelectorAll('#health-popover .health-limit').length === 1);
       assert.equal(await count(page, 'GET', '/api/limit-guard'), 1);
-      await page.evaluate(() => window.__auto['GET /api/limit-guard'] = { profiles: {}, tools: { claude: { held: false, result: { state: 'ok', profile: 'local', percent: 10, window: 'weekly', soft: 95, hard: 99 } }, codex: { held: false, result: { state: 'off' } } } });
+      await page.evaluate(() => window.__auto['GET /api/limit-guard'] = { profiles: {}, tools: { claude: { held: false, result: { state: 'ok', profile: 'local', percent: 10, window: 'weekly', limit: 95 } }, codex: { held: false, result: { state: 'off' } } } });
       await open(page);
       await page.waitForFunction(() => !document.querySelector('#health-popover .health-limit'));
       assert.deepEqual(await badge(page), ['2', false, '2 need attention', 'Health, 2 need attention', true, 'true', 'dialog'], 'the tool no longer held leaves the count');
@@ -379,11 +371,11 @@ async function main() {
       await waitRequest(page, 'GET', '/api/limit-guard');
       await page.$eval('#health-toggle', el => el.click());
       await page.waitForFunction(() => window.__requests.filter(request => request.path === '/api/limit-guard').length === 2);
-      await answer(page, await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/limit-guard' && request !== window.__requests.filter(r => r.path === '/api/limit-guard')[0])), 200, guard('soft'));
+      await answer(page, await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/limit-guard' && request !== window.__requests.filter(r => r.path === '/api/limit-guard')[0])), 200, guard('limit'));
       await page.waitForFunction(() => document.querySelectorAll('#health-popover .health-limit').length === 1);
       await answer(page, await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/limit-guard' && !request.answered)), 200, guard('ok'));
       await settle(page);
-      assert.deepEqual(await page.evaluate(() => [document.querySelector('#health-count').textContent, [...document.querySelectorAll('#health-popover .health-limit')].map(n => n.dataset.state)]), ['1', ['soft']], 'an older read does not overwrite a newer one');
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#health-count').textContent, [...document.querySelectorAll('#health-popover .health-limit')].map(n => n.dataset.state)]), ['1', ['limit']], 'an older read does not overwrite a newer one');
       await page.close();
     }
     // An older refusal arriving after a newer success does not stop the limit guard being asked again.
@@ -392,7 +384,7 @@ async function main() {
       const older = await waitRequest(page, 'GET', '/api/limit-guard');
       await page.$eval('#health-toggle', el => el.click());
       await page.waitForFunction(() => window.__requests.filter(request => request.path === '/api/limit-guard').length === 2);
-      await answer(page, await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/limit-guard' && request !== window.__requests.filter(r => r.path === '/api/limit-guard')[0])), 200, guard('soft'));
+      await answer(page, await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/limit-guard' && request !== window.__requests.filter(r => r.path === '/api/limit-guard')[0])), 200, guard('limit'));
       await page.waitForFunction(() => document.querySelectorAll('#health-popover .health-limit').length === 1);
       await answer(page, older, 403, { message: 'owner only' });
       await settle(page);

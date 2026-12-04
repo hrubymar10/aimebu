@@ -70,7 +70,7 @@ func TestUsagesAreReadOnlyForAnAdminAndHoldNoSecrets(t *testing.T) {
 	for _, write := range []struct{ method, path string }{
 		{"POST", "/api/usages/refresh"}, {"POST", "/api/usages/providers"}, {"POST", "/api/usages/settings"}, {"POST", "/api/usages/mistral/config"}, {"POST", "/api/usages/ollama/config"},
 		{"POST", "/api/usages/copilot/login/start"}, {"POST", "/api/usages/copilot/login/poll"}, {"POST", "/api/usages/copilot/login/logout"},
-		{"GET", "/api/switcher"}, {"PUT", "/api/switcher"}, {"GET", "/api/quota-switcher"}, {"GET", "/api/limit-guard"}, {"PUT", "/api/limit-guard/claude"}, {"PUT", "/api/quota-switcher/claude"},
+		{"GET", "/api/switcher"}, {"PUT", "/api/switcher"}, {"GET", "/api/quota-switcher"}, {"GET", "/api/limit-guard"}, {"PUT", "/api/quota-switcher/claude"},
 	} {
 		if code := w.call(t, w.admin, write.method, write.path, map[string]any{}); code != 403 {
 			t.Errorf("an admin %s %s: %d, want 403", write.method, write.path, code)

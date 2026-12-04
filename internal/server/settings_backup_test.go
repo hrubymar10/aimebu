@@ -209,7 +209,7 @@ func TestSettingsBackupExportCarriesOnlySettingsAndNoSecrets(t *testing.T) {
 		t.Fatalf("identity: %v %v", backup["schema"], backup["version"])
 	}
 	allowed := map[string]bool{"schema": true, "version": true, "exported_at": true, "macros": true, "roles": true,
-		"retention": true, "quota_switcher": true, "limit_guard": true, "ui_prefs": true}
+		"retention": true, "quota_switcher": true, "ui_prefs": true}
 	for key := range backup {
 		if !allowed[key] {
 			t.Fatalf("unexpected top-level section %q", key)

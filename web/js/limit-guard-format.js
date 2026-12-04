@@ -12,6 +12,7 @@ export function guardSentence(label, view, display = 'used') {
   const window = `its ${result.window || ''} window`.replace('  ', ' ');
   const full = typeof result.percent !== 'number' ? '' : display === 'left' ? `${percent(100 - result.percent)} left of ${window}` : `${percent(result.percent)} of ${window}`;
   switch (result.state) {
+    case 'limit': return `${label} (${result.profile}) ${at(display, full)}: new turns are held, running ones finish.`;
     case 'soft': return `${label} (${result.profile}) ${at(display, full)}: new turns are held, running ones finish.`;
     case 'hard': return `${label} (${result.profile}) ${at(display, full)}: new turns are held until it resets or the account is switched.`;
     case 'ok': return `${label} (${result.profile}) ${at(display, full)}.`;
@@ -24,16 +25,9 @@ export function guardSentence(label, view, display = 'used') {
 // problem and does not belong in Health (it stays in Settings -> Usages), nor does a guard off or no clear reading.
 export function guardHealthRow(tool, label, view, display = 'used') {
   const result = view?.result || {};
-  if (!['soft', 'hard'].includes(result.state)) return null;
-  return { tool, state: result.state, held: !!view.held, percent: result.percent, soft: result.soft, hard: result.hard, display, text: guardSentence(label, view, display) };
+  if (!['soft', 'hard', 'limit'].includes(result.state)) return null;
+  return { tool, state: result.state, held: !!view.held, percent: result.percent, limit: result.limit, display, text: guardSentence(label, view, display) };
 }
 
 // How many tools are holding new turns: they count toward the Health badge.
 export function heldTools(data) { return GUARD_TOOLS.filter(([tool]) => data?.tools?.[tool]?.held).length; }
-
-// A draft the owner can save: thresholds are whole numbers, soft below hard, within 1 to 100.
-export function guardProblem(draft) {
-  const bad = value => !Number.isInteger(value) || value < 1 || value > 100;
-  const check = (name, soft, hard) => bad(soft) || bad(hard) ? `${name}: the thresholds must be whole numbers from 1 to 100.` : soft >= hard ? `${name}: the soft threshold must be below the hard one.` : '';
-  return check('Thresholds', draft.soft, draft.hard) || Object.entries(draft.profiles || {}).map(([name, limit]) => check(name, limit.soft, limit.hard)).find(Boolean) || '';
-}

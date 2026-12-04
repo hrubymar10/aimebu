@@ -17,6 +17,12 @@ single `switcher/.lock` flock (the same file, so only one lock is taken). An
 unsupported state version fails loudly;
 there is no automatic profile conversion or merge between roots.
 
+The automatic account switcher has one Session % and Weekly % limit per account.
+The owner edits these in Settings → Server → Accounts & usage; a limit of 0
+leaves that window unbounded. Reaching either limit holds new turns on the
+active account, while a running turn finishes. See [automatic account
+switching](quota-switcher.md#account-limits-and-holds).
+
 For a fresh root, enable the switcher in Settings → Server → Accounts & usage, then **Import
 current login** before switching. Import adopts the live login as a profile.
 The Switch account confirmation lists affected agents by their own room, with a

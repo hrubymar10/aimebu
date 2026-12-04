@@ -3875,47 +3875,14 @@ async function main() {
       assert.equal(await settingsPage.$eval('.quota-settings', el => el.scrollWidth <= el.clientWidth + 1), true, 'the switching section overflows a phone viewport');
       await settingsPage.setViewport({ width: 1100, height: 720 });
     }
-    // Limits before 100% (mock source): the thresholds, validation, save, a per-profile override, and the rows in the Health list.
+    // The old guard editor is gone; the switcher owns account limits.
+    assert.equal(await settingsPage.$$('.limit-guard-settings').then(rows => rows.length), 0);
     {
-      const claude = '.guard-tool[data-tool="claude"]', codex = '.guard-tool[data-tool="codex"]';
-      const type = (selector, value) => settingsPage.$eval(selector, (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }, value);
-      await settingsPage.waitForSelector(`${claude} .guard-live`);
-      assert.deepEqual(await settingsPage.$$eval('.guard-tool .guard-tool-title', els => els.map(el => el.textContent)), ['Claude', 'Codex']);
-      assert.match(await settingsPage.$eval(`${claude} .guard-live`, el => el.textContent), /^Claude \(local\) is at 96% of its weekly window: new turns are held, running ones finish\.$/);
-      assert.match(await settingsPage.$eval(`${codex} .guard-live`, el => el.textContent), /^Codex \(main\) is at 40% of its session window\.$/);
-      assert.deepEqual(await settingsPage.$eval(claude, el => [el.querySelector('#guard-claude-soft').value, el.querySelector('#guard-claude-hard').value, el.querySelector('#guard-claude-enabled').checked]), ['95', '99', true], 'the Claude defaults are 95 and 99, on');
-      assert.deepEqual(await settingsPage.$eval(codex, el => [el.querySelector('#guard-codex-soft').value, el.querySelector('#guard-codex-hard').value]), ['98', '99'], 'the Codex defaults are its own switcher limit and 99');
-      assert.equal(await settingsPage.$eval(`${claude} .guard-save`, el => el.disabled), false, 'unsaved defaults can be saved as they are');
-      // Soft must stay below hard: refused before anything is sent.
-      await type('#guard-claude-soft', '100');
-      await domClick(settingsPage, `${claude} .guard-save`);
-      assert.match(await settingsPage.$eval(`${claude} .guard-error`, el => el.textContent), /soft threshold must be below the hard one/);
-      assert.equal(guardMock.tools.claude.saved, false, 'a refused draft is not sent');
-      await type('#guard-claude-soft', '80'); await type('#guard-claude-hard', '90');
-      await domClick(settingsPage, `${claude} .guard-save`);
-      await settingsPage.waitForFunction(selector => document.querySelector(`${selector} .guard-note`)?.textContent === 'Saved.', {}, claude);
-      assert.deepEqual([guardMock.tools.claude.config.soft, guardMock.tools.claude.config.hard], [80, 90]);
-      assert.equal(await settingsPage.$eval(`${claude} .guard-save`, el => el.disabled), true, 'saved: Save is disabled again');
-      // A profile with its own thresholds.
-      await settingsPage.select('#guard-claude-add', 'spare');
-      await domClick(settingsPage, `${claude} [aria-label="Give the chosen Claude profile its own thresholds"]`);
-      assert.deepEqual(await settingsPage.$eval(claude, el => [el.querySelector('#guard-claude-o0-soft').value, el.querySelector('#guard-claude-o0-hard').value]), ['80', '90'], 'an override starts from the tool thresholds');
-      await type('#guard-claude-o0-soft', '50'); await type('#guard-claude-o0-hard', '60');
-      await domClick(settingsPage, `${claude} .guard-save`);
-      await settingsPage.waitForFunction(selector => document.querySelector(`${selector} .guard-note`)?.textContent === 'Saved.', {}, claude);
-      assert.deepEqual(guardMock.tools.claude.config.profiles, { spare: { soft: 50, hard: 60 } });
-      await domClick(settingsPage, `${claude} [aria-label="Remove the own thresholds of spare"]`);
-      await domClick(settingsPage, `${claude} .guard-save`);
-      await settingsPage.waitForFunction(selector => document.querySelector(`${selector} .guard-note`)?.textContent === 'Saved.', {}, claude);
-      assert.deepEqual(guardMock.tools.claude.config.profiles, {}, 'removing an override saves without it');
-      await settingsPage.setViewport({ width: 390, height: 780 });
-      assert.equal(await settingsPage.$eval('.limit-guard-settings', el => el.scrollWidth <= el.clientWidth + 1), true, 'the limits section overflows a phone viewport');
-      await settingsPage.setViewport({ width: 1100, height: 720 });
       // Health: the held tool is counted and drawn with its thresholds; a tool under the soft line has no row there at all (an ok
       // reading is not a problem, see the Health popover's own test).
       await settingsPage.evaluate(() => document.querySelector('#health-toggle').click());
-      await settingsPage.waitForSelector('#health-popover .health-limit[data-tool="claude"][data-state="soft"]');
-      assert.deepEqual(await settingsPage.$$eval('#health-popover .health-limit', els => els.map(el => `${el.dataset.tool}:${el.dataset.state}:${el.querySelectorAll('.health-limit-tick').length}`)), ['claude:soft:2']);
+      await settingsPage.waitForSelector('#health-popover .health-limit[data-tool="claude"][data-state="limit"]');
+      assert.deepEqual(await settingsPage.$$eval('#health-popover .health-limit', els => els.map(el => `${el.dataset.tool}:${el.dataset.state}:${el.querySelectorAll('.health-limit-tick').length}`)), ['claude:limit:1']);
       assert.equal(await settingsPage.$eval('#health-count', el => !el.hidden && el.textContent), '1', 'a tool holding new turns counts toward the badge');
       assert.match(await settingsPage.$eval('#health-popover .health-limit[data-tool="claude"] .health-limit-text', el => el.textContent), /new turns are held/);
       await settingsPage.evaluate(() => document.querySelector('#health-toggle').click());

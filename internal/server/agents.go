@@ -761,8 +761,8 @@ func (s *Server) toolHold(ctx context.Context, tool string) *agentHold {
 	}
 	percent := fmt.Sprintf("%.0f%%", *view.Result.Percent)
 	hold.Text = tool + " " + view.Result.Window + " " + percent
-	hold.Detail = fmt.Sprintf("The limit guard is holding new %s turns: the %s limit of the active account is %s full (it holds from %.0f%%). Queued messages wait and start again when usage falls or the account switches; a turn that is running finishes.",
-		tool, view.Result.Window, percent, view.Result.Soft)
+	hold.Detail = fmt.Sprintf("The active account reached its %s limit of %.0f%% (%s used). New %s turns wait until usage falls or the account switches; a running turn finishes.",
+		view.Result.Window, view.Result.Limit, percent, tool)
 	return hold
 }
 

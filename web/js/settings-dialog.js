@@ -16,7 +16,6 @@ import { PromptSettings } from './pages/prompts/page.js';
 import { TelemetrySettings } from './pages/telemetry/page.js';
 import { AccountSettings } from './pages/account/page.js';
 import { HttpQuotaSource } from './quota-source.js';
-import { HttpLimitGuardSource } from './limit-guard-source.js';
 import { captureError } from './telemetry.js';
 
 // The Settings dialog and its pages. It is loaded the first time Settings is opened (see settings.js, which owns what the rest of the app reaches
@@ -36,7 +35,7 @@ export class SettingsDialog {
     this.telemetrySettings = new TelemetrySettings(this.dialog);
     this.accountSettings = new AccountSettings(this.dialog);
     this.usagesSection = document.querySelector('#settings-usages');
-    this.usages = new UsagesSettings({ source, quotaSource: new HttpQuotaSource(), guardSource: new HttpLimitGuardSource(), dialog: this.dialog, section: this.usagesSection });
+    this.usages = new UsagesSettings({ source, quotaSource: new HttpQuotaSource(), dialog: this.dialog, section: this.usagesSection });
     this.generalSection = document.querySelector('#settings-general');
     this.general = new GeneralSettings(this.generalSection);
     this.notificationsSection = document.querySelector('#settings-notifications');

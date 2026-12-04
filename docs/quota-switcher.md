@@ -40,8 +40,9 @@ A profile is usable when all of these hold:
   never bridged;
 - its session usage is below its session limit (a profile that reports no session
   window is not limited by it), and its weekly usage is below its weekly limit (a
-  profile with no weekly figure is not usable). Limits are percent used and the
-  comparison is strict: a profile at exactly its limit is exhausted;
+  profile with no weekly figure is usable when its weekly limit is 0). A limit of 0
+  leaves that window unbounded, including when its reading is missing. Limits are
+  percent used and the comparison is strict: a profile at exactly its limit is exhausted;
 - it has stored credentials and the token refresher has not parked it
   (`reauth_required`, `needs_relogin_soon`);
 - it is not **limited**: no agent of the tool on the host machine has a
@@ -157,7 +158,8 @@ Per tool (stored in the server database, so plain `aimebu prune` keeps it and
 | Field | Meaning |
 | --- | --- |
 | `enabled` | off by default |
-| `profiles` | the order; each `{name, session_max, weekly_max}` (1 to 100) |
+| `profiles` | the order; each `{name, session_max, weekly_max}` (0 to 100; 0 means no limit) |
+| `new_profile_limit` | collapsed default for both windows of accounts added later (0 to 100) |
 | `protected` | profiles never switched from or to |
 | `after_reset` | `{profile, drop_points, profiles}` or `null`; enabling with fewer than two `after_reset.profiles` is refused |
 | `warmup_seconds` | continuous ok time before a profile counts (default 60) |
@@ -184,50 +186,38 @@ reason, profiles}` with `action` one of `idle`, `stay`, `hold`, `switch`,
 `error`. The warm-up clock is kept in memory: after a restart the server waits one
 warm-up before it acts.
 
-## Limit guard: acting before 100%
+## Account limits and holds
 
-The limit guard works on the **active** profile of each tool, ahead of the switcher's own limits. It
-reads the fuller of the session and weekly percentages and compares with `>=`:
+The owner edits one Session % and Weekly % pair for each account in Settings →
+Server → Accounts & usage → Automatic account switching. The two windows are
+independent. At or above a positive limit, that account is exhausted. Zero
+means no limit for that window, even if the provider does not report it. Equal
+limits, including 99/99, are valid; 100 is valid. The collapsed new-profile
+default seeds both windows when an account is added to the order. An implicit
+solo account uses that same default.
 
-- **soft** (default: the tool's own switcher limit, Claude 95 and Codex 98): the server dispatches no *new* turn to agents of the tool
-  **on the host machine** (the account the usage reader and the switcher watch; an agent on a remote machine has its own
-  login and is not held); queued notes wait.
-  A turn already running finishes; a switch does not wait for it.
-  The switcher's limits are **clamped to the soft threshold** (each profile's own limit or the soft
-  one, whichever is lower), so the soft threshold is where it leaves a profile: with another profile
-  usable it moves at once and the hold lifts with it. With no usable profile it stays, and the hold
-  lasts until usage falls back under the threshold (a window reset).
-- **hard** (default 99): the profile is at its limit. New turns stay held, and the owner gets one
-  `limit_guard_hard` system event. Both notices say what happens next: `next` is `switching` when the
-  switcher could move off the profile now (it is enabled, not tripped, the active
-  profile is not protected, and a listed profile is usable under the soft threshold), else `held`.
-  Nothing is paused or stopped: the hold clears itself, and agents keep their sessions.
+The active account's limits also hold new turns of the tool on the host machine.
+Running turns finish. If automatic switching is enabled and another usable
+account exists, the server can move to it and lift the hold. A fresh reading
+below the limit, including a reset or a raised limit, clears the hold. Stale or
+failed readings do not hold new turns. On the first edge into a reached limit,
+`limit_guard_reached` tells the owner once; a persisted marker prevents repeat
+notices after a restart. The marker is re-armed when the active account reads
+below its limit. Health shows one limit mark per held tool and counts that tool
+in its badge. `GET /api/limit-guard` is owner-only status, returning `tools`
+with each tool's `{result, held, since}`; `result` has `state` (`limit`, `ok`,
+`unknown`), `profile`, `percent`, `window`, and `limit`. There is no guard save
+route or separate guard section in Settings or backups.
 
-Only a healthy, fresh reading is acted on, with the same ageing as the switcher (a reading older than three
-refresh intervals, at least ten minutes, is stale): a stale or failed snapshot releases the hold without an
-owner system notice, while the socket still hints that the visible hold changed.
-A flapping snapshot does not repeat a notice. The hold is in memory and re-derived within
-seconds of a restart. Events are `limit_guard_soft`, `limit_guard_hard` and `limit_guard_clear`, once
-per change of state.
+Migration 168 folds old guard soft thresholds into each saved account limit and
+the after-reset order. For each window it keeps the lower positive value,
+ignoring zero or blank limits; an account with no applicable guard value remains
+unbounded. The old global soft threshold becomes the new-profile default.
+Old `limit_guard.claude` and `limit_guard.codex` settings rows are removed.
+Migration cannot move a hold to a later usage percentage.
 
-Settings -> Usages -> **Limits before 100%** (owner only) edits the thresholds per tool and gives a profile
-its own, for one that should be held earlier or later than the rest. The **Health** list starts with a bar
-per tool the guard is holding (a calm `ok` reading is not a problem; it shows only in this Settings block);
-the soft and hard thresholds are ticked on the bar, and a tool
-that is holding new turns also counts toward the Health badge. The rows are re-read every 30 seconds while
-the list is open and when it opens. Hold changes refresh the badge even when the list is closed,
-including a release after a stale or failed reading.
-
-It is on by default (soft Claude 95 / Codex 98, hard 99, so by default nothing the switcher does changes) and independent of the switcher's `enabled`. A tool with no stored
-profile is protected too, through its one implicit `local` profile. Settings are
-per tool, with optional per-profile `{soft, hard}` overrides (soft below hard, both 1 to 100), stored as
-the global setting `limit_guard.<tool>`; no migration was needed. `GET /api/limit-guard` returns
-`{profiles, tools}`: `profiles` lists the profile names that exist per tool, and each tool in `tools` is
-`{config, saved, result, held, since}` (`result` is `{state, profile, percent, window, soft, hard}`,
-`state` one of `off`, `unknown`, `ok`, `soft`, `hard`),
-and `PUT /api/limit-guard/{tool}` replaces a tool's config (400 on validation, 404 unknown tool, 503
-until the quota switcher is running). Both travel in the settings backup (`quota_switcher` and `limit_guard`). The guard is separate from the per-day cost and turn caps
-(`usage_limit`), which are about spend per room or project, not provider quota.
+The account limit is separate from the per-day cost and turn caps
+(`usage_limit`), which are about spend per room or project.
 
 ## Rollback
 

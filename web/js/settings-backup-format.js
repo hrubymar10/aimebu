@@ -1,5 +1,5 @@
 // Pure parts of the settings backup UI: which browser preferences travel, and how a section is described.
-export const SECTION_LABELS = { macros: 'Macros', retention: 'Message expiry', quota_switcher: 'Quota switcher', limit_guard: 'Usage limits', roles: 'Roles', ui_prefs: 'Interface preferences' };
+export const SECTION_LABELS = { macros: 'Macros', retention: 'Message expiry', quota_switcher: 'Quota switcher', roles: 'Roles', ui_prefs: 'Interface preferences' };
 
 // A preference is named by what it is, not by the key this browser stores it under (some keys carry the user's id).
 export function backupPrefKeys(userID) {

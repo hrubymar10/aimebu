@@ -160,10 +160,10 @@ func usable(o Obs, l Limit, warmup time.Duration) bool {
 	if !o.OK() || o.OKFor < warmup || !o.HasCredentials || o.Parked || o.Limited {
 		return false
 	}
-	if o.Session != nil && !(*o.Session < l.SessionMax) {
+	if l.SessionMax > 0 && o.Session != nil && !(*o.Session < l.SessionMax) {
 		return false
 	}
-	return o.Weekly != nil && *o.Weekly < l.WeeklyMax
+	return l.WeeklyMax == 0 || (o.Weekly != nil && *o.Weekly < l.WeeklyMax)
 }
 
 func nearRefresh(o Obs, now time.Time) bool {
@@ -220,7 +220,10 @@ func Decide(in Input) Result {
 	}
 	order := cfg.Profiles
 	if cfg.AfterReset != nil && state.ResetLatchedAt != nil {
-		order = cfg.AfterReset.Profiles
+		order = make([]Limit, 0, len(cfg.AfterReset.Profiles))
+		for _, entry := range cfg.AfterReset.Profiles {
+			order = append(order, cfg.AccountLimit(entry.Name))
+		}
 	}
 	protected := map[string]bool{}
 	for _, name := range cfg.Protected {

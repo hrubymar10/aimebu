@@ -25,17 +25,18 @@ function Live({ store, tool, label, info }) {
 function Order({ store, tool, kind, entries, stored, groupLabel, protectedNames }) {
   const available = addable(stored, entries, protectedNames);
   const pick = `quota-${tool}-${kind}-add`;
-  const change = (change, focus = '') => store.change(tool, draft => change(kind === 'order' ? draft.profiles : draft.after_reset.profiles), focus);
-  const typing = (index, field, value) => store.edit(tool, draft => { (kind === 'order' ? draft.profiles : draft.after_reset.profiles)[index][field] = value; }, { typing: true });
+  const change = (change, focus = '') => store.change(tool, draft => change(kind === 'order' ? draft.profiles : draft.after_reset.profiles, draft), focus);
+  const typing = (index, field, value) => store.edit(tool, draft => { (kind === 'order' ? draft.profiles : draft.after_reset.profiles)[index][field] = Number.isNaN(value) ? 0 : value; }, { typing: true });
   return html`<${SettingsGroup} label=${groupLabel}>
     ${entries.map((entry, index) => {
       const key = name => `${kind}:${entry.name}:${name}`, session = `quota-${tool}-${kind}-${index}-session`;
       const missing = !stored.includes(entry.name);
+      const showLimits = kind === 'order' || !store.drafts.value[tool].profiles.some(main => main.name === entry.name);
       return html`<${FieldsRow} key=${entry.name} label=${`${index + 1}. ${entry.name}${missing ? ' (not found)' : ''}`} fieldId=${session} className="settings-row-stack"
-        desc=${missing ? 'This profile no longer exists, so it is skipped. Remove it or restore the profile.' : `Switch away from ${entry.name} once its session or weekly usage reaches these limits.`}>
+        desc=${missing ? 'This profile no longer exists, so it is skipped. Remove it or restore the profile.' : showLimits ? `Switch away from ${entry.name} once its session or weekly usage reaches these limits.` : 'Uses this account’s limits from the main order.'}>
         <div class="quota-entry-controls">
-          <${EntryField} caption="Session %"><${NumberField} id=${session} describedBy=${`${session}-desc`} value=${entry.session_max} label=${`${entry.name} session limit (%)`} range=${RANGES.session_max} onInput=${value => typing(index, 'session_max', value)} /><//>
-          <${EntryField} caption="Weekly %"><${NumberField} id=${`quota-${tool}-${kind}-${index}-weekly`} value=${entry.weekly_max} label=${`${entry.name} weekly limit (%)`} range=${RANGES.weekly_max} onInput=${value => typing(index, 'weekly_max', value)} /><//>
+          ${showLimits && html`<${EntryField} caption="Session %"><${NumberField} id=${session} describedBy=${`${session}-desc`} value=${entry.session_max} label=${`${entry.name} session limit (%)`} range=${RANGES.session_max} onInput=${value => typing(index, 'session_max', value)} /><//>
+          <${EntryField} caption="Weekly %"><${NumberField} id=${`quota-${tool}-${kind}-${index}-weekly`} value=${entry.weekly_max} label=${`${entry.name} weekly limit (%)`} range=${RANGES.weekly_max} onInput=${value => typing(index, 'weekly_max', value)} /><//>`}
           <${ActionButton} glyph="arrow-up" label=${`Move ${entry.name} up`} disabled=${index === 0} focus=${key('up')} onClick=${() => change(list => moveEntry(list, index, -1), key('up'))} />
           <${ActionButton} glyph="arrow-down" label=${`Move ${entry.name} down`} disabled=${index === entries.length - 1} focus=${key('down')} onClick=${() => change(list => moveEntry(list, index, 1), key('down'))} />
           <${ActionButton} glyph="trash" danger label=${`Remove ${entry.name} from the order`} focus=${key('remove')} onClick=${() => change(list => list.splice(index, 1), `${kind}-add`)} />
@@ -43,7 +44,7 @@ function Order({ store, tool, kind, entries, stored, groupLabel, protectedNames 
       <//>`;
     })}
     <${AddRow} id=${pick} focus=${`${kind}-add`} available=${available} label="Add profile" desc="Profiles in the store that are not in this order and not protected."
-      addLabel=${`Add the chosen profile to the ${groupLabel.toLowerCase()}`} onAdd=${name => change(list => list.push(orderEntry(name)), `${kind}-add`)} />
+      addLabel=${`Add the chosen profile to the ${groupLabel.toLowerCase()}`} onAdd=${name => change((list,draft) => list.push(orderEntry(name, draft.new_profile_limit)), `${kind}-add`)} />
   <//>`;
 }
 
@@ -107,6 +108,12 @@ function Tool({ store, tool, label }) {
       <//>
     <//>
     <${Order} store=${store} tool=${tool} kind="order" entries=${draft.profiles} stored=${stored} groupLabel=${`${label} profile order`} protectedNames=${draft.protected} />
+    <details class="quota-new-profile-default" open=${store.open.value.has(`${tool}:new-profile-default`)} onToggle=${event => store.setOpen(`${tool}:new-profile-default`, event.currentTarget.open)}>
+      <summary>Default for new profiles</summary>
+      <${SettingsRow} label="Session and weekly default (%)" desc="Applies only to accounts added later. It does not change existing accounts. 0 or blank means no limit." id=${`quota-${tool}-new-profile-limit`}>
+        <${NumberField} value=${draft.new_profile_limit} label=${`${label} new-profile default (%)`} range=${RANGES.new_profile_limit} onInput=${value => typing('new_profile_limit', Number.isNaN(value) ? 0 : value)} />
+      <//>
+    </details>
     <${Protect} store=${store} tool=${tool} label=${label} draft=${draft} stored=${stored} />
     <${AfterReset} store=${store} tool=${tool} label=${label} draft=${draft} stored=${stored} />
     <details class="quota-advanced" open=${store.open.value.has(`${tool}:advanced`)} onToggle=${event => store.setOpen(`${tool}:advanced`, event.currentTarget.open)}>
