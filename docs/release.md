@@ -201,7 +201,7 @@ Notes:
   The upload follows Sentry's documented artifact bundle assemble call (`POST /api/0/organizations/{org}/artifactbundle/assemble/` with `projects`,
   `checksum` and `chunks`, polled until `state` is `ok` or `error`) sending whatever chunks Sentry lists as missing on each answer, and follows no redirect, so the token never leaves the `SENTRY_URL` host. It is stricter than
   Sentry's API on purpose: if the chunk upload address Sentry returns is on another host than `SENTRY_URL`, the upload stops with a message naming both
-  addresses rather than sending the token there. For a different HTTPS host, the refusal gives the exact `SENTRY_URL=scheme://host` to set for the organization's region before rerunning; an HTTP or malformed address gets no such suggestion. **Checklist
+  addresses rather than sending the token there. For a different HTTPS host, the refusal gives the exact `SENTRY_URL=scheme://host` to set before rerunning, if it is one you trust and it is your organization's region; an HTTP or malformed address gets no such suggestion. **Checklist
   (manual, once per release, the owner):** run one real `make upload-sourcemaps` with the release's credentials, then trigger or find a web error of that
   release in Sentry and check that a frame resolves to a `web/js/...` file and not to `/bundle/app.js`; a frame that stays minified means the upload or the
   id match failed.

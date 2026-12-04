@@ -181,7 +181,7 @@ func upload(ctx context.Context, client *http.Client, cfg config, artifacts []se
 	if target, err := url.Parse(uploadURL); err != nil || target.Host != mustHost(cfg.URL) || target.Scheme != mustScheme(cfg.URL) {
 		hint := ""
 		if err == nil && target.Scheme == "https" && target.Hostname() != "" && target.Host != mustHost(cfg.URL) {
-			hint = fmt.Sprintf("; set SENTRY_URL=%s://%s (your organization's region) and run it again", target.Scheme, target.Host)
+			hint = fmt.Sprintf("; set SENTRY_URL=%s://%s (only if that is your organization's region) and run it again", target.Scheme, target.Host)
 		}
 		return fmt.Errorf("sentry's upload address %q is not on %s: it must match SENTRY_URL's scheme and host, so the token goes nowhere else%s", options.URL, cfg.URL, hint)
 	}

@@ -236,7 +236,8 @@ func TestUploadSuggestsRegionalHTTPSHostWithoutSendingToken(t *testing.T) {
 	f.uploadAt = other.URL + "/api/0/organizations/acme/chunk-upload/"
 	err := upload(context.Background(), srv.Client(), cfg, fake)
 	if err == nil || !strings.Contains(err.Error(), "it must match SENTRY_URL's scheme and host, so the token goes nowhere else") ||
-		!strings.Contains(err.Error(), "set SENTRY_URL="+other.URL+" (your organization's region) and run it again") {
+		!strings.Contains(err.Error(), "set SENTRY_URL="+other.URL+" (only if that is your organization's region) and run it again") ||
+		!strings.Contains(err.Error(), "only if") {
 		t.Errorf("regional upload address refusal: %v", err)
 	}
 	if f.posted != 0 || len(f.chunks) != 0 || len(elsewhere) != 0 {
