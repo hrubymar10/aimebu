@@ -25,6 +25,9 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	revoked, err := s.Auth.ChangePassword(r.Context(), userID(r), auth.SessionIDFromContext(r.Context()), req.CurrentPassword, req.NewPassword, host)
 	switch {
 	case err == nil:
+		// The change revoked every other session of the account, so their open event sockets close now, not at their next
+		// session check.
+		s.kickEventSockets(userID(r), auth.SessionIDFromContext(r.Context()), "")
 		writeJSON(w, 200, map[string]any{"revoked_sessions": revoked})
 	case errors.Is(err, auth.ErrRateLimited):
 		user, _ := s.Store.UserByID(r.Context(), userID(r))
@@ -76,6 +79,7 @@ func (s *Server) revokeSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.kickEventSockets(userID(r), "", id)
 	w.WriteHeader(204)
 }
 
@@ -86,5 +90,6 @@ func (s *Server) revokeOtherSessions(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.kickEventSockets(userID(r), auth.SessionIDFromContext(r.Context()), "")
 	writeJSON(w, 200, map[string]any{"revoked": n})
 }

@@ -49,6 +49,11 @@ type Server struct {
 	socketWG        sync.WaitGroup
 	sockets         map[*websocket.Conn]struct{}
 	socketForceWait time.Duration // tests shorten the post-deadline join; zero uses five seconds
+
+	eventSocketsMu sync.Mutex
+	// eventSockets indexes the open /api/events sockets by account and session, so a revoked session stops streaming at
+	// once instead of at its next session check.
+	eventSockets map[eventSocketKey]map[*websocket.Conn]struct{}
 	// turnInterruptWait is how long a turn_interrupt frame's answer is waited for; tests shorten it, zero uses turnInterruptAnswerWait.
 	turnInterruptWait time.Duration
 	localOnce         sync.Once // localHandler: the handler the agent MCP endpoint reuses
@@ -1183,6 +1188,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.kickEventSockets(userID(r), "", auth.SessionIDFromContext(r.Context()))
 	http.SetCookie(w, &http.Cookie{Name: auth.SessionCookieName, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.Auth.SecureRequest(r)})
 	w.WriteHeader(204)
 }
@@ -2062,7 +2068,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer release()
+	sessionID := auth.SessionIDFromContext(r.Context())
+	untrack := s.trackEventSocket(conn, userID(r), sessionID)
+	defer func() { untrack(); release() }()
 	ctx, cancel := context.WithCancel(conn.CloseRead(socketCtx))
 	defer cancel()
 	cookie, _ := r.Cookie(auth.SessionCookieName)

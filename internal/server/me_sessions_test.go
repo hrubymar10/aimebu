@@ -330,6 +330,28 @@ func TestOneUserCannotSeeOrRevokeAnothersSessions(t *testing.T) {
 	}
 }
 
+// A session revoked from itself (POST /api/logout) or on a password change stops streaming at once: its open event
+// socket closes on the revocation, not at the socket's next session check, which is as long as 30s apart.
+func TestEventSocketClosesWhenItsOwnSessionSignsOut(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	// No session check at all: only the revocation can close the socket in this test.
+	f.srv.SessionCheckInterval = time.Hour
+	_, high, _ := f.db.EventBounds(context.Background())
+	c := f.dial(t, high, f.http.URL)
+	defer c.CloseNow()
+	readFrame(t, c)
+	if status, _ := f.as(t, signedIn{f.cookie, f.csrf}, "POST", "/api/logout", map[string]any{}); status != 204 {
+		t.Fatalf("logout = %d", status)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _, err := c.Read(ctx)
+	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation || !strings.Contains(err.Error(), "session expired or revoked") {
+		t.Fatalf("revoked socket=%v", err)
+	}
+}
+
 func TestEventSocketClosesWhenItsSessionIsRevokedFromElsewhere(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

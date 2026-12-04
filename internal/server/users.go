@@ -138,6 +138,11 @@ func (s *Server) redeemUserInvite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	invite, id, login, err := s.Auth.RedeemUserInvite(r.Context(), req.Token, req.Login, req.Password, existingID, s.clientIP(r))
+	if err == nil && invite.Kind == "reset" {
+		// A reset revokes every session of the target account; their open event sockets close now, not at their next
+		// session check.
+		s.kickEventSockets(id, "", "")
+	}
 	if errors.Is(err, auth.ErrRateLimited) {
 		delay := s.Auth.InviteRetryAfter(req.Token, s.clientIP(r))
 		seconds := int((delay + time.Second - 1) / time.Second)
@@ -203,6 +208,8 @@ func (s *Server) deactivateUser(w http.ResponseWriter, r *http.Request) {
 		userError(w, err)
 		return
 	}
+	// Deactivation revokes the account's sessions; their open event sockets close now, not at their next session check.
+	s.kickEventSockets(r.PathValue("user"), "", "")
 	w.WriteHeader(204)
 }
 

@@ -49,6 +49,53 @@ func (s *Server) socketsClosing() bool {
 	return s.socketClosing
 }
 
+// eventSocketKey names the account and the session an open /api/events socket authenticates as.
+type eventSocketKey struct{ user, session string }
+
+// trackEventSocket registers an event socket under its account and session and returns its unregistration, which the
+// socket's handler calls together with the shutdown release.
+func (s *Server) trackEventSocket(conn *websocket.Conn, user, session string) func() {
+	key := eventSocketKey{user, session}
+	s.eventSocketsMu.Lock()
+	defer s.eventSocketsMu.Unlock()
+	if s.eventSockets == nil {
+		s.eventSockets = make(map[eventSocketKey]map[*websocket.Conn]struct{})
+	}
+	sockets := s.eventSockets[key]
+	if sockets == nil {
+		sockets = make(map[*websocket.Conn]struct{})
+		s.eventSockets[key] = sockets
+	}
+	sockets[conn] = struct{}{}
+	return func() {
+		s.eventSocketsMu.Lock()
+		defer s.eventSocketsMu.Unlock()
+		if sockets := s.eventSockets[key]; sockets != nil {
+			delete(sockets, conn)
+			if len(sockets) == 0 {
+				delete(s.eventSockets, key)
+			}
+		}
+	}
+}
+
+// kickEventSockets closes the event sockets of an account's sessions: the one named session only when only is set,
+// every one but keep when only is empty, all of them when both are. A revoked session, a password change, a reset or a
+// deactivation must stop its open socket at once, not at the socket's next session check; the close is the one the
+// socket's own session check would send, so the page reconnects the same way.
+func (s *Server) kickEventSockets(user, keep, only string) {
+	s.eventSocketsMu.Lock()
+	defer s.eventSocketsMu.Unlock()
+	for key, sockets := range s.eventSockets {
+		if key.user != user || only != "" && key.session != only || keep != "" && only == "" && key.session == keep {
+			continue
+		}
+		for conn := range sockets {
+			_ = conn.Close(websocket.StatusPolicyViolation, "session expired or revoked")
+		}
+	}
+}
+
 // ShutdownSockets closes WebSockets with 1001 and joins their handlers before
 // the caller closes the store. If the
 // deadline expires, it force closes sockets and gives handlers one final

@@ -167,8 +167,8 @@ all the others. Sessions record the User-Agent (cut to 512 bytes) and the client
 address when they are made, and their last-seen time at most once a minute. The
 list exposes an opaque row id, never the bearer token or its hash, and a
 session id that belongs to another account is a 404, so ids cannot be probed. The session in use has no sign-out of its own in the list (it shows "this device"; `DELETE` on it is a 400, use `POST /api/logout`). A
-revoked session fails its next HTTP request, and an open event socket closes
-within its 30-second check.
+revoked session fails its next HTTP request, and an open event socket closes on the revocation itself (sign-out,
+session removal, revoke-others, a password change, a reset link or deactivation), or within its check after an expiry.
 
 Settings → Server → Users & invites lets a project owner issue a single-use invitation for that
 project, change member roles, or remove members. A project owner manages the people of their own project, but not a
