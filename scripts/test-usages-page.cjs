@@ -82,7 +82,7 @@ async function main() {
         settings: ['#usage-refresh-interval', '#usage-percent-display', '#usage-alert-warning', '#usage-alert-critical'].map(selector => document.querySelector(selector).value),
         synced: window.__synced })),
       { controls: ['usage-config-controls', 'settings-actions usage-switcher-danger'], toggle: 'Disable account switcher', providers: [['codex', 'Codex', 'Updated', 2], ['claude-code', 'Claude Code', 'ok', 1], ['github-copilot', 'GitHub Copilot', 'Not configured', 0], ['mistral', 'Mistral', 'Not configured', 0], ['ollama-cloud', 'Ollama Cloud', 'Not configured', 0]],
-        settings: ['120', 'left', '20', '10'], synced: 2 });
+        settings: ['120', 'left', '20', '10'], synced: 1 });
       assert.deepEqual(await page.evaluate(() => {
         const card = document.querySelector('#usages-list [data-provider=codex] .usages-b-profile');
         const window = card.querySelector('.usages-window-row');

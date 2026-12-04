@@ -3758,9 +3758,9 @@ async function main() {
       assert.equal(await settingsPage.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Move local up', 'focus stayed with the moved row');
       assert.equal(await settingsPage.$eval(`${claude} .quota-save`, el => !el.disabled) && await settingsPage.$eval(`${claude} .quota-unsaved`, el => !el.hidden), true);
       // A bad limit is refused before anything is sent.
-      await settingsPage.$eval(`${claude} [aria-label="spare weekly limit (%)"]`, el => { el.value = '0'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await settingsPage.$eval(`${claude} [aria-label="spare weekly limit (%)"]`, el => { el.value = '101'; el.dispatchEvent(new Event('input', { bubbles: true })); });
       await domClick(settingsPage, `${claude} .quota-save`);
-      assert.match(await settingsPage.$eval(`${claude} .quota-error`, el => el.textContent), /limits for spare must be whole numbers from 1 to 100/);
+      assert.match(await settingsPage.$eval(`${claude} .quota-error`, el => el.textContent), /limits for spare must be whole numbers from 0 to 100/);
       await settingsPage.$eval(`${claude} [aria-label="spare weekly limit (%)"]`, el => { el.value = '80'; el.dispatchEvent(new Event('input', { bubbles: true })); });
       await domClick(settingsPage, `${claude} #quota-claude-enabled`);
       // A save that waits behind a running switch says so and cannot be sent twice.

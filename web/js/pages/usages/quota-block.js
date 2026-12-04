@@ -110,8 +110,10 @@ function Tool({ store, tool, label }) {
     <${Order} store=${store} tool=${tool} kind="order" entries=${draft.profiles} stored=${stored} groupLabel=${`${label} profile order`} protectedNames=${draft.protected} />
     <details class="quota-new-profile-default" open=${store.open.value.has(`${tool}:new-profile-default`)} onToggle=${event => store.setOpen(`${tool}:new-profile-default`, event.currentTarget.open)}>
       <summary>Default for new profiles</summary>
-      <${SettingsRow} label="Session and weekly default (%)" desc="Applies only to accounts added later. It does not change existing accounts. 0 or blank means no limit." id=${`quota-${tool}-new-profile-limit`}>
-        <${NumberField} value=${draft.new_profile_limit} label=${`${label} new-profile default (%)`} range=${RANGES.new_profile_limit} onInput=${value => typing('new_profile_limit', Number.isNaN(value) ? 0 : value)} />
+      <${SettingsGroup} label="New profile limit">
+        <${SettingsRow} label="Session and weekly default (%)" desc="Applies only to accounts added later. It does not change existing accounts. 0 or blank means no limit." id=${`quota-${tool}-new-profile-limit`}>
+          <${NumberField} value=${draft.new_profile_limit} label=${`${label} new-profile default (%)`} range=${RANGES.new_profile_limit} onInput=${value => typing('new_profile_limit', Number.isNaN(value) ? 0 : value)} />
+        <//>
       <//>
     </details>
     <${Protect} store=${store} tool=${tool} label=${label} draft=${draft} stored=${stored} />
