@@ -34,10 +34,15 @@ the assets. The `homebrew-tap` concurrency group allows one running tap update
 and one pending update. If a third arrives, it cancels the older pending run.
 Each run renders the formula for its own tag, so the tap ends on the newest
 tag. The second job downloads those assets, renders the tap formula,
-and commits it to `hrubymar10/homebrew-tap`. It needs a repository secret
-`HOMEBREW_TAP_TOKEN` with write access to that tap. When the secret is absent,
+and commits it to `hrubymar10/homebrew-tap` through GitHub's
+`createCommitOnBranch` API. GitHub signs that commit. It needs a repository
+secret `HOMEBREW_TAP_TOKEN` with `contents:write` access to the tap. When the secret is absent,
 the job logs that it skipped the tap update and succeeds; the release assets
-remain available for a manual tap update.
+remain available for a manual tap update. The job also skips a commit when the
+rendered formula matches the current tap file. For a manual signed fallback,
+render the formula locally, clone the tap, copy it to `Formula/aimebu.rb`,
+then run `git add Formula/aimebu.rb`, `git commit -S -m "chore(aimebu): update to <tag>"`
+and `git push` in the tap checkout. The `-S` option requires a configured signing key.
 
 The local equivalents are:
 

@@ -1,4 +1,4 @@
-.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web e2e gate dev app-build app-release test-app-build
+.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web e2e gate dev app-build app-release test-app-build test-tap-commit
 
 # A bare `make` runs the Go tests, as it did before the progress runner.
 .DEFAULT_GOAL := test
@@ -73,7 +73,10 @@ test-full: ## Run every test in CI, under one exclusive lock
 		scripts/test-lock.sh --exclusive make test-full-locked; \
 	fi
 
-test-full-locked: fmt-check vet test-race test-web test-full-wiring test-app-build test-upgrade e2e test-release-scratch
+test-full-locked: fmt-check vet test-race test-web test-full-wiring test-app-build test-tap-commit test-upgrade e2e test-release-scratch
+
+test-tap-commit: ## Check the signed tap mutation with a local gh stub
+	@bash scripts/test-tap-commit.sh
 
 test-app-build: ## Check scripts/app-build.sh against stubbed xcodebuild, ditto and gh, and the app's main-thread source rules (no Xcode needed)
 	@bash scripts/test-app-build.sh

@@ -71,23 +71,19 @@ jobs:
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-      - name: Render and publish tap formula
+      - name: Render tap formula
         if: steps.token.outputs.available == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           mkdir -p dist
           gh release download "$GITHUB_REF_NAME" --pattern 'aimebu_*.tar.gz' --pattern checksums.txt --dir dist
           go run ./scripts/renderhomebrew "$GITHUB_REF_NAME" /tmp/aimebu.rb
           ruby -c /tmp/aimebu.rb
-          export GH_TOKEN="$HOMEBREW_TAP_TOKEN"
-          gh auth setup-git
-          git clone https://github.com/hrubymar10/homebrew-tap.git /tmp/homebrew-tap
-          mkdir -p /tmp/homebrew-tap/Formula
-          cp /tmp/aimebu.rb /tmp/homebrew-tap/Formula/aimebu.rb
-          git -C /tmp/homebrew-tap add Formula/aimebu.rb
-          if ! git -C /tmp/homebrew-tap diff --cached --quiet; then
-            git -C /tmp/homebrew-tap -c user.name='aimebu release' -c user.email='actions@users.noreply.github.com' commit -m "chore(aimebu): update to $GITHUB_REF_NAME"
-            git -C /tmp/homebrew-tap push origin HEAD
-          fi
+      - name: Publish tap formula
+        if: steps.token.outputs.available == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          TAP_REPO=hrubymar10/homebrew-tap
+          bash scripts/tap-commit.sh /tmp/aimebu.rb "$TAP_REPO" "$GITHUB_REF_NAME"
