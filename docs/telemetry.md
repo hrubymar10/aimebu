@@ -208,7 +208,8 @@ Both sides scrub every event before it is sent, in code that does not depend on 
 
 - no message bodies, prompts, attachments, or any request or response body;
 - no tokens, passwords, cookies, `Authorization` or any other header, no CSRF token; text that looks like `token=...`, `password: ...`,
-  `Bearer ...` is redacted in error messages, and so are aimebu's and the providers' bare tokens (`aak_`, `amk_`, `as_`, `sk-ant-`, `sk-`);
+  a JSON quoted key, or `Bearer ...` is redacted in error messages. Bare tokens from aimebu, providers and hosts, and JWTs are redacted
+  by both the server and browser scrubbers; their shared sample list is `scripts/telemetry-secret-samples.json`;
 - no environment variable values, no host name, no name, e-mail or IP address and no user agent (the one thing that names a person is the id below): the browser SDK is given an explicit
   `dataCollection` with everything off (its `sendDefaultPii` option does nothing in the vendored version, so it is not relied on), and the
   page test checks the envelopes it actually sends. No address is inferred by Sentry either: every browser event, error or transaction, says

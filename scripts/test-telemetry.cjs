@@ -26,6 +26,10 @@ const text = api.scrubText('open /Users/alice/x: Authorization: Bearer abc.def-1
 for (const leak of ['/Users/alice', 'abc.def-1', 'hunter2', 'p w', 'zzz']) assert.ok(!text.includes(leak), `${leak} must not survive: ${text}`);
 assert.ok(text.includes('~/x'));
 assert.ok(api.scrubText('é'.repeat(1000)).length <= 301, 'text is bounded');
+const secretSamples = JSON.parse(fs.readFileSync(path.join(__dirname, 'telemetry-secret-samples.json'), 'utf8'));
+for (const sample of secretSamples) {
+  assert.ok(!api.scrubText(sample.input).includes(sample.secret), `${sample.name} survived browser scrubbing`);
+}
 
 const event = plain({
   user: { id: '1', email: 'a@b.c', ip_address: '10.0.0.1' }, server_name: 'host', extra: { body: 'secret prompt' }, modules: { x: '1' },

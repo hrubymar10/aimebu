@@ -21,10 +21,11 @@ var (
 	bearerText = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
 	// The bare tokens aimebu and its providers issue (agent keys, machine keys, sessions, API keys) wherever they appear in a text.
 	bareToken = regexp.MustCompile(`\b(?:` + secretpattern.Alternation(8) + `)`)
+	jwtText   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`)
 	// A home directory of whoever built or runs the binary, in any spelling: it does not have to be this process's HOME (a build machine's
 	// checkout, a test's temporary HOME, a service user).
 	homeLike   = regexp.MustCompile(`(?:/Users|/home)/[^/\s:"']+|[A-Za-z]:\\Users\\[^\\\s:"']+`)
-	secretText = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|cookie|authorization|api[_-]?key|dsn|_key)[A-Za-z0-9_-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)`)
+	secretText = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|cookie|authorization|api[_-]?key|dsn|_key)[A-Za-z0-9_-]*)(\s*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)`)
 )
 
 // Scrubber removes from an event everything that must not leave the machine. Its method set is what both Sentry hooks call.
@@ -71,6 +72,7 @@ func (Scrubber) URL(raw string) string {
 func (s Scrubber) Text(text string) string {
 	text = s.path(text)
 	text = bareToken.ReplaceAllString(text, "[redacted]")
+	text = jwtText.ReplaceAllString(text, "[redacted]")
 	text = bearerText.ReplaceAllString(text, "$1 [redacted]")
 	text = secretText.ReplaceAllString(text, "$1$2[redacted]")
 	if len(text) > maxText {

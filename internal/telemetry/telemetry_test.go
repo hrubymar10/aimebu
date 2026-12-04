@@ -3,7 +3,6 @@ package telemetry
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/getsentry/sentry-go"
+	"github.com/goccy/go-json"
 	"modernc.org/sqlite"
 )
 
@@ -214,6 +214,26 @@ func TestScrubTextCoversEveryIssuedPrefixAndKeyNames(t *testing.T) {
 		if strings.Contains(got, leak) {
 			t.Errorf("%q leaked in %q", leak, got)
 		}
+	}
+}
+
+func TestScrubTextMatchesBrowserSecretSamples(t *testing.T) {
+	data, err := os.ReadFile("../../scripts/telemetry-secret-samples.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var samples []struct {
+		Name, Input, Secret string
+	}
+	if err := json.Unmarshal(data, &samples); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range samples {
+		t.Run(sample.Name, func(t *testing.T) {
+			if got := (Scrubber{}).Text(sample.Input); strings.Contains(got, sample.Secret) {
+				t.Errorf("secret survived in %q", got)
+			}
+		})
 	}
 }
 

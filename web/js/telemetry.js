@@ -9,10 +9,10 @@ export const SDK_URL = '/vendor/sentry/bundle.tracing.min.js';
 
 const MAX_TEXT = 300;
 const BEARER = /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi;
-const SECRET = /\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|cookie|authorization|api[_-]?key|dsn)[A-Za-z0-9_-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi;
+const SECRET = /\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|cookie|authorization|api[_-]?key|dsn|_key)[A-Za-z0-9_-]*)(\s*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi;
 const HOME = /(?:\/Users|\/home)\/[^/\s]+/g;
-// The bare tokens aimebu and its providers issue (agent keys, machine keys, sessions, API keys).
-const BARE_TOKEN = /\b(?:aak_|amk_|as_|sk-ant-|sk-)[A-Za-z0-9_-]{8,}/g;
+// Match the token prefixes in internal/secretpattern and JWTs. Accepting extra suffix punctuation errs toward redaction.
+const BARE_TOKEN = /\b(?:(?:a(?:ak|mk|s|mp|ui)_|setup_|csrf_|sk-|gh[pousr]_|github_pat_|xox[abprs]-)[\w-]{8,}|AKIA[A-Z0-9]{16}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/g;
 
 // The path of a URL: no origin, user info, query or fragment. Not a URL gives ''.
 export function scrubUrl(raw) {
