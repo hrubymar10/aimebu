@@ -13,7 +13,10 @@ chmod +x "$scratch/make"
 
 export PATH="$scratch:$PATH" STUB_CALLS="$scratch/calls"
 output=$(SENTRY_AUTH_TOKEN= sh "$root/scripts/release-upload-sourcemaps.sh")
-[ "$output" = '::notice::Sentry source map upload skipped: SENTRY_AUTH_TOKEN is empty' ]
+if [ "$output" != '::notice::Sentry source map upload skipped: SENTRY_AUTH_TOKEN is empty' ]; then
+    echo "unexpected skip notice: $output" >&2
+    exit 1
+fi
 [ ! -e "$STUB_CALLS" ]
 
 output=$(SENTRY_AUTH_TOKEN=test-token sh "$root/scripts/release-upload-sourcemaps.sh")

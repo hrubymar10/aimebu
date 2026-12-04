@@ -7,6 +7,8 @@ trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
+sh "$root/scripts/test-release-upload-sourcemaps.sh"
+
 make -C "$root" -n test-full-locked > "$tmp/plan"
 for check in 'go vet ./...' 'test-upgrade.sh' 'go run ./scripts/e2e/driver' 'test-release-scratch.sh'; do
     grep -F "$check" "$tmp/plan" >/dev/null || { echo "test-full omits $check" >&2; exit 1; }
