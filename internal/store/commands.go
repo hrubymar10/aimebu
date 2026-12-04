@@ -796,6 +796,28 @@ func (s *Store) UnconfirmedCommands(ctx context.Context, before time.Time) ([]Co
 	return jobs, rows.Err()
 }
 
+// RunningCommandsBefore lists the jobs the server holds as running that were created before the cutoff, oldest first.
+func (s *Store) RunningCommandsBefore(ctx context.Context, before time.Time) ([]CommandJob, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+commandColumns+` FROM command_job WHERE state='running' AND created_at<? ORDER BY created_at,id LIMIT 500`,
+		before.UTC().Format(timestampLayout))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	jobs := []CommandJob{}
+	for rows.Next() {
+		job, err := scanCommand(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
 // FailUnconfirmedCommand ends a job whose start its machine never confirmed and, by the server's evidence, never will: it is failed and its
 // agent woken. The end is an inferred one, so a late start or a reported end from the machine still corrects it.
 func (s *Store) FailUnconfirmedCommand(ctx context.Context, id string) (CommandJob, error) {

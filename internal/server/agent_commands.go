@@ -557,3 +557,66 @@ func (s *Server) sweepUnconfirmedCommands(ctx context.Context) error {
 	}
 	return nil
 }
+
+// commandReportSnapshot is one CommandReport as the server received it: the ids of the commands the supervisor runs or still owes an end for,
+// and when it arrived.
+type commandReportSnapshot struct {
+	at  time.Time
+	ids map[string]bool
+}
+
+func newCommandReportSnapshot(frame protocol.Frame, at time.Time) *commandReportSnapshot {
+	snapshot := &commandReportSnapshot{at: at, ids: make(map[string]bool, len(frame.CommandOpen)+len(frame.CommandExits))}
+	for _, item := range frame.CommandOpen {
+		snapshot.ids[item.JobID] = true
+	}
+	for _, exit := range frame.CommandExits {
+		snapshot.ids[exit.JobID] = true
+	}
+	return snapshot
+}
+
+const (
+	// commandReportGrace is how long a job must have existed before the report that does not list it counts (the job age): a job created or
+	// started after the report was built can not be in it.
+	commandReportGrace = 2 * time.Minute
+	// commandReportStale is how old a report may be and still decide a job's fate (the report freshness): three missed reports mean the
+	// connection says nothing.
+	commandReportStale = 3 * protocol.CommandReportEvery
+)
+
+// sweepLostCommands closes the running jobs that the latest fresh report of their own supervisor instance does not list, as lost: their end will never
+// be reported, so the agent is woken and its slot freed. A supervisor that never reports (an older build) is never swept.
+func (s *Server) sweepLostCommands(ctx context.Context) error {
+	now := time.Now()
+	jobs, err := s.Store.RunningCommandsBefore(ctx, now.Add(-commandReportGrace))
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		// A report speaks only for the jobs of the instance that sent it: a job of another instance (an old one still draining beside a new
+		// one), or one no instance owns yet, is left to its own instance's report.
+		if job.JournalID == "" {
+			continue
+		}
+		conn, err := s.machineForOwner(job.MachineID, job.JournalID)
+		if err != nil || conn.journalID != job.JournalID || !conn.supportsCommandReport {
+			continue
+		}
+		snapshot := conn.commandReport.Load()
+		if snapshot == nil || now.Sub(snapshot.at) > commandReportStale || snapshot.ids[job.ID] {
+			continue
+		}
+		created, err := time.Parse(commandTimeLayout, job.CreatedAt)
+		if err != nil || created.After(snapshot.at.Add(-commandReportGrace)) {
+			continue // too young for this report to speak for it
+		}
+		if _, err := s.Store.FinishCommand(ctx, job.ID, store.CommandResult{State: "lost", Error: commandUnreported}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// commandUnreported is the error of a running job its supervisor's report no longer lists.
+const commandUnreported = "the machine's supervisor no longer lists this command as running, so its end will never be reported"

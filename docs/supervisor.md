@@ -1684,6 +1684,18 @@ and the turn limits do not apply to it.
   job's log and its `.exit` marker are swept with the checkout's runtime
   state.
 
+A supervisor that announces `supports_command_report` in hello also sends a
+`command_report` every minute: the commands its journal holds as running and
+the ids of the ends the server has not acknowledged yet. The server's sweep
+(every ten seconds, with the unconfirmed-job sweep) closes a job it holds as
+running that the latest report, fresh within three minutes, does not list and
+that is older than two minutes, as `lost` with an unknown exit code: the agent
+is woken with the usual note and the slot is freed. The sweep is additive: a
+supervisor that does not announce the report (an older build) is never swept,
+and a report from one that did not announce it is ignored. A `command_ended`
+that arrives late for a job already closed as `lost` is acknowledged and
+changes nothing.
+
 ## Agent output
 
 Each agent's harness writes to stderr while a turn runs (warnings, launcher

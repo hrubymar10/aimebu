@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
@@ -1258,4 +1259,47 @@ func dockerCommand(docker *commandDocker, spec protocol.CommandSpec, marker stri
 // shellQuote makes one word of a value for sh: single quotes, with each quote in it closed, escaped and reopened.
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// reportCommands sends the server a CommandReport every CommandReportInterval: the commands this supervisor runs and the ends it still owes. A job
+// the server holds as running that a fresh report does not list is one whose end can never arrive, so the server closes it as lost.
+func (c *Client) reportCommands(ctx context.Context, conn *websocket.Conn) {
+	interval := c.CommandReportInterval
+	if interval <= 0 {
+		interval = protocol.CommandReportEvery
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		frame, err := c.commandReportFrame(ctx)
+		if err != nil {
+			continue // the next report tries again; a missing report only delays the server's sweep
+		}
+		if c.send(ctx, conn, frame) != nil {
+			return
+		}
+	}
+}
+
+// commandReportFrame is one CommandReport: the jobs this supervisor's journal holds as running, and the ids of the ends it still owes the
+// server (a job whose end the server has not acknowledged is not lost, however late the acknowledgement).
+func (c *Client) commandReportFrame(ctx context.Context) (protocol.Frame, error) {
+	open, err := c.Journal.OpenCommands(ctx)
+	if err != nil {
+		return protocol.Frame{}, err
+	}
+	exits, err := c.Journal.PendingCommandExits(ctx)
+	if err != nil {
+		return protocol.Frame{}, err
+	}
+	owed := make([]protocol.CommandExit, 0, len(exits))
+	for _, exit := range exits {
+		owed = append(owed, protocol.CommandExit{JobID: exit.JobID, AgentID: exit.AgentID, Generation: exit.Generation})
+	}
+	return protocol.Frame{V: protocol.Version, Type: protocol.CommandReport, MachineID: c.MachineID, CommandOpen: open, CommandExits: owed}, nil
 }

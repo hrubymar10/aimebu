@@ -69,12 +69,15 @@ const (
 	CommandEnded        = "command_ended"
 	CommandCancel       = "command_cancel"
 	CommandCancelResult = "command_cancel_result"
-	CommandLogRead      = "command_log_read"
-	CommandLogResult    = "command_log_result"
-	SessionScan         = "session_scan"
-	SessionScanResult   = "session_scan_result"
-	TelemetryConfig     = "telemetry_config"
-	QuietHoursConfig    = "quiet_hours_config"
+	// CommandReport is the supervisor's periodic list of the commands it runs (Frame.CommandOpen) and still owes an end for (Frame.CommandExits, ids
+	// only); it is sent only when the hello said SupportsCommandReport.
+	CommandReport     = "command_report"
+	CommandLogRead    = "command_log_read"
+	CommandLogResult  = "command_log_result"
+	SessionScan       = "session_scan"
+	SessionScanResult = "session_scan_result"
+	TelemetryConfig   = "telemetry_config"
+	QuietHoursConfig  = "quiet_hours_config"
 	// TurnInterrupt asks a supervisor to cut one running turn without stopping its agent (Frame.AgentID, Generation, TurnID, Reason), and
 	// TurnInterruptResult is its answer (the same ReqID): Result "ok" once the turn was told to end, "not_running" when the supervisor runs no
 	// such turn (it ended, or never started here), "unsupported_mode" for a turn that is not an ordinary one. The turn's end still arrives
@@ -240,6 +243,9 @@ type Frame struct {
 	// through its tool's Docker harness) and never on the host. An older one ignores CommandSpec.Tool and Variant and would run a
 	// docker-variant agent's command on the host, so the server sends it no command that belongs in a container.
 	SupportsContainerCommands bool `json:"supports_container_commands,omitempty"`
+	// SupportsCommandReport says the supervisor sends a CommandReport every CommandReportEvery, so the server may close a running job the latest
+	// report does not list. A supervisor without it is never swept.
+	SupportsCommandReport bool `json:"supports_command_report,omitempty"`
 	// SupportsHandoffOutcome says the supervisor's adapters ask for, and their response schemas carry, the outcome of a task-result handoff
 	// (done, partial or failed). The server requires an outcome on a handoff only from such a supervisor: an older one's schema has no
 	// outcome field, so its agents could never send one, and their handoffs are committed without it.
@@ -439,6 +445,9 @@ type CommandExit struct {
 // CommandCancelNotRunning is the Result of a CommandCancelResult when the supervisor runs no such command (it ended, or this supervisor never
 // ran it). A supervisor that predates it answers "error" with a message instead, and the server then keeps the job as it is.
 const CommandCancelNotRunning = "not_running"
+
+// CommandReportEvery is how often a supervisor sends its CommandReport.
+const CommandReportEvery = time.Minute
 
 // CommandEndSupervisorReplaced is the Reason of a command its supervisor ended because the supervisor was being replaced (the server's
 // handover after the drain): the exit code is -1 and the agent may run the command again.

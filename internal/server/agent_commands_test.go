@@ -956,3 +956,160 @@ func TestLeadCancelOfAGhostJobPostsTheNotice(t *testing.T) {
 	}
 	t.Fatal("no notice naming the lead")
 }
+
+// dialReportingMachine connects a supervisor whose hello says whether it sends command reports.
+func (f *fixture) dialReportingMachine(t *testing.T, reports bool) (*websocket.Conn, *machineConn) {
+	t.Helper()
+	return f.dialReportingInstance(t, "journal-commands", reports)
+}
+
+// dialReportingInstance is dialReportingMachine for a named supervisor instance (journal).
+func (f *fixture) dialReportingInstance(t *testing.T, journal string, reports bool) (*websocket.Conn, *machineConn) {
+	t.Helper()
+	header := http.Header{}
+	header.Set("X-Machine-ID", f.machineID)
+	header.Set("Authorization", "Bearer "+f.machineKey)
+	conn, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(f.http.URL, "http")+"/api/machine", &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: f.machineID, JournalID: journal,
+		SupportsStopReplay: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: reports})
+	readCommandFrame(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.HelloAck })
+	f.srv.machineMu.Lock()
+	machine := f.srv.machines[f.machineID]
+	f.srv.machineMu.Unlock()
+	return conn, machine
+}
+
+// sendCommandReport sends a report and waits until the server holds it.
+func sendCommandReport(t *testing.T, conn *websocket.Conn, machine *machineConn, running ...protocol.Frame) {
+	t.Helper()
+	machine.commandReport.Store(nil)
+	open := []protocol.CommandOpen{}
+	for _, run := range running {
+		open = append(open, protocol.CommandOpen{JobID: run.JobID, AgentID: run.AgentID, Generation: run.Generation, Pid: 42})
+	}
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandReport, MachineID: machine.id, CommandOpen: open})
+	for deadline := time.Now().Add(5 * time.Second); machine.commandReport.Load() == nil; {
+		if time.Now().After(deadline) {
+			t.Fatal("the server never took the report")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (f *fixture) startRunningCommand(t *testing.T, conn *websocket.Conn, key, requestKey string) protocol.Frame {
+	t.Helper()
+	answer, run := f.startCommandCall(t, conn, key, requestKey)
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != 201 {
+		t.Fatalf("run_command %d %s", call.status, call.body)
+	}
+	backdateCommand(t, f, run.JobID, 10*time.Minute)
+	return run
+}
+
+// A supervisor that reports its commands loses one: after the grace window the job a fresh report does not list is closed as lost, its agent
+// woken once and its slot freed, while the job the report lists stays running.
+func TestReportedCommandsSweepClosesAJobTheSupervisorLost(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	conn, machine := f.dialReportingMachine(t, true)
+	live := f.startRunningCommand(t, conn, key, "live")
+	ghost := f.startRunningCommand(t, conn, key, "ghost")
+	resp := f.toolPost(t, "/api/agent/commands", key, "over-limit", map[string]any{"cmd": "make test", "room_id": f.room.ID})
+	resp.Body.Close()
+	if resp.StatusCode != 409 {
+		t.Fatalf("the ghost must hold a slot: %d", resp.StatusCode)
+	}
+	sendCommandReport(t, conn, machine, live)
+	if err := f.srv.sweepLostCommands(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), live.JobID); job.State != "running" {
+		t.Fatalf("a listed job stays untouched: %+v", job)
+	}
+	job, err := f.db.CommandJobByAnyAgent(t.Context(), ghost.JobID)
+	if err != nil || job.State != "lost" || job.ExitCode != nil || job.Error == "" {
+		t.Fatalf("job %+v err=%v", job, err)
+	}
+	if commandNotes(t, f, agent.ID) != 1 {
+		t.Fatal("the owner must be woken once")
+	}
+	if err := f.srv.sweepLostCommands(t.Context()); err != nil || commandNotes(t, f, agent.ID) != 1 {
+		t.Fatalf("a second sweep changes nothing: %v", err)
+	}
+	answer, run := f.startCommandCall(t, conn, key, "after-free")
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != 201 {
+		t.Fatalf("the freed slot must take a command: %d %s", call.status, call.body)
+	}
+}
+
+// The sweep is additive: a supervisor that did not announce reports in hello is never swept, a report too old to speak for the connection
+// decides nothing, and a job younger than the grace window is left alone.
+func TestReportedCommandsSweepLeavesWhatItCannotJudge(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_worker_default")
+	// An older supervisor: its hello has no support flag, and a report it sent anyway is ignored.
+	conn, machine := f.dialReportingMachine(t, false)
+	old := f.startRunningCommand(t, conn, key, "old-build")
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandReport, MachineID: machine.id})
+	time.Sleep(200 * time.Millisecond)
+	if err := f.srv.sweepLostCommands(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), old.JobID); job.State != "running" {
+		t.Fatalf("an older supervisor is never swept: %+v", job)
+	}
+	// A reporting supervisor whose last report is stale, then whose job is younger than the grace window.
+	conn2, machine2 := f.dialReportingMachine(t, true)
+	stale := f.startRunningCommand(t, conn2, key, "stale")
+	machine2.commandReport.Store(&commandReportSnapshot{at: time.Now().Add(-time.Hour), ids: map[string]bool{}})
+	if err := f.srv.sweepLostCommands(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), stale.JobID); job.State != "running" {
+		t.Fatalf("a stale report decides nothing: %+v", job)
+	}
+	sendCommandReport(t, conn2, machine2)
+	backdateCommand(t, f, stale.JobID, 30*time.Second)
+	if err := f.srv.sweepLostCommands(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), stale.JobID); job.State != "running" {
+		t.Fatalf("a job younger than the grace window is left alone: %+v", job)
+	}
+}
+
+// Two supervisor instances on one machine (a new one connected beside an old one still draining): the new instance's report does not list the
+// old instance's job, and that job stays running, as does a job no instance owns.
+func TestReportedCommandsSweepJudgesOnlyTheReportingInstancesJobs(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_worker_default")
+	oldConn, _ := f.dialReportingInstance(t, "journal-old", true)
+	oldJob := f.startRunningCommand(t, oldConn, key, "old-instance")
+	unowned := f.startRunningCommand(t, oldConn, key, "unowned")
+	newConn, newMachine := f.dialReportingInstance(t, "journal-new", true)
+	// The new instance's hello settled what it could; only now does a job lose its owner (a hello would settle one that never had one).
+	if _, err := f.exec(`UPDATE command_job SET journal_id=NULL WHERE id=?`, unowned.JobID); err != nil {
+		t.Fatal(err)
+	}
+	sendCommandReport(t, newConn, newMachine) // the new instance runs nothing
+	if err := f.srv.sweepLostCommands(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []protocol.Frame{oldJob, unowned} {
+		if job, _ := f.db.CommandJobByAnyAgent(t.Context(), run.JobID); job.State != "running" {
+			t.Fatalf("a report of another instance must not close this job: %+v", job)
+		}
+	}
+}

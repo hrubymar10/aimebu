@@ -925,3 +925,27 @@ func TestCommandCwdPathnameFallback(t *testing.T) {
 		t.Fatalf("the command ran outside: %v", err)
 	}
 }
+
+// The report lists a running command, and keeps listing it as owed once it ended until the server acknowledges its end.
+func TestCommandReportListsRunningAndOwedCommands(t *testing.T) {
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_report", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: t.TempDir(), Cmd: "sleep 60", TimeoutSeconds: 300})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	frame, err := c.commandReportFrame(t.Context())
+	if err != nil || frame.Type != protocol.CommandReport || len(frame.CommandOpen) != 1 || frame.CommandOpen[0].JobID != "cmd_report" || len(frame.CommandExits) != 0 {
+		t.Fatalf("a running command is listed as open: %+v err=%v", frame, err)
+	}
+	if ack := c.commandCancel("cmd_report"); ack.Result != "ok" {
+		t.Fatalf("cancel: %+v", ack)
+	}
+	waitCommandExit(t, sink)
+	frame, err = c.commandReportFrame(t.Context())
+	if err != nil || len(frame.CommandOpen) != 0 || len(frame.CommandExits) != 1 || frame.CommandExits[0].JobID != "cmd_report" {
+		t.Fatalf("an unacknowledged end is listed as owed: %+v err=%v", frame, err)
+	}
+}

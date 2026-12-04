@@ -492,6 +492,9 @@ func (d *Dispatcher) Run(ctx context.Context, fallback time.Duration, caller fun
 				if err := d.Server.sweepUnconfirmedCommands(ctx); err != nil && ctx.Err() == nil {
 					onError(err)
 				}
+				if err := d.Server.sweepLostCommands(ctx); err != nil && ctx.Err() == nil {
+					onError(err)
+				}
 			}
 			d.Server.maintenanceMu.RUnlock()
 			lastRecoverySweep = time.Now()
