@@ -483,7 +483,14 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 			return err
 		}
 		resetAt, providerLimited := providerLimitEvidence(tool, stderr, errorEvent, time.Now())
-		providerLimited = providerLimited && !terminal && !cancel && mode == "normal"
+		// A cap the harness carried in its evidence ends the turn as provider-limited whatever the process exit was, and whatever order the
+		// exit report and the answer receipt arrive in (docs/contract.md:2016-2017 allows either): a turn that answers with a
+		// receipt and exits 0 after repeated 429 "session usage limit" errors must not count as answered (the harness answered, the provider
+		// refused the work behind the answer). A settled turn is rerouted at the settlement below; a pending one takes the provider-limited
+		// path directly, and its receipt — arriving later — settles nothing (settleAnswerTurn returns early on an already-settled turn,
+		// internal/store/answers_settle.go), so finishCompletedTurn never runs.
+		answeredThroughLimit := providerLimited && mode == "normal" && !cancel
+		providerLimited = providerLimited && !cancel && mode == "normal"
 		// A limit-stall exit is the supervisor's watchdog doing its job (marked by the supervisor, never guessed from the evidence
 		// text): the turn may simply have been long, so it is continued once on its own instead of blocking the agent behind a
 		// recovery card. Only a normal turn continues; a provider limit or a lost thread is classified first, and anything that
@@ -514,6 +521,16 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				return err
 			}
 			providerLimited = !hasReceipt
+		}
+		// An answered turn whose evidence carries the provider's cap wording takes the provider-limited settlement instead of the
+		// completed one: the receipt records what the harness said, but the provider refused the work behind the answer, so the notes go
+		// back to the queue and the person is told the agent waits for the limit to clear.
+		if answeredThroughLimit {
+			var settled bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT settle='settled' FROM turn WHERE id=?`, turnID).Scan(&settled); err != nil {
+				return err
+			}
+			answeredThroughLimit = settled
 		}
 		// Pi can recreate a missing session and still finish the turn. Its adapter
 		// reports that separately from stderr, which is stripped for fresh turns.
@@ -580,7 +597,13 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 			}
 		}
 		if terminal && settle == "settled" {
-			if err := tx.finishCompletedTurn(turnID, agentID); err != nil {
+			if answeredThroughLimit {
+				// The answered-but-limited settlement: the provider-limited path (requeued notes, notice, provider_limit row) after the
+				// receipt already settled the turn.
+				if err := tx.recordProviderLimit(turnID, agentID, projectID, roomID, tool, resetAt, func() string { return s.HostLogin(tool) }); err != nil {
+					return err
+				}
+			} else if err := tx.finishCompletedTurn(turnID, agentID); err != nil {
 				return err
 			}
 		} else if threadMissing {

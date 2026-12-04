@@ -1067,7 +1067,14 @@ rooms and opens a list that jumps to an affected room. Room badges count
 affected agents, while agent cards name each flag and show a known provider
 reset time. A provider limit pauses further turns, keeps the failed request
 queued with a caution to check prior actions when needed, and offers
-"Retry now" in its informational inbox item. The display refreshes on
+"Retry now" in its informational inbox item. A normal-mode turn whose
+process evidence names the provider's usage cap, on an agent that was not
+being cancelled, ends as provider-limited whatever its exit code was and
+whatever order the exit report and the answer receipt arrive in: a turn that
+answers and exits cleanly after the provider's 429 "session usage
+limit" errors does not count as answered — its notes go back to the queue,
+one usage-limit notice goes to the person, and the answer receipt itself is
+kept as what the harness said. The display refreshes on
 events and every 30 seconds.
 
 
