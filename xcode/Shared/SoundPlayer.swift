@@ -39,10 +39,14 @@ final class SoundPlayer: @unchecked Sendable {
         queue.async { self.start(soundID: soundID, volume: Self.level(for: volume)) }
     }
 
-    /// Runs on `queue` only. A replace stops the previous sound: overwriting `player` deallocates the old one, which stops it.
+    /// Runs on `queue` only. A replace stops the previous sound before the new one starts: `stop` then `player = nil` releases it, so the
+/// old sound does not keep playing while the new `play()` waits for the device, and a new sound that fails to load does not leave the
+/// old one playing either.
     private func start(soundID: String?, volume: Float) {
         assert(!Thread.isMainThread, "the sound playback must not be prepared or started on the main thread")
         starts += 1
+        player?.stop()
+        player = nil
         guard let url = bundle.url(forResource: Self.resourceName(for: soundID), withExtension: "wav") else { return }
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setCategory(.ambient)

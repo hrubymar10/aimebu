@@ -37,7 +37,9 @@ hits="$(swift_grep '\.pins\.(answer|pin|reset|pinned)\(' xcode/aimebu)"
 
 # Captured first, filtered afterwards, as with the Keychain rule: SoundPlayer.swift's own player.play() runs on its queue and is the
 # one allowed site. A no-argument .play() cannot be SoundPlayer's play(soundID:volume:), so the message handler's call passes.
-plays="$(swift_grep '\.play\(\)' xcode)"
+# Not covered: a .play( with the closing parenthesis on the next line, and only files under xcode/ are scanned. Deliberately left
+# uncovered too (they block differently or belong elsewhere): AudioServicesPlaySystemSound, AVAudioEngine.start, prepareToPlay().
+plays="$(swift_grep '\.play[[:space:]]*\([[:space:]]*\)' xcode)"
 hits="$(printf '%s\n' "$plays" | grep -v '^xcode/Shared/SoundPlayer.swift:' || [ "$?" = 1 ])"
 [ -z "$hits" ] || report "a bare .play() outside xcode/Shared/SoundPlayer.swift (it waits for the audio device; play through SoundPlayer):" "$hits"
 
