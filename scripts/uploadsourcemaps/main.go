@@ -179,7 +179,11 @@ func upload(ctx context.Context, client *http.Client, cfg config, artifacts []se
 	// Scheme and host must both equal the configured address's: that scheme is https (http only for a loopback host, checked in configFromEnv), so the token
 	// never travels over plain http to a host that is not loopback.
 	if target, err := url.Parse(uploadURL); err != nil || target.Host != mustHost(cfg.URL) || target.Scheme != mustScheme(cfg.URL) {
-		return fmt.Errorf("sentry's upload address %q is not on %s: it must match SENTRY_URL's scheme and host, so the token goes nowhere else", options.URL, cfg.URL)
+		hint := ""
+		if err == nil && target.Scheme == "https" && target.Hostname() != "" && target.Host != mustHost(cfg.URL) {
+			hint = fmt.Sprintf("; set SENTRY_URL=%s://%s (your organization's region) and run it again", target.Scheme, target.Host)
+		}
+		return fmt.Errorf("sentry's upload address %q is not on %s: it must match SENTRY_URL's scheme and host, so the token goes nowhere else%s", options.URL, cfg.URL, hint)
 	}
 	chunks := map[string][]byte{}
 	var order []string

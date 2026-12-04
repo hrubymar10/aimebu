@@ -203,8 +203,44 @@ func TestUploadNeverSendsTheTokenToAnotherHost(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not on") {
 		t.Errorf("an upload address on another host: %v", err)
 	}
+	if err != nil && strings.Contains(err.Error(), "set SENTRY_URL=") {
+		t.Errorf("an http upload address suggested a new SENTRY_URL: %v", err)
+	}
 	if f.posted != 0 {
 		t.Errorf("the bundle was offered (%d) before the address was trusted", f.posted)
+	}
+}
+
+func TestUploadDoesNotSuggestMalformedHTTPSHost(t *testing.T) {
+	f, cfg := newSentry(t, "not_found", "ok")
+	f.uploadAt = "https://:443/elsewhere"
+	err := upload(context.Background(), http.DefaultClient, cfg, fake)
+	if err == nil || !strings.Contains(err.Error(), "not on") || strings.Contains(err.Error(), "set SENTRY_URL=") {
+		t.Errorf("malformed upload address refusal: %v", err)
+	}
+	if f.posted != 0 || len(f.chunks) != 0 {
+		t.Errorf("the bundle was offered (%d) or chunks sent (%d) before the address was trusted", f.posted, len(f.chunks))
+	}
+}
+
+func TestUploadSuggestsRegionalHTTPSHostWithoutSendingToken(t *testing.T) {
+	var elsewhere []string
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere = append(elsewhere, r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(other.Close)
+	f := &sentry{chunks: map[string][]byte{}, states: []string{"not_found", "ok"}, auth: map[string]bool{}}
+	srv := httptest.NewTLSServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	cfg := config{URL: srv.URL, Token: "test-token", Org: "acme", Project: "web", Poll: time.Millisecond, Polls: 100}
+	f.uploadAt = other.URL + "/api/0/organizations/acme/chunk-upload/"
+	err := upload(context.Background(), srv.Client(), cfg, fake)
+	if err == nil || !strings.Contains(err.Error(), "it must match SENTRY_URL's scheme and host, so the token goes nowhere else") ||
+		!strings.Contains(err.Error(), "set SENTRY_URL="+other.URL+" (your organization's region) and run it again") {
+		t.Errorf("regional upload address refusal: %v", err)
+	}
+	if f.posted != 0 || len(f.chunks) != 0 || len(elsewhere) != 0 {
+		t.Errorf("requests before trusting the address: offered=%d chunks=%d elsewhere=%v", f.posted, len(f.chunks), elsewhere)
 	}
 }
 
