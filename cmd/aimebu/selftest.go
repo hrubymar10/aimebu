@@ -28,7 +28,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/usages/providers"
 )
 
-const selfTestUsage = "usage: aimebu self-test [--full] [--yes] [--all-models] [--targets a,b] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT] [--scratch DIR] [--visible-host HOST]"
+const selfTestUsage = "usage: aimebu self-test [--full] [--yes] [--all-models] [--targets a,b] [--scenarios s10,s21] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT] [--scratch DIR] [--visible-host HOST]"
 
 // selfTestMaxBody bounds the answer of the server's self-test route; it holds a launcher row and a model list per target.
 const selfTestMaxBody = 8 << 20
@@ -87,6 +87,7 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	yes := flags.Bool("yes", false, "")
 	allModels := flags.Bool("all-models", false, "")
 	targetsFlag := flags.String("targets", "", "")
+	scenariosFlag := flags.String("scenarios", "", "")
 	parallel := flags.Int("parallel", 4, "")
 	flags.IntVar(parallel, "p", 4, "")
 	maxUSD := flags.Float64("max-usd", 30, "")
@@ -141,6 +142,19 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	mode := "smoke"
 	if *full {
 		mode, reps = "full run", 3
+	}
+	scenariosSet := false
+	flags.Visit(func(f *flag.Flag) { scenariosSet = scenariosSet || f.Name == "scenarios" })
+	if scenariosSet {
+		selected, err = selfTestSelectScenarios(all, *scenariosFlag)
+		if err != nil {
+			fmt.Fprintln(stderr, "self-test:", err)
+			return 1
+		}
+		mode = "selected run"
+		if *full {
+			mode = "selected full run"
+		}
 	}
 	rows := doc.Launchers
 	if *visibleHost == "" {
@@ -246,6 +260,45 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 		return 1
 	}
 	return 0
+}
+
+// selfTestSelectScenarios accepts a full scenario ID or its part before the first hyphen.
+// The request order is preserved in the pre-run summary and saved report.
+func selfTestSelectScenarios(all []eval.Scenario, names string) ([]eval.Scenario, error) {
+	valid := make([]string, len(all))
+	for i, scenario := range all {
+		valid[i] = scenario.ID
+	}
+	sort.Strings(valid)
+	var selected []eval.Scenario
+	seen := map[string]bool{}
+	for _, raw := range strings.Split(names, ",") {
+		name := strings.TrimSpace(raw)
+		var matches []eval.Scenario
+		for _, scenario := range all {
+			short, _, _ := strings.Cut(scenario.ID, "-")
+			if name != "" && (name == scenario.ID || name == short) {
+				matches = append(matches, scenario)
+			}
+		}
+		if len(matches) == 0 {
+			return nil, fmt.Errorf("no scenario %q; valid scenarios: %s", name, strings.Join(valid, ", "))
+		}
+		if len(matches) > 1 {
+			ids := make([]string, len(matches))
+			for i, scenario := range matches {
+				ids[i] = scenario.ID
+			}
+			sort.Strings(ids)
+			return nil, fmt.Errorf("scenario %q is ambiguous: %s; valid scenarios: %s", name, strings.Join(ids, ", "), strings.Join(valid, ", "))
+		}
+		if seen[matches[0].ID] {
+			return nil, fmt.Errorf("scenario %q listed more than once; valid scenarios: %s", matches[0].ID, strings.Join(valid, ", "))
+		}
+		seen[matches[0].ID] = true
+		selected = append(selected, matches[0])
+	}
+	return selected, nil
 }
 
 // selfTestHasUsages says the server sent a usage snapshot (not null or empty).

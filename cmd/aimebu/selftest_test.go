@@ -460,6 +460,55 @@ func TestSelfTestTargetsFlagFilters(t *testing.T) {
 	}
 }
 
+func TestSelfTestScenariosFlagSelectsAndReportsNamedScenarios(t *testing.T) {
+	s := newSelfTestServer(t, "alpha", "beta")
+	fake := &fakeRun{}
+	fake.install(t)
+	code, stdout, stderr := runSelfTest(t, "", "--yes", "--scratch", s.scratch, "--scenarios", "s10,s21", "--targets", "beta", "--full", "--max-usd", "5.5", "--stop-above", "70", "-p", "1")
+	if code != 0 || stderr != "" {
+		t.Fatalf("code %d stderr %q", code, stderr)
+	}
+	o := fake.options
+	if len(o.Scenarios) != 2 || o.Scenarios[0].ID != "s10-open-questions" || o.Scenarios[1].ID != "s21-long-knowledge" || len(o.Targets) != 1 || o.Targets[0].Name != "beta" || o.Reps != 3 || o.MaxUSD != 5.5 || o.StopAbovePct != 70 || o.Parallel != 1 || !strings.Contains(stdout, "Scenarios (2): s10-open-questions, s21-long-knowledge") {
+		t.Fatalf("selected run: %+v, stdout %q", o, stdout)
+	}
+	path := strings.TrimSpace(strings.SplitN(stdout, "Report: ", 2)[1])
+	report, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(report), "s10-open-questions") || !strings.Contains(string(report), "s21-long-knowledge") || strings.Contains(string(report), "s01-plain-reply") {
+		t.Fatalf("report %q: %v", report, err)
+	}
+}
+
+func TestSelfTestScenariosFlagRefusesUnknownAndDuplicates(t *testing.T) {
+	s := newSelfTestServer(t, "alpha")
+	fake := &fakeRun{}
+	fake.install(t)
+	for _, names := range []string{"s10,missing", "s10,s10-open-questions", "s10,", ""} {
+		code, _, stderr := runSelfTest(t, "", "--yes", "--scratch", s.scratch, "--scenarios", names)
+		if code != 1 || fake.calls != 0 || !strings.Contains(stderr, "s01-plain-reply") || !strings.Contains(stderr, "s23-blocking-questions") {
+			t.Fatalf("names %q: code %d calls %d stderr %q", names, code, fake.calls, stderr)
+		}
+	}
+}
+
+func TestSelfTestScenariosFlagWithoutFullRunsOneRepetition(t *testing.T) {
+	s := newSelfTestServer(t, "alpha")
+	fake := &fakeRun{}
+	fake.install(t)
+	code, stdout, stderr := runSelfTest(t, "", "--yes", "--scratch", s.scratch, "--scenarios=s21-long-knowledge,s10")
+	if code != 0 || stderr != "" || fake.options.Reps != 1 || len(fake.options.Scenarios) != 2 || fake.options.Scenarios[0].ID != "s21-long-knowledge" || fake.options.Scenarios[1].ID != "s10-open-questions" || !strings.Contains(stdout, "Scenarios (2): s21-long-knowledge, s10-open-questions") {
+		t.Fatalf("code %d stderr %q stdout %q options %+v", code, stderr, stdout, fake.options)
+	}
+}
+
+func TestSelfTestSelectScenariosRefusesAmbiguousShortName(t *testing.T) {
+	all := []eval.Scenario{{ID: "s10-one"}, {ID: "s10-two"}, {ID: "s21-three"}}
+	_, err := selfTestSelectScenarios(all, "s10")
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "s10-one") || !strings.Contains(err.Error(), "s10-two") {
+		t.Fatalf("ambiguous short name: %v", err)
+	}
+}
+
 func TestSelfTestSaysWhichLaunchersItSkipped(t *testing.T) {
 	s := newSelfTestServer(t, "alpha")
 	s.skipped = []protocol.DoctorSelfTestSkipped{{ID: "lch_n", Tool: "claude", Name: "native", Reason: "not a Docker launcher"}, {ID: "lch_p", Tool: "pi", Name: "local", Reason: "not a Docker launcher"}}

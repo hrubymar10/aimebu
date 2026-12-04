@@ -250,6 +250,8 @@ that it needs a running server and exits 1. The 23 scenarios are embedded in the
 aimebu self-test            # smoke: s01 and s15, role-pool targets or launcher defaults, 1 repetition
 aimebu self-test --full     # every scenario, the same targets, 3 repetitions
 aimebu self-test --all-models # smoke on every listed model
+aimebu self-test --scenarios s10,s21 # only these scenarios, 1 repetition each
+aimebu self-test --full --scenarios s10,s21 # only these scenarios, 3 repetitions each
 ```
 
 A launcher the person has that the eval cannot run through is named, one line each, before anything else: `skipped: claude/native is not a Docker launcher; the live
@@ -271,6 +273,7 @@ checked between cases; turns already in progress can raise the final reported co
 |---|---|
 | `--full` | all scenarios, 3 repetitions |
 | `--all-models` | use every model on every eligible Docker launcher, including ones outside role pools |
+| `--scenarios s10,s21` | run only the named scenarios; use a short id or full id such as `s10-open-questions`. The summary and report show full ids. Unknown ids list all valid full ids; ambiguous short ids and duplicates are refused. Works with `--full` and the target, concurrency, quota and cost flags. |
 | `--yes` | do not ask |
 | `--targets a,b` | only these target names (an unknown name is an error that lists the names) |
 | `-p [N]`, `--parallel[=N]` | run at most N cases concurrently (default: 4; bare flag: ceil(NumCPU × 1.5); `1` runs them in sequence) |
