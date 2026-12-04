@@ -103,7 +103,8 @@ func TestKnowledgeAgentCannotWriteUnjoinedTask(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
-	_, key := f.createToolAgent(t, "role_worker_default")
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	f.startMemoryTurn(t, agent)
 	resp := f.request("POST", "/api/projects/"+f.project.ID+"/rooms", map[string]string{"title": "private task"}, true)
 	if resp.StatusCode != 201 {
 		t.Fatalf("create room: %d", resp.StatusCode)
@@ -130,7 +131,8 @@ func TestKnowledgeAgentCannotWriteUnjoinedTask(t *testing.T) {
 func TestAgentMemoryCurationAndRoomOverrideAPI(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
-	_, key := f.createToolAgent(t, "role_worker_default")
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	f.startMemoryTurn(t, agent)
 	resp := f.toolRequest(t, "/api/agent/recall?query=fact", key)
 	if resp.StatusCode != 409 {
 		t.Fatalf("disabled recall: %d", resp.StatusCode)

@@ -713,6 +713,9 @@ room of the calling turn. It names the agent, scope, action, and approval
 state, and links to the record in Memory. A pending profile or shared note
 also links to its Inbox approval item. A task note may belong to another room;
 the notice names that room while staying in the calling room.
+An agent memory write without a running turn is refused so it cannot change
+memory without a room notice. A record link reports when its target is gone
+or the viewer cannot access it.
 
 
 ## Agents: cards, spawn, roles and private chats

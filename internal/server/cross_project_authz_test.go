@@ -522,6 +522,15 @@ func TestCrossProjectRoutesRefuseTheOtherProjectsObjects(t *testing.T) {
 		t.Fatalf("only %d routes were read from the sources: the reader is broken", len(patterns))
 	}
 	w := newCrossWorld(t)
+	if err := w.f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_p1_route_authz',?,0,'fresh_with_history','now')`, w.p1["agent"]); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at) VALUES ('trn_p1_route_authz',?,'ses_p1_route_authz',0,?,1,'normal','running','now')`, w.p1["agent"], w.p1["room"])
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Controls: the harness would pass vacuously if the marker never showed in a genuine answer or P1's own objects were unreachable.
 	if resp := w.f.requestAs(t, w.f.cookie, w.f.csrf, "GET", "/api/rooms/"+w.p2["room"], nil); true {

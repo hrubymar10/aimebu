@@ -58,7 +58,8 @@ func TestSharedNoteWaitingForApprovalIsInTheOwnersInbox(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
-	_, key := f.createToolAgent(t, "role_worker_default")
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	f.startMemoryTurn(t, agent)
 	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
 	resp.Body.Close()
 	write := func(body string) store.KnowledgeRecord {

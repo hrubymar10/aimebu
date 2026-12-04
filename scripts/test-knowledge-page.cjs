@@ -219,6 +219,13 @@ async function main() {
     }
     // Task notes and the project's own facts open from the room's button; a room that is neither has no button; no project says so.
     {
+      const page = await mount();
+      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_2', 'g2'));
+      await page.waitForFunction(() => document.querySelector('#knowledge-error').textContent === 'Unavailable');
+      assert.equal((await view(page)).records.some(item => item[3] === 'Answers in Czech'), true, 'the visible profile still loads');
+      await page.close();
+    }
+    {
       const page = await mount({ auto: { ...base(), 'GET /api/rooms/r1/task-notes': { records: [record('t1', 'Check the redirect', { scope_id: 'r1' })], can_edit: true, cap_bytes: 1000 } } });
       assert.deepEqual(await page.evaluate(() => { const b = document.querySelector('#task-notes-toggle'); return [b.hidden, b.title, b.getAttribute('aria-label')]; }), [false, 'Task notes', 'Task notes']);
       await page.$eval('#task-notes-toggle', el => el.click());

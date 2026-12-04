@@ -140,4 +140,16 @@ func TestAgentMemoryChangesPostInCallingRoom(t *testing.T) {
 			}
 		})
 	}
+	before := latest()
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE turn SET exec='exited' WHERE id='trn_notice'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.toolPost(t, "/api/agent/memory", key, "", map[string]string{"scope": "project", "body": "late change"})
+	resp.Body.Close()
+	if resp.StatusCode != 409 || latest() != before {
+		t.Fatalf("late memory change must be refused without a notice: %d %q", resp.StatusCode, latest())
+	}
 }

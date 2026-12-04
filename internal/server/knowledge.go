@@ -334,7 +334,11 @@ type agentMemoryAddRequest struct {
 func (s *Server) agentToolMemoryAdd(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
 	noticeRoom, err := s.Store.RunningTurnRoom(r.Context(), caller.ID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
+		apiError(w, 409, "no_running_turn", "memory changes require a running agent turn")
+		return
+	}
+	if err != nil {
 		fail(w, err)
 		return
 	}
@@ -471,7 +475,11 @@ func (s *Server) agentToolMemoryRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	caller := agentToolCaller(r)
 	noticeRoom, err := s.Store.RunningTurnRoom(r.Context(), caller.ID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
+		apiError(w, 409, "no_running_turn", "memory changes require a running agent turn")
+		return
+	}
+	if err != nil {
 		fail(w, err)
 		return
 	}

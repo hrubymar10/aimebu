@@ -26,7 +26,10 @@ export class KnowledgePanel {
   openTask() { return this.store.openTask(); }
   async openRecord(scope, scopeID, id, room) {
     if (scope === 'task') await this.store.openTask(room); else await this.store.openProject(scope, scope === 'project' ? scopeID : '');
-    requestAnimationFrame(() => this.dialog.querySelector(`[data-id="${id}"]`)?.scrollIntoView());
+    requestAnimationFrame(() => {
+      const row = this.dialog.querySelector(`[data-id="${id}"]`);
+      if (row) row.scrollIntoView(); else this.store.error.value = 'Unavailable';
+    });
   }
   onEvent(event) { this.store.onEvent(event); }
   destroy() { this.store.destroy(); this.page.destroy(); }
