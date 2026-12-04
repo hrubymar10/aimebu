@@ -49,6 +49,13 @@ func TestAgentWithdrawsOnlyOwnOpenAsk(t *testing.T) {
 	if err != nil || len(messages) != 3 || messages[2].AuthorKind != "system" || !strings.Contains(messages[2].Body, "answered by peer in #123") {
 		t.Fatalf("notice=%+v err=%v", messages, err)
 	}
+	var storedNotice string
+	if err := s.db.QueryRow(`SELECT body FROM message WHERE id=?`, messages[2].ID).Scan(&storedNotice); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(storedNotice, "agt_") || !strings.Contains(storedNotice, f.agent.Slug) {
+		t.Fatalf("stored notice should name the agent by slug: %q", storedNotice)
+	}
 	if err := s.WithdrawAgentAsk(ctx, item.ID, f.agent.ID, "again"); err != ErrAlreadyWithdrawn {
 		t.Fatalf("again: %v", err)
 	}

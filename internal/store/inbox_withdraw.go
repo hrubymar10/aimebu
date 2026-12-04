@@ -51,8 +51,12 @@ func (s *Store) WithdrawAgentAsk(ctx context.Context, itemID, agentID, reason st
 		} else if n != 1 {
 			return ErrAlreadyWithdrawn
 		}
+		var slug string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT slug FROM agent WHERE id=?`, agentID).Scan(&slug); err != nil {
+			return err
+		}
 		if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system",
-			Body: fmt.Sprintf("@%s withdrew their Inbox ask %s: %s", agentID, itemID, reason), OnlyTargets: []string{}}); err != nil {
+			Body: fmt.Sprintf("@%s withdrew their Inbox ask %s: %s", slug, itemID, reason), OnlyTargets: []string{}}); err != nil {
 			return err
 		}
 		_, err = tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: projectID, RoomID: roomID, AgentID: agentID,
