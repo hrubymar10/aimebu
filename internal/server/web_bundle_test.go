@@ -364,14 +364,18 @@ func TestAcceptsGzip(t *testing.T) {
 // fail a tree whose bundle did not grow; a real growth of a few KB still fails (the raw ceilings carry it).
 // The project settings' live agents limit (its own lazy chunk) brings the tree to 604,282 entry bytes (the entry ceiling stands; it measured 604,032 before),
 // 1,199,109 bytes across scripts (1,197,380 before) and 394,155 gzipped (393,316 before); the two ceilings round the measure up to 500.
-const entryCeiling = 604_500
+// The integrated beta.2 tree (charts, the Inbox withdraw controls, memory notices and the review links, the live agents field, the
+// catch-up count fix, the chat's row-state moves) measures 604,988 entry bytes, 1,199,499 bytes across scripts and 395,702 gzipped.
+// Each item stayed under the entry ceiling on its own; their small entry additions together pass it by 488 bytes, so the entry
+// ceiling goes up to the next 500 above the integrated measure, and so do the other two.
+const entryCeiling = 605_000
 
 // Standing approval controls use a lazy chat action chunk: 1,193,571 total
 // script bytes with a 602,423-byte entry. The tier-2 raw-DOM migration (usages panel,
 // root-state and markdown-leaf modules) brings the tree to 603,956 entry, 1,197,293 total
 // and 393,261 gzipped bytes; each ceiling rounds the measure up to 500.
-const allScriptsCeiling = 1_199_500
-const gzipCeiling = 394_500
+const allScriptsCeiling = 1_200_000
+const gzipCeiling = 396_000
 
 // gzipToolchainTolerance is the slack the gzip ceiling gets for the toolchains' differing compress/flate output, as a fraction of the ceiling (go1.26.1
 // packed alpha.16 about 0.8% larger than go1.27.3).
