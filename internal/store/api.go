@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 )
 
 var ErrForbidden = errors.New("forbidden")
+var ErrSharedNoteAuthorOnly = fmt.Errorf("%w: shared note author only", ErrForbidden)
 
 // ErrMissingItem marks a lookup whose answer must not tell a caller the item exists: the routes answer it as their bare
 // not-found, the same as a row that is not there at all, so existence is not probeable.

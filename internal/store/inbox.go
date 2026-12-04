@@ -102,15 +102,17 @@ var inboxWhereSQL = `WHERE i.state='open' AND i.lead_due_at IS NULL AND i.kind I
 var inboxCountWhereSQL = inboxWhereSQL + ` AND NOT ` + inboxHiddenSQL
 var inboxSupersededWhereSQL = `WHERE (i.state='superseded' OR i.state='withdrawn' AND ` + reanswerableListSQL + `) AND i.lead_due_at IS NULL AND i.kind IN ('question','approval') AND i.requester_kind='agent'` + inboxVisibleSQL
 
+const profileNoteOwnerSQL = `EXISTS (SELECT 1 FROM global_memory g WHERE i.requester_id='note:'||g.id AND g.scope='user_profile' AND g.scope_key=member.user_id)`
+
 var inboxVisibleSQL = `
 		-- chatItems is always true for the joined room now that bug chats are retired.
 		AND ` + agentChatPeopleSQL("member.user_id", chatItems) + `
-		AND ((member.user_id IS NOT NULL AND (member.role IN ('owner','operator') OR i.kind='pool_change' OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit'))))
+		AND ((member.user_id IS NOT NULL AND (member.role IN ('owner','operator') OR i.kind='pool_change' OR ` + profileNoteOwnerSQL + ` OR (r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + ` AND i.kind NOT IN ('usage_info','usage_limit'))))
 			OR (r.project_id=` + agentDMProjectSQL + ` AND i.kind='recovery' AND EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL) AND ` + agentChatPeopleSQL("?", chatRead) + `))
-		AND (i.kind!='approval' OR member.role='owner' OR r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + `)
+		AND (i.kind!='approval' OR member.role='owner' OR ` + profileNoteOwnerSQL + ` OR r.kind='dm' AND r.project_id!=` + agentDMProjectSQL + `)
 		AND (i.kind!='pool_change' OR member.role='owner' OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL
 			AND (u.admin=1 OR u.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1))))
-		AND (i.requester_id NOT LIKE 'note:%' OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL
+		AND (i.requester_id NOT LIKE 'note:%' OR ` + profileNoteOwnerSQL + ` OR EXISTS (SELECT 1 FROM user u WHERE u.id=member.user_id AND u.disabled_at IS NULL
 			AND (u.admin=1 OR u.id=(SELECT id FROM user ORDER BY created_at,id LIMIT 1))))
 		AND (member.role='owner' OR NOT EXISTS (SELECT 1 FROM boundary_pending b WHERE b.inbox_id=i.id))
 		AND (r.kind!='dm' OR EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id
@@ -177,7 +179,7 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
 			&item.BoundaryPending, &item.BoundaryMachine, &item.BoundaryPath, &item.BoundaryRequester, &item.NoteID, &item.Seen, &item.InboxHidden); err != nil {
 			return nil, err
 		}
-		item.CanDecide = memberRole == "owner" || item.Kind == "pool_change" || memberRole == "operator" && !item.BoundaryPending || roomKind == "dm" && (item.Kind == "question" || item.Kind == "delivery_failed" || item.Kind == "approval" && !item.BoundaryPending)
+		item.CanDecide = item.NoteID != "" || memberRole == "owner" || item.Kind == "pool_change" || memberRole == "operator" && !item.BoundaryPending || roomKind == "dm" && (item.Kind == "question" || item.Kind == "delivery_failed" || item.Kind == "approval" && !item.BoundaryPending)
 		if json.Valid([]byte(report)) {
 			item.DiagnosticReport = json.RawMessage(report)
 		}

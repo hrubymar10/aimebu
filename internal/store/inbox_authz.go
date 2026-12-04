@@ -33,7 +33,11 @@ func (s *Store) AuthorizeInboxDecision(ctx context.Context, itemID, userID strin
 			if err != nil {
 				return err
 			}
-			if level < privAdmin {
+			var owner bool
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM global_memory g WHERE g.id=? AND g.scope='user_profile' AND g.scope_key=?)`, strings.TrimPrefix(requester.String, noteApprovalPrefix), userID).Scan(&owner); err != nil {
+				return err
+			}
+			if level < privAdmin && !owner {
 				return tx.inboxDecisionRefusal(projectID.String, userID)
 			}
 		case kind == "approval":

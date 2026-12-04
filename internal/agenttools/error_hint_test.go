@@ -42,6 +42,7 @@ func TestErrorHintFollowsTheErrorClass(t *testing.T) {
 	}{
 		{"conflict names an action the agent cannot take", 409, `{"error":"team_flow_rule","message":"ask the lead"}`, true},
 		{"forbidden", 403, `{"error":"forbidden","message":"forbidden"}`, true},
+		{"shared note author explains remedy", 403, `{"error":"forbidden","message":"only the author agent or a person can change this shared note; ask a person in Settings → Memory & notes"}`, false},
 		{"server error", 500, `{"error":"internal_error","message":"internal server error"}`, true},
 		{"answer without a code", 502, `bad gateway`, true},
 		{"invalid request is the agent's to fix", 400, `{"error":"invalid_request","message":"limit must be between 1 and 100"}`, false},

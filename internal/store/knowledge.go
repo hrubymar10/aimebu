@@ -45,6 +45,7 @@ type KnowledgeRecord struct {
 	Body              string `json:"body"`
 	ApprovedBody      string `json:"approved_body,omitempty"`
 	PendingAction     string `json:"pending_action,omitempty"`
+	CanReview         bool   `json:"can_review,omitempty"`
 	ProposalRoomID    string `json:"calling_room_id,omitempty"`
 	ProposalRoomTitle string `json:"calling_room_title,omitempty"`
 	Rev               int64  `json:"rev"`

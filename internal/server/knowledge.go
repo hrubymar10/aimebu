@@ -51,6 +51,8 @@ func knowledgeError(w http.ResponseWriter, err error) {
 		apiError(w, 400, "invalid_request", "invalid knowledge body or revision")
 	case errors.Is(err, store.ErrMemorySource):
 		apiError(w, 400, "invalid_memory_source", "source message must be in a joined, memory-enabled room of this project")
+	case errors.Is(err, store.ErrSharedNoteAuthorOnly):
+		apiError(w, 403, "forbidden", "only the author agent or a person can change this shared note; ask a person in Settings → Memory & notes")
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, 403, "forbidden", "not allowed to manage knowledge")
 	default:
@@ -185,16 +187,31 @@ func (s *Server) globalMemory(w http.ResponseWriter, r *http.Request) {
 			items, err = s.Store.ListAllGlobalKnowledge(r.Context(), scope)
 		} else {
 			items, err = s.Store.ListVisibleGlobalKnowledge(r.Context(), scope, userID(r))
+			if err == nil && scope == "user_profile" {
+				own, ownErr := s.Store.ListGlobalKnowledge(r.Context(), scope, userID(r))
+				if ownErr != nil {
+					err = ownErr
+				} else {
+					kept := items[:0]
+					for _, item := range items {
+						if item.ScopeID != userID(r) {
+							kept = append(kept, item)
+						}
+					}
+					items = append(kept, own...)
+				}
+			}
 		}
 		if err != nil {
 			knowledgeError(w, err)
 			return
 		}
 		for i := range items {
-			if !owner {
+			if !owner && (scope != "user_profile" || items[i].ScopeID != userID(r)) {
 				items[i].PendingAction = ""
 				items[i].ApprovedBody = ""
 			}
+			items[i].CanReview = items[i].PendingAction != "" && (owner || scope == "user_profile" && items[i].ScopeID == userID(r))
 			if err := s.visibleMemoryProposalRoom(r, &items[i]); err != nil {
 				fail(w, err)
 				return
@@ -289,7 +306,7 @@ func (s *Server) globalMemoryReview(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if !admin {
+	if !admin && (scope != "user_profile" || key != userID(r)) {
 		apiError(w, 403, "forbidden", "owner or admin required")
 		return
 	}

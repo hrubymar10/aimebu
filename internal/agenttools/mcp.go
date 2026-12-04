@@ -303,10 +303,11 @@ var selfCorrectCodes = map[string]bool{
 func (s Server) httpFailure(tool string, status int, data []byte) string {
 	text := fmt.Sprintf("HTTP %d: %s", status, data)
 	var parsed struct {
-		Error string `json:"error"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(data, &parsed)
-	if selfCorrectCodes[parsed.Error] {
+	if selfCorrectCodes[parsed.Error] || parsed.Error == "forbidden" && strings.HasPrefix(parsed.Message, "only the author agent or a person can change this shared note") {
 		return text
 	}
 	return strings.TrimRight(text, "\n") + "\n" + answer.ErrorHint

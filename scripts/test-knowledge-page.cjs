@@ -381,6 +381,20 @@ async function main() {
       assert.deepEqual(diff, [['add'], ['remove'], [['remove', 'add']]], 'add and removal compare against an empty version');
       await page.close();
     }
+    // A profile owner without global edit rights can review their pending note,
+    // while the same card offers no direct edit or activation control.
+    {
+      const pending = record('g1', 'Suggested text', { scope: 'user_profile', scope_id: 'usr_1', approved_body: 'Accepted text', pending_action: 'update', can_review: true });
+      const route = `${PROFILE}/g1/review`;
+      const page = await mount({ auto: { ...base(), [`GET ${PROFILE}`]: { records: [pending], can_edit: false, cap_bytes: 2048 }, [`GET ${route}`]: pending } });
+      await opened(page, 'user_profile');
+      assert.equal(await page.$eval('.knowledge-review', button => button.textContent), 'Review update');
+      assert.equal(await page.$$('.knowledge-save').then(rows => rows.length), 0);
+      assert.equal(await page.$$('.knowledge-delete').then(rows => rows.length), 0);
+      await page.click('.knowledge-review');
+      await page.waitForSelector('.memory-review-content');
+      await page.close();
+    }
     assert.deepEqual(errors, [], 'no page errors');
     console.log('knowledge page tests passed');
   } finally {

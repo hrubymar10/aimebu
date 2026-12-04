@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -8,6 +9,118 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
+
+func TestProfileOwnerReviewsOwnProposalWithoutAdminPrivilege(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	agent, _ := f.createToolAgent(t, "role_worker_default")
+	ownerCookie, ownerCSRF := registerSecondUser(t, f, "profiletarget")
+	strangerCookie, strangerCSRF := registerSecondUser(t, f, "profilestranger")
+	owner, err := f.db.UserByLogin(t.Context(), "profiletarget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranger, err := f.db.UserByLogin(t.Context(), "profilestranger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,'viewer'),(?,?,'viewer')`, f.project.ID, owner.ID, f.project.ID, stranger.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("enable memory: %d", response.StatusCode)
+	}
+	note, err := f.db.ManageGlobalKnowledgeWithSource(t.Context(), "user_profile", owner.ID, f.project.ID, "agent", agent.ID, "", 0, "owner should review", false, "", f.room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note.PendingAction != "add" {
+		t.Fatalf("proposal: %+v", note)
+	}
+	entries, err := f.db.InboxForUser(t.Context(), owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card *store.InboxEntry
+	for i := range entries {
+		if entries[i].NoteID == note.ID {
+			card = &entries[i]
+		}
+	}
+	if card == nil || !card.CanDecide {
+		t.Fatalf("profile owner's approval card: %+v", entries)
+	}
+	if err := f.db.AuthorizeInboxDecision(t.Context(), card.ID, owner.ID); err != nil {
+		t.Fatalf("owner may decide: %v", err)
+	}
+	if err := f.db.AuthorizeInboxDecision(t.Context(), card.ID, stranger.ID); !errors.Is(err, store.ErrForbidden) {
+		t.Fatalf("unrelated member may not decide: %v", err)
+	}
+	otherEntries, err := f.db.InboxForUser(t.Context(), stranger.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range otherEntries {
+		if entry.NoteID == note.ID {
+			t.Fatalf("stranger saw profile approval: %+v", entry)
+		}
+	}
+	path := "/api/global-memory/user_profile/" + note.ID + "/review?scope_key=" + url.QueryEscape(owner.ID)
+	response = userRequest(t, f, strangerCookie, strangerCSRF, "GET", path, nil)
+	response.Body.Close()
+	if response.StatusCode != 403 {
+		t.Fatalf("stranger review: %d", response.StatusCode)
+	}
+	response = userRequest(t, f, strangerCookie, strangerCSRF, "POST", path, map[string]any{"action": "approve", "rev": note.Rev})
+	response.Body.Close()
+	if response.StatusCode != 403 {
+		t.Fatalf("stranger approval: %d", response.StatusCode)
+	}
+	response = userRequest(t, f, ownerCookie, ownerCSRF, "GET", "/api/global-memory/user_profile", nil)
+	var listing struct {
+		Records []store.KnowledgeRecord `json:"records"`
+		CanEdit bool                    `json:"can_edit"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&listing); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 200 || listing.CanEdit || len(listing.Records) != 1 || listing.Records[0].ID != note.ID || !listing.Records[0].CanReview {
+		t.Fatalf("owner list: %d %+v", response.StatusCode, listing)
+	}
+	response = userRequest(t, f, ownerCookie, ownerCSRF, "GET", path, nil)
+	response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("owner review: %d", response.StatusCode)
+	}
+	response = userRequest(t, f, ownerCookie, ownerCSRF, "POST", path, map[string]any{"action": "approve", "rev": note.Rev})
+	response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("owner approval: %d", response.StatusCode)
+	}
+	active, err := f.db.ListActiveGlobalKnowledge(t.Context(), "user_profile")
+	if err != nil || len(active) != 1 || active[0].Body != "owner should review" {
+		t.Fatalf("approved profile: %+v %v", active, err)
+	}
+	proposed, err := f.db.ManageGlobalKnowledgeWithSource(t.Context(), "user_profile", owner.ID, f.project.ID, "agent", agent.ID, note.ID, note.Rev+1, "unwanted edit", false, "", f.room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = userRequest(t, f, ownerCookie, ownerCSRF, "POST", path, map[string]any{"action": "reject", "rev": proposed.Rev})
+	response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("owner rejection: %d", response.StatusCode)
+	}
+	active, err = f.db.ListActiveGlobalKnowledge(t.Context(), "user_profile")
+	if err != nil || len(active) != 1 || active[0].Body != "owner should review" {
+		t.Fatalf("rejected profile: %+v %v", active, err)
+	}
+}
 
 func TestGlobalMemoryReviewKeepsAcceptedTextUntilDecision(t *testing.T) {
 	f := newFixture(t)

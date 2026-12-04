@@ -94,11 +94,12 @@ func TestAgentProfileNotesWaitForApprovalAndKeepTheirAuthor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", agent.ID, person.ID, person.Rev, "rewritten", false); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("agent rewrote person's note: %v", err)
+	proposal, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", agent.ID, person.ID, person.Rev, "rewritten", false)
+	if err != nil || proposal.PendingAction != "update" {
+		t.Fatalf("agent proposed edit to person's note: %+v %v", proposal, err)
 	}
-	if _, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", agent.ID, person.ID, person.Rev, "", true); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("agent deleted person's note: %v", err)
+	if err := s.RejectGlobalKnowledgeProposal(ctx, "user_profile", "usr_owner", "usr_owner", person.ID, proposal.Rev); err != nil {
+		t.Fatal(err)
 	}
 	note, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", agent.ID, "", 0, "agent words", false)
 	if err != nil || note.Active {
@@ -348,6 +349,54 @@ func TestAgentsTouchOnlyTheSharedNotesTheyWrote(t *testing.T) {
 	}
 	if _, err := s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", project.ID, "agent", agent.ID, mine.ID, mine.Rev, "", true); err != nil {
 		t.Fatalf("an agent deleting its own waiting note: %v", err)
+	}
+}
+
+func TestAgentCanProposeChangesToAnotherAuthorsProfileNote(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		t.Run(map[bool]string{false: "update", true: "remove"}[remove], func(t *testing.T) {
+			s, project, _, agent := knowledgeFixture(t)
+			ctx := t.Context()
+			otherProject, err := s.CreateProject(ctx, Project{Name: "profile source", Folder: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_owner','owner')`, otherProject.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SetProjectMemoryEnabled(ctx, project.ID, "usr_owner", true); err != nil {
+				t.Fatal(err)
+			}
+			accepted, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", otherProject.ID, "user", "usr_owner", "", 0, "accepted profile", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proposed, err := s.ManageGlobalKnowledge(ctx, "user_profile", "usr_owner", project.ID, "agent", agent.ID, accepted.ID, accepted.Rev, "proposed profile", remove)
+			if err != nil {
+				t.Fatalf("agent proposal: %v", err)
+			}
+			active, err := s.ListActiveGlobalKnowledge(ctx, "user_profile")
+			if err != nil || len(active) != 1 || active[0].Body != "accepted profile" {
+				t.Fatalf("accepted text must remain in force: %+v, %v", active, err)
+			}
+			if remove {
+				if proposed.PendingAction != "remove" {
+					t.Fatalf("remove proposal: %+v", proposed)
+				}
+			} else if proposed.PendingAction != "update" || proposed.Body != "proposed profile" {
+				t.Fatalf("update proposal: %+v", proposed)
+			}
+			if _, err := s.SetGlobalKnowledgeActive(ctx, "user_profile", "usr_owner", "usr_owner", accepted.ID, proposed.Rev, true); err != nil {
+				t.Fatalf("approve proposal: %v", err)
+			}
+			active, err = s.ListActiveGlobalKnowledge(ctx, "user_profile")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if remove && len(active) != 0 || !remove && (len(active) != 1 || active[0].Body != "proposed profile") {
+				t.Fatalf("approved proposal: %+v", active)
+			}
+		})
 	}
 }
 

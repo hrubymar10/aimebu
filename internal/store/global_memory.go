@@ -123,8 +123,11 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			item.SourceMessageID = source.String
 			item.ApprovedBody = approved.String
 			if actorKind == "agent" {
-				// An agent may change only a note it wrote, whether it is waiting or approved.
-				if item.AuthorKind != "agent" || item.AuthorID != actorID {
+				if scope == "agent_shared_notes" && (item.AuthorKind != "agent" || item.AuthorID != actorID) {
+					return ErrSharedNoteAuthorOnly
+				}
+				// A proposal without accepted text still belongs to the agent who wrote it.
+				if scope == "user_profile" && item.ApprovedBody == "" && (item.AuthorKind != "agent" || item.AuthorID != actorID) {
 					return ErrForbidden
 				}
 			}
@@ -188,7 +191,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 				if len(noticeRoom) > 0 {
 					item.ProposalRoomID = noticeRoom[0]
 				}
-				_, err = tx.Exec("UPDATE global_memory SET body=approved_body,pending_action='remove',proposal_room_id=?,rev=rev+1,updated_at=? WHERE id=? AND scope=? AND scope_key=? AND rev=?", nullable(item.ProposalRoomID), now, id, scope, key, rev)
+				_, err = tx.Exec("UPDATE global_memory SET body=approved_body,pending_action='remove',proposal_room_id=?,rev=rev+1,author_kind=?,author_id=?,updated_at=? WHERE id=? AND scope=? AND scope_key=? AND rev=?", nullable(item.ProposalRoomID), actorKind, actorID, now, id, scope, key, rev)
 				item.Body, item.PendingAction = item.ApprovedBody, "remove"
 			} else {
 				_, err = tx.Exec("DELETE FROM global_memory WHERE id=? AND scope=? AND scope_key=? AND rev=?", id, scope, key, rev)
@@ -351,9 +354,10 @@ func (s *Store) SetGlobalKnowledgeActive(ctx context.Context, scope, key, actorI
 	}
 	var item KnowledgeRecord
 	err := s.Tx(ctx, func(tx *Tx) error {
-		if level, err := tx.privilege(actorID); err != nil {
+		level, err := tx.privilege(actorID)
+		if err != nil {
 			return err
-		} else if level < privAdmin {
+		} else if level < privAdmin && (scope != "user_profile" || key != actorID) {
 			return ErrForbidden
 		}
 		item = KnowledgeRecord{ID: id, Scope: scope, ScopeID: key}
@@ -363,6 +367,9 @@ func (s *Store) SetGlobalKnowledgeActive(ctx context.Context, scope, key, actorI
 			return err
 		}
 		item.ApprovedBody = approved.String
+		if level < privAdmin && item.PendingAction == "" {
+			return ErrForbidden
+		}
 		if item.Rev != rev {
 			return ErrStaleRev
 		}
@@ -449,7 +456,7 @@ func (s *Store) RejectGlobalKnowledgeProposal(ctx context.Context, scope, key, a
 	return s.Tx(ctx, func(tx *Tx) error {
 		if level, err := tx.privilege(actorID); err != nil {
 			return err
-		} else if level < privAdmin {
+		} else if level < privAdmin && (scope != "user_profile" || key != actorID) {
 			return ErrForbidden
 		}
 		var action, authorID, roomID string
