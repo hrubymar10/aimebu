@@ -767,6 +767,14 @@ func (c *Client) keepAliveArmFromLastLocked(entry *keepAliveEntry) {
 // keepAliveScopeWait is how long the server's answer to a scope request is waited for.
 var keepAliveScopeWait = 5 * time.Second
 
+// kaLiftTries is how many times a real turn's start tries to have the server confirm the lift of the last ping's scope before it requeues itself
+// (waits out the scope TTL and tries once more): a missing answer is usually a late ack or a connection that came back, not a standing refusal.
+const kaLiftTries = 3
+
+// errScopeNotHere is the server's refusal of a scope frame for an agent that is not on this machine's connection (the agent moved to another
+// machine, or the connection is stale): the server saw the frame and did not apply it, and no retry on this connection can succeed.
+var errScopeNotHere = errors.New("the agent is not on this machine connection")
+
 // keepAliveScopeCall tells the server a ping of the agent begins or has ended, and waits for its answer. While a ping runs the server refuses every
 // toolbox call made with the agent's key, so the ping cannot act even if the model ignores the words that ask it not to; the supervisor does not start
 // the ping without that answer, and does not count it ended before the server has lifted the scope. An error means the scope is not certain: the
@@ -804,10 +812,10 @@ func (c *Client) sendForAck(ctx context.Context, frame protocol.Frame) error {
 	_, _ = rand.Read(nonce[:])
 	id := hex.EncodeToString(nonce[:])
 	frame.ReqID = id
-	acked := make(chan struct{})
+	acked := make(chan error, 1)
 	c.kaScopeMu.Lock()
 	if c.kaScopePending == nil {
-		c.kaScopePending = map[string]chan struct{}{}
+		c.kaScopePending = map[string]chan error{}
 	}
 	c.kaScopePending[id] = acked
 	c.kaScopeMu.Unlock()
@@ -816,8 +824,8 @@ func (c *Client) sendForAck(ctx context.Context, frame protocol.Frame) error {
 		return err
 	}
 	select {
-	case <-acked:
-		return nil
+	case err := <-acked:
+		return err
 	case <-time.After(keepAliveScopeWait):
 		return errors.New("the server did not confirm it")
 	case <-ctx.Done():
@@ -909,15 +917,107 @@ func (c *Client) keepAliveSettleOwed(ctx context.Context, agentID string, ownPin
 	return first
 }
 
-// keepAliveScopeAcked is the server's answer to a scope request.
-func (c *Client) keepAliveScopeAcked(id string) {
+// keepAliveLiftForTurn settles the lift the agent's last ping owes, the way a real turn's start needs it: a missing answer is retried a bounded number
+// of times (a late ack, a connection that came back), a refusal (the agent is not on this machine connection) fails at once, and tries that run out
+// leave the start waiting out the scope TTL - the server lapses a scope nobody lifted by itself - for one more round before the start is refused as
+// before. A turn whose toolbox the server would refuse is never started.
+func (c *Client) keepAliveLiftForTurn(ctx context.Context, agentID string) error {
+	err := c.keepAliveLiftRound(ctx, agentID)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errScopeNotHere) {
+		return keepAliveLiftRefused(err)
+	}
+	// The tries ran out. The start does not hand the failure to a person: it waits out the scope TTL and tries the whole round again. A second
+	// exhausted round is the refused start it always was, and the owed lift stays owed for the next turn and the reconnect.
+	requeue := c.liftRequeueWait()
+	log.Printf("WARNING keep-alive %s: the lift of the last ping's scope is unconfirmed after %d tries; the turn waits %v for the server's own TTL and tries once more", agentID, kaLiftTries, requeue)
+	telemetry.ReportWarning(ctx, "supervisor", fmt.Errorf("keep-alive: the lift of the agent's last ping's scope is unconfirmed after %d tries: %w", kaLiftTries, err))
+	if err = waitLiftRetry(ctx, requeue, func() bool { return c.stoppedWhileWaiting(agentID) }); err != nil {
+		return err
+	}
+	if err = c.keepAliveLiftRound(ctx, agentID); err == nil {
+		log.Printf("keep-alive %s: the requeued lift is confirmed; the turn goes on", agentID)
+		return nil
+	}
+	if errors.Is(err, errScopeNotHere) {
+		return keepAliveLiftRefused(err)
+	}
+	return fmt.Errorf("the scope of the agent's last keep-alive ping could not be lifted, so its toolbox would be refused: %w", err)
+}
+
+// keepAliveLiftRound is one bounded round of lift tries for a real turn's start: kaLiftTries settle attempts, a short wait between them (a late ack, a
+// connection that came back). A refusal is returned at once - no try on this connection can succeed - and so is a wait that the context or a stop ended.
+func (c *Client) keepAliveLiftRound(ctx context.Context, agentID string) error {
+	backoff := c.liftBackoff()
+	log.Printf("keep-alive %s: the lift of the last ping's scope was not confirmed; trying again (%d tries, %v apart)", agentID, kaLiftTries, backoff)
+	err := c.keepAliveSettleLifts(ctx, agentID)
+	for try := 1; err != nil && try < kaLiftTries && !errors.Is(err, errScopeNotHere); try++ {
+		if err = waitLiftRetry(ctx, backoff, func() bool { return c.stoppedWhileWaiting(agentID) }); err != nil {
+			return err
+		}
+		err = c.keepAliveSettleLifts(ctx, agentID)
+	}
+	return err
+}
+
+// keepAliveLiftRefused is a start's error for a lift the server refused: the agent is not on this machine's connection, so no try here can lift its
+// scope, and the start fails at once, without retries.
+func keepAliveLiftRefused(err error) error {
+	return fmt.Errorf("the agent is not on this machine's connection, so its keep-alive scope cannot be lifted here and its toolbox would be refused: %w", err)
+}
+
+// waitLiftRetry waits out one lift wait, ending early when the turn's context ends or the agent is no longer wanted active (a stop wins over a turn
+// that is waiting to start).
+func waitLiftRetry(ctx context.Context, wait time.Duration, stopped func() bool) error {
+	if stopped() {
+		return fmt.Errorf("%w (waiting for the lift of the agent's last keep-alive scope)", errStoppedWhileWaiting)
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for the lift of the agent's last keep-alive scope: %w", ctx.Err())
+	case <-timer.C:
+	}
+	if stopped() {
+		return fmt.Errorf("%w (waiting for the lift of the agent's last keep-alive scope)", errStoppedWhileWaiting)
+	}
+	return nil
+}
+
+// liftBackoff is the wait between a real turn's lift tries (tests shorten it; the default keeps three tries within about fifteen seconds, the
+// server's own answer wait doing most of it).
+func (c *Client) liftBackoff() time.Duration {
+	if c.kaLiftBackoff > 0 {
+		return c.kaLiftBackoff
+	}
+	return time.Second
+}
+
+// liftRequeueWait is how long a start waits after its lift tries ran out: the scope TTL, which the server lapses by itself (tests shorten it).
+func (c *Client) liftRequeueWait() time.Duration {
+	if c.kaLiftRequeueWait > 0 {
+		return c.kaLiftRequeueWait
+	}
+	return protocol.KeepAliveScopeTTL
+}
+
+// keepAliveScopeAcked is the server's answer to a scope request: nil once it is confirmed, the refusal error when the server refused the frame (the
+// agent named in it is not on this machine connection).
+func (c *Client) keepAliveScopeAcked(id string, frame protocol.Frame) {
 	c.kaScopeMu.Lock()
 	acked := c.kaScopePending[id]
 	delete(c.kaScopePending, id)
 	c.kaScopeMu.Unlock()
-	if acked != nil {
-		close(acked)
+	if acked == nil {
+		return
 	}
+	if frame.Result == protocol.ScopeRefused {
+		acked <- fmt.Errorf("%w: %s", errScopeNotHere, frame.Message)
+	}
+	close(acked)
 }
 
 // keepAliveNoteCost notes the session's cumulative cost after a real turn, so that the next ping's cost is the difference.

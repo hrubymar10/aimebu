@@ -983,8 +983,8 @@ func (c *Client) startTurn(ctx context.Context, spec adapter.TurnSpec, sink io.W
 			return nil, err
 		}
 		// A lift the last ping owes is sent first (and its ack waited for): a real turn's toolbox is never refused because of a ping.
-		if err := c.keepAliveSettleLifts(ctx, spec.Agent.ID); err != nil {
-			return nil, fmt.Errorf("the scope of the agent's last keep-alive ping could not be lifted, so its toolbox would be refused: %w", err)
+		if err := c.keepAliveLiftForTurn(ctx, spec.Agent.ID); err != nil {
+			return nil, err
 		}
 	}
 	cfg := c.warmCfg()

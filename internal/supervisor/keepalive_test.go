@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,12 +20,14 @@ import (
 // kaHarness is a warm harness whose deliveries carry a keep-alive setting and whose pings' reports are collected.
 type kaHarness struct {
 	*warmHarness
-	mu       sync.Mutex
-	reports  []protocol.KeepAliveReport
-	scopes   []string // "on agt" / "off agt" as the server is told, in order
-	scopeErr error    // what the server's answer to a scope request is
-	offErr   error    // what the server's answer to a scope lift (only) is
-	gens     []string // the ping each scope request named, parallel to scopes
+	mu        sync.Mutex
+	reports   []protocol.KeepAliveReport
+	scopes    []string // "on agt" / "off agt" as the server is told, in order
+	scopeErr  error    // what the server's answer to a scope request is
+	offErr    error    // what the server's answer to a scope lift (only) is
+	offFails  int      // the first so many scope lifts fail (a late or lost answer), the rest are answered
+	offRefuse bool     // every scope lift is refused: the agent is not on this machine's connection
+	gens      []string // the ping each scope request named, parallel to scopes
 	// started says how many processes had been started when each scope call was made, so a test can tell the scope came before the process.
 	started []int
 }
@@ -49,6 +52,13 @@ func newKAHarness(t *testing.T) *kaHarness {
 		h.gens = append(h.gens, gen)
 		if !on && h.offErr != nil {
 			return h.offErr
+		}
+		if !on && h.offFails > 0 {
+			h.offFails--
+			return errors.New("the server did not confirm it")
+		}
+		if !on && h.offRefuse {
+			return fmt.Errorf("%w: the agent is not on this machine connection", errScopeNotHere)
 		}
 		return h.scopeErr
 	}
@@ -713,6 +723,8 @@ func TestKeepAliveOwedScopeLiftIsResentBeforeARealTurnAndOnReconnect(t *testing.
 	eventually(t, "the lift to be owed", owed)
 	eventually(t, "the ping to be over", func() bool { return !h.c.keepAliveBusy("agt_a") })
 	spec := adapter.TurnSpec{TurnID: "turn_next", Agent: adapter.AgentSpec{ID: "agt_a", Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal}
+	h.c.kaLiftBackoff = time.Millisecond
+	h.c.kaLiftRequeueWait = 10 * time.Millisecond
 	if _, err := h.c.startTurn(context.Background(), spec, nil, h.cred); err == nil {
 		t.Fatal("a real turn whose toolbox would be refused must not start")
 	}
@@ -739,6 +751,120 @@ func TestKeepAliveOwedScopeLiftIsResentBeforeARealTurnAndOnReconnect(t *testing.
 	}
 	if owed() {
 		t.Fatal("the lift is no longer owed")
+	}
+}
+
+// A lift the server does not confirm at once is tried again before a real turn's start gives up: a late or lost answer (the connection dropped between
+// the frame and its ack, a server restart, a slow store) must not fail the turn. The second try is answered and the turn starts.
+func TestKeepAliveUnconfirmedLiftIsRetriedBeforeARealTurnStarts(t *testing.T) {
+	h := newKAHarness(t)
+	h.spawn("agt_a")
+	h.run("agt_a", nil)
+	h.c.keepAliveOweLift("agt_a", "ka_old")
+	h.mu.Lock()
+	h.offFails = 1
+	h.mu.Unlock()
+	spec := adapter.TurnSpec{TurnID: "turn_next", Agent: adapter.AgentSpec{ID: "agt_a", Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal}
+	before := func() int { h.mu.Lock(); defer h.mu.Unlock(); return len(h.scopes) }()
+	if _, err := h.c.startTurn(context.Background(), spec, nil, h.cred); err != nil {
+		t.Fatalf("the turn starts once the lift is retried: %v", err)
+	}
+	h.mu.Lock()
+	lifts := append([]string(nil), h.scopes[before:]...)
+	h.mu.Unlock()
+	if len(lifts) != 2 || lifts[0] != "off agt_a" || lifts[1] != "off agt_a" {
+		t.Fatalf("the lift was tried twice: %v", lifts)
+	}
+	if func() bool { h.c.kaScopeMu.Lock(); defer h.c.kaScopeMu.Unlock(); return h.c.kaOwed["agt_a"] != "" }() {
+		t.Fatal("the answered lift is no longer owed")
+	}
+}
+
+// After the bounded tries the start waits out the scope TTL (the server lapses a scope nobody lifted by itself) and tries the whole round once more;
+// only a second exhausted round fails the start, with the refusal it has always been.
+func TestKeepAliveUnconfirmedLiftRetriesThenRequeuesAfterTheScopeTTL(t *testing.T) {
+	h := newKAHarness(t)
+	h.spawn("agt_a")
+	h.run("agt_a", nil)
+	h.c.keepAliveOweLift("agt_a", "ka_old")
+	h.mu.Lock()
+	h.offFails = 10
+	h.mu.Unlock()
+	h.c.kaLiftBackoff = time.Millisecond
+	h.c.kaLiftRequeueWait = 10 * time.Millisecond
+	spec := adapter.TurnSpec{TurnID: "turn_next", Agent: adapter.AgentSpec{ID: "agt_a", Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal}
+	before := func() int { h.mu.Lock(); defer h.mu.Unlock(); return len(h.scopes) }()
+	_, err := h.c.startTurn(context.Background(), spec, nil, h.cred)
+	if err == nil {
+		t.Fatal("a lift the server never confirms still refuses the start")
+	}
+	if !strings.Contains(err.Error(), "the scope of the agent's last keep-alive ping could not be lifted") {
+		t.Fatalf("the refusal says what would be refused: %v", err)
+	}
+	h.mu.Lock()
+	lifts := append([]string(nil), h.scopes[before:]...)
+	h.mu.Unlock()
+	if len(lifts) != 2*kaLiftTries {
+		t.Fatalf("the lift was retried for one round, requeued after the scope TTL, and retried once more: %d tries: %v", len(lifts), lifts)
+	}
+	if func() bool { h.c.kaScopeMu.Lock(); defer h.c.kaScopeMu.Unlock(); return h.c.kaOwed["agt_a"] == "" }() {
+		t.Fatal("an unanswered lift stays owed")
+	}
+}
+
+// A start that ran out of tries waits out the scope TTL and goes ahead once the server answers: the requeue is automatic, nobody has to act.
+func TestKeepAliveUnconfirmedLiftRequeuesAndStartsOnceTheServerAnswers(t *testing.T) {
+	h := newKAHarness(t)
+	h.spawn("agt_a")
+	h.run("agt_a", nil)
+	h.c.keepAliveOweLift("agt_a", "ka_old")
+	h.mu.Lock()
+	h.offFails = kaLiftTries // the whole first round goes unanswered, the server answers from the requeued round on
+	h.mu.Unlock()
+	h.c.kaLiftBackoff = time.Millisecond
+	h.c.kaLiftRequeueWait = 10 * time.Millisecond
+	spec := adapter.TurnSpec{TurnID: "turn_next", Agent: adapter.AgentSpec{ID: "agt_a", Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal}
+	before := func() int { h.mu.Lock(); defer h.mu.Unlock(); return len(h.scopes) }()
+	if _, err := h.c.startTurn(context.Background(), spec, nil, h.cred); err != nil {
+		t.Fatalf("the requeued start goes ahead once the server answers: %v", err)
+	}
+	h.mu.Lock()
+	lifts := append([]string(nil), h.scopes[before:]...)
+	h.mu.Unlock()
+	if len(lifts) != kaLiftTries+1 {
+		t.Fatalf("one round of tries, the TTL wait, then the answered lift: %v", lifts)
+	}
+	if func() bool { h.c.kaScopeMu.Lock(); defer h.c.kaScopeMu.Unlock(); return h.c.kaOwed["agt_a"] != "" }() {
+		t.Fatal("the answered lift is no longer owed")
+	}
+}
+
+// A lift the server refuses (the agent is not on this machine's connection) fails the start at once, without retries: no try on this connection can
+// succeed, and the message says so.
+func TestKeepAliveRefusedLiftFailsTheStartAtOnce(t *testing.T) {
+	h := newKAHarness(t)
+	h.spawn("agt_a")
+	h.run("agt_a", nil)
+	h.c.keepAliveOweLift("agt_a", "ka_old")
+	h.mu.Lock()
+	h.offRefuse = true
+	h.mu.Unlock()
+	spec := adapter.TurnSpec{TurnID: "turn_next", Agent: adapter.AgentSpec{ID: "agt_a", Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal}
+	_, err := h.c.startTurn(context.Background(), spec, nil, h.cred)
+	if err == nil {
+		t.Fatal("a refused lift refuses the start")
+	}
+	if !strings.Contains(err.Error(), "not on this machine's connection") {
+		t.Fatalf("the refusal says the agent is not on this connection: %v", err)
+	}
+	h.mu.Lock()
+	lifts, cold := len(h.scopes), h.f.cold
+	h.mu.Unlock()
+	if lifts != 1 {
+		t.Fatalf("a refused lift is not retried: %d tries", lifts)
+	}
+	if cold != 1 {
+		t.Fatalf("the refused turn never started a process: cold=%d", cold)
 	}
 }
 
@@ -903,7 +1029,7 @@ func TestKeepAliveScopeCallNeedsTheServer(t *testing.T) {
 	if err := h.c.keepAliveScopeCall(context.Background(), "agt_a", "ka_x", true); err == nil {
 		t.Fatal("a scope request with no server must fail")
 	}
-	h.c.keepAliveScopeAcked("unknown") // an answer nobody waits for is ignored
+	h.c.keepAliveScopeAcked("unknown", protocol.Frame{}) // an answer nobody waits for is ignored
 }
 
 // A ping in a warm container process that is yielded is ended through the process (Terminate on the warm turn closes it and the launcher confirms), not

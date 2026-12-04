@@ -1004,7 +1004,11 @@ supervisor sends the harness a tiny **ping** shortly before the cache would expi
   the sending machine's connection is refused with `result:"refused"` on the ack (and a reason in `message`) —
   but only to a supervisor whose hello advertised `supports_scope_refusal`; an older supervisor keeps the older
   silence, which it reads as no answer. A frame the server does not apply is logged with the agent, the machine and
-  the reason, so the next occurrence names itself in the server log.
+  the reason, so the next occurrence names itself in the server log. A refused supervisor fails at once what it was
+  starting, without retries: no try on that connection can lift the scope. A supervisor whose lift gets no answer
+  retries it three times, a second apart, before it requeues the start once: it waits out the scope TTL — the server
+  lapses the scope by itself — and tries the whole round again, and the wait ends at once when the agent is stopped.
+  Only a second exhausted round is the refused start it always was, with the recovery card to Retry it.
   The server also lapses a scope by itself after its limit. Every scope frame names its ping (`scope_gen`, the
   ping's turn id), one scope transition per agent is in flight at a time, and a ping settles the lift an earlier
   ping still owes before its own scope begins; the server ignores a lift whose `scope_gen` is not the ping scoped
