@@ -2,8 +2,10 @@ package server
 
 import (
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +120,78 @@ func TestKeepAliveScopeOnlyByTheAgentsMachineAndLapses(t *testing.T) {
 	f.srv.kaScopeMu.Unlock()
 	if f.srv.keepAliveScoped("agt_a") {
 		t.Fatal("a scope nobody lifted must lapse")
+	}
+}
+
+// A lift with no scope recorded (an empty map after a server restart, or one the TTL lapsed) is answered all the same: the state the supervisor
+// wants already holds, and it must go on to its turn instead of waiting out an answer that never comes.
+func TestKeepAliveScopeLiftWithoutAScopeIsAnswered(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	machine := connectHost(t, f, true)
+	f.srv.handleKeepAliveScope(machine, protocol.Frame{ReqID: "lift", AgentID: "agt_unscoped", ScopeOn: false}, func(string) bool { return true })
+	select {
+	case ack := <-machine.sendQueue:
+		if ack.Type != protocol.KeepAliveScopeAckFrame || ack.ReqID != "lift" || ack.Result == "refused" {
+			t.Fatalf("the lift of a scope nobody holds is answered as a lift: %+v", ack)
+		}
+	default:
+		t.Fatal("the lift of a scope nobody holds got no answer at all")
+	}
+}
+
+// A scope frame for an agent that is not on this machine connection is refused explicitly, to a supervisor that said it reads the refusal: the
+// supervisor then fails what it was starting at once, with a reason, instead of waiting out an answer that was never coming. One that did not say
+// so keeps the older silence (its answer would be read as success).
+func TestKeepAliveScopeRefusedForAnAgentNotHere(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	machine := connectHost(t, f, true)
+	machine.supportsScopeRefusal = true
+	f.srv.handleKeepAliveScope(machine, protocol.Frame{ReqID: "lift", AgentID: "agt_not_here", ScopeOn: false}, func(string) bool { return false })
+	select {
+	case ack := <-machine.sendQueue:
+		if ack.Type != protocol.KeepAliveScopeAckFrame || ack.ReqID != "lift" || ack.Result != "refused" || ack.Message == "" {
+			t.Fatalf("the refusal names itself and why: %+v", ack)
+		}
+	default:
+		t.Fatal("a scope frame for an agent that is not here got no answer at all")
+	}
+	older := connectHost(t, f, true)
+	f.srv.handleKeepAliveScope(older, protocol.Frame{ReqID: "lift", AgentID: "agt_not_here", ScopeOn: false}, func(string) bool { return false })
+	select {
+	case ack := <-older.sendQueue:
+		t.Fatalf("a supervisor that did not ask for refusals keeps the older silence: %+v", ack)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// A scope frame the server does not apply leaves one log line naming the agent, the machine and the reason, so the next dropped or refused
+// frame shows up in the server log instead of a silent gap. Not parallel: it swaps the process-wide log output.
+func TestKeepAliveScopeNotAppliedLogsTheReason(t *testing.T) {
+	var logs lockedBuffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	f := newFixture(t)
+	f.seed()
+	machine := connectHost(t, f, true)
+	machine.supportsScopeRefusal = true
+	f.srv.handleKeepAliveScope(machine, protocol.Frame{ReqID: "lift", AgentID: "agt_not_here", ScopeOn: false}, func(string) bool { return false })
+	want := "keep_alive_scope not applied: agent=agt_not_here machine=" + machine.id + " scope_on=false gen= reason=the agent is not on this machine connection"
+	if got := strings.Count(logs.String(), want); got != 1 {
+		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
+	}
+	older := connectHost(t, f, true)
+	f.srv.handleKeepAliveScope(older, protocol.Frame{ReqID: "lift", AgentID: "agt_not_here", ScopeOn: false}, func(string) bool { return false })
+	if got := strings.Count(logs.String(), want); got != 2 {
+		t.Fatalf("the drop is logged whatever the supervisor asked for, want 2, got %d in:\n%s", got, logs.String())
+	}
+	empty := connectHost(t, f, true)
+	f.srv.handleKeepAliveScope(empty, protocol.Frame{ReqID: "lift", ScopeOn: false}, func(string) bool { return true })
+	if got := strings.Count(logs.String(), "reason=the frame names no agent"); got != 1 {
+		t.Fatalf("a frame that names no agent is logged too, got %d in:\n%s", got, logs.String())
 	}
 }
 

@@ -125,6 +125,9 @@ const (
 	AgentSettingsFrame     = "agent_settings"
 	KeepAliveScopeFrame    = "keep_alive_scope"
 	KeepAliveScopeAckFrame = "keep_alive_scope_ack"
+	// ScopeRefused is what a keep_alive_scope_ack's Result says when the server refused the frame: the agent named in it is not on the machine
+	// connection that sent it, so the frame was seen but not applied. A supervisor advertises SupportsScopeRefusal to receive it.
+	ScopeRefused = "refused"
 )
 
 // TelemetrySettings is what the server tells a supervisor about error and performance reporting: whether it is on, where reports go and how many

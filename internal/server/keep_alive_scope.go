@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log"
 	"net/http"
 	"time"
 
@@ -63,11 +64,26 @@ func (s *Server) handleKeepAliveScope(c *machineConn, frame protocol.Frame, runs
 			// The frame's counter value comes after the ping is in the supervisor's count, so no earlier report can overwrite this. If the count cannot
 			// be saved the ping is not answered, so it does not run: the server's knowledge must never be behind a running process.
 			if !s.applyWarmCount(c, frame.WarmSeq, 1, true) {
+				log.Printf("keep_alive_scope not applied: agent=%s machine=%s scope_on=%t gen=%s reason=the warm count could not be saved", frame.AgentID, c.id, frame.ScopeOn, frame.ScopeGen)
 				return
 			}
 		}
 		s.scopeKeepAlive(frame.AgentID, c.id, frame.ScopeGen, frame.ScopeOn)
 		_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.KeepAliveScopeAckFrame, ReqID: frame.ReqID})
+		return
+	}
+	// A frame the server does not apply used to be dropped in silence, and a supervisor that waited for an ack that was never coming treated the
+	// scope as unconfirmed and failed the start of the agent's next real turn, with nothing in the server log to say why. It is refused (and
+	// logged) instead. The refusal goes only to a supervisor whose hello advertised supports_scope_refusal: one that did not reads any ack as
+	// success, so refusing it would have it start a turn whose every tool call is then refused for the scope's lease; for such a supervisor the
+	// older silence stands, and the request is treated as unanswered.
+	reason := "the frame names no agent"
+	if frame.AgentID != "" {
+		reason = "the agent is not on this machine connection"
+	}
+	log.Printf("keep_alive_scope not applied: agent=%s machine=%s scope_on=%t gen=%s reason=%s", frame.AgentID, c.id, frame.ScopeOn, frame.ScopeGen, reason)
+	if c.supportsScopeRefusal {
+		_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.KeepAliveScopeAckFrame, ReqID: frame.ReqID, Result: protocol.ScopeRefused, Message: reason})
 	}
 }
 

@@ -999,6 +999,12 @@ supervisor sends the harness a tiny **ping** shortly before the cache would expi
   real turn's process is started, so a real turn's toolbox is never refused for a ping. A ping whose scope-on gets no ack owes a lift too (the
   server may have applied it), so the next real turn is not refused for the scope's lease. A real turn whose owed
   lift still cannot be confirmed is not started (the failed start is retried like an unconfirmed ping end).
+  A lift is always answered: one that finds no scope recorded (the server restarted since, or the TTL lapsed) is
+  acked like any other, because the state the supervisor wants already holds, and one for an agent that is not on
+  the sending machine's connection is refused with `result:"refused"` on the ack (and a reason in `message`) —
+  but only to a supervisor whose hello advertised `supports_scope_refusal`; an older supervisor keeps the older
+  silence, which it reads as no answer. A frame the server does not apply is logged with the agent, the machine and
+  the reason, so the next occurrence names itself in the server log.
   The server also lapses a scope by itself after its limit. Every scope frame names its ping (`scope_gen`, the
   ping's turn id), one scope transition per agent is in flight at a time, and a ping settles the lift an earlier
   ping still owes before its own scope begins; the server ignores a lift whose `scope_gen` is not the ping scoped
