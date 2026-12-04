@@ -64,6 +64,23 @@ final class MainThreadTests: XCTestCase {
         func cancel(_ challenge: URLAuthenticationChallenge) {}
     }
 
+    /// The sound player's bundle: the test target's own, which bundles no wav files, so the queued work proves itself by counting
+    /// its runs instead of by playing anything.
+    private func soundPlayer() -> SoundPlayer { SoundPlayer(bundle: Bundle(for: SoundPlayer.self)) }
+
+    @MainActor
+    func testTheSoundWorkRunsOffTheMainThread() async {
+        let player = soundPlayer()
+        XCTAssertTrue(Thread.isMainThread)
+        player.play(soundID: "builtin:chime", volume: 70)
+        // The queue is serial: what play enqueued ran before this probe, which also proves the handler's call returned without waiting.
+        let ran = await withCheckedContinuation { (continuation: CheckedContinuation<(Int, Bool), Never>) in
+            player.queue.async { continuation.resume(returning: (player.starts, Thread.isMainThread)) }
+        }
+        XCTAssertEqual(ran.0, 1, "play() queued its work")
+        XCTAssertFalse(ran.1, "the sound playback was prepared or started on the main thread")
+    }
+
     func testTheUpdateAlertButtonsMapToChoices() {
         XCTAssertEqual(UpdateChoice(modalResponse: 1000), .openReleasePage)
         XCTAssertEqual(UpdateChoice(modalResponse: 1001), .later)

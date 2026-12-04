@@ -106,10 +106,11 @@ only). It is separate from the server's [telemetry](telemetry.md) and has its ow
   version derivation, the DSN override, the temporary worktree, the zip layout and the `app-release` refusals. Only a Mac proves the
   build itself.
 
-## Never on the main thread: the Keychain and alerts
+## Never on the main thread: the Keychain, alerts and sound
 
-aimebu-app waits for nothing on the main thread. Two things can wait for the person: the Keychain, when macOS asks for access (it does
-after a rebuild changes the code signature), and an alert. So:
+aimebu-app waits for nothing on the main thread. Two things wait for the person — the Keychain, when macOS asks for access (it does
+after a rebuild changes the code signature), and an alert — and a third waits for the hardware: `AVAudioPlayer.play()` waits for the
+audio device to start (an AudioQueue start). So:
 
 - **Keychain:** every pin read or write the UI makes goes through `OffMain` (`xcode/Shared/CertificatePin.swift`): the web view's
   certificate challenge (`PinPolicy.answerOffMain`, the completion handler is called afterwards, which WebKit allows), the pinned
@@ -118,8 +119,12 @@ after a rebuild changes the code signature), and an alert. So:
 - **Alerts:** the update alert and the first-launch crash-report prompt are sheets on the app window (`AlertPresenter`,
   `xcode/aimebu/Native/AlertPresenter.swift`), awaited through a continuation; before the app has a window the prompt waits for the
   first one. The buttons and what they save are unchanged (`UpdateChoice`, `SentryConsent(modalResponse:)` in `xcode/Shared/AlertChoice.swift`).
+- **Sound:** the web view's `sound` message arrives on the main thread and only hops to the player's own serial queue; `SoundPlayer`
+  (`xcode/Shared/SoundPlayer.swift`) prepares and starts the playback there. The player is kept for the whole playback, and a second
+  sound while one plays replaces it: the newer notification is the one the person should hear.
 - `scripts/test-app-source.sh` (part of `make test-app-build`, so of `make test-full`) fails on any modal-run alert call, any Keychain
-  call outside `CertificatePin.swift`, and any synchronous pin call from the app's UI code. The thread behaviour has Swift tests in
+  call outside `CertificatePin.swift`, any synchronous pin call from the app's UI code, and any bare `.play()` outside
+  `SoundPlayer.swift`. The thread behaviour has Swift tests in
   `xcode/aimebuTests/MainThreadTests.swift` (run on a Mac: Cmd+U, or the `xcodebuild ... test` lines above).
 
 ## Shortcuts

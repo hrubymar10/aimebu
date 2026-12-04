@@ -6,6 +6,8 @@
 #      Keychain access (after a rebuild changes the code signature), so it must never run on the main thread.
 #   3. The app's views and the web view's challenge handler use the off-main PinPolicy calls (answerOffMain, pinnedOffMain, pinOffMain,
 #      resetOffMain), never the synchronous ones. The preflight check's URLSession delegate runs on a background queue and may call answer.
+#   4. No bare .play() outside xcode/Shared/SoundPlayer.swift: AVAudioPlayer.play() waits for the audio device to start (an AudioQueue
+#      start), so SoundPlayer prepares and starts the playback on its own serial queue; its own player.play() is the one allowed site.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -32,6 +34,12 @@ hits="$(printf '%s\n' "$keychain" | grep -v '^xcode/Shared/CertificatePin.swift:
 
 hits="$(swift_grep '\.pins\.(answer|pin|reset|pinned)\(' xcode/aimebu)"
 [ -z "$hits" ] || report "a synchronous pin call from the app's main-thread code (use the OffMain variants):" "$hits"
+
+# Captured first, filtered afterwards, as with the Keychain rule: SoundPlayer.swift's own player.play() runs on its queue and is the
+# one allowed site. A no-argument .play() cannot be SoundPlayer's play(soundID:volume:), so the message handler's call passes.
+plays="$(swift_grep '\.play\(\)' xcode)"
+hits="$(printf '%s\n' "$plays" | grep -v '^xcode/Shared/SoundPlayer.swift:' || [ "$?" = 1 ])"
+[ -z "$hits" ] || report "a bare .play() outside xcode/Shared/SoundPlayer.swift (it waits for the audio device; play through SoundPlayer):" "$hits"
 
 [ "$fail" = 0 ] || exit 1
 echo "test-app-source: ok"
