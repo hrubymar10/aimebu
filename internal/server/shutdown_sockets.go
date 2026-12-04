@@ -85,14 +85,22 @@ func (s *Server) trackEventSocket(conn *websocket.Conn, user, session string) fu
 // socket's own session check would send, so the page reconnects the same way.
 func (s *Server) kickEventSockets(user, keep, only string) {
 	s.eventSocketsMu.Lock()
-	defer s.eventSocketsMu.Unlock()
+	var closing []*websocket.Conn
 	for key, sockets := range s.eventSockets {
 		if key.user != user || only != "" && key.session != only || keep != "" && only == "" && key.session == keep {
 			continue
 		}
 		for conn := range sockets {
-			_ = conn.Close(websocket.StatusPolicyViolation, "session expired or revoked")
+			closing = append(closing, conn)
 		}
+	}
+	s.eventSocketsMu.Unlock()
+	// Closing waits up to the close-handshake timeout for the peer's reply, so the close runs outside the lock and in
+	// its own goroutine: a stalled peer must not block the revoking request, nor any other socket's registration or
+	// unregistration. The socket's own handler notices the closed connection and unregisters itself.
+	for _, conn := range closing {
+		conn := conn
+		go func() { _ = conn.Close(websocket.StatusPolicyViolation, "session expired or revoked") }()
 	}
 }
 

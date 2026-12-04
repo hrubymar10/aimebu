@@ -7,12 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
 const ownerPassword = "correct horse battery staple"
@@ -379,4 +381,187 @@ func TestEventSocketClosesWhenItsSessionIsRevokedFromElsewhere(t *testing.T) {
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation || !strings.Contains(err.Error(), "session expired or revoked") {
 		t.Fatalf("revoked socket=%v", err)
 	}
+}
+
+// Closing a socket waits up to the library's close-handshake timeout for the peer's reply, so the kick must not close
+// under the event-sockets lock: with a stalled peer (one that never reads, so it never replies), a lock-held close
+// would block every other socket's registration and unregistration for that long.
+func TestKickDoesNotBlockNewSocketsWhileClosing(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.srv.SessionCheckInterval = time.Hour
+	_, high, _ := f.db.EventBounds(context.Background())
+	stalled := f.dial(t, high, f.http.URL)
+	defer stalled.CloseNow()
+	readFrame(t, stalled) // after this, the peer reads nothing: its close handshake gets no reply
+	owner, err := f.db.UserByLogin(context.Background(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kicked := make(chan struct{})
+	go func() {
+		f.srv.kickEventSockets(owner.ID, "", "")
+		close(kicked)
+	}()
+	time.Sleep(300 * time.Millisecond) // let the kick reach its close while the lock is (wrongly) held
+	connected := make(chan *websocket.Conn, 1)
+	go func() { connected <- f.dial(t, high, f.http.URL) }()
+	select {
+	case fresh := <-connected:
+		defer fresh.CloseNow()
+		// The handshake completes before the handler registers the socket, so the lock shows up one frame later: the
+		// server's ready frame is written only after the registration, so a held lock means this read times out.
+		readFrame(t, fresh)
+	case <-time.After(3 * time.Second):
+		t.Fatal("a new event socket could not connect while a stalled peer's socket was being closed")
+	}
+	select {
+	case <-kicked:
+	case <-time.After(8 * time.Second):
+		t.Fatal("the kick did not return")
+	}
+}
+
+// The kick tests below use the hour-long session check: only the revocation path itself can close the sockets, so each
+// asserts the targeted socket closes and a bystander's stays open.
+
+func (f *fixture) dialSocketAs(t *testing.T, who signedIn) *websocket.Conn {
+	t.Helper()
+	_, high, _ := f.db.EventBounds(context.Background())
+	header := http.Header{}
+	header.Set("Origin", f.http.URL)
+	header.Set("Cookie", who.cookie.String())
+	conn, resp, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(f.http.URL, "http")+"/api/events?after="+strconv.FormatInt(high, 10), &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("dial: %v status %d", err, status)
+	}
+	t.Cleanup(func() { conn.CloseNow() })
+	readFrame(t, conn)
+	return conn
+}
+
+func expectSocketClosed(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err := conn.Read(ctx)
+	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation || !strings.Contains(err.Error(), "session expired or revoked") {
+		t.Fatalf("socket=%v, want the policy-violation close", err)
+	}
+}
+
+func expectSocketStaysOpen(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer cancel()
+	for {
+		_, _, err := conn.Read(ctx)
+		if err == nil {
+			continue // a live event frame reaches the bystander too; only a close would matter
+		}
+		if websocket.CloseStatus(err) != -1 {
+			t.Fatalf("bystander socket closed: %v", err)
+		}
+		return // the read deadline passed with no close: the socket stayed open
+	}
+}
+
+func (f *fixture) userByLogin(t *testing.T, login string) store.User {
+	t.Helper()
+	user, err := f.db.UserByLogin(context.Background(), login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return user
+}
+
+func TestKickClosesOnlyTheRevokedSession(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.srv.SessionCheckInterval = time.Hour
+	primary := signedIn{f.cookie, f.csrf}
+	other := f.signIn(t, "owner", ownerPassword, chromeMac)
+	victim := f.dialSocketAs(t, other)
+	bystander := f.dialSocketAs(t, primary)
+	var victimID string
+	for _, row := range f.sessions(t, primary) {
+		if !row.Current {
+			victimID = row.ID
+		}
+	}
+	if status, _ := f.as(t, primary, "DELETE", "/api/me/sessions/"+victimID, nil); status != 204 {
+		t.Fatalf("revoke = %d", status)
+	}
+	expectSocketClosed(t, victim)
+	expectSocketStaysOpen(t, bystander)
+}
+
+func TestKickClosesOnlyTheOtherSessionsOnRevokeOthers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.srv.SessionCheckInterval = time.Hour
+	primary := signedIn{f.cookie, f.csrf}
+	victim := f.dialSocketAs(t, f.signIn(t, "owner", ownerPassword, chromeMac))
+	bystander := f.dialSocketAs(t, primary)
+	if status, _ := f.as(t, primary, "POST", "/api/me/sessions/revoke-others", map[string]any{}); status != 200 {
+		t.Fatalf("revoke-others = %d", status)
+	}
+	expectSocketClosed(t, victim)
+	expectSocketStaysOpen(t, bystander)
+}
+
+func TestKickClosesOnlyTheOtherSessionsOnPasswordChange(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.srv.SessionCheckInterval = time.Hour
+	primary := signedIn{f.cookie, f.csrf}
+	victim := f.dialSocketAs(t, f.signIn(t, "owner", ownerPassword, chromeMac))
+	bystander := f.dialSocketAs(t, primary)
+	body := map[string]string{"current_password": ownerPassword, "new_password": "another secure password"}
+	if status, _ := f.as(t, primary, "POST", "/api/me/password", body); status != 200 {
+		t.Fatalf("password change = %d", status)
+	}
+	expectSocketClosed(t, victim)
+	expectSocketStaysOpen(t, bystander)
+}
+
+func TestKickClosesTheResetAccountOnInviteReset(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.srv.SessionCheckInterval = time.Hour
+	owner := signedIn{f.cookie, f.csrf}
+	targetCookie, targetCSRF := registerSecondUser(t, f, "resetuser")
+	target := signedIn{targetCookie, targetCSRF}
+	victim := f.dialSocketAs(t, target)
+	bystander := f.dialSocketAs(t, owner)
+	reset := readInvite(t, f.request("POST", "/api/invites", map[string]string{"kind": "reset", "target_user_id": f.userByLogin(t, "resetuser").ID}, true))
+	resp := userRequest(t, f, nil, "", "POST", "/api/invites/redeem", map[string]string{"token": reset, "password": "another secure password"})
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Fatalf("reset redeem = %d", resp.StatusCode)
+	}
+	expectSocketClosed(t, victim)
+	expectSocketStaysOpen(t, bystander)
+}
+
+func TestKickClosesTheAccountOnDeactivation(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.srv.SessionCheckInterval = time.Hour
+	owner := signedIn{f.cookie, f.csrf}
+	targetCookie, targetCSRF := registerSecondUser(t, f, "goner")
+	target := signedIn{targetCookie, targetCSRF}
+	victim := f.dialSocketAs(t, target)
+	bystander := f.dialSocketAs(t, owner)
+	resp := f.request("POST", "/api/users/"+f.userByLogin(t, "goner").ID+"/deactivate", nil, true)
+	resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Fatalf("deactivate = %d", resp.StatusCode)
+	}
+	expectSocketClosed(t, victim)
+	expectSocketStaysOpen(t, bystander)
 }
