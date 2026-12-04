@@ -2401,7 +2401,7 @@ CLI takes that same lock before opening the database to snapshot it.
   output there; `code` is `no_log` when the machine keeps none. Only the size
   crosses the wire.
 - S→M `command_run{v,req_id,job_id,agent_id,generation,launcher_id?,tool?,
-  variant?,checkout_path,cmd,cwd,timeout_seconds,log_path}`; M→S
+  variant?,agent_is_lead?,checkout_path,cmd,cwd,timeout_seconds,log_path}`; M→S
   `command_started{v,req_id,job_id,agent_id,generation,result[ok|error],
   message?,log_path?,visible_log_path?,visible_cwd?}`. One long command
   outside a turn, started by the agent's own toolbox (`run_command`); the room
@@ -2432,7 +2432,10 @@ CLI takes that same lock before opening the database to snapshot it.
   advertised `supports_container_commands`: an older supervisor ignores
   `tool`/`variant` and would run it on the host, so the server refuses it
   instead (`409 command_refused`, naming the update). A Docker start may be
-  answered after later frames. The command gets none of the agent's keys.
+  answered after later frames. The command gets none of the agent's keys. `agent_is_lead` says the calling agent's role holds
+  `cap_is_lead` (the same source `deliver` names it from): the supervisor exempts such a job from the main-checkout git guard like a
+  lead's turn (its release-gate job may move worktrees in the main checkout); a frame without it, or from an older server, stays
+  guarded.
 - M→S `command_ended{v, job_id, agent_id, generation, command_exit:{exit_code?,
   timed_out?, killed?, unconfirmed?, lost?, refused?, reason?, started_at, ended_at,
   log_bytes, tail_truncated?, tail?}}`; S→M `ack{v, job_id, level=command_exit}` after the
