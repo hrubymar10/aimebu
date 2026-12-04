@@ -15,6 +15,7 @@ import { openActionsID } from '../../message-actions.js';
 
 export const rowRenders = { count: 0, thread: 0, main: 0 };
 
+
 // A row re-renders only when its record or one of the keys the page computes for it changes.
 export class Row extends Component {
   shouldComponentUpdate(next) {
@@ -110,7 +111,7 @@ export function AnswerSlot({ message, view, host, listed = '' }) {
 }
 
 export function ThreadEntry({ message, view, host, tree }) {
-  return html`<${Row} kind="thread" message=${message} view=${view} host=${host}>${() => html`<article class=${[view.articleClass, 'thread-entry', view.needsAttention ? 'needs-attention' : '', openActionsID.value === `thread:${message.id}` ? 'actions-open' : ''].filter(Boolean).join(' ')} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} data-tree=${String(tree.shown)} style=${`--tree-levels:${tree.shown}`}>
+  return html`<${Row} kind="thread" message=${message} view=${view} host=${host}>${() => html`<article class=${[view.articleClass, 'thread-entry', view.needsAttention ? 'needs-attention' : '', openActionsID.value === `thread:${message.id}` ? 'actions-open' : '', view.flash ? 'message-flash' : ''].filter(Boolean).join(' ')} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} data-tree=${String(tree.shown)} style=${`--tree-levels:${tree.shown}`}>
     <${TreeGutter} tree=${tree} host=${host} message=${message} />
     <${MessageMeta} message=${message} view=${view} kind="thread" /><div class="chat-msg-bubble">${view.quote && html`<${Quote} quote=${view.quote} />`}<${Body} message=${message} view=${view} host=${host} /><${ReferencedMessages} message=${message} /><${Plan} message=${message} /><${Actions} message=${message} host=${host} label=${view.threadLabel} /><${Pills} pills=${view.pills} /></div><${AnswerSlot} message=${message} view=${view} host=${host} listed="" />
   </article>`}<//>`;
@@ -229,11 +230,11 @@ function SystemRow({ message, view, host, classes, register }) {
 
 export function MessageRow({ message, view, host }) {
   const register = useCallback(element => host.registerNode(message.id, element), [message.id]);
-  const classes = [view.articleClass, view.needsAttention ? 'needs-attention' : '', view.expired ? 'chat-msg-expired' : '', view.boundary ? 'expiry-boundary' : '', openActionsID.value === `main:${message.id}` ? 'actions-open' : ''].filter(Boolean).join(' ');
+  const classes = [view.articleClass, view.needsAttention ? 'needs-attention' : '', view.expired ? 'chat-msg-expired' : '', view.boundary ? 'expiry-boundary' : '', openActionsID.value === `main:${message.id}` ? 'actions-open' : '', view.flash ? 'message-flash' : ''].filter(Boolean).join(' ');
   return html`<${Row} kind="main" message=${message} view=${view} host=${host}>${() => message.author_kind === 'system' ? html`<${SystemRow} message=${message} view=${view} host=${host} classes=${classes} register=${register} />` : html`<${Fragment}><article class=${classes} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} ref=${register}>
     ${view.boundary && html`<span class="expiry-label">Older AI chatter won't reach agents automatically</span>`}
     <${MessageMeta} message=${message} view=${view} kind="main" />
-    <div class="chat-msg-bubble">${view.quote && html`<${Quote} quote=${view.quote} />`}<${Body} message=${message} view=${view} host=${host} /><${ReferencedMessages} message=${message} /><${Plan} message=${message} /><${Actions} message=${message} host=${host} label=${view.threadLabel} /><${Pills} pills=${view.pills} />${!view.chip.hidden && html`<button type="button" class="row-btn thread-chip" title="Open the replies" aria-label=${view.chip.label}>${view.chip.text}</button>`}</div>
+    <div class=${`chat-msg-bubble${view.flash ? ' message-flash' : ''}`}>${view.quote && html`<${Quote} quote=${view.quote} />`}<${Body} message=${message} view=${view} host=${host} /><${ReferencedMessages} message=${message} /><${Plan} message=${message} /><${Actions} message=${message} host=${host} label=${view.threadLabel} /><${Pills} pills=${view.pills} />${!view.chip.hidden && html`<button type="button" class="row-btn thread-chip" title="Open the replies" aria-label=${view.chip.label}>${view.chip.text}</button>`}</div>
     <${AnswerSlot} message=${message} view=${view} host=${host} listed=${/\bself\b/.test(view.articleClass || '') ? ' answer-row answer-row-self' : ' answer-row'} />
     <${Receipts} receipts=${view.receipts} />
   </article><//>`}<//>`;

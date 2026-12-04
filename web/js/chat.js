@@ -461,11 +461,16 @@ export class Chat {
     if (no) this.jumpToMessage(no);
   }
   // A short highlight on a message the reader was just taken to (a #N link, a reply quote, jump-to, an Inbox item), so the eye finds it. It
-  // lasts FLASH_MS; with reduced motion the same class is a plain outline and does not animate (see the stylesheet).
-  flash(node) {
-    if (!node) return;
-    clearTimeout(node.flashTimer); node.classList.remove('message-flash'); void node.offsetWidth; node.classList.add('message-flash');
-    node.flashTimer = setTimeout(() => node.classList.remove('message-flash'), FLASH_MS);
+  // lasts FLASH_MS; with reduced motion the same class is a plain outline and does not animate (see the stylesheet). The class is the rows'
+  // state now, not a write on a node the rows own: flash records the flashed message id (a reply is never in both lists, and the thread root
+  // flashing in the panel flashes its main row too, which a jump to it would do anyway) — the row decides whether its row or its bubble wears
+  // it — and the list's update draws the class on, the timer's update off.
+  flash(id, main = false) {
+    const update = () => this[main ? 'listUpdate' : 'threadUpdate']();
+    clearTimeout(this.flashTimer);
+    this.flashState = id;
+    update();
+    this.flashTimer = setTimeout(() => { this.flashState = ''; update(); }, FLASH_MS);
   }
   // `key` is a message number (the "#N" people write, one sequence across every room) or a message id. A number is looked up on the
   // server when this room has not loaded it, and a message of another room opens that room (onOpenMessage) on that message.
@@ -473,8 +478,8 @@ export class Chat {
   // A history window around a message: the list starts again from the page that holds it.
   beginWindow() { this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; }
   showWindow() { this.list.dataset.hasOlder = String(this.hasMoreOlder); this.latestButton.hidden = false; }
-  showReply(message) { const entry = this.threadList.querySelector(`[data-message-id="${CSS.escape(message.id)}"]`); entry?.scrollIntoView({ block: 'center' }); this.flash(entry); }
-  showRow(message) { const row = this.nodes.get(message.id); row?.scrollIntoView({ block: 'center' }); this.scrollAnchor?.update(); this.flash(row?.querySelector('.chat-msg-bubble') || row); }
+  showReply(message) { const entry = this.threadList.querySelector(`[data-message-id="${CSS.escape(message.id)}"]`); entry?.scrollIntoView({ block: 'center' }); this.flash(message.id); }
+  showRow(message) { const row = this.nodes.get(message.id); row?.scrollIntoView({ block: 'center' }); this.scrollAnchor?.update(); this.flash(message.id, true); }
   renderBody(element, message) { element.replaceChildren(); if (this.raw) element.append(renderRaw(message.body)); else { element.append(renderMarkdown(message.body)); highlightMentions(element, this.mentionIndex); renderRoomRefs(element, message.entities, this.roomOrdinals); expandShortcodes(element); } if (message.attachments?.length) this.renderAttachments(element, message.attachments); }
   renderAttachments(element, attachments) {
     // Drawn into a fragment and moved in: the wrapper takes no part in the layout (the strip is the box the page's styles see), and the body's own fill stays the only writer of `element`.
@@ -693,9 +698,10 @@ export class Chat {
     const answer = this.answerView(message), bodyKey = `${this.raw}|${this.mentionIndex?.signature ?? ''}|${this.roomOrdinalKey ?? ''}`;
     const canDebug = this.room?.agent_chat ? this.room.can_write === true : ['owner', 'operator'].includes(this.projectRole?.(this.room?.project_id));
     const view = { author, answer, bodyKey, raw: this.raw, mentionKey: this.mentionIndex?.signature ?? '', usageTitle: message.usage ? usageTooltip(message.usage) : '', needsAttention: !!message.needs_attention, canDebug };
+    view.flash = this.flashState === message.id;
     view.pills = groupReactions(this.reactions.get(message.id) || [], currentUser); view.quote = this.quoteView(message);
     view.articleClass = articleClass(message, currentUser); // the panel's entries wear the room's row classes, so one set of rules styles both
-    let extra = `|${JSON.stringify(view.pills)}`;
+    let extra = `|${JSON.stringify(view.pills)}|f:${view.flash}`;
     // The quote's text (author name included) is part of the draw key, so a name that becomes known later redraws the row.
     if (view.quote) extra += `|${view.quote.text}`;
     if (main) {
@@ -785,7 +791,7 @@ export class Chat {
   threadShowSent(message) {
     const row = this.threadList.querySelector(`:scope > [data-message-id="${CSS.escape(message.id)}"]`);
     if (!row) { this.threadToEnd(); return; }
-    row.scrollIntoView({ block: 'nearest' }); this.flash(row);
+    row.scrollIntoView({ block: 'nearest' }); this.flash(message.id);
   }
   // A reply that came in live (not the viewer's own, and not one that opens a page): it sits under its parent, which is usually not the end of the panel, so a reader looking
   // elsewhere would not see it. It is marked with the pill, and highlighted when it came in where the reader can see it.
@@ -804,7 +810,7 @@ export class Chat {
       const row = list.querySelector(`:scope > [data-message-id="${CSS.escape(id)}"]`);
       if (!row) { this.treeNewIDs.delete(id); continue; }
       const at = row.getBoundingClientRect();
-      if (at.top >= box.top && at.bottom <= box.bottom) { this.treeNewIDs.delete(id); if (id === arrived) this.flash(row); continue; }
+      if (at.top >= box.top && at.bottom <= box.bottom) { this.treeNewIDs.delete(id); if (id === arrived) this.flash(id); continue; }
       out.push({ id, above: at.top < box.top });
     }
     const first = [...list.querySelectorAll(':scope > article.thread-entry')].find(row => this.treeNewIDs.has(row.dataset.messageId));
@@ -815,7 +821,7 @@ export class Chat {
     const first = [...this.threadList.querySelectorAll(':scope > article.thread-entry')].find(row => this.treeNewIDs.has(row.dataset.messageId));
     if (!first) { this.treeNewIDs.clear(); this.updateTreeNew(); return; }
     this.treeNewIDs.delete(first.dataset.messageId);
-    first.scrollIntoView({ block: 'center' }); this.flash(first);
+    first.scrollIntoView({ block: 'center' }); this.flash(first.dataset.messageId);
     this.updateTreeNew();
   }
   threadSendFailed(message) { this.threadNotice.show(message); }
