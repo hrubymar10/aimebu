@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -238,6 +239,33 @@ func TestClaudeSessionsNeedAnOperatorAndAnUpdatedSupervisor(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("an operator: %d", resp.StatusCode)
+	}
+}
+
+func TestClaudeSessionIDOutsideProjectLooksMissingToOperator(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	f.connectSupervisor(t, true, candidate(sessionA, filepath.Join(f.project.Folder, "sub"), "Inside"),
+		candidate(sessionB, t.TempDir(), "Other project title"))
+	cookie, csrf := f.member(t, "operator", "operator")
+	read := func(id string) (int, map[string]any) {
+		t.Helper()
+		resp := f.requestAs(t, cookie, csrf, http.MethodGet,
+			"/api/projects/"+f.project.ID+"/claude-sessions?session_id="+id, nil)
+		defer resp.Body.Close()
+		var body map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, body
+	}
+	if status, body := read(sessionA); status != 200 || len(body["sessions"].([]any)) != 1 {
+		t.Fatalf("inside lookup: %d %v", status, body)
+	}
+	missingStatus, missing := read(sessionC)
+	outsideStatus, outside := read(sessionB)
+	if missingStatus != 404 || outsideStatus != missingStatus || !reflect.DeepEqual(outside, missing) {
+		t.Fatalf("outside lookup differs from missing: outside %d %v, missing %d %v", outsideStatus, outside, missingStatus, missing)
 	}
 }
 

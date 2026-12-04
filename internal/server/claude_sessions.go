@@ -198,6 +198,22 @@ func (s *Server) claudeSessions(w http.ResponseWriter, r *http.Request) {
 	views := make([]claudeSessionView, 0, len(found))
 	for _, session := range found {
 		view := claudeSessionView{SessionCandidate: session, OutsideFolder: !withinFolder(session.CWD, inside, hostFolder)}
+		if sessionID != "" && view.OutsideFolder {
+			role, err := s.Store.UserProjectRole(r.Context(), userID(r), projectID)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			admin, err := s.Store.IsGlobalAdmin(r.Context(), userID(r))
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			if role != "owner" && !admin {
+				apiError(w, 404, "session_not_found", errSessionNotFound.Error())
+				return
+			}
+		}
 		if agent, ok := agents[session.ID]; ok {
 			view.Agent = &agent
 		}

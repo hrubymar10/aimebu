@@ -61,8 +61,9 @@ home of that launcher (default: the machine's native `claude` launcher, or the
 supervisor's own home when the machine has none yet; 409 `launcher_unavailable`
 for a named launcher that is unknown, disabled or not claude, 409 `needs_native`
 for a containerized one that does not share the host's Claude home, see below); `?session_id=` finds one
-session wherever it worked, on a machine where the project has a folder (409
-`machine_folder_missing` otherwise). Only the project's owners and operators may ask: a
+session wherever it worked for a project owner or admin, on a machine where the project has a folder (409
+`machine_folder_missing` otherwise). For an operator, an id outside the project's folder answers the same
+404 `session_not_found` as an unknown id. Only the project's owners and operators may ask: a
 title is what somebody typed to Claude. Each session carries its `id`, `title`,
 `cwd`, `model` (the model of the session's last assistant message, as Claude
 recorded it), `git_branch`, `version`, `entrypoint`, `modified_at`, `size`, and:
