@@ -193,9 +193,11 @@ Notes:
   (`github.com/evanw/esbuild`, MIT), so a release needs no node either.
   (`scripts/build-icons.cjs` is a manual asset step, not part of the build.)
 - **Web source maps.** The bundle's scripts and their source maps each carry a debug id made from their content (`internal/server/web_bundle.go`,
-  `stampDebugID`), so a build of the same sources has the same ids on every install. After a release is tagged, run `make upload-sourcemaps` from the
-  tagged checkout with `SENTRY_AUTH_TOKEN` (a token that may write releases and source maps), `SENTRY_ORG` and `SENTRY_PROJECT` (the web project's slug) in the
-  environment, and `SENTRY_URL` when the organization is not on `https://sentry.io` (for example `https://de.sentry.io`). It builds the bundle as the server does
+  `stampDebugID`), so a build of the same sources has the same ids on every install. The tag's Release workflow uploads source maps after publishing the release
+  assets, using repository secrets `SENTRY_AUTH_TOKEN` (a token that may write releases and source maps), `SENTRY_ORG`, `SENTRY_PROJECT` (the web project's slug),
+  and `SENTRY_URL` when the organization is not on `https://sentry.io` (for example `https://de.sentry.io`). An empty token skips the upload with a notice;
+  an upload failure fails its job after the assets are available, while the tap update can still proceed. For a manual fallback, run `make upload-sourcemaps` from the tagged checkout with those
+  values in the environment. It builds the bundle as the server does
   (`go run ./scripts/uploadsourcemaps`, no new tool; `make upload-sourcemaps DRY=1` lists the files and sends nothing) and uploads one artifact bundle over
   Sentry's chunk upload API. The token is read from the environment only and is sent to the `SENTRY_URL` host alone. Its tests use a fake local endpoint.
   The upload follows Sentry's documented artifact bundle assemble call (`POST /api/0/organizations/{org}/artifactbundle/assemble/` with `projects`,
