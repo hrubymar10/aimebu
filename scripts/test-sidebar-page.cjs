@@ -1079,6 +1079,18 @@ async function main() {
     await answer(page, older, 200, chats()); await page.evaluate(() => window.__older); await settle(page);
     assert.deepEqual(await page.evaluate(() => [window.__sidebar.rooms.has('rm_join'), window.__sidebar.joinable.length]), [true, 0], 'an older read of the chats does not take back a chat that a newer one listed');
     await page.close();
+    // the chats list answers 403 after a chat was joined (a read that fails, a sign-in snapshot that fails): the chat stays listed, nothing takes it out
+    page = await mount({ auto: answerAll({ 'GET /api/agent-dms': joined }) });
+    assert.equal(await page.evaluate(() => window.__sidebar.rooms.has('rm_join')), true, 'the chat is listed before the fault');
+    await page.evaluate(() => { window.__auto['GET /api/agent-dms'] = { status: 403, body: { error: 'fault', message: 'faked' } }; });
+    assert.equal(await page.evaluate(() => window.__sidebar.refreshAgentChats().then(() => 'ok', error => error.status)), 403);
+    await settle(page);
+    assert.equal(await page.evaluate(() => window.__sidebar.rooms.has('rm_join')), true, 'a refused read of the chats does not take a joined chat out');
+    await page.evaluate(() => window.__sidebar.load());
+    await settle(page);
+    assert.equal(await page.evaluate(() => window.__sidebar.rooms.has('rm_join')), true, 'a load that is refused the chats does not take a joined chat out');
+    assert.ok(await page.$('[data-room-id=rm_join] .room-item-name'), 'the joined chat is still drawn after the refused reads');
+    await page.close();
     // create
     page = await mount();
     // The + of a project's row makes a room, as the ☰ menu's New room does (the second case below).
