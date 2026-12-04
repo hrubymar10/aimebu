@@ -1023,7 +1023,8 @@ Execution
   most 2 per agent (`queued` or `running`); `cwd` stays inside the checkout;
   `timeout_seconds` defaults to 3600 and is capped at 21600. `failed` is a job
   the machine refused to start (the tool call itself says why, so nothing
-  wakes); `lost` is one whose end a supervisor restart could not learn;
+  wakes); `lost` is one whose end a supervisor restart could not learn, or whose
+  supervisor answered a cancel that it runs no such command;
   `cancelled_unconfirmed` is a cancel in a container that could not be
   confirmed gone.
 - **outbox**(id, turn_id, answer_rev, idx, agent_id, room_id, body,
@@ -2521,10 +2522,17 @@ CLI takes that same lock before opening the database to snapshot it.
   stale generation is ignored. Not acknowledged: best effort, the answer is
   also journaled with the agent's next turn.
 - S→M `command_cancel{v,req_id,job_id}`; M→S `command_cancel_result{v,req_id,
-  job_id,result[ok|error],message?}` — SIGTERM to the process group, SIGKILL
+  job_id,result[ok|not_running|error],message?}` — SIGTERM to the process group, SIGKILL
   after a grace; for a command in a container the SIGTERM goes to the Docker
   launcher alone (it ends the command in the container), and the group gets
   the SIGKILL after the grace. The end still arrives as `command_ended`.
+  `not_running` says the supervisor runs no such command: its end will never be
+  reported, so the server closes the job as `lost` (exit unknown), wakes the
+  agent and frees its slot. A `command_ended` that arrives for a job already
+  closed as `lost` is acknowledged without error, changes nothing and does
+  not wake the agent again. A
+  supervisor that predates `not_running` answers `error`, and the server then
+  keeps the job as it is (409 `command_cancel_failed`).
 - S→M `command_log_read{v,req_id,log_path,log_max_bytes?}`; M→S
   `command_log_result{v,req_id,log_path,log?,log_truncated?,result,
   message?}` — a bounded tail of one job's log (default 64 KiB, never more
