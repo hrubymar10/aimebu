@@ -362,14 +362,16 @@ func TestAcceptsGzip(t *testing.T) {
 // packs to 370,955 bytes under go1.26.1 (what a `go 1.26.1` go.mod makes CI install; a tagged build failed 955 bytes over the ceiling) and to 367,971
 // bytes under go1.27.3 (what a development machine had). gzipToolchainTolerance gives the gzip ceiling that much slack, so a different toolchain cannot
 // fail a tree whose bundle did not grow; a real growth of a few KB still fails (the raw ceilings carry it).
+// The project settings' live agents limit (its own lazy chunk) brings the tree to 604,282 entry bytes (the entry ceiling stands; it measured 604,032 before),
+// 1,199,109 bytes across scripts (1,197,380 before) and 394,155 gzipped (393,316 before); the two ceilings round the measure up to 500.
 const entryCeiling = 604_500
 
 // Standing approval controls use a lazy chat action chunk: 1,193,571 total
 // script bytes with a 602,423-byte entry. The tier-2 raw-DOM migration (usages panel,
 // root-state and markdown-leaf modules) brings the tree to 603,956 entry, 1,197,293 total
 // and 393,261 gzipped bytes; each ceiling rounds the measure up to 500.
-const allScriptsCeiling = 1_197_500
-const gzipCeiling = 393_500
+const allScriptsCeiling = 1_199_500
+const gzipCeiling = 394_500
 
 // gzipToolchainTolerance is the slack the gzip ceiling gets for the toolchains' differing compress/flate output, as a fraction of the ceiling (go1.26.1
 // packed alpha.16 about 0.8% larger than go1.27.3).
