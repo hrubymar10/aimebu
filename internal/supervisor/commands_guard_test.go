@@ -140,14 +140,14 @@ func guardDockerLauncher(t *testing.T) (string, string) {
 	path := filepath.Join(dir, "guard-docker")
 	source := "#!/bin/sh\n" +
 		"if [ \"$HARNESS_DOCKER_PRINT_FEATURES\" = 1 ]; then printf '%s\\n' forward_env run_command; exit 0; fi\n" +
-		"MAP=\n\nfor pair in \"$@\"; do case \"$pair\" in --map) : ;; *=*) ;; esac; done\n" +
-		"while [ \"$#\" -gt 0 ]; do case \"$1\" in --map) MAP=\"$2\"; shift 2 ;; *) shift ;; esac; done\n" +
+		"MAP=; REQUIRE_GUARD=\n" +
+		"while [ \"$#\" -gt 0 ]; do case \"$1\" in --map) MAP=\"$2\"; shift 2 ;; --require-guard) REQUIRE_GUARD=1; shift ;; *) shift ;; esac; done\n" +
 		"MAP_HOST=${MAP%%=*}; MAP_VISIBLE=${MAP#*=}\n" +
 		"if [ -n \"${HARNESS_DOCKER_RUN_COMMAND+x}\" ]; then\n" +
 		"  if [ -z \"${HARNESS_DOCKER_EXIT_MARKER+x}\" ]; then exec sh -c \"$HARNESS_DOCKER_RUN_COMMAND\"; fi\n" +
 		"  { echo \"FORWARD=$HARNESS_DOCKER_FORWARD_ENV\"; echo \"KEY=${AIMEBU_AGENT_KEY-<unset>}\"; } > '" + dir + "/record'\n" +
 		"  case \",$HARNESS_DOCKER_FORWARD_ENV,\" in *,AIMEBU_AGENT_KEY,*) exit 96;; esac\n" +
-		"  case \",$HARNESS_DOCKER_FORWARD_ENV,\" in *,AIMEBU_GUARD_CHECKOUT,*) ;; *) exit 95;; esac\n" +
+		"  if [ -n \"$REQUIRE_GUARD\" ]; then case \",$HARNESS_DOCKER_FORWARD_ENV,\" in *,AIMEBU_GUARD_CHECKOUT,*) ;; *) exit 95;; esac; fi\n" +
 		// The container: only the names the launcher was told to forward cross its boundary, nothing else of the launcher's environment
 		// does, and the command runs in the mapped working directory.
 		"  ROOT=$(pwd -P)\n" +
@@ -185,7 +185,7 @@ func TestDockerCommandForwardsTheMainCheckoutGuard(t *testing.T) {
 	row := dockerLauncherRow("-")
 	launcherPath, launcherDir := guardDockerLauncher(t)
 	row.ResolvedCommand = launcherPath
-	row.Args = []string{"--map", checkout + "=" + visible}
+	row.Args = []string{"--map", checkout + "=" + visible, "--require-guard"}
 	row.PathMaps = []protocol.LauncherPathMap{{Host: checkout, Visible: visible}}
 	c.Launchers = []protocol.LauncherRow{row}
 	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_guard_docker", AgentID: "agt_one", Generation: 1,
@@ -232,5 +232,79 @@ func TestDockerCommandForwardsTheMainCheckoutGuard(t *testing.T) {
 	}
 	if strings.Contains(forward, "AIMEBU_AGENT_KEY") {
 		t.Errorf("FORWARD carries the agent key: %q", forward)
+	}
+}
+
+// A lead's run_command job is exempt from the main-checkout guard exactly as the lead's turns are (the server tells the supervisor with
+// agent_is_lead on the command spec, from cap_is_lead): the release gate's own job moves worktrees in the main checkout. A job with no
+// flag — a worker's, a dispatcher's, or one from an older server — stays guarded (fail closed).
+func TestLeadCommandCarriesNoMainCheckoutGuard(t *testing.T) {
+	guardTestClient(t)
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := canonicalTempDir(t)
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_lead", AgentID: "agt_one", Generation: 1,
+		AgentIsLead: true, CheckoutPath: checkout, Cmd: "env", TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	waitCommandExit(t, sink)
+	data, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	for _, absent := range []string{"AIMEBU_GUARD_CHECKOUT=", "GIT_CONFIG_KEY_0=hook.aimebu-guard.event"} {
+		if strings.Contains(log, absent) {
+			t.Errorf("a lead's job carries %q", absent)
+		}
+	}
+	if !strings.Contains(log, "PATH=") {
+		t.Errorf("the job lost PATH: %q", log)
+	}
+}
+
+func TestLeadDockerCommandCarriesNoMainCheckoutGuard(t *testing.T) {
+	guardTestClient(t)
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := canonicalTempDir(t)
+	visible := filepath.Join(t.TempDir(), "workspace", "task")
+	if err := os.MkdirAll(visible, 0700); err != nil {
+		t.Fatal(err)
+	}
+	row := dockerLauncherRow("-")
+	launcherPath, launcherDir := guardDockerLauncher(t)
+	row.ResolvedCommand = launcherPath
+	row.Args = []string{"--map", checkout + "=" + visible}
+	row.PathMaps = []protocol.LauncherPathMap{{Host: checkout, Visible: visible}}
+	c.Launchers = []protocol.LauncherRow{row}
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_lead_docker", AgentID: "agt_one", Generation: 1,
+		AgentIsLead: true, LauncherID: "ln_docker", CheckoutPath: checkout, Cmd: "env", TimeoutSeconds: 90})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	exit := waitCommandExit(t, sink)
+	if exit.ExitCode == nil || *exit.ExitCode != 0 {
+		t.Fatalf("exit: %+v", exit)
+	}
+	data, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	for _, absent := range []string{"AIMEBU_GUARD_CHECKOUT=", "GIT_CONFIG_KEY_0=hook.aimebu-guard.event"} {
+		if strings.Contains(log, absent) {
+			t.Errorf("a lead's Docker job carries %q", absent)
+		}
+	}
+	record := readRecord(t, launcherDir)
+	if strings.Contains(record["FORWARD"], "AIMEBU_GUARD_CHECKOUT") || strings.Contains(record["FORWARD"], "GIT_CONFIG") {
+		t.Errorf("the launcher was told to forward guard variables for a lead's job: %q", record["FORWARD"])
+	}
+	if strings.Contains(record["FORWARD"], "AIMEBU_AGENT_KEY") {
+		t.Errorf("the launcher was told to forward the agent key: %q", record["FORWARD"])
 	}
 }

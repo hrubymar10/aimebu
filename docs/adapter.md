@@ -1352,8 +1352,12 @@ environment from a turn-like spec at each job's start (`commandGuardSpec`,
 internal/supervisor/commands.go), with the agent's own checkout and, for a Docker
 job, the launcher's command and the checkout as the container sees it, so the hook's
 `AIMEBU_GUARD_CHECKOUT` is the path git inside the container runs under and the git
-version is probed in that container, once per launcher, like a turn's. A job gets the
-checkout guard only: the commit guard's hooks authenticate as the agent, and a job
+version is probed in that container, once per launcher, like a turn's. A lead's job is
+exempt exactly as the lead's turns are: the server tells the supervisor with
+`agent_is_lead` on the `command_run` frame, from `cap_is_lead` of the calling agent's
+role row — the leader's release-gate job moves worktrees in the main checkout. A job
+that comes with no flag (an older server) stays guarded: jobs fail closed. A job gets
+the checkout guard only: the commit guard's hooks authenticate as the agent, and a job
 carries none of the agent's keys (docs/contract.md, `command_run`), so a commit made
 inside a `run_command` job is not checked against the owner's prohibited-substring
 list — a commit that needs that check belongs in a turn, where the agent's own Bash

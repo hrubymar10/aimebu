@@ -1153,6 +1153,7 @@ func withinDir(dir, path string) bool {
 func (c *Client) commandGuardSpec(spec protocol.CommandSpec, docker *commandDocker) adapter.TurnSpec {
 	guard := adapter.TurnSpec{Agent: adapter.AgentSpec{ID: spec.AgentID, Tool: spec.Tool, Variant: spec.Variant, LauncherID: spec.LauncherID},
 		Mode: adapter.ModeNormal, CheckoutPath: spec.CheckoutPath}
+	guard.AgentIsLead = spec.AgentIsLead
 	if docker != nil {
 		guard.LauncherPath = docker.command
 		guard.LauncherArgs = append([]string(nil), docker.args...)

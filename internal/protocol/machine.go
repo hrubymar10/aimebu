@@ -389,8 +389,12 @@ type CommandSpec struct {
 	LauncherID string `json:"launcher_id,omitempty"`
 	// Tool and Variant name the agent's harness for an agent without a launcher record: a "docker" variant runs the command through that
 	// tool's Docker harness, never on the host. An older server sends neither.
-	Tool           string `json:"tool,omitempty"`
-	Variant        string `json:"variant,omitempty"`
+	Tool    string `json:"tool,omitempty"`
+	Variant string `json:"variant,omitempty"`
+	// AgentIsLead says the calling agent's role holds cap_is_lead, the same source a turn's delivery names: the supervisor exempts such a
+	// job from the main-checkout git guard exactly as it exempts the lead's turns (a lead's release gate moves worktrees in the main
+	// checkout). A supervisor that gets no field, or an older server that sends none, guards the job (fail closed).
+	AgentIsLead    bool   `json:"agent_is_lead,omitempty"`
 	CheckoutPath   string `json:"checkout_path"`
 	Cmd            string `json:"cmd"`
 	Cwd            string `json:"cwd"`

@@ -753,3 +753,33 @@ func TestCommandFromACrossProjectAgentChatIsRefused(t *testing.T) {
 		t.Fatalf("a cross-project agent chat must be refused with why: %d %s", resp.StatusCode, body)
 	}
 }
+
+// The run frame tells the supervisor whether the calling agent's role holds cap_is_lead (the same source a turn's delivery names), so a
+// lead's run_command job can be exempt from the main-checkout git guard the way its turns are; a worker's or dispatcher's job carries no
+// flag and stays guarded.
+func TestCommandRunCarriesTheLeadFlagFromTheRole(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "cmdlead")
+	worker, workerKey := f.createToolAgentNamed(t, "role_worker_default", "cmdworker")
+	conn := f.dialCommandMachine(t, nil, nil)
+	leadAnswer, leadRun := f.startCommandCall(t, conn, leadKey, "lead-flag")
+	if leadRun.Command == nil || !leadRun.Command.AgentIsLead {
+		t.Fatalf("a lead's run frame carries no lead flag: %+v", leadRun.Command)
+	}
+	writeCommandFrame(t, conn, commandStartedFrame(leadRun))
+	if call := waitCommandCall(t, leadAnswer); call.status != 201 {
+		t.Fatalf("lead run_command %d %s", call.status, call.body)
+	}
+	workerAnswer, workerRun := f.startCommandCall(t, conn, workerKey, "worker-flag")
+	if workerRun.Command == nil || workerRun.Command.AgentIsLead {
+		t.Fatalf("a worker's run frame carries the lead flag: %+v", workerRun.Command)
+	}
+	writeCommandFrame(t, conn, commandStartedFrame(workerRun))
+	if call := waitCommandCall(t, workerAnswer); call.status != 201 {
+		t.Fatalf("worker run_command %d %s", call.status, call.body)
+	}
+	_ = lead
+	_ = worker
+}
