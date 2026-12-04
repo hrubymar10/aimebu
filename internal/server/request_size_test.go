@@ -1,11 +1,14 @@
 package server
 
 import (
+	"bufio"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // readJSONResult calls a readJSON* wrapper as a handler would and returns what it answered.
@@ -96,5 +99,38 @@ func TestMessagePostAnswersClearTooLongErrors(t *testing.T) {
 	resp.Body.Close()
 	if answer.Error != "request_too_large" || answer.Message != messageTooLarge() {
 		t.Fatalf("answer = %q %q, want request_too_large %q", answer.Error, answer.Message, messageTooLarge())
+	}
+}
+
+// A body that never arrives meets a read deadline: the server answers or closes instead of holding the goroutine, which
+// the HTTP servers' header-only timeouts leave it doing. The deadline is the readJSON one, so the answer is its
+// invalid-JSON refusal.
+func TestSlowJSONBodyMeetsAReadDeadline(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	old := jsonBodyReadTimeout.Swap(int64(500 * time.Millisecond))
+	defer jsonBodyReadTimeout.Store(old)
+	host := strings.TrimPrefix(f.http.URL, "http://")
+	conn, err := net.Dial("tcp", host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	request := "POST /api/login HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"login\":"
+	start := time.Now()
+	if _, err := conn.Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no answer for a stalled body within 5s: %v (elapsed %v)", err, time.Since(start))
+	}
+	response.Body.Close()
+	if response.StatusCode != 400 {
+		t.Fatalf("stalled body answered %d, want 400", response.StatusCode)
 	}
 }

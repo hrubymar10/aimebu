@@ -753,6 +753,11 @@ func (s *Server) usages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, response)
 }
 
+// jsonBodyReadTimeout is the read deadline a JSON body read runs against; the tests shorten it.
+var jsonBodyReadTimeout atomic.Int64
+
+const jsonBodyReadDefault = 30 * time.Second
+
 func readJSON(w http.ResponseWriter, r *http.Request, out any) bool {
 	return readJSONTooLarge(w, r, out, 64<<10, "")
 }
@@ -784,6 +789,17 @@ func readJSONTooLarge(w http.ResponseWriter, r *http.Request, out any, limit int
 	// goccy's decoder reports a body cut off by the limit as a syntax error ("unexpected end of JSON input"), not as
 	// the reader's error, so the body is read against the limit here: an over-limit body is then the
 	// MaxBytesReader's own error, answered with 413 and the limit in the message, whatever the client sent.
+	// The read runs against a deadline of its own: the HTTP servers set only ReadHeaderTimeout, so a client that
+	// trickles a body held a request goroutine on an unauthenticated route. Every caller of readJSON reads a bounded
+	// JSON body (the 64 KB cap or the message limit); the event socket and the downloads never come through here, so
+	// a whole-server ReadTimeout, which would break their idle reads, is not taken.
+	if controller := http.NewResponseController(w); controller != nil {
+		deadline := time.Duration(jsonBodyReadTimeout.Load())
+		if deadline <= 0 {
+			deadline = jsonBodyReadDefault
+		}
+		_ = controller.SetReadDeadline(time.Now().Add(deadline))
+	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		var maxErr *http.MaxBytesError
