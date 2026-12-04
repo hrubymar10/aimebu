@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -127,6 +128,138 @@ func runSelfTest(t *testing.T, stdin string, args ...string) (int, string, strin
 	var stdout, stderr bytes.Buffer
 	code := selfTestCommand(context.Background(), args, strings.NewReader(stdin), &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
+}
+
+func TestSelfTestRetriesOnlyLostCases(t *testing.T) {
+	s := newSelfTestServer(t, "alpha", "beta")
+	previousRun, previousTerminal := selfTestRun, selfTestIsTerminal
+	t.Cleanup(func() { selfTestRun, selfTestIsTerminal = previousRun, previousTerminal })
+	selfTestIsTerminal = func(io.Reader) bool { return true }
+	calls := 0
+	selfTestRun = func(_ context.Context, o *live.Options) ([]eval.Case, error) {
+		calls++
+		var cases []eval.Case
+		for _, target := range o.Targets {
+			for _, scenario := range o.Scenarios {
+				key := live.CaseKey{Target: target.Name, Scenario: scenario.ID, Rep: 0}
+				if o.CaseFilter != nil && !o.CaseFilter[key] {
+					continue
+				}
+				if calls == 1 && target.Name == "beta" && scenario.ID == "s15-waiting-on-command" {
+					continue // cost cap left this case unstarted
+				}
+				a := eval.Attempt{Valid: true, Correct: true}
+				if calls == 1 && target.Name == "alpha" {
+					a = eval.Attempt{Class: eval.ClassHarness, Err: "provider 429 usage limit"}
+					if scenario.ID == "s15-waiting-on-command" {
+						a.Err = "exit 143"
+					}
+				}
+				cases = append(cases, eval.Case{Model: target.Name, Scenario: scenario.ID, Rep: 0, Attempts: []eval.Attempt{a}})
+			}
+		}
+		if calls == 1 {
+			return cases, fmt.Errorf("%w: the reported cost passed the cap", live.ErrStopped)
+		}
+		return cases, nil
+	}
+	code, stdout, stderr := runSelfTest(t, "y\ny\n", "--scratch", s.scratch)
+	if code != 0 || stderr != "" || calls != 2 || !strings.Contains(stdout, "Run it? [y/N]") || !strings.Contains(stdout, "retry them now? (y/N)") || !strings.Contains(stdout, "cost cap: 1") || !strings.Contains(stdout, "429") || !strings.Contains(stdout, "exit 143") {
+		t.Fatalf("code %d calls %d stdout %q stderr %q", code, calls, stdout, stderr)
+	}
+	reportPath := strings.TrimSpace(strings.SplitN(stdout, "Report: ", 2)[1])
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(reportPath), "results.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []eval.Case
+	if err := json.Unmarshal(raw, &got); err != nil || len(got) != 4 {
+		t.Fatalf("cases %+v: %v", got, err)
+	}
+	for _, c := range got {
+		if c.Model == "beta" && c.Scenario == "s01-plain-reply" && c.Retried {
+			t.Fatalf("successful case changed: %+v", c)
+		}
+		if (c.Model == "alpha" || c.Scenario == "s15-waiting-on-command") && !c.Retried {
+			t.Fatalf("lost case unmarked: %+v", c)
+		}
+	}
+	calls = 0
+	code, stdout, stderr = runSelfTest(t, "\n", "--yes", "--scratch", s.scratch)
+	if code != 1 || calls != 1 || stderr != "" || !strings.Contains(stdout, "retry them now? (y/N)") {
+		t.Fatalf("default no: code %d calls %d stdout %q stderr %q", code, calls, stdout, stderr)
+	}
+}
+
+func TestSelfTestRetryFailedLaterKeepsSuccessfulCases(t *testing.T) {
+	s := newSelfTestServer(t, "alpha", "beta")
+	previousRun, previousTerminal := selfTestRun, selfTestIsTerminal
+	t.Cleanup(func() { selfTestRun, selfTestIsTerminal = previousRun, previousTerminal })
+	selfTestIsTerminal = func(io.Reader) bool { return false }
+	calls := 0
+	selfTestRun = func(_ context.Context, o *live.Options) ([]eval.Case, error) {
+		calls++
+		var cases []eval.Case
+		for _, target := range o.Targets {
+			for _, scenario := range o.Scenarios {
+				key := live.CaseKey{Target: target.Name, Scenario: scenario.ID, Rep: 0}
+				if o.CaseFilter != nil && !o.CaseFilter[key] {
+					continue
+				}
+				if calls == 1 && scenario.ID == "s15-waiting-on-command" {
+					continue
+				}
+				a := eval.Attempt{Valid: true, Correct: true}
+				if calls == 1 && target.Name == "alpha" {
+					a = eval.Attempt{Class: eval.ClassHarness, Err: "exit 143"}
+				}
+				cases = append(cases, eval.Case{Model: target.Name, Scenario: scenario.ID, Rep: 0, Attempts: []eval.Attempt{a}})
+			}
+		}
+		if calls == 1 {
+			return cases, fmt.Errorf("%w: cost cap", live.ErrStopped)
+		}
+		return cases, nil
+	}
+	code, stdout, stderr := runSelfTest(t, "y\n", "--yes", "--scratch", s.scratch, "--max-usd", "0.1")
+	if code != 1 || calls != 1 || strings.Contains(stdout, "retry them now?") || !strings.Contains(stdout, "INCOMPLETE beta") || stderr != "" {
+		t.Fatalf("first: code %d calls %d stdout %q stderr %q", code, calls, stdout, stderr)
+	}
+	reportPath := strings.TrimSpace(strings.SplitN(stdout, "Report: ", 2)[1])
+	runID := filepath.Base(filepath.Dir(reportPath))
+	metaPath := filepath.Join(filepath.Dir(reportPath), "run.json")
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta selfTestRecord
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	meta.SpentUSD = 0.1 // the fake harness stands in for a run that exhausted its cap
+	if err := selfTestSaveRecord(filepath.Dir(reportPath), meta); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = runSelfTest(t, "", "--retry-failed", runID, "--max-usd", "0.2")
+	if code != 0 || calls != 2 || stderr != "" || strings.Contains(stdout, "Run it?") {
+		t.Fatalf("retry: code %d calls %d stdout %q stderr %q", code, calls, stdout, stderr)
+	}
+	raw, err = os.ReadFile(filepath.Join(filepath.Dir(reportPath), "results.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []eval.Case
+	if err := json.Unmarshal(raw, &got); err != nil || len(got) != 4 {
+		t.Fatalf("cases %+v: %v", got, err)
+	}
+	for _, c := range got {
+		if c.Model == "beta" && c.Scenario == "s01-plain-reply" && c.Retried {
+			t.Fatalf("successful case changed: %+v", c)
+		}
+		if (c.Model == "alpha" || c.Scenario == "s15-waiting-on-command") && !c.Retried {
+			t.Fatalf("lost case unmarked: %+v", c)
+		}
+	}
 }
 
 func TestSelfTestWithoutARunningServerFailsClearly(t *testing.T) {

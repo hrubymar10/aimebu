@@ -32,6 +32,12 @@ type Target struct {
 // ErrStopped says the run ended early on purpose: the budget, the quota guard or a cancel.
 var ErrStopped = errors.New("run stopped")
 
+// CaseKey identifies one selected repetition, independent of dispatch order.
+type CaseKey struct {
+	Target, Scenario string
+	Rep              int
+}
+
 // Options is one run.
 type Options struct {
 	RunID string
@@ -43,6 +49,10 @@ type Options struct {
 	Launchers []protocol.LauncherRow
 	Scenarios []eval.Scenario
 	Reps      int
+	// CaseFilter, when set, runs only these selected repetitions.
+	CaseFilter map[CaseKey]bool
+	// PriorUSD counts cost already spent in the same self-test run.
+	PriorUSD float64
 	// Parallel runs up to this many cases at once. Zero keeps the sequential eval behaviour.
 	Parallel int
 	// MaxUSD stops the run once the cost the harnesses report (an estimate for a subscription) passes it; 0 means no cap.
@@ -122,6 +132,9 @@ func (o *Options) runParallel(ctx context.Context) ([]eval.Case, error) {
 				continue
 			}
 			for rep := 0; rep < o.Reps; rep++ {
+				if o.CaseFilter != nil && !o.CaseFilter[CaseKey{Target: target.Name, Scenario: scenario.ID, Rep: rep}] {
+					continue
+				}
 				queues[i] = append(queues[i], job{targetIndex: i, caseIndex: len(queues[i]), rep: rep, scenario: scenario})
 			}
 		}
@@ -153,7 +166,7 @@ func (o *Options) runParallel(ctx context.Context) ([]eval.Case, error) {
 	done := make(chan result, limit)
 	var logMu sync.Mutex
 	var quotaMu sync.Mutex
-	spend := &spendState{}
+	spend := &spendState{used: o.PriorUSD}
 	preflightOnce := make([]sync.Once, len(o.Targets))
 	preflightErr := make([]error, len(o.Targets))
 	var quota *QuotaSource
@@ -171,9 +184,11 @@ func (o *Options) runParallel(ctx context.Context) ([]eval.Case, error) {
 			child.Targets = []Target{o.Targets[j.targetIndex]}
 			child.Scenarios = []eval.Scenario{j.scenario}
 			child.Reps = 1
+			child.CaseFilter = nil // the parent selected this job at its original repetition
 			child.repOffset = j.rep
 			child.Parallel = 0
 			child.spentUSD = 0
+			child.PriorUSD = o.PriorUSD
 			child.turnCounter = 0
 			child.sharedSpend = spend
 			child.QuotaBefore, child.QuotaAfter = nil, nil
@@ -278,6 +293,17 @@ func (o *Options) run(ctx context.Context) ([]eval.Case, error) {
 	var cases []eval.Case
 	count := 0
 	for _, target := range o.Targets {
+		if o.CaseFilter != nil {
+			selected := false
+			for _, scenario := range o.Scenarios {
+				for rep := 0; rep < o.Reps; rep++ {
+					selected = selected || o.CaseFilter[CaseKey{Target: target.Name, Scenario: scenario.ID, Rep: rep}]
+				}
+			}
+			if !selected {
+				continue
+			}
+		}
 		row, ok := rows[target.LauncherID]
 		if !ok || !row.Containerized {
 			return cases, fmt.Errorf("target %s: launcher %q is not in the launchers file or is not a Docker launcher (the eval runs through the containers agents run in)", target.Name, target.LauncherID)
@@ -301,6 +327,9 @@ func (o *Options) run(ctx context.Context) ([]eval.Case, error) {
 				continue
 			}
 			for rep := 0; rep < o.Reps; rep++ {
+				if o.CaseFilter != nil && !o.CaseFilter[CaseKey{Target: target.Name, Scenario: scenario.ID, Rep: rep}] {
+					continue
+				}
 				if err := ctx.Err(); err != nil {
 					return cases, fmt.Errorf("%w: %v", ErrStopped, err)
 				}
@@ -342,14 +371,26 @@ func (o *Options) targetTools() map[string]bool {
 }
 
 // Spent is the cost the harnesses reported so far, in dollars.
-func (o *Options) Spent() float64 { return o.spentUSD }
+func (o *Options) Spent() float64 { return o.PriorUSD + o.spentUSD }
+
+// RetryOptions keeps the run settings while starting a fresh dispatch with the
+// original run's spend charged against its cap.
+func (o *Options) RetryOptions(filter map[CaseKey]bool) *Options {
+	next := *o
+	next.CaseFilter = filter
+	next.PriorUSD = o.Spent()
+	next.spentUSD = 0
+	next.turnCounter = 0
+	next.sharedSpend = nil
+	return &next
+}
 
 func (o *Options) costReached() bool {
 	if o.MaxUSD <= 0 {
 		return false
 	}
 	if o.sharedSpend == nil {
-		return o.spentUSD >= o.MaxUSD
+		return o.Spent() >= o.MaxUSD
 	}
 	o.sharedSpend.mu.Lock()
 	defer o.sharedSpend.mu.Unlock()

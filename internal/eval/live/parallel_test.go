@@ -21,6 +21,29 @@ func parallelOptions(t *testing.T, st *stub) *Options {
 	return o
 }
 
+func TestCaseFilterRunsOnlySelectedRepetition(t *testing.T) {
+	st := &stub{reply: func(adapter.TurnSpec, int) []adapter.Event {
+		return []adapter.Event{answerEvent(`{"messages":[]}`)}
+	}}
+	o := parallelOptions(t, st)
+	o.Reps = 2
+	o.Parallel = 3
+	o.CaseFilter = map[CaseKey]bool{{Target: "codex-y", Scenario: "s18-fyi-silence", Rep: 1}: true}
+	cases, err := o.Run(context.Background())
+	if err != nil || len(cases) != 1 || cases[0].Model != "codex-y" || cases[0].Rep != 1 || len(st.specs) != 1 {
+		t.Fatalf("filtered cases %+v, specs %d, err %v", cases, len(st.specs), err)
+	}
+	o = parallelOptions(t, st)
+	o.Reps = 2
+	o.Parallel = 3
+	o.CaseFilter = map[CaseKey]bool{{Target: "codex-y", Scenario: "s18-fyi-silence", Rep: 1}: true}
+	o.PriorUSD, o.MaxUSD = 1, 1
+	cases, err = o.Run(context.Background())
+	if !errors.Is(err, ErrStopped) || len(cases) != 0 || len(st.specs) != 1 {
+		t.Fatalf("exhausted cap: cases %+v, specs %d, err %v", cases, len(st.specs), err)
+	}
+}
+
 func TestParallelTargetsOverlapAndKeepReportOrder(t *testing.T) {
 	started := make(chan string, 2)
 	release := make(chan struct{})

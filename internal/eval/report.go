@@ -46,6 +46,7 @@ type Case struct {
 	Model    string    `json:"model"`
 	Scenario string    `json:"scenario"`
 	Rep      int       `json:"rep"`
+	Retried  bool      `json:"retried,omitempty"`
 	Attempts []Attempt `json:"attempts"`
 }
 

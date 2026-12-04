@@ -28,7 +28,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/usages/providers"
 )
 
-const selfTestUsage = "usage: aimebu self-test [--full] [--yes] [--all-models] [--targets a,b] [--scenarios s10,s21] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT] [--scratch DIR] [--visible-host HOST]"
+const selfTestUsage = "usage: aimebu self-test [--full] [--yes] [--all-models] [--targets a,b] [--scenarios s10,s21] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT] [--scratch DIR] [--visible-host HOST] | aimebu self-test --retry-failed <run-id>"
 
 // selfTestMaxBody bounds the answer of the server's self-test route; it holds a launcher row and a model list per target.
 const selfTestMaxBody = 8 << 20
@@ -81,10 +81,12 @@ func selfTestParallelArgs(args []string) []string {
 // guard (no config.json, no cookie), shows what it will spend and asks, runs, writes the report under <data root>/self-test/<UTC time>/ and
 // exits 1 when a target fails or the run stopped early.
 func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	answers := bufio.NewReader(stdin)
 	flags := flag.NewFlagSet("self-test", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	full := flags.Bool("full", false, "")
 	yes := flags.Bool("yes", false, "")
+	retryID := flags.String("retry-failed", "", "")
 	allModels := flags.Bool("all-models", false, "")
 	targetsFlag := flags.String("targets", "", "")
 	scenariosFlag := flags.String("scenarios", "", "")
@@ -128,6 +130,17 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	if err != nil {
 		fmt.Fprintln(stderr, "self-test: the scenarios this build carries are invalid:", err)
 		return 1
+	}
+	if *retryID != "" {
+		valid := true
+		flags.Visit(func(f *flag.Flag) { valid = valid && (f.Name == "retry-failed" || f.Name == "max-usd") })
+		if !valid {
+			fmt.Fprintln(stderr, "self-test: --retry-failed uses the saved targets, scenarios and repetitions; only --max-usd may be changed")
+			return 2
+		}
+		capSet := false
+		flags.Visit(func(f *flag.Flag) { capSet = capSet || f.Name == "max-usd" })
+		return selfTestRetrySaved(ctx, config, key, *retryID, capSet, *maxUSD, stdin, stdout, stderr)
 	}
 	// A launcher the person has but the eval cannot run through is said so, whatever else happens: a run is never silently short of it.
 	for _, s := range doc.Skipped {
@@ -188,7 +201,7 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 			return 1
 		}
 		fmt.Fprint(stdout, "Run it? [y/N]: ")
-		line, _ := bufio.NewReader(stdin).ReadString('\n')
+		line, _ := answers.ReadString('\n')
 		if answer := strings.ToLower(strings.TrimSpace(line)); answer != "y" && answer != "yes" {
 			fmt.Fprintln(stdout, "aborted; nothing was run")
 			return 1
@@ -245,18 +258,48 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 		}
 		return live.ParseUsages(strings.NewReader(string(fresh.Usages)))
 	}}
+	record := selfTestRecord{Mode: mode, Targets: chosen, Launchers: rows, Scenarios: selected, Reps: reps, Parallel: *parallel,
+		MaxUSD: *maxUSD, StopAbovePct: *stopAbove, Scratch: scratch, VisibleHost: *visibleHost}
+	if err := selfTestSaveRecord(dir, record); err != nil {
+		fmt.Fprintln(stderr, "self-test: saving the run:", err)
+		return 1
+	}
 	results, runErr := selfTestRun(ctx, options)
-	report := options.Report(fmt.Sprintf("Self-test %s (%s)", runID, mode), results, selected, runErr)
-	if err := live.WriteResults(dir, report, results); err != nil {
+	if err := selfTestFinish(dir, runID, record, options, results, runErr); err != nil {
 		fmt.Fprintln(stderr, "self-test: writing the report:", err)
 		return 1
 	}
-	passed := selfTestPrint(stdout, chosen, results, selected)
+	lost := selfTestLost(record, results)
+	selfTestPrintLost(stdout, record, results, runErr)
+	if len(lost) > 0 && selfTestIsTerminal(stdin) {
+		fmt.Fprint(stdout, "retry them now? (y/N) ")
+		line, _ := answers.ReadString('\n')
+		if answer := strings.ToLower(strings.TrimSpace(line)); answer == "y" || answer == "yes" {
+			if record.MaxUSD > 0 && options.Spent() >= record.MaxUSD {
+				fmt.Fprintln(stdout, "No budget remains under --max-usd; retry later only if the original cap allows it.")
+			} else {
+				retryOptions := options.RetryOptions(lost)
+				retried, retryErr := selfTestRun(ctx, retryOptions)
+				results = selfTestMerge(record, results, retried, lost)
+				options = retryOptions
+				runErr = retryErr
+				if len(selfTestLost(record, results)) == 0 {
+					runErr = nil
+				}
+				if err := selfTestFinish(dir, runID, record, options, results, runErr); err != nil {
+					fmt.Fprintln(stderr, "self-test: writing the report:", err)
+					return 1
+				}
+				selfTestPrintLost(stdout, record, results, runErr)
+			}
+		}
+	}
+	passed := selfTestPrint(stdout, chosen, results, selected, selfTestExpectedCounts(record))
 	if runErr != nil {
 		fmt.Fprintf(stdout, "\nThe run stopped early: %v\n", runErr)
 	}
 	fmt.Fprintf(stdout, "\nReport: %s\n", filepath.Join(dir, "report.md"))
-	if runErr != nil || !passed {
+	if runErr != nil || !passed || len(selfTestLost(record, results)) > 0 {
 		return 1
 	}
 	return 0
@@ -668,7 +711,7 @@ func selfTestSummary(mode string, scenarios []eval.Scenario, targets []live.Targ
 
 // selfTestPrint prints the per-target summary and reports whether every target passed (every case correct after its repair, and no harness
 // failure).
-func selfTestPrint(w io.Writer, targets []live.Target, cases []eval.Case, scenarios []eval.Scenario) bool {
+func selfTestPrint(w io.Writer, targets []live.Target, cases []eval.Case, scenarios []eval.Scenario, expected ...map[string]int) bool {
 	byTarget := map[string][]eval.Case{}
 	for _, c := range cases {
 		byTarget[c.Model] = append(byTarget[c.Model], c)
@@ -700,9 +743,13 @@ func selfTestPrint(w io.Writer, targets []live.Target, cases []eval.Case, scenar
 			}
 		}
 		pass := lastOK == len(cs)
+		incomplete := len(expected) > 0 && len(cs) < expected[0][t.Name]
+		pass = pass && !incomplete
 		all = all && pass
 		verdict := "PASS"
-		if !pass {
+		if incomplete {
+			verdict = "INCOMPLETE"
+		} else if !pass {
 			verdict = "FAIL"
 		}
 		rate := func(k int) float64 {

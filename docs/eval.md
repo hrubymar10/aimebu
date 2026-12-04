@@ -252,6 +252,7 @@ aimebu self-test --full     # every scenario, the same targets, 3 repetitions
 aimebu self-test --all-models # smoke on every listed model
 aimebu self-test --scenarios s10,s21 # only these scenarios, 1 repetition each
 aimebu self-test --full --scenarios s10,s21 # only these scenarios, 3 repetitions each
+aimebu self-test --retry-failed 20261204T115359Z # retry lost cases in that saved run
 ```
 
 A launcher the person has that the eval cannot run through is named, one line each, before anything else: `skipped: claude/native is not a Docker launcher; the live
@@ -261,6 +262,8 @@ It spends subscription quota, so before it starts it prints the targets and thei
 case), the cost cap and the hottest weekly window, then asks `Run it? [y/N]`. `--yes` skips the question. Without a terminal and without `--yes` it
 refuses (exit 1) and runs nothing. A server with no usage snapshot, or without a usable weekly window for the chosen providers, warns once;
 `self-test` checks for a weekly window before each scenario and begins enforcing `--stop-above` if one appears during the run. `--max-usd` also limits it.
+
+At the end, self-test lists each target with retryable cases, their count, and short harness-failure reasons (such as a provider usage limit, exit 143, or a harness that did not start). It also counts cases left unstarted by the cost cap. On a terminal it asks `retry them now? (y/N)`; only `y` or `yes` retries. The default is no, `--yes` does not answer this question, and a non-terminal run does not retry automatically. A retry dispatches only those cases, within the run's remaining `--max-usd` budget, and merges their results into the same report. Successful cases are kept. `aimebu self-test --retry-failed <run-id>` performs that retry later using the saved targets, scenarios, repetitions, launchers, and cap; it uses the original run directory and needs a running local server. If no budget remains, pass a larger cumulative cap with `--retry-failed <run-id> --max-usd N` to retry the cost-cap omissions.
 
 Self-test runs up to four cases at once by default. A case is one scenario repetition on one target. `-p N` or `--parallel N` sets the total
 concurrency, and `-p 1` runs cases sequentially. Bare `-p` or `--parallel` uses 1.5 times the machine's CPU count, rounded up. Cases are
@@ -275,6 +278,7 @@ checked between cases; turns already in progress can raise the final reported co
 | `--all-models` | use every model on every eligible Docker launcher, including ones outside role pools |
 | `--scenarios s10,s21` | run only the named scenarios; use a short id or full id such as `s10-open-questions`. The summary and report show full ids. Unknown ids list all valid full ids; ambiguous short ids and duplicates are refused. Works with `--full` and the target, concurrency, quota and cost flags. |
 | `--yes` | do not ask |
+| `--retry-failed RUN-ID` | retry only harness failures and unstarted cases in a saved run; it can be combined with `--max-usd` to raise the cumulative cap |
 | `--targets a,b` | only these target names (an unknown name is an error that lists the names) |
 | `-p [N]`, `--parallel[=N]` | run at most N cases concurrently (default: 4; bare flag: ceil(NumCPU × 1.5); `1` runs them in sequence) |
 | `--max-usd N` | stop when the cost the harnesses report passes N (default 30; 0 is no cap) |
@@ -295,11 +299,12 @@ selected launcher (`unrestricted (any folder)` when it has no roots, `path maps 
 unrestricted launchers give aimebu no way to tell which folders their containers mount: pass `--scratch <a folder the containers mount,
 e.g. one under your agents' worktrees>`; or use `--targets` to select fewer targets. A pre-existing `--scratch` folder is kept after the run.
 
-The terminal gets one block per target: PASS or FAIL (PASS when every case is correct after its repair, no harness failure), or `not run` when a target never started because the run stopped early. The saved report lists unstarted targets too. An unstarted target adds no separate exit failure. The correct rate on the
+The terminal gets one block per target: PASS or FAIL (PASS when every case is correct after its repair, no harness failure), `INCOMPLETE` when some selected cases did not start, or `not run` when a target never started because the run stopped early. The saved report lists unstarted targets too. An unstarted target adds no separate exit failure. The correct rate on the
 first try and after repairs, and the three most common errors. The full report, `report.md` and `results.json`, is in
 `<data root>/self-test/<UTC time>/` (the directory mode 0700, the files 0600), and the command ends with its path. The exit code is 0 when every target
 passed and 1 when one failed, the run stopped early, or the command could not start. The scratch checkouts are removed at the end; Claude's session
 folders in its home are not (see the note on transcripts above).
+The private `run.json` in that directory stores the selected cases and cumulative cost for later retries. Retried cases have `retried: true` in `results.json` and appear under "Retried cases" in `report.md`.
 
 ## What the free layers cannot reach
 

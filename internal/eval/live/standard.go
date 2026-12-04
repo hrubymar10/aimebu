@@ -71,6 +71,17 @@ func DockerPreflight(tool, checkout, launcher string) error {
 // Report is the markdown report of a finished (or stopped) run: the eval report, the cost and the quota before and after.
 func (o *Options) Report(title string, cases []eval.Case, scenarios []eval.Scenario, runErr error) string {
 	report := eval.Render(title, cases, scenarios)
+	retried := false
+	for _, c := range cases {
+		if !c.Retried {
+			continue
+		}
+		if !retried {
+			report += "\n## Retried cases\n"
+			retried = true
+		}
+		report += fmt.Sprintf("\n- %s %s rep %d\n", c.Model, c.Scenario, c.Rep)
+	}
 	run := map[string]bool{}
 	for _, c := range cases {
 		run[c.Model] = true
