@@ -59,6 +59,77 @@ func TestAgentToolAddsExistingAgentToTaskRoomOnceWithoutWake(t *testing.T) {
 	}
 }
 
+func TestAgentToolJoinMakesExistingAutoMembershipOrdinary(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	lead, key := f.createToolAgentNamed(t, "role_leader_default", "joinlead")
+	target, _ := f.createToolAgentNamed(t, "role_worker_default", "joinworker")
+	room, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "review", CreatedBy: lead.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if err := tx.AddMember(room.ID, "agent", target.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE room_member SET auto=1 WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, room.ID, target.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.toolPost(t, "/api/agent/rooms/"+room.ID+"/agents", key, "join-auto", map[string]string{"agent_id": target.ID})
+	defer resp.Body.Close()
+	var result struct {
+		Agent  store.AgentCard `json:"agent"`
+		Joined bool            `json:"joined"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || result.Agent.ID != target.ID || result.Joined {
+		t.Fatalf("auto member join: status %d result %+v", resp.StatusCode, result)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var auto int
+		rows, err := tx.QueryContextRows(`SELECT auto FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, room.ID, target.ID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		if !rows.Next() {
+			t.Fatal("existing membership missing")
+		}
+		if err := rows.Scan(&auto); err != nil {
+			return err
+		}
+		if auto != 0 {
+			t.Errorf("existing membership remains automatic: auto=%d", auto)
+		}
+		eventRows, err := tx.QueryContextRows(`SELECT COUNT(*) FROM event WHERE room_id=? AND kind='room_member_joined'`, room.ID)
+		if err != nil {
+			return err
+		}
+		defer eventRows.Close()
+		if !eventRows.Next() {
+			t.Fatal("member-join event count missing")
+		}
+		var events int
+		if err := eventRows.Scan(&events); err != nil {
+			return err
+		}
+		if events != 1 {
+			t.Errorf("promotion emitted another member-join event: count=%d", events)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := f.db.ListMessagesLatest(t.Context(), room.ID, 10)
+	if err != nil || len(messages) != 0 {
+		t.Fatalf("promotion added notice: %+v, %v", messages, err)
+	}
+}
+
 func TestAgentToolJoinRefusesInvalidCallerRoomAndTarget(t *testing.T) {
 	f := newFixture(t)
 	f.seed()

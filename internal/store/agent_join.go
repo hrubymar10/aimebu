@@ -79,8 +79,8 @@ func (s *Store) AddExistingAgentToTaskRoom(ctx context.Context, actorID, roomID,
 		if desired == "stopped" || revoked {
 			return ErrAgentJoinAgentStopped
 		}
-		var already int
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, roomID, agentID).Scan(&already); err != nil {
+		var already, wasAuto int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*),COALESCE(MAX(auto),0) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`, roomID, agentID).Scan(&already, &wasAuto); err != nil {
 			return err
 		}
 		if already == 0 {
@@ -91,6 +91,10 @@ func (s *Store) AddExistingAgentToTaskRoom(ctx context.Context, actorID, roomID,
 				return err
 			}
 			joined = true
+		} else if wasAuto == 1 {
+			if err := tx.AddMember(roomID, "agent", agentID); err != nil {
+				return err
+			}
 		}
 		card, err = tx.agentCardByID(agentID)
 		return err

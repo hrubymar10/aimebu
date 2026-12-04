@@ -1068,8 +1068,9 @@ first join and `joined: false` on repeat, with a member-join event and one
 system notice only for the first join. The join does not wake the agent.
 Invalid actors receive 403 `forbidden`; unknown or foreign room and agent IDs
 receive 404 `room_not_found` and `agent_not_found`. A home room or private
-chat receives 409 `invalid_kind`, a closing room `room_closed`, a stopped or
-revoked agent `agent_stopped`, and a role excluded by the team flow
+chat receives 409 `invalid_kind`, a task room that is not open (closing,
+closed or archived) `room_closed`, a stopped or revoked agent
+`agent_stopped`, and a role excluded by the team flow
 `team_flow_rule`.
 `join_parent` was removed (task rooms sit directly under the home room): a spawn request that still sends it, to `POST /api/agent/agents` or the people's route, is refused with 400 `invalid_request`.
 `POST /api/agent/dms` (`{target_agent_id,body}`, where `target_agent_id` is an agent ID or `slug@project-slug`, the project's name or ID; `Idempotency-Key` required; the
