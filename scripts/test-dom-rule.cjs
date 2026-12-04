@@ -69,6 +69,14 @@ const TIER2_STATE = [
 const FILE_RECEIVER_EXEMPT = {
   'inbox-notifications.js': /^(?:this\.|)note\.?$/,
   'pages/banners/model.js': /^status\.?$/,
+  // beta.2, 2026-12-04 (docs/design/frontend-preact.md, "The raw-DOM rule"): chat.js carries the chat's
+  // state in objects the scanner's element heuristic cannot tell from elements. The six list controls are
+  // `Control` instances (components/chat-controls.js) whose `hidden` is a prop its `set` paints — a
+  // controller, not the element it hosts — and every `this.frameView.…` receiver is the frame's view record
+  // that pages/chat/frame.js paints whole. Named receivers in this one file only: the same name in another
+  // file, and any other receiver in chat.js (the composer's fields, the send bar, the buttons), still counts.
+  // scripts/test-dom-rule-exemptions.cjs plants both and fails when either stops counting.
+  'chat.js': /^(?:this\.(?:olderStatus|latestButton|threadOlderStatus|threadLatestButton|threadNewButton|threadTreeButton)|this\.frameView(?:\.[a-zA-Z0-9]+)*)\.?$/,
 };
 // Receivers that are not page elements anywhere: the class's own fields of a state
 // object (`this.hidden = …` in a model or store), and the plain records and objects
@@ -106,6 +114,9 @@ for (const file of modules) {
       regex.lastIndex = 0; let match;
       while ((match = regex.exec(line))) {
         const receiver = (line.slice(0, match.index).match(/([\w$.]+)\s*$/) || [])[1] || '';
+        // document.title is the tab's title, not a page element (app.js's boot and sign-out paths, pages/inbox/page.js's
+        // count effect); document.<anything else> is not exempt — `document.body.hidden = …` still counts.
+        if (receiver === 'document' && name === 'title=') continue;
         const exempt = FILE_RECEIVER_EXEMPT[rel] && FILE_RECEIVER_EXEMPT[rel].test(receiver);
         if (NOT_DOM_RECEIVER.test(receiver) || exempt) continue;
         found.tier2++; found.lines.push(`${rel}:${index + 1} ${name} (${receiver || 'no receiver'})`);
@@ -123,8 +134,8 @@ const ALLOWED = {
   // heading plus a quoted key phrase the test verifies exists in docs/design/frontend-preact.md; for
   // the leader-approved classes the approval itself. The test fails when a quoted phrase is not in the
   // doc (outside the tables), or when the doc's own tables disagree with the counts here.
-  'app.js': { tier1: 0, tier2: 32, section: 'Step 7: the shell', quote: 'remains imperative orchestration', line: 622 },
-  'chat.js': { tier1: 11, tier2: 75, section: 'Raw-DOM files the Preact rule allows + Step 6: chat', quote: 'sets an attribute on', quote2: 'gives the store the DOM work as host methods', line: 429, line2: 574 },
+  'app.js': { tier1: 0, tier2: 28, section: 'Step 7: the shell', quote: 'remains imperative orchestration', line: 622 },
+  'chat.js': { tier1: 11, tier2: 52, section: 'Raw-DOM files the Preact rule allows + Step 6: chat', quote: 'sets an attribute on', quote2: 'gives the store the DOM work as host methods', line: 429, line2: 574 },
   'code-highlight.js': { tier1: 8, tier2: 8, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
   'markdown.js': { tier1: 87, tier2: 35, section: 'Step 6: chat (message content)', quote: 'diff highlighter fill in a layout effect', line: 557 },
   'mermaid-island.js': { tier1: 6, tier2: 11, section: 'Step 6: chat (message content)', quote: 'mermaid draws its SVG', line: 557 },
@@ -151,7 +162,7 @@ const ALLOWED = {
   'pages/agents/page.js': { tier1: 0, tier2: 22, section: 'Step 4: agents and members', quote: 'Spawn button stay in', line: 487 },
   'pages/banners/page.js': { tier1: 3, tier2: 3, section: 'Step 7: the shell (three bars)', quote: 'makes its bar', line: 621 },
   'pages/health/page.js': { tier1: 0, tier2: 12, section: 'Step 3: Health, Knowledge, Inbox', quote: 'toggle and count stay in', line: 476 },
-  'pages/inbox/page.js': { tier1: 0, tier2: 15, section: 'Step 3: Health, Knowledge, Inbox', quote: 'unsubscribe it returns', line: 476 },
+  'pages/inbox/page.js': { tier1: 0, tier2: 14, section: 'Step 3: Health, Knowledge, Inbox', quote: 'unsubscribe it returns', line: 476 },
   'pages/knowledge/page.js': { tier1: 0, tier2: 5, section: 'Step 3: Health, Knowledge, Inbox', quote: "the room's one written by the adapter", line: 476 },
   'pages/onboarding/page.js': { tier1: 0, tier2: 1, section: 'Step 7: the shell (onboarding)', quote: 'keeps the `Onboarding` API', line: 596 },
   'pages/room-panel/page.js': { tier1: 1, tier2: 30, section: 'Step 6: chat (room panel)', quote: "writes the header's elements from an effect", line: 565 },
