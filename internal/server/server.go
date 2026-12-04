@@ -923,6 +923,8 @@ func fail(w http.ResponseWriter, err error) {
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		apiError(w, 404, "not_found", "not found")
+	} else if errors.Is(err, store.ErrMissingItem) {
+		apiError(w, 404, "not_found", "not found")
 	} else if unknownRole := (*store.UnknownRoleError)(nil); errors.As(err, &unknownRole) {
 		apiError(w, 400, "unknown_role", unknownRole.Error())
 	} else if errors.Is(err, store.ErrForbidden) {

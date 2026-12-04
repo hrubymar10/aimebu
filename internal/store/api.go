@@ -9,6 +9,10 @@ import (
 
 var ErrForbidden = errors.New("forbidden")
 
+// ErrMissingItem marks a lookup whose answer must not tell a caller the item exists: the routes answer it as their bare
+// not-found, the same as a row that is not there at all, so existence is not probeable.
+var ErrMissingItem = errors.New("missing_item")
+
 // Project access is scoped by the existing membership table; grant management
 // arrives with the later membership slice.
 func (s *Store) UserByID(ctx context.Context, id string) (User, error) {

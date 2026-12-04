@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -127,5 +128,51 @@ func TestSharedNoteWaitingForApprovalIsInTheOwnersInbox(t *testing.T) {
 	}
 	if items = f.inboxNotes(t); len(items) != 0 {
 		t.Fatalf("a note taken back withdraws its card: %+v", items)
+	}
+}
+
+// The decide route authorizes before it reads the item's state or revision: an account that may not decide a card
+// learns only its refusal, not whether the item is open or at which revision. A project member without the deciding
+// role keeps the member's 403; an account outside the project gets the same answer a missing item gets (404), so
+// existence is not probeable from outside.
+func TestInboxDecisionRefusesBeforeItRevealsState(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_worker_default")
+	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	resp.Body.Close()
+	resp = f.toolPost(t, "/api/agent/memory", key, "", map[string]string{"scope": "agent_shared_notes", "scope_key": "global", "body": "always run the formatter before committing"})
+	resp.Body.Close()
+	items := f.inboxNotes(t)
+	if len(items) != 1 {
+		t.Fatalf("waiting note cards: %+v", items)
+	}
+	probe := func(cookie *http.Cookie, csrf, key string, rev int64) int {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"choice": "approve", "rev": rev})
+		request, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/inbox/"+items[0].ID+"/decision", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-CSRF-Token", csrf)
+		request.Header.Set("Idempotency-Key", "probe-"+key+"-"+fmt.Sprint(rev))
+		request.AddCookie(cookie)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		return response.StatusCode
+	}
+	viewerCookie, viewerCSRF := f.projectMember(t, "looker", f.project.ID, "viewer")
+	for _, rev := range []int64{items[0].Rev + 1, items[0].Rev} {
+		if got := probe(viewerCookie, viewerCSRF, "member", rev); got != http.StatusForbidden {
+			t.Fatalf("a member without the role at rev %d=%d, want 403", rev, got)
+		}
+	}
+	outsiderCookie, outsiderCSRF := registerSecondUser(t, f, "outsider")
+	for _, rev := range []int64{items[0].Rev + 1, items[0].Rev} {
+		if got := probe(outsiderCookie, outsiderCSRF, "outsider", rev); got != http.StatusNotFound {
+			t.Fatalf("an outsider at rev %d=%d, want 404", rev, got)
+		}
 	}
 }

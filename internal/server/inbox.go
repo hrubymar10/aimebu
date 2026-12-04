@@ -207,6 +207,14 @@ func (s *Server) decideRecovery(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_request", "Idempotency-Key required")
 		return
 	}
+	// The person's right to answer the item is checked before anything about it is read: the kind, the existence, the
+	// state and revision, and (for a boundary item) the worktree lock its approval would take, are none of an
+	// unauthorized caller's to learn. A member of the item's project keeps the member's forbidden; anyone else gets the
+	// same answer a missing item gets, so existence is not probeable from outside.
+	if err := s.Store.AuthorizeInboxDecision(r.Context(), r.PathValue("item"), userID(r)); err != nil {
+		fail(w, err)
+		return
+	}
 	kind, err := s.Store.InboxKind(r.Context(), r.PathValue("item"))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
