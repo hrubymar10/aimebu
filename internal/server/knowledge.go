@@ -522,6 +522,11 @@ func (s *Server) agentToolMemoryList(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
 	if scope == "project" || scope == "task" {
 		if err := s.Store.KnowledgeAgentAccess(r.Context(), scope, key, caller.ID); err != nil {
+			if scope == "project" && errors.Is(err, store.ErrMemoryDisabled) {
+				// The list is read-only: a memory-disabled project answers an empty scope that says memory is off, not an error; writes keep the 409.
+				writeJSON(w, 200, map[string]any{"records": []store.KnowledgeRecord{}, "cap_bytes": 4096, "project_memory_enabled": false})
+				return
+			}
 			knowledgeError(w, err)
 			return
 		}

@@ -22,6 +22,32 @@ func (f *fixture) startMemoryTurn(t *testing.T, agent store.Agent) {
 	}
 }
 
+func TestAgentMemoryListDisabledProject(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_worker_default")
+
+	// Project memory starts disabled; a read-only list must still answer.
+	resp := f.toolRequest(t, "/api/agent/memory?scope=project", key)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 for a project list while memory is disabled, got %d", resp.StatusCode)
+	}
+	var result struct {
+		Records              []store.KnowledgeRecord `json:"records"`
+		ProjectMemoryEnabled bool                    `json:"project_memory_enabled"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Records) != 0 {
+		t.Fatalf("expected no records, got %+v", result.Records)
+	}
+	if result.ProjectMemoryEnabled {
+		t.Fatal("expected project_memory_enabled false")
+	}
+}
+
 func TestKnowledgeAPIAndAgentToolScope(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
