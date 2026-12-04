@@ -135,6 +135,9 @@ host and drives Chromium, Firefox and WebKit inside a digest-pinned Playwright
 image. A standalone run takes the shared test lock exclusively. When the host
 is itself a container, the driver uses its routed IPv4 address for the browser
 container to reach the scratch server; AIMEBU_E2E_DOCKER_HOST overrides it.
+The browser container has 3 minutes to reach the scratch server's probe
+(a cold Docker start spends minutes on a Mac; the driver names what Docker
+reports on a timeout); AIMEBU_E2E_CONTACT_WAIT overrides it in seconds.
 A local Docker layer installs the matching Playwright package inside
 that image and is cached by its Dockerfile content; no host `node_modules` are
 needed. The separate workflow runs by manual dispatch until its first green

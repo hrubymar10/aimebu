@@ -3,15 +3,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -59,10 +62,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	probe, peer, release, err := startProbe()
+	probeListener, peer, release, err := startProbe()
 	if err != nil {
 		return err
 	}
+	probe := probeListener.(*net.TCPListener)
 	defer probe.Close()
 	hostGateway, err := dockerHostGateway()
 	if err != nil {
@@ -81,18 +85,13 @@ func run() error {
 	args = append(args, browserCommand()...)
 	browserContext, stopBrowser := context.WithCancel(context.Background())
 	defer stopBrowser()
-	browser := exec.CommandContext(browserContext, "docker", args...)
-	browser.Stdout, browser.Stderr = os.Stdout, os.Stderr
 	browserDone := make(chan error, 1)
-	go func() { browserDone <- browser.Run() }()
+	go func() { browserDone <- runDocker(browserContext, args, os.Stdout, os.Stderr) }()
 	var dockerIP string
-	select {
-	case dockerIP = <-peer:
-	case err = <-browserDone:
-		return fmt.Errorf("browser container did not reach scratch host: %w", err)
-	case <-time.After(45 * time.Second):
-		return fmt.Errorf("browser container did not reach scratch host within 45 seconds")
+	if err := awaitScratchContact(peer, browserDone, hostGateway, probe, browserImage, &dockerIP, nil); err != nil {
+		return err
 	}
+	fmt.Printf("e2e browser contacted the scratch host: %s\n", time.Since(start).Round(time.Millisecond))
 	ip := net.ParseIP(dockerIP)
 	if ip == nil || ip.To4() == nil {
 		return fmt.Errorf("unexpected Docker peer address %q", dockerIP)
@@ -154,6 +153,102 @@ func browserImage(root string) (string, error) {
 
 func browserCommand() []string {
 	return []string{"sh", "-c", "node -e \"fetch(process.env.AIMEBU_E2E_PROBE_URL).then(r => { if (!r.ok) process.exit(1) }).catch(e => { console.error(e); process.exit(1) })\" && node run.cjs"}
+}
+
+// scratchContactWait is how long the single browser container has to reach the scratch host's probe. The
+// old bound was a literal 45 seconds (main.go:94 on the base), under which a cold Docker on the owner's Mac
+// never started the container (an image pull after a daemon restart, the first run's cold caches), and
+// make e2e died before any browser test with a one-line message that said nothing about why. The bound is
+// now a conservative 4x that old bound: 3 minutes. It is not a measured Mac number; nothing here measured
+// one. AIMEBU_E2E_CONTACT_WAIT overrides it (seconds), so a runner with a demonstrably slower cold start
+// can raise it without an edit. A value that is not a positive integer is ignored with a log line, so a
+// typo does not silently shorten or lengthen the wait.
+const scratchContactWait = 3 * time.Minute
+
+// scratchContactWaitOrDefault resolves the wait from the environment; wait, when not nil, wins (tests use
+// it to make the deadline exact instead of wall-clock racing the fake).
+func scratchContactWaitOrDefault(wait *time.Duration) time.Duration {
+	if wait != nil {
+		return *wait
+	}
+	if seconds := os.Getenv("AIMEBU_E2E_CONTACT_WAIT"); seconds != "" {
+		if n, err := strconv.Atoi(seconds); err == nil && n > 0 {
+			return time.Duration(n) * time.Second
+		}
+		log.Printf("e2e: AIMEBU_E2E_CONTACT_WAIT=%q is not a positive number of seconds; using the default %v", seconds, scratchContactWait)
+	}
+	return scratchContactWait
+}
+
+// diagnosticDockerWait bounds each diagnostic docker command: a daemon that is slow or wedged must not turn
+// the timeout's error into a hang. 10 seconds answers `docker ps` and `docker logs` on any daemon that can
+// answer at all; a wedged one fails the command and the failure text says so inline. A var, not a const, so
+// the tests can shrink it and prove the bound is enforced (a fake command that blocks until its context is
+// done fails within it).
+var diagnosticDockerWait = 10 * time.Second
+
+// awaitScratchContact waits for the one browser container to reach the scratch host's probe, the same
+// single container and the same select the base code had: the container's request on peer, the docker
+// command's end on browserDone, or the deadline. Only the deadline is new (4x the old 45 s, see
+// scratchContactWait), and only on the deadline do the diagnostics run: what Docker reports about the
+// container (its state, or that Docker never started one) and a tail of the container's logs, so a Mac
+// that spent its budget on a cold start says why instead of dying with a bare sentence.
+func awaitScratchContact(peer <-chan string, browserDone <-chan error, hostGateway string, probe *net.TCPListener, browserImage string, dockerIP *string, wait *time.Duration) error {
+	var dockerIPValue string
+	bound := scratchContactWaitOrDefault(wait)
+	select {
+	case dockerIPValue = <-peer:
+	case err := <-browserDone:
+		if err == nil {
+			err = fmt.Errorf("the browser command ended without reaching the scratch host")
+		}
+		return fmt.Errorf("browser container did not reach scratch host: %w", err)
+	case <-time.After(bound):
+		return fmt.Errorf("browser container did not reach scratch host within %v; the probe waited on gateway address %s, port %d; docker reports about the browser container: %s; docker logs tail of the last browser container: %s",
+			bound, hostGateway, probe.Addr().(*net.TCPAddr).Port,
+			dockerContainerReport(browserImage), dockerLogsTail(browserImage))
+	}
+	if dockerIP != nil {
+		*dockerIP = dockerIPValue
+	}
+	return nil
+}
+
+// dockerContainerReport says what Docker itself reports about the browser container at the moment the wait
+// gave up: its state and status, or a short reason when Docker answers nothing (a daemon that never started
+// the container reports no container at all, which is itself the answer).
+func dockerContainerReport(browserImage string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), diagnosticDockerWait)
+	defer cancel()
+	var out bytes.Buffer
+	err := runDocker(ctx, []string{"ps", "-a", "--filter", "ancestor=" + browserImage,
+		"--format", "{{.ID}} {{.Status}} {{.Image}}"}, &out, nil)
+	if err != nil {
+		return fmt.Sprintf("(docker ps failed within %v: %v)", diagnosticDockerWait, err)
+	}
+	if lines := strings.TrimSpace(out.String()); lines != "" {
+		return lines
+	}
+	return "(no container of the browser image is listed; Docker never started it)"
+}
+
+// dockerLogsTail shows the last lines the most recent browser container wrote, so a probe that started and
+// failed inside the container (a bad resolve, a refused connection) says so instead of the wait dying
+// silently.
+func dockerLogsTail(browserImage string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), diagnosticDockerWait)
+	defer cancel()
+	var id bytes.Buffer
+	if err := runDocker(ctx, []string{"ps", "-a", "-q", "--latest",
+		"--filter", "ancestor=" + browserImage}, &id, nil); err != nil || id.Len() == 0 {
+		return "(none)"
+	}
+	var logs bytes.Buffer
+	if err := runDocker(ctx, []string{"logs", "--tail", "20",
+		strings.TrimSpace(id.String())}, &logs, nil); err != nil {
+		return fmt.Sprintf("(docker logs failed within %v: %v)", diagnosticDockerWait, err)
+	}
+	return strings.TrimSpace(logs.String())
 }
 
 func dockerHostGateway() (string, error) {
@@ -247,4 +342,12 @@ func cleanEnv() []string {
 		env = append(env, item)
 	}
 	return env
+}
+
+// runDocker is every docker command the driver's wait and diagnostics run through, swappable in tests so
+// none of them needs a daemon. The default is the plain exec.
+var runDocker = func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	return cmd.Run()
 }
