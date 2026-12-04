@@ -250,6 +250,32 @@ func frameCatcher(t *testing.T) (*websocket.Conn, <-chan protocol.Frame) {
 	return conn, frames
 }
 
+// A delivery that waits for the quarantine runs in a goroutine of its own, so a busy machine may hold it until the quarantine has released the
+// slot and the supervisor has begun stopping (as a retire-at-idle request does). When it then resumes, the wait's first look finds nothing to
+// wait for: the stop must still win, so the stop is checked again where the wait would have ended.
+func TestStopThatLandedBeforeTheWaitResumesWins(t *testing.T) {
+	oldRetry, oldQuarantine := warmRetryEvery, warmStuckQuarantine
+	warmRetryEvery, warmStuckQuarantine = 20*time.Millisecond, 40*time.Millisecond
+	t.Cleanup(func() { warmRetryEvery, warmStuckQuarantine = oldRetry, oldQuarantine })
+	h := newWarmHarness(t)
+	h.c.warmStuckWait, h.c.warmStuckPoll = 10*time.Second, 5*time.Millisecond
+	h.spawn("agt_a")
+	limitKilledContainerTurn(t, h, "")
+	eventually(t, "the quarantine released the slot", func() bool { return !h.c.warmStuck("agt_a") })
+	// The delivery resumes only now; everything the stop's own path does has already happened.
+	h.c.retireRequested.Store(true)
+	h.c.mu.Lock()
+	h.c.stopping = true
+	h.c.mu.Unlock()
+	spec := adapter.TurnSpec{TurnID: "turn_continue", Agent: adapter.AgentSpec{ID: "agt_a", Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal, LauncherContainerized: true, NotesJSON: json.RawMessage(`[]`), ContextJSON: json.RawMessage(`{}`)}
+	if _, err := h.c.startTurn(context.Background(), spec, nil, h.cred); !errors.Is(err, errStoppedWhileWaiting) {
+		t.Fatalf("the stop must win over a turn that has not started: %v", err)
+	}
+	if h.f.started != 1 || h.f.cold != 0 {
+		t.Fatalf("something started after the stop: started=%d cold=%d", h.f.started, h.f.cold)
+	}
+}
+
 // A delivery held in the wait for the quarantine of the agent's last warm process ends as the stop's cancel when the agent is stopped, or when the
 // supervisor begins stopping the way a retire-at-idle request does, during the wait: the server gets the exit frame (130, a cancel), and no
 // harness is started.

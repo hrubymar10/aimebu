@@ -1160,6 +1160,11 @@ func (c *Client) warmStuck(agentID string) bool {
 // that has recovered is confirmed without waiting out the backoff.
 func (c *Client) waitWarmStuck(ctx context.Context, agentID string) error {
 	if !c.warmStuck(agentID) {
+		// The slot was released before this look: the goroutine that waits here may have been kept off the CPU for the whole quarantine under a
+		// busy machine. A stop that landed in the meantime still wins over the turn, as it would have inside the wait below.
+		if c.stoppedWhileWaiting(agentID) {
+			return errStoppedWhileWaiting
+		}
 		return nil
 	}
 	limit, poll := warmStuckWaitLimit, warmStuckPollEvery
