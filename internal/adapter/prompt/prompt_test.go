@@ -42,11 +42,18 @@ func TestPromptsAskForReplyLinksAndNoSilentDrop(t *testing.T) {
 	for _, want := range []string{
 		"When your message answers a delivered message, set reply_to to its no; a reply joins that message's conversation.",
 		"in_reply_to shows the message it replies to and conversation the message its conversation started with",
+		"Use only a no or message_id actually present in a delivered note or verified with message_get; never invent or infer a number.",
+		"If there is no verified message to answer, set reply_to:null.",
+		"If only a run_command job remains and its completion will wake you, return an empty messages array; do not send a waiting update.",
+		"If no one addressed you and no response or report is due, return an empty messages array.",
 		"Never leave them without any sign you saw it.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("the prompt lost %q", want)
 		}
+	}
+	if len(got) > 8192 {
+		t.Fatalf("shared prompt grew to %d bytes", len(got))
 	}
 	if strings.Contains(ReturnOneObject, "Use reply_to") || strings.Contains(got, "thread_root") {
 		t.Fatalf("reply_to is listed among the optional fields again, or the prompt asks for thread_root: %s", got)

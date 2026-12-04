@@ -460,3 +460,12 @@ func TestResponseSchemaExplainsFailedCommandHandoff(t *testing.T) {
 		t.Fatalf("response schema grew to %d bytes", len(ResponseSchema))
 	}
 }
+
+func TestResponseSchemaExplainsVerifiedReplyTarget(t *testing.T) {
+	if !strings.Contains(string(ResponseSchema), `"description":"Use a delivered note's no or message_id, or one verified with message_get; otherwise null. Never invent a number."`) {
+		t.Fatal("verified reply target guidance missing from response schema")
+	}
+	if len(ResponseSchema) > 4096 {
+		t.Fatalf("response schema grew to %d bytes", len(ResponseSchema))
+	}
+}

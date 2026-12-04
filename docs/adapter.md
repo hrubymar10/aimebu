@@ -342,7 +342,9 @@ a reaction, never with no sign at all. Each adapter's acknowledgement instructio
 callable `react` tool; Codex and Pi choose the name for the turn's native or Docker variant.
 Every prompt asks the agent to set `reply_to` when its message answers a
 delivered one (a reply joins that message's conversation; there is no separate thread link), and
-explains the note's `why`, `in_reply_to` and `conversation`. An agent that
+explains the note's `why`, `in_reply_to` and `conversation`. A `reply_to`
+target must come from a delivered note or be verified with `message_get`; the
+agent uses null when it has no verified message to answer. An agent that
 answers a human with an empty `messages` list is following a stored rule, not failing; the
 turn commits normally. Every prompt also says (a fixed sentence, not an override slot) that
 harness background jobs (a background shell command, a Monitor or another watcher) do not wake
@@ -353,7 +355,9 @@ gates) goes through `run_command` instead of being waited out inside a turn,
 and that a turn must not end with
 an empty `messages` array while work or a report is still owed: an addressed turn that ends
 without a message is announced in the room and wakes whoever addressed the agent (the
-silent-turn notice, docs/contract.md §3.3).
+silent-turn notice, docs/contract.md §3.3). A running `run_command` job alone
+does not call for a waiting message: its completion wakes the agent, so an
+otherwise idle turn returns an empty `messages` array.
 After spawning, they direct the lead to use a live mention in the assignment;
 a name in code formatting does not wake the new agent.
 On a failed Claude `result`, the adapter keeps a bounded, redacted copy of
