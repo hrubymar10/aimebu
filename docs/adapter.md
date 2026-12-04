@@ -55,7 +55,7 @@ and only in the answer to a turn dispatched to such a supervisor (recorded on
 the turn at dispatch) does the server hold a handoff without an outcome as invalid
 ("message N is a handoff without an outcome; set outcome to done, partial or
 failed"); an outcome on any other message is dropped with a receipt warning. `needs_attention` creates a free-text human question;
-`proposed_answers` adds two to four quick choices, or `open_questions` adds
+`proposed_answers` adds two to four concrete choices for a nonblocking human response with `needs_attention:true`; it is not combined with `ask` or `open_questions`. `open_questions` adds
 up to ten questions with two to eight options each. The two answer formats
 cannot appear together. An `ask` already puts the message in the person's
 Inbox, so `needs_attention`, `proposed_answers` and `open_questions` sent with it are dropped

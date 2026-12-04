@@ -433,3 +433,12 @@ func TestInvalidDecorationsAreDroppedWithAWarning(t *testing.T) {
 		t.Fatalf("a bad ask kind was accepted for the wrong reason: %v", err)
 	}
 }
+
+func TestResponseSchemaExplainsNonblockingChoices(t *testing.T) {
+	if !strings.Contains(string(ResponseSchema), `"description":"For a nonblocking human response, set needs_attention true and offer 2-4 concrete choices; do not combine with ask or open_questions."`) {
+		t.Fatal("proposed_answers guidance missing from response schema")
+	}
+	if len(ResponseSchema) > 4096 {
+		t.Fatalf("response schema grew to %d bytes", len(ResponseSchema))
+	}
+}

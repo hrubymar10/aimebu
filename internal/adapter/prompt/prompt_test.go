@@ -55,11 +55,23 @@ func TestPromptsAskForReplyLinksAndNoSilentDrop(t *testing.T) {
 
 func TestHumanResponseNamesTheChoiceCount(t *testing.T) {
 	t.Parallel()
-	if got := HumanResponse("short choices"); !strings.Contains(got, "proposed_answers (2-4 short choices)") || strings.Contains(got, "%s") {
+	if got := HumanResponse("short choices"); !strings.Contains(got, "proposed_answers to 2-4 short choices") || strings.Contains(got, "%s") {
 		t.Fatal(got)
 	}
-	if got := HumanResponse("choices"); !strings.Contains(got, "proposed_answers (2-4 choices)") {
+	if got := HumanResponse("choices"); !strings.Contains(got, "proposed_answers to 2-4 choices") {
 		t.Fatal(got)
+	}
+}
+
+func TestNonblockingChoicesGuidanceFitsPrompt(t *testing.T) {
+	got := Build(Deltas{Opening: "O", Attachments: "A", Output: HumanResponse("choices"), Ack: "K", Closing: "C"})
+	for _, want := range []string{"needs_attention:true and proposed_answers to 2-4 choices", "do not combine them with ask or open_questions"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+	if len(got) > 8192 {
+		t.Fatalf("shared prompt grew to %d bytes", len(got))
 	}
 }
 

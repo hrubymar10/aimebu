@@ -90,6 +90,15 @@ func TestEnsureSchemaRestoresDeletedCheckoutFile(t *testing.T) {
 	}
 }
 
+func TestResponseSchemaExplainsNonblockingChoices(t *testing.T) {
+	if !strings.Contains(string(responseSchema), `"description":"For a nonblocking human response, set needs_attention true and offer 2-4 concrete choices; do not combine with ask or open_questions."`) {
+		t.Fatal("proposed_answers guidance missing from Codex response schema")
+	}
+	if len(responseSchema) > 4096 {
+		t.Fatalf("response schema grew to %d bytes", len(responseSchema))
+	}
+}
+
 func TestOutputSchemasUseStrictObjectRules(t *testing.T) {
 	for name, schema := range map[string][]byte{"normal": responseSchema, "diagnostic": diagnosticSchema} {
 		t.Run(name, func(t *testing.T) { adaptertest.AssertStrictOutputSchema(t, schema) })
