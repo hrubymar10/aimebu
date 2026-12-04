@@ -967,6 +967,13 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		oldDigest := sha256.Sum256(oldBytes)
 		alternates = append(alternates, hex.EncodeToString(oldDigest[:]))
 	}
+	// The actor's right to spawn here is checked before the replay lookup: a replay of the actor's own earlier request
+	// must not re-deliver a spawn the actor may no longer make, so an actor demoted to viewer gets the refusal, not
+	// their old 201 again.
+	if err := s.Store.Tx(r.Context(), func(tx *store.Tx) error { return tx.AuthorizeSpawn(room.ID, actorKind, actorID) }); err != nil {
+		spawnErrorFor(w, err, actorKind)
+		return
+	}
 	prior, found, err := s.Store.SpawnRequestResult(r.Context(), actorKind, actorID, key, digest, alternates...)
 	if err != nil {
 		spawnErrorFor(w, err, actorKind)
@@ -982,10 +989,6 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 			return
 		}
 		writeJSON(w, 201, card)
-		return
-	}
-	if err := s.Store.Tx(r.Context(), func(tx *store.Tx) error { return tx.AuthorizeSpawn(room.ID, actorKind, actorID) }); err != nil {
-		spawnErrorFor(w, err, actorKind)
 		return
 	}
 	if !s.resolveSpawnMachine(w, r.Context(), room.ProjectID, &req.MachineID) {

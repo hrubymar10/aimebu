@@ -488,6 +488,50 @@ func TestPiDockerRequiresReachableBindForCatalogSpawnSwitchAndReactivate(t *test
 	}
 }
 
+// A replayed spawn (the same Idempotency-Key and body) is answered from the stored result; the actor's right to spawn
+// must be checked before the replay lookup, so an actor that has since lost it cannot re-deliver their own old spawn.
+func TestSpawnReplayChecksAuthorizationFirst(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	machine := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{},
+		capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}}}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = machine
+	f.srv.machineMu.Unlock()
+	cookie, csrf := f.projectMember(t, "spawner", f.project.ID, "operator")
+	spawner, err := f.db.UserByLogin(t.Context(), "spawner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]string{"role_key": "worker", "tool": "fake", "variant": "test", "model": "test"})
+	post := func() int {
+		t.Helper()
+		req, _ := http.NewRequest("POST", f.http.URL+"/api/rooms/"+f.room.ID+"/agents", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", csrf)
+		req.Header.Set("Idempotency-Key", "replay-once")
+		req.AddCookie(cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := post(); got != 201 {
+		t.Fatalf("first spawn=%d", got)
+	}
+	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/members/"+spawner.ID, map[string]string{"role": "viewer"}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Fatalf("demote=%d", resp.StatusCode)
+	}
+	if got := post(); got != 403 {
+		t.Fatalf("replay after demotion=%d, want 403", got)
+	}
+}
+
 func waitFor(t *testing.T, test func() bool) {
 	waitForGuard(t, 4*time.Second, test)
 }
