@@ -1076,8 +1076,8 @@ Inbox, usage, events, settings
   when the profile reads `ok` again or its account disappears, an inactive
   profile gets only the notable `usage_login_rejected` system event, and the
   episode state is stored in `usages/alerts.json`, so a restart inside an
-  episode raises nothing; it is not behind a toggle and no limit guard hides
-  it.
+  episode raises nothing; it is not behind a toggle and account-limit holds do
+  not hide it.
   An open agent `ask` question or approval (a card carrying an ask object: an
   approval, a question with options, or a free-text question) waits for its
   answer through the ask itself; no message of a person's supersedes it,
@@ -1269,7 +1269,18 @@ Inbox, usage, events, settings
   log (migration 48). The config has no `dry_run` (removed): a stored document
   that still carries it is rewritten without it at startup, and an enabled
   `dry_run: true` tool then switches for real, announced once by the owner
-  event `quota_dry_run_removed`.
+  event `quota_dry_run_removed`. Each profile has one `session_max` and
+  `weekly_max` percentage in the switcher config (0 means no limit; 100 is
+  valid), and `new_profile_limit` seeds both windows for later accounts. Usage
+  at or above a positive limit reaches it; a missing window cannot reach a
+  limit of 0.
+- **quota_limit_notice**(tool, profile, reached_at) — the persisted first-edge
+  marker for the active account's reached limit (migration 168). A fresh
+  below-limit reading clears it, including a reset or a limit raised above
+  current usage. Migration
+  168 folds old guard soft thresholds into switcher limits using the lower
+  positive value, sets the new-profile default from the old global soft
+  threshold, and removes `limit_guard.claude` and `limit_guard.codex` settings.
 - **update_status_ack**(user_id, version, state, kind, until) — per person the
   last update-status notice they answered: `version` is the release the state
   was about, `state` is `available`, `installed` or `unbuilt`, `kind` is `skip`
@@ -1987,6 +1998,9 @@ the journal, for debugging (retention 14 d): see "Agent output" in
   is host-machine-wide per tool across projects. Remote machines have no
   switcher profile set in this slice.
   A manual switch or import that selects a profile starts the quota switcher's minimum dwell timer (`min_dwell_minutes`, default five minutes, zero disables it), including when the CLI performs it; the hold survives a server restart. When the dwell ends, the preferred order applies again. Every automatic switch records its reason in the server log and raises a `quota_switch` owner event.
+  `GET /api/quota-switcher` and `PUT /api/quota-switcher/{tool}` carry the
+  single per-profile pairs and `new_profile_limit`. `GET /api/limit-guard` reports hold status
+  only; `PUT /api/limit-guard/{tool}` is removed.
 - Host-machine switching requires owner and shows the agents using the tool.
   **A switch never waits for agents**, neither the web switch nor the automatic
   one, and neither does the removal of the active profile: running turns keep
