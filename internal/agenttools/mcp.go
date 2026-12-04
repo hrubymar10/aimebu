@@ -117,6 +117,9 @@ var catalog = []tool{
 		"room_id": map[string]string{"type": "string"}, "lifecycle_rev": map[string]string{"type": "integer"},
 		"cascade": map[string]string{"type": "boolean"}, "request_key": map[string]string{"type": "string"},
 	}, "required": []string{"room_id", "lifecycle_rev", "request_key"}}},
+	{"add_agent_to_room", "Active lead or dispatcher only. Add an existing active agent of your project to an open task room. Joining does not wake the agent; mention them in a later message to give them work. Repeating an active membership returns joined false without another notice.", map[string]any{"type": "object", "properties": map[string]any{
+		"room_id": map[string]string{"type": "string"}, "agent_id": map[string]string{"type": "string"},
+	}, "required": []string{"room_id", "agent_id"}}},
 	{"handbook_get", "Read bounded handbook lines. Omit arguments for a section index and previews; use section, offset (1-based), limit, or grep to narrow the answer. The lead sees all sections; a leader-dispatcher flow dispatcher sees Current state and Open backlog only.", map[string]any{"type": "object", "properties": map[string]any{
 		"section": map[string]any{"type": "string", "enum": []string{"current_state", "open_backlog", "conventions", "gotchas", "timeline"}},
 		"offset":  map[string]string{"type": "integer"}, "limit": map[string]string{"type": "integer"},
@@ -481,6 +484,14 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		method, path = http.MethodPost, "/api/agent/rooms/"+roomID+"/close"
 		requestKey = getString("request_key")
 		body = map[string]any{"lifecycle_rev": rev, "cascade": cascade}
+	case "add_agent_to_room":
+		roomID, agentID := getString("room_id"), getString("agent_id")
+		if !strings.HasPrefix(roomID, "room_") || !strings.HasPrefix(agentID, "agt_") {
+			return toolResult("room_id and agent_id are required", true)
+		}
+		method, path = http.MethodPost, "/api/agent/rooms/"+url.PathEscape(roomID)+"/agents"
+		requestKey = "add_agent_to_room:" + roomID + ":" + agentID
+		body = map[string]any{"agent_id": agentID}
 	case "handbook_get":
 		path = "/api/agent/handbook"
 		values := url.Values{}

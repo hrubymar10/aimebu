@@ -174,15 +174,15 @@ func TestMCPListsNarrowToolsAndSendsAgentKey(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Result.Tools) != 35 {
+	if len(listed.Result.Tools) != 36 {
 		t.Fatalf("tools=%+v", listed.Result.Tools)
 	}
-	for i, name := range []string{"list_recoveries", "resolve_recovery", "list_rooms", "list_agents", "room_history", "list_macros", "list_schedules", "create_schedule", "delete_schedule", "usage_left", "run_command", "list_commands", "command_log", "cancel_command", "create_room", "dm_agent", "dm_human", "close_room", "handbook_get", "handbook_update", "memory_add", "memory_list", "memory_update", "memory_remove", "memory_recall", "attachment_get", "attachment_put", "spawn_agent", "stop_agent", "resume_agent", "agent_output", "set_role", "message_get", "react", "reorientation"} {
+	for i, name := range []string{"list_recoveries", "resolve_recovery", "list_rooms", "list_agents", "room_history", "list_macros", "list_schedules", "create_schedule", "delete_schedule", "usage_left", "run_command", "list_commands", "command_log", "cancel_command", "create_room", "dm_agent", "dm_human", "close_room", "add_agent_to_room", "handbook_get", "handbook_update", "memory_add", "memory_list", "memory_update", "memory_remove", "memory_recall", "attachment_get", "attachment_put", "spawn_agent", "stop_agent", "resume_agent", "agent_output", "set_role", "message_get", "react", "reorientation"} {
 		if listed.Result.Tools[i].Name != name {
 			t.Fatalf("tool %d = %q", i, listed.Result.Tools[i].Name)
 		}
 	}
-	spawn := listed.Result.Tools[27]
+	spawn := listed.Result.Tools[28]
 	if !strings.Contains(spawn.Description, "idle_agent_exists") || !strings.Contains(spawn.Description, "reason") {
 		t.Fatalf("spawn description does not explain duplicate guard: %q", spawn.Description)
 	}
@@ -262,6 +262,29 @@ func TestSpawnAgentRequiresSingleChoice(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[0], `"isError":true`) || !strings.Contains(lines[1], `\"id\":\"agt_1\"`) {
 		t.Fatalf("responses %q", output.String())
+	}
+}
+
+func TestAddAgentToRoomForwardsOnlyItsTwoIDs(t *testing.T) {
+	requests := 0
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Method != http.MethodPost || r.URL.Path != "/api/agent/rooms/room_one/agents" || r.Header.Get("Authorization") != "Bearer aak_test" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body) != 1 || body["agent_id"] != "agt_existing" {
+			t.Errorf("unexpected body: %+v", body)
+		}
+		_, _ = w.Write([]byte(`{"agent":{"id":"agt_existing"},"joined":true}`))
+	}))
+	defer httpServer.Close()
+	result := (Server{URL: httpServer.URL, Key: "aak_test"}).call(t.Context(), "add_agent_to_room", json.RawMessage(`{"room_id":"room_one","agent_id":"agt_existing"}`)).(map[string]any)
+	if result["isError"] != false || requests != 1 {
+		t.Fatalf("result=%v requests=%d", result, requests)
 	}
 }
 
