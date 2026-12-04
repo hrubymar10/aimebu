@@ -28,10 +28,7 @@ type commandLog struct {
 }
 
 func openCommandLog(path string) (*commandLog, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	file, err := openCommandsFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, true)
 	if err != nil {
 		return nil, err
 	}
@@ -41,10 +38,7 @@ func openCommandLog(path string) (*commandLog, error) {
 // createCommandLog makes the empty log of a job whose output a log writer of its own will fill (CommandLogMain): the start fails here, in the
 // supervisor, when the log cannot be made.
 func createCommandLog(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	file, err := openCommandsFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, true)
 	if err != nil {
 		return err
 	}
@@ -159,45 +153,95 @@ func (l *commandLog) CloseTail() (tail string, written int64, truncated bool) {
 	return strings.ToValidUTF8(string(l.tail), "�"), l.written, l.truncated
 }
 
-// afterJobLogDirOpened runs once openJobLog has opened a directory on the way down and before it checks that directory; tests swap the
-// directory for a link here to prove the check and the open cannot be split.
+// afterJobLogDirOpened runs once the shared .aimebu/commands walk has opened a directory on the way down and before it checks that
+// directory; tests swap the directory for a link here to prove the check and the open cannot be split. It fires for the read (openJobLog)
+// and the write (the job log, its exit marker) alike.
 var afterJobLogDirOpened = func(dir string) {}
 
-// openJobLog opens one job log for reading, and only a job log: a regular file directly inside <checkout>/.aimebu/commands, where neither
-// that directory, its parent nor the file is a symlink. The path comes from a server frame (CommandLogRead) or the journal, so it is not
-// trusted to name a log: a link or a path elsewhere would otherwise make the supervisor read any file its user can, and send it back.
-//
-// It walks the checkout, .aimebu and commands with os.Root, so every open is relative to a descriptor and none can leave the checkout. A
-// link swapped in for a directory while this runs could still point inside the checkout, so each directory is checked after it is opened:
-// the name must be a real directory (Lstat on the parent's descriptor) and the same one that was opened.
-func openJobLog(path string) (*os.File, error) {
+// commandLogFile splits a job log or exit-marker path into the checkout its .aimebu/commands lives under and the file's own name, and
+// refuses any path whose .aimebu/commands is not two directories under that checkout: the same shape openJobLog has always required of a
+// read. The supervisor creates, writes, removes and reads around a job's log only through this shape, so a path anywhere else is refused
+// with a clear error before anything is touched.
+func commandLogFile(path string) (checkout, name string, err error) {
 	clean := filepath.Clean(path)
 	commands := filepath.Dir(clean)
 	aimebu := filepath.Dir(commands)
 	if filepath.Base(commands) != "commands" || filepath.Base(aimebu) != ".aimebu" {
-		return nil, errors.New("not a job log: it must live in the checkout's .aimebu/commands")
+		return "", "", errors.New("not a job log: it must live in the checkout's .aimebu/commands")
 	}
-	parent, err := os.OpenRoot(filepath.Dir(aimebu))
+	return filepath.Dir(aimebu), filepath.Base(clean), nil
+}
+
+// openCommandsRoot opens the checkout's .aimebu/commands through os.Root, walking the checkout, .aimebu and commands one level at a time,
+// the one walk every side of a job log goes through: every open is relative to a descriptor and none can leave the checkout. Each level is
+// refused when it is a symlink before it is opened, and checked after it is opened — the name must be a real directory (Lstat on the
+// parent's descriptor) and the same one that was opened — so a link swapped in while this runs is refused, not followed. create makes a
+// missing level (the log directory of an agent's first job); nothing is ever created inside a symlinked level. The returned function
+// closes every root the walk opened.
+func openCommandsRoot(checkout string, create bool) (*os.Root, func(), error) {
+	parent, err := os.OpenRoot(checkout)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer parent.Close()
+	closes := []func(){func() { _ = parent.Close() }}
+	closeAll := func() {
+		for i := len(closes) - 1; i >= 0; i-- {
+			closes[i]()
+		}
+	}
 	for _, name := range []string{".aimebu", "commands"} {
+		if info, err := parent.Lstat(name); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			closeAll()
+			return nil, nil, errors.New("not a job log: " + name + " is not a plain directory")
+		}
+		if create {
+			if err := parent.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+				closeAll()
+				return nil, nil, err
+			}
+		}
 		child, err := parent.OpenRoot(name)
 		if err != nil {
-			return nil, err
+			closeAll()
+			return nil, nil, err
 		}
 		afterJobLogDirOpened(filepath.Join(parent.Name(), name))
 		named, lerr := parent.Lstat(name)
 		opened, serr := child.Stat(".")
 		if lerr != nil || serr != nil || !named.IsDir() || !os.SameFile(named, opened) {
 			_ = child.Close()
-			return nil, errors.New("not a job log: " + name + " is not a plain directory")
+			closeAll()
+			return nil, nil, errors.New("not a job log: " + name + " is not a plain directory")
 		}
-		defer child.Close()
+		closes = append(closes, func() { _ = child.Close() })
 		parent = child
 	}
-	file, err := parent.OpenFile(filepath.Base(clean), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	return parent, closeAll, nil
+}
+
+// openCommandsFile opens one file of a job log path — the log itself, or its exit marker — inside the walked .aimebu/commands, with
+// O_NOFOLLOW so a link at the file's own path is refused too. The roots are closed before it returns: the file's descriptor stands on its
+// own.
+func openCommandsFile(path string, flags int, create bool) (*os.File, error) {
+	checkout, name, err := commandLogFile(path)
+	if err != nil {
+		return nil, err
+	}
+	root, closeRoot, err := openCommandsRoot(checkout, create)
+	if err != nil {
+		return nil, err
+	}
+	defer closeRoot()
+	return root.OpenFile(name, flags|syscall.O_NOFOLLOW, 0600)
+}
+
+// openJobLog opens one job log for reading, and only a job log: a regular file directly inside <checkout>/.aimebu/commands, where neither
+// that directory, its parent nor the file is a symlink. The path comes from a server frame (CommandLogRead) or the journal, so it is not
+// trusted to name a log: a link or a path elsewhere would otherwise make the supervisor read any file its user can, and send it back.
+//
+// It walks through openCommandsRoot, the one walk every side of a job log shares.
+func openJobLog(path string) (*os.File, error) {
+	file, err := openCommandsFile(path, os.O_RDONLY|syscall.O_NONBLOCK, false)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +251,21 @@ func openJobLog(path string) (*os.File, error) {
 		return nil, errors.New("not a job log: not a regular file")
 	}
 	return file, nil
+}
+
+// removeCommandExitMarker clears a stale exit marker beside a job's log, through the same walk the log itself goes through: a marker the
+// checkout's .aimebu/commands does not hold is not removed anywhere else, and a link at the marker's own path is unlinked, never followed.
+func removeCommandExitMarker(path string) error {
+	checkout, name, err := commandLogFile(path)
+	if err != nil {
+		return err
+	}
+	root, closeRoot, err := openCommandsRoot(checkout, false)
+	if err != nil {
+		return err
+	}
+	defer closeRoot()
+	return root.Remove(name)
 }
 
 // tailFile reads the end of one job's log, bounded: what a wake note shows for a job this supervisor found running after a restart, and

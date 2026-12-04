@@ -38,22 +38,25 @@ func TestCommandStartErrorsHideHostPathsFromMappedLauncher(t *testing.T) {
 		ID: "ln_mapped", Tool: "claude", Enabled: true,
 		PathMaps: []protocol.LauncherPathMap{{Host: checkout, Visible: visible}},
 	}}}
-	logPath := filepath.Join(checkout, "log-dir")
-	if err := os.Mkdir(logPath, 0700); err != nil {
+	// The log path keeps the shape the supervisor requires (<checkout>/.aimebu/commands/<name>); the directory at the path itself is what
+	// the open refuses, so the mapped view of the error can still be checked.
+	logPath := filepath.Join(checkout, ".aimebu", "commands", "log-dir")
+	if err := os.MkdirAll(logPath, 0700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name, launcher string
-		wantHost       bool
 	}{
 		{name: "mapped", launcher: "ln_mapped"},
-		{name: "native", wantHost: true},
+		{name: "native"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_log_" + tc.name,
 				AgentID: "agt_one", Generation: 1, LauncherID: tc.launcher, CheckoutPath: checkout,
 				Cwd: ".", Cmd: "true", LogPath: logPath, TimeoutSeconds: 60})
-			if result.Result != "error" || strings.Contains(result.Message, checkout) != tc.wantHost ||
+			// The open goes through the os.Root walk of .aimebu/commands, so its error names no host path on either side: a mapped agent
+			// learns nothing of the checkout, and a native one is told the same way (it knows its own checkout anyway).
+			if result.Result != "error" || strings.Contains(result.Message, checkout) ||
 				!strings.Contains(result.Message, "the job log could not be opened") {
 				t.Fatalf("log-open refusal: %+v", result)
 			}

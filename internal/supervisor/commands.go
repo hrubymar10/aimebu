@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -451,8 +452,9 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	marker := commandExitMarker(spec.LogPath)
 	visibleMarker, _ := adapter.VisiblePath(specPath, marker)
 	// A marker left at the path by an earlier run of the same job id must not end this run: only this run's command writes the marker
-	// (before it exits), so anything already there is stale and goes.
-	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+	// (before it exits), so anything already there is stale and goes. The removal walks .aimebu/commands through os.Root, like the log
+	// itself: a marker outside the checkout is not removed.
+	if err := removeCommandExitMarker(marker); err != nil && !os.IsNotExist(err) {
 		return fail(c.commandErrorForView(fmt.Errorf("the command's exit marker could not be cleared: %w", err), "the command's exit marker could not be cleared", mapped))
 	}
 	// The wrapper writes its exit code beside the log before it exits: a supervisor that restarts (and cannot wait for a process it did not
@@ -944,7 +946,12 @@ func (c *Client) killAgentCommands(agentID string) {
 func commandExitMarker(logPath string) string { return logPath + ".exit" }
 
 func readExitMarker(path string) (int, bool) {
-	data, err := os.ReadFile(path)
+	file, err := openCommandsFile(path, os.O_RDONLY|syscall.O_NONBLOCK, false)
+	if err != nil {
+		return 0, false
+	}
+	defer file.Close()
+	data, err := io.ReadAll(file)
 	if err != nil || len(strings.TrimSpace(string(data))) == 0 {
 		return 0, false
 	}
