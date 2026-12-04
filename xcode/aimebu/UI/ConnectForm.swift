@@ -53,8 +53,10 @@ struct ConnectForm: View {
                 .accessibilityIdentifier("server-fingerprint")
             HStack {
                 Button("Trust and pin") {
-                    if let host = ServerURL.pinKey(url) { model.pins.pin(host: host, fingerprint: fingerprint) }
-                    Task { await check() }
+                    Task {
+                        if let host = ServerURL.pinKey(url) { await model.pins.pinOffMain(host: host, fingerprint: fingerprint) }
+                        await check()
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("server-trust")

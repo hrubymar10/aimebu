@@ -39,9 +39,11 @@ struct SettingsSheet: View {
                         if let pinned {
                             Text(pinned).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
                             Button("Reset pin for \(host)", role: .destructive) {
-                                model.pins.reset(host: host)
                                 self.pinned = nil
-                                model.reload()
+                                Task {
+                                    await model.pins.resetOffMain(host: host)
+                                    model.reload()
+                                }
                             }
                             .accessibilityIdentifier("pin-reset")
                         } else {
@@ -67,12 +69,16 @@ struct SettingsSheet: View {
                 }
             }
         }
-        .onAppear { refresh() }
-        .onChange(of: model.serverURL) { _, _ in refresh() }
+        .task { await refresh() }
+        .onChange(of: model.serverURL) { _, _ in Task { await refresh() } }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 420)
         #endif
     }
 
-    private func refresh() { pinned = model.host.flatMap { model.pins.pinned(host: $0) } }
+    /// The pin is read from the Keychain off the main thread (a Keychain access prompt must not freeze the sheet).
+    private func refresh() async {
+        guard let host = model.host else { pinned = nil; return }
+        pinned = await model.pins.pinnedOffMain(host: host)
+    }
 }

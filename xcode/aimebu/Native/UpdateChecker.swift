@@ -39,36 +39,36 @@ final class UpdateChecker {
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
             data = body
         } catch {
-            if manual { info("Could not check for updates", error.localizedDescription) }
+            if manual { await info("Could not check for updates", error.localizedDescription) }
             return
         }
         if let release = UpdateCheck.offer(current: current, json: data, skipped: settings.skipped, honorSkip: !manual) {
-            present(release, current: current)
+            await present(release, current: current)
         } else if manual {
-            info("aimebu is up to date", SemVer(current) == nil ? "This is a development build (\(current))." : "You have \(current), the newest release.")
+            await info("aimebu is up to date", SemVer(current) == nil ? "This is a development build (\(current))." : "You have \(current), the newest release.")
         }
     }
 
-    private func present(_ release: ReleaseInfo, current: String) {
+    private func present(_ release: ReleaseInfo, current: String) async {
         let alert = NSAlert()
         alert.messageText = "aimebu \(release.tag) is available"
         alert.informativeText = "You have \(current). The release page has the download; this app does not install updates itself."
         alert.addButton(withTitle: "Open release page")
         alert.addButton(withTitle: "Later")
         alert.addButton(withTitle: "Skip this version")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: NSWorkspace.shared.open(release.pageURL)
-        case .alertThirdButtonReturn: settings.skip(release.tag)
-        default: break
+        switch UpdateChoice(modalResponse: await AlertPresenter.present(alert).rawValue) {
+        case .openReleasePage: NSWorkspace.shared.open(release.pageURL)
+        case .skipVersion: settings.skip(release.tag)
+        case .later: break
         }
     }
 
-    private func info(_ title: String, _ detail: String) {
+    private func info(_ title: String, _ detail: String) async {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
         alert.addButton(withTitle: "OK")
-        alert.runModal()
+        _ = await AlertPresenter.present(alert)
     }
 }
 #endif

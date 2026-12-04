@@ -133,14 +133,19 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
     }
 
     /// A certificate the system trusts connects as usual; the pinned certificate is the only way past one it does not trust, and a pin stays
-    /// authoritative for its host. Any other is refused here (`PinPolicy.answer`, the same decision as the preflight check's).
+    /// authoritative for its host. Any other is refused here (`PinPolicy.answerOffMain`, the same decision as the preflight check's).
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                  completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        let answer = model.pins.answer(challenge)
-        if let decision = answer.decision, decision != .trusted {
-            model.trustIssue = PinPolicy.message(for: decision, host: answer.host)
+        // The pin lookup is a Keychain read, which waits for the person when macOS asks for access: never on the main thread. WebKit accepts
+        // the completion handler later, so the answer is worked out on a background queue and delivered here afterwards.
+        let pins = model.pins
+        Task { @MainActor in
+            let answer = await pins.answerOffMain(challenge)
+            if let decision = answer.decision, decision != .trusted {
+                self.model.trustIssue = PinPolicy.message(for: decision, host: answer.host)
+            }
+            completionHandler(answer.disposition, answer.credential)
         }
-        completionHandler(answer.disposition, answer.credential)
     }
 
     /// Links to another site, and links that ask for a new window, open in the system's browser.

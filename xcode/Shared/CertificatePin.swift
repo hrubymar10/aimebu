@@ -20,7 +20,7 @@ enum PinDecision: Equatable {
 
 /// Trust on first use: the first connection to a host shows the SHA-256 fingerprint of its leaf certificate and, once the person
 /// confirms it, pins it. Later connections must show the same certificate.
-final class PinPolicy {
+final class PinPolicy: @unchecked Sendable {
     let store: PinStore
     init(store: PinStore) { self.store = store }
 
@@ -129,10 +129,41 @@ final class KeychainPinStore: PinStore {
     func remove(host: String) { SecItemDelete(query(host) as CFDictionary) }
 }
 
-/// A store in memory, for tests.
-final class MemoryPinStore: PinStore {
+/// A store in memory, for tests. It may be called from any thread, as the off-main `PinPolicy` calls do.
+final class MemoryPinStore: PinStore, @unchecked Sendable {
+    private let lock = NSLock()
     private var pins: [String: String] = [:]
-    func fingerprint(for host: String) -> String? { pins[host] }
-    func save(_ fingerprint: String, for host: String) { pins[host] = fingerprint }
-    func remove(host: String) { pins[host] = nil }
+    func fingerprint(for host: String) -> String? { lock.lock(); defer { lock.unlock() }; return pins[host] }
+    func save(_ fingerprint: String, for host: String) { lock.lock(); pins[host] = fingerprint; lock.unlock() }
+    func remove(host: String) { lock.lock(); pins[host] = nil; lock.unlock() }
+}
+
+/// Runs work on a background queue and resumes the caller afterwards. The Keychain can stop a call until the person answers a system
+/// prompt for access (macOS asks after a rebuild changes the code signature), so a call from the main thread freezes the window and
+/// the web view until then; every Keychain read or write the app makes from its UI goes through here.
+enum OffMain {
+    static func run<T>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: work()) }
+        }
+    }
+}
+
+/// Carries a value that is not declared Sendable (a challenge from WebKit) to the background queue; the value is used there only.
+struct UncheckedSendable<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}
+
+extension PinPolicy {
+    /// `answer` on a background queue: it reads the pin (Keychain) and evaluates the system trust (which can wait for the network or the
+    /// keychain's trust settings). The web view's challenge handler awaits this and calls its completion handler afterwards.
+    func answerOffMain(_ challenge: URLAuthenticationChallenge) async -> TrustAnswer {
+        let box = UncheckedSendable(challenge)
+        return await OffMain.run { self.answer(box.value) }
+    }
+
+    func pinnedOffMain(host: String) async -> String? { await OffMain.run { self.pinned(host: host) } }
+    func pinOffMain(host: String, fingerprint: String) async { await OffMain.run { self.pin(host: host, fingerprint: fingerprint) } }
+    func resetOffMain(host: String) async { await OffMain.run { self.reset(host: host) } }
 }

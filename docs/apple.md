@@ -106,6 +106,22 @@ only). It is separate from the server's [telemetry](telemetry.md) and has its ow
   version derivation, the DSN override, the temporary worktree, the zip layout and the `app-release` refusals. Only a Mac proves the
   build itself.
 
+## Never on the main thread: the Keychain and alerts
+
+aimebu-app waits for nothing on the main thread. Two things can wait for the person: the Keychain, when macOS asks for access (it does
+after a rebuild changes the code signature), and an alert. So:
+
+- **Keychain:** every pin read or write the UI makes goes through `OffMain` (`xcode/Shared/CertificatePin.swift`): the web view's
+  certificate challenge (`PinPolicy.answerOffMain`, the completion handler is called afterwards, which WebKit allows), the pinned
+  fingerprint shown in Settings, Reset pin and Trust and pin. The preflight check runs on its URLSession's background queue. Nothing
+  outside `CertificatePin.swift` calls `SecItem*`.
+- **Alerts:** the update alert and the first-launch crash-report prompt are sheets on the app window (`AlertPresenter`,
+  `xcode/aimebu/Native/AlertPresenter.swift`), awaited through a continuation; before the app has a window the prompt waits for the
+  first one. The buttons and what they save are unchanged (`UpdateChoice`, `SentryConsent(modalResponse:)` in `xcode/Shared/AlertChoice.swift`).
+- `scripts/test-app-source.sh` (part of `make test-app-build`, so of `make test-full`) fails on any modal-run alert call, any Keychain
+  call outside `CertificatePin.swift`, and any synchronous pin call from the app's UI code. The thread behaviour has Swift tests in
+  `xcode/aimebuTests/MainThreadTests.swift` (run on a Mac: Cmd+U, or the `xcodebuild ... test` lines above).
+
 ## Shortcuts
 
 - Cmd+, opens the page's Settings (the shell's server settings while the page is not loaded). Cmd+Shift+, opens the shell's server

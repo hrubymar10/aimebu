@@ -75,8 +75,9 @@ test-full: ## Run every test in CI, under one exclusive lock
 
 test-full-locked: fmt-check vet test-race test-web test-full-wiring test-app-build test-upgrade e2e test-release-scratch
 
-test-app-build: ## Check scripts/app-build.sh against stubbed xcodebuild, ditto and gh (no Xcode needed)
+test-app-build: ## Check scripts/app-build.sh against stubbed xcodebuild, ditto and gh, and the app's main-thread source rules (no Xcode needed)
 	@bash scripts/test-app-build.sh
+	@bash scripts/test-app-source.sh
 
 # aimebu-app-mac, ad-hoc signed and not notarized, on a Mac with Xcode (docs/apple.md). VERSION=vX.Y.Z builds that tag from a temporary
 # worktree; AIMEBU_APP_SENTRY_DSN=<dsn>|off overrides the Sentry DSN.

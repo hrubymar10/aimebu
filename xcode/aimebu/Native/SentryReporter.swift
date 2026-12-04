@@ -20,6 +20,7 @@ final class SentryReporter: ObservableObject {
 
     private let rawDSN = Bundle.main.object(forInfoDictionaryKey: "AimebuSentryDSN") as? String
     private var started = false
+    private var prompting = false
 
     @Published private(set) var consent: SentryConsent? = SentryConsent.load()
 
@@ -28,8 +29,18 @@ final class SentryReporter: ObservableObject {
 
     /// At launch: asks once when reporting is possible and unanswered, then starts the SDK if allowed.
     func launch() {
-        if SentryGate.shouldPrompt(dsn: rawDSN, isDebugBuild: Self.isDebugBuild, consent: consent) { prompt() }
-        startIfAllowed()
+        guard SentryGate.shouldPrompt(dsn: rawDSN, isDebugBuild: Self.isDebugBuild, consent: consent) else {
+            startIfAllowed()
+            return
+        }
+        guard !prompting else { return }
+        prompting = true
+        // The prompt is a sheet that waits for the window; the SDK starts only after the answer, and never without Allow.
+        Task {
+            await prompt()
+            prompting = false
+            startIfAllowed()
+        }
     }
 
     /// The settings switch.
@@ -45,13 +56,13 @@ final class SentryReporter: ObservableObject {
         }
     }
 
-    private func prompt() {
+    private func prompt() async {
         let alert = NSAlert()
         alert.messageText = "Send crash reports?"
         alert.informativeText = "aimebu can send a report to its maintainers when this app crashes or hits an error. It contains the crash details and the app version, never your messages, and the address of your aimebu server is removed from it. You can change this later in Settings."
         alert.addButton(withTitle: "Allow")
         alert.addButton(withTitle: "Don't Allow")
-        let choice: SentryConsent = alert.runModal() == .alertFirstButtonReturn ? .allowed : .denied
+        let choice = SentryConsent(modalResponse: await AlertPresenter.present(alert).rawValue)
         SentryConsent.save(choice)
         consent = choice
     }
