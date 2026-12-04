@@ -531,16 +531,22 @@ Content
   that project (any other person's profile is refused, 403), and its context
   carries the profiles of that project's members and no others. What an agent
   adds to profile notes or shared notes, or changes or removes in one, waits
-  for the owner or an admin to decide. A pending add has `active=0` and no
-  approved text. A pending update or remove keeps `active=1` and delivers
-  `approved_body` until approval. Approval promotes the proposal or removes
+  for approval. The profile's person may decide a proposal to their own profile,
+  even when they are not an admin; an unrelated non-admin may not. Shared-note
+  proposals require the installation owner or an admin. A pending add has
+  `active=0` and no approved text. A pending update or remove keeps `active=1`
+  and delivers `approved_body` until approval. Approval promotes the proposal or removes
   the row; rejection restores `body` from `approved_body` and keeps it active,
   or removes a rejected add. `proposal_room_id` records the calling room of
   the waiting change and clears when the proposal is decided; the review read
-  returns its id and title only to a reader who may see that room. An agent edits
-  or removes only the profile notes or shared notes it wrote, never the
-  owner's or another agent's, and
-  approving a note keeps its author. Active shared notes
+  returns its id and title only to a reader who may see that room. An agent
+  may propose a change or removal of any profile note for an active member of
+  its project, including one written by another agent or a person; the proposal
+  waits for approval as above and the accepted text stays in force until then.
+  An agent changes or removes only the shared notes it wrote; another agent's
+  shared note returns 403 with an author-only explanation and points to a
+  person in Settings → Memory & notes.
+  Approving a note keeps its recorded author. Active shared notes
   are visible to all project members. A person reads active profiles only for
   people with whom they share a current project; the owner and admins can read
   every profile. Shared notes enter agent context and recall in every
@@ -556,13 +562,14 @@ Content
   pending adds do not count against the active cap. Approving a proposal that
   exceeds the active cap is refused with a limit error. A waiting note has an
   open inbox item (kind `approval`, system requester `note:<id>`, in the
-  agent's project's home room) for the owner and the admins who own that
-  project. A later edit replaces the card; taking back a pending add withdraws
+  agent's project's home room) for the installation owner and the admins who own
+  that project; a profile proposal is also available to the profile's person.
+  A later edit replaces the card; taking back a pending add withdraws
   it. A decision closes it. `memory_recall` returns profiles of the agent's
   project's active members only.
-  Agents can list active global records, and revise and remove those they may
-  touch (profile notes or shared notes they wrote, provided the profile's person
-  belongs to their project), with revision
+  Agents can list active global records, and propose changes or removals of
+  any profile note for a member of their project; they may revise or remove
+  shared notes they wrote, with revision
   checks. Agent-tool stale revisions return the current record.
   A review read for profile or shared notes returns the approved text,
   proposed text, action, author, calling room, and source message to an
