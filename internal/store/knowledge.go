@@ -20,6 +20,21 @@ var ErrMemoryDisabled = errors.New("memory_disabled")
 var ErrKnowledgeLimit = errors.New("knowledge_limit")
 var ErrMemorySource = errors.New("invalid_memory_source")
 
+// KnowledgeLimitError carries the byte budget that rejected a memory change.
+// UsedBytes excludes the proposed body, so the caller can explain the current
+// usage even when an approval fails without changing the note.
+type KnowledgeLimitError struct {
+	Scope     string
+	UsedBytes int
+	CapBytes  int
+	BodyRunes int
+	BodyLimit bool
+	Pending   bool
+}
+
+func (e *KnowledgeLimitError) Error() string { return ErrKnowledgeLimit.Error() }
+func (e *KnowledgeLimitError) Unwrap() error { return ErrKnowledgeLimit }
+
 // KnowledgeRecord is a curated project fact or a note kept with a task room.
 // Every edit changes its author and revision; the event log retains edit history.
 type KnowledgeRecord struct {
@@ -305,7 +320,7 @@ func (s *Store) ManageKnowledgeWithSource(ctx context.Context, scope, scopeID, a
 		}
 		body = strings.TrimSpace(body)
 		if !remove && (body == "" || utf8.RuneCountInString(body) > knowledgeBodyRunes) {
-			return ErrKnowledgeLimit
+			return &KnowledgeLimitError{Scope: scope, CapBytes: knowledgeScopeBytes, BodyRunes: utf8.RuneCountInString(body), BodyLimit: true}
 		}
 		oldBytes := 0
 		if id != "" {
@@ -332,7 +347,7 @@ func (s *Store) ManageKnowledgeWithSource(ctx context.Context, scope, scopeID, a
 				return err
 			}
 			if used-oldBytes+len([]byte(body)) > knowledgeScopeBytes {
-				return ErrKnowledgeLimit
+				return &KnowledgeLimitError{Scope: scope, UsedBytes: used - oldBytes, CapBytes: knowledgeScopeBytes}
 			}
 		}
 		now := timestamp()

@@ -701,6 +701,9 @@ profile and the shared agent notes together, each tagged with its scope. A usage
 bar per scope (project, each profile, shared notes) shows bytes used against
 that scope's cap. **Clear filtered** deletes the editable records of the current
 view and **Clear all** does the same across All visible.
+When approving a pending profile or shared note would exceed its scope cap,
+Inbox reports the current bytes used and the cap with a suggestion to shorten
+or delete a record. The approval card stays open for another attempt.
 Room settings can turn off message and task-note recall for one room while the
 project setting stays on. This does not erase saved records. Agent tools can
 list, revise, and remove records with revision checks, and link new facts to a

@@ -414,6 +414,15 @@ async function main() {
       await page.click('#app-dialog .app-dialog-ok'); // Abandon asks first
       await page.waitForFunction(() => document.querySelector('#inbox-error').textContent === 'Not allowed');
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('[data-inbox-id=rec2] .inbox-decisions button')].map(b => b.disabled)), [false, false, false]);
+      const limit = 'Profile memory uses 2040 of 2048 bytes. Shorten or delete a note in Settings → Memory & notes, then retry.';
+      await page.evaluate(message => {
+        window.__items.push({ id: 'note-limit', project_id: 'p1', room_id: 'r1', kind: 'approval', note_id: 'knw_limit', question: 'Approve this profile note?', options: ['Approve', 'Decline'], rev: 1, state: 'open', can_decide: true });
+        window.__fail.decision = message; window.__fail.code = 'knowledge_limit';
+        return window.__inbox.refresh();
+      }, limit);
+      await page.$eval('[data-inbox-id=note-limit] .btn-primary', el => el.click());
+      await page.waitForFunction(message => document.querySelector('#inbox-error').textContent === message, {}, limit);
+      assert.equal(await page.$eval('[data-inbox-id=note-limit] .btn-primary', el => el.disabled), false, 'the note stays reviewable after the cap refusal');
       await page.evaluate(() => { window.__fail.decision = ''; });
       await page.$eval('[data-inbox-id=bnd1] .btn', el => el.click());
       await page.waitForFunction(() => !document.querySelector('[data-inbox-id=bnd1]'));

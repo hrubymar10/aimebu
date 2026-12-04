@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -15,7 +16,21 @@ func knowledgeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrMemoryDisabled):
 		apiError(w, 409, "memory_disabled", "enable project memory before adding or editing it")
 	case errors.Is(err, store.ErrKnowledgeLimit):
-		apiError(w, 413, "knowledge_limit", "knowledge body or scope exceeds its size limit")
+		message := "memory exceeds its size limit; shorten or delete a note, then retry"
+		var limit *store.KnowledgeLimitError
+		if errors.As(err, &limit) {
+			scope := map[string]string{"user_profile": "profile", "agent_shared_notes": "shared notes", "project": "project", "task": "task"}[limit.Scope]
+			if limit.BodyLimit {
+				message = fmt.Sprintf("%s memory body has %d characters; each record allows at most 2000 characters and the scope cap is %d bytes; shorten this note, then retry", scope, limit.BodyRunes, limit.CapBytes)
+			} else {
+				kind := "memory"
+				if limit.Pending {
+					kind = "pending memory"
+				}
+				message = fmt.Sprintf("%s %s uses %d of %d bytes; shorten or delete a note, then retry", scope, kind, limit.UsedBytes, limit.CapBytes)
+			}
+		}
+		apiError(w, 413, "knowledge_limit", message)
 	case errors.Is(err, store.ErrStaleRev):
 		apiError(w, 409, "stale_rev", "record changed; reload it")
 	case errors.Is(err, store.ErrInvalidScope):

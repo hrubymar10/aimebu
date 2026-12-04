@@ -139,7 +139,8 @@ func TestInboxDecisionRefusesBeforeItRevealsState(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
-	_, key := f.createToolAgent(t, "role_worker_default")
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	f.startMemoryTurn(t, agent)
 	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
 	resp.Body.Close()
 	resp = f.toolPost(t, "/api/agent/memory", key, "", map[string]string{"scope": "agent_shared_notes", "scope_key": "global", "body": "always run the formatter before committing"})
@@ -174,5 +175,56 @@ func TestInboxDecisionRefusesBeforeItRevealsState(t *testing.T) {
 		if got := probe(outsiderCookie, outsiderCSRF, "outsider", rev); got != http.StatusNotFound {
 			t.Fatalf("an outsider at rev %d=%d, want 404", rev, got)
 		}
+	}
+}
+
+func TestApprovingProfileNoteOverCapExplainsLimit(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	f.startMemoryTurn(t, agent)
+	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("enable memory: %d", resp.StatusCode)
+	}
+	var owner string
+	if err := f.db.DoctorReadDB().QueryRowContext(t.Context(), `SELECT id FROM user ORDER BY id LIMIT 1`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	for _, length := range []int{1990, 50} {
+		if _, err := f.db.ManageGlobalKnowledge(t.Context(), "user_profile", owner, f.project.ID, "user", owner, "", 0, strings.Repeat("x", length), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp = f.toolPost(t, "/api/agent/memory", key, "", map[string]string{"scope": "user_profile", "scope_key": owner, "body": "additional words"})
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Fatalf("pending note: %d", resp.StatusCode)
+	}
+	items := f.inboxNotes(t)
+	if len(items) != 1 {
+		t.Fatalf("pending approval: %+v", items)
+	}
+	body, _ := json.Marshal(map[string]any{"choice": "approve", "rev": items[0].Rev})
+	req, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/inbox/"+items[0].ID+"/decision", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", f.csrf)
+	req.Header.Set("Idempotency-Key", "limit-approval")
+	req.AddCookie(f.cookie)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var result struct{ Error, Message string }
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 413 || result.Error != "knowledge_limit" || !strings.Contains(result.Message, "profile") || !strings.Contains(result.Message, "2040") || !strings.Contains(result.Message, "2048") || !strings.Contains(result.Message, "shorten") || !strings.Contains(result.Message, "delete") {
+		t.Fatalf("limit response: %d %+v", resp.StatusCode, result)
+	}
+	if after := f.inboxNotes(t); len(after) != 1 || after[0].ID != items[0].ID || after[0].Rev != items[0].Rev {
+		t.Fatalf("failed approval must leave its Inbox card retryable: %+v", after)
 	}
 }

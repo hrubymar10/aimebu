@@ -9,11 +9,25 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
+func (f *fixture) startMemoryTurn(t *testing.T, agent store.Agent) {
+	t.Helper()
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_memory_fixture',?,0,'fresh_with_history','now')`, agent.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at) VALUES ('trn_memory_fixture',?,'ses_memory_fixture',0,?,1,'normal','running','now')`, agent.ID, f.room.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestKnowledgeAPIAndAgentToolScope(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
 	agent, key := f.createToolAgent(t, "role_worker_default")
+	f.startMemoryTurn(t, agent)
 	projectPath := "/api/projects/" + f.project.ID + "/memory"
 	resp := f.request("GET", projectPath, nil, false)
 	var listing struct {

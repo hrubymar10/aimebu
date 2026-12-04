@@ -109,7 +109,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 		}
 		body = strings.TrimSpace(body)
 		if !remove && (body == "" || !utf8.ValidString(body) || utf8.RuneCountInString(body) > knowledgeBodyRunes) {
-			return ErrKnowledgeLimit
+			return &KnowledgeLimitError{Scope: scope, CapBytes: cap, BodyRunes: utf8.RuneCountInString(body), BodyLimit: true}
 		}
 		oldBytes, oldPendingBytes := 0, 0
 		if id != "" {
@@ -147,7 +147,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 					return err
 				}
 				if pending-oldPendingBytes+len(body) > cap {
-					return ErrKnowledgeLimit
+					return &KnowledgeLimitError{Scope: scope, UsedBytes: pending - oldPendingBytes, CapBytes: cap, Pending: true}
 				}
 			} else {
 				var used int
@@ -155,7 +155,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 					return err
 				}
 				if used-oldBytes+len(body) > cap {
-					return ErrKnowledgeLimit
+					return &KnowledgeLimitError{Scope: scope, UsedBytes: used - oldBytes, CapBytes: cap}
 				}
 			}
 		}
@@ -333,7 +333,7 @@ func (s *Store) SetGlobalKnowledgeActive(ctx context.Context, scope, key, actorI
 				return err
 			}
 			if used+len(item.Body) > cap {
-				return ErrKnowledgeLimit
+				return &KnowledgeLimitError{Scope: scope, UsedBytes: used, CapBytes: cap}
 			}
 		}
 		now := timestamp()
