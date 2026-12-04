@@ -442,7 +442,9 @@ func TestInviteDoesNotRevealExistingLoginOrCollideWithOwnerCase(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != 401 || problem.Error != "invalid_invite" {
+		// A taken login answers like an agent-held one (409 login_in_use), so the answer cannot be used to tell a human
+		// account from an agent apart.
+		if resp.StatusCode != 409 || problem.Error != "login_in_use" {
 			t.Fatalf("existing login %q: %d %s", login, resp.StatusCode, problem.Error)
 		}
 	}
@@ -453,7 +455,7 @@ func TestInviteDoesNotRevealExistingLoginOrCollideWithOwnerCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp := userRequest(t, f, nil, "", "POST", "/api/invites/redeem", map[string]string{"token": token, "login": "kate", "password": "a secure password"})
-	if resp.StatusCode != 401 {
+	if resp.StatusCode != 409 {
 		t.Fatalf("Unicode case collision status=%d", resp.StatusCode)
 	}
 	resp.Body.Close()

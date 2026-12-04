@@ -296,8 +296,10 @@ func (s *Store) RedeemUserInvite(ctx context.Context, tokenHash, login, password
 				if err != nil {
 					return err
 				}
+				// A login a human holds answers like one an agent holds (the same ErrLoginTaken): the two codes told an
+				// unsigned-in caller which logins exist as human accounts and which do not.
 				if count > 0 {
-					return ErrInviteInvalid
+					return ErrLoginTaken
 				}
 				// The caller is not signed in: a login an agent holds is refused with the bare sentinel, so the answer never names the agent or its
 				// project (the detailed NameInUseError stays for callers who can see them: an admin creating a user, doctor, spawn).
