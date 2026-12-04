@@ -2442,7 +2442,27 @@ CREATE TABLE IF NOT EXISTS quota_limit_notice (
   reached_at TEXT NOT NULL,
   PRIMARY KEY (tool, profile)
 );
-`}, {169, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {169, ``}, {170, `
+CREATE TABLE IF NOT EXISTS provider_limit_auto_retry (
+  agent_id TEXT PRIMARY KEY REFERENCES agent(id) ON DELETE CASCADE,
+  source_turn_id TEXT NOT NULL REFERENCES turn(id) ON DELETE CASCADE,
+  retry_turn_id TEXT REFERENCES turn(id) ON DELETE SET NULL,
+  machine_id TEXT NOT NULL REFERENCES machine(id) ON DELETE CASCADE,
+  tool TEXT NOT NULL,
+  login TEXT NOT NULL,
+  window_key TEXT NOT NULL,
+  released_at TEXT NOT NULL,
+  retried_at TEXT
+);
+CREATE TABLE IF NOT EXISTS provider_limit_notice (
+  machine_id TEXT NOT NULL REFERENCES machine(id) ON DELETE CASCADE,
+  tool TEXT NOT NULL,
+  login TEXT NOT NULL,
+  window_key TEXT NOT NULL,
+  inbox_item_id TEXT NOT NULL REFERENCES inbox_item(id) ON DELETE CASCADE,
+  PRIMARY KEY(machine_id,tool,login,window_key)
+);
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

@@ -211,6 +211,7 @@ func New(db *store.Store) *Server {
 	s.Auth.ActivityHook = s.Presence.Touch
 	if db != nil {
 		db.SetHostLogin(s.hostLogin)
+		db.SetProviderLimitHeadroom(s.providerLimitHeadroom)
 	}
 	return s
 }

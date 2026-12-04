@@ -22,6 +22,22 @@ func (s *Store) SetHostLogin(fn func(tool string) string) {
 	s.hostLogin = fn
 }
 
+func (s *Store) SetProviderLimitHeadroom(fn func(tool, login, detectedAt, resetAt string) bool) {
+	s.holdMu.Lock()
+	defer s.holdMu.Unlock()
+	s.providerLimitHeadroom = fn
+}
+
+func (s *Store) ProviderLimitHeadroom(tool, login, detectedAt, resetAt string) bool {
+	s.holdMu.RLock()
+	fn := s.providerLimitHeadroom
+	s.holdMu.RUnlock()
+	if fn == nil {
+		return resetAt != "" && resetAt <= timestamp()
+	}
+	return fn(tool, login, detectedAt, resetAt)
+}
+
 // HostLogin is the login of tool live on the host machine now, or "" when it is not known.
 func (s *Store) HostLogin(tool string) string {
 	s.holdMu.RLock()

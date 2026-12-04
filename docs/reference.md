@@ -1074,7 +1074,13 @@ whatever order the exit report and the answer receipt arrive in: a turn that
 answers and exits cleanly after the provider's 429 "session usage
 limit" errors does not count as answered — its notes go back to the queue,
 one usage-limit notice goes to the person, and the answer receipt itself is
-kept as what the harness said. The display refreshes on
+kept as what the harness said. The owner sees one
+informational Inbox item per account and limit window, with the reset time and
+number of waiting agents. A usable account switch or a fresh usage reading
+confirming headroom releases the hold and retries each agent once. A repeated
+limit after that retry waits for a manual recovery decision; a repeat within
+three minutes says why. Retry now and Abandon remain available on the notice.
+The display refreshes on
 events and every 30 seconds.
 
 

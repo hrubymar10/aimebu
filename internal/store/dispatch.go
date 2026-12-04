@@ -80,7 +80,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 				return nil
 			}
 		}
-		limited, err := tx.providerLimitBlocked(agentID, tool, func() string { return s.HostLogin(tool) })
+		limited, err := tx.providerLimitBlocked(agentID, tool, func() string { return s.HostLogin(tool) }, s.ProviderLimitHeadroom)
 		if err != nil {
 			return err
 		}
@@ -546,6 +546,13 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 				return err
 			}
 		}
+		if _, err := tx.Exec(`UPDATE provider_limit_auto_retry SET retry_turn_id=?,retried_at=?
+			WHERE agent_id=? AND retried_at IS NULL AND EXISTS (
+				SELECT 1 FROM turn_note selected JOIN turn_note original ON original.note_id=selected.note_id
+				WHERE selected.turn_id=? AND original.turn_id=provider_limit_auto_retry.source_turn_id)`,
+			turn.ID, timestamp(), agentID, turn.ID); err != nil {
+			return err
+		}
 		knowledge, err := tx.knowledgeSnapshot(projectID, roomID)
 		if err != nil {
 			return err
@@ -928,9 +935,11 @@ func (s *Store) QueuedAgentIDs(ctx context.Context) ([]string, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT agent_id FROM note WHERE state='queued'
-		UNION SELECT t.agent_id FROM turn t WHERE t.exec='pending' AND (t.mode IN ('correction','diagnostic') OR t.parent_turn_id IS NOT NULL OR EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id))
-		AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind='turn_dispatch_requested') ORDER BY agent_id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT agent_id FROM (
+		SELECT agent_id,MIN(created_at) AS queued_at FROM note WHERE state='queued' GROUP BY agent_id
+		UNION ALL SELECT t.agent_id,COALESCE(t.started_at,'9999-12-31T23:59:59Z') FROM turn t WHERE t.exec='pending' AND (t.mode IN ('correction','diagnostic') OR t.parent_turn_id IS NOT NULL OR EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id))
+		AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind='turn_dispatch_requested'))
+		GROUP BY agent_id ORDER BY MIN(queued_at),agent_id`)
 	if err != nil {
 		return nil, err
 	}

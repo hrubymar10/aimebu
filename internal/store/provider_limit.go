@@ -17,6 +17,18 @@ import (
 
 var resetTimestamp = regexp.MustCompile(`(?i)(?:resets?|reset_at|resets_at|retry|try again)[^0-9]{0,30}(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2}))`)
 var resetDelay = regexp.MustCompile(`(?i)\b(?:resets?|retry|try again)\s+in\s+(\d+)\s*(minutes?|hours?)\b`)
+var resetClockUTC = regexp.MustCompile(`(?i)\bresets?(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(?UTC\)?`)
+
+// A quick repeat after an automatic retry usually means the new account or
+// model cannot run the request either. Stop before dispatch can loop forever.
+const providerLimitAutoRetryGuard = 3 * time.Minute
+
+func providerLimitWindow(resetAt string) string {
+	if resetAt == "" {
+		return "unknown"
+	}
+	return resetAt
+}
 
 // A provider limit is a known launcher failure only when the provider's own
 // wording appears in its process evidence. A generic HTTP 429 or a user
@@ -34,8 +46,8 @@ func providerLimitEvidence(tool, stderr, errorEvent string, now time.Time) (stri
 		evidence = errorEvent
 	}
 	lower := strings.ToLower(evidence)
-	if tool == "codex" && !strings.Contains(lower, "usage limit") ||
-		tool == "claude" && (!strings.Contains(lower, "limit reached") || strings.Contains(lower, "rate limit reached")) ||
+	if tool == "codex" && !strings.Contains(lower, "usage limit") && !strings.Contains(lower, "usage_limit_reached") ||
+		tool == "claude" && (!strings.Contains(lower, "limit reached") && !strings.Contains(lower, "usage_limit_reached") || strings.Contains(lower, "rate limit reached")) ||
 		providerWording && !providerCapWording(lower) {
 		return "", false
 	}
@@ -58,6 +70,25 @@ func providerLimitEvidence(tool, stderr, errorEvent string, now time.Time) (stri
 				delay = time.Duration(count) * time.Hour
 			}
 			return now.Add(delay).UTC().Format("2006-01-02T15:04:05.000000000Z"), true
+		}
+	}
+	if !strings.Contains(lower, "weekly") {
+		if match := resetClockUTC.FindStringSubmatch(evidence); match != nil {
+			hour, _ := strconv.Atoi(match[1])
+			minute, _ := strconv.Atoi(match[2])
+			if hour >= 1 && hour <= 12 && minute < 60 {
+				if strings.EqualFold(match[3], "pm") {
+					hour = hour%12 + 12
+				} else {
+					hour %= 12
+				}
+				utc := now.UTC()
+				reset := time.Date(utc.Year(), utc.Month(), utc.Day(), hour, minute, 0, 0, time.UTC)
+				if !reset.After(utc) {
+					reset = reset.AddDate(0, 0, 1)
+				}
+				return reset.Format(timestampLayout), true
+			}
 		}
 	}
 	return "", true
@@ -93,12 +124,30 @@ func loginGone(login string, live func() string) bool {
 // (live answers the login live now), the limit is the old login's and does not pause the agent: its notes go back to the queue for the new login,
 // and no limit, notice or event is recorded.
 func (tx *Tx) recordProviderLimit(turnID, agentID, projectID, roomID, tool, resetAt string, live func() string) error {
-	if err := tx.requeueTurnNotes(turnID, agentID, "failed"); err != nil {
-		return err
-	}
 	var login string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(login,'') FROM turn WHERE id=?`, turnID).Scan(&login); err != nil {
 		return err
+	}
+	var retriedAt string
+	var repeat bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT retried_at, retry_turn_id=? OR (tool=? AND login=? AND window_key=?)
+		FROM provider_limit_auto_retry WHERE agent_id=? AND retried_at IS NOT NULL`, turnID, tool, login, providerLimitWindow(resetAt), agentID).
+		Scan(&retriedAt, &repeat)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err := tx.requeueTurnNotes(turnID, agentID, "failed"); err != nil {
+		return err
+	}
+	if repeat {
+		if _, err := tx.Exec(`UPDATE agent SET recovery_block=1 WHERE id=?`, agentID); err != nil {
+			return err
+		}
+		reason := "provider_limit_repeat"
+		if retriedAt >= time.Now().Add(-providerLimitAutoRetryGuard).UTC().Format(timestampLayout) {
+			reason = "provider_limit_repeat_quick"
+		}
+		return tx.ensureRecoveryItem(turnID, reason)
 	}
 	if loginGone(login, live) {
 		return nil
@@ -108,44 +157,114 @@ func (tx *Tx) recordProviderLimit(turnID, agentID, projectID, roomID, tool, rese
 		reset_at=excluded.reset_at,tool=excluded.tool,login=excluded.login`, agentID, turnID, timestamp(), nullable(resetAt), tool, nullable(login)); err != nil {
 		return err
 	}
-	var existing int
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM inbox_item WHERE agent_id=? AND kind='usage_info' AND requester_kind='system' AND requester_id='provider_limit' AND state='open'`, agentID).Scan(&existing); err != nil {
+	var machineID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT machine_id FROM agent WHERE id=?`, agentID).Scan(&machineID); err != nil {
 		return err
 	}
-	if existing == 0 {
-		id, err := newID("inb")
-		if err != nil {
-			return err
-		}
-		message := fmt.Sprintf("%s reached its provider usage limit. New turns are paused", tool)
-		if resetAt != "" {
-			message += " until " + resetAt
-		} else {
-			message += " until the agent is switched or stopped and reactivated"
-		}
-		message += ". Its request is queued for another attempt; check the state before acting if the previous turn may have made changes."
-		options, err := json.Marshal(inboxAsk{Text: message, Options: []string{"Retry now"}})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO inbox_item(id,project_id,room_id,turn_id,agent_id,requester_kind,requester_id,kind,options_json,created_at)
-			VALUES (?,?,?,?,?,'system','provider_limit','usage_info',?,?)`, id, projectID, roomID, turnID, agentID, string(options), timestamp()); err != nil {
-			return err
-		}
-		if _, err := tx.AppendEvent(Event{Kind: "inbox_item_created", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
-			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": id, "kind": "usage_info"})}); err != nil {
-			return err
-		}
+	if err := tx.syncProviderLimitNotice(machineID, tool, login, providerLimitWindow(resetAt), projectID, roomID, turnID, agentID); err != nil {
+		return err
 	}
-	_, err := tx.AppendEvent(Event{Kind: "provider_limit_detected", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
+	_, err = tx.AppendEvent(Event{Kind: "provider_limit_detected", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
 		PayloadJSON: payloadJSON(map[string]string{"reset_at": resetAt})})
 	return err
 }
 
+func (tx *Tx) syncProviderLimitNotice(machineID, tool, login, windowKey, projectID, roomID, turnID, agentID string) error {
+	var count int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM provider_limit p JOIN agent a ON a.id=p.agent_id
+		WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=? AND COALESCE(p.reset_at,'unknown')=?`,
+		machineID, tool, login, windowKey).Scan(&count); err != nil {
+		return err
+	}
+	var itemID string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT inbox_item_id FROM provider_limit_notice
+		WHERE machine_id=? AND tool=? AND login=? AND window_key=?`, machineID, tool, login, windowKey).Scan(&itemID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if count == 0 {
+		if itemID == "" {
+			return nil
+		}
+		if _, err := tx.Exec(`UPDATE inbox_item SET state='resolved',rev=rev+1,resolved_at=? WHERE id=? AND state='open'`, timestamp(), itemID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM provider_limit_notice WHERE inbox_item_id=?`, itemID); err != nil {
+			return err
+		}
+		_, err = tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: projectID, RoomID: roomID,
+			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID})})
+		return err
+	}
+	account := login
+	if account == "" {
+		account = tool
+	}
+	message := fmt.Sprintf("account %s: limit", account)
+	if windowKey != "unknown" {
+		message += " until " + windowKey
+	} else {
+		message += " until fresh usage confirms headroom"
+	}
+	message += fmt.Sprintf(", %d agents waiting. Retry now or abandon the waiting turns by hand.", count)
+	options, err := json.Marshal(inboxAsk{Text: message, Options: []string{"Retry now", "Abandon"}})
+	if err != nil {
+		return err
+	}
+	if itemID == "" {
+		itemID, err = newID("inb")
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO inbox_item(id,project_id,room_id,turn_id,agent_id,requester_kind,requester_id,kind,options_json,created_at)
+			VALUES (?,?,?,?,?,'system','provider_limit','usage_info',?,?)`, itemID, projectID, roomID, turnID, agentID, string(options), timestamp()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO provider_limit_notice(machine_id,tool,login,window_key,inbox_item_id) VALUES (?,?,?,?,?)`,
+			machineID, tool, login, windowKey, itemID); err != nil {
+			return err
+		}
+		_, err = tx.AppendEvent(Event{Kind: "inbox_item_created", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
+			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID, "kind": "usage_info"})})
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE inbox_item SET options_json=?,rev=rev+1 WHERE id=? AND state='open'`, string(options), itemID); err != nil {
+		return err
+	}
+	_, err = tx.AppendEvent(Event{Kind: "inbox_item_updated", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
+		PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID})})
+	return err
+}
+
+// clearProviderLimitAuto remembers the released window until the next turn
+// actually takes its queued notes. That turn is the single automatic retry.
+func (tx *Tx) clearProviderLimitAuto(agentID string) error {
+	var sourceTurn, machineID, tool, login string
+	var resetAt sql.NullString
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT p.turn_id,a.machine_id,p.tool,COALESCE(p.login,''),p.reset_at
+		FROM provider_limit p JOIN agent a ON a.id=p.agent_id WHERE p.agent_id=?`, agentID).
+		Scan(&sourceTurn, &machineID, &tool, &login, &resetAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO provider_limit_auto_retry(agent_id,source_turn_id,machine_id,tool,login,window_key,released_at)
+		VALUES (?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET source_turn_id=excluded.source_turn_id,
+		retry_turn_id=NULL,machine_id=excluded.machine_id,tool=excluded.tool,login=excluded.login,
+		window_key=excluded.window_key,released_at=excluded.released_at,retried_at=NULL`,
+		agentID, sourceTurn, machineID, tool, login, providerLimitWindow(resetAt.String), timestamp()); err != nil {
+		return err
+	}
+	return tx.clearProviderLimit(agentID)
+}
+
 func (tx *Tx) clearProviderLimit(agentID string) error {
-	var projectID, roomID string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,t.room_id FROM provider_limit p
-		JOIN agent a ON a.id=p.agent_id JOIN turn t ON t.id=p.turn_id WHERE a.id=?`, agentID).Scan(&projectID, &roomID)
+	var projectID, roomID, machineID, tool, login string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,t.room_id,a.machine_id,p.tool,COALESCE(p.login,'') FROM provider_limit p
+		JOIN agent a ON a.id=p.agent_id JOIN turn t ON t.id=p.turn_id WHERE a.id=?`, agentID).
+		Scan(&projectID, &roomID, &machineID, &tool, &login)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -155,7 +274,36 @@ func (tx *Tx) clearProviderLimit(agentID string) error {
 	if _, err := tx.Exec(`DELETE FROM provider_limit WHERE agent_id=?`, agentID); err != nil {
 		return err
 	}
-	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM inbox_item WHERE agent_id=? AND kind='usage_info' AND requester_kind='system' AND requester_id='provider_limit' AND state='open'`, agentID)
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT pn.window_key,i.project_id,i.room_id,COALESCE(i.turn_id,''),COALESCE(i.agent_id,'')
+		FROM provider_limit_notice pn JOIN inbox_item i ON i.id=pn.inbox_item_id
+		WHERE pn.machine_id=? AND pn.tool=? AND pn.login=? ORDER BY pn.window_key`, machineID, tool, login)
+	if err != nil {
+		return err
+	}
+	type notice struct{ window, project, room, turn, agent string }
+	notices := []notice{}
+	for rows.Next() {
+		var n notice
+		if err := rows.Scan(&n.window, &n.project, &n.room, &n.turn, &n.agent); err != nil {
+			rows.Close()
+			return err
+		}
+		notices = append(notices, n)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, n := range notices {
+		if err := tx.syncProviderLimitNotice(machineID, tool, login, n.window, n.project, n.room, n.turn, n.agent); err != nil {
+			return err
+		}
+	}
+	// Legacy per-agent notices can exist after an upgrade or in old fixtures.
+	rows, err = tx.tx.QueryContext(tx.ctx, `SELECT i.id FROM inbox_item i LEFT JOIN provider_limit_notice pn ON pn.inbox_item_id=i.id
+		WHERE i.agent_id=? AND i.kind='usage_info' AND i.requester_kind='system' AND i.requester_id='provider_limit'
+		AND i.state='open' AND pn.inbox_item_id IS NULL`, agentID)
 	if err != nil {
 		return err
 	}
@@ -189,18 +337,18 @@ func (tx *Tx) clearProviderLimit(agentID string) error {
 
 // providerLimitBlocked says the agent's provider limit holds its new turns. A limit that no longer applies is lifted here: its reset time has come,
 // the agent's tool changed, or the login it was met on is no longer the one live (live, see loginGone).
-func (tx *Tx) providerLimitBlocked(agentID, tool string, live func() string) (bool, error) {
+func (tx *Tx) providerLimitBlocked(agentID, tool string, live func() string, headroom func(string, string, string, string) bool) (bool, error) {
 	var resetAt sql.NullString
-	var limitedTool, login string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT reset_at,tool,COALESCE(login,'') FROM provider_limit WHERE agent_id=?`, agentID).Scan(&resetAt, &limitedTool, &login)
+	var limitedTool, login, detectedAt string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT reset_at,tool,COALESCE(login,''),detected_at FROM provider_limit WHERE agent_id=?`, agentID).Scan(&resetAt, &limitedTool, &login, &detectedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if limitedTool != tool || resetAt.Valid && resetAt.String <= timestamp() || loginGone(login, live) {
-		return false, tx.clearProviderLimit(agentID)
+	if limitedTool != tool || loginGone(login, live) || headroom != nil && headroom(tool, login, detectedAt, resetAt.String) {
+		return false, tx.clearProviderLimitAuto(agentID)
 	}
 	return true, nil
 }
@@ -209,20 +357,21 @@ func (tx *Tx) providerLimitBlocked(agentID, tool string, live func() string) (bo
 // queued notes. The dispatcher calls this at a coarse cadence.
 func (s *Store) AdvanceProviderLimits(ctx context.Context) error {
 	return s.Tx(ctx, func(tx *Tx) error {
-		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT p.agent_id,(p.reset_at IS NOT NULL AND p.reset_at<=?) OR p.tool<>a.tool,p.tool,COALESCE(p.login,'')
-			FROM provider_limit p JOIN agent a ON a.id=p.agent_id ORDER BY p.agent_id`, timestamp())
+		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT p.agent_id,p.tool<>a.tool,p.tool,COALESCE(p.login,''),p.detected_at,COALESCE(p.reset_at,'')
+			FROM provider_limit p JOIN agent a ON a.id=p.agent_id ORDER BY p.agent_id`)
 		if err != nil {
 			return err
 		}
 		ids := []string{}
 		for rows.Next() {
-			var id, tool, login string
-			var expired bool
-			if err := rows.Scan(&id, &expired, &tool, &login); err != nil {
+			var id, tool, login, detectedAt, resetAt string
+			var changed bool
+			if err := rows.Scan(&id, &changed, &tool, &login, &detectedAt, &resetAt); err != nil {
 				rows.Close()
 				return err
 			}
-			if expired || loginGone(login, func() string { return s.HostLogin(tool) }) {
+			if changed || loginGone(login, func() string { return s.HostLogin(tool) }) ||
+				s.ProviderLimitHeadroom(tool, login, detectedAt, resetAt) {
 				ids = append(ids, id)
 			}
 		}
@@ -232,7 +381,7 @@ func (s *Store) AdvanceProviderLimits(ctx context.Context) error {
 			return err
 		}
 		for _, id := range ids {
-			if err := tx.clearProviderLimit(id); err != nil {
+			if err := tx.clearProviderLimitAuto(id); err != nil {
 				return err
 			}
 		}
@@ -241,7 +390,7 @@ func (s *Store) AdvanceProviderLimits(ctx context.Context) error {
 }
 
 func (s *Store) DecideProviderLimit(ctx context.Context, itemID, actorID, key, choice string, rev int) (RecoveryDecision, bool, error) {
-	if choice != "retry" {
+	if choice != "retry" && choice != "abandon" {
 		return RecoveryDecision{}, false, ErrInvalidTransition
 	}
 	digest := sha256.Sum256([]byte(itemID + "\x00" + choice + "\x00" + strconv.Itoa(rev)))
@@ -269,10 +418,51 @@ func (s *Store) DecideProviderLimit(ctx context.Context, itemID, actorID, key, c
 		if state != "open" {
 			return "", ErrAlreadyResolved
 		}
-		if err := tx.clearProviderLimit(agentID); err != nil {
+		var machineID, tool, login, windowKey string
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT machine_id,tool,login,window_key FROM provider_limit_notice WHERE inbox_item_id=?`, itemID).
+			Scan(&machineID, &tool, &login, &windowKey)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", err
 		}
-		encoded, err := json.Marshal(RecoveryDecision{ItemID: itemID, Choice: choice, Rev: rev + 1})
+		ids := []string{agentID}
+		if err == nil {
+			ids = nil
+			rows, err := tx.tx.QueryContext(tx.ctx, `SELECT p.agent_id FROM provider_limit p JOIN agent a ON a.id=p.agent_id
+				WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=? AND COALESCE(p.reset_at,'unknown')=? ORDER BY p.agent_id`,
+				machineID, tool, login, windowKey)
+			if err != nil {
+				return "", err
+			}
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					rows.Close()
+					return "", err
+				}
+				ids = append(ids, id)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return "", err
+			}
+		}
+		for _, id := range ids {
+			if choice == "abandon" {
+				if _, err := tx.Exec(`UPDATE note SET state='aborted' WHERE state='queued' AND id IN (
+					SELECT tn.note_id FROM provider_limit p JOIN turn_note tn ON tn.turn_id=p.turn_id WHERE p.agent_id=?)`, id); err != nil {
+					return "", err
+				}
+			}
+			if err := tx.clearProviderLimit(id); err != nil {
+				return "", err
+			}
+		}
+		var decidedRev int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT rev FROM inbox_item WHERE id=?`, itemID).Scan(&decidedRev); err != nil {
+			return "", err
+		}
+		encoded, err := json.Marshal(RecoveryDecision{ItemID: itemID, Choice: choice, Rev: decidedRev})
 		return string(encoded), err
 	})
 	if err != nil {
@@ -364,7 +554,7 @@ func (s *Store) ClearToolProviderLimits(ctx context.Context, machineID, tool str
 			return err
 		}
 		for _, id := range ids {
-			if err := tx.clearProviderLimit(id); err != nil {
+			if err := tx.clearProviderLimitAuto(id); err != nil {
 				return err
 			}
 			cleared++

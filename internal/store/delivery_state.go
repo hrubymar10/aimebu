@@ -422,6 +422,20 @@ func (tx *Tx) finishCompletedTurn(turnID, agentID string) error {
 		AND note_id IN(SELECT id FROM note WHERE state='done')`, turnID); err != nil {
 		return err
 	}
+	var resultJSON string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT result_json FROM receipt WHERE turn_id=? AND answer_rev=0`, turnID).Scan(&resultJSON); err == nil {
+		var receipt AnswerReceipt
+		if err := json.Unmarshal([]byte(resultJSON), &receipt); err != nil {
+			return err
+		}
+		if receipt.Result == "committed" {
+			if _, err := tx.Exec(`DELETE FROM provider_limit_auto_retry WHERE agent_id=? AND retry_turn_id=?`, agentID, turnID); err != nil {
+				return err
+			}
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	_, err = tx.Exec(`UPDATE agent SET observed='idle' WHERE id=? AND observed='in_turn'
 		AND NOT EXISTS(SELECT 1 FROM turn WHERE agent_id=? AND id<>? AND exec IN ('pending','running'))`, agentID, agentID, turnID)
 	return err

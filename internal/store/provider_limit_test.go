@@ -65,6 +65,244 @@ func TestProviderLimitKnownFailureGatesWithoutRecovery(t *testing.T) {
 	}
 }
 
+func TestProviderLimitAutomaticRetryStopsAfterQuickRepeat(t *testing.T) {
+	t.Parallel()
+	s, f, owner := recoveryFixture(t, false)
+	ctx := context.Background()
+	reset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	limit := adapter.ExitInfo{ExitCode: 1, ErrorEvent: fmt.Sprintf(`{"type":"turn.failed","message":"usage limit reached; resets at %s"}`, reset.Format(time.RFC3339))}
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, limit); err != nil {
+		t.Fatal(err)
+	}
+	if _, ready, err := s.PrepareDispatch(ctx, f.agent.ID, ""); err != nil || ready {
+		t.Fatalf("held dispatch ready=%t error=%v", ready, err)
+	}
+	if n, err := s.ClearToolProviderLimits(ctx, f.agent.MachineID, "codex"); err != nil || n != 1 {
+		t.Fatalf("switch cleared=%d error=%v", n, err)
+	}
+	retry, ready, err := s.PrepareDispatch(ctx, f.agent.ID, "")
+	if err != nil || !ready || len(retry.Notes) != 1 || retry.Notes[0].NoteID != f.note.ID {
+		t.Fatalf("automatic retry=%+v ready=%t error=%v", retry, ready, err)
+	}
+	if err := s.RecordProcessInfo(ctx, retry.TurnID, f.agent.ID, 0, limit); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 || items[0].Kind != "recovery" || !strings.Contains(items[0].Question, "automatic retry failed again within 3 min") {
+		t.Fatalf("repeated limit inbox=%+v error=%v", items, err)
+	}
+	if _, ready, err := s.PrepareDispatch(ctx, f.agent.ID, ""); err != nil || ready {
+		t.Fatalf("third dispatch ready=%t error=%v", ready, err)
+	}
+}
+
+func TestProviderLimitSuccessfulRetryAllowsLaterUnknownWindow(t *testing.T) {
+	t.Parallel()
+	s, f, owner := recoveryFixture(t, false)
+	ctx := context.Background()
+	limit := adapter.ExitInfo{ExitCode: 1, StderrTail: "Codex usage limit"}
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, limit); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ClearToolProviderLimits(ctx, f.agent.MachineID, "codex"); err != nil || n != 1 {
+		t.Fatalf("release=%d error=%v", n, err)
+	}
+	retry, ready, err := s.PrepareDispatch(ctx, f.agent.ID, "")
+	if err != nil || !ready || len(retry.Notes) != 1 {
+		t.Fatalf("retry=%+v ready=%t error=%v", retry, ready, err)
+	}
+	if err := s.AdmitTurn(ctx, Admission{TurnID: retry.TurnID, AgentID: f.agent.ID, MachineID: f.agent.MachineID,
+		Generation: 0, DesiredRev: 0, NoteIDs: []string{f.note.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AckTurn(ctx, retry.TurnID, f.agent.ID, 0, "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := applyCandidate(t, s, Turn{ID: retry.TurnID, Generation: 0, Mode: "normal"}, f.agent.ID, 0,
+		`{"messages":[{"room":"`+f.room.ID+`","body":"done"}]}`)
+	if err != nil || answer.Result != "committed" {
+		t.Fatalf("answer=%+v error=%v", answer, err)
+	}
+	if err := s.RecordProcessInfo(ctx, retry.TurnID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 0, TerminalEvent: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "user", AuthorID: owner, Body: "new request"}); err != nil {
+		t.Fatal(err)
+	}
+	later, ready, err := s.PrepareDispatch(ctx, f.agent.ID, "")
+	if err != nil || !ready {
+		t.Fatalf("later=%+v ready=%t error=%v", later, ready, err)
+	}
+	if err := s.RecordProcessInfo(ctx, later.TurnID, f.agent.ID, 0, limit); err != nil {
+		t.Fatal(err)
+	}
+	var blocked bool
+	if err := s.db.QueryRow(`SELECT recovery_block FROM agent WHERE id=?`, f.agent.ID).Scan(&blocked); err != nil {
+		t.Fatal(err)
+	}
+	if blocked {
+		t.Fatal("an unrelated later limit must hold without recovery")
+	}
+	items, err := s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 || items[0].Kind != "usage_info" {
+		t.Fatalf("items=%+v error=%v", items, err)
+	}
+}
+
+func TestProviderLimitGroupsAccountNoticeAndRetriesFIFO(t *testing.T) {
+	t.Parallel()
+	s, f, owner := recoveryFixture(t, false)
+	ctx := context.Background()
+	peer, err := s.CreateAgent(ctx, Agent{Slug: "peerlimit", ProjectID: f.project.ID, RoleID: f.agent.RoleID,
+		Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: f.agent.MachineID,
+		CheckoutID: f.agent.CheckoutID, KeyHash: "peer-key", CreatedBy: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, f.room.ID, "agent", peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_peerlimit',?,0,'fresh_with_history',?)`, peer.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	peerNote, err := s.InsertNote(ctx, Note{AgentID: peer.ID, MessageID: f.message.ID, RoomID: f.room.ID, WakeReason: "human_message"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerTurn, err := s.RecordTurn(ctx, Turn{AgentID: peer.ID, SessionID: "ses_peerlimit", Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, peerTurn.ID, peerNote.ID); err != nil {
+		t.Fatal(err)
+	}
+	reset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	limit := adapter.ExitInfo{ExitCode: 1, ErrorEvent: fmt.Sprintf(`{"type":"turn.failed","message":"usage limit reached; resets at %s"}`, reset.Format(time.RFC3339))}
+	for _, target := range []struct{ turn, agent string }{{f.turn.ID, f.agent.ID}, {peerTurn.ID, peer.ID}} {
+		if err := s.RecordProcessInfo(ctx, target.turn, target.agent, 0, limit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 || items[0].Kind != "usage_info" || !strings.Contains(items[0].Question, "2 agents waiting") {
+		t.Fatalf("grouped notice=%+v error=%v", items, err)
+	}
+	if _, err := s.db.Exec(`UPDATE note SET created_at=? WHERE id=?`, time.Now().Add(-time.Hour).UTC().Format(timestampLayout), peerNote.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ClearToolProviderLimits(ctx, f.agent.MachineID, "codex"); err != nil || n != 2 {
+		t.Fatalf("switch cleared=%d error=%v", n, err)
+	}
+	ids, err := s.QueuedAgentIDs(ctx)
+	if err != nil || len(ids) != 2 || ids[0] != peer.ID || ids[1] != f.agent.ID {
+		t.Fatalf("retry order=%v error=%v", ids, err)
+	}
+	items, err = s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("resolved notice=%+v error=%v", items, err)
+	}
+}
+
+func TestProviderLimitWaitsForFreshHeadroom(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	ctx := context.Background()
+	s.SetProviderLimitHeadroom(func(_, _, _, _ string) bool { return false })
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, StderrTail: "Codex usage limit; resets in 1 minute"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE provider_limit SET reset_at=? WHERE agent_id=?`, time.Now().Add(-time.Minute).UTC().Format(timestampLayout), f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceProviderLimits(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ready, err := s.PrepareDispatch(ctx, f.agent.ID, ""); err != nil || ready {
+		t.Fatalf("stale snapshot dispatch ready=%t error=%v", ready, err)
+	}
+	s.SetProviderLimitHeadroom(func(_, _, _, _ string) bool { return true })
+	if err := s.AdvanceProviderLimits(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ready, err := s.PrepareDispatch(ctx, f.agent.ID, ""); err != nil || !ready {
+		t.Fatalf("fresh snapshot dispatch ready=%t error=%v", ready, err)
+	}
+}
+
+func TestMigration170AddsDurableLimitRetryAndNoticeKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "from-169.sqlite")
+	db := databaseAtVersion(t, path, 169)
+	before := reportMigrationTableCounts(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(context.Background(), path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	after := reportMigrationTableCounts(t, s.db)
+	for table, count := range before {
+		want := count
+		if table == "schema_version" {
+			want++
+		}
+		if after[table] != want {
+			t.Errorf("%s rows changed: %d to %d, want %d", table, count, after[table], want)
+		}
+	}
+	for table, count := range after {
+		if _, existed := before[table]; !existed && table != "provider_limit_auto_retry" && table != "provider_limit_notice" {
+			t.Errorf("unexpected new table %s with %d rows", table, count)
+		}
+	}
+	for _, table := range []string{"provider_limit_auto_retry", "provider_limit_notice"} {
+		if after[table] != 0 {
+			t.Errorf("new table %s has %d rows", table, after[table])
+		}
+		var found string
+		if err := s.db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&found); err != nil || found != table {
+			t.Fatalf("migration 170 table %s=%q error=%v", table, found, err)
+		}
+	}
+}
+
+func TestProviderLimitAbandonAbortsQueuedNotesAndLiftsHold(t *testing.T) {
+	t.Parallel()
+	s, f, owner := recoveryFixture(t, false)
+	ctx := context.Background()
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0,
+		adapter.ExitInfo{ExitCode: 1, StderrTail: "Codex usage limit"}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 || items[0].Kind != "usage_info" {
+		t.Fatalf("items=%+v error=%v", items, err)
+	}
+	decision, reused, err := s.DecideProviderLimit(ctx, items[0].ID, owner, "abandon-key", "abandon", int(items[0].Rev))
+	if err != nil || reused || decision.Choice != "abandon" {
+		t.Fatalf("decision=%+v reused=%t error=%v", decision, reused, err)
+	}
+	var noteState string
+	if err := s.db.QueryRow(`SELECT state FROM note WHERE id=?`, f.note.ID).Scan(&noteState); err != nil {
+		t.Fatal(err)
+	}
+	if noteState != "aborted" {
+		t.Fatalf("note state=%s, want aborted", noteState)
+	}
+	var held int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM provider_limit WHERE agent_id=?`, f.agent.ID).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if held != 0 {
+		t.Fatalf("provider limit remains: %d", held)
+	}
+	items, err = s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("resolved inbox=%+v error=%v", items, err)
+	}
+}
+
 func TestProviderLimitUnknownResetClearsOnReactivate(t *testing.T) {
 	t.Parallel()
 	s, f, _ := recoveryFixture(t, false)
@@ -96,7 +334,7 @@ func TestProviderLimitRetryNowPreservesActionCaution(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, err := s.InboxForUser(ctx, owner)
-	if err != nil || len(items) != 1 || len(items[0].Options) != 1 || items[0].Options[0] != "Retry now" {
+	if err != nil || len(items) != 1 || len(items[0].Options) != 2 || items[0].Options[0] != "Retry now" || items[0].Options[1] != "Abandon" {
 		t.Fatalf("retry item=%+v error=%v", items, err)
 	}
 	decision, reused, err := s.DecideProviderLimit(ctx, items[0].ID, owner, "retry-key", "retry", int(items[0].Rev))
@@ -146,6 +384,16 @@ func TestProviderLimitRequiresProviderSpecificProcessEvidence(t *testing.T) {
 	reset, limited := providerLimitEvidence("pi", "", "Pi provider error: usage limit reached, try again in 3 hours", now)
 	if !limited || reset != "2026-10-14T15:00:00.000000000Z" {
 		t.Fatalf("pi reset=%q limited=%t", reset, limited)
+	}
+}
+
+func TestProviderLimitParsesClockResetFromHarnessError(t *testing.T) {
+	now := time.Date(2026, 12, 4, 16, 0, 0, 0, time.UTC)
+	for _, tool := range []string{"claude", "codex"} {
+		reset, limited := providerLimitEvidence(tool, `api_error: usage_limit_reached: You've hit your 5-hour limit, resets 3pm (UTC)`, "", now)
+		if !limited || reset != "2026-12-05T15:00:00.000000000Z" {
+			t.Fatalf("tool=%s limited=%t reset=%q", tool, limited, reset)
+		}
 	}
 }
 

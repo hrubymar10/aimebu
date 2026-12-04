@@ -115,10 +115,15 @@ and its System event commit together, so one cannot be stored without the other.
   [switcher.md](switcher.md) for when it is checked.
 - **Provider limits are lifted.** A switch that changed the login lifts the
   provider limits of the host's agents of the tool (each with its
-  `provider_limit_cleared` event and its inbox notice resolved): the limit belonged to
-  the old login, so they go on with the new one. A web switch does the same. A
-  limit met on a login that is no longer active is also lifted at the agent's
-  next dispatch, whichever of the reset and the switch comes first.
+  `provider_limit_cleared` event). The one Inbox notice for that account and
+  limit window resolves when its last waiting agent is released. The failed
+  notes dispatch again in oldest-note order. A repeated limit during that
+  automatic retry goes to manual recovery; a successful retry ends that guard.
+  A web switch does the same. Without a switch, a known reset time must pass
+  before release, followed by a fresh usage reading confirming headroom where
+  the tool has a snapshot. A tool without a snapshot releases when that time
+  passes. With no known reset time, a fresh reading confirming headroom releases
+  the hold. A stale reading does not release it.
 - **Account maintenance waits.** Refresh or warm-up of either the active or the
   target account holds the switch. The switch acquires distinct account locks in
   a fixed order before the switcher lock; if the active profile changed while

@@ -20,13 +20,13 @@ func TestMigration169PreservesEveryTableAndBackfillsApprovedMemory(t *testing.T)
 		}
 	}
 	before := reportMigrationTableCounts(t, db)
-	if err := migrateUpTo(context.Background(), db, 0); err != nil {
+	if err := migrateUpTo(context.Background(), db, 169); err != nil {
 		t.Fatal(err)
 	}
 	after := reportMigrationTableCounts(t, db)
 	newVersions := 0
 	for _, migration := range migrations {
-		if migration.version > 168 {
+		if migration.version == 169 {
 			newVersions++
 		}
 	}

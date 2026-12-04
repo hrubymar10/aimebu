@@ -57,6 +57,8 @@ type Store struct {
 	switchHolds map[string]int
 	// hostLogin names the login of a tool live on the host machine now (see SetHostLogin); nil or "" is unknown.
 	hostLogin func(tool string) string
+	// providerLimitHeadroom confirms a fresh usage reading after a limit.
+	providerLimitHeadroom func(tool, login, detectedAt, resetAt string) bool
 	// drift caches how far a room worktree is behind its base ref (see base_drift.go).
 	drift baseDriftCache
 	// wakeMu guards wakeFn, the dispatcher wake installed once at server start.

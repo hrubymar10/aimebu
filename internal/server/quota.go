@@ -183,6 +183,58 @@ func (s *Server) noteProviderLimit(ctx context.Context, agentID string) {
 	}
 }
 
+// providerLimitHeadroom waits for a known reset clock, then uses a fresh reading
+// where the tool and account have one. A tool without a snapshot uses the clock.
+func (s *Server) providerLimitHeadroom(tool, login, detectedAt, resetAt string) bool {
+	after, err := time.Parse("2006-01-02T15:04:05.000000000Z", detectedAt)
+	if err != nil {
+		return false
+	}
+	resetPassed := false
+	if resetAt != "" {
+		reset, err := time.Parse("2006-01-02T15:04:05.000000000Z", resetAt)
+		if err != nil {
+			return false
+		}
+		if time.Now().Before(reset) {
+			return false
+		}
+		resetPassed = true
+		if reset.After(after) {
+			after = reset
+		}
+	}
+	if s.Usages == nil {
+		return resetPassed
+	}
+	response := s.Usages.Snapshot()
+	if s.Switcher != nil {
+		if err := s.Switcher.OverlayUsages(&response); err != nil {
+			return false
+		}
+	}
+	for _, provider := range response.Providers {
+		if provider.ProviderName != snapshotProvider(tool) {
+			continue
+		}
+		for _, profile := range provider.Profiles {
+			if login != "" && profile.ProfileName != login || login == "" && !profile.Active {
+				continue
+			}
+			if profile.Status != "ok" || profile.Stale || profile.LastRefreshAt == nil || !profile.LastRefreshAt.After(after) || len(profile.Windows) == 0 {
+				return false
+			}
+			for _, window := range profile.Windows {
+				if window.PercentUsed >= 100 {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return resetPassed
+}
+
 // accountSwitched is what follows a switch that changed the host's login of tool: the usage snapshot is refreshed, and the provider limits the
 // host's agents of the tool met on the old login are lifted, so they go on with the new one instead of waiting for the old one's reset.
 func (s *Server) accountSwitched(ctx context.Context, tool string) {

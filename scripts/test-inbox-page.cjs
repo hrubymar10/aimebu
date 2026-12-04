@@ -44,7 +44,7 @@ const items = () => [
   { ...base, id: 'bnd1', kind: 'approval', boundary_pending: true, boundary_machine: 'Remote', boundary_path: '/work', boundary_requester: 'lead', question: 'Approve agent on remote machine?' },
   { ...base, id: 'bnd2', kind: 'approval', boundary_pending: true, boundary_machine: 'Remote', boundary_path: '/work', boundary_requester: 'lead', question: 'Another request', can_decide: false },
   { id: 'ua1', project_id: '', room_id: '', kind: 'usage_alert', question: 'Codex session: 19.0% remaining', rev: 0, state: 'open' },
-  { ...base, id: 'ul1', kind: 'usage_info', question: 'Codex reached its provider limit.', options: ['Retry now'] },
+  { ...base, id: 'ul1', kind: 'usage_info', question: 'Account reached its provider limit; 2 agents waiting.', options: ['Retry now', 'Abandon'] },
   { id: 'q2', project_id: 'p2', room_id: 'r2', kind: 'question', question: 'In another room', options: ['Fine'], rev: 1, state: 'open', can_decide: true },
 ];
 
@@ -222,7 +222,7 @@ async function main() {
       assert.deepEqual([by('bnd1').buttons, by('bnd1').evidence], [['Approve', 'Deny'], ['Requested by lead · Machine Remote · Folder /work']]);
       assert.deepEqual([by('bnd2').buttons, by('bnd2').evidence], [[], ['Requested by lead · Machine Remote · Folder /work', 'The project owner must decide this request.']]);
       assert.deepEqual([by('ua1').kind, by('ua1').buttons], ['Usage alert', ['Open Usages', 'Dismiss usage alert']]);
-      assert.deepEqual([by('ul1').kind, by('ul1').buttons], ['Usage notice', ['View in room', 'Retry now']]);
+      assert.deepEqual([by('ul1').kind, by('ul1').buttons], ['Usage notice', ['View in room', 'Retry now', 'Abandon']]);
       assert.deepEqual([by('q2').buttons], [['View in room', 'Fine', 'Dismiss']]);
       assert.deepEqual(await page.evaluate(() => window.__onItems.length), 1);
       await page.close();

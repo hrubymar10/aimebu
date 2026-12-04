@@ -29,6 +29,56 @@ import (
 // Source while the actuator, the events, the persistence and the API are the real
 // ones. All credentials are fake and live under t.TempDir().
 
+func TestProviderLimitWithoutSnapshotReleasesAfterKnownReset(t *testing.T) {
+	reader, err := usages.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Usages: reader}
+	detected := time.Now().Add(-2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	pastReset := time.Now().Add(-time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	for _, tc := range []struct{ tool, login string }{{"opencode", ""}, {"vibe", ""}, {"codex", "profile-without-snapshot"}} {
+		if !s.providerLimitHeadroom(tc.tool, tc.login, detected, pastReset) {
+			t.Errorf("%s/%s must release after its reset without a matching snapshot", tc.tool, tc.login)
+		}
+		if s.providerLimitHeadroom(tc.tool, tc.login, detected, "") {
+			t.Errorf("%s/%s must stay held when neither reset nor snapshot is known", tc.tool, tc.login)
+		}
+	}
+}
+
+func TestProviderLimitKnownResetWaitsDespiteFreshHeadroom(t *testing.T) {
+	codexDir := t.TempDir()
+	t.Setenv("CODEX_HOME", codexDir)
+	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"tokens":{"access_token":"fixture-token"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := usages.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.SetHTTPClient(&http.Client{Transport: usageFlowTransport(func(req *http.Request) (*http.Response, error) {
+		body := `{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":10,"reset_at":9999999999,"limit_window_seconds":18000}}}`
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})})
+	reader.Refresh(context.Background())
+	profile := reader.Snapshot().Providers[0].Profiles[0]
+	if profile.Status != "ok" || profile.Stale || profile.LastRefreshAt == nil || len(profile.Windows) == 0 {
+		t.Fatalf("expected fresh snapshot with headroom, got %+v", profile)
+	}
+	s := &Server{Usages: reader}
+	detected := time.Now().Add(-2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	futureReset := time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if s.providerLimitHeadroom("codex", "local", detected, futureReset) {
+		t.Fatal("known model-cap reset in the future must keep the hold despite fresh headroom")
+	}
+	pastReset := time.Now().Add(-time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if !s.providerLimitHeadroom("codex", "local", detected, pastReset) {
+		t.Fatal("fresh headroom must release after the known reset")
+	}
+}
+
 // quotaEnv is a migrated claude install with two profiles: A (active) and B, both
 // with a six-hour token.
 func quotaEnv(t *testing.T) (f *fixture, m *switcher.Manager, live string) {

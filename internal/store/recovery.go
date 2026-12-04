@@ -430,6 +430,13 @@ func (tx *Tx) ensureRecoveryItem(originID, reason string) error {
 	} else if repeated {
 		question = "Same failure again — fix the cause first; doing the same thing will fail the same way. " + question
 	}
+	if reason == "provider_limit_repeat" || reason == "provider_limit_repeat_quick" {
+		question = "The provider usage limit returned after the automatic retry. Check the account and model before retrying by hand."
+		if reason == "provider_limit_repeat_quick" {
+			question = "The automatic retry failed again within 3 min. Check the account and model before retrying by hand."
+		}
+		options = []string{"Retry", "Abandon"}
+	}
 	optionsBytes, err := json.Marshal(inboxAsk{Text: question, Options: options, Phase: phase})
 	if err != nil {
 		return err

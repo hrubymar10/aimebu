@@ -147,7 +147,7 @@ export const POOL_CHOICES = [['Respawn on the pool model', 'respawn', 'refresh',
 // A recovery item's Abandon comes with Abandon and stop (the same, then the agent is stopped, in one step).
 export function decisionOptions(item) {
   const options = baseDecisionOptions(item);
-  if (item.kind === 'usage_limit') return options;
+  if (item.kind === 'usage_limit' || item.kind === 'usage_info') return options;
   return options.flatMap(option => (option[1] === 'abandon' ? [option, ['Abandon and stop', 'abandon_stop']] : [option]));
 }
 
@@ -157,6 +157,7 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 // when the item was read), and that the agent will be stopped. Null for any other choice: nothing is asked.
 export function abandonConfirm(item, choice) {
   if (item.kind === 'usage_limit' || choice !== 'abandon' && choice !== 'abandon_stop') return null;
+  if (item.kind === 'usage_info') return { confirm: 'Abandon', message: 'Withdraw requests?' };
   const notes = item.withdraw_notes || 0, rooms = item.withdraw_rooms || 0;
   const withdraws = notes ? `This withdraws ${plural(notes, 'queued note')} in ${plural(rooms, 'room')}.` : 'No queued notes are withdrawn.';
   if (choice === 'abandon') return { title: 'Abandon', confirm: 'Abandon', message: `Abandon this recovery? ${withdraws}` };
@@ -164,6 +165,7 @@ export function abandonConfirm(item, choice) {
 }
 
 function baseDecisionOptions(item) {
+  if (item.kind === 'usage_info') return [['Retry now', 'retry'], ['Abandon', 'abandon']];
   if (item.kind === 'usage_limit') return (item.options || []).map(label => [label, label.startsWith('Continue:') ? 'continue' : 'abandon']);
   if (item.recovery_phase === 'quiescence_wait') return [['Override', 'override'], ['Abandon', 'abandon']];
   if (item.recovery_phase === 'broken_session') return [['Restart', 'restart'], ['Abandon', 'abandon']];
