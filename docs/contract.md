@@ -3128,6 +3128,26 @@ exclude singleton roles with lead capability; multi-instance lead roles use
 worker slots. The spawn rate still counts every new
 agent; depth cap and singleton role cardinality also apply.
 
+An ACTIVE project lead or dispatcher may add an existing agent to an open task
+room of the same project with `add_agent_to_room(room_id, agent_id)` (agent
+tool route `POST /api/agent/rooms/{room_id}/agents`, body `{agent_id}`). The
+target must exist in the project, must not be stopped or revoked, and its
+role must be allowed to join that room by the current team flow. The operation
+validates and joins in one transaction through the ordinary room membership
+path. It returns `{agent: <agent card>, joined: true}` for a new membership,
+emits the ordinary member-join event, and adds one system line to the room:
+`<coordinator slug> added <agent slug> to this task room.` An existing active
+membership returns the same card with `joined: false`, without another
+event or notice. Joining does not wake the target; a later addressed message
+can wake it as usual. The tool cannot add anyone to a project home room or
+a private chat. A caller that is not an ACTIVE lead or
+dispatcher receives 403 `forbidden`; an unknown or other-project room or
+agent receives 404 `room_not_found` or `agent_not_found`, respectively. A
+non-task room receives 409 `invalid_kind`; a closing or closed task room
+receives 409 `room_closed`; a stopped or revoked target receives 409
+`agent_stopped`; and a role disallowed by the team flow receives 409
+`team_flow_rule`. These refusals leave membership and room history unchanged.
+
 When the role has a nonempty effective default list, a spawn that omits the harness
 and model uses its next available `{launcher_id,model}`. In-turn selection
 starts at the durable project/role cursor and skips unavailable machines,
