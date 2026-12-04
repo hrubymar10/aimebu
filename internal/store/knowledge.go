@@ -38,17 +38,21 @@ func (e *KnowledgeLimitError) Unwrap() error { return ErrKnowledgeLimit }
 // KnowledgeRecord is a curated project fact or a note kept with a task room.
 // Every edit changes its author and revision; the event log retains edit history.
 type KnowledgeRecord struct {
-	ID              string `json:"id"`
-	Scope           string `json:"scope"`
-	ScopeID         string `json:"scope_id"`
-	ScopeLabel      string `json:"scope_label,omitempty"`
-	Body            string `json:"body"`
-	Rev             int64  `json:"rev"`
-	AuthorKind      string `json:"author_kind"`
-	AuthorID        string `json:"author_id"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
-	SourceMessageID string `json:"source_message_id,omitempty"`
+	ID                string `json:"id"`
+	Scope             string `json:"scope"`
+	ScopeID           string `json:"scope_id"`
+	ScopeLabel        string `json:"scope_label,omitempty"`
+	Body              string `json:"body"`
+	ApprovedBody      string `json:"approved_body,omitempty"`
+	PendingAction     string `json:"pending_action,omitempty"`
+	ProposalRoomID    string `json:"calling_room_id,omitempty"`
+	ProposalRoomTitle string `json:"calling_room_title,omitempty"`
+	Rev               int64  `json:"rev"`
+	AuthorKind        string `json:"author_kind"`
+	AuthorID          string `json:"author_id"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
+	SourceMessageID   string `json:"source_message_id,omitempty"`
 	// AuthorName is the login of a person author, or the slug of an agent author, read with the record so a client shows a name and not an id.
 	AuthorName string `json:"author_name,omitempty"`
 	Active     bool   `json:"active"`
@@ -253,7 +257,7 @@ func (tx *Tx) knowledgeSnapshot(projectID, roomID string) (map[string]any, error
 			return nil, err
 		}
 		for _, scope := range []string{"user_profile", "agent_shared_notes"} {
-			rows, err := tx.tx.QueryContext(tx.ctx, "SELECT g.id,g.scope_key,g.body,g.rev,g.author_kind,g.author_id,g.created_at,g.updated_at,COALESCE(u.login,'') FROM global_memory g LEFT JOIN user u ON u.id=g.scope_key AND g.scope='user_profile' WHERE g.scope=? AND g.active=1 AND (g.scope<>'user_profile' OR g.scope_key IN (SELECT mb.user_id FROM membership mb JOIN user mu ON mu.id=mb.user_id WHERE mb.project_id=? AND mu.disabled_at IS NULL)) ORDER BY g.scope_key,g.created_at,g.id", scope, projectID)
+			rows, err := tx.tx.QueryContext(tx.ctx, "SELECT g.id,g.scope_key,g.approved_body,g.rev,g.author_kind,g.author_id,g.created_at,g.updated_at,COALESCE(u.login,'') FROM global_memory g LEFT JOIN user u ON u.id=g.scope_key AND g.scope='user_profile' WHERE g.scope=? AND g.active=1 AND g.approved_body IS NOT NULL AND (g.scope<>'user_profile' OR g.scope_key IN (SELECT mb.user_id FROM membership mb JOIN user mu ON mu.id=mb.user_id WHERE mb.project_id=? AND mu.disabled_at IS NULL)) ORDER BY g.scope_key,g.created_at,g.id", scope, projectID)
 			if err != nil {
 				return nil, err
 			}

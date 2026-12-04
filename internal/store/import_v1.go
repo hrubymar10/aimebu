@@ -1948,7 +1948,7 @@ func (s *Store) ImportV1(ctx context.Context, sourceDir string, mapping V1Import
 			if memory.Scope == "user_profile" {
 				scopeKey = userIDs[scopeKey]
 			}
-			_, e = tx.ExecContext(ctx, "INSERT INTO global_memory(id,scope,scope_key,body,rev,author_kind,author_id,source_message_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)", id, memory.Scope, scopeKey, memory.Body, memory.Version, kind, authorID, sourceMessage, createdAt, updatedAt)
+			_, e = tx.ExecContext(ctx, "INSERT INTO global_memory(id,scope,scope_key,body,approved_body,rev,author_kind,author_id,source_message_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)", id, memory.Scope, scopeKey, memory.Body, memory.Body, memory.Version, kind, authorID, sourceMessage, createdAt, updatedAt)
 		}
 		if e != nil {
 			return report, e

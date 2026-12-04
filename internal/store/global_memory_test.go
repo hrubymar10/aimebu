@@ -129,6 +129,92 @@ func TestAgentProfileNotesWaitForApprovalAndKeepTheirAuthor(t *testing.T) {
 	}
 }
 
+func TestPendingGlobalEditKeepsApprovedTextAndRejectRestoresIt(t *testing.T) {
+	t.Parallel()
+	s, project, _, agent := knowledgeFixture(t)
+	ctx := context.Background()
+	if _, err := s.SetProjectMemoryEnabled(ctx, project.ID, "usr_owner", true); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", project.ID, "agent", agent.ID, "", 0, "approved words", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, err := s.SetGlobalKnowledgeActive(ctx, "agent_shared_notes", "global", "usr_owner", created.ID, created.Rev, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", project.ID, "agent", agent.ID, approved.ID, approved.Rev, "proposed words", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := s.ListActiveGlobalKnowledge(ctx, "agent_shared_notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 1 || active[0].Body != "approved words" {
+		t.Fatalf("pending edit displaced approved text: %+v", active)
+	}
+	if proposal.ApprovedBody != "approved words" || proposal.PendingAction != "update" {
+		t.Fatalf("proposal has no review baseline: %+v", proposal)
+	}
+	entries, err := s.InboxForUser(ctx, "usr_owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card *InboxEntry
+	for i := range entries {
+		if entries[i].NoteID == proposal.ID {
+			card = &entries[i]
+		}
+	}
+	if card == nil {
+		t.Fatal("pending edit has no approval card")
+	}
+	if err := s.DecideNoteApproval(ctx, card.ID, "usr_owner", "deny", card.Rev); err != nil {
+		t.Fatal(err)
+	}
+	active, err = s.ListActiveGlobalKnowledge(ctx, "agent_shared_notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 1 || active[0].Body != "approved words" || active[0].PendingAction != "" {
+		t.Fatalf("reject did not restore approved text: %+v", active)
+	}
+}
+
+func TestPendingGlobalRemoveKeepsAcceptedTextUntilApproval(t *testing.T) {
+	t.Parallel()
+	s, project, _, agent := knowledgeFixture(t)
+	ctx := context.Background()
+	if _, err := s.SetProjectMemoryEnabled(ctx, project.ID, "usr_owner", true); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", project.ID, "agent", agent.ID, "", 0, "accepted words", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, err := s.SetGlobalKnowledgeActive(ctx, "agent_shared_notes", "global", "usr_owner", created.ID, created.Rev, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposed, err := s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", project.ID, "agent", agent.ID, approved.ID, approved.Rev, "", true)
+	if err != nil || proposed.PendingAction != "remove" || !proposed.Active {
+		t.Fatalf("remove proposal: %+v, %v", proposed, err)
+	}
+	active, err := s.ListActiveGlobalKnowledge(ctx, "agent_shared_notes")
+	if err != nil || len(active) != 1 || active[0].Body != "accepted words" {
+		t.Fatalf("accepted text disappeared before removal approval: %+v, %v", active, err)
+	}
+	if _, err := s.SetGlobalKnowledgeActive(ctx, "agent_shared_notes", "global", "usr_owner", proposed.ID, proposed.Rev, true); err != nil {
+		t.Fatal(err)
+	}
+	active, err = s.ListActiveGlobalKnowledge(ctx, "agent_shared_notes")
+	if err != nil || len(active) != 0 {
+		t.Fatalf("approved removal stayed visible: %+v, %v", active, err)
+	}
+}
+
 // What an agent writes to the notes every project's agents read waits for the owner, a change to an approved note waits again, and an agent cannot edit a
 // note that is waiting.
 func TestAgentSharedNotesWaitForApprovalAndStaySilentUntilThen(t *testing.T) {
@@ -167,17 +253,17 @@ func TestAgentSharedNotesWaitForApprovalAndStaySilentUntilThen(t *testing.T) {
 		t.Fatalf("an approved note must reach an agent's context: %d", n)
 	}
 	changed, err := s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", project.ID, "agent", agent.ID, note.ID, approved.Rev, "use spaces", false)
-	if err != nil || changed.Active {
+	if err != nil || !changed.Active || changed.PendingAction != "update" {
 		t.Fatalf("an agent changing an approved note: %+v err=%v", changed, err)
 	}
-	if n := shared(); n != 0 {
-		t.Fatalf("the changed words reached an agent's context before anyone approved them: %d", n)
+	if n := shared(); n != 1 {
+		t.Fatalf("the accepted words vanished while a change waits: %d", n)
 	}
 	// The owner's own notes are live at once.
 	if own, err := s.ManageGlobalKnowledge(ctx, "agent_shared_notes", "global", project.ID, "user", "usr_owner", "", 0, "owner's note", false); err != nil || !own.Active {
 		t.Fatalf("an owner's note: %+v err=%v", own, err)
 	}
-	if n := shared(); n != 1 {
+	if n := shared(); n != 2 {
 		t.Fatalf("the owner's note must be live at once: %d", n)
 	}
 }

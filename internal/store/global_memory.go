@@ -28,7 +28,7 @@ func (s *Store) ListGlobalKnowledge(ctx context.Context, scope, key string) ([]K
 	if key == "" || scope == "agent_shared_notes" && key != "global" {
 		return nil, ErrInvalidScope
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT g.id,g.body,g.rev,g.author_kind,g.author_id,g.created_at,g.updated_at,g.source_message_id,COALESCE(u.login,''),g.active,"+authorNameSQL("g")+" FROM global_memory g LEFT JOIN user u ON u.id=g.scope_key AND g.scope='user_profile' WHERE g.scope=? AND g.scope_key=? ORDER BY g.created_at,g.id", scope, key)
+	rows, err := s.db.QueryContext(ctx, "SELECT g.id,g.body,g.rev,g.author_kind,g.author_id,g.created_at,g.updated_at,g.source_message_id,COALESCE(u.login,''),g.active,"+authorNameSQL("g")+",g.approved_body,g.pending_action,COALESCE(g.proposal_room_id,'') FROM global_memory g LEFT JOIN user u ON u.id=g.scope_key AND g.scope='user_profile' WHERE g.scope=? AND g.scope_key=? ORDER BY g.created_at,g.id", scope, key)
 	if err != nil {
 		return nil, err
 	}
@@ -36,11 +36,12 @@ func (s *Store) ListGlobalKnowledge(ctx context.Context, scope, key string) ([]K
 	records := []KnowledgeRecord{}
 	for rows.Next() {
 		item := KnowledgeRecord{Scope: scope, ScopeID: key}
-		var source sql.NullString
-		if err := rows.Scan(&item.ID, &item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &source, &item.ScopeLabel, &item.Active, &item.AuthorName); err != nil {
+		var source, approved sql.NullString
+		if err := rows.Scan(&item.ID, &item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &source, &item.ScopeLabel, &item.Active, &item.AuthorName, &approved, &item.PendingAction, &item.ProposalRoomID); err != nil {
 			return nil, err
 		}
 		item.SourceMessageID = source.String
+		item.ApprovedBody = approved.String
 		records = append(records, item)
 	}
 	return records, rows.Err()
@@ -114,12 +115,13 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 		oldBytes, oldPendingBytes := 0, 0
 		if id != "" {
 			item.ID = id
-			var source sql.NullString
-			if err := tx.tx.QueryRowContext(ctx, "SELECT body,rev,author_kind,author_id,created_at,updated_at,active,source_message_id FROM global_memory WHERE id=? AND scope=? AND scope_key=?", id, scope, key).
-				Scan(&item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &item.Active, &source); err != nil {
+			var source, approved sql.NullString
+			if err := tx.tx.QueryRowContext(ctx, "SELECT body,rev,author_kind,author_id,created_at,updated_at,active,source_message_id,approved_body,pending_action,COALESCE(proposal_room_id,'') FROM global_memory WHERE id=? AND scope=? AND scope_key=?", id, scope, key).
+				Scan(&item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &item.Active, &source, &approved, &item.PendingAction, &item.ProposalRoomID); err != nil {
 				return err
 			}
 			item.SourceMessageID = source.String
+			item.ApprovedBody = approved.String
 			if actorKind == "agent" {
 				// An agent may change only a note it wrote, whether it is waiting or approved.
 				if item.AuthorKind != "agent" || item.AuthorID != actorID {
@@ -129,12 +131,11 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			if item.Rev != rev {
 				return ErrStaleRev
 			}
-			// What a note held counted against a cap only if it was live: a note waiting for approval is counted apart (below).
-			oldPending := actorKind == "agent" && !item.Active
-			if !oldPending {
-				oldBytes = len(item.Body)
+			// The accepted text keeps its share of the active cap while an edit waits.
+			if item.Active {
+				oldBytes = len(item.ApprovedBody)
 			}
-			if oldPending {
+			if item.PendingAction == "add" || item.PendingAction == "update" {
 				oldPendingBytes = len(item.Body)
 			}
 		}
@@ -143,7 +144,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 				// What an agent writes waits for approval, so it is not in the active cap yet. Each agent's waiting notes have a cap of their own, the same
 				// size, so one agent can neither fill the cap with notes nobody has read nor store without limit.
 				var pending int
-				if err := tx.tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM global_memory WHERE scope=? AND scope_key=? AND active=0 AND author_kind='agent' AND author_id=?", scope, key, actorID).Scan(&pending); err != nil {
+				if err := tx.tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM global_memory WHERE scope=? AND scope_key=? AND pending_action IN ('add','update') AND author_kind='agent' AND author_id=?", scope, key, actorID).Scan(&pending); err != nil {
 					return err
 				}
 				if pending-oldPendingBytes+len(body) > cap {
@@ -151,7 +152,7 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 				}
 			} else {
 				var used int
-				if err := tx.tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM global_memory WHERE scope=? AND scope_key=? AND (active=1 OR author_kind!='agent')", scope, key).Scan(&used); err != nil {
+				if err := tx.tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(CAST(approved_body AS BLOB))),0) FROM global_memory WHERE scope=? AND scope_key=? AND active=1", scope, key).Scan(&used); err != nil {
 					return err
 				}
 				if used-oldBytes+len(body) > cap {
@@ -169,21 +170,60 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 			// An agent's global note waits for the owner or an admin to switch it on
 			// before it reaches any agent's context.
 			active := actorKind != "agent"
-			_, err = tx.Exec("INSERT INTO global_memory(id,scope,scope_key,body,rev,author_kind,author_id,created_at,updated_at,source_message_id,active) VALUES (?,?,?,?,1,?,?,?,?,?,?)", id, scope, key, body, actorKind, actorID, now, now, nullable(sourceID), active)
-			item = KnowledgeRecord{ID: id, Scope: scope, ScopeID: key, Body: body, Rev: 1, AuthorKind: actorKind, AuthorID: actorID, CreatedAt: now, UpdatedAt: now, Active: active, SourceMessageID: sourceID}
+			var approved any
+			pendingAction := "add"
+			if active {
+				approved, pendingAction = body, ""
+			} else if len(noticeRoom) > 0 {
+				item.ProposalRoomID = noticeRoom[0]
+			}
+			_, err = tx.Exec("INSERT INTO global_memory(id,scope,scope_key,body,approved_body,pending_action,proposal_room_id,rev,author_kind,author_id,created_at,updated_at,source_message_id,active) VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,?)", id, scope, key, body, approved, pendingAction, nullable(item.ProposalRoomID), actorKind, actorID, now, now, nullable(sourceID), active)
+			item = KnowledgeRecord{ID: id, Scope: scope, ScopeID: key, Body: body, PendingAction: pendingAction, ProposalRoomID: item.ProposalRoomID, Rev: 1, AuthorKind: actorKind, AuthorID: actorID, CreatedAt: now, UpdatedAt: now, Active: active, SourceMessageID: sourceID}
+			if active {
+				item.ApprovedBody = body
+			}
 			action = "created"
 		} else if remove {
-			_, err = tx.Exec("DELETE FROM global_memory WHERE id=? AND scope=? AND scope_key=? AND rev=?", id, scope, key, rev)
+			if actorKind == "agent" && item.ApprovedBody != "" {
+				if len(noticeRoom) > 0 {
+					item.ProposalRoomID = noticeRoom[0]
+				}
+				_, err = tx.Exec("UPDATE global_memory SET body=approved_body,pending_action='remove',proposal_room_id=?,rev=rev+1,updated_at=? WHERE id=? AND scope=? AND scope_key=? AND rev=?", nullable(item.ProposalRoomID), now, id, scope, key, rev)
+				item.Body, item.PendingAction = item.ApprovedBody, "remove"
+			} else {
+				_, err = tx.Exec("DELETE FROM global_memory WHERE id=? AND scope=? AND scope_key=? AND rev=?", id, scope, key, rev)
+				item.PendingAction = ""
+			}
 			item.Rev++
 			item.AuthorKind, item.AuthorID, item.UpdatedAt = actorKind, actorID, now
 			action = "deleted"
 		} else {
-			// A note an agent changes waits for approval again, whoever approved the old words.
-			pending := actorKind == "agent"
-			_, err = tx.Exec("UPDATE global_memory SET body=?,rev=rev+1,author_kind=?,author_id=?,updated_at=?,active=CASE WHEN ? THEN 0 ELSE active END WHERE id=? AND scope=? AND scope_key=? AND rev=?", body, actorKind, actorID, now, pending, id, scope, key, rev)
+			pendingAction := ""
+			newActive := item.Active
+			if actorKind == "agent" {
+				pendingAction = "update"
+				if item.ApprovedBody == "" {
+					pendingAction = "add"
+				}
+				if len(noticeRoom) > 0 {
+					item.ProposalRoomID = noticeRoom[0]
+				}
+			} else {
+				item.ProposalRoomID = ""
+				if item.PendingAction != "" {
+					newActive = true
+				}
+			}
+			approved := any(body)
+			if actorKind == "agent" {
+				approved = nullable(item.ApprovedBody)
+			}
+			_, err = tx.Exec("UPDATE global_memory SET body=?,approved_body=?,pending_action=?,proposal_room_id=?,active=?,rev=rev+1,author_kind=?,author_id=?,updated_at=? WHERE id=? AND scope=? AND scope_key=? AND rev=?", body, approved, pendingAction, nullable(item.ProposalRoomID), newActive, actorKind, actorID, now, id, scope, key, rev)
 			item.Body, item.Rev = body, rev+1
-			if pending {
-				item.Active = false
+			item.Active = newActive
+			item.PendingAction = pendingAction
+			if actorKind == "user" {
+				item.ApprovedBody = body
 			}
 			item.AuthorKind, item.AuthorID, item.UpdatedAt = actorKind, actorID, now
 		}
@@ -248,7 +288,7 @@ func (s *Store) listGlobalKnowledge(ctx context.Context, scope string, activeOnl
 	}
 	activeClause := ""
 	if activeOnly {
-		activeClause = " AND g.active=1"
+		activeClause = " AND g.active=1 AND g.approved_body IS NOT NULL"
 	}
 	args := []any{scope}
 	if userID != "" {
@@ -258,7 +298,11 @@ func (s *Store) listGlobalKnowledge(ctx context.Context, scope string, activeOnl
 			WHERE mine.user_id=? AND theirs.user_id=g.scope_key))`
 		args = append(args, userID)
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT g.id,g.scope_key,g.body,g.rev,g.author_kind,g.author_id,g.created_at,g.updated_at,g.source_message_id,COALESCE(u.login,''),g.active,"+authorNameSQL("g")+" FROM global_memory g LEFT JOIN user u ON u.id=g.scope_key AND g.scope='user_profile' WHERE g.scope=?"+activeClause+" ORDER BY g.scope_key,g.created_at,g.id", args...)
+	bodyColumn := "g.body"
+	if activeOnly {
+		bodyColumn = "g.approved_body"
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT g.id,g.scope_key,"+bodyColumn+",g.rev,g.author_kind,g.author_id,g.created_at,g.updated_at,g.source_message_id,COALESCE(u.login,''),g.active,"+authorNameSQL("g")+",g.approved_body,g.pending_action,COALESCE(g.proposal_room_id,'') FROM global_memory g LEFT JOIN user u ON u.id=g.scope_key AND g.scope='user_profile' WHERE g.scope=?"+activeClause+" ORDER BY g.scope_key,g.created_at,g.id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -266,11 +310,12 @@ func (s *Store) listGlobalKnowledge(ctx context.Context, scope string, activeOnl
 	records := []KnowledgeRecord{}
 	for rows.Next() {
 		item := KnowledgeRecord{Scope: scope}
-		var source sql.NullString
-		if err := rows.Scan(&item.ID, &item.ScopeID, &item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &source, &item.ScopeLabel, &item.Active, &item.AuthorName); err != nil {
+		var source, approved sql.NullString
+		if err := rows.Scan(&item.ID, &item.ScopeID, &item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &source, &item.ScopeLabel, &item.Active, &item.AuthorName, &approved, &item.PendingAction, &item.ProposalRoomID); err != nil {
 			return nil, err
 		}
 		item.SourceMessageID = source.String
+		item.ApprovedBody = approved.String
 		records = append(records, item)
 	}
 	return records, rows.Err()
@@ -312,36 +357,56 @@ func (s *Store) SetGlobalKnowledgeActive(ctx context.Context, scope, key, actorI
 			return ErrForbidden
 		}
 		item = KnowledgeRecord{ID: id, Scope: scope, ScopeID: key}
-		if err := tx.tx.QueryRowContext(ctx, "SELECT body,rev,author_kind,author_id,created_at,updated_at,active FROM global_memory WHERE id=? AND scope=? AND scope_key=?", id, scope, key).
-			Scan(&item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &item.Active); err != nil {
+		var approved sql.NullString
+		if err := tx.tx.QueryRowContext(ctx, "SELECT body,rev,author_kind,author_id,created_at,updated_at,active,approved_body,pending_action,COALESCE(proposal_room_id,'') FROM global_memory WHERE id=? AND scope=? AND scope_key=?", id, scope, key).
+			Scan(&item.Body, &item.Rev, &item.AuthorKind, &item.AuthorID, &item.CreatedAt, &item.UpdatedAt, &item.Active, &approved, &item.PendingAction, &item.ProposalRoomID); err != nil {
 			return err
 		}
+		item.ApprovedBody = approved.String
 		if item.Rev != rev {
 			return ErrStaleRev
 		}
-		if item.Active == active {
+		if item.PendingAction == "" && item.Active == active {
 			return nil
 		}
+		if item.PendingAction != "" && !active {
+			return ErrInvalidTransition
+		}
 		if active {
-			// Approving a waiting note makes it live, so it counts against the shared cap from now on.
+			// Replace the old accepted bytes in the active cap rather than counting both versions.
 			cap, err := globalKnowledgeCap(scope)
 			if err != nil {
 				return err
 			}
 			var used int
-			if err := tx.tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM global_memory WHERE scope=? AND scope_key=? AND (active=1 OR author_kind!='agent')", scope, key).Scan(&used); err != nil {
+			if err := tx.tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(CAST(approved_body AS BLOB))),0) FROM global_memory WHERE scope=? AND scope_key=? AND active=1", scope, key).Scan(&used); err != nil {
 				return err
 			}
-			if used+len(item.Body) > cap {
+			if item.Active {
+				used -= len(item.ApprovedBody)
+			}
+			if item.PendingAction != "remove" && used+len(item.Body) > cap {
 				return &KnowledgeLimitError{Scope: scope, UsedBytes: used, CapBytes: cap}
 			}
 		}
 		now := timestamp()
-		if _, err := tx.Exec("UPDATE global_memory SET active=?,rev=rev+1,updated_at=? WHERE id=? AND rev=?", active, now, id, rev); err != nil {
-			return err
+		if item.PendingAction == "remove" {
+			if _, err := tx.Exec("DELETE FROM global_memory WHERE id=? AND rev=?", id, rev); err != nil {
+				return err
+			}
+			item.Active = false
+		} else {
+			approvedBody := item.ApprovedBody
+			if active {
+				approvedBody = item.Body
+			}
+			if _, err := tx.Exec("UPDATE global_memory SET active=?,approved_body=?,pending_action='',proposal_room_id=NULL,rev=rev+1,updated_at=? WHERE id=? AND rev=?", active, approvedBody, now, id, rev); err != nil {
+				return err
+			}
+			item.ApprovedBody, item.Active = approvedBody, active
 		}
 		// The author stays who wrote the note (the event below names who approved it): an agent keeps the right to change, or take back, what it wrote.
-		item.Active, item.Rev, item.UpdatedAt = active, rev+1, now
+		item.PendingAction, item.ProposalRoomID, item.Rev, item.UpdatedAt = "", "", rev+1, now
 		if err := tx.closeNoteApprovals(id, "resolved", actorID); err != nil {
 			return err
 		}
@@ -364,7 +429,11 @@ func (s *Store) SetGlobalKnowledgeActive(ctx context.Context, scope, key, actorI
 		}
 		rows.Close()
 		for _, project := range projects {
-			if _, err := tx.AppendEvent(Event{Kind: "global_knowledge_updated", ProjectID: project,
+			kind := "global_knowledge_updated"
+			if !item.Active && active && approved.String != "" {
+				kind = "global_knowledge_deleted"
+			}
+			if _, err := tx.AppendEvent(Event{Kind: kind, ProjectID: project,
 				PayloadJSON: payloadJSON(map[string]string{"id": id, "scope": scope, "rev": strconv.FormatInt(item.Rev, 10), "active": strconv.FormatBool(active), "actor_kind": "user", "actor_id": actorID})}); err != nil {
 				return err
 			}
@@ -372,6 +441,76 @@ func (s *Store) SetGlobalKnowledgeActive(ctx context.Context, scope, key, actorI
 		return nil
 	})
 	return item, err
+}
+
+// RejectGlobalKnowledgeProposal leaves the accepted version in force without
+// changing the author. A new note has no accepted version and is removed.
+func (s *Store) RejectGlobalKnowledgeProposal(ctx context.Context, scope, key, actorID, id string, rev int64, reason ...string) error {
+	return s.Tx(ctx, func(tx *Tx) error {
+		if level, err := tx.privilege(actorID); err != nil {
+			return err
+		} else if level < privAdmin {
+			return ErrForbidden
+		}
+		var action, authorID, roomID string
+		var currentRev int64
+		if err := tx.tx.QueryRowContext(ctx, "SELECT pending_action,author_id,COALESCE(proposal_room_id,''),rev FROM global_memory WHERE id=? AND scope=? AND scope_key=?", id, scope, key).Scan(&action, &authorID, &roomID, &currentRev); err != nil {
+			return err
+		}
+		if currentRev != rev {
+			return ErrStaleRev
+		}
+		if action == "" {
+			return ErrAlreadyResolved
+		}
+		if action == "add" {
+			if _, err := tx.Exec("DELETE FROM global_memory WHERE id=? AND rev=?", id, rev); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec("UPDATE global_memory SET body=approved_body,pending_action='',proposal_room_id=NULL,rev=rev+1,updated_at=? WHERE id=? AND rev=?", timestamp(), id, rev); err != nil {
+				return err
+			}
+		}
+		if err := tx.closeNoteApprovals(id, "resolved", actorID); err != nil {
+			return err
+		}
+		if len(reason) > 0 && strings.TrimSpace(reason[0]) != "" && roomID != "" {
+			body := "Your memory proposal was rejected: " + strings.TrimSpace(reason[0])
+			if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{authorID}}); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.tx.QueryContext(ctx, "SELECT id FROM project WHERE system=0")
+		if err != nil {
+			return err
+		}
+		var projects []string
+		for rows.Next() {
+			var project string
+			if err := rows.Scan(&project); err != nil {
+				rows.Close()
+				return err
+			}
+			projects = append(projects, project)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		kind := "global_knowledge_updated"
+		if action == "add" {
+			kind = "global_knowledge_deleted"
+		}
+		for _, project := range projects {
+			if _, err := tx.AppendEvent(Event{Kind: kind, ProjectID: project,
+				PayloadJSON: payloadJSON(map[string]string{"id": id, "scope": scope, "rev": fmt.Sprint(rev + 1), "actor_kind": "user", "actor_id": actorID})}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // isProjectMember says whether a person is an active member of a project: the people a project's agents may read the profiles of and edit them for.

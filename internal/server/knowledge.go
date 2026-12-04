@@ -33,6 +33,10 @@ func knowledgeError(w http.ResponseWriter, err error) {
 		apiError(w, 413, "knowledge_limit", message)
 	case errors.Is(err, store.ErrStaleRev):
 		apiError(w, 409, "stale_rev", "record changed; reload it")
+	case errors.Is(err, store.ErrAlreadyResolved):
+		apiError(w, 409, "already_resolved", "memory proposal is no longer waiting")
+	case errors.Is(err, sql.ErrNoRows):
+		apiError(w, 404, "not_found", "memory record no longer exists")
 	case errors.Is(err, store.ErrInvalidScope):
 		apiError(w, 409, "invalid_scope", "knowledge scope must be a project or task room")
 	case errors.Is(err, store.ErrInvalidTransition):
@@ -178,6 +182,16 @@ func (s *Server) globalMemory(w http.ResponseWriter, r *http.Request) {
 			knowledgeError(w, err)
 			return
 		}
+		for i := range items {
+			if !owner {
+				items[i].PendingAction = ""
+				items[i].ApprovedBody = ""
+			}
+			if err := s.visibleMemoryProposalRoom(r, &items[i]); err != nil {
+				fail(w, err)
+				return
+			}
+		}
 		cap := 4096
 		if scope == "user_profile" {
 			cap = 2048
@@ -252,6 +266,113 @@ func (s *Server) globalMemoryActivation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, 200, item)
+}
+
+// globalMemoryReview gives an approver the accepted and proposed versions of
+// one global note. Decisions use the same revision check as memory writes.
+func (s *Server) globalMemoryReview(w http.ResponseWriter, r *http.Request) {
+	scope, key, id := r.PathValue("scope"), r.URL.Query().Get("scope_key"), r.PathValue("id")
+	if scope != "user_profile" && scope != "agent_shared_notes" {
+		apiError(w, 404, "not_found", "unknown global knowledge scope")
+		return
+	}
+	admin, err := s.Store.IsGlobalAdmin(r.Context(), userID(r))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !admin {
+		apiError(w, 403, "forbidden", "owner or admin required")
+		return
+	}
+	if key == "" {
+		apiError(w, 400, "invalid_request", "scope_key is required")
+		return
+	}
+	items, err := s.Store.ListGlobalKnowledge(r.Context(), scope, key)
+	if err != nil {
+		knowledgeError(w, err)
+		return
+	}
+	var current *store.KnowledgeRecord
+	for i := range items {
+		if items[i].ID == id {
+			current = &items[i]
+			break
+		}
+	}
+	if current == nil {
+		apiError(w, 404, "not_found", "memory record no longer exists")
+		return
+	}
+	if current.PendingAction == "" {
+		apiError(w, 409, "already_resolved", "memory proposal is no longer waiting")
+		return
+	}
+	if err := s.visibleMemoryProposalRoom(r, current); err != nil {
+		fail(w, err)
+		return
+	}
+	if r.Method == http.MethodGet {
+		writeJSON(w, 200, current)
+		return
+	}
+	var req struct {
+		Action string `json:"action"`
+		Rev    int64  `json:"rev"`
+		Reason string `json:"reason"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Rev != current.Rev {
+		knowledgeError(w, store.ErrStaleRev)
+		return
+	}
+	if len([]rune(req.Reason)) > 1000 {
+		apiError(w, 400, "invalid_request", "reason must be at most 1000 characters")
+		return
+	}
+	switch req.Action {
+	case "approve":
+		item, err := s.Store.SetGlobalKnowledgeActive(r.Context(), scope, key, userID(r), id, req.Rev, true)
+		if err != nil {
+			knowledgeError(w, err)
+			return
+		}
+		writeJSON(w, 200, item)
+	case "reject":
+		if err := s.Store.RejectGlobalKnowledgeProposal(r.Context(), scope, key, userID(r), id, req.Rev, req.Reason); err != nil {
+			knowledgeError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]string{"state": "rejected"})
+	default:
+		apiError(w, 400, "invalid_request", "action must be approve or reject")
+	}
+}
+
+func (s *Server) visibleMemoryProposalRoom(r *http.Request, item *store.KnowledgeRecord) error {
+	if item.ProposalRoomID == "" {
+		return nil
+	}
+	if err := s.Store.UserRoomAccess(r.Context(), userID(r), item.ProposalRoomID); err != nil {
+		if errors.Is(err, store.ErrForbidden) || errors.Is(err, sql.ErrNoRows) {
+			item.ProposalRoomID = ""
+			return nil
+		}
+		return err
+	}
+	room, err := s.Store.RoomByID(r.Context(), item.ProposalRoomID)
+	if errors.Is(err, sql.ErrNoRows) {
+		item.ProposalRoomID = ""
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	item.ProposalRoomTitle = room.Title
+	return nil
 }
 
 func (s *Server) taskNotes(w http.ResponseWriter, r *http.Request) {
@@ -442,14 +563,18 @@ func (s *Server) agentToolMemoryList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	items, err := s.Store.ListGlobalKnowledge(r.Context(), scope, key)
+	items, err := s.Store.ListActiveGlobalKnowledge(r.Context(), scope)
 	if err != nil {
 		knowledgeError(w, err)
 		return
 	}
 	active := make([]store.KnowledgeRecord, 0, len(items))
 	for _, item := range items {
-		if item.Active {
+		if item.ScopeID == key {
+			item.PendingAction = ""
+			item.ApprovedBody = ""
+			item.ProposalRoomID = ""
+			item.ProposalRoomTitle = ""
 			active = append(active, item)
 		}
 	}

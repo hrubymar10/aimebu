@@ -120,10 +120,12 @@ func TestLatestSchemaVersion(t *testing.T) {
 	if got := LatestSchemaVersion(); got != migrations[len(migrations)-1].version {
 		t.Fatalf("LatestSchemaVersion() = %d, want %d", got, migrations[len(migrations)-1].version)
 	}
+	previous := 0
 	for i, migration := range migrations {
-		if migration.version != i+1 {
-			t.Fatalf("migrations[%d].version = %d, want %d", i, migration.version, i+1)
+    	if migration.version != previous+1 {
+			t.Fatalf("migrations[%d].version = %d after %d", i, migration.version, previous)
 		}
+		previous = migration.version
 	}
 }
 

@@ -16,7 +16,7 @@ func (tx *Tx) memoryChangeNotice(roomID string, item KnowledgeRecord, action str
 	if item.Scope == "task" && item.ScopeID != roomID {
 		body += " in #" + item.ScopeID
 	}
-	if (item.Scope == "user_profile" || item.Scope == "agent_shared_notes") && action != "deleted" && !item.Active {
+	if (item.Scope == "user_profile" || item.Scope == "agent_shared_notes") && item.PendingAction != "" {
 		var inboxID string
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM inbox_item WHERE requester_kind='system' AND requester_id=? AND state='open' ORDER BY created_at DESC LIMIT 1`, noteApprovalPrefix+item.ID).Scan(&inboxID)
 		if err != nil {

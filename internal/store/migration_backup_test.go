@@ -13,7 +13,7 @@ import (
 
 func databaseBeforeLatestMigration(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	db := databaseAtVersion(t, path, LatestSchemaVersion()-1)
+	db := databaseAtVersion(t, path, migrations[len(migrations)-2].version)
 	t.Cleanup(func() { _ = db.Close() })
 	if _, err := db.Exec(`CREATE TABLE backup_probe (value TEXT); INSERT INTO backup_probe(value) VALUES ('committed WAL data')`); err != nil {
 		t.Fatal(err)
@@ -50,7 +50,7 @@ func TestOpenBacksUpPendingMigrationAndIncludesWAL(t *testing.T) {
 	_ = old
 	dir := filepath.Join(filepath.Dir(path), "backups")
 	names := migrationBackupFiles(t, dir)
-	if len(names) != 1 || !strings.Contains(names[0], fmt.Sprintf("-%d-to-%d-", LatestSchemaVersion()-1, LatestSchemaVersion())) {
+	if len(names) != 1 || !strings.Contains(names[0], fmt.Sprintf("-%d-to-%d-", migrations[len(migrations)-2].version, LatestSchemaVersion())) {
 		t.Fatalf("backups = %v", names)
 	}
 	entries, err := os.ReadDir(dir)
@@ -74,7 +74,7 @@ func TestOpenBacksUpPendingMigrationAndIncludesWAL(t *testing.T) {
 	defer copy.Close()
 	var version int
 	var value string
-	if err := copy.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != LatestSchemaVersion()-1 {
+	if err := copy.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != migrations[len(migrations)-2].version {
 		t.Fatalf("backup version = %d, %v", version, err)
 	}
 	if err := copy.QueryRow(`SELECT value FROM backup_probe`).Scan(&value); err != nil || value != "committed WAL data" {
@@ -114,7 +114,7 @@ func TestOpenAbortsMigrationWhenBackupCannotBeCreated(t *testing.T) {
 		t.Fatalf("Open error = %v", err)
 	}
 	var version int
-	if err := db.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != LatestSchemaVersion()-1 {
+	if err := db.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != migrations[len(migrations)-2].version {
 		t.Fatalf("migration ran after backup failure: version = %d, %v", version, err)
 	}
 }
@@ -132,7 +132,7 @@ func TestMigrationBackupIntegrityRejectsCorruption(t *testing.T) {
 func TestMigrationBackupRotationFailureDoesNotBlockUpgrade(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "aimebu.sqlite")
 	db := databaseBeforeLatestMigration(t, path)
-	if err := backupBeforeMigration(context.Background(), db, path, LatestSchemaVersion()-1, LatestSchemaVersion(), func(string, string) error {
+	if err := backupBeforeMigration(context.Background(), db, path, migrations[len(migrations)-2].version, LatestSchemaVersion(), func(string, string) error {
 		return errors.New("old backup could not be removed")
 	}); err != nil {
 		t.Fatalf("verified backup rejected because rotation failed: %v", err)

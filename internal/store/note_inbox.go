@@ -17,23 +17,29 @@ const noteApprovalPrefix = "note:"
 
 // noteApprovalText is what the card says: who wrote what, short. The author is its stored @agt_<id> token (names are
 // reusable); the human view translates it.
-func noteApprovalText(agent, scope, body string) string {
+func noteApprovalText(agent, scope, action, body string) string {
 	body = strings.Join(strings.Fields(body), " ")
 	if r := []rune(body); len(r) > 240 {
 		body = string(r[:240]) + "…"
 	}
-	if scope == "user_profile" {
-		return agent + " wrote a profile note, which needs approval before agents can read it: “" + body + "”"
+	label := "profile note"
+	if scope == "agent_shared_notes" {
+		label = "shared agent note"
 	}
-	return agent + " wrote a note for the shared agent notes, which every project's agents would read once approved: “" + body + "”"
+	if action == "remove" {
+		return agent + " proposes removing a " + label + ": “" + body + "”"
+	}
+	if action == "update" {
+		return agent + " proposes updating a " + label + ": “" + body + "”"
+	}
+	return agent + " wrote a " + label + " that awaits approval: “" + body + "”"
 }
 
 // syncNoteApproval makes the open inbox item for a global note match the note: none when it is not waiting for approval, one with its current words
 // when it is. It runs inside the write that changed the note.
 func (tx *Tx) syncNoteApproval(noteID string) error {
-	var scope, body, authorKind, authorID string
-	var active bool
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT scope,body,author_kind,author_id,active FROM global_memory WHERE id=? AND scope IN ('user_profile','agent_shared_notes')`, noteID).Scan(&scope, &body, &authorKind, &authorID, &active)
+	var scope, body, authorKind, authorID, action string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT scope,body,author_kind,author_id,pending_action FROM global_memory WHERE id=? AND scope IN ('user_profile','agent_shared_notes')`, noteID).Scan(&scope, &body, &authorKind, &authorID, &action)
 	if errors.Is(err, sql.ErrNoRows) {
 		return tx.closeNoteApprovals(noteID, "withdrawn", "")
 	}
@@ -43,7 +49,7 @@ func (tx *Tx) syncNoteApproval(noteID string) error {
 	if err := tx.closeNoteApprovals(noteID, "withdrawn", ""); err != nil {
 		return err
 	}
-	if active || authorKind != "agent" {
+	if action == "" || authorKind != "agent" {
 		return nil
 	}
 	var projectID, roomID string
@@ -66,7 +72,7 @@ func (tx *Tx) syncNoteApproval(noteID string) error {
 	if err != nil {
 		return err
 	}
-	options, err := json.Marshal(inboxAsk{Text: noteApprovalText("@"+authorID, scope, body), Options: []string{"Approve", "Decline"}})
+	options, err := json.Marshal(inboxAsk{Text: noteApprovalText("@"+authorID, scope, action, body), Options: []string{"Review", "Reject"}})
 	if err != nil {
 		return err
 	}
@@ -132,7 +138,7 @@ func (s *Store) NoteApprovalID(ctx context.Context, itemID string) (string, erro
 	return id, nil
 }
 
-// DecideNoteApproval answers a note's inbox item: "approve" switches the note on for every project's agents, "deny" deletes it. Both need an admin
+// DecideNoteApproval answers a note's inbox item: "approve" promotes the proposal, "deny" restores the accepted note or removes a new proposal. Both need an admin
 // (the same rule as the memory viewer's controls); the item is closed by the change itself.
 func (s *Store) DecideNoteApproval(ctx context.Context, itemID, userID, choice string, rev int64) error {
 	if choice != "approve" && choice != "deny" {
@@ -170,6 +176,5 @@ func (s *Store) DecideNoteApproval(ctx context.Context, itemID, userID, choice s
 		_, err = s.SetGlobalKnowledgeActive(ctx, scope, key, userID, noteID, noteRev, true)
 		return err
 	}
-	_, err = s.ManageGlobalKnowledge(ctx, scope, key, "", "user", userID, noteID, noteRev, "", true)
-	return err
+	return s.RejectGlobalKnowledgeProposal(ctx, scope, key, userID, noteID, noteRev)
 }

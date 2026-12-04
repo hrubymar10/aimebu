@@ -2442,7 +2442,7 @@ CREATE TABLE IF NOT EXISTS quota_limit_notice (
   reached_at TEXT NOT NULL,
   PRIMARY KEY (tool, profile)
 );
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {169, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2785,6 +2785,42 @@ func ensureMessageApprovalColumns(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// Replaying an older migration on a current database must leave proposals intact.
+// Only a newly added review column needs its one-time backfill.
+func ensureGlobalMemoryReviewColumns(ctx context.Context, tx *sql.Tx) error {
+	addedApproved, addedAction := false, false
+	for _, column := range []struct{ name, definition string }{
+		{"approved_body", "TEXT"},
+		{"pending_action", "TEXT NOT NULL DEFAULT '' CHECK (pending_action IN ('','add','update','remove'))"},
+		{"proposal_room_id", "TEXT"},
+	} {
+		var present int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('global_memory') WHERE name=?`, column.name).Scan(&present); err != nil {
+			return err
+		}
+		if present != 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE global_memory ADD COLUMN `+column.name+` `+column.definition); err != nil {
+			return err
+		}
+		addedApproved = addedApproved || column.name == "approved_body"
+		addedAction = addedAction || column.name == "pending_action"
+	}
+	if addedApproved {
+		if _, err := tx.ExecContext(ctx, `UPDATE global_memory SET approved_body=body WHERE active=1`); err != nil {
+			return err
+		}
+	}
+	if addedAction {
+		_, err := tx.ExecContext(ctx, `UPDATE global_memory SET pending_action='add' WHERE active=0 AND author_kind='agent'
+			AND EXISTS (SELECT 1 FROM inbox_item i WHERE i.requester_kind='system'
+			AND i.requester_id='note:'||global_memory.id AND i.state='open')`)
+		return err
+	}
+	return nil
+}
+
 // migrateUpTo applies the pending migrations up to and including version limit (0 means all); tests use it to stop before a migration.
 func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_version (
@@ -2858,6 +2894,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 165 {
 			err = ensureMessageApprovalColumns(ctx, tx)
+		}
+		if err == nil && m.version == 169 {
+			err = ensureGlobalMemoryReviewColumns(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {
