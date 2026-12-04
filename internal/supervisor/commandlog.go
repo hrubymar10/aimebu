@@ -23,8 +23,10 @@ type commandLog struct {
 	file      *os.File
 	written   int64
 	truncated bool
+	discarded bool
 	line      []byte
 	tail      []byte
+	keyLines  adapter.PrivateKeyLines
 }
 
 func openCommandLog(path string) (*commandLog, error) {
@@ -81,21 +83,35 @@ func (l *commandLog) Write(p []byte) (int, error) {
 	total := len(p)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.discarded {
+		return total, nil
+	}
 	for len(p) > 0 {
 		if index := bytes.IndexByte(p, '\n'); index >= 0 {
+			if len(l.line)+index+1 > commandLogMaxBytes {
+				l.discardLongLine()
+				break
+			}
 			l.line = append(l.line, p[:index+1]...)
 			p = p[index+1:]
 			l.flushLine()
 			continue
 		}
+		if len(l.line)+len(p) > commandLogMaxBytes {
+			l.discardLongLine()
+			break
+		}
 		l.line = append(l.line, p...)
 		p = nil
-		if len(l.line) > 256<<10 {
-			// A line with no newline in it is written in pieces so it cannot hold the writer hostage.
-			l.flushLine()
-		}
 	}
 	return total, nil
+}
+
+func (l *commandLog) discardLongLine() {
+	// Splitting an unbounded line can expose a token at the split. Once the cap is reached, fail closed for this job's remaining output.
+	l.line = nil
+	l.tail = []byte("[aimebu: long output line omitted]\n")
+	l.discarded, l.truncated = true, true
 }
 
 func (l *commandLog) flushLine() {
@@ -103,6 +119,10 @@ func (l *commandLog) flushLine() {
 		return
 	}
 	clean := string(l.line)
+	if l.keyLines.Skip(clean) {
+		l.line = l.line[:0]
+		return
+	}
 	if needsRedaction(clean) {
 		clean = adapter.RedactSecrets(clean)
 	}

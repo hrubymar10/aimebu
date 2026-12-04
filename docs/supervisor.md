@@ -1591,8 +1591,11 @@ and the turn limits do not apply to it.
   (see the boundary above), so a link an agent plants in its own checkout
   fails its job instead of moving a write outside the checkout. Each line is redacted (agent keys,
   bearer and basic credentials, cookies, anything named like a key, token,
-  secret or password) before it is written; the log is capped at 10 MiB with a
-  truncation marker, and the note carries only its last 8 KiB. A native job's
+  secret or password) before it is written; PEM private keys are removed across
+  their lines. An unbroken line is held until it can be redacted as a whole;
+  if it exceeds 10 MiB, that line and later output are omitted. The log is
+  capped at 10 MiB with a truncation marker, and the note carries only its
+  last 8 KiB. A native job's
   output goes through a log writer of its own (`aimebu command-log <log>`, an
   internal subcommand that is not part of the CLI: the supervisor's own
   executable by its absolute path, resolved at the job's start, in the job's

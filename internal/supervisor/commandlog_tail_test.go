@@ -128,3 +128,48 @@ func TestCommandLogRedactsALineWhoseOnlySecretIsAnAimebuPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandLogRedactsPrivateKeyAcrossLines(t *testing.T) {
+	file, err := os.Create(filepath.Join(t.TempDir(), "cmd_key.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &commandLog{file: file}
+	input := "before\n-----BEGIN PRIVATE KEY-----\nU2VjcmV0S2V5Qm9keUxpbmU=\n-----END PRIVATE KEY-----\nafter\n"
+	if _, err := log.Write([]byte(input)); err != nil {
+		t.Fatal(err)
+	}
+	tail, _, _ := log.CloseTail()
+	onDisk, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{string(onDisk), tail} {
+		if strings.Contains(text, "U2VjcmV0S2V5Qm9keUxpbmU=") || strings.Contains(text, "-----END PRIVATE KEY-----") || !strings.Contains(text, "before") || !strings.Contains(text, "after") {
+			t.Errorf("private key survived or surrounding output was lost: %q", text)
+		}
+	}
+}
+
+func TestCommandLogRedactsTokenAcrossLongLineChunk(t *testing.T) {
+	file, err := os.Create(filepath.Join(t.TempDir(), "cmd_chunk.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &commandLog{file: file}
+	first := strings.Repeat("x", 256<<10-3) + "aak_"
+	if _, err := log.Write([]byte(first)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.Write([]byte("0123456789abcdef\nvisible\n")); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = log.CloseTail()
+	onDisk, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(onDisk), "aak_0123456789abcdef") || !strings.Contains(string(onDisk), "visible") {
+		t.Errorf("split token survived or later output was lost: %q", onDisk[len(onDisk)-min(len(onDisk), 80):])
+	}
+}
