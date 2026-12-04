@@ -24,7 +24,10 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/fixture.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture); return; }
   const file = path.join(root, url.pathname);
   if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
-  res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' }); res.end(fs.readFileSync(file));
+  const send = () => { res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' }); res.end(fs.readFileSync(file)); };
+  // The memory approval controls are a lazy chunk (inbox-page.js): a card shows without its buttons until it arrives. The server holds the chunk, so
+  // every run has that gap and a read that does not wait fails each time, not only on a loaded machine. AIMEBU_TEST_CHUNK_DELAY_MS overrides the hold.
+  if (url.pathname.endsWith('/memory-approval-controls.js')) setTimeout(send, Number(process.env.AIMEBU_TEST_CHUNK_DELAY_MS ?? 300)); else send();
 });
 
 const base = { project_id: 'p1', room_id: 'r1', rev: 1, state: 'open', can_decide: true };
@@ -182,6 +185,9 @@ async function main() {
       const page = await mount({ list: noteItems });
       await waitList(page);
       await page.evaluate(() => { window.__reviewed = []; window.__inbox.store.openMemoryReview = id => window.__reviewed.push(id); });
+      await page.waitForSelector('[data-inbox-id=note1] .btn-primary');
+      await page.waitForSelector('[data-inbox-id=note1] .btn-danger');
+      await page.waitForFunction(() => /An owner or admin must decide this note/.test(document.querySelector('[data-inbox-id=note2]')?.textContent ?? ''));
       const cards = await summary(page);
       const note = id => cards.find(card => card.id === id);
       assert.deepEqual([note('note1').kind, note('note1').buttons], ['Approval', ['Review', 'Reject']]);
