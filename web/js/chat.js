@@ -120,6 +120,8 @@ export class Chat {
     this.threadNewButton = new Control(LatestButton, { label: 'New replies', count: 0, className: 'thread-new', hidden: true, onClick: () => { if (this.threadRoot) this.openThread(this.threadRoot); } });
     // Replies that arrived inside the tree (the thread panel's tree option) where the reader is not looking: ids, and the marker that leads to them.
     this.treeNewIDs = new Set();
+    // The copied state of a message-number button (copyNumber): the id and whether the copy worked, which the row renders.
+    this.copyID = null;
     this.threadTreeButton = new Control(TreeNewButton, { label: 'New replies in the conversation', count: 0, dir: 'up', className: 'thread-tree-new', hidden: true, onClick: () => this.showTreeNew() });
     this.threadList.before(this.threadOlderStatus.host, this.threadLatestButton.host, this.threadNewButton.host, this.threadTreeButton.host);
     let treeFrame = 0;
@@ -331,7 +333,7 @@ export class Chat {
     const is = name => control.classList.contains(name);
     if (is('chat-msg-from-name')) { if (control.getAttribute('role') === 'button') this.openSender(message); return; }
     if (is('mention')) { this.openMention(control.textContent); return; }
-    if (is('chat-msg-id')) this.copyNumber(control, message);
+    if (is('chat-msg-id')) this.copyNumber(message);
     else if (is('chat-msg-debug-toggle')) this.debugCallback?.(message);
     else if (is('chat-msg-usage-toggle')) toggleMessageUsage(control, message);
     else if (is('quote')) this.jumpToMessage(message.reply_to);
@@ -349,9 +351,16 @@ export class Chat {
     event.preventDefault();
     if (author.classList.contains('mention')) this.openMention(author.textContent); else this.openSender(message);
   }
-  async copyNumber(number, message) {
-    try { await copyText(`#${message.no}`); number.classList.add('copied'); } catch { number.title = 'Copy failed'; }
-    setTimeout(() => { number.classList.remove('copied'); number.title = 'Click to copy'; }, 1500);
+  // The copied state of the message-number button is the rows' state, not a write on a node the rows own: copyNumber records the
+  // message id and whether the copy worked in `this.copyState`, and the list's update draws the class and the tooltip; the timer
+  // clears both after a moment and updates again.
+  async copyNumber(message) {
+    const id = message.id;
+    try { await copyText(`#${message.no}`); this.copyKind = 'copied'; }
+    catch { this.copyKind = 'failed'; }
+    this.copyID = id;
+    this.listUpdate();
+    this.copyTimer = setTimeout(() => { this.copyID = null; this.listUpdate(); }, 1500);
   }
   // The record behind a rendered row or thread entry. The open thread's root keeps its panel entry after its row was
   // trimmed from a history window, when it is no longer in this.messages.
@@ -701,7 +710,8 @@ export class Chat {
     view.flash = this.flashState === message.id;
     view.pills = groupReactions(this.reactions.get(message.id) || [], currentUser); view.quote = this.quoteView(message);
     view.articleClass = articleClass(message, currentUser); // the panel's entries wear the room's row classes, so one set of rules styles both
-    let extra = `|${JSON.stringify(view.pills)}|f:${view.flash}`;
+    view.copy = this.copyID === message.id ? this.copyKind : '';
+    let extra = `|${JSON.stringify(view.pills)}|f:${view.flash}|c:${view.copy}`;
     // The quote's text (author name included) is part of the draw key, so a name that becomes known later redraws the row.
     if (view.quote) extra += `|${view.quote.text}`;
     if (main) {

@@ -59,7 +59,7 @@ export function MessageMeta({ message, view, kind }) {
   ${message.needs_attention && html`<span class="chat-msg-attention-icon" role="img" title="Needs human attention" aria-label="Needs human attention"><span class="icon-mask icon-mask-bell" aria-hidden="true"></span></span>`}
   <${OutcomeBadge} message=${message} />
   ${message.approval_scope === 'standing' && html`<span class="handoff-outcome" title=${message.approval_revoked_at ? 'This standing approval was revoked' : 'This approval remains valid until revoked'}>${message.approval_revoked_at ? 'Approval revoked' : 'Standing approval'}</span>`}
-  <button type="button" class="row-btn quiet-glyph chat-msg-id" title="Click to copy">${`#${message.no}`}</button>
+  <button type="button" class=${`row-btn quiet-glyph chat-msg-id${view.copy === 'copied' ? ' copied' : ''}`} title=${view.copy === 'failed' ? 'Copy failed' : 'Click to copy'}>${`#${message.no}`}</button>
   ${usageButton(view, message, kind)}
   ${view.canDebug && html`<button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>`}
   ${view.expired && html`<${ExpiredMark} />`}<${Stamp} createdAt=${message.created_at} /></div>`;

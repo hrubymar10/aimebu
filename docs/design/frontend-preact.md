@@ -142,7 +142,7 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | File | T1 | T2 | Sanctioned by |
 | --- | --- | --- | --- |
 | `app.js` | 0 | 28 | Step 7: the shell: “remains imperative orchestration” (:622) |
-| `chat.js` | 11 | 49 | Raw-DOM files the Preact rule allows + Step 6: chat: “sets an attribute on” (:429) and “gives the store the DOM work as host methods” (:574) |
+| `chat.js` | 11 | 45 | Raw-DOM files the Preact rule allows + Step 6: chat: “sets an attribute on” (:429) and “gives the store the DOM work as host methods” (:574) |
 | `code-highlight.js` | 8 | 8 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
 | `markdown.js` | 87 | 35 | Step 6: chat (message content): “diff highlighter fill in a layout effect” (:557) |
 | `mermaid-island.js` | 6 | 11 | Step 6: chat (message content): “mermaid draws its SVG” (:557) |
