@@ -468,6 +468,7 @@ func (w *crossWorld) bodyFor(pattern string) any {
 		"POST /api/agent/rooms/{room}/agents":                        {"agent_id": p2["agent"]},
 		"POST /api/agent/agents/{id}/role":                           {"role_key": "worker", "rev": 1},
 		"POST /api/agent/recoveries/{item}/decision":                 {"choice": "abandon"},
+		"POST /api/agent/inbox/{item}/withdraw":                      {"reason": "answered elsewhere"},
 		"PUT /api/agent/memory/{id}":                                 {"body": "x", "rev": 1},
 		"POST /api/agents/{id}/control":                              {"desired": "stopped"},
 		"POST /api/agents/{id}/switch":                               {"room_id": p2["room"], "tool": "claude", "variant": "native", "model": "x", "rev": 1},
@@ -797,6 +798,7 @@ func TestCrossProjectAgentMCPTools(t *testing.T) {
 		"agent_output":      {"agent_id": w.p2["agent"]},
 		"set_role":          {"agent_id": w.p2["agent"], "role_key": "worker"},
 		"react":             {"message_id": w.p2["message"], "emoji": "👍"},
+		"withdraw_ask":      {"item_id": w.p2["item"], "reason": "answered elsewhere"},
 	}
 	mcpToolsWithoutObjectID := map[string]string{
 		"submit_answer":   "ends the caller's own turn; no object",

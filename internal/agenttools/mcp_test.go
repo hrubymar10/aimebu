@@ -19,6 +19,45 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestWithdrawAskToolContract(t *testing.T) {
+	for _, entry := range catalog {
+		if entry.Name != "withdraw_ask" {
+			continue
+		}
+		if !strings.Contains(entry.Description, "own open ask") || !strings.Contains(entry.Description, "reason") {
+			t.Fatalf("description=%q", entry.Description)
+		}
+		data, _ := json.Marshal(entry.InputSchema)
+		if !bytes.Contains(data, []byte(`"item_id"`)) || !bytes.Contains(data, []byte(`"reason"`)) {
+			t.Fatalf("schema=%s", data)
+		}
+		return
+	}
+	t.Fatal("withdraw_ask is not in the tool catalog")
+}
+
+func TestWithdrawAskBridge(t *testing.T) {
+	called := false
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if r.Method != http.MethodPost || r.URL.Path != "/api/agent/inbox/inb_test/withdraw" || r.Header.Get("Authorization") != "Bearer aak_test" || r.Header.Get("Idempotency-Key") != "withdraw_ask:inb_test" {
+			t.Errorf("request=%s %s auth=%q key=%q", r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Idempotency-Key"))
+		}
+		var body struct {
+			Reason string `json:"reason"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Reason != "answered by a peer" {
+			t.Errorf("body=%+v err=%v", body, err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer httpServer.Close()
+	response, _ := (Server{URL: httpServer.URL, Key: "aak_test"}).Process(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"withdraw_ask","arguments":{"item_id":"inb_test","reason":"answered by a peer"}}}`))
+	if !called || bytes.Contains(response, []byte(`"isError":true`)) {
+		t.Fatalf("called=%v response=%s", called, response)
+	}
+}
+
 func TestAttachmentGetBoundsInlineContent(t *testing.T) {
 	for _, tc := range []struct {
 		name, contentType string
@@ -174,10 +213,10 @@ func TestMCPListsNarrowToolsAndSendsAgentKey(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Result.Tools) != 36 {
+	if len(listed.Result.Tools) != 37 {
 		t.Fatalf("tools=%+v", listed.Result.Tools)
 	}
-	for i, name := range []string{"list_recoveries", "resolve_recovery", "list_rooms", "list_agents", "room_history", "list_macros", "list_schedules", "create_schedule", "delete_schedule", "usage_left", "run_command", "list_commands", "command_log", "cancel_command", "create_room", "dm_agent", "dm_human", "close_room", "add_agent_to_room", "handbook_get", "handbook_update", "memory_add", "memory_list", "memory_update", "memory_remove", "memory_recall", "attachment_get", "attachment_put", "spawn_agent", "stop_agent", "resume_agent", "agent_output", "set_role", "message_get", "react", "reorientation"} {
+	for i, name := range []string{"list_recoveries", "resolve_recovery", "list_rooms", "list_agents", "room_history", "list_macros", "list_schedules", "create_schedule", "delete_schedule", "usage_left", "run_command", "list_commands", "command_log", "cancel_command", "create_room", "dm_agent", "dm_human", "close_room", "add_agent_to_room", "handbook_get", "handbook_update", "memory_add", "memory_list", "memory_update", "memory_remove", "memory_recall", "attachment_get", "attachment_put", "spawn_agent", "stop_agent", "resume_agent", "agent_output", "set_role", "message_get", "withdraw_ask", "react", "reorientation"} {
 		if listed.Result.Tools[i].Name != name {
 			t.Fatalf("tool %d = %q", i, listed.Result.Tools[i].Name)
 		}

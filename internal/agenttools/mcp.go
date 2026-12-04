@@ -181,6 +181,10 @@ var catalog = []tool{
 	{"message_get", "Read a message by its number (the #N people write), from any room of your own project, or a message a person cited to you. A lead can also read a message of another project that this project's lead cited in your shared chat. Anything else, or a number that does not exist, is reported as not available.", map[string]any{"type": "object", "properties": map[string]any{
 		"no": map[string]string{"type": "integer", "description": "The message number, without the #"},
 	}, "required": []string{"no"}}},
+	{"withdraw_ask", "Withdraw your own open ask (an explicit Inbox question or approval) after it was answered elsewhere. Give the inbox item_id and a short reason; the room gets a notice. Another agent's ask or an answered/closed ask is refused.", map[string]any{"type": "object", "properties": map[string]any{
+		"item_id": map[string]string{"type": "string", "description": "Inbox item ID of your own open ask"},
+		"reason":  map[string]string{"type": "string", "description": "Why this ask is resolved, 1–500 characters"},
+	}, "required": []string{"item_id", "reason"}}},
 	{"react", "Add or remove a single-emoji reaction on an existing message.", map[string]any{"type": "object", "properties": map[string]any{
 		"message_id": map[string]string{"type": "string"}, "emoji": map[string]string{"type": "string"}, "remove": map[string]string{"type": "boolean"},
 	}, "required": []string{"message_id", "emoji"}}},
@@ -614,6 +618,14 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 			}
 		}
 		path = "/api/agent/message-numbers/" + strconv.FormatInt(no, 10)
+	case "withdraw_ask":
+		itemID, reason := getString("item_id"), strings.TrimSpace(getString("reason"))
+		if !strings.HasPrefix(itemID, "inb_") || len(itemID) > 100 || reason == "" || utf8.RuneCountInString(reason) > 500 {
+			return toolResult("item_id and a reason of 1–500 characters are required", true)
+		}
+		method, path = http.MethodPost, "/api/agent/inbox/"+url.PathEscape(itemID)+"/withdraw"
+		requestKey = "withdraw_ask:" + itemID
+		body = map[string]string{"reason": reason}
 	case "attachment_get":
 		id := getString("attachment_id")
 		if !strings.HasPrefix(id, "att_") || len(id) > 100 {

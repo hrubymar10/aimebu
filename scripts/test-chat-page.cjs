@@ -669,7 +669,8 @@ async function main() {
     await page.evaluate(() => window.__data.rooms.rm_a.messages.push(
       { id: 'rm_a_long_system', seq: 131, no: 131, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'The team flow changed.\n\n## Instructions\n- **Review** the task with @tess. See #42.\n\n```text\nHand off active work.\n```\n\nSee #room_rmb for the notes.', entities: [{ id: 'room_rmb', name: 'Second room', kind: 'room' }], created_at: '2026-01-10T12:01:00Z' },
       { id: 'rm_a_recovery_handoff', seq: 132, no: 132, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Recovery handed to the lead for agent @tess in room #room_rmb: lost (exit code 137).', entities: [{ id: 'room_rmb', name: 'Second room', kind: 'room' }], created_at: '2026-01-10T12:02:00Z' },
-      { id: 'rm_a_recovery_resolved', seq: 133, no: 133, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Recovery resolved by the lead: resume', created_at: '2026-01-10T12:03:00Z' }));
+      { id: 'rm_a_recovery_resolved', seq: 133, no: 133, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Recovery resolved by the lead: resume', created_at: '2026-01-10T12:03:00Z' },
+      { id: 'rm_a_ask_withdrawn', seq: 134, no: 134, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: '@agt_tess withdrew their Inbox ask inb_123: answered by a peer in #42', created_at: '2026-01-10T12:04:00Z' }));
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
     assert.match(await page.$eval('[data-message-id=rm_a_recovery_handoff]', row => row.textContent), /Recovery handed to the lead/);
     assert.deepEqual(await page.$eval('[data-message-id=rm_a_recovery_handoff]', row => {
@@ -677,6 +678,7 @@ async function main() {
       return [row.textContent.includes('agent @tess in room #'), link?.tagName, link?.textContent, link?.getAttribute('href')];
     }), [true, 'A', '#Second room', '#room_rmb'], 'a short recovery notice renders its room reference as a link and keeps the mention name');
     assert.match(await page.$eval('[data-message-id=rm_a_recovery_resolved]', row => row.textContent), /Recovery resolved by the lead: resume/);
+    assert.match(await page.$eval('[data-message-id=rm_a_ask_withdrawn]', row => row.textContent), /withdrew their Inbox ask inb_123: answered by a peer in #42/);
     await page.evaluate(() => window.__chat.setAgents([{ id: 'agt_tess', slug: 'tess', name: 'tess', project_id: 'prj_a', room_id: 'rm_a', status: 'online' }])); await settle(page);
     assert.deepEqual(await page.$eval('[data-message-id=rm_a_long_system]', row => {
       const link = row.querySelector('.system-popup-link'), preview = row.querySelector('.system-notice-preview');
@@ -1065,6 +1067,21 @@ async function main() {
   }
 
   // With no answer control to show, a superseded ask is drawn quiet while a closed one keeps its "No longer pending".
+  // An author-withdrawn explicit ask closes even when it offered options, and names the reason in the room.
+  {
+    const page = await mount();
+    await page.evaluate(() => {
+      const messages = window.__data.rooms.rm_a.messages;
+      messages[119] = { ...messages[119], author_kind: 'agent', author_id: 'agt_zed', body: 'Which one?', ask_json: '{"kind":"question","text":"Which?","options":["A","B"]}', answer_state: 'withdrawn', answer_withdraw_reason: 'answered by a peer in #42' };
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    assert.deepEqual(await page.evaluate(() => {
+      const row = document.querySelector('#messages [data-message-id=rm_a_m120]');
+      return [row.querySelectorAll('.answer-controls button').length, row.querySelector('.answer-history-status')?.textContent];
+    }), [0, 'No longer pending: answered by a peer in #42']);
+    await page.close();
+  }
+
   {
     const page = await mount();
     await page.evaluate(() => {

@@ -255,7 +255,7 @@ project by a private key that the supervisor sets up; you never configure it.
 
 | Group | Tools |
 | --- | --- |
-| Rooms and people | `list_rooms`, `list_agents`, `room_history`, `message_get`, `react`, `attachment_get`, `attachment_put` |
+| Rooms and people | `list_rooms`, `list_agents`, `room_history`, `message_get`, `react`, `attachment_get`, `attachment_put`, `withdraw_ask` (close your own open Inbox ask with a reason) |
 | Talking | `dm_human`, `dm_agent` (a lead may reach another project's lead; any agent its own lead or dispatcher), `create_room`, `close_room` |
 | Running the team (lead or dispatcher) | `spawn_agent`, `stop_agent`, `resume_agent`, `set_role`, `usage_left` |
 | Long commands | `run_command`, `list_commands`, `command_log`, `cancel_command` |

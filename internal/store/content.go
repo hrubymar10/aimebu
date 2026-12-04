@@ -573,35 +573,36 @@ type Message struct {
 	Seq int64  `json:"seq"`
 	// No is the message's number, "#N" to people and agents: one sequence across every room, counted by messages alone. Seq is the
 	// internal order shared with events (paging, read cursors, the event stream).
-	No                  int64        `json:"no"`
-	RoomID              string       `json:"room_id"`
-	AuthorKind          string       `json:"author_kind"`
-	AuthorID            string       `json:"author_id"`
-	Body                string       `json:"body"`
-	ReplyTo             string       `json:"reply_to,omitempty"`
-	ThreadRoot          string       `json:"thread_root,omitempty"`
-	TargetsJSON         string       `json:"targets_json"`
-	AskJSON             string       `json:"ask_json,omitempty"`
-	NeedsAttention      bool         `json:"needs_attention,omitempty"`
-	ProposedAnswersJSON string       `json:"-"`
-	OpenQuestionsJSON   string       `json:"-"`
-	AnswerState         string       `json:"answer_state,omitempty"`
-	AnswerBody          string       `json:"answer_body,omitempty"`
-	AnswerMessageNo     int64        `json:"answer_message_no,omitempty"`
-	AnswerAuthorName    string       `json:"answer_author_name,omitempty"`
-	VisualPlanJSON      string       `json:"-"`
-	AppendixPagesJSON   string       `json:"-"`
-	SourceOutID         string       `json:"source_out_id,omitempty"`
-	CreatedAt           string       `json:"created_at"`
-	ApprovalScope       string       `json:"approval_scope,omitempty"`
-	ApprovalRevokedAt   string       `json:"approval_revoked_at,omitempty"`
-	Handoff             bool         `json:"-"`
-	OnlyTargets         []string     `json:"-"`
-	AttachmentIDs       []string     `json:"-"`
-	Attachments         []Attachment `json:"attachments,omitempty"`
-	AuthorHarness       string       `json:"author_harness,omitempty"`
-	AuthorModel         string       `json:"author_model,omitempty"`
-	SwitchHandoffJSON   string       `json:"-"`
+	No                   int64        `json:"no"`
+	RoomID               string       `json:"room_id"`
+	AuthorKind           string       `json:"author_kind"`
+	AuthorID             string       `json:"author_id"`
+	Body                 string       `json:"body"`
+	ReplyTo              string       `json:"reply_to,omitempty"`
+	ThreadRoot           string       `json:"thread_root,omitempty"`
+	TargetsJSON          string       `json:"targets_json"`
+	AskJSON              string       `json:"ask_json,omitempty"`
+	NeedsAttention       bool         `json:"needs_attention,omitempty"`
+	ProposedAnswersJSON  string       `json:"-"`
+	OpenQuestionsJSON    string       `json:"-"`
+	AnswerState          string       `json:"answer_state,omitempty"`
+	AnswerBody           string       `json:"answer_body,omitempty"`
+	AnswerMessageNo      int64        `json:"answer_message_no,omitempty"`
+	AnswerAuthorName     string       `json:"answer_author_name,omitempty"`
+	AnswerWithdrawReason string       `json:"answer_withdraw_reason,omitempty"`
+	VisualPlanJSON       string       `json:"-"`
+	AppendixPagesJSON    string       `json:"-"`
+	SourceOutID          string       `json:"source_out_id,omitempty"`
+	CreatedAt            string       `json:"created_at"`
+	ApprovalScope        string       `json:"approval_scope,omitempty"`
+	ApprovalRevokedAt    string       `json:"approval_revoked_at,omitempty"`
+	Handoff              bool         `json:"-"`
+	OnlyTargets          []string     `json:"-"`
+	AttachmentIDs        []string     `json:"-"`
+	Attachments          []Attachment `json:"attachments,omitempty"`
+	AuthorHarness        string       `json:"author_harness,omitempty"`
+	AuthorModel          string       `json:"author_model,omitempty"`
+	SwitchHandoffJSON    string       `json:"-"`
 	// AuthorName is the login of a person author, or the slug of an agent author that was removed, read with the message so a client can show a name
 	// instead of the account or agent id; AuthorProjectID is the removed agent's project, which names it (slug@project).
 	AuthorName      string `json:"-"`
@@ -889,7 +890,7 @@ func (s *Store) answerStateForMessages(ctx context.Context, messages []Message) 
 	if len(ids) == 0 {
 		return nil
 	}
-	query := `SELECT item.message_id,item.state,COALESCE(answer.body,''),COALESCE(answer.no,0),COALESCE(answerer.login,'') FROM inbox_item item
+	query := `SELECT item.message_id,item.state,COALESCE(answer.body,''),COALESCE(answer.no,0),COALESCE(answerer.login,''),COALESCE(json_extract(item.options_json,'$.withdraw_reason'),'') FROM inbox_item item
 		LEFT JOIN message answer ON answer.id=item.answer_message_id
 		LEFT JOIN user answerer ON answer.author_kind='user' AND answerer.id=answer.author_id
 		WHERE item.kind IN ('question','approval') AND item.message_id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + `)`
@@ -898,14 +899,14 @@ func (s *Store) answerStateForMessages(ctx context.Context, messages []Message) 
 		return err
 	}
 	type answerState struct {
-		state, body, authorName string
-		messageNo               int64
+		state, body, authorName, withdrawReason string
+		messageNo                               int64
 	}
 	states := make(map[string]answerState)
 	for rows.Next() {
 		var id string
 		var answer answerState
-		if err := rows.Scan(&id, &answer.state, &answer.body, &answer.messageNo, &answer.authorName); err != nil {
+		if err := rows.Scan(&id, &answer.state, &answer.body, &answer.messageNo, &answer.authorName, &answer.withdrawReason); err != nil {
 			rows.Close()
 			return err
 		}
@@ -924,6 +925,7 @@ func (s *Store) answerStateForMessages(ctx context.Context, messages []Message) 
 		messages[i].AnswerBody = answer.body
 		messages[i].AnswerMessageNo = answer.messageNo
 		messages[i].AnswerAuthorName = answer.authorName
+		messages[i].AnswerWithdrawReason = answer.withdrawReason
 	}
 	return nil
 }

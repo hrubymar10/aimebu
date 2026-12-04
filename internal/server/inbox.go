@@ -137,6 +137,36 @@ func (s *Server) strongerUsageGuard(r *http.Request, alert usages.UsageAlert) bo
 	return err == nil && view.Held
 }
 
+type agentWithdrawAskRequest struct {
+	Reason string `json:"reason"`
+}
+
+func (s *Server) agentToolWithdrawAsk(w http.ResponseWriter, r *http.Request) {
+	var req agentWithdrawAskRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	err := s.Store.WithdrawAgentAsk(r.Context(), r.PathValue("item"), agentToolCaller(r).ID, req.Reason)
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, sql.ErrNoRows):
+		apiError(w, 404, "not_found", "ask does not exist")
+	case errors.Is(err, store.ErrInvalidAskReason):
+		apiError(w, 400, "invalid_request", err.Error())
+	case errors.Is(err, store.ErrForbidden):
+		apiError(w, 403, "forbidden", "only the author agent may withdraw its own explicit ask")
+	case errors.Is(err, store.ErrAlreadyResolved):
+		apiError(w, 409, "already_resolved", "ask is already answered or resolved")
+	case errors.Is(err, store.ErrAlreadySuperseded):
+		apiError(w, 409, "already_superseded", "ask is already superseded")
+	case errors.Is(err, store.ErrAlreadyWithdrawn):
+		apiError(w, 409, "already_withdrawn", "ask is already withdrawn")
+	default:
+		fail(w, err)
+	}
+}
+
 func (s *Server) dismissInboxItem(w http.ResponseWriter, r *http.Request) {
 	if s.usageAlerts != nil && strings.HasPrefix(r.PathValue("item"), "usage_alert_") {
 		admin, err := s.Store.IsGlobalAdmin(r.Context(), userID(r))

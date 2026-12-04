@@ -289,6 +289,18 @@ async function main() {
         { kept: true, typed: 'half an answer', replaced: true, gone: true, groups: ['Alpha / Fix login', 'Usages'], arrived: [['new1']], count: '14' });
       await page.close();
     }
+    // The resolved event from an agent withdrawal removes its open ask without a page reload.
+    {
+      const page = await mount({ list: [{ ...base, id: 'withdrawn-ask', kind: 'question', question: 'Choose?', options: ['A'] }] });
+      await page.waitForSelector('[data-inbox-id="withdrawn-ask"]');
+      await page.evaluate(() => {
+        window.__items = [];
+        for (const listener of window.__listeners) listener({ kind: 'inbox_item_resolved', payload: { inbox_item_id: 'withdrawn-ask' } });
+      });
+      await page.waitForFunction(() => !document.querySelector('[data-inbox-id="withdrawn-ask"]'));
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-count').hidden, document.querySelector('.inbox-empty')?.textContent]), [true, 'All caught up']);
+      await page.close();
+    }
     // A usage reset notice is never an Inbox card nor counted: a notice already there on the first read stays quiet, a new one is shown once
     // (the notifier's toast), and a later read of the same notice does not repeat it.
     {

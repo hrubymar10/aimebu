@@ -81,7 +81,7 @@ export function chosenOption(values, body) {
 // A resolved question points to the person's reply. A closed one has a single quiet status; a superseded ask has no history line.
 export function AnswerHistory({ message, answered, className = '' }) {
   if (!answered && message.answer_state === 'superseded') return null;
-  if (!answered) return html`<div class=${`answer-history${className}`} data-answered="false"><span class="answer-history-status">No longer pending</span></div>`;
+  if (!answered) return html`<div class=${`answer-history${className}`} data-answered="false"><span class="answer-history-status">No longer pending${message.answer_withdraw_reason ? `: ${message.answer_withdraw_reason}` : ''}</span></div>`;
   const chosen = message.answer_body || '';
   const plain = chosen.replace(/^@[a-z0-9][a-z0-9_-]*(?:@[a-z0-9_.-]+)?\s+/i, '').replace(/\s+/g, ' ').trim();
   const choice = chosenOption(message.proposed_answers, chosen);

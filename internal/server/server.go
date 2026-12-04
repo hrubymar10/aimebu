@@ -468,6 +468,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/agent/agents/{id}/output", s.requireAgentTool(http.HandlerFunc(s.agentToolAgentOutput)))
 	mux.Handle("GET /api/agent/recoveries", s.requireAgentTool(http.HandlerFunc(s.agentToolRecoveries)))
 	mux.Handle("POST /api/agent/recoveries/{item}/decision", s.requireAgentTool(http.HandlerFunc(s.agentToolResolveRecovery)))
+	mux.Handle("POST /api/agent/inbox/{item}/withdraw", s.requireAgentTool(http.HandlerFunc(s.agentToolWithdrawAsk)))
 	mux.Handle("GET /api/agent/rooms/{room}/history", s.requireAgentTool(http.HandlerFunc(s.agentToolRoomHistory)))
 	mux.Handle("GET /api/agent/macros", s.requireAgentTool(http.HandlerFunc(s.agentToolMacros)))
 	mux.Handle("GET /api/agent/rooms/{room}/schedules", s.requireAgentTool(http.HandlerFunc(s.agentToolSchedules)))
