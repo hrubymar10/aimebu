@@ -91,9 +91,19 @@ default for a role, it skips an entry whose provider's active login is known
 rejected — the active profile reads `auth_missing` or `token_expired` — and
 picks the next healthy entry in rotation order, naming the skip in the spawn
 response and room notice (`skipped codex/native/gpt-6-sol: login rejected`).
-A stale, errored or unknown reading never skips, and when every entry is
-rejected the pool falls back to the first one and says so; an explicit
-harness/model choice is never affected (see [reference.md](reference.md)).
+It also skips an entry whose provider is at a usage cap now: the active
+profile reads a window at 100% whose reset has not come (`skipped
+codex/native/gpt-6-sol: usage limited`), or the store still holds the provider
+limit the tool's last turn on the launcher's machine met. The two signals are
+independent: the snapshot signal skips only on an `ok` reading — an errored
+snapshot alone does not establish a cap, because a profile that failed its
+last fetch keeps its previous windows under an errored status and that
+retained cap is not the account's confirmed state — while the store's
+provider limit, recorded from the turn's own process evidence, can still skip
+whatever the snapshot says. A transient HTTP 429 without an exhausted window
+is not a cap either. When every entry is rejected or limited the pool falls back to
+the first one and says so; an explicit harness/model choice is never affected
+(see [reference.md](reference.md)).
 
 Claude Code windows: `session` (5 h), `weekly`, `weekly_opus`, `weekly_sonnet`,
 one `weekly_scoped:<model>` window for each per-model weekly limit the

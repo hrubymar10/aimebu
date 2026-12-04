@@ -9,8 +9,10 @@ import (
 	"math/big"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/store"
+	"github.com/hrubymar10/aimebu/v2/internal/usages"
 )
 
 type roleSpawnSelection struct {
@@ -42,6 +44,60 @@ func (s *Server) providerLoginRejected(provider string) bool {
 		return false
 	}
 	return false
+}
+
+// snapshotProvider maps a spawn tool to the provider name the usage snapshot reports it under: claude runs under "claude-code"
+// (usageProvider), and pi serves ollama-cloud models, which the snapshot tracks under "ollama-cloud" (boundedAdapters pairs pi with
+// ollama-cloud, agents.go). codex matches by its own name; opencode stays on its own "opencode" provider — boundedAdapters pairs it
+// with "opencode", and its models can name other providers, so an ollama-cloud cap must not skip an opencode entry.
+func snapshotProvider(tool string) string {
+	if tool == "pi" {
+		return "ollama-cloud"
+	}
+	return usageProvider(tool)
+}
+
+// providerWindowExhausted says the snapshot's active profile of provider reads a usage cap now: a window at 100% whose reset has not come.
+// Only a profile the provider answered `ok` counts: after a failed fetch the profile keeps its previous windows under the errored status
+// (`fetch_error` or `timeout`, internal/usages/extra.go:60-65 and internal/usages/usages.go:485-490), and that retained cap is not the
+// account's confirmed state. A transient HTTP 429 alone is not a cap.
+func providerWindowExhausted(resp usages.Response, provider string, now time.Time) bool {
+	for _, item := range resp.Providers {
+		if item.ProviderName != provider {
+			continue
+		}
+		for _, profile := range item.Profiles {
+			if !profile.Active || profile.Status != "ok" {
+				continue
+			}
+			for _, window := range profile.Windows {
+				if window.PercentUsed >= 100 && (window.ResetAt == nil || now.Before(*window.ResetAt)) {
+					return true
+				}
+			}
+			break
+		}
+		break
+	}
+	return false
+}
+
+// providerUsageLimited says a pool entry's provider is at a usage cap now: the usage snapshot reads an exhausted window for the provider's
+// active profile (PercentUsed at 100 whose reset has not come), or the store still holds a provider limit for that tool on the launcher's
+// machine — the agent's last turn met the provider's usage limit. The two signals are independent: the snapshot signal skips only on a
+// reading the provider answered `ok` — an errored snapshot alone does not establish a cap, because after a failed fetch the profile keeps its
+// previous windows under the errored status (`fetch_error` or `timeout`, internal/usages/extra.go and internal/usages/usages.go), so a
+// retained cap is not the account's confirmed state — while a cache-loaded profile of a successful previous fetch does skip (it is marked
+// stale, but its windows are a real reading of the account the login still serves); the store's provider limit, recorded from the turn's own
+// process evidence, can still skip whatever the snapshot says. A transient HTTP 429 alone is not a cap: the entry stays eligible. A failed
+// store read counts as no limit, the way hostToolLimited counts a failed read (quota.go).
+func (s *Server) providerUsageLimited(ctx context.Context, machineID, tool string) bool {
+	provider := snapshotProvider(tool)
+	if s.Usages != nil && provider != "" && providerWindowExhausted(s.Usages.Snapshot(), provider, time.Now()) {
+		return true
+	}
+	limited, err := s.Store.ToolProviderLimited(ctx, machineID, tool)
+	return err == nil && limited
 }
 
 // skippedSpawnNote is the room notice's tail naming the pool entries a default spawn passed over:
@@ -177,11 +233,24 @@ func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, r
 		item := roleSpawnSelection{Choice: choice, Defaults: defaults, Steps: int64(offset + 1), Request: spawnRequest{
 			MachineID: launcher.MachineID, Tool: launcher.Tool, Variant: variant, LauncherID: choice.LauncherID, Model: choice.Model,
 		}}
+		provider := usageProvider(launcher.Tool)
 		// A provider login the usage snapshot already knows is rejected would kill the agent at once: pick the next healthy entry in
 		// rotation order instead, and remember the first skipped one in case every entry turns out unhealthy.
-		if provider := usageProvider(launcher.Tool); s.providerLoginRejected(provider) {
+		if s.providerLoginRejected(provider) {
 			skipped = append(skipped, store.SpawnSkip{LauncherID: choice.LauncherID, Tool: launcher.Tool,
 				Variant: variant, Model: choice.Model, Provider: provider, Reason: "login_rejected"})
+			if fallback == nil {
+				fallback = &item
+			}
+			continue
+		}
+		// A provider at its usage cap would stop the agent's first turn as well: the snapshot reads an exhausted window for the active
+		// profile, or the store still holds the provider limit the tool's last turn on this machine met. Skip it too and say why, naming
+		// the provider the snapshot reports (pi serves ollama-cloud). A transient 429 without an exhausted window is not a cap and stays
+		// eligible.
+		if s.providerUsageLimited(ctx, launcher.MachineID, launcher.Tool) {
+			skipped = append(skipped, store.SpawnSkip{LauncherID: choice.LauncherID, Tool: launcher.Tool,
+				Variant: variant, Model: choice.Model, Provider: snapshotProvider(launcher.Tool), Reason: "usage_limited"})
 			if fallback == nil {
 				fallback = &item
 			}

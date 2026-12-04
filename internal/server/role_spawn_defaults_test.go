@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/usages"
+	"github.com/hrubymar10/aimebu/v2/internal/usages/providers"
 )
 
 // setUsageProfile gives the server a usage reader whose cache reads one status for one provider's active local profile; the reader never
@@ -46,12 +48,13 @@ func setUsageProfile(t *testing.T, f *fixture, provider, status string) {
 	f.useUsages(reader)
 }
 
-// roleDefaultPoolFixture seeds a worker role whose pool names the given tools' native launchers in order, with a machine that runs both.
+// roleDefaultPoolFixture seeds a worker role whose pool names the given tools' native launchers in order, with a machine that runs them.
 func roleDefaultPoolFixture(t *testing.T, tools ...string) *fixture {
 	t.Helper()
 	f := newFixture(t)
 	f.seed()
 	items := ""
+	caps := []protocol.CapabilityReport{}
 	for _, tool := range tools {
 		launcher := f.harness(t, tool, "native")
 		if items != "" {
@@ -64,6 +67,7 @@ func roleDefaultPoolFixture(t *testing.T, tools ...string) *fixture {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		caps = append(caps, protocol.CapabilityReport{Tool: tool, Environment: adapter.Environment{Variant: "native"}})
 	}
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
 		_, err := tx.Exec(`UPDATE role SET spawn_defaults_json=? WHERE role_key='worker'`, `[`+items+`]`)
@@ -71,9 +75,10 @@ func roleDefaultPoolFixture(t *testing.T, tools ...string) *fixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The fake adapter is always listed so a helper can spawn a placeholder agent explicitly (which never advances the rotation cursor).
+	caps = append(caps, protocol.CapabilityReport{Tool: "fake", Environment: adapter.Environment{Variant: "test"}})
 	machine := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 8), done: make(chan struct{}), bound: map[string]int{},
-		capabilities: []protocol.CapabilityReport{{Tool: "codex", Environment: adapter.Environment{Variant: "native"}},
-			{Tool: "claude", Environment: adapter.Environment{Variant: "native"}}}}
+		capabilities: caps}
 	f.srv.machineMu.Lock()
 	f.srv.machines[f.machineID] = machine
 	f.srv.machineMu.Unlock()
@@ -81,10 +86,16 @@ func roleDefaultPoolFixture(t *testing.T, tools ...string) *fixture {
 }
 
 func roleDefaultModel(tool string) string {
-	if tool == "codex" {
+	switch tool {
+	case "codex":
 		return "gpt-6-sol"
+	case "claude":
+		return "haiku"
+	case "pi", "opencode":
+		return "ollama-cloud/gemma4:31b"
+	default:
+		return "test"
 	}
-	return "haiku"
 }
 
 func TestSpawnEffortUsesResolvedPoolTool(t *testing.T) {
@@ -180,6 +191,229 @@ func TestSpawnDefaultSkipsRejectedLoginAndReportsIt(t *testing.T) {
 		t.Fatalf("expired-token skip not reported: %+v", card.Skipped)
 	}
 	assertRoomNotice(t, f2, "spawned per role default: claude/native/haiku (skipped codex/native/gpt-6-sol: login rejected)")
+}
+
+// setUsageProfileFull gives the server a usage reader whose cache reads the given profile as one provider's active local profile; the reader
+// never reaches the network. Unlike setUsageProfile it carries the whole profile, so a test can name windows and error details.
+func setUsageProfileFull(t *testing.T, f *fixture, provider string, profile usages.Profile) {
+	t.Helper()
+	profile.Active = true
+	if profile.ProfileName == "" {
+		profile.ProfileName = "local"
+	}
+	other := usages.Profile{ProfileName: "local", Active: true, Status: "ok"}
+	codex, claudeCode := other, other
+	switch provider {
+	case "codex":
+		codex = profile
+	case "claude-code":
+		claudeCode = profile
+	case "ollama-cloud":
+		// handled below: the provider is appended after the fixed local pair
+	default:
+		t.Fatalf("unsupported provider %q", provider)
+	}
+	snapshot := usages.Response{Providers: []usages.Provider{
+		{ProviderName: "codex", Profiles: []usages.Profile{codex}},
+		{ProviderName: "claude-code", Profiles: []usages.Profile{claudeCode}},
+	}}
+	dir := t.TempDir()
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cache.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := usages.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.useUsages(reader)
+}
+
+// A pool whose first entry's provider has an exhausted usage window must pick the next healthy entry and say the skip was a usage limit:
+// the same behavior the login_rejected skip already has (TestSpawnDefaultSkipsRejectedLoginAndReportsIt).
+func TestSpawnDefaultSkipsUsageLimitedEntry(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	reset := time.Now().Add(time.Hour).UTC()
+	setUsageProfileFull(t, f, "codex", usages.Profile{Status: "ok",
+		Windows: []usages.Window{{Key: "weekly", PercentUsed: 100, ResetAt: &reset}}})
+	status, card := spawnRoleDefault(t, f, "skip-usage-limited")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "claude" || card.Model != "haiku" {
+		t.Fatalf("usage-limited entry must be skipped: %d %+v", status, card)
+	}
+	if len(card.Skipped) != 1 || card.Skipped[0].Tool != "codex" || card.Skipped[0].Model != "gpt-6-sol" ||
+		card.Skipped[0].Provider != "codex" || card.Skipped[0].Reason != "usage_limited" || card.AllUnhealthy {
+		t.Fatalf("usage-limit skip not reported: %+v", card.Skipped)
+	}
+	assertRoomNotice(t, f, "spawned per role default: claude/native/haiku (skipped codex/native/gpt-6-sol: usage limited)")
+}
+
+// A plain HTTP 429 is a transient rate limit, not a usage cap: the entry stays eligible and is picked as today.
+func TestSpawnDefaultKeepsTransientRateLimited(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	setUsageProfileFull(t, f, "codex", usages.Profile{Status: "fetch_error", ErrorKind: "rate_limited",
+		ErrorDetail: &providers.ErrorDetail{Fields: map[string]string{"usage.http_status": "http_429"}}})
+	status, card := spawnRoleDefault(t, f, "transient-rate-limited")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || card.Model != "gpt-6-sol" {
+		t.Fatalf("transient rate limit must not skip the entry: %d %+v", status, card)
+	}
+	if len(card.Skipped) != 0 || card.AllUnhealthy {
+		t.Fatalf("transient rate limit must not report skips: %+v", card.Skipped)
+	}
+}
+
+// limitPoolAgent seeds an agent of tool on the host machine whose last turn met the provider's usage limit (a 429 usage_limit_reached),
+// in force until an hour from now, the way the store records it (internal/store/provider_limit.go).
+func limitPoolAgent(t *testing.T, f *fixture, key, tool string) {
+	t.Helper()
+	host, err := f.srv.Store.HostMachine(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An explicit (non-default) spawn never advances the rotation cursor, so the test's own default spawn still starts at the first entry.
+	status, card, raw := f.spawnRequest(t, key, "worker")
+	if status != 201 || card.ID == "" {
+		t.Fatalf("spawn=%d %+v", status, raw)
+	}
+	stamp := func(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000000000Z") }
+	turnID := "turn_" + key
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE agent SET tool=?, machine_id=? WHERE id=?`, tool, host.ID, card.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,outcome,settle)
+			SELECT ?,?,s.id,0,?,1,'normal','exited','failed','settled' FROM session s WHERE s.agent_id=? LIMIT 1`,
+			turnID, card.ID, f.room.ID, card.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO provider_limit(agent_id,turn_id,detected_at,reset_at,tool) VALUES (?,?,?,?,?)`,
+			card.ID, turnID, stamp(time.Now()), stamp(time.Now().Add(time.Hour)), tool)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A profile that failed its last fetch keeps the previous windows but carries the errored status (`fetch_error` or `timeout`,
+// internal/usages/extra.go:64, internal/usages/usages.go:485-489): the retained cap is not this account's confirmed state, so it must never
+// skip. The entry stays eligible.
+func TestSpawnDefaultKeepsErroredRetainedWindow(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	reset := time.Now().Add(time.Hour).UTC()
+	setUsageProfileFull(t, f, "codex", usages.Profile{Status: "fetch_error", ErrorKind: "fetch_failed", Stale: true,
+		Windows: []usages.Window{{Key: "weekly", PercentUsed: 100, ResetAt: &reset}}})
+	status, card := spawnRoleDefault(t, f, "errored-retained-window")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || len(card.Skipped) != 0 {
+		t.Fatalf("errored profile with retained windows must not skip the entry: %d %+v", status, card)
+	}
+}
+
+// A provider limit the store still has on record for a tool on the launcher's machine — the agent's last turn met the provider's usage
+// limit — must skip that pool entry with reason usage_limited, even without a fresh usage snapshot.
+func TestSpawnDefaultSkipsProviderLimitRecord(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	limitPoolAgent(t, f, "pool-limit-seed", "codex")
+	status, card := spawnRoleDefault(t, f, "skip-limit-record")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "claude" || card.Model != "haiku" {
+		t.Fatalf("limit-record entry must be skipped: %d %+v", status, card)
+	}
+	if len(card.Skipped) != 1 || card.Skipped[0].Tool != "codex" || card.Skipped[0].Reason != "usage_limited" {
+		t.Fatalf("limit-record skip not reported: %+v", card.Skipped)
+	}
+}
+
+// The brief's named case: a pool with ollama at its limit (pi serving ollama-cloud/gemma4:31b) gives a pick from another entry.
+func TestSpawnDefaultSkipsOllamaAtLimit(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "pi", "codex")
+	limitPoolAgent(t, f, "pool-ollama-limit", "pi")
+	status, card := spawnRoleDefault(t, f, "skip-ollama-limit")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || card.Model != "gpt-6-sol" {
+		t.Fatalf("ollama at its limit must be skipped: %d %+v", status, card)
+	}
+	if len(card.Skipped) != 1 || card.Skipped[0].Tool != "pi" || card.Skipped[0].Model != "ollama-cloud/gemma4:31b" ||
+		card.Skipped[0].Provider != "ollama-cloud" || card.Skipped[0].Reason != "usage_limited" {
+		t.Fatalf("ollama skip not reported: %+v", card.Skipped)
+	}
+	assertRoomNotice(t, f, "spawned per role default: codex/native/gpt-6-sol (skipped pi/native/ollama-cloud/gemma4:31b: usage limited)")
+}
+
+// snapshotProvider maps each spawn tool to the provider name the usage snapshot reports it under: pi serves ollama-cloud, opencode stays its
+// own provider (boundedAdapters pairs it with "opencode" and its models can name other providers), claude runs under claude-code, codex by
+// its own name.
+func TestSnapshotProviderMapsPoolTools(t *testing.T) {
+	cases := map[string]string{"pi": "ollama-cloud", "opencode": "opencode", "claude": "claude-code", "codex": "codex"}
+	for tool, want := range cases {
+		if got := snapshotProvider(tool); got != want {
+			t.Fatalf("snapshotProvider(%q) = %q, want %q", tool, got, want)
+		}
+	}
+}
+
+// An exhausted ollama-cloud window for the active profile (what pi serves) skips through the snapshot alone. The same logic keeps the
+// non-cases out: an expired reset, an errored profile whose retained windows still show a cap (internal/usages/usages.go:485-490 keeps the
+// previous windows under the errored status), a transient HTTP 429 without an exhausted window, and a profile that is not active.
+func TestProviderWindowExhaustedOllamaSnapshot(t *testing.T) {
+	now := time.Now()
+	live := now.Add(time.Hour).UTC()
+	past := now.Add(-time.Minute).UTC()
+	ok := func(windows ...usages.Window) usages.Response {
+		return usages.Response{Providers: []usages.Provider{{ProviderName: "ollama-cloud",
+			Profiles: []usages.Profile{{ProfileName: "local", Active: true, Status: "ok", Windows: windows}}}}}
+	}
+	if !providerWindowExhausted(ok(usages.Window{Key: "session", PercentUsed: 100, ResetAt: &live}), "ollama-cloud", now) {
+		t.Fatal("an exhausted, unexpired window must read as a cap")
+	}
+	if providerWindowExhausted(ok(usages.Window{Key: "session", PercentUsed: 100, ResetAt: &past}), "ollama-cloud", now) {
+		t.Fatal("an expired reset must not read as a cap")
+	}
+	if providerWindowExhausted(ok(usages.Window{Key: "session", PercentUsed: 90, ResetAt: &live}), "ollama-cloud", now) {
+		t.Fatal("a window with headroom must not read as a cap")
+	}
+	errored := usages.Response{Providers: []usages.Provider{{ProviderName: "ollama-cloud",
+		Profiles: []usages.Profile{{ProfileName: "local", Active: true, Status: "fetch_error", Stale: true,
+			Windows: []usages.Window{{Key: "session", PercentUsed: 100, ResetAt: &live}}}}}}}
+	if providerWindowExhausted(errored, "ollama-cloud", now) {
+		t.Fatal("an errored profile with retained windows must not read as a cap")
+	}
+	rateLimited := usages.Response{Providers: []usages.Provider{{ProviderName: "ollama-cloud",
+		Profiles: []usages.Profile{{ProfileName: "local", Active: true, Status: "fetch_error", ErrorKind: "rate_limited",
+			ErrorDetail: &providers.ErrorDetail{Fields: map[string]string{"usage.http_status": "http_429"}}}}}}}
+	if providerWindowExhausted(rateLimited, "ollama-cloud", now) {
+		t.Fatal("a transient 429 must not read as a cap")
+	}
+	inactive := usages.Response{Providers: []usages.Provider{{ProviderName: "ollama-cloud",
+		Profiles: []usages.Profile{{ProfileName: "local", Active: false, Status: "ok",
+			Windows: []usages.Window{{Key: "session", PercentUsed: 100, ResetAt: &live}}}}}}}
+	if providerWindowExhausted(inactive, "ollama-cloud", now) {
+		t.Fatal("an inactive profile must not read as a cap")
+	}
+	missing := usages.Response{Providers: []usages.Provider{{ProviderName: "codex", Profiles: []usages.Profile{}}}}
+	if providerWindowExhausted(missing, "ollama-cloud", now) {
+		t.Fatal("a provider the snapshot does not carry must not read as a cap")
+	}
+}
+
+// The wiring the fixtures can reach: the snapshot branch of providerUsageLimited answers true for codex and claude-code, whose snapshots the
+// Reader loads from its cache (internal/usages/usages.go:203 loads only providers 0 and 1), and the ollama snapshot branch above covers the
+// providerWindowExhausted logic the same call path runs for pi.
+
+// An expired provider limit no longer gates anything: the entry is picked.
+func TestSpawnDefaultKeepsExpiredLimitRecord(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	limitPoolAgent(t, f, "pool-limit-seed", "codex")
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE provider_limit SET reset_at=? WHERE turn_id='turn_pool-limit-seed'`,
+			time.Now().Add(-time.Minute).UTC().Format("2006-01-02T15:04:05.000000000Z"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, card := spawnRoleDefault(t, f, "expired-limit-record")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || len(card.Skipped) != 0 {
+		t.Fatalf("expired limit must not skip the entry: %d %+v", status, card)
+	}
 }
 
 func assertRoomNotice(t *testing.T, f *fixture, want string) {
