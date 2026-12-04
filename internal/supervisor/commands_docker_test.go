@@ -290,7 +290,12 @@ func TestDockerCommandRunsThroughTheLauncherAndEnds(t *testing.T) {
 	}
 	record := readRecord(t, dir)
 	marker := commandExitMarker(filepath.Join(checkout, ".aimebu", "commands", "cmd_docker.log"))
-	want := map[string]string{"CWD": "[sub]", "MARKER": marker, "TIMEOUT": "90", "KEY": "<unset>", "FORWARD": "<unset>",
+	// The command's launcher is told by name to forward the main-checkout guard's variables into the container (and never the agent key).
+	forward := record["FORWARD"]
+	if !strings.Contains(forward, "AIMEBU_GUARD_CHECKOUT") || !strings.Contains(forward, "GIT_CONFIG_COUNT") || strings.Contains(forward, "AIMEBU_AGENT_KEY") {
+		t.Errorf("FORWARD = %q, want the guard names and no agent key", forward)
+	}
+	want := map[string]string{"CWD": "[sub]", "MARKER": marker, "TIMEOUT": "90", "KEY": "<unset>",
 		"REPORT": "<unset>", "PWD": checkout, "ARGS": "--launcher-arg"}
 	for name, value := range want {
 		if record[name] != value {

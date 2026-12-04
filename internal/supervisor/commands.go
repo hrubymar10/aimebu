@@ -485,6 +485,11 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		// A native command sees what a harness turn sees of this process's environment, not the whole of it (the Docker launcher sets its own).
 		cmd.Env = adapter.NativeCommandEnv(os.Environ())
 	}
+	// The command gets the same main-checkout git guard a harness turn gets (docs/adapter.md, adapter.CheckoutGuardEnv): a `git commit` or
+	// `git checkout` inside a job must not move the main checkout either, and the guard's hooks and the checkout name need no credential.
+	// The commit guard is not part of a job: its hooks authenticate as the agent, and a job gets none of the agent's keys (docs/contract.md,
+	// command_run), so a commit made inside a command is not checked against the owner's prohibited-substring list.
+	cmd.Env = adapter.CheckoutGuardEnv(c.commandGuardSpec(spec, docker), cmd.Env, docker != nil, guardCommand(docker))
 	cmd.Env = adapter.QuietEnv(cmd.Env, docker != nil)
 	if detachable {
 		// A session of its own: the command is no part of this supervisor's, and outlives it.
@@ -1140,6 +1145,32 @@ func withinDir(dir, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// commandGuardSpec is the turn-like spec the command's git guard is built from (adapter.CheckoutGuardEnv, docs/adapter.md): the agent's id
+// as a normal turn's, the checkout as this machine sees it, and for a Docker job the launcher's command, arguments and environment
+// references plus the checkout as the container sees it, so the hook's AIMEBU_GUARD_CHECKOUT is the path git inside the container runs
+// under and the git version is probed in that container, once per launcher, like a turn's. The spec has no agent tools access, so the
+// commit guard is never set for a command: a job carries no agent key.
+func (c *Client) commandGuardSpec(spec protocol.CommandSpec, docker *commandDocker) adapter.TurnSpec {
+	guard := adapter.TurnSpec{Agent: adapter.AgentSpec{ID: spec.AgentID, Tool: spec.Tool, Variant: spec.Variant, LauncherID: spec.LauncherID},
+		Mode: adapter.ModeNormal, CheckoutPath: spec.CheckoutPath}
+	if docker != nil {
+		guard.LauncherPath = docker.command
+		guard.LauncherArgs = append([]string(nil), docker.args...)
+		guard.LauncherEnvRefs = docker.refs
+		guard.LauncherContainerized = true
+		guard.VisibleCheckoutPath = docker.visible
+	}
+	return guard
+}
+
+// guardCommand is the Docker launcher a command's guard probe runs as, or empty for a native one (the host's own git is probed).
+func guardCommand(docker *commandDocker) string {
+	if docker == nil {
+		return ""
+	}
+	return docker.command
+}
+
 // commandDocker is the Docker launcher a command runs through: the agent's own, as its turns run it.
 type commandDocker struct {
 	command string
@@ -1207,8 +1238,9 @@ func (c *Client) commandInContainer(spec protocol.CommandSpec) bool {
 
 // dockerCommand is the launcher in command mode (docs/design/harness-docker-run-command.md): the command line goes in
 // HARNESS_DOCKER_RUN_COMMAND, by name only, and like a native one it writes its exit code to the marker before it exits. The working
-// directory is relative to the checkout, from which the launcher is run. Only the quiet-hours variables are forwarded into the
-// container; no agent key or toolbox is passed to a command.
+// directory is relative to the checkout, from which the launcher is run. The quiet-hours variables and the main-checkout git guard
+// (AIMEBU_GUARD_CHECKOUT and the guard's git config, forwarded by name, see commandGuardSpec) are forwarded into the container; no agent
+// key or toolbox is passed to a command, so the commit guard is not among them.
 func dockerCommand(docker *commandDocker, spec protocol.CommandSpec, marker string) *exec.Cmd {
 	line := "aimebu_exit_marker=" + shellQuote(marker) + "; ( eval " + shellQuote(spec.Cmd) + ` ); rc=$?; printf %s "$rc" > "$aimebu_exit_marker"; exit $rc`
 	cwd := spec.Cwd

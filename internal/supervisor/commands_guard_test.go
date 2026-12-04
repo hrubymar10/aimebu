@@ -1,0 +1,236 @@
+package supervisor
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
+)
+
+// A run_command job gets the same main-checkout git guard a harness turn gets: the reference-transaction hook and the agent's own checkout,
+// built by adapter.CheckoutGuardEnv from a turn-like spec, not copied by hand. The commit guard is not part of it: its hooks authenticate as
+// the agent, and the command gets none of the agent's keys, so a commit made inside a job is not checked against the prohibited-substring
+// list (docs/adapter.md).
+func guardTestClient(t *testing.T) {
+	t.Helper()
+	out, err := exec.Command("git", "--version").Output()
+	if err == nil {
+		m := gitVersionPattern.FindStringSubmatch(string(out))
+		if m != nil {
+			major, _ := strconv.Atoi(m[1])
+			minor, _ := strconv.Atoi(m[2])
+			if major < 2 || (major == 2 && minor < 54) {
+				t.Skip("git older than 2.54: no config-based hooks")
+			}
+		}
+	}
+	// Whatever the process running the tests holds of these names must not reach the job: the guard values are built, not inherited.
+	t.Setenv("AIMEBU_GUARD_CHECKOUT", "")
+	t.Setenv("GIT_CONFIG_COUNT", "")
+	t.Setenv("AIMEBU_TEST_LOCK_QUIET", "")
+	t.Setenv("AIMEBU_TEST_LOCK_QUIET_TZ", "")
+	t.Setenv("AIMEBU_AGENT_KEY", "aak_must_not_reach_the_command")
+}
+
+var gitVersionPattern = regexp.MustCompile(`(\d+)\.(\d+)`)
+
+func TestNativeCommandCarriesTheMainCheckoutGuard(t *testing.T) {
+	guardTestClient(t)
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := canonicalTempDir(t)
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_guard", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout, Cmd: "env", TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	waitCommandExit(t, sink)
+	data, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	for _, want := range []string{
+		"AIMEBU_GUARD_CHECKOUT=" + checkout,
+		"GIT_CONFIG_KEY_0=hook.aimebu-guard.event",
+		"GIT_CONFIG_VALUE_0=reference-transaction",
+		"GIT_CONFIG_KEY_1=hook.aimebu-guard.command",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the job's environment misses %q", want)
+		}
+	}
+	for _, leaked := range []string{"aak_must_not_reach_the_command", "AIMEBU_AGENT_KEY=", "AIMEBU_COMMIT_GUARD_URL="} {
+		if strings.Contains(log, leaked) {
+			t.Errorf("the command saw %q", leaked)
+		}
+	}
+	if !strings.Contains(log, "GIT_CONFIG_COUNT=") {
+		t.Errorf("the job's environment misses the guard's git config count")
+	}
+}
+
+// The guard hooks the job's environment carries refuse the real thing too: a git commit in the agent's main checkout is refused and names
+// the agent's own worktree, while the same in the worktree goes through.
+func TestCommandGuardEnvRefusesAMainCheckoutCommit(t *testing.T) {
+	guardTestClient(t)
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	root := canonicalTempDir(t)
+	main := filepath.Join(root, "main")
+	worktree := filepath.Join(main, ".aimebu", "wt")
+	for _, args := range [][]string{{"init", "-q", "-b", "master"}, {"commit", "-q", "--allow-empty", "-m", "one"}, {"worktree", "add", "-q", "-b", "task", worktree}} {
+		if out, err := runGit(t, main, args...); err != nil {
+			t.Fatalf("git %v: %s %v", args, out, err)
+		}
+	}
+	cmd := "cd " + main + " && GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid git commit -q --allow-empty -m x; echo rc=$?"
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_guard_refuse", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: worktree, Cmd: cmd, TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	waitCommandExit(t, sink)
+	// The job itself ends 0 (its last line echoes the code); the refusal is in its output.
+	data, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	for _, want := range []string{"aimebu: refused", "is a main checkout that is not yours", "Work in your task worktree: " + worktree, "rc=128"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the refusal does not say %q: %q", want, log)
+		}
+	}
+	for _, gone := range []string{"rc=0"} {
+		if strings.Contains(log, gone) {
+			t.Errorf("the commit was not refused: %q", log)
+		}
+	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.invalid", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.invalid")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// guardDockerLauncher is a command-mode launcher that also answers the guard's git probe (a RUN_COMMAND without an exit marker) and records
+// what the job's launcher was told to forward. It models the container boundary on the host: it takes one --map argument (host=visible),
+// keeps only the names HARNESS_DOCKER_FORWARD_ENV lists inside the "container", unsets the rest (PWD included), and runs the command in
+// the directory the checkout's visible spelling names, so the command's environment holds only what the launcher forwarded, with every
+// path in it spelled as the container sees it.
+func guardDockerLauncher(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "guard-docker")
+	source := "#!/bin/sh\n" +
+		"if [ \"$HARNESS_DOCKER_PRINT_FEATURES\" = 1 ]; then printf '%s\\n' forward_env run_command; exit 0; fi\n" +
+		"MAP=\n\nfor pair in \"$@\"; do case \"$pair\" in --map) : ;; *=*) ;; esac; done\n" +
+		"while [ \"$#\" -gt 0 ]; do case \"$1\" in --map) MAP=\"$2\"; shift 2 ;; *) shift ;; esac; done\n" +
+		"MAP_HOST=${MAP%%=*}; MAP_VISIBLE=${MAP#*=}\n" +
+		"if [ -n \"${HARNESS_DOCKER_RUN_COMMAND+x}\" ]; then\n" +
+		"  if [ -z \"${HARNESS_DOCKER_EXIT_MARKER+x}\" ]; then exec sh -c \"$HARNESS_DOCKER_RUN_COMMAND\"; fi\n" +
+		"  { echo \"FORWARD=$HARNESS_DOCKER_FORWARD_ENV\"; echo \"KEY=${AIMEBU_AGENT_KEY-<unset>}\"; } > '" + dir + "/record'\n" +
+		"  case \",$HARNESS_DOCKER_FORWARD_ENV,\" in *,AIMEBU_AGENT_KEY,*) exit 96;; esac\n" +
+		"  case \",$HARNESS_DOCKER_FORWARD_ENV,\" in *,AIMEBU_GUARD_CHECKOUT,*) ;; *) exit 95;; esac\n" +
+		// The container: only the names the launcher was told to forward cross its boundary, nothing else of the launcher's environment
+		// does, and the command runs in the mapped working directory.
+		"  ROOT=$(pwd -P)\n" +
+		"  for name in $(env | cut -d= -f1); do\n" +
+		"    case \",$HARNESS_DOCKER_FORWARD_ENV,\" in *,\"$name\",*) ;; *) unset \"$name\" ;; esac\n" +
+		"  done\n" +
+		"  case \"$HARNESS_DOCKER_CWD\" in \"\"|.) ROOT=$MAP_VISIBLE ;; *) ROOT=$MAP_VISIBLE/$HARNESS_DOCKER_CWD ;; esac\n" +
+		"  cd \"$ROOT\" || exit 1\n" +
+		"  PATH=/usr/bin:/bin\n" +
+		"  unset PWD OLDPWD\n" +
+		"  echo \"PWD=$(pwd -P)\" >> '" + dir + "/record'\n" +
+		"  sh -c \"$HARNESS_DOCKER_RUN_COMMAND\" </dev/null\n" +
+		"  exit $?\n" +
+		"fi\n" +
+		"echo 'unexpected: the fake launcher was asked to start a harness' >&2\n" +
+		"exit 99\n"
+	if err := testenv.WriteExecutable(path, []byte(source), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return path, dir
+}
+
+// A Docker job's launcher is told by name to forward the guard's variables into the container, under the same rule a turn's is, and the
+// checkout the hook guards is the one the container sees: the host path never crosses, and no agent key travels with the job.
+func TestDockerCommandForwardsTheMainCheckoutGuard(t *testing.T) {
+	guardTestClient(t)
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := canonicalTempDir(t)
+	visible := filepath.Join(t.TempDir(), "workspace", "task")
+	if err := os.MkdirAll(visible, 0700); err != nil {
+		t.Fatal(err)
+	}
+	row := dockerLauncherRow("-")
+	launcherPath, launcherDir := guardDockerLauncher(t)
+	row.ResolvedCommand = launcherPath
+	row.Args = []string{"--map", checkout + "=" + visible}
+	row.PathMaps = []protocol.LauncherPathMap{{Host: checkout, Visible: visible}}
+	c.Launchers = []protocol.LauncherRow{row}
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_guard_docker", AgentID: "agt_one", Generation: 1,
+		LauncherID: "ln_docker", CheckoutPath: checkout, Cmd: "env", TimeoutSeconds: 90})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	exit := waitCommandExit(t, sink)
+	if exit.ExitCode == nil || *exit.ExitCode != 0 {
+		t.Fatalf("exit: %+v", exit)
+	}
+	data, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	for _, want := range []string{
+		"AIMEBU_GUARD_CHECKOUT=" + visible,
+		"GIT_CONFIG_KEY_0=hook.aimebu-guard.event",
+		"GIT_CONFIG_VALUE_0=reference-transaction",
+		"GIT_CONFIG_KEY_1=hook.aimebu-guard.command",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the job's output misses %q", want)
+		}
+	}
+	for _, leaked := range []string{"aak_must_not_reach_the_command", "AIMEBU_AGENT_KEY=", checkout, "AIMEBU_COMMIT_GUARD_URL="} {
+		if strings.Contains(log, leaked) {
+			t.Errorf("the command saw %q", leaked)
+		}
+	}
+	record := readRecord(t, launcherDir)
+	if record["KEY"] != "<unset>" {
+		t.Errorf("the launcher itself saw an agent key: %q", record["KEY"])
+	}
+	if record["PWD"] != visible {
+		t.Errorf("the command did not run in the mapped checkout: PWD %q", record["PWD"])
+	}
+	forward := record["FORWARD"]
+	for _, want := range []string{"AIMEBU_GUARD_CHECKOUT", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"} {
+		if !strings.Contains(forward, want) {
+			t.Errorf("FORWARD misses %s: %q", want, forward)
+		}
+	}
+	if strings.Contains(forward, "AIMEBU_AGENT_KEY") {
+		t.Errorf("FORWARD carries the agent key: %q", forward)
+	}
+}

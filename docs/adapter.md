@@ -1347,13 +1347,27 @@ and writes one notice per agent to the conversation log. A version that cannot b
 ignores it). The guard stops an
 accident, not an agent that unsets its own environment.
 
+A `run_command` job gets the same guard: the aimebu-supervisor builds the same
+environment from a turn-like spec at each job's start (`commandGuardSpec`,
+internal/supervisor/commands.go), with the agent's own checkout and, for a Docker
+job, the launcher's command and the checkout as the container sees it, so the hook's
+`AIMEBU_GUARD_CHECKOUT` is the path git inside the container runs under and the git
+version is probed in that container, once per launcher, like a turn's. A job gets the
+checkout guard only: the commit guard's hooks authenticate as the agent, and a job
+carries none of the agent's keys (docs/contract.md, `command_run`), so a commit made
+inside a `run_command` job is not checked against the owner's prohibited-substring
+list — a commit that needs that check belongs in a turn, where the agent's own Bash
+runs with the full guard.
+
 ## Commit guard
 
 The owner's prohibited-substring list used to live in briefs and in the owner's own pre-push hook, so a slip was found late. The same
 injected git config as the main-checkout guard (`adapter.CheckoutGuardEnv`, internal/adapter/checkoutguard.go; the hooks themselves are in internal/adapter/commitguard.go) also defines a
 `commit-msg` and a `pre-commit` hook (`hook.aimebu-commit-msg.*`, `hook.aimebu-pre-commit.*`) in every agent's process, native and
 Docker, leads included (the lead exemption of the checkout guard is about a different concern), whenever the turn has agent access
-(a turn that cannot reach the server as the agent gets no commit hooks). The owner's own hooks keep running.
+(a turn that cannot reach the server as the agent gets no commit hooks). The owner's own hooks keep running. A `run_command` job carries
+no agent key and so no commit guard: its git commits are not checked against the prohibited-substring list (the main-checkout guard section
+above names the rule).
 
 - **The hooks do no matching.** They are POSIX sh, `git`, `curl`, `mktemp` and `cut`: the `commit-msg` hook posts the message file, the
   `pre-commit` hook posts `git diff --cached -U0`, to the server's `POST /api/agent/commit-guard` (docs/api.md) as the agent. The agent's
