@@ -100,7 +100,7 @@ export class Chat {
     this.threadAttachmentInput = document.querySelector('#thread-attachment-input');
     this.threadAttachmentInput.onchange = () => { this.store.addThreadFiles([...this.threadAttachmentInput.files]); this.threadAttachmentInput.value = ''; };
     this.draft.addEventListener('input', () => this.resizeDraft());
-    document.addEventListener('click', event => { const ref = event.target.closest?.('a.msg-ref'); if (!ref || event.defaultPrevented || event.button) return; event.preventDefault(); this.jumpToMessage(Number(ref.dataset.no)); });
+    document.addEventListener('click', event => { const ref = event.target.closest?.('a.msg-ref,a[href^="#aimebu:"]'); if (!ref || event.defaultPrevented || event.button) return; event.preventDefault(); if (ref.dataset.no) this.jumpToMessage(Number(ref.dataset.no)); else this.onOpenAppRef?.(ref.getAttribute('href').slice(1)); });
     document.addEventListener('click', event => {
       const ref = event.target.closest?.('a.room-ref');
       if (!ref || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

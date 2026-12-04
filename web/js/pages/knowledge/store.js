@@ -29,30 +29,29 @@ export class KnowledgeStore {
     this.alive = true;
   }
 
-  get projectName() { return this.projects.value.find(project => project.id === this.projectID.value)?.name || ''; }
-
   path(scope = this.mode.peek()) { return scopePath(scope, { projectID: this.projectID.peek(), roomID: this.room?.id }); }
+
+  recordPath(item) { return `${this.path(recordScope(item, this.mode.peek()))}/${encodeURIComponent(item.id)}`; }
+
+  deleteRecord(item) { return request(`${this.recordPath(item)}?rev=${item.rev}&scope_key=${encodeURIComponent(item.scope_id)}`, { method: 'DELETE' }); }
 
   viewKey() { return this.mode.peek() === 'all' ? `all:${this.projectID.peek()}` : this.path(); }
 
   async openProject(scope = 'all', projectID = '') {
     if (!this.alive) return;
     this.leave();
-    let { projects, selectedProjectID } = this.projectContext();
-    if (projectID) selectedProjectID = projectID;
+    const { projects, selectedProjectID } = this.projectContext();
     batch(() => {
       this.mode.value = scope; this.room = null; this.title.value = 'Memory';
-      this.projects.value = projects.map(project => ({ id: project.id, name: project.name }));
-      this.projectID.value = projects.some(project => project.id === selectedProjectID) ? selectedProjectID : (projects[0]?.id || '');
+      this.projects.value = projects;
+      this.projectID.value = projects.find(project => project.id === (projectID || selectedProjectID))?.id || projects[0]?.id || '';
     });
     this.dialog.showModal();
     await this.load();
   }
 
-  openProjectFacts(projectID) { return this.openProject('project', projectID); }
-
-  async openTask() {
-    const room = this.roomContext();
+  async openTask(targetRoom) {
+    const room = targetRoom || this.roomContext();
     if (!this.alive || !room || room.kind !== 'task') return;
     this.leave();
     this.room = room;
@@ -98,12 +97,10 @@ export class KnowledgeStore {
       for (const item of data.records || []) { item._edit = editable(mode, data); item._cap = data.cap_bytes; }
       return data;
     }
-    const [project, ...globals] = await Promise.all(['project', ...GLOBAL_SCOPES].map(scope => request(this.path(scope))));
-    const records = [];
-    for (const [scope, part] of [['project', project], ...GLOBAL_SCOPES.map((scope, index) => [scope, globals[index]])]) {
-      for (const item of part.records || []) records.push({ ...item, scope, _cap: part.cap_bytes, _edit: editable(scope, part) });
-    }
-    return { records, enabled: project.enabled, can_edit: project.can_edit || globals.some(part => part.can_edit), cap_bytes: project.cap_bytes };
+    const scopes = ['project', ...GLOBAL_SCOPES];
+    const parts = await Promise.all(scopes.map(scope => request(this.path(scope))));
+    const records = parts.flatMap((part, index) => (part.records || []).map(item => ({ ...item, scope: scopes[index], _cap: part.cap_bytes, _edit: editable(scopes[index], part) })));
+    return { records, enabled: parts[0].enabled, can_edit: parts.some(part => part.can_edit), cap_bytes: parts[0].cap_bytes };
   }
 
   // A write that is about what was on screen when it began: its refusal is not shown once the viewer has moved on. The list is read again after it worked.
@@ -143,21 +140,19 @@ export class KnowledgeStore {
   }
 
   save(item, body) {
-    const path = `${this.path(recordScope(item, this.mode.peek()))}/${encodeURIComponent(item.id)}`;
-    return this.write(() => request(path, { method: 'PUT', body: { body, rev: item.rev, scope_key: item.scope_id } }), 'Could not save record');
+    return this.write(() => request(this.recordPath(item), { method: 'PUT', body: { body, rev: item.rev, scope_key: item.scope_id } }), 'Could not save record');
   }
 
   async remove(item) {
     if (!this.alive) return;
-    const view = this.view, path = `${this.path(recordScope(item, this.mode.peek()))}/${encodeURIComponent(item.id)}`;
+    const view = this.view;
     if (!await confirmDialog('Delete this record?', { title: 'Delete record', confirm: 'Delete', danger: true })) return;
     if (!this.alive || view !== this.view) return;
-    await this.write(() => request(`${path}?rev=${item.rev}&scope_key=${encodeURIComponent(item.scope_id)}`, { method: 'DELETE' }), 'Could not save record');
+    await this.write(() => this.deleteRecord(item), 'Could not save record');
   }
 
   activate(item, active) {
-    const path = `${this.path(recordScope(item, this.mode.peek()))}/${encodeURIComponent(item.id)}/activation`;
-    return this.write(() => request(path, { method: 'PUT', body: { scope_key: item.scope_id, rev: item.rev, active } }), 'Could not change activation');
+    return this.write(() => request(`${this.recordPath(item)}/activation`, { method: 'PUT', body: { scope_key: item.scope_id, rev: item.rev, active } }), 'Could not change activation');
   }
 
   // Deletes every editable record in the view, one request each so the server's per-record revision check still applies.
@@ -175,8 +170,7 @@ export class KnowledgeStore {
     try {
       for (const item of targets) {
         if (!this.alive || view !== this.view) break;
-        const path = `${this.path(recordScope(item, mode))}/${encodeURIComponent(item.id)}`;
-        await request(`${path}?rev=${item.rev}&scope_key=${encodeURIComponent(item.scope_id)}`, { method: 'DELETE' });
+        await this.deleteRecord(item);
         removed += 1;
       }
     } catch (failure) { message = `Deleted ${removed} of ${targets.length}: ${failure.message || 'could not delete record'}`; }

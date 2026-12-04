@@ -116,6 +116,9 @@ globalThis.document = { createElement: tag => new Element(tag), createTextNode: 
   // [group d]
   // Links.
   assert.equal(html('[a](https://x.test/)'), '<p><a href="https://x.test/">a</a></p>');
+  assert.equal(html('[record](aimebu:memory:project:prj_123:knw_456)'), '<p><a href="#aimebu:memory:project:prj_123:knw_456">record</a></p>');
+  assert.equal(html('[approval](aimebu:inbox:inb_123)'), '<p><a href="#aimebu:inbox:inb_123">approval</a></p>');
+  assert.equal(html('[unsafe](aimebu:memory:project:../../x:knw_456)'), '<p>unsafe</p>');
   assert.equal(html('[a](https://x.test/a b)'), '<p><a href="https://x.test/a%20b">a</a></p>', 'spaces in the address are encoded');
   assert.equal(html('[a](https://x.test/ "The title")'), '<p><a href="https://x.test/" title="The title">a</a></p>');
   assert.equal(html("[a](https://x.test/ 'single')"), '<p><a href="https://x.test/" title="single">a</a></p>');

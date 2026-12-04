@@ -719,6 +719,19 @@ async function main() {
     await page.evaluate(() => { window.__chat.jumpToMessage = no => { window.__jumpFromDialog = [no, document.querySelector('[data-message-id=rm_a_long_system] dialog').open]; }; });
     await page.$eval('[data-message-id=rm_a_long_system] dialog a.msg-ref', node => node.click());
     assert.deepEqual(await page.evaluate(() => window.__jumpFromDialog), [42, false], 'message references close the dialog before navigating');
+    assert.deepEqual(await page.evaluate(() => {
+      const refs = [];
+      window.__chat.onOpenAppRef = ref => refs.push(ref);
+      const link = document.createElement('a'); document.body.append(link);
+      for (const ref of ['aimebu:memory:project:prj_a:knw_1', 'aimebu:inbox:inb_1']) {
+        link.href = `#${ref}`;
+        const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+        link.dispatchEvent(click);
+        if (!click.defaultPrevented) throw new Error('an app link navigated the browser');
+      }
+      link.remove();
+      return refs;
+    }), ['aimebu:memory:project:prj_a:knw_1', 'aimebu:inbox:inb_1'], 'memory and Inbox links are routed within the app');
     if (process.env.A13_ROOM_REF_CASE !== 'error') {
       await page.evaluate(() => {
         window.__seed('room_rmb', 1);

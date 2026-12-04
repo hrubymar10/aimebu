@@ -705,6 +705,11 @@ Room settings can turn off message and task-note recall for one room while the
 project setting stays on. This does not erase saved records. Agent tools can
 list, revise, and remove records with revision checks, and link new facts to a
 source message from a joined room.
+Each successful agent add, update, or removal writes a system notice in the
+room of the calling turn. It names the agent, scope, action, and approval
+state, and links to the record in Memory. A pending profile or shared note
+also links to its Inbox approval item. A task note may belong to another room;
+the notice names that room while staying in the calling room.
 
 
 ## Agents: cards, spawn, roles and private chats

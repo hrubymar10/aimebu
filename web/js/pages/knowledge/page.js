@@ -11,7 +11,7 @@ export class KnowledgePanel {
     this.taskButton = document.querySelector('#task-notes-toggle');
     this.page = mountPreactPage(this.dialog, () => html`<${KnowledgePage} store=${this.store} onClose=${() => this.dialog.close()} />`);
     document.querySelector('#knowledge-toggle').onclick = () => this.openProject();
-    this.taskButton.onclick = () => { const room = roomContext(); if (room?.kind === 'home') this.openProjectFacts(room.project_id); else this.openTask(); };
+    this.taskButton.onclick = () => { const room = roomContext(); if (room?.kind === 'home') this.openProject('project', room.project_id); else this.openTask(); };
     this.dialog.addEventListener('close', () => this.store.closed());
   }
 
@@ -19,12 +19,15 @@ export class KnowledgePanel {
     const home = room?.kind === 'home';
     this.taskButton.hidden = room?.kind !== 'task' && !home;
     const label = home ? 'Project memory' : 'Task notes';
-    this.taskButton.title = label; this.taskButton.setAttribute('aria-label', label);
+    this.taskButton.title = label; this.taskButton.ariaLabel = label;
   }
 
   openProject(scope, projectID) { return this.store.openProject(scope, projectID); }
-  openProjectFacts(projectID) { return this.store.openProjectFacts(projectID); }
   openTask() { return this.store.openTask(); }
+  async openRecord(scope, scopeID, id, room) {
+    if (scope === 'task') await this.store.openTask(room); else await this.store.openProject(scope, scope === 'project' ? scopeID : '');
+    requestAnimationFrame(() => this.dialog.querySelector(`[data-id="${id}"]`)?.scrollIntoView());
+  }
   onEvent(event) { this.store.onEvent(event); }
   destroy() { this.store.destroy(); this.page.destroy(); }
 }

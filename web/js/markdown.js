@@ -47,11 +47,12 @@ function appendInline(parent, source, depth = 0, inLink = false) {
       if (match) {
         const inside = match[2].trim(), titled = inside.match(/^(\S.*?)\s+(["'])(.*)\2$/);
         const address = titled ? titled[1] : inside, title = titled ? titled[3] : '';
-        if (!inLink && /^(https?:\/\/|mailto:)/i.test(address)) {
+        const appRef = /^aimebu:(?:memory:\w+:\w+:knw_\w+|inbox:inb_\w+)$/.test(address);
+        if (!inLink && /^(https?:\/\/|mailto:|aimebu:)/i.test(address)) {
           try {
             const url = new URL(address);
-            if (['http:', 'https:', 'mailto:'].includes(url.protocol)) {
-              const link = document.createElement('a'); link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; if (title) link.title = title;
+            if (appRef || ['http:', 'https:', 'mailto:'].includes(url.protocol)) {
+              const link = document.createElement('a'); link.href = appRef ? `#${address}` : url.href; link.target = appRef ? '' : '_blank'; link.rel = 'noopener noreferrer'; if (title) link.title = title;
               appendInline(link, match[1], depth + 1, true); parent.append(link); i += match[0].length; continue;
             }
           } catch {}

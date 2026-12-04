@@ -20,12 +20,12 @@ export class LazyKnowledge {
     const home = room?.kind === 'home';
     this.taskButton.hidden = room?.kind !== 'task' && !home;
     const label = home ? 'Project memory' : 'Task notes';
-    this.taskButton.title = label; this.taskButton.setAttribute('aria-label', label);
+    this.taskButton.title = label; this.taskButton.ariaLabel = label;
     this.lazy.run(panel => panel.setRoom(room), { key: 'room', load: false });
   }
   openProject(scope, projectID) { return this.lazy.run(panel => panel.openProject(scope, projectID)); }
-  openProjectFacts(projectID) { return this.lazy.run(panel => panel.openProjectFacts(projectID)); }
   openTask() { return this.lazy.run(panel => panel.openTask()); }
+  openRecord(scope, scopeID, id, room) { return this.lazy.run(panel => panel.openRecord(scope, scopeID, id, room)); }
   // An event only matters to a panel that is showing something, and one that is not loaded shows nothing.
   onEvent(event) { this.lazy.instance?.onEvent(event); }
 }

@@ -379,8 +379,13 @@ const brandVersion = new BrandVersion();
 new ColumnResize();
 const roomMenu = new RoomMenu();
 const knowledge = new LazyKnowledge(() => ({ projects: [...sidebar.projects.values()], selectedProjectID: chat.room?.project_id }), () => chat.room);
+chat.onOpenAppRef = ref => {
+  const [, kind, scope, key, id] = ref.split(':');
+  if (kind === 'inbox') { inbox.show(); void inbox.refresh({ notify: false }).then(() => inbox.focusItem(scope)); }
+  else if (kind === 'memory') void knowledge.openRecord(scope, key, id, sidebar.rooms.get(key));
+};
 const handbook = new LazyHandbook(projectID => sidebar.projects.get(projectID)?.name || '');
-chat.openProjectMemory = projectID => knowledge.openProjectFacts(projectID);
+chat.openProjectMemory = projectID => knowledge.openProject('project', projectID);
 chat.openTaskNotes = () => knowledge.openTask();
 let stream;
 let startupController;

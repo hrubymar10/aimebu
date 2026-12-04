@@ -53,7 +53,7 @@ func (s *Store) ManageGlobalKnowledge(ctx context.Context, scope, key, projectID
 	return s.ManageGlobalKnowledgeWithSource(ctx, scope, key, projectID, actorKind, actorID, id, rev, body, remove, "")
 }
 
-func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key, projectID, actorKind, actorID, id string, rev int64, body string, remove bool, sourceID string) (KnowledgeRecord, error) {
+func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key, projectID, actorKind, actorID, id string, rev int64, body string, remove bool, sourceID string, noticeRoom ...string) (KnowledgeRecord, error) {
 	cap, err := globalKnowledgeCap(scope)
 	if err != nil {
 		return KnowledgeRecord{}, err
@@ -219,6 +219,9 @@ func (s *Store) ManageGlobalKnowledgeWithSource(ctx context.Context, scope, key,
 				PayloadJSON: payloadJSON(map[string]string{"id": id, "scope": scope, "rev": strconv.FormatInt(item.Rev, 10), "actor_kind": actorKind, "actor_id": actorID})}); err != nil {
 				return err
 			}
+		}
+		if actorKind == "agent" && len(noticeRoom) > 0 && noticeRoom[0] != "" {
+			return tx.memoryChangeNotice(noticeRoom[0], item, action)
 		}
 		return nil
 	})

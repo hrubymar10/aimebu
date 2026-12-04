@@ -159,7 +159,7 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `dialogs.js` | 2 | 2 | Step 7: the shell (shared in-app dialog): “which it makes on the first call” (:620) |
 | `folder-field.js` | 0 | 21 | Step 7: the shell (v1 import wizard): “folder field stays an island” (:619) |
 | `import-v1.js` | 2 | 3 | Step 7: the shell (v1 import wizard): “keeps `ImportV1Wizard` as an adapter” (:619) |
-| `lazy-panels.js` | 0 | 3 | Step 7: the shell (top bar widgets): “bridged by the other lazy” (:610) |
+| `lazy-panels.js` | 0 | 2 | Step 7: the shell (top bar widgets): “bridged by the other lazy” (:610) |
 | `settings.js` | 0 | 4 | Step 2: the other Settings sections: “keeps the open flow” (:469) |
 | `components/answer-controls.js` | 4 | 0 | Step 3: Health, Knowledge, Inbox: “held in an island inside the card” (:476) |
 | `components/context-menu.js` | 2 | 2 | Step 5: sidebar and navigation (context menus): “body-level Preact root holding” (:538) |
@@ -170,7 +170,7 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `pages/banners/page.js` | 3 | 3 | Step 7: the shell (three bars): “makes its bar” (:621) |
 | `pages/health/page.js` | 0 | 12 | Step 3: Health, Knowledge, Inbox: “toggle and count stay in” (:476) |
 | `pages/inbox/page.js` | 0 | 14 | Step 3: Health, Knowledge, Inbox: “unsubscribe it returns” (:476) |
-| `pages/knowledge/page.js` | 0 | 5 | Step 3: Health, Knowledge, Inbox: “the room's one written by the adapter” (:476) |
+| `pages/knowledge/page.js` | 0 | 4 | Step 3: Health, Knowledge, Inbox: “the room's one written by the adapter” (:476) |
 | `pages/onboarding/page.js` | 0 | 1 | Step 7: the shell (onboarding): “keeps the `Onboarding` API” (:596) |
 | `pages/room-panel/page.js` | 1 | 30 | Step 6: chat (room panel): “writes the header's elements from an effect” (:565) |
 | `pages/setup/page.js` | 0 | 2 | Step 7: the shell (first-run setup): “write only that view's” (:595) |

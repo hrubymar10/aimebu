@@ -318,6 +318,11 @@ type agentMemoryAddRequest struct {
 
 func (s *Server) agentToolMemoryAdd(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
+	noticeRoom, err := s.Store.RunningTurnRoom(r.Context(), caller.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		fail(w, err)
+		return
+	}
 	var req agentMemoryAddRequest
 	if !readJSON(w, r, &req) {
 		return
@@ -326,7 +331,7 @@ func (s *Server) agentToolMemoryAdd(w http.ResponseWriter, r *http.Request) {
 	if req.Scope == "task" {
 		scopeID = req.RoomID
 	} else if req.Scope == "user_profile" || req.Scope == "agent_shared_notes" {
-		item, err := s.Store.ManageGlobalKnowledgeWithSource(r.Context(), req.Scope, req.ScopeKey, caller.ProjectID, "agent", caller.ID, "", 0, req.Body, false, req.SourceMessageID)
+		item, err := s.Store.ManageGlobalKnowledgeWithSource(r.Context(), req.Scope, req.ScopeKey, caller.ProjectID, "agent", caller.ID, "", 0, req.Body, false, req.SourceMessageID, noticeRoom)
 		if err != nil {
 			knowledgeError(w, err)
 			return
@@ -337,7 +342,7 @@ func (s *Server) agentToolMemoryAdd(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_request", "scope must be project, task, user_profile, or agent_shared_notes")
 		return
 	}
-	item, err := s.Store.ManageKnowledgeWithSource(r.Context(), req.Scope, scopeID, "agent", caller.ID, "", 0, req.Body, false, req.SourceMessageID)
+	item, err := s.Store.ManageKnowledgeWithSource(r.Context(), req.Scope, scopeID, "agent", caller.ID, "", 0, req.Body, false, req.SourceMessageID, noticeRoom)
 	if err != nil {
 		knowledgeError(w, err)
 		return
@@ -450,6 +455,11 @@ func (s *Server) agentToolMemoryRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller := agentToolCaller(r)
+	noticeRoom, err := s.Store.RunningTurnRoom(r.Context(), caller.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		fail(w, err)
+		return
+	}
 	var req agentMemoryRecordRequest
 	if r.Method == http.MethodDelete {
 		req.Rev, err = strconv.ParseInt(r.URL.Query().Get("rev"), 10, 64)
@@ -462,9 +472,9 @@ func (s *Server) agentToolMemoryRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	var item store.KnowledgeRecord
 	if scope == "project" || scope == "task" {
-		item, err = s.Store.ManageKnowledge(r.Context(), scope, key, "agent", caller.ID, r.PathValue("id"), req.Rev, req.Body, r.Method == http.MethodDelete)
+		item, err = s.Store.ManageKnowledgeWithSource(r.Context(), scope, key, "agent", caller.ID, r.PathValue("id"), req.Rev, req.Body, r.Method == http.MethodDelete, "", noticeRoom)
 	} else {
-		item, err = s.Store.ManageGlobalKnowledge(r.Context(), scope, key, caller.ProjectID, "agent", caller.ID, r.PathValue("id"), req.Rev, req.Body, r.Method == http.MethodDelete)
+		item, err = s.Store.ManageGlobalKnowledgeWithSource(r.Context(), scope, key, caller.ProjectID, "agent", caller.ID, r.PathValue("id"), req.Rev, req.Body, r.Method == http.MethodDelete, "", noticeRoom)
 	}
 	if errors.Is(err, store.ErrStaleRev) {
 		var records []store.KnowledgeRecord

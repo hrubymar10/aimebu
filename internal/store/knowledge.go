@@ -282,7 +282,7 @@ func (s *Store) ManageKnowledge(ctx context.Context, scope, scopeID, actorKind, 
 	return s.ManageKnowledgeWithSource(ctx, scope, scopeID, actorKind, actorID, id, rev, body, remove, "")
 }
 
-func (s *Store) ManageKnowledgeWithSource(ctx context.Context, scope, scopeID, actorKind, actorID, id string, rev int64, body string, remove bool, sourceID string) (KnowledgeRecord, error) {
+func (s *Store) ManageKnowledgeWithSource(ctx context.Context, scope, scopeID, actorKind, actorID, id string, rev int64, body string, remove bool, sourceID string, noticeRoom ...string) (KnowledgeRecord, error) {
 	var item KnowledgeRecord
 	err := s.Tx(ctx, func(tx *Tx) error {
 		table, column, err := knowledgeTable(scope)
@@ -372,7 +372,13 @@ func (s *Store) ManageKnowledgeWithSource(ctx context.Context, scope, scopeID, a
 		}
 		_, err = tx.AppendEvent(Event{Kind: "knowledge_" + action, ProjectID: projectID, RoomID: roomID,
 			PayloadJSON: payloadJSON(map[string]string{"id": id, "scope": scope, "rev": strconv.FormatInt(item.Rev, 10), "actor_kind": actorKind, "actor_id": actorID})})
-		return err
+		if err != nil {
+			return err
+		}
+		if actorKind == "agent" && len(noticeRoom) > 0 && noticeRoom[0] != "" {
+			return tx.memoryChangeNotice(noticeRoom[0], item, action)
+		}
+		return nil
 	})
 	return item, err
 }
