@@ -1,4 +1,4 @@
-# Implementation contract (revision 20)
+# Implementation contract (revision 21)
 
 This contract defines the data model, state machines, and wire protocol.
 It implements the architecture decisions and validated adapter behavior.
@@ -2834,6 +2834,18 @@ CC/Codex, prompt-only on pi):
   | `diagram` | `mermaid` (source text) |
   | `canvas` | `nodes:[{label,x,y,w,h}]` (percent positions) |
   | `prototype` | `screens:[{id,title,elements:[{text,x,y,w,h,target?}]}]` |
+  | `chart` | `kind:"bar"|"line"|"stacked_bar"`, `labels:[string]`, `series:[{name,values:[number]}]`, `title?`, `x_label?`, `y_label?`, `unit?` |
+
+  A `chart` has 1 to 8 series and at most 200 numeric values altogether.
+  Each series has one finite number per label; labels and series names are
+  non-empty and at most 80 Unicode characters. The optional title, axis
+  labels and unit are strings of at most 160 Unicode characters. The general
+  64000-byte data and 64 KiB block limits also apply. aimebu-server drops an
+  invalid chart block and names the reason in the answer receipt. The web UI
+  loads its Preact SVG renderer when a chart is shown, with axes, a legend for
+  multiple series and exact values on hover or keyboard focus. A stored chart
+  the browser cannot draw stays visible as raw text; aimebu-app-ios and
+  aimebu-app-mac show chart blocks as raw text.
 
   Blocks are display-only. `question-form` is not an inbox request; use `ask`
   for a blocking human question. `appendix_pages` trail the blocks in one
