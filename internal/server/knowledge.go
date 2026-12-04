@@ -11,6 +11,9 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
+// errUserProfileScopeKey refines store.ErrInvalidScope for the agent memory routes: only knowledgeError turns it into a message that says what the caller is missing.
+var errUserProfileScopeKey = errors.New("user_profile requires the person's usr_ id as scope_key")
+
 func knowledgeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrMemoryDisabled):
@@ -37,6 +40,8 @@ func knowledgeError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "already_resolved", "memory proposal is no longer waiting")
 	case errors.Is(err, sql.ErrNoRows):
 		apiError(w, 404, "not_found", "memory record no longer exists")
+	case errors.Is(err, errUserProfileScopeKey):
+		apiError(w, 409, "invalid_scope", "user_profile requires the person's usr_ id as scope_key")
 	case errors.Is(err, store.ErrInvalidScope):
 		apiError(w, 409, "invalid_scope", "knowledge scope must be a project or task room")
 	case errors.Is(err, store.ErrInvalidTransition):
@@ -504,7 +509,14 @@ func agentMemoryScope(r *http.Request) (string, string, error) {
 		return scope, roomID, nil
 	case "user_profile", "agent_shared_notes":
 		key := r.URL.Query().Get("scope_key")
-		if key == "" || scope == "agent_shared_notes" && key != "global" {
+		if scope == "agent_shared_notes" && key == "" {
+			// The shared notes scope is global for every project, so an omitted scope_key is unambiguous.
+			key = "global"
+		}
+		if key == "" {
+			return "", "", errUserProfileScopeKey
+		}
+		if scope == "agent_shared_notes" && key != "global" {
 			return "", "", store.ErrInvalidScope
 		}
 		return scope, key, nil

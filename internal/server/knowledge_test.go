@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/goccy/go-json"
@@ -45,6 +46,44 @@ func TestAgentMemoryListDisabledProject(t *testing.T) {
 	}
 	if result.ProjectMemoryEnabled {
 		t.Fatal("expected project_memory_enabled false")
+	}
+}
+
+func TestAgentMemoryScopeKey(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgent(t, "role_worker_default")
+	// Global scopes list only in a memory-enabled project, as before this change.
+	resp := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("enable memory: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// The shared notes scope is global for every project: an omitted scope_key means global.
+	resp = f.toolRequest(t, "/api/agent/memory?scope=agent_shared_notes", key)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 for agent_shared_notes without scope_key, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	resp = f.toolRequest(t, "/api/agent/memory?scope=agent_shared_notes&scope_key=global", key)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 for agent_shared_notes with scope_key=global, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// A profile names its person: without the usr_ id the refusal says so.
+	resp = f.toolRequest(t, "/api/agent/memory?scope=user_profile", key)
+	if resp.StatusCode != 409 {
+		t.Fatalf("expected 409 for user_profile without scope_key, got %d", resp.StatusCode)
+	}
+	var failure map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if failure["error"] != "invalid_scope" || !strings.Contains(failure["message"], "usr_") {
+		t.Fatalf("expected invalid_scope naming the person's usr_ id, got %+v", failure)
 	}
 }
 

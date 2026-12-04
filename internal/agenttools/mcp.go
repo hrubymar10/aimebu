@@ -136,7 +136,7 @@ var catalog = []tool{
 		"body":              map[string]string{"type": "string"},
 		"source_message_id": map[string]string{"type": "string", "description": "Optional for project/global records: message in a joined room with memory enabled"},
 	}, "required": []string{"scope", "body"}}},
-	{"memory_list", "List curated records in one scope. Global results include active records only.", map[string]any{"type": "object", "properties": map[string]any{
+	{"memory_list", "List curated records in one scope. Global results include active records only. For user_profile, scope_key must be the person's usr_ id and is required; for agent_shared_notes, it must be 'global', defaulting to 'global' when omitted.", map[string]any{"type": "object", "properties": map[string]any{
 		"scope":   map[string]any{"type": "string", "enum": []string{"project", "task", "user_profile", "agent_shared_notes"}},
 		"room_id": map[string]string{"type": "string"}, "scope_key": map[string]string{"type": "string"}}, "required": []string{"scope"}}},
 	{"memory_update", "Revise one curated record using its current revision.", map[string]any{"type": "object", "properties": map[string]any{
