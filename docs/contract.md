@@ -2155,7 +2155,7 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
   supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_launchers?, supports_providers?, supports_detect?,
-  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_commands?, supports_container_commands?, supports_warm?, supports_turn_interrupt?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
+  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_container_commands?, supports_warm?, supports_turn_interrupt?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
   digest?}]}], command_open?[{job_id, agent_id, generation, pid, pid_start?,
@@ -2186,6 +2186,12 @@ CLI takes that same lock before opening the database to snapshot it.
   put the handoff `outcome` (§4.4) in their prompts and response schemas. The
   server rejects a handoff without an outcome only in the answer to a turn
   dispatched to a supervisor that says so (§4.4, `turn.handoff_outcome_required`).
+- `supports_scope_refusal=true` in `hello` says the supervisor reads
+  `result:"refused"` (with a reason in `message`) on a `keep_alive_scope_ack`
+  as the server's refusal of a `keep_alive_scope` frame whose agent is not on
+  this machine connection: the frame was seen, not applied. The server refuses
+  such a frame only to a supervisor that says so; for any other it sends no
+  answer, and the request is treated as unanswered.
 - S→M `hello_ack{v, desired[{agent_id, generation, desired, desired_rev}],
   redeliver[...], resend_receipts[...], harness_settings[...],
   harness_probe_dir?, harness_probe_dirs?, launcher_definitions[...], telemetry?, quiet_hours?}` — the optional probe directories are the

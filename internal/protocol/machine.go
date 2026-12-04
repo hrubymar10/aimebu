@@ -227,6 +227,10 @@ type Frame struct {
 	// build that has SupportsAgentKeys but not this one has no handler for the frame and drops the connection on it, so the server sends it only
 	// to a supervisor that says so; for any other the key stays for the next hello_ack.
 	SupportsAgentKeysFrame bool `json:"supports_agent_keys_frame,omitempty"`
+	// SupportsScopeRefusal says the supervisor reads Result "refused" on a keep_alive_scope_ack as the server's refusal of a scope frame for an agent
+	// that is not on this machine connection (and fails what it was starting at once, without retries). One that does not keeps the older behavior:
+	// the server sends no answer for such an agent, the request times out, and the supervisor treats the scope as unconfirmed.
+	SupportsScopeRefusal bool `json:"supports_scope_refusal,omitempty"`
 	// SupportsCommands says the supervisor runs long commands outside a turn for an agent (CommandRun) and reports their end (CommandEnded).
 	SupportsCommands bool `json:"supports_commands,omitempty"`
 	// SupportsContainerCommands says the supervisor runs an agent's command in its container (a containerized launcher, or a docker variant
