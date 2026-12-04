@@ -706,7 +706,7 @@ func sortedFieldKeys(fields map[string]json.RawMessage) []string {
 
 func knownVisualPlanType(kind string) bool {
 	switch kind {
-	case "markdown", "file-tree", "data-model", "api-endpoint", "annotated-code", "diff", "checklist", "question-form", "diagram", "canvas", "prototype":
+	case "markdown", "file-tree", "data-model", "api-endpoint", "annotated-code", "diff", "checklist", "question-form", "diagram", "canvas", "prototype", "chart":
 		return true
 	}
 	return false
@@ -728,6 +728,8 @@ func validVisualPlanData(kind string, raw json.RawMessage) bool {
 	}
 	array := func(key string) ([]any, bool) { items, ok := data[key].([]any); return items, ok }
 	switch kind {
+	case "chart":
+		return validChartData(data)
 	case "markdown":
 		return visualTextFallback(data, "markdown", "text")
 	case "diff":
@@ -884,6 +886,56 @@ func validVisualPlanData(kind string, raw json.RawMessage) bool {
 		return true
 	}
 	return false
+}
+
+func validChartData(data map[string]any) bool {
+	chartKind, ok := data["kind"].(string)
+	if !ok || (chartKind != "bar" && chartKind != "line" && chartKind != "stacked_bar") {
+		return false
+	}
+	for _, key := range []string{"title", "x_label", "y_label", "unit"} {
+		if value, present := data[key]; present {
+			label, ok := value.(string)
+			if !ok || utf8.RuneCountInString(label) > 160 {
+				return false
+			}
+		}
+	}
+	labels, ok := data["labels"].([]any)
+	if !ok || len(labels) == 0 || len(labels) > 200 {
+		return false
+	}
+	for _, value := range labels {
+		label, ok := value.(string)
+		if !ok || strings.TrimSpace(label) == "" || utf8.RuneCountInString(label) > 80 {
+			return false
+		}
+	}
+	series, ok := data["series"].([]any)
+	if !ok || len(series) == 0 || len(series) > 8 || len(labels)*len(series) > 200 {
+		return false
+	}
+	for _, item := range series {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		name, ok := entry["name"].(string)
+		if !ok || strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > 80 {
+			return false
+		}
+		values, ok := entry["values"].([]any)
+		if !ok || len(values) != len(labels) {
+			return false
+		}
+		for _, value := range values {
+			number, ok := value.(float64)
+			if !ok || math.IsNaN(number) || math.IsInf(number, 0) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func visualRequiredText(data map[string]any, key string) bool { _, ok := data[key].(string); return ok }

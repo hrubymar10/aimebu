@@ -131,6 +131,50 @@ func TestVisualPlanDropsInvalidBlocksWithReceiptWarnings(t *testing.T) {
 	}
 }
 
+func TestChartBlockValidation(t *testing.T) {
+	cases := []struct {
+		name, data string
+		valid      bool
+	}{
+		{"bar", `{"kind":"bar","labels":["Jan","Feb"],"series":[{"name":"Sales","values":[2,-3]}]}`, true},
+		{"line", `{"kind":"line","title":"Trend","x_label":"Month","y_label":"Count","unit":"items","labels":["Jan"],"series":[{"name":"Sales","values":[0]}]}`, true},
+		{"stacked", `{"kind":"stacked_bar","labels":["Jan"],"series":[{"name":"A","values":[2]},{"name":"B","values":[-1]}]}`, true},
+		{"bad kind", `{"kind":"pie","labels":["Jan"],"series":[{"name":"A","values":[1]}]}`, false},
+		{"bad shape", `{"kind":"bar","labels":["Jan"],"series":[{"name":"A","values":[1,2]}]}`, false},
+		{"bad number", `{"kind":"bar","labels":["Jan"],"series":[{"name":"A","values":["1"]}]}`, false},
+		{"no series", `{"kind":"bar","labels":["Jan"],"series":[]}`, false},
+		{"long label", `{"kind":"bar","labels":["` + strings.Repeat("x", 81) + `"],"series":[{"name":"A","values":[1]}]}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validVisualPlanData("chart", []byte(tc.data)); got != tc.valid {
+				t.Fatalf("valid=%t, want %t", got, tc.valid)
+			}
+		})
+	}
+	tooMany := `{"kind":"bar","labels":["x"],"series":[` + strings.Repeat(`{"name":"x","values":[1]},`, 8) + `{"name":"x","values":[1]}]}`
+	if validVisualPlanData("chart", []byte(tooMany)) {
+		t.Fatal("nine series accepted")
+	}
+	labels := strings.Repeat(`"x",`, 200) + `"x"`
+	values := strings.Repeat(`1,`, 200) + `1`
+	oversized := `{"kind":"line","labels":[` + labels + `],"series":[{"name":"x","values":[` + values + `]}]}`
+	if validVisualPlanData("chart", []byte(oversized)) {
+		t.Fatal("201 points accepted")
+	}
+	labels = strings.Repeat(`"x",`, 100) + `"x"`
+	values = strings.Repeat(`1,`, 100) + `1`
+	oversized = `{"kind":"line","labels":[` + labels + `],"series":[{"name":"a","values":[` + values + `]},{"name":"b","values":[` + values + `]}]}`
+	if validVisualPlanData("chart", []byte(oversized)) {
+		t.Fatal("202 values across two series accepted")
+	}
+	raw := []byte(`{"messages":[{"room":"room","body":"chart summary","visual_plan":[{"type":"chart","data":{"kind":"bar","labels":["x"],"series":[{"name":"x","values":[1,2]}]}}]}]}`)
+	parsed, err := Parse(raw, false)
+	if err != nil || len(parsed.Messages[0].VisualPlan) != 0 || len(parsed.Warnings) != 1 || !strings.Contains(parsed.Warnings[0], "visual_plan block 0 dropped") {
+		t.Fatalf("parsed=%+v err=%v", parsed, err)
+	}
+}
+
 func TestVisualPlanReceiptWarnsForBrowserFallbackShapes(t *testing.T) {
 	cases := []struct {
 		kind, data string
