@@ -743,7 +743,7 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		}
 		retryCtx := ctx
 		var cancel context.CancelFunc
-		lastHTTPError := ""
+		var lastConnErr, lastMaintenance string
 		for delay := 100 * time.Millisecond; ; {
 			attempt := req.Clone(retryCtx)
 			if req.GetBody != nil {
@@ -763,27 +763,29 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 				_ = resp.Body.Close()
 				resp = nil
 				if readErr != nil {
-					if lastHTTPError != "" {
-						return toolResult(lastHTTPError, true)
+					if lastMaintenance != "" {
+						return restartingCallResult(ctx, readErr, lastMaintenance, lastConnErr, method, requestKey)
 					}
 					return toolResult(readErr.Error(), true)
 				}
 				if len(body) > 1<<20 {
 					return toolResult("tool response exceeds 1 MB", true)
 				}
-				lastHTTPError = s.httpFailure(name, http.StatusServiceUnavailable, body)
-			} else if err == nil || !retryableConnectionError(err) {
-				break
+				lastMaintenance = "HTTP 503: " + string(body)
+			} else {
+				if err != nil && retryableConnectionError(err) {
+					lastConnErr = err.Error()
+				}
+				if err == nil || !retryableConnectionError(err) {
+					break
+				}
 			}
 			if cancel == nil {
 				retryCtx, cancel = context.WithTimeout(ctx, window)
 				defer cancel()
 			}
 			if retryCtx.Err() != nil {
-				if lastHTTPError != "" {
-					return toolResult(lastHTTPError, true)
-				}
-				return toolResult(retryCtx.Err().Error(), true)
+				return restartingCallResult(ctx, retryCtx.Err(), lastMaintenance, lastConnErr, method, requestKey)
 			}
 			wait := delay
 			if maintenance {
@@ -795,10 +797,7 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 			}
 			select {
 			case <-retryCtx.Done():
-				if lastHTTPError != "" {
-					return toolResult(lastHTTPError, true)
-				}
-				return toolResult(retryCtx.Err().Error(), true)
+				return restartingCallResult(ctx, retryCtx.Err(), lastMaintenance, lastConnErr, method, requestKey)
 			case <-time.After(wait):
 			}
 			if delay < 2*time.Second {
@@ -809,6 +808,12 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		resp, err = client.Do(req)
 	}
 	if err != nil {
+		if retryableConnectionError(err) {
+			// A refused dial never reached the server, so this one attempt
+			// started nothing; a reset or EOF may have, so its state stays
+			// unknown.
+			return restartingResult(err.Error(), errors.Is(err, syscall.ECONNREFUSED), method == http.MethodPost && requestKey != "")
+		}
 		return toolResult(err.Error(), true)
 	}
 	defer resp.Body.Close()
@@ -821,6 +826,13 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		return toolResult(err.Error(), true)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			detail := "HTTP 503"
+			if len(data) > 0 {
+				detail = "HTTP 503: " + string(data)
+			}
+			return restartingResult(detail, method == http.MethodGet, method == http.MethodPost && requestKey != "")
+		}
 		return toolResult(s.httpFailure(name, resp.StatusCode, data), true)
 	}
 	if name == "attachment_get" {
@@ -968,4 +980,53 @@ func (s Server) remoteSave(ctx context.Context, client *http.Client, id string) 
 
 func retryableConnectionError(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// restartingCallResult ends a call whose own retries ran out while the aimebu
+// server stayed unreachable or kept answering HTTP 503. When the caller's
+// context ended first, the call keeps its plain cancellation or the last
+// server answer instead: the restart notice is only for the retry window the
+// toolbox ran itself.
+func restartingCallResult(ctx context.Context, windowErr error, maintenance, connErr, method, requestKey string) any {
+	if ctx.Err() != nil {
+		if maintenance != "" {
+			return toolResult(maintenance, true)
+		}
+		return toolResult(windowErr.Error(), true)
+	}
+	detail := connErr
+	if maintenance != "" {
+		detail = maintenance
+	}
+	if detail == "" {
+		detail = windowErr.Error()
+	}
+	return restartingResult(detail, method == http.MethodGet, method == http.MethodPost && requestKey != "")
+}
+
+// restartingResult words the failed result of a call the aimebu server could
+// not serve while it restarted: what happened, whether the call started
+// anything (nothing only where the code proves it), and the retry the agent
+// can run itself. A keyed write is safe to repeat: the server stores the
+// request_key in the same transaction as the call's writes (internal/store,
+// WithRequestKey), so a repeated key returns the first attempt's result
+// instead of running the call again, and a key whose first attempt never
+// reached the server was never stored. An unkeyed or revisioned write may
+// have landed, so the agent checks before repeating it.
+func restartingResult(detail string, started, keyed bool) any {
+	text := "The aimebu server is restarting or unavailable"
+	if detail != "" {
+		text += " (" + detail + ")"
+	}
+	state := " Whether anything was started is unknown."
+	retry := " Wait about a minute, check whether the call took effect, and repeat it only if it did not."
+	if keyed {
+		retry = " Wait about a minute and retry the same call with the same request_key: the server answers a repeated request_key with the first attempt's result instead of running the call again."
+	} else if started {
+		retry = " Wait about a minute and try the same call again."
+	}
+	if started {
+		state = " Nothing was started by this call."
+	}
+	return toolResult(text+"."+state+retry, true)
 }
