@@ -1047,6 +1047,8 @@ Git repository, the agent starts in the project folder without one.
 A repeated idempotency key returns the same agent;
 using it for a different request returns `idempotency_conflict` (409).
 Agent toolbox requests require a current, unrevoked, not-stopped agent key.
+An agent in `not_accepting` may still read its toolbox, but its write routes
+return 403 `forbidden` before applying a change. Write routes require `active`.
 Claude/Codex Docker and native Pi use `POST /api/agent/mcp` with the same
 bearer key for streamable HTTP MCP. Pi Docker has no private credential
 channel and runs without this toolbox. JSON-RPC `initialize`, `ping`,

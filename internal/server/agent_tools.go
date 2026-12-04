@@ -58,6 +58,10 @@ func (s *Server) requireAgentToolScope(next http.Handler, refuseScoped bool) htt
 			apiError(w, http.StatusForbidden, "forbidden", "stopped agent cannot use toolbox")
 			return
 		}
+		if refuseScoped && r.Method != http.MethodGet && caller.Desired != "active" {
+			apiError(w, http.StatusForbidden, "forbidden", "agent is not accepting toolbox writes")
+			return
+		}
 		if refuseScoped && s.keepAliveScoped(caller.ID) {
 			// A cache keep-alive ping is running for this agent: it may not act, whatever it was asked in words.
 			refuseKeepAliveScope(w)

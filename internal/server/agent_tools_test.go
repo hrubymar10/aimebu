@@ -1041,6 +1041,57 @@ func TestNotAcceptingLeadCannotAct(t *testing.T) {
 	resp.Body.Close()
 }
 
+func TestNotAcceptingAgentToolWritesRefusedAtScopeGuard(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	enable := f.request("PUT", "/api/projects/"+f.project.ID+"/memory-enabled", map[string]bool{"enabled": true}, true)
+	if enable.StatusCode != http.StatusOK {
+		t.Fatalf("enable memory status=%d", enable.StatusCode)
+	}
+	enable.Body.Close()
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE agent SET desired='not_accepting' WHERE id=?`, agent.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read := f.toolRequest(t, "/api/agent/rooms", key)
+	if read.StatusCode != http.StatusOK {
+		t.Fatalf("read status=%d", read.StatusCode)
+	}
+	read.Body.Close()
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api/agent/memory"},
+		{http.MethodPut, "/api/agent/memory/missing?scope=project"},
+		{http.MethodDelete, "/api/agent/memory/missing?scope=project"},
+		{http.MethodPut, "/api/agent/messages/missing/reactions/%F0%9F%91%8D"},
+		{http.MethodPost, "/api/agent/rooms/" + f.room.ID + "/attachments"},
+		{http.MethodPost, "/api/agent/commands"},
+	} {
+		req, err := http.NewRequest(tc.method, f.http.URL+tc.path, strings.NewReader(`{"scope":"project","body":"must not persist"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			resp.Body.Close()
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || body["error"] != "forbidden" || body["message"] != "agent is not accepting toolbox writes" {
+			t.Fatalf("%s %s: status=%d body=%v", tc.method, tc.path, resp.StatusCode, body)
+		}
+	}
+}
+
 func TestLeadToolSpawnStopAndUsageHeadroom(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
