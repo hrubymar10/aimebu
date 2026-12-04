@@ -16,6 +16,9 @@ export class KnowledgeStore {
     this.status = signal('');
     this.error = signal('');
     this.scopeKey = signal('');
+    this.review = signal(null);
+    this.reviewLayout = signal('unified');
+    this.reviewReason = signal('');
     this.saving = signal(false);
     this.cleaning = signal(false);
     this.seq = signal(0);
@@ -46,7 +49,7 @@ export class KnowledgeStore {
       this.projects.value = projects;
       this.projectID.value = projects.find(project => project.id === (projectID || selectedProjectID))?.id || projects[0]?.id || '';
     });
-    this.dialog.showModal();
+    if (!this.dialog.open) this.dialog.showModal();
     await this.load();
   }
 
@@ -56,7 +59,7 @@ export class KnowledgeStore {
     this.leave();
     this.room = room;
     batch(() => { this.mode.value = 'task'; this.title.value = `Notes · ${room.title}`; });
-    this.dialog.showModal();
+    if (!this.dialog.open) this.dialog.showModal();
     await this.load();
   }
 
@@ -69,7 +72,40 @@ export class KnowledgeStore {
   selectProject(id) { this.leave(); this.projectID.value = id; return this.load(); }
 
   // A new view: what was begun on the old one no longer owns the memory switch.
-  leave() { this.view++; this.enabledTurn++; this.cleanTurn++; batch(() => { this.saving.value = false; this.cleaning.value = false; }); }
+  leave() { this.view++; this.enabledTurn++; this.cleanTurn++; batch(() => { this.saving.value = false; this.cleaning.value = false; this.review.value = null; }); }
+
+  async openReview(item) {
+    const scope = recordScope(item, this.mode.peek());
+    if (!GLOBAL_SCOPES.includes(scope)) return;
+    const view = this.view, key = item.scope_id, id = item.id;
+    const path = `/api/global-memory/${scope}/${encodeURIComponent(id)}/review?scope_key=${encodeURIComponent(key)}`;
+    this.review.value = { open: true, loading: true, busy: false, error: '', item: null, path };
+    this.reviewReason.value = '';
+    try {
+      const current = await request(path);
+      if (this.alive && view === this.view && this.dialog.open) this.review.value = { open: true, loading: false, busy: false, error: '', item: current, path };
+    } catch (failure) {
+      if (this.alive && view === this.view && this.dialog.open) this.review.value = { open: true, loading: false, busy: false, error: failure.message || 'Could not load review', item: null, path };
+    }
+  }
+
+  closeReview() { this.review.value = null; this.reviewReason.value = ''; }
+
+  async decideReview(action) {
+    const review = this.review.peek();
+    if (!review?.item || review.busy) return;
+    const view = this.view;
+    this.review.value = { ...review, busy: true, error: '' };
+    try {
+      await request(review.path, { method: 'POST', body: { action, rev: review.item.rev, reason: action === 'reject' ? this.reviewReason.peek().trim() : '' } });
+      if (!this.alive || view !== this.view || !this.dialog.open) return;
+      this.closeReview();
+      await this.load();
+    } catch (failure) {
+      if (!this.alive || view !== this.view || !this.dialog.open) return;
+      this.review.value = { ...review, busy: false, error: failure.code === 'stale_rev' ? 'This proposal changed. Close and reopen Review to see the latest version.' : failure.message || 'Could not decide proposal' };
+    }
+  }
 
   async load() {
     if (!this.alive) return;
@@ -93,7 +129,7 @@ export class KnowledgeStore {
 
   async fetchData(mode) {
     if (mode !== 'all') {
-      const data = await request(this.path());
+      const data = await request(this.path(mode));
       for (const item of data.records || []) { item._edit = editable(mode, data); item._cap = data.cap_bytes; }
       return data;
     }

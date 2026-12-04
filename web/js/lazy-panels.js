@@ -8,8 +8,8 @@ import { Lazy, bridgeClick, whenIdle, lazySession, reportChunkFailure } from './
 // the screen is used, whichever comes first.
 
 export class LazyKnowledge {
-  constructor(projectContext, roomContext) {
-    this.lazy = new Lazy(() => import('./pages/knowledge/page.js').then(module => new module.KnowledgePanel(projectContext, roomContext)), 'knowledge');
+  constructor(projectContext, roomContext, onOpenSource) {
+    this.lazy = new Lazy(() => import('./pages/knowledge/page.js').then(module => new module.KnowledgePanel(projectContext, roomContext, onOpenSource)), 'knowledge');
     this.taskButton = document.querySelector('#task-notes-toggle');
     bridgeClick(document.querySelector('#knowledge-toggle'), this.lazy);
     bridgeClick(this.taskButton, this.lazy);
@@ -23,9 +23,9 @@ export class LazyKnowledge {
     this.taskButton.title = label; this.taskButton.ariaLabel = label;
     this.lazy.run(panel => panel.setRoom(room), { key: 'room', load: false });
   }
-  openProject(scope, projectID) { return this.lazy.run(panel => panel.openProject(scope, projectID)); }
+  openProject(...args) { return this.lazy.run(panel => panel.openProject(...args)); }
   openTask() { return this.lazy.run(panel => panel.openTask()); }
-  openRecord(scope, scopeID, id, room) { return this.lazy.run(panel => panel.openRecord(scope, scopeID, id, room)); }
+  openRecord(...args) { return this.lazy.run(panel => panel.openRecord(...args)); }
   // An event only matters to a panel that is showing something, and one that is not loaded shows nothing.
   onEvent(event) { this.lazy.instance?.onEvent(event); }
 }

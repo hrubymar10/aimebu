@@ -756,6 +756,24 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 #knowledge-dialog select.memory-scope-key-input { font-family: var(--font-mono); }
 [data-theme="high-contrast-dark"] #knowledge-dialog .memory-textarea { background: var(--bg-tertiary); }
 
+.memory-review-content { display: grid; gap: var(--space-4); margin-top: var(--space-5); }
+.memory-review-content p, .memory-review-content h3 { margin: 0; }
+.memory-review-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
+.memory-review-versions section { min-width: 0; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); overflow-wrap: anywhere; }
+.memory-review-versions h3 { margin-bottom: var(--space-3); font-size: var(--font-sm); }
+.memory-review-layout { display: flex; gap: var(--space-3); }
+.memory-review-layout [aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.memory-review-diff { border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; max-height: 340px; }
+.memory-review-line { display: grid; grid-template-columns: 2em minmax(0, 1fr); min-height: 1.5em; padding: 1px var(--space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-review-line code { white-space: inherit; overflow-wrap: inherit; }
+.memory-review-line.is-add { background: rgba(22, 163, 74, .16); }
+.memory-review-line.is-remove { background: rgba(220, 38, 38, .16); }
+.memory-review-split-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.memory-review-split-row > :first-child { border-right: 1px solid var(--border); }
+.memory-review-reason { display: grid; gap: var(--space-2); }
+.memory-review-reason textarea { width: 100%; resize: vertical; background: var(--bg-tertiary); color: var(--text-primary); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3); }
+@media (max-width: 700px) { .memory-review-versions, .memory-review-split-row { grid-template-columns: 1fr; } }
+
 /* A proposed answer, and the Open Questions button beside it, are v1's chip in both states: an open one has the tertiary fill, text colour and solid outline of v1's
    `.proposed-answer-btn` and `.open-questions-open` (the accent on hover and focus), and a closed one (answered, or no longer pending) the same, dimmed (52% for an answer,
    58% for the question button, as v1 does). The generic button rules (the browser-light plain button of the high-contrast themes, the grey disabled one) are not what v1

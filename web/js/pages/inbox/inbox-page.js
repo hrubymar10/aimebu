@@ -6,7 +6,10 @@ import { Markdown } from '../../markdown-leaf.js';
 import { WindowRow } from '../usages/usages-view.js';
 import { staleAge } from '../../usage-alerts.js';
 import { confirmDialog } from '../../dialogs.js';
+import { lazyComponent } from '../../lazy.js';
 import { KIND_LABELS, POOL_CHOICES, abandonConfirm, boundaryText, bulkLabel, cardKey, decisionOptions, evidenceText, groupItems, groupTitle, humanize, poolGroups, questionParts, readablePreview, recoveryView, resolvedItems, retryWarning } from './model.js';
+
+const MemoryApprovalControls = lazyComponent(() => import('./memory-approval-controls.js').then(module => module.MemoryApprovalControls), 'memory-approval-controls');
 
 // The answer controls are the chat's component too; the wrapper takes no space of its own, and every control is off while the item is being answered.
 function AnswerIsland({ item, store, pending }) {
@@ -59,9 +62,9 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   if (kind === 'usage_alert') {
     return wrap(html`${item.window && html`<${UsageChart} item=${item} store=${store} />`}${rights.owner && openUsages && button('Open Usages', () => openUsages(item), 'btn btn-primary')}<${IconButton} name="close" label="Dismiss usage alert" disabled=${pending} onClick=${() => store.dismiss(item)} />`);
   }
-  // A shared agent note waiting for approval: approving switches it on for every project's agents, declining deletes it.
+  // A global memory proposal opens the review pane before approval; rejection is available directly from the card.
   if (item.note_id) {
-    return wrap(html`${item.can_decide ? html`<div class="inbox-decisions">${[['Approve', 'approve', 'btn btn-primary'], ['Decline', 'deny', 'btn btn-danger']].map(([label, choice, classes]) => button(label, () => store.decide(item, choice), classes))}</div>` : html`<p class="inbox-evidence">An owner or admin must decide this note.</p>`}`);
+    return wrap(html`<${MemoryApprovalControls} item=${item} store=${store} pending=${pending} />`);
   }
   if (item.boundary_pending) {
     return wrap(html`<p class="inbox-evidence">${boundaryText(item)}</p>${item.can_decide ? html`<div class="inbox-decisions">${[['Approve', 'approve'], ['Deny', 'deny']].map(([label, choice]) => button(label, () => store.decide(item, choice)))}</div>` : html`<p class="inbox-evidence">The project owner must decide this request.</p>`}`);

@@ -1,7 +1,9 @@
-import { html, useState, useLayoutEffect, useRef } from '../../ui.js';
+import { html, useState, useLayoutEffect, useRef, useMemo } from '../../ui.js';
 import { IconButton } from '../../components/icon-button.js';
 import { absoluteTime } from '../../time.js';
+import { Markdown } from '../../markdown-leaf.js';
 import { GLOBAL_SCOPES, VIEW_LABELS, VIEW_OPTIONS, awaitsApproval, emptyText, offNotice, recordKey, recordMeta, recordScope, usageCount, usageRows, usageShare } from './model.js';
+import { reviewDiff, splitReviewDiff } from './review-model.js';
 
 // One record, as v1 draws it: a card that leads with the scope's badge and the key, then the grey line (version, author, date), the text, and Save, Delete.
 // A switched-off global record also has its activation button (v2 only), a text button like the others.
@@ -25,13 +27,39 @@ function Record({ store, item, mode, names }) {
     <textarea class="memory-textarea" ref=${box} rows="3" maxlength="2000" aria-label=${`Record ${item.id}`} readOnly=${!item._edit} style=${height && !measuring ? { height } : undefined} defaultValue=${item.body} onInput=${event => { setEdited(event.currentTarget.value !== item.body); setMeasuring(true); }}></textarea>
     ${item._edit && html`<div class="memory-row-actions"><button type="button" class=${edited ? 'btn btn-sm btn-primary knowledge-save' : 'btn btn-sm knowledge-save'} disabled=${!edited} onClick=${event => store.save(item, event.currentTarget.closest('.knowledge-record').querySelector('textarea').value)}>Save</button>
       <button type="button" class="btn btn-sm btn-danger knowledge-delete" onClick=${() => store.remove(item)}>Delete</button>
-      ${GLOBAL_SCOPES.includes(scope) && html`<button type="button" class="btn btn-sm knowledge-activation" onClick=${() => store.activate(item, !item.active)}>${item.active ? 'Deactivate' : awaitsApproval(item, scope) ? 'Approve for agents' : 'Activate for agents'}</button>`}</div>`}</div>`;
+      ${GLOBAL_SCOPES.includes(scope) && (item.pending_action ? html`<button type="button" class="btn btn-sm btn-primary knowledge-review" onClick=${() => store.openReview(item)}>Review ${item.pending_action}</button>` : html`<button type="button" class="btn btn-sm knowledge-activation" onClick=${() => store.activate(item, !item.active)}>${item.active ? 'Deactivate' : awaitsApproval(item, scope) ? 'Approve for agents' : 'Activate for agents'}</button>`)}</div>`}</div>`;
+}
+
+function ReviewPage({ store, onClose, onOpenSource }) {
+  const review = store.review.value, item = review.item;
+  const accepted = item?.approved_body || '';
+  const proposed = item?.pending_action === 'remove' ? '' : item?.body || '';
+  const lines = useMemo(() => item ? reviewDiff(accepted, proposed) : [], [accepted, proposed]);
+  const layout = store.reviewLayout.value;
+  return html`<div class="settings-pane memory-viewer-pane memory-review-pane" data-state=${review.loading ? 'loading' : item ? 'ready' : 'blocked'}><div class="settings-body">
+    <header class="settings-body-header"><span class="settings-section-title" id="knowledge-title">Review memory change</span><${IconButton} id="knowledge-close" className="settings-close-btn" name="close" label="Close memory" onClick=${onClose} /></header>
+    <div class="settings-section active"><button type="button" class="btn btn-sm" onClick=${() => store.closeReview()}>Back to memory</button>
+      ${review.loading ? html`<p>Loading review…</p>` : item && html`<div class="memory-review-content">
+        <p><strong>${item.pending_action === 'add' ? 'Add' : item.pending_action === 'remove' ? 'Remove' : 'Update'}</strong> · ${VIEW_LABELS[item.scope]} · ${item.scope_label || item.scope_id}</p>
+        <p class="memory-meta">Proposed by ${item.author_name || item.author_id || 'an agent'} · version ${item.rev}</p>
+        ${item.calling_room_id && html`<button type="button" class="btn btn-sm" onClick=${() => onOpenSource(item.calling_room_id, item.source_message_id)}>Open ${item.calling_room_title || 'calling room'}${item.source_message_id ? ' at source message' : ''}</button>`}
+        ${item.source_message_id && html`<p class="memory-meta">Source message: <code>${item.source_message_id}</code></p>`}
+        <div class="memory-review-versions"><section><h3>Accepted text</h3>${accepted ? html`<${Markdown} source=${accepted} className="md-rendered" />` : html`<p class="memory-meta">No accepted text</p>`}</section>
+          <section><h3>${item.pending_action === 'remove' ? 'Proposed removal' : 'Proposed text'}</h3>${proposed ? html`<${Markdown} source=${proposed} className="md-rendered" />` : html`<p class="memory-meta">${item.pending_action === 'remove' ? 'This note will be removed.' : 'No proposed text'}</p>`}</section></div>
+        <div class="memory-review-layout" role="group" aria-label="Compare layout"><button type="button" class="btn btn-sm" aria-pressed=${String(layout === 'unified')} onClick=${() => { store.reviewLayout.value = 'unified'; }}>Unified</button><button type="button" class="btn btn-sm" aria-pressed=${String(layout === 'split')} onClick=${() => { store.reviewLayout.value = 'split'; }}>Split</button></div>
+        ${layout === 'unified' ? html`<div class="memory-review-diff" aria-label="Unified text comparison">${lines.map(line => html`<div class=${`memory-review-line is-${line.kind}`}><span>${line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}</span><code>${line.after ?? line.before}</code></div>`)}</div>` : html`<div class="memory-review-diff" aria-label="Split text comparison">${splitReviewDiff(lines).map(row => html`<div class="memory-review-split-row"><div class=${`memory-review-line is-${row.before?.kind || 'empty'}`}><span>${row.before?.kind === 'remove' ? '−' : ' '}</span><code>${row.before?.before ?? ''}</code></div><div class=${`memory-review-line is-${row.after?.kind || 'empty'}`}><span>${row.after?.kind === 'add' ? '+' : ' '}</span><code>${row.after?.after ?? ''}</code></div></div>`)}</div>`}
+        <label class="memory-review-reason">Rejection reason (optional)<textarea rows="2" maxlength="1000" value=${store.reviewReason.value} onInput=${event => { store.reviewReason.value = event.currentTarget.value; }}></textarea></label>
+        <div class="memory-row-actions"><button type="button" class="btn btn-primary" disabled=${review.busy} onClick=${() => store.decideReview('approve')}>Approve</button><button type="button" class="btn btn-danger" disabled=${review.busy} onClick=${() => store.decideReview('reject')}>Reject</button></div>
+      </div>`}
+      <p class="error" role="alert">${review.error}</p>
+    </div></div></div>`;
 }
 
 // The memory viewer in v1's layout: the pane of v1's Settings, a filter row (what to show, which project, Refresh), the clear buttons at the top right, one usage bar per scope,
 // the cards, and the add form under them. What v2 added sits in v1's form: the project select takes the place of v1's key box, the switch for a project's memory is a
 // row under the filter, and a project whose memory is off gets v1's notice.
-export function KnowledgePage({ store, onClose }) {
+export function KnowledgePage({ store, onClose, onOpenSource }) {
+  if (store.review.value?.open) return html`<${ReviewPage} store=${store} onClose=${onClose} onOpenSource=${onOpenSource} />`;
   const mode = store.mode.value, data = store.data.value, all = mode === 'all', project = mode === 'project', task = mode === 'task', profiles = mode === 'user_profile';
   const projectName = store.projects.value.find(item => item.id === store.projectID.value)?.name || 'this project';
   const writable = !!data && !all && data.can_edit && (!project || data.enabled);

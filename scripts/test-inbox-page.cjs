@@ -175,18 +175,22 @@ async function main() {
       assert.equal(await page.$eval('[data-inbox-id=wall1] details.inbox-details pre', el => el.offsetParent !== null && el.getBoundingClientRect().height > 20), true);
       await page.close();
     }
-    // A shared agent note waiting for approval: the words of the note, Approve and Decline; Approve decides "approve", Decline decides "deny".
+    // The card previews a global note and opens Review; only its Reject control decides directly.
     {
       const noteItems = [{ ...base, id: 'note1', kind: 'approval', note_id: 'knw_1', question: 'zoe wrote a note for the shared agent notes, which every project\'s agents would read once approved: “use tabs”', options: ['Approve', 'Decline'] },
         { ...base, id: 'note2', kind: 'approval', note_id: 'knw_2', question: 'Another note', options: ['Approve', 'Decline'], can_decide: false }];
       const page = await mount({ list: noteItems });
       await waitList(page);
+      await page.evaluate(() => { window.__reviewed = []; window.__inbox.store.openMemoryReview = id => window.__reviewed.push(id); });
       const cards = await summary(page);
       const note = id => cards.find(card => card.id === id);
-      assert.deepEqual([note('note1').kind, note('note1').buttons], ['Approval', ['Approve', 'Decline']]);
+      assert.deepEqual([note('note1').kind, note('note1').buttons], ['Approval', ['Review', 'Reject']]);
       assert.match(await page.$eval('[data-inbox-id=note1] h3', el => el.textContent), /use tabs/);
       assert.deepEqual(note('note2').buttons, [], 'someone who may not decide it only reads it');
       assert.match(await page.$eval('[data-inbox-id=note2]', el => el.textContent), /An owner or admin must decide this note/);
+      await page.$eval('[data-inbox-id=note1] .btn-primary', el => el.click());
+      assert.deepEqual(await page.evaluate(() => window.__reviewed), ['knw_1']);
+      assert.equal(await page.evaluate(() => window.__calls.filter(call => call[0] === 'decision').length), 0);
       await page.$eval('[data-inbox-id=note1] .btn-danger', el => el.click());
       await page.waitForFunction(() => !document.querySelector('[data-inbox-id=note1]'));
       assert.deepEqual(await page.evaluate(() => window.__calls.filter(call => call[0] === 'decision').at(-1).slice(1, 3)), ['note1', 'deny']);
@@ -414,15 +418,16 @@ async function main() {
       await page.click('#app-dialog .app-dialog-ok'); // Abandon asks first
       await page.waitForFunction(() => document.querySelector('#inbox-error').textContent === 'Not allowed');
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('[data-inbox-id=rec2] .inbox-decisions button')].map(b => b.disabled)), [false, false, false]);
-      const limit = 'Profile memory uses 2040 of 2048 bytes. Shorten or delete a note in Settings → Memory & notes, then retry.';
+      const refusal = 'Not allowed to reject this proposal.';
       await page.evaluate(message => {
-        window.__items.push({ id: 'note-limit', project_id: 'p1', room_id: 'r1', kind: 'approval', note_id: 'knw_limit', question: 'Approve this profile note?', options: ['Approve', 'Decline'], rev: 1, state: 'open', can_decide: true });
-        window.__fail.decision = message; window.__fail.code = 'knowledge_limit';
+        window.__items.push({ id: 'note-limit', project_id: 'p1', room_id: 'r1', kind: 'approval', note_id: 'knw_limit', question: 'Review this profile note?', options: ['Review', 'Reject'], rev: 1, state: 'open', can_decide: true });
+        window.__fail.decision = message; window.__fail.code = 'forbidden';
         return window.__inbox.refresh();
-      }, limit);
-      await page.$eval('[data-inbox-id=note-limit] .btn-primary', el => el.click());
-      await page.waitForFunction(message => document.querySelector('#inbox-error').textContent === message, {}, limit);
-      assert.equal(await page.$eval('[data-inbox-id=note-limit] .btn-primary', el => el.disabled), false, 'the note stays reviewable after the cap refusal');
+      }, refusal);
+      await page.waitForSelector('[data-inbox-id=note-limit] .btn-danger');
+      await page.$eval('[data-inbox-id=note-limit] .btn-danger', el => el.click());
+      await page.waitForFunction(message => document.querySelector('#inbox-error').textContent === message, {}, refusal);
+      assert.equal(await page.$eval('[data-inbox-id=note-limit] .btn-primary', el => el.disabled), false, 'the note stays reviewable after a refused rejection');
       await page.evaluate(() => { window.__fail.decision = ''; });
       await page.$eval('[data-inbox-id=bnd1] .btn', el => el.click());
       await page.waitForFunction(() => !document.querySelector('[data-inbox-id=bnd1]'));

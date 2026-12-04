@@ -122,7 +122,7 @@ func TestLatestSchemaVersion(t *testing.T) {
 	}
 	previous := 0
 	for i, migration := range migrations {
-    	if migration.version != previous+1 {
+		if migration.version != previous+1 {
 			t.Fatalf("migrations[%d].version = %d after %d", i, migration.version, previous)
 		}
 		previous = migration.version

@@ -350,6 +350,37 @@ async function main() {
       assert.equal(await gone.evaluate(() => window.__requests.length), 3, 'a destroyed viewer sends nothing');
       await gone.close();
     }
+    // A waiting edit opens the same review from Settings and from a room's memory link.
+    // The accepted and proposed Markdown, both diff layouts, and the decision payload stay visible and guarded by the revision.
+    {
+      const pending = record('g1', 'New **line**\nkeep', { scope: 'user_profile', scope_id: 'usr_1', scope_label: 'owner', approved_body: 'Old **line**\nkeep', pending_action: 'update', author_kind: 'agent', author_id: 'agt_1', author_name: 'zoe', calling_room_id: 'r1', calling_room_title: 'Fix login', source_message_id: 'msg_1', rev: 3 });
+      const route = `${PROFILE}/g1/review`;
+      const page = await mount({ auto: { ...base(), [`GET ${PROFILE}`]: { records: [pending], can_edit: true, cap_bytes: 2048 }, [`GET ${route}`]: pending, [`POST ${route}`]: {} } });
+      await opened(page, 'user_profile');
+      assert.equal(await page.$eval('.knowledge-review', button => button.textContent), 'Review update');
+      await page.click('.knowledge-review');
+      await page.waitForSelector('.memory-review-content');
+      assert.deepEqual(await page.$$eval('.memory-review-versions strong', nodes => nodes.map(node => node.textContent)), ['line', 'line'], 'both versions render Markdown');
+      assert.deepEqual(await page.$$eval('.memory-review-line', nodes => nodes.map(node => [node.className, node.querySelector('code').textContent])), [
+        ['memory-review-line is-remove', 'Old **line**'], ['memory-review-line is-add', 'New **line**'], ['memory-review-line is-same', 'keep']]);
+      await page.$eval('.memory-review-layout button:last-child', button => button.click());
+      assert.equal(await page.$$eval('.memory-review-split-row', rows => rows.length), 2);
+      await page.$eval('.memory-review-reason textarea', field => { field.value = 'Use the accepted wording'; field.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('.memory-review-content .btn-danger', button => button.click());
+      await page.waitForFunction(() => !document.querySelector('.memory-review-content'));
+      assert.deepEqual((await calls(page, 'POST'))[0], [`${route}?scope_key=usr_1`, { action: 'reject', rev: 3, reason: 'Use the accepted wording' }]);
+      await page.evaluate(() => window.__knowledge.openRecord('user_profile', 'usr_1', 'g1'));
+      await page.waitForSelector('.memory-review-content');
+      await page.$eval('.memory-review-content .btn-primary', button => button.click());
+      await page.waitForFunction(() => !document.querySelector('.memory-review-content'));
+      assert.deepEqual((await calls(page, 'POST'))[1], [`${route}?scope_key=usr_1`, { action: 'approve', rev: 3, reason: '' }]);
+      const diff = await page.evaluate(async () => {
+        const { reviewDiff, splitReviewDiff } = await import('/js/pages/knowledge/review-model.js');
+        return [reviewDiff('', 'new').map(line => line.kind), reviewDiff('old', '').map(line => line.kind), splitReviewDiff(reviewDiff('old', 'new')).map(row => [row.before?.kind, row.after?.kind])];
+      });
+      assert.deepEqual(diff, [['add'], ['remove'], [['remove', 'add']]], 'add and removal compare against an empty version');
+      await page.close();
+    }
     assert.deepEqual(errors, [], 'no page errors');
     console.log('knowledge page tests passed');
   } finally {

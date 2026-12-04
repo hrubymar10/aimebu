@@ -8,7 +8,7 @@ import (
 )
 
 func TestMigration169PreservesEveryTableAndBackfillsApprovedMemory(t *testing.T) {
-	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "memory-review.sqlite"), 167)
+	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "memory-review.sqlite"), 168)
 	defer db.Close()
 	for _, statement := range []string{
 		`INSERT INTO project(id,name,folder,created_at) VALUES ('p169','review','/tmp/review','2026-01-01T00:00:00Z')`,
@@ -26,7 +26,7 @@ func TestMigration169PreservesEveryTableAndBackfillsApprovedMemory(t *testing.T)
 	after := reportMigrationTableCounts(t, db)
 	newVersions := 0
 	for _, migration := range migrations {
-		if migration.version > 167 {
+		if migration.version > 168 {
 			newVersions++
 		}
 	}

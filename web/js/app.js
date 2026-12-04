@@ -104,7 +104,7 @@ sidebar.bindCollapseAll(document.querySelector('#rooms-fold'));
 chat.roomPath = { room: id => sidebar.rooms.get(id), project: id => sidebar.projects.get(id), home: projectID => [...sidebar.rooms.values()].find(item => item.project_id === projectID && item.kind === 'home') };
 // The rooms the person can see (the sidebar's list): what a typed `#<title>` may resolve to, and what a room reference links against.
 chat.visibleRooms = () => [...sidebar.rooms.values()];
-chat.openCrumb = id => { const target = sidebar.rooms.get(id); if (target) void selectByPerson(target); };
+chat.openCrumb = (id, messageID) => { const target = sidebar.rooms.get(id); if (target) void selectByPerson(target, messageID); };
 chat.projectRole = projectID => sidebar.projects.get(projectID)?.role;
 chat.projectArchived = projectID => !!sidebar.projects.get(projectID)?.archived_at;
 setProjectNames(projectID => sidebar.projects.get(projectID)?.name || '');
@@ -378,7 +378,8 @@ const topbarMenu = new TopbarMenu();
 const brandVersion = new BrandVersion();
 new ColumnResize();
 const roomMenu = new RoomMenu();
-const knowledge = new LazyKnowledge(() => ({ projects: [...sidebar.projects.values()], selectedProjectID: chat.room?.project_id }), () => chat.room);
+const knowledge = new LazyKnowledge(() => ({ projects: [...sidebar.projects.values()], selectedProjectID: chat.room?.project_id }), () => chat.room, chat.openCrumb);
+inbox.store.openMemoryReview = id => knowledge.openRecord('review', '', id);
 chat.onOpenAppRef = ref => {
   const [, kind, scope, key, id] = ref.split(':');
   if (kind === 'inbox') { inbox.show(); void inbox.refresh({ notify: false }).then(() => inbox.focusItem(scope)); }
