@@ -628,7 +628,7 @@ func commandNoteBody(job CommandJob, tail string) string {
 	case "timed_out":
 		ending = "timed out and was killed"
 	case "lost":
-		ending = "was lost when the supervisor restarted: its exit code is unknown"
+		ending = "was lost (its supervisor no longer knows it): its exit code is unknown"
 	case "failed":
 		ending = "was never started"
 	}

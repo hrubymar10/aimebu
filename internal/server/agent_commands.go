@@ -296,6 +296,16 @@ func (s *Server) agentToolCommandCancel(w http.ResponseWriter, r *http.Request) 
 		apiError(w, 502, "command_cancel_failed", err.Error())
 		return
 	}
+	if result.Result == protocol.CommandCancelNotRunning {
+		// The machine runs no such command, so its end will never be reported: the job is lost, and its agent is woken and freed of it.
+		lost, err := s.Store.FinishCommand(r.Context(), job.ID, store.CommandResult{State: "lost", Error: commandUnknownToSupervisor})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, lost)
+		return
+	}
 	if result.Result != "ok" {
 		apiError(w, 409, "command_cancel_failed", result.Message)
 		return
@@ -320,6 +330,9 @@ func (s *Server) ownedCommand(w http.ResponseWriter, r *http.Request, caller sto
 	}
 	return job, true
 }
+
+// commandUnknownToSupervisor is the error of a job its machine answered a cancel for with "not running".
+const commandUnknownToSupervisor = "the machine's supervisor no longer knows this command, so its end will never be reported"
 
 // commandSupervisorReplaced is the error a command's end carries when its supervisor ended it on its way out, being replaced.
 const commandSupervisorReplaced = protocol.CommandEndSupervisorReplaced + ": the supervisor was replaced while the command ran"

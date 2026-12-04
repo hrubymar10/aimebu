@@ -783,3 +783,71 @@ func TestCommandRunCarriesTheLeadFlagFromTheRole(t *testing.T) {
 	_ = lead
 	_ = worker
 }
+
+// A running job its supervisor does not know (its end was lost on a live connection) is closed as lost by a cancel: the agent is woken and the
+// job no longer counts toward its two-command limit. A supervisor that still answers a plain error keeps the old 409.
+func TestCancelOfAJobTheSupervisorDoesNotKnowClosesItAsLost(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	agent, key := f.createToolAgent(t, "role_worker_default")
+	conn := f.dialCommandMachine(t, nil, nil)
+	jobs := make([]protocol.Frame, 0, 2)
+	for _, name := range []string{"ghost-1", "ghost-2"} {
+		answer, run := f.startCommandCall(t, conn, key, name)
+		writeCommandFrame(t, conn, commandStartedFrame(run))
+		if call := waitCommandCall(t, answer); call.status != 201 {
+			t.Fatalf("run_command %d %s", call.status, call.body)
+		}
+		jobs = append(jobs, run)
+	}
+	resp := f.toolPost(t, "/api/agent/commands", key, "over-limit", map[string]any{"cmd": "make test", "room_id": f.room.ID})
+	resp.Body.Close()
+	if resp.StatusCode != 409 {
+		t.Fatalf("a third command must hit the limit: %d", resp.StatusCode)
+	}
+	cancel := func(job protocol.Frame, requestKey, result string) int {
+		status := make(chan int, 1)
+		go func() {
+			resp := f.toolPost(t, "/api/agent/commands/"+job.JobID+"/cancel", key, requestKey, map[string]any{})
+			resp.Body.Close()
+			status <- resp.StatusCode
+		}()
+		frame := readCommandFrame(t, conn, func(frame protocol.Frame) bool { return frame.Type == protocol.CommandCancel })
+		writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.CommandCancelResult, ReqID: frame.ReqID, JobID: job.JobID,
+			Result: result, Message: "no such command is running here"})
+		return <-status
+	}
+	// An older supervisor says "error": the job stays as it is.
+	if got := cancel(jobs[0], "cancel-old", "error"); got != 409 {
+		t.Fatalf("plain error cancel %d", got)
+	}
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), jobs[0].JobID); job.State != "running" {
+		t.Fatalf("job %+v", job)
+	}
+	if got := cancel(jobs[0], "cancel-new", protocol.CommandCancelNotRunning); got != 200 {
+		t.Fatalf("not_running cancel %d", got)
+	}
+	job, err := f.db.CommandJobByAnyAgent(t.Context(), jobs[0].JobID)
+	if err != nil || job.State != "lost" || job.ExitCode != nil || job.Error == "" {
+		t.Fatalf("job %+v err=%v", job, err)
+	}
+	if commandNotes(t, f, agent.ID) != 1 {
+		t.Fatal("the owner must be woken")
+	}
+	// The command had just ended when the supervisor said it was not running: its end arrives late, is acknowledged without an error, and
+	// neither wakes the agent a second time nor takes the slot back.
+	writeCommandFrame(t, conn, commandEndedFrame(jobs[0], jobs[0].Generation, 0))
+	waitCommandAck(t, conn, jobs[0].JobID)
+	if job, _ := f.db.CommandJobByAnyAgent(t.Context(), jobs[0].JobID); job.State != "lost" {
+		t.Fatalf("a late end must not reopen the job: %+v", job)
+	}
+	if commandNotes(t, f, agent.ID) != 1 {
+		t.Fatal("a late end must not wake the agent again")
+	}
+	answer, run := f.startCommandCall(t, conn, key, "after-free")
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != 201 {
+		t.Fatalf("the freed slot must take a command: %d %s", call.status, call.body)
+	}
+}

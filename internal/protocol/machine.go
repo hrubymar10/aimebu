@@ -436,6 +436,10 @@ type CommandExit struct {
 	Tail string `json:"tail,omitempty"`
 }
 
+// CommandCancelNotRunning is the Result of a CommandCancelResult when the supervisor runs no such command (it ended, or this supervisor never
+// ran it). A supervisor that predates it answers "error" with a message instead, and the server then keeps the job as it is.
+const CommandCancelNotRunning = "not_running"
+
 // CommandEndSupervisorReplaced is the Reason of a command its supervisor ended because the supervisor was being replaced (the server's
 // handover after the drain): the exit code is -1 and the agent may run the command again.
 const CommandEndSupervisorReplaced = "supervisor_replaced"

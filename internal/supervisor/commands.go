@@ -786,7 +786,7 @@ func stopUnjournaled(job *commandJob, cmd *exec.Cmd) {
 func (c *Client) commandCancel(jobID string) protocol.Frame {
 	result := protocol.Frame{V: protocol.Version, Type: protocol.CommandCancelResult, ReqID: jobID, JobID: jobID}
 	if !c.runner().has(jobID) {
-		result.Result, result.Message = "error", "no such command is running here"
+		result.Result, result.Message = protocol.CommandCancelNotRunning, "no such command is running here"
 		return result
 	}
 	go func() {
