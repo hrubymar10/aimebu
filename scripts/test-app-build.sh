@@ -4,7 +4,8 @@
 # It cannot prove that Xcode builds the app: the literal `make app-build` on a Mac does that.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/aimebu-test-app-build.XXXXXXXX")"
+# Canonical (pwd -P): macOS TMPDIR ends in a slash and sits under the /var symlink, and the path is compared as a string below.
+tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/aimebu-test-app-build.XXXXXXXX")" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$HOME"
@@ -24,7 +25,7 @@ bin="$tmp/bin"; mkdir "$bin"
 cat > "$bin/xcodebuild" <<'SH'
 #!/bin/sh
 # Stub: records its directory and arguments, and makes an app bundle where -derivedDataPath says.
-printf '%s\n' "$PWD" > "$STUB_DIR/xcodebuild.cwd"
+pwd -P > "$STUB_DIR/xcodebuild.cwd"
 printf '%s\n' "$@" > "$STUB_DIR/xcodebuild.args"
 [ -z "${XCODEBUILD_FAIL:-}" ] || { echo "stub xcodebuild failed" >&2; exit 65; }
 while [ "$#" -gt 0 ]; do [ "$1" = -derivedDataPath ] && dd="$2"; shift; done
