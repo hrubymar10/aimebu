@@ -407,6 +407,39 @@ async function main() {
     await page.close();
   }
 
+  // A failed catch-up keeps the arrival count even when a concurrent live refresh rendered one of the missed messages
+  // while the catch-up was failing: the room was not marked read in the meantime, so the message is still unseen and
+  // the button must keep it counted (the load race behind the smoke's failed-catch-up assertion).
+  {
+    const page = await mount();
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await calls(page);
+    await page.evaluate(() => window.__chat.jumpToMessage('rm_a_m10')); await settle(page);
+    // The arrival is counted on the button while the history window is shown.
+    await page.evaluate(() => { window.__data.rooms.rm_a.messages.push({ id: 'rm_a_m131', seq: 131, no: 131, room_id: 'rm_a', author_kind: 'user', author_id: 'usr_ann', author_name: 'ann', body: 'while away', created_at: '2026-01-10T12:00:00Z', reply_to: '', thread_root: '' }); return window.__chat.fetchMessage(); });
+    await settle(page);
+    assert.equal(await page.evaluate(() => document.querySelector('.back-to-latest:not(.thread-latest):not(.thread-new)').getAttribute('aria-label')), 'Back to latest · 1 new', 'the arrival is counted while the window is shown');
+    // The last forward page is in flight when the window reaches the live end; its response was read before the
+    // arrival existed, so the catch-up it triggers still has the arrival counted. The catch-up itself then fails.
+    await hold(page, 'GET', 'rooms/rm_a/messages\\?after=\\d+&limit=50$');
+    await page.evaluate(() => { const list = document.querySelector('#messages'); list.scrollTop = list.scrollHeight; });
+    const held = await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?after=\\d+&limit=50$');
+    await hold(page, 'GET', 'rooms/rm_a/messages\\?after=\\d+&limit=100$');
+    await page.evaluate(index => { const request = window.__requests[index]; request.answer(200, window.__data.rooms.rm_a.messages.filter(message => message.seq > 100 && message.seq < 131)); }, held);
+    const catchup = await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?after=\\d+&limit=100$');
+    // While the failing catch-up is in flight, a live event's refresh gets through and renders the arrival.
+    await page.evaluate(() => { window.__concurrent = window.__chat.refreshMessages(); });
+    const concurrent = await waitRequest(page, 'GET', 'rooms/rm_a/messages\\?after=\\d+&limit=100$');
+    await serve(page, concurrent);
+    await settle(page);
+    assert.equal(await page.evaluate(() => window.__chat.messages.has('rm_a_m131')), true, 'the concurrent refresh rendered the arrival during the catch-up');
+    await answer(page, catchup, 500, { message: 'boom' });
+    await settle(page);
+    const afterFailure = await page.evaluate(() => ({ button: document.querySelector('.back-to-latest:not(.thread-latest):not(.thread-new)').getAttribute('aria-label'), reads: window.__calls.length }));
+    assert.deepEqual(afterFailure, { button: 'Back to latest · 1 new', reads: 0 }, 'a failed catch-up lost the arrival count that a concurrent refresh had rendered, or marked the room read');
+    await page.close();
+  }
+
   // A jump or a forward page still reading when the room changes or the chat is reset changes nothing in the room that was opened since.
   for (const how of ['open', 'reset']) {
     const page = await mount();

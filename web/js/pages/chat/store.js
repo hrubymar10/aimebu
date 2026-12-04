@@ -184,7 +184,11 @@ export class ChatStore {
     if (generation !== this.openGeneration || this.contextMode) return;
     if (!caughtUp) {
       this.contextMode = true; this.catchingUp = false; this.windowSeq = this.newestSeq; this.host.showLatestButton(true);
-      for (const id of missed) if (!this.messages.has(id)) this.missedIDs.add(id);
+      // A concurrent refresh (a live event's fetchMessage, or the room's own syncInPlace) could render one of the missed
+      // messages while the catch-up was failing. Rendering it does not mark the room read (holdRead in app.js keeps the
+      // read at the window's end while catchingUp is set), so the message is still unseen and keeps its count here even
+      // though this.messages now holds it: the same draw the button's click would have produced, only earlier.
+      for (const id of missed) this.missedIDs.add(id);
       this.host.updateLatestLabel(); return;
     }
     this.catchingUp = false;
