@@ -3138,6 +3138,8 @@ path. It returns `{agent: <agent card>, joined: true}` for a new membership,
 emits the ordinary member-join event, and adds one system line to the room:
 `<coordinator slug> added <agent slug> to this task room.` An existing active
 membership returns the same card with `joined: false`, without another
+event or notice. An explicit join of a flow-automatic member turns it into
+ordinary membership while still returning `joined: false` without another
 event or notice. Joining does not wake the target; a later addressed message
 can wake it as usual. The tool cannot add anyone to a project home room or
 a private chat. A caller that is not an ACTIVE lead or
