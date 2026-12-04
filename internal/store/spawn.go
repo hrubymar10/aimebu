@@ -19,6 +19,37 @@ var ErrRoleOccupied = errors.New("role_occupied")
 var ErrSpawnLimit = errors.New("spawn_limit")
 var ErrIdleAgentExists = errors.New("idle_agent_exists")
 
+// SpawnLimitError says which project spawn limit refused a spawn: the max_live_agents cap (kind "max_live_agents", with the live count and the
+// cap) or the per-minute spawn rate (kind "spawn_rate", with the rate and how long until the oldest spawn inside the minute window leaves it).
+// The spawn routes answer it with 429 spawn_limit; the message names the setting the project owner can change instead of a bare "a limit was
+// hit", so a stuck team can tell a full machine from a burst rate.
+type SpawnLimitError struct {
+	Kind       string        // "max_live_agents" or "spawn_rate"
+	LiveAgents int           // max_live_agents: live agents counted when the spawn was refused
+	MaxLive    int           // max_live_agents: the cap
+	RatePerMin int           // spawn_rate: the per-minute rate
+	RetryAfter time.Duration // spawn_rate: until the oldest counted spawn leaves the minute window
+}
+
+func (e *SpawnLimitError) Error() string {
+	switch e.Kind {
+	case "max_live_agents":
+		return fmt.Sprintf("the project's max_live_agents cap is reached (%d live agent%s, cap %d); the project owner can raise it in the project settings", e.LiveAgents, spawnPlural(e.LiveAgents), e.MaxLive)
+	case "spawn_rate":
+		return fmt.Sprintf("the project's spawn rate is reached (%d agent%s per minute); wait about %s; the project owner can change spawn_rate_per_min in the project settings", e.RatePerMin, spawnPlural(e.RatePerMin), e.RetryAfter.Round(time.Second))
+	}
+	return "agent or spawn rate limit reached"
+}
+
+func spawnPlural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+func (e *SpawnLimitError) Unwrap() error { return ErrSpawnLimit }
+
 // UnknownRoleError is a spawn that names a role_key no live role has. It lists
 // the role keys that do exist, so the caller can correct itself; the spawn
 // routes answer it with 400 unknown_role.
@@ -343,15 +374,23 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 		return AgentCard{}, err
 	}
 	if !flowCoreRole(flowKey, in.RoleKey, leadRole, cardinality) && live >= maxLive {
-		return AgentCard{}, ErrSpawnLimit
+		return AgentCard{}, &SpawnLimitError{Kind: "max_live_agents", LiveAgents: live, MaxLive: maxLive}
 	}
 	var recent int
-	cutoff := time.Now().UTC().Add(-time.Minute).Format("2006-01-02T15:04:05.000000000Z")
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM event WHERE project_id=? AND kind='agent_created' AND created_at>=?`, projectID, cutoff).Scan(&recent); err != nil {
+	var oldest string
+	now := time.Now().UTC()
+	cutoff := now.Add(-time.Minute).Format(timestampLayout)
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*),COALESCE(MIN(created_at),'') FROM event WHERE project_id=? AND kind='agent_created' AND created_at>=?`, projectID, cutoff).Scan(&recent, &oldest); err != nil {
 		return AgentCard{}, err
 	}
 	if recent >= rate {
-		return AgentCard{}, ErrSpawnLimit
+		wait := time.Minute
+		if at, perr := time.Parse(timestampLayout, oldest); perr == nil {
+			if d := at.Add(time.Minute).Sub(now); d > 0 {
+				wait = d
+			}
+		}
+		return AgentCard{}, &SpawnLimitError{Kind: "spawn_rate", RatePerMin: rate, RetryAfter: wait}
 	}
 	var checkoutID string
 	err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM checkout WHERE project_id=? AND machine_id=? AND canonical_path=?`, projectID, in.MachineID, in.Path).Scan(&checkoutID)
@@ -1037,7 +1076,7 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 			return AgentCard{}, err
 		}
 		if !flowCoreRole(flowKey, roleKey, leadRole, roleCardinality) && live >= maxLive {
-			return AgentCard{}, ErrSpawnLimit
+			return AgentCard{}, &SpawnLimitError{Kind: "max_live_agents", LiveAgents: live, MaxLive: maxLive}
 		}
 		generation++
 		observed = "idle"

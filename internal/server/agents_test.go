@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -1299,4 +1301,114 @@ func TestSpawnCatalogIsOnlyForMachinesTheCallerCanSpawnOn(t *testing.T) {
 	if got := status(operatorCookie, operatorCSRF, f.machineID); got == 404 || got == 403 {
 		t.Fatalf("the host belongs to every project = %d", got)
 	}
+}
+
+// A spawn the project's limits refuse says which limit it hit, instead of a bare "a limit was reached": the max_live_agents cap names its
+// count and the cap, the spawn rate names the rate and the wait, and both name the setting the project owner can change (a team's fourth
+// refused spawn on 2026-12-04 read as a rate when the real cause was the cap).
+func TestSpawnRefusalsNameTheLimitTheyHit(t *testing.T) {
+	// Both subtests need the fixture machine connected and advertising the fake/test adapter the spawn requests.
+	connectMachine := func(t *testing.T, f *fixture) {
+		t.Helper()
+		f.srv.machineMu.Lock()
+		f.srv.machines[f.machineID] = &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{},
+			capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}}}
+		f.srv.machineMu.Unlock()
+	}
+	t.Run("rate", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.seed()
+		connectMachine(t, f)
+		if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+			_, err := tx.Exec(`UPDATE settings_project SET spawn_rate_per_min=1 WHERE project_id=?`, f.project.ID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		status, _, raw := f.spawnRequest(t, "rate-first", "worker")
+		if status != 201 {
+			t.Fatalf("first spawn %d %v", status, raw)
+		}
+		status, _, raw = f.spawnRequest(t, "rate-second", "worker")
+		if status != 429 || raw["error"] != "spawn_limit" {
+			t.Fatalf("second spawn %d %v", status, raw)
+		}
+		msg, _ := raw["message"].(string)
+		if !strings.Contains(msg, "spawn rate is reached (1 agent per minute)") || !strings.Contains(msg, "spawn_rate_per_min in the project settings") {
+			t.Fatalf("rate refusal %q", msg)
+		}
+		wait := regexp.MustCompile(`wait about (\S+);`).FindStringSubmatch(msg)
+		if wait == nil {
+			t.Fatalf("rate refusal says no wait: %q", msg)
+		}
+		duration, err := time.ParseDuration(wait[1])
+		if err != nil || duration <= 0 || duration > time.Minute {
+			t.Fatalf("wait %q is not inside the minute window: %v", wait[1], err)
+		}
+	})
+	t.Run("cap", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.seed()
+		connectMachine(t, f)
+		if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+			_, err := tx.Exec(`UPDATE settings_project SET max_live_agents=1 WHERE project_id=?`, f.project.ID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		status, _, raw := f.spawnRequest(t, "cap-first", "worker")
+		if status != 201 {
+			t.Fatalf("first spawn %d %v", status, raw)
+		}
+		status, _, raw = f.spawnRequest(t, "cap-second", "reviewer")
+		if status != 429 || raw["error"] != "spawn_limit" {
+			t.Fatalf("second spawn %d %v", status, raw)
+		}
+		msg, _ := raw["message"].(string)
+		if !strings.Contains(msg, "max_live_agents cap is reached (1 live agent, cap 1)") || !strings.Contains(msg, "the project owner can raise it in the project settings") {
+			t.Fatalf("cap refusal %q", msg)
+		}
+		if strings.Contains(msg, "spawn rate") {
+			t.Fatalf("a cap refusal must not read as a rate: %q", msg)
+		}
+	})
+	t.Run("lead-route", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.seed()
+		connectMachine(t, f)
+		// The agent-key lead route shares the spawn path and the error mapping; the per-minute rate (unlike the cap, which a core lead role
+		// is exempt from) applies to every spawn. The rate is 2 because creating the tool lead itself records an agent_created event
+		// (execution.go): that is count 1, the first spawn is count 2, and the second spawn is refused.
+		if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+			_, err := tx.Exec(`UPDATE settings_project SET spawn_rate_per_min=2 WHERE project_id=?`, f.project.ID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, key := f.createToolAgent(t, "role_leader_default")
+		body := map[string]string{"room_id": f.room.ID, "role_key": "worker", "tool": "fake", "variant": "test", "model": "test"}
+		first := f.toolPost(t, "/api/agent/agents", key, "lead-rate-first", body)
+		firstRaw, _ := io.ReadAll(first.Body)
+		first.Body.Close()
+		if first.StatusCode != http.StatusCreated {
+			t.Fatalf("lead route first spawn %d %s", first.StatusCode, firstRaw)
+		}
+		// A different role for the second spawn: an idle agent with the same role in the room answers 409 idle_agent_exists before the
+		// limits are consulted, and this refusal is about the rate.
+		body["role_key"] = "reviewer"
+		second := f.toolPost(t, "/api/agent/agents", key, "lead-rate-second", body)
+		defer second.Body.Close()
+		var raw map[string]any
+		_ = json.NewDecoder(second.Body).Decode(&raw)
+		if second.StatusCode != http.StatusTooManyRequests || raw["error"] != "spawn_limit" {
+			t.Fatalf("lead route second spawn %d %v", second.StatusCode, raw)
+		}
+		msg, _ := raw["message"].(string)
+		if !strings.Contains(msg, "spawn rate is reached (2 agents per minute)") || !strings.Contains(msg, "spawn_rate_per_min in the project settings") {
+			t.Fatalf("lead route rate refusal %q", msg)
+		}
+	})
 }

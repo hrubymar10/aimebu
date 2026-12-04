@@ -1546,7 +1546,12 @@ func spawnError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrIdleAgentExists):
 		apiError(w, 409, "idle_agent_exists", err.Error())
 	case errors.Is(err, store.ErrSpawnLimit):
-		apiError(w, 429, "spawn_limit", "agent or spawn rate limit reached")
+		var limit *store.SpawnLimitError
+		if errors.As(err, &limit) {
+			apiError(w, 429, "spawn_limit", limit.Error())
+		} else {
+			apiError(w, 429, "spawn_limit", "agent or spawn rate limit reached")
+		}
 	case errors.Is(err, store.ErrSlugTaken):
 		var inUse *store.NameInUseError
 		if errors.As(err, &inUse) {
