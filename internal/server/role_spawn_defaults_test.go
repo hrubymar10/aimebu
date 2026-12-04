@@ -312,8 +312,21 @@ func TestSpawnUsesRoleDefaultAndReplaysSameChoice(t *testing.T) {
 	f.srv.machineMu.Lock()
 	f.srv.machines[f.machineID] = machine
 	f.srv.machineMu.Unlock()
+	// A machine that exists and has a folder for the project, but no harness for the default: the request names it, so the default's machine
+	// does not replace it. (A machine that does not exist is 404 machine_not_found, before any default is looked at.)
+	var other store.Machine
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		if other, err = tx.CreateMachine(store.Machine{Name: "other-box", KeyHash: "key-other", Approved: true}); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,?,?)`, f.project.ID, other.ID, "/srv/other")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	wrongMachine, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/rooms/"+f.room.ID+"/agents",
-		strings.NewReader(`{"role_key":"worker","machine_id":"mch_other"}`))
+		strings.NewReader(`{"role_key":"worker","machine_id":"`+other.ID+`"}`))
 	wrongMachine.Header.Set("Content-Type", "application/json")
 	wrongMachine.Header.Set("X-CSRF-Token", f.csrf)
 	wrongMachine.Header.Set("Idempotency-Key", "role-default-wrong-machine")

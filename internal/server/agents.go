@@ -988,6 +988,9 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		spawnErrorFor(w, err, actorKind)
 		return
 	}
+	if !s.resolveSpawnMachine(w, r.Context(), room.ProjectID, &req.MachineID) {
+		return
+	}
 	// The cursor is checked in the successful spawn transaction. Slow checkout
 	// preparation does not serialize spawns in unrelated rooms or projects.
 	selection, defaultAvailable, err := s.nextRoleSpawnDefault(r.Context(), room.ProjectID, req.RoleKey, req.MachineID)
@@ -2190,4 +2193,75 @@ func (s *Server) agentWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	own.State = result.State
 	writeJSON(w, 200, map[string]any{"agent_id": id, "name": own.Name, "path": own.Path, "branch": own.Branch, "state": result.State, "reason": result.Reason})
+}
+
+// spawnMachineView is one machine of the list a lead gets and a refused machine reference is answered with.
+type spawnMachineView struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Host bool   `json:"host,omitempty"`
+}
+
+func (s *Server) spawnMachineViews(ctx context.Context, projectID string) ([]spawnMachineView, error) {
+	machines, err := s.Store.SpawnMachines(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]spawnMachineView, 0, len(machines))
+	for _, m := range machines {
+		out = append(out, spawnMachineView{ID: m.ID, Name: m.Name, Host: m.Host})
+	}
+	return out, nil
+}
+
+func spawnMachineList(machines []spawnMachineView) string {
+	if len(machines) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(machines))
+	for i, m := range machines {
+		parts[i] = m.ID + " (" + m.Name + ")"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// resolveSpawnMachine turns a machine reference of a spawn into a machine id. An id the project may spawn on stays as it is; a name that
+// matches one machine of the project's spawn list (case-insensitively, whole) becomes that machine's id, because the name is what the
+// machines page and a lead's list show and an id is a thing to copy; a name two machines share is 400 ambiguous_machine. A reference that
+// names no machine at all answers 404 machine_not_found with the machines the project may spawn on. A machine that exists but is refused
+// by the spawn rules (disabled, outside its project scope) keeps the later, more specific refusal. It reports whether the spawn goes on.
+func (s *Server) resolveSpawnMachine(w http.ResponseWriter, ctx context.Context, projectID string, ref *string) bool {
+	if *ref == "" {
+		return true
+	}
+	machines, err := s.spawnMachineViews(ctx, projectID)
+	if err != nil {
+		fail(w, err)
+		return false
+	}
+	var named []spawnMachineView
+	for _, m := range machines {
+		if m.ID == *ref {
+			return true
+		}
+		if strings.EqualFold(m.Name, *ref) {
+			named = append(named, m)
+		}
+	}
+	switch len(named) {
+	case 1:
+		*ref = named[0].ID
+		return true
+	case 0:
+		if _, err := s.Store.MachineByID(ctx, *ref); err == nil {
+			return true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			fail(w, err)
+			return false
+		}
+		apiError(w, 404, "machine_not_found", "machine '"+*ref+"' not found; machines: "+spawnMachineList(machines))
+	default:
+		apiError(w, 400, "ambiguous_machine", "machine '"+*ref+"' names more than one machine; use the id: "+spawnMachineList(named))
+	}
+	return false
 }

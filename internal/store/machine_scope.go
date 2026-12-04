@@ -131,3 +131,37 @@ func (s *Store) SetMachineScope(ctx context.Context, machineID, mode string, all
 		return err
 	})
 }
+
+// SpawnMachine is one machine an agent may be started on for a project.
+type SpawnMachine struct {
+	ID   string
+	Name string
+	Host bool
+}
+
+// SpawnMachines lists the machines a spawn in the project can name: approved, not revoked, not disabled, admitted by the machine's project
+// scope (the checkMachineProject rule), and the host or a machine the project has a folder on. It is what a refused machine reference is
+// answered with, and what a lead lists, so it never names a machine the spawn rules would turn away for the project. The host comes first.
+func (s *Store) SpawnMachines(ctx context.Context, projectID string) ([]SpawnMachine, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT m.id,m.name,m.is_host FROM machine m JOIN project p ON p.id=?
+		WHERE m.approved=1 AND m.revoked_at IS NULL AND m.disabled=0
+		AND (m.scope_mode<>'listed' OR EXISTS (SELECT 1 FROM machine_project_scope s WHERE s.machine_id=m.id AND s.project_id=p.id))
+		AND (m.is_host=1 OR EXISTS (SELECT 1 FROM project_machine_folder f WHERE f.project_id=p.id AND f.machine_id=m.id AND f.folder<>''))
+		ORDER BY m.is_host DESC,m.name,m.id`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SpawnMachine{}
+	for rows.Next() {
+		var m SpawnMachine
+		if err := rows.Scan(&m.ID, &m.Name, &m.Host); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}

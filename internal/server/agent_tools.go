@@ -120,6 +120,15 @@ func (s *Server) agentToolAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		out["other_leaders"] = others
 	}
+	// Whoever may spawn also sees where: the machines a spawn in this project can name.
+	if (caller.IsLead || caller.CanManage) && caller.Desired == "active" {
+		machines, err := s.spawnMachineViews(r.Context(), caller.ProjectID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		out["machines"] = machines
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -357,6 +366,10 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+	}
+	// A machine given by name becomes its id here, before the model is resolved on it; a keyed replay is answered from the stored result.
+	if !keyKnown && !s.resolveSpawnMachine(w, r.Context(), room.ProjectID, &req.MachineID) {
+		return
 	}
 	// Resolve before the pool and approval checks: both compare the stored slug.
 	if req.Model != "" && req.Tool != "" && (req.Variant != "" || req.LauncherID != "") && req.Tool != "fake" {
