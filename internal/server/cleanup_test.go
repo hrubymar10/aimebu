@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -719,5 +722,96 @@ func TestImportedAttachmentsAreJudgedFromTheirArrivalNotTheirAge(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("the file remains: %v", err)
+	}
+}
+
+// The supervisor-instance prune is a live-data change: a dry run plans without deleting, the run deletes and logs what it removed, and an
+// instance that gains a reference between the preview and the run keeps its row (the run replans, so it is not a candidate any more). The
+// in-request recheck that refuses a referenced delete (the "kept" entry) cannot be hit from outside one cleanup request; its false return is
+// what the store test TestPruneGoneInstancesKeepsRecentAndReferenced proves.
+func TestCleanupPrunesGoneSupervisorInstancesAndLogsThem(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if err := f.db.Tx(ctx, func(tx *store.Tx) error {
+			_, err := tx.Exec(query, args...)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, journal := range []string{"gone-f", "gone-a", "gone-b", "gone-c", "gone-d", "gone-e"} {
+		seen := fmt.Sprintf("2025-12-%02dT00:00:00.000000000Z", 25+i)
+		exec(`INSERT INTO supervisor_instance(machine_id,journal_id,state,first_seen_at,last_seen_at,gone_at)
+			VALUES (?,?,'gone',?,?,?)`, f.machineID, journal, seen, seen, seen)
+	}
+	// gone-a is beyond the newest three but named by the machine's journal: it is never a candidate.
+	exec(`UPDATE machine SET journal_id='gone-a' WHERE id=?`, f.machineID)
+	instances := func() []store.SupervisorInstance {
+		t.Helper()
+		items, err := f.db.SupervisorInstances(ctx, f.machineID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items
+	}
+	instanceJournals := func() []string {
+		t.Helper()
+		var out []string
+		for _, item := range instances() {
+			out = append(out, item.JournalID)
+		}
+		return out
+	}
+	supervisorEntries := func(plan cleanupPlan) []store.CleanupEntry {
+		t.Helper()
+		var out []store.CleanupEntry
+		for _, item := range plan.Items {
+			if item.Category == "supervisor_instance" {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	// The newest three (gone-c, gone-d, gone-e) stay; the dry run plans the two unreferenced older ones and deletes nothing.
+	dry := f.cleanup(true)
+	entries := supervisorEntries(dry)
+	if len(entries) != 2 || entries[0].Target != f.machineID+" / gone-f" || entries[1].Target != f.machineID+" / gone-b" ||
+		entries[0].Action != "would_remove" || entries[1].Action != "would_remove" {
+		t.Fatalf("dry run plan %+v", entries)
+	}
+	if got := instanceJournals(); len(got) != 6 {
+		t.Fatalf("a dry run removed rows: %v", got)
+	}
+	if logged, err := f.db.CleanupLog(ctx, 100); err != nil || len(logged) != 0 {
+		t.Fatalf("a dry run wrote %d cleanup log rows (%v)", len(logged), err)
+	}
+	// A reference gained between the preview and the run keeps the row: gone-f was planned in the dry run, and once the machine's journal
+	// names it the run replans it out (gone-a, unreferenced again, takes its place).
+	exec(`UPDATE machine SET journal_id='gone-f' WHERE id=?`, f.machineID)
+	run := f.cleanup(false)
+	entries = supervisorEntries(run)
+	if len(entries) != 2 || entries[0].Target != f.machineID+" / gone-a" || entries[1].Target != f.machineID+" / gone-b" ||
+		entries[0].Action != "removed" || entries[1].Action != "removed" {
+		t.Fatalf("run plan %+v", entries)
+	}
+	journals := instanceJournals()
+	if len(journals) != 4 || slices.Contains(journals, "gone-a") || slices.Contains(journals, "gone-b") || !slices.Contains(journals, "gone-f") {
+		t.Fatalf("the run left %v, want 4 (gone-a and gone-b gone, gone-f kept)", journals)
+	}
+	owner, err := f.db.UserByLogin(ctx, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged, err := f.db.CleanupLog(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logged) != 2 || logged[0].Category != "supervisor_instance" || logged[1].Category != "supervisor_instance" ||
+		logged[0].Target != f.machineID+" / gone-b" || logged[1].Target != f.machineID+" / gone-a" ||
+		logged[0].Action != "removed" || logged[1].Action != "removed" || logged[0].Actor != owner.ID {
+		t.Fatalf("cleanup log rows %+v, want two removed rows naming the caller %q", logged, owner.ID)
 	}
 }

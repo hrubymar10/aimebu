@@ -163,6 +163,53 @@ func TestPruneGoneInstancesKeepsRecentAndReferenced(t *testing.T) {
 	}
 }
 
+// The prune is a live-data change, so an all-table snapshot around it proves it deletes supervisor_instance rows and nothing else, the way
+// the report-room migration test counts every table (reportMigrationTableCounts).
+func TestPruneSupervisorInstanceTouchesOnlyItsOwnTable(t *testing.T) {
+	t.Parallel()
+	x := newInstanceFixture(t)
+	ctx := context.Background()
+	for i := 0; i < 6; i++ {
+		journal := "stale-" + strconv.Itoa(i)
+		seen := "2026-01-0" + strconv.Itoa(i+1) + "T00:00:00.000000000Z"
+		if _, err := x.s.db.Exec(`INSERT INTO supervisor_instance(machine_id,journal_id,state,first_seen_at,last_seen_at,gone_at)
+			VALUES ('mch_test',?,'gone',?,?,?)`, journal, seen, seen, seen); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// stale-0 is older than the newest three but still named by settled work: the prune must leave it.
+	if _, err := x.s.db.Exec(`INSERT INTO command_job(id,agent_id,generation,machine_id,journal_id,project_id,room_id,cmd,cwd,timeout_seconds,state,created_at)
+		VALUES ('job_kept',?,0,'mch_test','stale-0',?,?,'true','/tmp',60,'done',?)`, x.oldAgent.ID, x.f.project.ID, x.f.room.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	before := reportMigrationTableCounts(t, x.s.db)
+	candidates, err := x.s.PrunableSupervisorInstances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 2 || candidates[0].JournalID != "stale-1" || candidates[1].JournalID != "stale-2" {
+		t.Fatalf("candidates=%+v", candidates)
+	}
+	for _, item := range candidates {
+		if removed, err := x.s.PruneSupervisorInstance(ctx, item.MachineID, item.JournalID); err != nil || !removed {
+			t.Fatalf("prune %s: %v %v", item.JournalID, removed, err)
+		}
+	}
+	after := reportMigrationTableCounts(t, x.s.db)
+	if len(after) != len(before) {
+		t.Fatalf("the prune changed the table set: %d tables before, %d after", len(before), len(after))
+	}
+	for table, count := range before {
+		want := count
+		if table == "supervisor_instance" {
+			want = count - 2
+		}
+		if after[table] != want {
+			t.Fatalf("table %s: %d rows before, %d after, want %d", table, count, after[table], want)
+		}
+	}
+}
+
 func TestAdmitAndCommandRecordTheOwningInstance(t *testing.T) {
 	t.Parallel()
 	x := newInstanceFixture(t)
