@@ -771,7 +771,11 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 				if len(body) > 1<<20 {
 					return toolResult("tool response exceeds 1 MB", true)
 				}
-				lastMaintenance = "HTTP 503: " + string(body)
+				if len(body) == 0 {
+					lastMaintenance = "HTTP 503"
+				} else {
+					lastMaintenance = "HTTP 503: " + string(body)
+				}
 			} else {
 				if err != nil && retryableConnectionError(err) {
 					lastConnErr = err.Error()
@@ -1013,7 +1017,7 @@ func restartingCallResult(ctx context.Context, windowErr error, maintenance, con
 // instead of running the call again, and a key whose first attempt never
 // reached the server was never stored. An unkeyed or revisioned write may
 // have landed, so the agent checks before repeating it.
-func restartingResult(detail string, started, keyed bool) any {
+func restartingResult(detail string, unstarted, keyed bool) any {
 	text := "The aimebu server is restarting or unavailable"
 	if detail != "" {
 		text += " (" + detail + ")"
@@ -1022,10 +1026,10 @@ func restartingResult(detail string, started, keyed bool) any {
 	retry := " Wait about a minute, check whether the call took effect, and repeat it only if it did not."
 	if keyed {
 		retry = " Wait about a minute and retry the same call with the same request_key: the server answers a repeated request_key with the first attempt's result instead of running the call again."
-	} else if started {
+	} else if unstarted {
 		retry = " Wait about a minute and try the same call again."
 	}
-	if started {
+	if unstarted {
 		state = " Nothing was started by this call."
 	}
 	return toolResult(text+"."+state+retry, true)

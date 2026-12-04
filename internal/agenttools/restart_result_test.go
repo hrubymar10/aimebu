@@ -1,6 +1,7 @@
 package agenttools
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -96,6 +97,59 @@ func TestBridgeReportsTheRestartingServer(t *testing.T) {
 		}
 		if !strings.Contains(text, "Nothing was started by this call") || !strings.Contains(text, "try the same call again") {
 			t.Fatalf("refused dial is provably unstarted: %q", text)
+		}
+	})
+	t.Run("maintenance 503 with an empty body", func(t *testing.T) {
+		text, failed := call(t, "run_command", `{"cmd":"true","request_key":"stable"}`, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		if !failed {
+			t.Fatal("not an error result")
+		}
+		if !strings.Contains(text, "(HTTP 503)") {
+			t.Fatalf("empty maintenance body invented content: %q", text)
+		}
+		if strings.Contains(text, "HTTP 503: )") {
+			t.Fatalf("empty maintenance body left a dangling colon: %q", text)
+		}
+	})
+	t.Run("caller context cancelled during the maintenance wait keeps the server answer", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"maintenance"}`))
+		}))
+		defer server.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(10*time.Millisecond, cancel)
+		result := (Server{URL: server.URL, Key: "aak_test", retryWindow: 10 * time.Second}).call(ctx, "run_command", json.RawMessage(`{"cmd":"true","request_key":"stable"}`)).(map[string]any)
+		text := result["content"].([]map[string]string)[0]["text"]
+		if result["isError"] != true {
+			t.Fatal("not an error result")
+		}
+		if !strings.Contains(text, `HTTP 503: {"error":"maintenance"}`) {
+			t.Fatalf("the last server answer was lost: %q", text)
+		}
+		if strings.Contains(text, "restarting or unavailable") {
+			t.Fatalf("the caller's own cancellation was mislabelled a restart: %q", text)
+		}
+	})
+	t.Run("caller context cancelled during a connection wait keeps the cancellation", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		server.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(10*time.Millisecond, cancel)
+		result := (Server{URL: server.URL, Key: "aak_test", retryWindow: 10 * time.Second}).call(ctx, "list_rooms", nil).(map[string]any)
+		text := result["content"].([]map[string]string)[0]["text"]
+		if result["isError"] != true {
+			t.Fatal("not an error result")
+		}
+		if !strings.Contains(text, "context canceled") {
+			t.Fatalf("the caller's own cancellation was lost: %q", text)
+		}
+		if strings.Contains(text, "restarting or unavailable") {
+			t.Fatalf("the caller's own cancellation was mislabelled a restart: %q", text)
 		}
 	})
 }
