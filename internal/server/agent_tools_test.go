@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1191,6 +1193,48 @@ func TestPausedRunningAgentCanFinishToolWrites(t *testing.T) {
 	}
 	if status, body := memory("stopped"); status != http.StatusForbidden {
 		t.Fatalf("stopped memory status=%d body=%s", status, body)
+	}
+}
+
+func TestAgentToolKeySourceLogsOnlyOnSourceChange(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	agent, key := f.createToolAgent(t, "role_worker_default")
+
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+
+	handler := f.srv.requireAgentTool(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct{ remote, credential string }{
+		{"198.51.100.10:3000", key},
+		{"198.51.100.10:3001", key},
+		{"203.0.113.20:3002", key},
+		{"192.0.2.30:3003", "aak_" + strings.Repeat("x", 43)},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/agent/rooms", nil)
+		req.RemoteAddr = tc.remote
+		req.Header.Set("Authorization", "Bearer "+tc.credential)
+		req.Header.Set("X-Forwarded-For", "192.0.2.99")
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		want := http.StatusNoContent
+		if tc.credential != key {
+			want = http.StatusUnauthorized
+		}
+		if resp.Code != want {
+			t.Fatalf("remote %s status=%d, want %d", tc.remote, resp.Code, want)
+		}
+	}
+	logs := output.String()
+	if strings.Count(logs, "agent toolbox key source:") != 2 ||
+		!strings.Contains(logs, "agent="+agent.ID+" source=198.51.100.10") ||
+		!strings.Contains(logs, "agent="+agent.ID+" source=203.0.113.20") ||
+		strings.Contains(logs, key) || strings.Contains(logs, "192.0.2.99") || strings.Contains(logs, "192.0.2.30") {
+		t.Fatalf("unexpected source log: %q", logs)
 	}
 }
 

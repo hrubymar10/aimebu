@@ -141,6 +141,10 @@ Machine and agent keys are
 revocation invalidates them. Revoking a machine also stops its agents and
 invalidates their keys at once, and a toolbox key is refused when its
 machine is revoked or unapproved or its project is archived.
+For a valid agent toolbox key, aimebu-server logs the agent ID and network
+source address on first use and when that address changes. It never logs the
+key. The last source is held only in server memory and resets on restart;
+this observation does not bind the bearer key to a machine.
 
 `POST /api/login` accepts JSON `login` and `password` and returns
 `user_id`, `csrf_token`, and `expires_at` (plus `first_run`, `owner` and `admin`, and `host_home` for the owner and admins; see api.md) while setting the session cookie.

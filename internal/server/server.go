@@ -180,8 +180,10 @@ type Server struct {
 	machineMu              sync.Mutex
 	kaScopeMu              sync.Mutex                     // guards kaScope
 	kaScope                map[string]keepAliveScopeLease // agents with a cache keep-alive ping running: their toolbox is refused (see keep_alive_scope.go)
-	warmSeenMu             sync.Mutex                     // guards warmSeen
-	warmSeen               map[string]warmSeenEntry       // each machine's last count of warm processes, kept after it disconnects (see hostMayHaveWarm)
+	agentKeySourceMu       sync.Mutex
+	agentKeySources        map[string]string        // last network source for each agent key, held only for this server process
+	warmSeenMu             sync.Mutex               // guards warmSeen
+	warmSeen               map[string]warmSeenEntry // each machine's last count of warm processes, kept after it disconnects (see hostMayHaveWarm)
 	warmByInstance         map[string]map[string]warmSeenEntry
 	saveWarmSeen           func(ctx context.Context, key, value string) error // tests replace the write of a machine's last warm report
 	kaSwitchMu             sync.Mutex                                         // guards kaSwitching

@@ -75,7 +75,8 @@ func prefixesContain(prefixes []netip.Prefix, address netip.Addr) bool {
 	return false
 }
 
-// clientIP identifies a caller for login, invite and pairing throttling only.
+// clientIP identifies a caller for login, invite and pairing throttling and
+// agent toolbox key source logging.
 // It is the direct peer address unless that peer is a trusted proxy
 // (AIMEBU_TRUSTED_PROXIES); then it is the right-most X-Forwarded-For entry
 // that is not itself a trusted proxy. Entries left of it are client-supplied

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -54,6 +55,7 @@ func (s *Server) requireAgentToolScope(next http.Handler, refuseScoped bool) htt
 			apiError(w, http.StatusUnauthorized, "unauthorized", "invalid agent credential")
 			return
 		}
+		s.noteAgentKeySource(caller.ID, s.clientIP(r))
 		if caller.Desired == "stopped" {
 			apiError(w, http.StatusForbidden, "forbidden", "stopped agent cannot use toolbox")
 			return
@@ -69,6 +71,19 @@ func (s *Server) requireAgentToolScope(next http.Handler, refuseScoped bool) htt
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), agentToolContextKey{}, caller)))
 	})
+}
+
+func (s *Server) noteAgentKeySource(agentID, source string) {
+	s.agentKeySourceMu.Lock()
+	defer s.agentKeySourceMu.Unlock()
+	if s.agentKeySources == nil {
+		s.agentKeySources = make(map[string]string)
+	}
+	if previous, seen := s.agentKeySources[agentID]; seen && previous == source {
+		return
+	}
+	s.agentKeySources[agentID] = source
+	log.Printf("agent toolbox key source: agent=%s source=%s", agentID, source)
 }
 
 // recordToolRoomReads notes, before a toolbox read answers, the rooms whose content the answer carries, against the caller's current turn:
