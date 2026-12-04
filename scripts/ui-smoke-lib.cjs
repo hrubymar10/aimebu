@@ -12,6 +12,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { QuotaMock } = require('./quota-mock.cjs');
 const { LimitGuardMock } = require('./limit-guard-mock.cjs');
 const { chromiumPath } = require('./chromium-path.cjs');
+const { traceChats, chatsReport } = require('./chats-trace.cjs');
 const { freePort, startServer } = require('./server-start.cjs');
 let puppeteer;
 try { puppeteer = require('puppeteer-core'); } catch { puppeteer = require('/usr/local/lib/node_modules/puppeteer-core'); }
@@ -148,6 +149,7 @@ async function start() {
     browser.on('targetcreated', async target => { try { (await target.page())?.setDefaultTimeout(PAGE_DEFAULT_TIMEOUT_MS); } catch {} });
     const a = await browser.createBrowserContext(), b = await browser.createBrowserContext();
     const first = await a.newPage(), second = await b.newPage();
+    const chatsTraces = new Map([[first, traceChats(first)], [second, traceChats(second)]]); // what the server last answered for the chats list, for a domClick that times out
     // Room settings and the agent card move while their content loads, so a pointer click can land where the button was a
     // moment ago. These buttons are clicked through the DOM once they are shown and enabled.
     // Every click on a control that can re-layout under the pointer goes through domClick. The raw page.click calls that remain are on
@@ -177,7 +179,7 @@ async function start() {
           const node = document.querySelector(selector);
           let dms; try { const response = await fetch('/api/agent-dms'); dms = `${response.status} ${(await response.text()).slice(0, 1500)}`; } catch (fetchError) { dms = `fetch failed: ${fetchError}`; }
           return [`domClick timed out waiting for ${selector}`, `element: ${node ? `${node.tagName} hidden=${node.hidden} disabled=${!!node.disabled} boxes=${node.getClientRects().length} folded=${!!node.closest('.room-group.collapsed')}` : 'not in the DOM'}`, `/api/agent-dms: ${dms}`, `.direct-rooms: ${(document.querySelector('.direct-rooms')?.outerHTML ?? 'absent').slice(0, 4000)}`].join('\n');
-        }, selector).then(report => console.error(report), reason => console.error(`domClick timed out waiting for ${selector}; the page state could not be read: ${reason}`));
+        }, selector).then(async report => console.error(chatsTraces.has(page) ? `${report}\n${await chatsReport(chatsTraces.get(page), page)}` : report), async reason => console.error(`domClick timed out waiting for ${selector}; the page state could not be read: ${reason}${chatsTraces.has(page) ? `\n${await chatsReport(chatsTraces.get(page), page)}` : ''}`));
         throw error;
       }
       await page.$eval(selector, button => button.click());
