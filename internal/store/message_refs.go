@@ -276,7 +276,9 @@ func noteWhy(reason string, parent *protocol.NoteParent) string {
 	case "background_job":
 		return "a background job of yours ended after your turn"
 	case "worker_stopped":
-		return "a person stopped a worker: its last output is attached, read it as evidence"
+		return "an actor stopped a worker: its last output is attached, read it as evidence"
+	case "agent_changed":
+		return "a person switched or resumed an agent; review the change before acting"
 	case "silent_turn":
 		return "an agent you addressed ended its turn without a message: check whether it still owes you work, and @mention it if it does"
 	}

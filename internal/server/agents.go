@@ -1675,23 +1675,33 @@ func (s *Server) agentControl(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var updated store.AgentCard
+	beforeControl, err := s.Store.AgentCardByID(r.Context(), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	// The lock is taken here, after the request's own checks and just before the transaction, which is what authorizes the caller: one who
 	// may not start the agent holds it only for as long as that refusal takes.
 	if req.Desired == "active" {
 		release = sync.OnceFunc(s.lockOwnWorktree(r.Context(), id))
 	}
-	err := s.Store.Tx(r.Context(), func(tx *store.Tx) error {
+	err = s.Store.Tx(r.Context(), func(tx *store.Tx) error {
 		var err error
 		if req.StartFresh {
 			updated, err = tx.StartAgentFresh(id, userID(r), req.Rev)
 		} else {
 			updated, err = tx.SetAgentDesired(id, userID(r), req.Desired, req.Rev)
 			if err == nil && req.Desired == "stopped" {
-				// A person's stop hands the lead the end of what the worker was doing (nothing when there is nothing new).
-				err = tx.NoteLeadOfStop(id)
+				return tx.NoteLeadOfStopByPerson(id, userID(r))
 			}
 		}
-		return err
+		if err != nil || updated.Desired == beforeControl.Desired {
+			return err
+		}
+		if req.Desired == "active" {
+			return tx.NotePersonAgentChange(id, userID(r), "resumed", beforeControl.Desired, updated.Desired, beforeControl.RoomID)
+		}
+		return nil
 	})
 	release()
 	if err != nil {
@@ -1904,6 +1914,13 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 		card, err := tx.BeginAgentSwitchWithContinuity(id, userID(r), req.RoomID, req.Tool, req.Variant, req.Model, provider, targetID, path, launcherID, req.Rev)
 		if err != nil {
 			return "", err
+		}
+		if r.Context().Value(serverSwitchKey{}) == nil {
+			before := fmt.Sprintf("%s/%s/%s/%s", current.Tool, current.Variant, current.Provider, current.Model)
+			after := fmt.Sprintf("%s/%s/%s/%s", req.Tool, req.Variant, provider, req.Model)
+			if err := tx.NotePersonAgentChange(id, userID(r), "switched", before, after, req.RoomID); err != nil {
+				return "", err
+			}
 		}
 		first = card
 		encoded, err := json.Marshal(card)

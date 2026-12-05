@@ -1561,16 +1561,30 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   message (event `silent_turn` with the agent and turn; a later one is skipped
   while no message of the agent follows it), and the author's own silent
   answer to it never raises another, since that note is a system note.
+  **Person switch and resume notice:** a person's successful switch of an
+  agent's harness, variant or model, or resume, writes a system line in that
+  agent's room naming the person, the agent, and old and new values. The same
+  transaction notes each other active lead and, in the leader-dispatcher flow,
+  each active dispatcher (reason `agent_changed`) in an open room where that
+  recipient is seated: the agent's room when possible, else the recipient's
+  home or oldest open project room. The changed agent is never noted. A change
+  note waits one minute before dispatch; for one recipient and agent, changes
+  during that minute extend its message, leaving one wake for the burst.
   **Stop notice:** a stop by a person (the agent control route with
   `desired:stopped`, one agent) of a worker that is not a lead notes the
   project's other active lead (reason `worker_stopped`, a system message in the
   lead's room: the worker's room when the lead is seated there, else the home
   room) when the worker had a normal turn started after its last message; event
   `agent_stopped_to_lead` names the worker, its last turn, `lead_id` and
-  `message_id`. `stop_agent` by any agent, a machine's stop of all its agents and every
-  system stop (archive, room close, team-flow, scope control) give no note, and neither does a worker with no
-  fresh turn or a closed lead room. The system line of a `stop_agent` stop is
-  unchanged.
+  `message_id`. The line names the person who stopped the worker as
+  `A person (<login>)`; an agent-initiated stop that notes another agent uses
+  the stopping agent's name. In the leader-dispatcher flow the same stop also copies the
+  message and output note to the active dispatcher in an open room it is
+  seated in; event `agent_stopped_to_dispatcher` names `dispatcher_id` and
+  `message_id`. `stop_agent` by the lead itself, a machine's stop of all its agents
+  and every system stop (archive, room close, team-flow, scope control) give
+  no stop note to that lead, and neither does a worker with no fresh turn or a
+  closed lead room. The system line of a `stop_agent` stop is unchanged.
   **Idle-worker notice:** an agent spawned by another agent that is neither a
   lead nor a flow coordinator, whose latest settled normal turn ended with no
   handoff (the turn committed no message that carries an outcome or drew a
@@ -1596,7 +1610,7 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   When the agent's folder needs a boundary approval, `resume_agent` returns `status: "pending_approval"` with the approval id; `agent_resumed` is emitted only once the agent is activated.
   `resume_agent` does not cancel a closure that a person started; it returns 409 `room_closing_by_person` while the room is closing and after it has closed, until a person reopens it. A room whose row was removed answers 409 `room_removed`, and one whose worktree was removed answers 409 `room_worktree_removed`; both name the reason and say to spawn a new worker. `close_room`'s answer carries the grace: `closing` becomes `closed` when the 30-second grace period (`RoomCloseGrace`) ends with no running turn and no resumable worker — a room with nothing holding the close closes on the next sweep before that — and `resume_agent` can still cancel the closure or reopen the room afterwards; an idempotent replay of an answer stored before the grace was added carries neither field. A stale `lifecycle_rev` returns 409 `stale_rev` with the room's current `lifecycle_rev` in the body, so the caller can retry without listing rooms; `list_rooms` takes an optional `room_id` that narrows the answer to that one room (still only a room the caller is a member of; an unknown or foreign id answers an empty list), so one room's `lifecycle_rev` can be read without the whole list. A room that is the home room of an active lead or dispatcher of the project — or, with `cascade`, of a descendant room that would close in the same request — is refused with 409 `lead_home_room`, naming that agent: closing it would stop the agent, and a stopped lead or dispatcher cannot be resumed, so the room stays open; a worker's home room in a task room stays closable. A task room has no child rooms, so `cascade` closes only the room itself. Every one of these 409 messages names the reason and never points at an action the caller cannot take; where the caller can do something, it names that action.
   **Worker output on a notice:** a delivered `silent_turn`, `worker_recovery` or
-  `worker_stopped` note carries `worker_output` `{untrusted, agent_id, turn_id, text?,
+  `worker_stopped` note names the stopping person's login or the stopping agent and carries `worker_output` `{untrusted, agent_id, turn_id, text?,
   truncated?, withheld?}`: the end of that turn's conversation records (at most
   2 KiB, cut at a line, keys and tokens masked again), read from the worker's
   machine, never stored on the server and never posted to the room. The read
@@ -3154,8 +3168,9 @@ Computed in the message-insert transaction; every decision → note or
   are withdrawn. Running and admitted turns finish. `aimebu prune` archives
   the chats of every agent it stops the same way;
 - never: own messages, duplicates, routine system chatter, agents that are
-  revoked or have left the room. Role/control changes ride in the next
-  `deliver` context. The wake is judged at note creation, in the message's own
+  revoked or have left the room. An agent's own role/control changes ride in
+  the next `deliver` context; a person's changes use the coordinator notice
+  above. The wake is judged at note creation, in the message's own
   transaction: a **closing or closed room** creates no note at all — addressed
   or not — and every would-be recipient gets a `message_not_woken` event with
   reason `room_closing` or `room_closed` (the room can hand no turn out any

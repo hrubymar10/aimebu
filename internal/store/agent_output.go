@@ -140,8 +140,12 @@ func (tx *Tx) noteOutputSources(notes []protocol.DeliveryNote, reasons []string)
 			}
 			return err
 		}
+		otherKind := kind
+		if kind == workerStoppedEvent {
+			otherKind = workerStoppedDispatcherEvent
+		}
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT COALESCE(agent_id,''),COALESCE(turn_id,''),COALESCE(json_extract(payload_json,?),'') FROM event
-			WHERE seq>? AND seq<=? AND kind=? ORDER BY seq`, key, seq, seq+noticeOutputLookback, kind)
+			WHERE seq>? AND seq<=? AND kind IN (?,?) ORDER BY seq`, key, seq, seq+noticeOutputLookback, kind, otherKind)
 		if err != nil {
 			return err
 		}
@@ -189,8 +193,9 @@ func (s *Store) NoticeSourcesAfter(ctx context.Context, after int64) (notices []
 	if after <= 0 {
 		after = max(top-noticeScanLimit, 0)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,kind,COALESCE(agent_id,''),COALESCE(turn_id,''),COALESCE(json_extract(payload_json,'$.woken'),''),COALESCE(json_extract(payload_json,'$.lead_id'),'')
-		FROM event WHERE seq>? AND seq<=? AND kind IN (?,'recovery_handed_to_lead',?) ORDER BY seq`, after, top, silentTurnEvent, workerStoppedEvent)
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,kind,COALESCE(agent_id,''),COALESCE(turn_id,''),COALESCE(json_extract(payload_json,'$.woken'),''),
+		COALESCE(json_extract(payload_json,'$.lead_id'),json_extract(payload_json,'$.dispatcher_id'),'')
+		FROM event WHERE seq>? AND seq<=? AND kind IN (?,'recovery_handed_to_lead',?,?) ORDER BY seq`, after, top, silentTurnEvent, workerStoppedEvent, workerStoppedDispatcherEvent)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -208,7 +213,7 @@ func (s *Store) NoticeSourcesAfter(ctx context.Context, after int64) (notices []
 		switch kind {
 		case silentTurnEvent:
 			recipients = strings.Split(woken, ",")
-		case "recovery_handed_to_lead", workerStoppedEvent:
+		case "recovery_handed_to_lead", workerStoppedEvent, workerStoppedDispatcherEvent:
 			recipients = []string{leadID}
 		}
 		for _, recipient := range recipients {

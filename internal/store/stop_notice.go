@@ -8,24 +8,30 @@ import (
 
 // workerStoppedEvent is the event kind that records a stop notice handed to a lead; the notice's output source and the prefetch read it.
 const workerStoppedEvent = "agent_stopped_to_lead"
+const workerStoppedDispatcherEvent = "agent_stopped_to_dispatcher"
 
-// NoteLeadOfStop tells the project's active lead that a person stopped a worker, with the end of what the worker was last doing: a note
-// (reason worker_stopped) that the server gives the worker's last output tail, like a recovery's, under the same room-read rule. It is for a
-// person's stop only (the agent tools' stop_agent and every system stop give none), and it is skipped when there is nothing new to hand over:
+// NoteLeadOfStop tells the project's active lead that a worker was stopped, with the end of what the worker was last doing: a note
+// (reason worker_stopped) that the aimebu-server gives the worker's last output tail, like a recovery's, under the same room-read rule.
+// Agent-initiated stops use NoteLeadOfStopUnlessActor. The notice is skipped when there is nothing new to hand over:
 // the worker is a lead, there is no other active lead, the worker has had no turn since its last message, or the room the lead would be
 // told in is closed. The system line the stop already posts is untouched.
 func (tx *Tx) NoteLeadOfStop(workerID string) error {
-	return tx.noteLeadOfStop(workerID, "")
+	return tx.noteLeadOfStop(workerID, "", "")
+}
+
+// NoteLeadOfStopByPerson identifies the person who stopped the worker in the notice.
+func (tx *Tx) NoteLeadOfStopByPerson(workerID, userID string) error {
+	return tx.noteLeadOfStop(workerID, "person", userID)
 }
 
 // NoteLeadOfStopUnlessActor is NoteLeadOfStop for a stop an agent made: skipped when the actor is the lead the notice would go to, since
 // the lead stopping its own worker needs no note about it. Any other agent's stop of a worker (stop_agent, an abandon-and-stop recovery)
 // tells the lead, like a person's stop does.
 func (tx *Tx) NoteLeadOfStopUnlessActor(workerID, actorID string) error {
-	return tx.noteLeadOfStop(workerID, actorID)
+	return tx.noteLeadOfStop(workerID, "agent", actorID)
 }
 
-func (tx *Tx) noteLeadOfStop(workerID, actorID string) error {
+func (tx *Tx) noteLeadOfStop(workerID, actorKind, actorID string) error {
 	var projectID, slug string
 	var isLead bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,COALESCE(NULLIF(a.removed_slug,''),a.slug),r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, workerID).Scan(&projectID, &slug, &isLead); err != nil {
@@ -66,8 +72,21 @@ func (tx *Tx) noteLeadOfStop(workerID, actorID string) error {
 	if !open {
 		return nil
 	}
+	actor := "A person"
+	switch actorKind {
+	case "person":
+		var login string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT login FROM user WHERE id=?`, actorID).Scan(&login); err != nil {
+			return err
+		}
+		actor = fmt.Sprintf("A person (%s)", login)
+	case "agent":
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(NULLIF(removed_slug,''),slug) FROM agent WHERE id=?`, actorID).Scan(&actor); err != nil {
+			return err
+		}
+	}
 	message, err := tx.InsertMessage(Message{RoomID: leadRoom, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{},
-		Body: fmt.Sprintf("A person stopped %s (agent %s). Its last turn was %s in room %s. [Worker output](/api/rooms/%s/agents/%s/output).", slug, workerID, turnID, roomID, leadRoom, workerID)})
+		Body: fmt.Sprintf("%s stopped %s (agent %s). Its last turn was %s in room %s. [Worker output](/api/rooms/%s/agents/%s/output).", actor, slug, workerID, turnID, roomID, leadRoom, workerID)})
 	if err != nil {
 		return err
 	}
@@ -76,5 +95,48 @@ func (tx *Tx) noteLeadOfStop(workerID, actorID string) error {
 	}
 	_, err = tx.AppendEvent(Event{Kind: workerStoppedEvent, ProjectID: projectID, RoomID: roomID, AgentID: workerID, TurnID: turnID,
 		PayloadJSON: payloadJSON(map[string]string{"lead_id": leadID, "message_id": message.ID})})
+	if err != nil {
+		return err
+	}
+	var flowKey string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT team_flow_key FROM project WHERE id=?`, projectID).Scan(&flowKey); err != nil {
+		return err
+	}
+	if flowKey != "leader-dispatcher" {
+		return nil
+	}
+	var dispatcherID string
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
+		WHERE a.project_id=? AND a.id<>? AND r.role_key='dispatcher' AND a.desired='active'
+		AND a.recovery_block=0 AND a.revoked_at IS NULL ORDER BY a.created_at,a.id LIMIT 1`, projectID, workerID).Scan(&dispatcherID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if dispatcherID == actorID {
+		return nil
+	}
+	dispatcherRoom, err := tx.idleNoticeRoom(projectID, roomID, dispatcherID)
+	if err != nil || dispatcherRoom == "" {
+		return err
+	}
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, dispatcherRoom).Scan(&open); err != nil {
+		return err
+	}
+	if !open {
+		return nil
+	}
+	copy, err := tx.InsertMessage(Message{RoomID: dispatcherRoom, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{},
+		Body: fmt.Sprintf("%s stopped %s (agent %s). Its last turn was %s in room %s. [Worker output](/api/rooms/%s/agents/%s/output).", actor, slug, workerID, turnID, roomID, dispatcherRoom, workerID)})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.InsertNote(Note{AgentID: dispatcherID, MessageID: copy.ID, RoomID: dispatcherRoom, WakeReason: "worker_stopped"}); err != nil {
+		return err
+	}
+	_, err = tx.AppendEvent(Event{Kind: workerStoppedDispatcherEvent, ProjectID: projectID, RoomID: roomID, AgentID: workerID, TurnID: turnID,
+		PayloadJSON: payloadJSON(map[string]string{"dispatcher_id": dispatcherID, "message_id": copy.ID})})
 	return err
 }

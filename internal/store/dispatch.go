@@ -351,11 +351,13 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		} else if err != nil {
 			return err
 		}
+		changeReady := time.Now().UTC().Add(-time.Minute).Format(timestampLayout)
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT n.room_id,MIN(n.created_at) FROM note n
 			JOIN room rm ON rm.id=n.room_id JOIN project p ON p.id=?
 			JOIN room_member mb ON mb.room_id=rm.id AND mb.member_kind='agent' AND mb.member_id=n.agent_id AND mb.left_at IS NULL
 			WHERE n.agent_id=? AND n.state='queued' AND rm.lifecycle='open' AND rm.gate='open' AND p.gate='open'
-			AND rm.project_id IN (?,?) GROUP BY n.room_id ORDER BY MIN(n.created_at),n.room_id`, projectID, agentID, projectID, AgentDMProjectID)
+			AND (n.wake_reason!='agent_changed' OR n.created_at<=?)
+			AND rm.project_id IN (?,?) GROUP BY n.room_id ORDER BY MIN(n.created_at),n.room_id`, projectID, agentID, changeReady, projectID, AgentDMProjectID)
 		if err != nil {
 			return err
 		}
@@ -403,7 +405,8 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			EXISTS(SELECT 1 FROM provider_limit_retry retry WHERE retry.note_id=n.id AND retry.caution=1),n.wake_reason,m.created_at,
 			COALESCE((SELECT r.kind FROM room r WHERE r.id=m.room_id),''),COALESCE(m.outcome,'')
 			FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.room_id=? AND n.state='queued'
-			ORDER BY m.seq LIMIT 20`, agentID, roomID)
+			AND (n.wake_reason!='agent_changed' OR n.created_at<=?)
+			ORDER BY m.seq LIMIT 20`, agentID, roomID, changeReady)
 		if err != nil {
 			return err
 		}
@@ -935,11 +938,12 @@ func (s *Store) QueuedAgentIDs(ctx context.Context) ([]string, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
+	changeReady := time.Now().UTC().Add(-time.Minute).Format(timestampLayout)
 	rows, err := s.db.QueryContext(ctx, `SELECT agent_id FROM (
-		SELECT agent_id,MIN(created_at) AS queued_at FROM note WHERE state='queued' GROUP BY agent_id
+		SELECT agent_id,MIN(created_at) AS queued_at FROM note WHERE state='queued' AND (wake_reason!='agent_changed' OR created_at<=?) GROUP BY agent_id
 		UNION ALL SELECT t.agent_id,COALESCE(t.started_at,'9999-12-31T23:59:59Z') FROM turn t WHERE t.exec='pending' AND (t.mode IN ('correction','diagnostic') OR t.parent_turn_id IS NOT NULL OR EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id))
 		AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind='turn_dispatch_requested'))
-		GROUP BY agent_id ORDER BY MIN(queued_at),agent_id`)
+		GROUP BY agent_id ORDER BY MIN(queued_at),agent_id`, changeReady)
 	if err != nil {
 		return nil, err
 	}

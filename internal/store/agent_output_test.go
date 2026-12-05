@@ -218,7 +218,7 @@ func personStop(t *testing.T, s *Store, workerID, owner string) {
 		if _, err := tx.SetAgentDesired(workerID, owner, "stopped", card.DesiredRev); err != nil {
 			return err
 		}
-		return tx.NoteLeadOfStop(workerID)
+		return tx.NoteLeadOfStopByPerson(workerID, owner)
 	}); err != nil {
 		t.Fatal(err)
 	}
