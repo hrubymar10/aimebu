@@ -25,7 +25,12 @@ struct aimebuApp: App {
                 Button("Settings…") { model.openSettings() }.keyboardShortcut(",", modifiers: .command)
                 Button("Server…") { model.showSettings = true }.keyboardShortcut(",", modifiers: [.command, .shift])
             }
-            CommandGroup(after: .appInfo) {
+            // The standard About panel shows CFBundleShortVersionString (the numeric core); the full release name is AimebuVersion.
+            CommandGroup(replacing: .appInfo) {
+                Button("About aimebu") {
+                    let version = UpdateChecker.currentVersion
+                    NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: version.hasPrefix("v") ? String(version.dropFirst()) : version])
+                }
                 Button("Check for Updates…") { UpdateChecker.shared.checkNow() }
             }
             // Cmd+W closes the page's open dialog (or the server sheet) first, and the window only when nothing was open.

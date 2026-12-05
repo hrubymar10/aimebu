@@ -8,6 +8,8 @@
 #      resetOffMain), never the synchronous ones. The preflight check's URLSession delegate runs on a background queue and may call answer.
 #   4. No bare .play() outside xcode/Shared/SoundPlayer.swift: AVAudioPlayer.play() waits for the audio device to start (an AudioQueue
 #      start), so SoundPlayer prepares and starts the playback on its own serial queue; its own player.play() is the one allowed site.
+#   5. The About menu item passes the full release name (UpdateChecker.currentVersion) as .applicationVersion, because the bundle's
+#      CFBundleShortVersionString carries only the numeric core (scripts/app-build.sh).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -42,6 +44,10 @@ hits="$(swift_grep '\.pins\.(answer|pin|reset|pinned)\(' xcode/aimebu)"
 plays="$(swift_grep '\.play[[:space:]]*\([[:space:]]*\)' xcode)"
 hits="$(printf '%s\n' "$plays" | grep -v '^xcode/Shared/SoundPlayer.swift:' || [ "$?" = 1 ])"
 [ -z "$hits" ] || report "a bare .play() outside xcode/Shared/SoundPlayer.swift (it waits for the audio device; play through SoundPlayer):" "$hits"
+
+about="$(swift_grep 'orderFrontStandardAboutPanel\(options:[^)]*\.applicationVersion' xcode/aimebu)"
+[ -n "$about" ] || report "the About menu item must call orderFrontStandardAboutPanel(options: [.applicationVersion: ...]) with the full release name:" "(no such call under xcode/aimebu)"
+grep -q 'UpdateChecker.currentVersion' xcode/aimebu/aimebuApp.swift || report "the About panel must take its version from UpdateChecker.currentVersion:" "xcode/aimebu/aimebuApp.swift"
 
 [ "$fail" = 0 ] || exit 1
 echo "test-app-source: ok"

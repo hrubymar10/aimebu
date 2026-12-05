@@ -108,6 +108,12 @@ if [ -n "$requested" ]; then
 fi
 [ -d "$source_dir/xcode/aimebu.xcodeproj" ] || die "$source_dir has no xcode/aimebu.xcodeproj"
 
+# CFBundleShortVersionString (MARKETING_VERSION) is documented by Apple as three period-separated integers, so it carries only the
+# numeric core of the version (v2.0.0-beta.2 gives 2.0.0). The full release name reaches the person through AimebuVersion, which the
+# app's About panel shows (xcode/aimebu/aimebuApp.swift). CFBundleVersion (CURRENT_PROJECT_VERSION) is the commit count of the built commit.
+[[ "$version" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)([-+].*)?$ ]] || die "cannot take MAJOR.MINOR.PATCH from the version '$version'"
+marketing_version="${BASH_REMATCH[1]}"
+build_number="$(git -C "$source_dir" rev-list --count HEAD 2>/dev/null)" || die "git rev-list failed"
 derived="$scratch/derived"
 echo "app-build: building aimebu-app-mac $version (ad-hoc signed, not notarized)"
 (
@@ -115,7 +121,7 @@ echo "app-build: building aimebu-app-mac $version (ad-hoc signed, not notarized)
     "$xcodebuild_bin" -project xcode/aimebu.xcodeproj -scheme aimebu -configuration Release \
         -destination 'generic/platform=macOS' -derivedDataPath "$derived" \
         CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
-        "AIMEBU_APP_VERSION=$version" ${dsn_args[@]+"${dsn_args[@]}"} build
+        "AIMEBU_APP_VERSION=$version" "MARKETING_VERSION=$marketing_version" "CURRENT_PROJECT_VERSION=$build_number" ${dsn_args[@]+"${dsn_args[@]}"} build
 ) || die "xcodebuild failed"
 
 product="$derived/Build/Products/Release/aimebu.app"

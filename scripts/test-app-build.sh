@@ -95,6 +95,8 @@ zip="$repo/dist/apple/aimebu-app-mac-v2.0.0-alpha.1-1.g$short.zip"
 unzip -Z1 "$zip" | grep -qx 'aimebu.app/Contents/MacOS/aimebu' || fail "the zip does not hold aimebu.app/Contents/MacOS/aimebu"
 [ "$(unzip -Z1 "$zip" | grep -vc '^aimebu\.app')" = 0 ] || fail "the zip has entries outside aimebu.app"
 grep -Fxq "AIMEBU_APP_VERSION=$version" "$STUB_DIR/xcodebuild.args" || fail "version not passed: $(cat "$STUB_DIR/xcodebuild.args")"
+grep -Fxq "MARKETING_VERSION=2.0.0" "$STUB_DIR/xcodebuild.args" || fail "marketing version not passed: $(cat "$STUB_DIR/xcodebuild.args")"
+grep -Fxq "CURRENT_PROJECT_VERSION=$(git -C "$repo" rev-list --count HEAD)" "$STUB_DIR/xcodebuild.args" || fail "build number not passed: $(cat "$STUB_DIR/xcodebuild.args")"
 grep -Fxq 'CODE_SIGN_IDENTITY=-' "$STUB_DIR/xcodebuild.args" || fail "not ad-hoc signed"
 ! grep -q AIMEBU_APP_SENTRY_DSN "$STUB_DIR/xcodebuild.args" || fail "the DSN was overridden without being asked"
 grep -qE 'notar|Developer ID|ExportOptions|stapler' "$STUB_DIR/xcodebuild.args" && fail "a notarization argument slipped in"
@@ -104,7 +106,17 @@ grep -qE 'notar|Developer ID|ExportOptions|stapler' "$STUB_DIR/xcodebuild.args" 
 echo x >> "$repo/xcode/more.txt"
 reset_stubs; build >/dev/null || fail "dirty build failed"
 grep -Fxq "AIMEBU_APP_VERSION=$version.dirty" "$STUB_DIR/xcodebuild.args" || fail "dirty not in the version: $(cat "$STUB_DIR/xcodebuild.args")"
+grep -Fxq "MARKETING_VERSION=2.0.0" "$STUB_DIR/xcodebuild.args" || fail "dirty not in the marketing version: $(cat "$STUB_DIR/xcodebuild.args")"
 git -C "$repo" checkout -q -- xcode/more.txt
+
+# A checkout without a version tag has no MAJOR.MINOR.PATCH to give the bundle: refused before any build.
+untagged="$tmp/untagged"; mkdir -p "$untagged/scripts" "$untagged/xcode/aimebu.xcodeproj"
+cp "$root/scripts/app-build.sh" "$untagged/scripts/app-build.sh"
+echo p > "$untagged/xcode/aimebu.xcodeproj/project.pbxproj"
+git -C "$untagged" init -q; git -C "$untagged" add xcode; git -C "$untagged" commit -q -m one
+reset_stubs
+expect_fail "cannot take MAJOR.MINOR.PATCH" bash -c "cd '$untagged' && bash scripts/app-build.sh"
+[ ! -e "$STUB_DIR/xcodebuild.args" ] || fail "xcodebuild ran for a version without MAJOR.MINOR.PATCH"
 
 # 2. DSN override: a value, off, and empty.
 reset_stubs; AIMEBU_APP_SENTRY_DSN='https://k@localhost.invalid/1' build >/dev/null
@@ -119,6 +131,9 @@ before="$(worktrees)"
 reset_stubs; VERSION=v2.0.0-alpha.1 build >/dev/null || fail "tag build failed"
 [ -f "$repo/dist/apple/aimebu-app-mac-v2.0.0-alpha.1.zip" ] || fail "no zip for the tag"
 [ "$(cat "$STUB_DIR/xcodebuild.cwd")" != "$repo" ] || fail "a tag build must not run in the checkout"
+grep -Fxq 'AIMEBU_APP_VERSION=v2.0.0-alpha.1' "$STUB_DIR/xcodebuild.args" || fail "tag version not passed: $(cat "$STUB_DIR/xcodebuild.args")"
+grep -Fxq 'MARKETING_VERSION=2.0.0' "$STUB_DIR/xcodebuild.args" || fail "tag marketing version not passed: $(cat "$STUB_DIR/xcodebuild.args")"
+grep -Fxq 'CURRENT_PROJECT_VERSION=1' "$STUB_DIR/xcodebuild.args" || fail "tag build number not passed: $(cat "$STUB_DIR/xcodebuild.args")"
 [ ! -e "$(cat "$STUB_DIR/xcodebuild.cwd")" ] || fail "the temporary worktree is still there after success"
 [ "$(worktrees)" = "$before" ] || fail "a worktree was left after success"
 reset_stubs

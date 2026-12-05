@@ -93,10 +93,18 @@ only). It is separate from the server's [telemetry](telemetry.md) and has its ow
   `xattr -d com.apple.quarantine aimebu.app`.
 - The zip is made with `ditto -c -k --keepParent`, so it extracts to a plain `aimebu.app`; the script refuses a zip that holds
   anything else.
-- **Version:** from `git describe --tags`, written to the Info.plist key `AimebuVersion` through the build setting `AIMEBU_APP_VERSION`.
+- **Version:** from `git describe --tags`, written to the Info.plist key `AimebuVersion` through the build setting `AIMEBU_APP_VERSION`
+  (the update check, the About panel and the Sentry release name read it). The bundle's own fields stay valid: `MARKETING_VERSION`
+  (CFBundleShortVersionString) is the numeric core, `2.0.0` for `v2.0.0-beta.2`, because Apple documents it as three period-separated
+  integers, and `CURRENT_PROJECT_VERSION` (CFBundleVersion) is the commit count. `scripts/app-build.sh` refuses a version that does not
+  start with MAJOR.MINOR.PATCH (a checkout without a version tag). The About menu item calls
+  `NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: ...])` with `AimebuVersion` minus the leading `v`
+  (`2.0.0-beta.2`), which Apple documents as the version text the panel shows; the build number stays the default. The Sentry SDK's
+  app context takes the bundle version (`2.0.0`), while the Sentry release name is the full `aimebu-app-mac@v2.0.0-beta.2`.
+  Not yet confirmed on a Mac: the About text, and what the Sentry app context shows. A plain Xcode build keeps `1.0 (1)` and `dev`.
   An untagged checkout says `v2.0.0-alpha.21+2.gabc1234` (SemVer build metadata, plus `.dirty` for uncommitted tracked changes), which
-  the update check still compares as `alpha.21`. `make app-build VERSION=v2.0.0-alpha.22` builds that tag from a temporary git worktree,
-  which is removed on success and on failure.
+  the update check still compares as `alpha.21`. `make app-build VERSION=v2.0.0-alpha.22` builds that tag from a temporary git
+  worktree, which is removed on success and on failure.
 - **Sentry DSN:** the project default, or `AIMEBU_APP_SENTRY_DSN=<dsn> make app-build`; `off` or an empty value builds with no DSN
   (see Crash reports above).
 - `make app-release VERSION=v2.0.0-alpha.22` is `app-build` of that tag, then `gh release upload` of the zip and the `.sha256` to the
