@@ -18,8 +18,9 @@ Use the Go standard library by default. The only preapproved external
 dependencies are `github.com/goccy/go-json`, `github.com/coder/websocket`,
 `modernc.org/sqlite` and `github.com/pelletier/go-toml/v2` (MIT; it reads the person's
 Codex `config.toml`), and add each only when implementation needs it.
-`github.com/air-verse/air` is approved as a `tool` directive for `make dev`
-only (GPL-3.0; it is never imported or linked into aimebu).
+`github.com/air-verse/air` is approved for `make dev` only, run with
+`go run github.com/air-verse/air@<version>` (GPL-3.0). It never belongs in
+go.mod and is never imported or linked into aimebu.
 `github.com/getsentry/sentry-go` and `.../sentry-go/otel` (MIT) and `go.opentelemetry.io/otel`, `.../otel/sdk` and `.../otel/trace` (Apache-2.0) are
 approved for `internal/telemetry` only (owner approval 2026-11-06), with the vendored Sentry browser bundle in `web/vendor/sentry/`.
 `github.com/evanw/esbuild` (MIT, v0.28.2) is approved for `internal/server/web_bundle.go`: the server bundles the web UI with it, as a library, when it starts
@@ -148,8 +149,9 @@ SHA in the handoff.
 
 ## Live-reload dev server
 
-`make dev` runs `go tool air`. It rebuilds `./tmp/aimebu` on Go or web changes and
-restarts `scripts/dev-run.sh`, which runs `aimebu server`. The server starts
+`make dev` runs `go run github.com/air-verse/air@<version>`; the first run
+downloads air through the module proxy. It rebuilds `./tmp/aimebu` on Go or
+web changes and restarts `scripts/dev-run.sh`, which runs `aimebu server`. The server starts
 or adopts its local supervisor, a detached process of its own that keeps
 running across the restarts air makes. Environment variables
 (`AIMEBU_BIND`, `AIMEBU_OWNER_LOGIN`, …) pass through from the shell.

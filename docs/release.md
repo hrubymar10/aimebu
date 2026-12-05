@@ -223,8 +223,8 @@ Notes:
   Skipping the step costs nothing at runtime: errors then show the minified frames with their function names (docs/telemetry.md).
 - `go.mod` says `go 1.26.1`; CI uses `go-version-file: go.mod`, so releases build
   with the same toolchain as CI.
-- `github.com/air-verse/air` is a `tool` directive for `make dev` only. It is
-  not linked into the binary.
+- `github.com/air-verse/air` runs through `go run` for `make dev` only. It is
+  absent from go.mod and not linked into the binary.
 - A single `aimebu` binary is the whole product: server, `supervisor`,
   `agent-tools`, `switcher`, `doctor`, `prune`, `sessions`, `usages`, `fe`. There is no
   separate supervisor artifact to ship.
