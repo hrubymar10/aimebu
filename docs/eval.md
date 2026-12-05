@@ -281,7 +281,7 @@ checked between cases; turns already in progress can raise the final reported co
 | `--retry-failed RUN-ID` | retry only harness failures and unstarted cases in a saved run; it can be combined with `--max-usd` to raise the cumulative cap |
 | `--targets a,b` | only these target names (an unknown name is an error that lists the names) |
 | `-p [N]`, `--parallel[=N]` | run at most N cases concurrently (default: 4; bare flag: ceil(NumCPU × 1.5); `1` runs them in sequence) |
-| `--max-usd N` | stop when the cost the harnesses report passes N (default 30; 0 is no cap) |
+| `--max-usd N` | stop when the cost the harnesses report passes N (default 100; 0 is no cap) |
 | `--stop-above PCT` | stop when a weekly window of an active profile of a target's provider passes PCT (default 90) |
 | `--scratch DIR` | the folder for the run's checkouts; default: `aimebu-self-test` in a folder every chosen launcher reaches (see below) |
 | `--visible-host HOST` | container-visible address of this host for the MCP stand-in; defaults to the selected launchers' common `agent_server_url` host, then `host.docker.internal` |

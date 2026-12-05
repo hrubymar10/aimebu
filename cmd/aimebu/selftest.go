@@ -92,7 +92,7 @@ func selfTestCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	scenariosFlag := flags.String("scenarios", "", "")
 	parallel := flags.Int("parallel", 4, "")
 	flags.IntVar(parallel, "p", 4, "")
-	maxUSD := flags.Float64("max-usd", 30, "")
+	maxUSD := flags.Float64("max-usd", 100, "")
 	stopAbove := flags.Float64("stop-above", 90, "")
 	scratchFlag := flags.String("scratch", "", "")
 	visibleHost := flags.String("visible-host", "", "")

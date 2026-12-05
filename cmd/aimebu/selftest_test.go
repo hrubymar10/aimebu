@@ -318,7 +318,7 @@ func TestSelfTestLoadsTargetsFromTheServerAndRunsASmoke(t *testing.T) {
 	if len(o.Targets) != 2 || o.Targets[0].Name != "alpha" || o.Targets[1].Model != "model-beta" || len(o.Launchers) != 2 || o.Launchers[0].ResolvedCommand != "/bin/claude-docker" {
 		t.Fatalf("targets %+v launchers %+v", o.Targets, o.Launchers)
 	}
-	if len(o.Scenarios) != 2 || o.Scenarios[0].ID != "s01-plain-reply" || o.Scenarios[1].ID != "s15-waiting-on-command" || o.Reps != 1 || o.Parallel != 4 || o.MaxUSD != 30 || o.StopAbovePct != 90 {
+	if len(o.Scenarios) != 2 || o.Scenarios[0].ID != "s01-plain-reply" || o.Scenarios[1].ID != "s15-waiting-on-command" || o.Reps != 1 || o.Parallel != 4 || o.MaxUSD != 100 || o.StopAbovePct != 90 {
 		t.Fatalf("smoke options: %d scenarios, reps %d, cap %v, stop %v", len(o.Scenarios), o.Reps, o.MaxUSD, o.StopAbovePct)
 	}
 	// The quota guard reads the server's snapshot through the doctor route, not a cookie.
@@ -326,7 +326,7 @@ func TestSelfTestLoadsTargetsFromTheServerAndRunsASmoke(t *testing.T) {
 	if err != nil || reading.Usage["claude-code/main/weekly"] != 41 || reading.Active["claude-code"] != "main" {
 		t.Fatalf("quota reading %+v: %v", reading, err)
 	}
-	for _, want := range []string{"alpha", "beta", "model-alpha", "Repetitions: 1", "at most 8 turns", "Cost cap: $30.00", "stop", "weekly window is claude-code/main/weekly at 41%", "PASS alpha", "PASS beta", "Report: "} {
+	for _, want := range []string{"alpha", "beta", "model-alpha", "Repetitions: 1", "at most 8 turns", "Cost cap: $100.00", "stop", "weekly window is claude-code/main/weekly at 41%", "PASS alpha", "PASS beta", "Report: "} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
