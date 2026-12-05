@@ -12,12 +12,12 @@ func TestFreshProjectRolesCarryTheApprovalRule(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})
 	bodies := resolvedRoleBodies(t, s)
-	for _, want := range []string{spawnApprovalRuleLead} {
+	for _, want := range []string{structuredApprovalRuleLead} {
 		if !strings.Contains(bodies["leader"], want) {
 			t.Errorf("fresh leader role lacks %q", want)
 		}
 	}
-	for _, want := range []string{spawnApprovalRuleDispatcher, researcherRuleDispatcher} {
+	for _, want := range []string{structuredApprovalRuleDispatcher, researcherRuleDispatcher} {
 		if !strings.Contains(bodies["dispatcher"], want) {
 			t.Errorf("fresh dispatcher role lacks %q", want)
 		}
@@ -28,7 +28,7 @@ func TestFreshProjectRolesCarryTheApprovalRule(t *testing.T) {
 	if strings.Contains(bodies["leader"], "dispatcher") {
 		t.Error("the base leader body mentions the dispatcher")
 	}
-	if bodies["leader"] != resumeLeadRoleBody || bodies["dispatcher"] != poolDispatcherRoleBody {
+	if bodies["leader"] != structuredApprovalLeadRoleBody || bodies["dispatcher"] != structuredApprovalDispatcherRoleBody {
 		t.Error("fresh built-in bodies differ from the shipped definitions")
 	}
 	for _, flow := range TeamFlowTemplates() {
@@ -46,15 +46,64 @@ func TestFreshProjectRolesCarryTheApprovalRule(t *testing.T) {
 	}
 }
 
+func TestFreshSpawningRolesRequestStructuredApproval(t *testing.T) {
+	s, _ := testStore(t, Options{})
+	bodies := resolvedRoleBodies(t, s)
+	for _, key := range []string{"leader", "dispatcher"} {
+		if !strings.Contains(bodies[key], "approve-model tool=<tool> variant=<variant> model=<model>") {
+			t.Errorf("%s role does not ask for a structured approval marker", key)
+		}
+	}
+}
+
+func TestMigration174UpdatesOnlyUneditedSpawningRoles(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, old, want string
+		rev                 int
+	}{
+		{"leader", "role_leader_default", resumeLeadRoleBody, structuredApprovalLeadRoleBody, 1},
+		{"dispatcher", "role_dispatcher_default", poolDispatcherRoleBody, structuredApprovalDispatcherRoleBody, 1},
+		{"edited leader", "role_leader_default", resumeLeadRoleBody + " owner edit", resumeLeadRoleBody + " owner edit", 2},
+		{"edited dispatcher", "role_dispatcher_default", poolDispatcherRoleBody + " owner edit", poolDispatcherRoleBody + " owner edit", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(t.TempDir(), "approval-role.sqlite")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			ctx := context.Background()
+			if err := migrateUpTo(ctx, db, 170); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE role SET body=?,rev=? WHERE id=?`, tc.old, tc.rev, tc.id); err != nil {
+				t.Fatal(err)
+			}
+			if err := migrate(ctx, db); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 2; i++ {
+				if _, err := db.Exec(roleStructuredApprovalMigration()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got string
+			if err := db.QueryRow(`SELECT body FROM role WHERE id=?`, tc.id).Scan(&got); err != nil || got != tc.want {
+				t.Fatalf("body=%q, want %q; error=%v", got, tc.want, err)
+			}
+		})
+	}
+}
+
 func TestRoleResumeMigrationChainsAfterCloseout(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, oldLead, oldDispatcher, afterCloseout, wantLead, wantDispatcher string
 		leadRev                                                               int
 	}{
-		{"unchanged", currentLeadRoleBody, priorResumeDispatcherRoleBody, shippedLeadRoleBody, resumeLeadRoleBody, poolDispatcherRoleBody, 1},
-		{"edited leader", currentLeadRoleBody + " owner edit", priorResumeDispatcherRoleBody, currentLeadRoleBody + " owner edit", currentLeadRoleBody + " owner edit", poolDispatcherRoleBody, 2},
-		{"edited dispatcher", currentLeadRoleBody, "owner dispatcher text", shippedLeadRoleBody, resumeLeadRoleBody, "owner dispatcher text", 1},
+		{"unchanged", currentLeadRoleBody, priorResumeDispatcherRoleBody, shippedLeadRoleBody, structuredApprovalLeadRoleBody, structuredApprovalDispatcherRoleBody, 1},
+		{"edited leader", currentLeadRoleBody + " owner edit", priorResumeDispatcherRoleBody, currentLeadRoleBody + " owner edit", currentLeadRoleBody + " owner edit", structuredApprovalDispatcherRoleBody, 2},
+		{"edited dispatcher", currentLeadRoleBody, "owner dispatcher text", shippedLeadRoleBody, structuredApprovalLeadRoleBody, "owner dispatcher text", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(t.TempDir(), "before-resume.sqlite")))
@@ -143,7 +192,7 @@ func TestUpgradedProjectRolesCarryTheApprovalRule(t *testing.T) {
 	}
 	defer s.Close()
 	bodies := resolvedRoleBodies(t, s)
-	if !strings.Contains(bodies["leader"], spawnApprovalRuleLead) || !strings.Contains(bodies["dispatcher"], spawnApprovalRuleDispatcher) {
+	if !strings.Contains(bodies["leader"], structuredApprovalRuleLead) || !strings.Contains(bodies["dispatcher"], structuredApprovalRuleDispatcher) {
 		t.Error("an upgraded database lacks the approval rules in the built-in roles")
 	}
 	if !strings.Contains(bodies["dispatcher"], researcherRuleDispatcher) {

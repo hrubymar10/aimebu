@@ -5,10 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 // The model-approval gate (A10-2): an agent-initiated spawn may not pick a
@@ -104,77 +103,133 @@ func (s *Server) validatedApprovalMessage(ctx context.Context, projectID, agentI
 	if err != nil {
 		return "", err
 	}
-	modelNamed := approvalNamesChoice(message.Body, req.Model)
-	for _, label := range labels {
-		modelNamed = modelNamed || approvalNamesChoice(message.Body, label)
-	}
-	if !modelNamed {
-		return "", fmt.Errorf("approved_by does not name the requested model: %s", approvalRuleText(req))
-	}
-	harnessNames, err := s.Store.SpawnApprovalHarnessNames(ctx)
-	if err != nil {
-		return "", err
-	}
-	for _, name := range harnessNames {
-		if approvalNamesChoice(message.Body, name.Tool) && !strings.EqualFold(name.Tool, req.Tool) {
-			return "", fmt.Errorf("approved_by names a different tool or variant")
-		}
-		if (approvalNamesChoice(message.Body, name.Variant) || approvalNamesChoice(message.Body, launcherAlias(name.Variant))) &&
-			!strings.EqualFold(req.Variant, name.Variant) && !strings.EqualFold(req.Variant, launcherAlias(name.Variant)) {
-			return "", fmt.Errorf("approved_by names a different tool or variant")
-		}
-	}
-	// The exact choice: a tool or variant the request sets must be named too,
-	// not merely not contradicted. Name the model, tool and variant as separate
-	// words ("claude docker claude-sonnet-5-5"): a slash or hyphen joins words.
-	if req.Tool != "" && !approvalNamesChoice(message.Body, req.Tool) {
-		return "", fmt.Errorf("approved_by does not name the requested tool %s: %s", req.Tool, approvalRuleText(req))
-	}
-	if req.Variant != "" && !approvalNamesChoice(message.Body, req.Variant) && !approvalNamesChoice(message.Body, launcherAlias(req.Variant)) {
-		return "", fmt.Errorf("approved_by does not name the requested variant %s: %s", req.Variant, approvalRuleText(req))
+	if mismatch := modelApprovalMarkerMismatch(message.Body, req, labels, message.ApprovalScope == "standing"); mismatch != "" {
+		return "", fmt.Errorf("approved_by %s", mismatch)
 	}
 	return id, nil
 }
 
-// approvalRuleText states the gate's naming rule with an example built from
-// the request itself, so the first refusal explains the rule instead of
-// leaving the caller to learn it from a later one.
+// approvalRuleText gives the caller a line to quote to the person.
 func approvalRuleText(req agentSpawnRequest) string {
-	words := make([]string, 0, 3)
+	words := []string{"approve-model"}
 	if req.Tool != "" {
-		words = append(words, req.Tool)
+		words = append(words, "tool="+markerValue(req.Tool))
 	}
 	if req.Variant != "" {
-		words = append(words, req.Variant)
+		words = append(words, "variant="+markerValue(req.Variant))
 	}
-	words = append(words, req.Model)
-	return "the approval message must name the model (id or label), and the tool and variant you pass, each as a separate word, e.g. '" + strings.Join(words, " ") + "'"
+	if req.Model != "" {
+		words = append(words, "model="+markerValue(req.Model))
+	}
+	return "ask a person to put this approval marker on its own line, with no prose, quote, backtick or list bullet before it (a fenced code block is fine; exact values, case-insensitive; model id or label; docker aliases harness-docker): '" + strings.Join(words, " ") + "'"
 }
 
-func approvalNamesChoice(body, choice string) bool {
-	if choice == "" {
-		return false
+func markerValue(value string) string {
+	if strings.ContainsAny(value, " \t\"") {
+		return strconv.Quote(value)
 	}
-	body, choice = strings.ToLower(body), strings.ToLower(choice)
-	for start := 0; start < len(body); {
-		at := strings.Index(body[start:], choice)
-		if at < 0 {
-			return false
-		}
-		at += start
-		end := at + len(choice)
-		before, _ := utf8.DecodeLastRuneInString(body[:at])
-		after, _ := utf8.DecodeRuneInString(body[end:])
-		beforeOK := at == 0 || !approvalWordRune(before)
-		afterOK := end == len(body) || !approvalWordRune(after)
-		if beforeOK && afterOK {
-			return true
-		}
-		start = at + 1
-	}
-	return false
+	return value
 }
 
-func approvalWordRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_./:@+-", r)
+// modelApprovalMarkerMismatch evaluates whole lines; fields from separate
+// markers never combine to form an approval.
+func modelApprovalMarkerMismatch(body string, req agentSpawnRequest, labels []string, standing bool) string {
+	first := "has no approve-model marker line"
+	for _, line := range strings.Split(body, "\n") {
+		fields, marker, problem := parseModelApprovalLine(strings.TrimSpace(line))
+		if !marker {
+			continue
+		}
+		if problem == "" {
+			problem = compareModelApprovalFields(fields, req, labels, standing)
+		}
+		if problem == "" {
+			return ""
+		}
+		first = "marker " + problem
+	}
+	return first
+}
+
+func parseModelApprovalLine(line string) (map[string]string, bool, string) {
+	const prefix = "approve-model"
+	if len(line) < len(prefix) || !strings.EqualFold(line[:len(prefix)], prefix) {
+		return nil, false, ""
+	}
+	rest := line[len(prefix):]
+	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return nil, false, ""
+	}
+	fields := map[string]string{}
+	for rest = strings.TrimSpace(rest); rest != ""; rest = strings.TrimSpace(rest) {
+		eq := strings.IndexByte(rest, '=')
+		if eq < 1 || strings.ContainsAny(rest[:eq], " \t") {
+			return nil, true, "must use key=value fields"
+		}
+		key := strings.ToLower(rest[:eq])
+		if key != "tool" && key != "variant" && key != "model" && key != "standing" {
+			return nil, true, "has an unknown key " + key
+		}
+		if _, exists := fields[key]; exists {
+			return nil, true, "repeats key " + key
+		}
+		rest = rest[eq+1:]
+		var value string
+		if strings.HasPrefix(rest, `"`) {
+			quoted, err := strconv.QuotedPrefix(rest)
+			if err != nil {
+				return nil, true, "has an invalid quoted " + key
+			}
+			value, err = strconv.Unquote(quoted)
+			if err != nil {
+				return nil, true, "has an invalid quoted " + key
+			}
+			rest = rest[len(quoted):]
+		} else {
+			end := strings.IndexAny(rest, " \t")
+			if end < 0 {
+				end = len(rest)
+			}
+			value, rest = rest[:end], rest[end:]
+		}
+		if value == "" {
+			return nil, true, "has an empty " + key
+		}
+		fields[key] = value
+	}
+	return fields, true, ""
+}
+
+func compareModelApprovalFields(fields map[string]string, req agentSpawnRequest, labels []string, standing bool) string {
+	for _, item := range [][2]string{{"tool", req.Tool}, {"variant", req.Variant}, {"model", req.Model}} {
+		key, want := item[0], item[1]
+		if want == "" {
+			continue
+		}
+		got := fields[key]
+		if got == "" {
+			return "is missing " + key
+		}
+		match := strings.EqualFold(got, want)
+		if key == "variant" {
+			match = strings.EqualFold(launcherAlias(strings.ToLower(got)), launcherAlias(strings.ToLower(want)))
+		}
+		if key == "model" {
+			for _, label := range labels {
+				match = match || strings.EqualFold(got, label)
+			}
+		}
+		if !match {
+			return "has a different " + key
+		}
+	}
+	if value := fields["standing"]; value != "" {
+		if !strings.EqualFold(value, "true") && !strings.EqualFold(value, "false") {
+			return "has invalid standing value"
+		}
+		if strings.EqualFold(value, "true") != standing {
+			return "standing value differs from the message scope"
+		}
+	}
+	return ""
 }

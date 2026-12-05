@@ -337,14 +337,14 @@ func TestAgentToolSpawnLauncherID(t *testing.T) {
 	// A person's message that names the requested model opens the gate, and
 	// the spawn then runs on the launcher it names; one that names another
 	// variant does not.
-	approvedID, _ := personMessage(t, f, f.room.ID, "claude native haiku is fine for this task")
+	approvedID, _ := personMessage(t, f, f.room.ID, "approve-model tool=claude variant=native model=haiku")
 	card = spawnViaTool(t, f, key, args("lnch-approved", map[string]any{"tool": "claude", "variant": "native", "model": "haiku", "launcher_id": claudeNative.ID, "approved_by": approvedID}))
 	if card.LauncherID != claudeNative.ID || card.Model != "haiku" {
 		t.Fatalf("approved launcher spawn: %+v", card)
 	}
-	wrongVariantID, _ := personMessage(t, f, f.room.ID, "haiku on docker is fine")
+	wrongVariantID, _ := personMessage(t, f, f.room.ID, "approve-model tool=claude variant=docker model=haiku")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("lnch-wrong-variant", map[string]any{"tool": "claude", "variant": "native", "model": "haiku", "launcher_id": claudeNative.ID, "approved_by": wrongVariantID})); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "tool or variant") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "different variant") {
 		t.Fatalf("spawn approved with a wrong variant named: failed=%v %s", failed, text)
 	}
 
@@ -353,7 +353,7 @@ func TestAgentToolSpawnLauncherID(t *testing.T) {
 		!strings.Contains(text, "launcher_unavailable") {
 		t.Fatalf("unknown launcher without approval: failed=%v %s", failed, text)
 	}
-	unknownApproved, _ := personMessage(t, f, f.room.ID, "codex native gpt-6-sol is approved")
+	unknownApproved, _ := personMessage(t, f, f.room.ID, "approve-model tool=codex variant=native model=gpt-6-sol")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("lnch-unknown", map[string]any{"tool": "codex", "variant": "native", "model": "gpt-6-sol", "launcher_id": "lnch_missing", "approved_by": unknownApproved})); !failed ||
 		!strings.Contains(text, "HTTP 409") || !strings.Contains(text, "launcher_unavailable") {
 		t.Fatalf("unknown launcher with approval: failed=%v %s", failed, text)

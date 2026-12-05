@@ -45,6 +45,60 @@ func personMessage(t *testing.T, f *fixture, roomID, body string) (string, int64
 	return message.ID, message.No
 }
 
+func TestModelApprovalRejectsNegatedFreeText(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, key := f.createToolAgent(t, "role_leader_default")
+	seedFakePool(t, f, "worker")
+	connectFakeSupervisor(t, f, map[string]string{lead.ID: key})
+	id, _ := personMessage(t, f, f.room.ID, "no, don't use fake test model-b")
+	choice := map[string]any{"room_id": f.room.ID, "role_key": "worker", "tool": "fake", "variant": "test", "model": "model-b", "reason": "the task asked for it", "approved_by": id, "request_key": "reject-negation"}
+	text, failed := mcpToolCall(t, f, key, "spawn_agent", choice)
+	if !failed || !strings.Contains(text, "model_not_approved") || !strings.Contains(text, "approve-model tool=fake variant=test model=model-b") {
+		t.Fatalf("negated free text opened the gate or lacked the paste-ready marker: failed=%v %s", failed, text)
+	}
+}
+
+func TestModelApprovalMarkerCases(t *testing.T) {
+	request := agentSpawnRequest{Tool: "claude", Variant: "harness-docker", Model: "claude-opus-5-5"}
+	labels := []string{"Opus 5.5"}
+	cases := []struct {
+		name, body, want string
+		standing         bool
+	}{
+		{"negation", "no, don't use claude docker claude-opus-5-5", "has no approve-model marker line", false},
+		{"exact", "approve-model tool=claude variant=harness-docker model=claude-opus-5-5", "", false},
+		{"code block", "```\napprove-model tool=claude variant=harness-docker model=claude-opus-5-5\n```", "", false},
+		{"case", "APPROVE-MODEL TOOL=CLAUDE VARIANT=HARNESS-DOCKER MODEL=CLAUDE-OPUS-5-5", "", false},
+		{"docker alias", "approve-model tool=claude variant=docker model=claude-opus-5-5", "", false},
+		{"label", "approve-model tool=claude variant=docker model=\"Opus 5.5\"", "", false},
+		{"wrong tool", "approve-model tool=codex variant=docker model=claude-opus-5-5", "marker has a different tool", false},
+		{"wrong variant", "approve-model tool=claude variant=native model=claude-opus-5-5", "marker has a different variant", false},
+		{"wrong model", "approve-model tool=claude variant=docker model=sonnet", "marker has a different model", false},
+		{"missing tool", "approve-model variant=docker model=claude-opus-5-5", "marker is missing tool", false},
+		{"missing variant", "approve-model tool=claude model=claude-opus-5-5", "marker is missing variant", false},
+		{"missing model", "approve-model tool=claude variant=docker", "marker is missing model", false},
+		{"malformed", "approve-model tool claude variant=docker model=claude-opus-5-5", "marker must use key=value fields", false},
+		{"duplicate key", "approve-model tool=claude tool=codex variant=docker model=claude-opus-5-5", "marker repeats key tool", false},
+		{"two markers", "approve-model tool=codex variant=docker model=sonnet\napprove-model tool=claude variant=docker model=claude-opus-5-5", "", false},
+		{"standing", "approve-model tool=claude variant=docker model=claude-opus-5-5 standing=true", "", true},
+		{"standing mismatch", "approve-model tool=claude variant=docker model=claude-opus-5-5 standing=true", "marker standing value differs from the message scope", false},
+		{"standing false mismatch", "approve-model tool=claude variant=docker model=claude-opus-5-5 standing=false", "marker standing value differs from the message scope", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := modelApprovalMarkerMismatch(tc.body, request, labels, tc.standing)
+			if got != tc.want {
+				t.Fatalf("mismatch=%q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := modelApprovalMarkerMismatch("approve-model tool=claude model=claude-opus-5-5", agentSpawnRequest{Tool: "claude", Model: "claude-opus-5-5"}, labels, false); got != "" {
+		t.Fatalf("omitted unset variant: %s", got)
+	}
+}
+
 // TestAgentSpawnModelApproval drives the model-approval gate through the
 // spawn_agent tool: a harness choice outside the role's pool is refused with
 // 409 model_not_approved unless a person's message approves it, an in-pool
@@ -92,7 +146,7 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 		VALUES ('lnch_docker','model-b','Model Bee',1,0)`); err != nil {
 		t.Fatal(err)
 	}
-	_, nativeApproval := personMessage(t, f, f.room.ID, "Approve fake native model-b")
+	_, nativeApproval := personMessage(t, f, f.room.ID, "approve-model tool=fake variant=native model=model-b")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-docker-mismatch", map[string]string{
 		"tool": "fake", "variant": "native", "launcher_id": "lnch_docker", "model": "model-b"}, strconv.Itoa(int(nativeApproval)))); !failed ||
 		!strings.Contains(text, "launcher_unavailable") {
@@ -155,44 +209,44 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 	// the model, even though each is a valid message reference.
 	unrelatedID, _ := personMessage(t, f, f.room.ID, "Please finish the review")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-unrelated", outOfPool, unrelatedID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "does not name") ||
-		!strings.Contains(text, "each as a separate word") || !strings.Contains(text, "'fake test model-b'") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "marker line") ||
+		!strings.Contains(text, "'approve-model tool=fake variant=test model=model-b'") {
 		t.Fatalf("unrelated approval: failed=%v %s", failed, text)
 	}
-	toolOnlyID, _ := personMessage(t, f, f.room.ID, "FAKE is fine for this task")
+	toolOnlyID, _ := personMessage(t, f, f.room.ID, "approve-model tool=FAKE")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-tool-only", outOfPool, toolOnlyID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "requested model") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "missing variant") {
 		t.Fatalf("tool-only approval: failed=%v %s", failed, text)
 	}
-	wrongToolID, _ := personMessage(t, f, f.room.ID, "codex model-b is fine")
+	wrongToolID, _ := personMessage(t, f, f.room.ID, "approve-model tool=codex variant=test model=model-b")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-wrong-tool", outOfPool, wrongToolID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "tool or variant") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "different tool") {
 		t.Fatalf("wrong-tool approval: failed=%v %s", failed, text)
 	}
-	wrongVariantID, _ := personMessage(t, f, f.room.ID, "model-b on alternate is fine")
+	wrongVariantID, _ := personMessage(t, f, f.room.ID, "approve-model tool=fake variant=alternate model=model-b")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-wrong-variant", outOfPool, wrongVariantID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "tool or variant") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "different variant") {
 		t.Fatalf("wrong-variant approval: failed=%v %s", failed, text)
 	}
 	// The message must name the exact choice: the model alone, or the model
 	// with only one of the tool and variant, is refused with what is missing.
-	modelOnlyID, _ := personMessage(t, f, f.room.ID, "model-b is fine for this task")
+	modelOnlyID, _ := personMessage(t, f, f.room.ID, "approve-model model=model-b")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-model-only", outOfPool, modelOnlyID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "requested tool fake") ||
-		!strings.Contains(text, "each as a separate word") || !strings.Contains(text, "'fake test model-b'") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "missing tool") ||
+		!strings.Contains(text, "'approve-model tool=fake variant=test model=model-b'") {
 		t.Fatalf("model-only approval: failed=%v %s", failed, text)
 	}
-	noVariantID, _ := personMessage(t, f, f.room.ID, "fake model-b is fine for this task")
+	noVariantID, _ := personMessage(t, f, f.room.ID, "approve-model tool=fake model=model-b")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-no-variant", outOfPool, noVariantID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "requested variant test") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "missing variant") {
 		t.Fatalf("approval without the variant: failed=%v %s", failed, text)
 	}
-	noToolID, _ := personMessage(t, f, f.room.ID, "test model-b is fine for this task")
+	noToolID, _ := personMessage(t, f, f.room.ID, "approve-model variant=test model=model-b")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-no-tool", outOfPool, noToolID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "requested tool fake") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "missing tool") {
 		t.Fatalf("approval without the tool: failed=%v %s", failed, text)
 	}
-	oldID, _ := personMessage(t, f, f.room.ID, "fake test MODEL-B is approved")
+	oldID, _ := personMessage(t, f, f.room.ID, "approve-model tool=fake variant=test model=MODEL-B")
 	if _, err := f.exec(`UPDATE message SET created_at=? WHERE id=?`, time.Now().UTC().Add(-25*time.Hour).Format(time.RFC3339Nano), oldID); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +264,7 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 	if _, err := f.exec(`DELETE FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=?`, hidden.ID, lead.ID); err != nil {
 		t.Fatal(err)
 	}
-	hiddenID, _ := personMessage(t, f, hidden.ID, "fake test model-b approved")
+	hiddenID, _ := personMessage(t, f, hidden.ID, "approve-model tool=fake variant=test model=model-b")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-hidden", outOfPool, hiddenID)); !failed ||
 		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "cannot read") {
 		t.Fatalf("unreadable approval: failed=%v %s", failed, text)
@@ -219,24 +273,24 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 	// A person's message opens the gate: the out-of-pool model is no longer
 	// refused with model_not_approved (the fake harness's own model list
 	// refuses it later, which is not this gate's answer).
-	approvedID, approvedNo := personMessage(t, f, f.room.ID, "fake test MODEL-B is fine for this task")
+	approvedID, approvedNo := personMessage(t, f, f.room.ID, "approve-model tool=FAKE variant=Test model=MODEL-B")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-opened", outOfPool, approvedID)); !failed ||
 		!strings.Contains(text, "adapter_unlisted") || strings.Contains(text, "model_not_approved") {
 		t.Fatalf("spawn approved by a person's message: failed=%v %s", failed, text)
 	}
-	labelID, _ := personMessage(t, f, f.room.ID, "fake test MODEL BEE is approved")
+	labelID, _ := personMessage(t, f, f.room.ID, "Approve-Model tool=fake variant=test model=\"MODEL BEE\"")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-label", outOfPool, labelID)); !failed ||
 		!strings.Contains(text, "adapter_unlisted") || strings.Contains(text, "model_not_approved") {
 		t.Fatalf("spawn approved by model label: failed=%v %s", failed, text)
 	}
 
 	// The example the refusals give (approvalRuleText) must itself pass the
-	// gate: a message made of exactly the words the refusal suggests opens it,
+	// gate: a message made of exactly the marker line the refusal suggests opens it,
 	// so the example never leads to a second refusal.
-	exampleID, _ := personMessage(t, f, f.room.ID, "fake test model-b")
+	exampleID, _ := personMessage(t, f, f.room.ID, "approve-model tool=fake variant=test model=model-b")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-example", outOfPool, exampleID)); !failed ||
 		!strings.Contains(text, "adapter_unlisted") || strings.Contains(text, "model_not_approved") {
-		t.Fatalf("spawn approved by the refusal's own example words: failed=%v %s", failed, text)
+		t.Fatalf("spawn approved by the refusal's own marker line: failed=%v %s", failed, text)
 	}
 
 	// The approval is recorded on the agent: on the answered card, on the
@@ -284,7 +338,17 @@ func TestStandingModelApprovalCanBeGrantedAndRevoked(t *testing.T) {
 	lead, key := f.createToolAgent(t, "role_leader_default")
 	seedFakePool(t, f, "worker")
 	connectFakeSupervisor(t, f, map[string]string{lead.ID: key})
-	approvedID, _ := personMessage(t, f, f.room.ID, "fake test model-b is approved")
+	approvedID, _ := personMessage(t, f, f.room.ID, "approve-model tool=fake variant=test model=model-b")
+	legacyID, _ := personMessage(t, f, f.room.ID, "fake test model-b is approved")
+	legacyGrant := f.request(http.MethodPost, "/api/messages/"+legacyID+"/standing-approval", map[string]any{}, true)
+	legacyGrant.Body.Close()
+	if legacyGrant.StatusCode != 200 {
+		t.Fatalf("legacy standing grant: %d", legacyGrant.StatusCode)
+	}
+	legacyChoice := map[string]any{"room_id": f.room.ID, "role_key": "worker", "tool": "fake", "variant": "test", "model": "model-b", "reason": "old approval", "approved_by": legacyID, "request_key": "legacy-standing"}
+	if text, failed := mcpToolCall(t, f, key, "spawn_agent", legacyChoice); !failed || !strings.Contains(text, "model_not_approved") || !strings.Contains(text, "approve-model tool=fake variant=test model=model-b") {
+		t.Fatalf("legacy free-text standing approval remained valid: failed=%v %s", failed, text)
+	}
 	if _, err := f.exec(`UPDATE message SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour).Format(time.RFC3339Nano), approvedID); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +397,7 @@ func TestStandingModelApprovalCanBeGrantedAndRevoked(t *testing.T) {
 		t.Fatalf("revoked message regained scope: %d", regain.StatusCode)
 	}
 	posted := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/messages", map[string]any{
-		"body": "fake test model-b is approved", "approval_scope": "standing"}, true)
+		"body": "approve-model tool=fake variant=test model=model-b", "approval_scope": "standing"}, true)
 	defer posted.Body.Close()
 	var created map[string]any
 	if err := json.NewDecoder(posted.Body).Decode(&created); err != nil || posted.StatusCode != 201 || created["approval_scope"] != "standing" {
@@ -356,7 +420,7 @@ func TestStandingGrantRequiresMessageAuthor(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	posted := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/messages", map[string]any{"body": "fake test model-b is approved"}, true)
+	posted := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/messages", map[string]any{"body": "approve-model tool=fake variant=test model=model-b"}, true)
 	var message struct {
 		ID string `json:"id"`
 	}
@@ -495,7 +559,7 @@ func TestLeadSpawnsResearcherInDispatcherFlow(t *testing.T) {
 		!strings.Contains(text, "model_not_approved") {
 		t.Fatalf("lead's out-of-pool researcher spawn without approval: failed=%v %s", failed, text)
 	}
-	approvedID, _ := personMessage(t, f, f.room.ID, "fake test model-b is fine for this research")
+	approvedID, _ := personMessage(t, f, f.room.ID, "approve-model tool=fake variant=test model=model-b")
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-lead-approved", "researcher", "model-b", approvedID)); !failed ||
 		!strings.Contains(text, "adapter_unlisted") || strings.Contains(text, "model_not_approved") {
 		t.Fatalf("lead's out-of-pool researcher spawn with approval: failed=%v %s", failed, text)

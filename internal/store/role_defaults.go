@@ -179,8 +179,8 @@ type builtinRole struct {
 // agent receives are the resolved body (the parent's, a blank line, then the role's own).
 func builtinRoles() map[string]builtinRole {
 	roles := map[string]builtinRole{
-		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: resumeLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
-		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: poolDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
+		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: structuredApprovalLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
+		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: structuredApprovalDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
 		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: currentWorkerRoleBody, Cardinality: "multi", Writer: true},
 		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: currentReviewerRoleBody, Cardinality: "multi"},
@@ -240,6 +240,21 @@ var resumeDispatcherRoleBody = priorResumeDispatcherRoleBody + "\n\n" + resumeWo
 // with the pool rule. An edited or owner-restored body stays as it is.
 var priorPoolDispatcherRoleBody = resumeDispatcherRoleBody
 var poolDispatcherRoleBody = priorPoolDispatcherRoleBody + "\n\n" + dispatcherPoolRule
+
+const structuredApprovalRuleLead = `Never ask for a model, tool or variant outside the role's pool unless a person approved it for that task. Ask the person to put approve-model tool=<tool> variant=<variant> model=<model> on its own line, using the exact requested values, then cite that message (its number, as #N) as approved_by. Free-text approval does not open the gate.`
+const structuredApprovalRuleDispatcher = `Spawn agents with role_key only, so they come from the role's default pool. Never pass tool, variant or model unless the leader's request cites a person's message with approve-model tool=<tool> variant=<variant> model=<model> on its own line for that exact choice (the approved_by field); without it, spawn from the pool and tell the leader you ignored the model. Free-text approval does not open the gate.`
+
+var structuredApprovalLeadRoleBody = strings.Replace(resumeLeadRoleBody, spawnApprovalRuleLead, structuredApprovalRuleLead, 1)
+var structuredApprovalDispatcherRoleBody = strings.Replace(poolDispatcherRoleBody, spawnApprovalRuleDispatcher, structuredApprovalRuleDispatcher, 1)
+
+// Only replace untouched stored built-in bodies. Empty bodies already resolve
+// to the current shipped text, and owner edits keep their saved contents.
+func roleStructuredApprovalMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_leader_default' AND project_id IS NULL AND deleted_at IS NULL AND rev=1 AND body=%s;\n"+
+		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND rev=1 AND body=%s;\n",
+		quote(structuredApprovalLeadRoleBody), quote(resumeLeadRoleBody), quote(structuredApprovalDispatcherRoleBody), quote(poolDispatcherRoleBody))
+}
 
 func roleResumeMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }

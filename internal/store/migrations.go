@@ -2466,7 +2466,7 @@ CREATE TABLE IF NOT EXISTS provider_limit_notice (
 -- The project's prelimit spawn threshold: the percent of a session or weekly usage window at or above which the role spawn
 -- pool's default pick passes the provider over (1-100, default 90). The column is added by ensureUsageSkipThresholdColumn,
 -- so a replayed migration skips it when a database already has it.
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {174, roleStructuredApprovalMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
