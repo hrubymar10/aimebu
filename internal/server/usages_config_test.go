@@ -19,7 +19,7 @@ func (f usageFlowTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestCopilotHostAndTokenChangeTogetherAfterDeviceSignIn(t *testing.T) {
 	f := newFixture(t)
 	var err error
-	f.srv.Usages, err = usages.New(t.TempDir())
+	f.srv.Usages, err = newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestUsageCredentialRoutesKeepSecretsPrivate(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	var err error
-	f.srv.Usages, err = usages.New(t.TempDir())
+	f.srv.Usages, err = newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestUsageSettingsRequireOwnerSessionAndCSRF(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	var err error
-	f.srv.Usages, err = usages.New(t.TempDir())
+	f.srv.Usages, err = newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

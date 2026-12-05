@@ -42,7 +42,9 @@ func TestThePageAndItsLargeTextAssetsAreGzipped(t *testing.T) {
 	request, _ := http.NewRequest(http.MethodGet, f.http.URL+"/", nil)
 	request.Header.Set("Accept-Encoding", "gzip")
 	request.Header.Set("If-None-Match", packedTag)
-	response, err := (&http.Client{Transport: &http.Transport{DisableCompression: true}}).Do(request)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableCompression = true
+	response, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}

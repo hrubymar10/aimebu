@@ -63,7 +63,7 @@ func reactiveRig(t *testing.T, cli *reactiveCLI) (f *fixture, live string, trans
 	t.Helper()
 	f, m, live := startupEnv(t, 6*time.Hour) // far from the 60 minute lead: the scheduler would never touch it
 	migrateClaude(t, m)
-	reader, err := usages.New(t.TempDir())
+	reader, err := newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

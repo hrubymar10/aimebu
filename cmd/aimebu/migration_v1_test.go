@@ -205,6 +205,7 @@ func TestBackupV1LayoutPreservesWALSource(t *testing.T) {
 }
 
 func TestPortCollisionLeavesV1RootUntouched(t *testing.T) {
+	onlyLoopbackProbeInterfaces(t)
 	t.Setenv("AIMEBU_DEV_SKIP_V1_PROBE", "")
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "server"), 0700); err != nil {
@@ -262,6 +263,7 @@ func TestPortCollisionLeavesV1RootUntouched(t *testing.T) {
 }
 
 func TestV1CutoverDetectsWildcardListener(t *testing.T) {
+	onlyLoopbackProbeInterfaces(t)
 	t.Setenv("AIMEBU_DEV_SKIP_V1_PROBE", "")
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "server"), 0700); err != nil {
@@ -291,6 +293,7 @@ func TestV1CutoverDetectsWildcardListener(t *testing.T) {
 // AIMEBU_DEV_SKIP_V1_PROBE=1, and only that exact value, lets a dev instance
 // rehearse the cutover on a copy of v1 data while a real v1 keeps listening.
 func TestV1CutoverDevSkipProbeEscapeHatch(t *testing.T) {
+	onlyLoopbackProbeInterfaces(t)
 	root := makeV1Root(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -317,6 +320,18 @@ func TestV1CutoverDevSkipProbeEscapeHatch(t *testing.T) {
 	if got := stderr.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "AIMEBU_DEV_SKIP_V1_PROBE") || !strings.Contains(got, "skipped") {
 		t.Fatalf("missing single warning line: %q", got)
 	}
+}
+
+func onlyLoopbackProbeInterfaces(t *testing.T) {
+	t.Helper()
+	previous := legacyInterfaceAddrs
+	legacyInterfaceAddrs = func() ([]net.Addr, error) {
+		return []net.Addr{
+			&net.IPNet{IP: net.IPv4(127, 0, 0, 1), Mask: net.CIDRMask(8, 32)},
+			&net.IPNet{IP: net.IPv6loopback, Mask: net.CIDRMask(128, 128)},
+		}, nil
+	}
+	t.Cleanup(func() { legacyInterfaceAddrs = previous })
 }
 
 // A minimal v1 data directory: a database with v1's schema marker and a file next to it.

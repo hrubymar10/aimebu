@@ -341,7 +341,7 @@ func (c failingCLI) Refresh(context.Context, string, string) error {
 // never carry CLI text.
 func TestUsagesResponseCarriesCredentialAlertsOnlyWhenTheRefresherIsOn(t *testing.T) {
 	f, m, live := startupEnv(t, 6*time.Hour)
-	reader, err := usages.New(t.TempDir())
+	reader, err := newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

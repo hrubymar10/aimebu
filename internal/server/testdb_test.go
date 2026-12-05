@@ -3,20 +3,49 @@ package server
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
+	"github.com/hrubymar10/aimebu/v2/internal/usages"
 )
 
 // blankTestDB is immutable after TestMain initializes it. Every fixture gets
 // its own file and connection, so parallel tests share no SQLite state.
 var blankTestDB []byte
+var testUsageEndpoint *url.URL
+
+type usageFixtureTransport struct{ base http.RoundTripper }
+
+func (transport usageFixtureTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	copy := request.Clone(request.Context())
+	copy.URL.Scheme = testUsageEndpoint.Scheme
+	copy.URL.Host = testUsageEndpoint.Host
+	copy.Host = ""
+	return transport.base.RoundTrip(copy)
+}
+
+// Every server test reader sends provider usage requests to the local fixture.
+// A test that needs particular usage answers can still replace this client.
+func newIsolatedUsages(cacheDir string) (*usages.Reader, error) {
+	reader, err := usages.New(cacheDir)
+	if err == nil {
+		reader.SetHTTPClient(&http.Client{Transport: usageFixtureTransport{base: http.DefaultTransport}})
+	}
+	return reader, err
+}
 
 func TestMain(m *testing.M) {
 	home, cleanupHome := testenv.Isolate()
+	usageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	testUsageEndpoint, _ = url.Parse(usageServer.URL)
 	// The server's supervisor discovers harnesses on PATH: without this these tests ran the real claude, codex, opencode and pi, their docker
 	// launchers (about forty times each), as real processes with the person's own configuration.
 	testenv.RestrictPATH(home)
@@ -40,6 +69,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := m.Run()
+	usageServer.Close()
 	_ = os.RemoveAll(root)
 	cleanupHome()
 	os.Exit(code)

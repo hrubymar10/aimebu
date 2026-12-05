@@ -843,11 +843,34 @@ func TestSupervisorRefusesPlainHTTPToAnotherMachineUnlessAllowed(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "plain http") || !strings.Contains(err.Error(), "--insecure") {
 		t.Fatalf("a plain-http remote origin must be refused: %v", err)
 	}
-	// Told to allow it, it goes on to dial (and fails here because nothing listens): not with the refusal.
+	// An allowed remote origin reaches a local fixture through the test client's
+	// transport, without contacting the example address.
+	var seen atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		seen.Store(true)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	client.HTTPClient = &http.Client{Transport: localOriginFixtureTransport{base: http.DefaultTransport, host: server.Listener.Addr().String()}}
 	client.AllowPlainHTTP = true
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	if err := client.RunOnce(ctx); err != nil && strings.Contains(err.Error(), "plain http to another machine") {
 		t.Fatalf("an allowed origin is still refused: %v", err)
 	}
+	if !seen.Load() {
+		t.Fatal("allowed remote origin did not reach the local fixture")
+	}
+}
+
+type localOriginFixtureTransport struct {
+	base http.RoundTripper
+	host string
+}
+
+func (transport localOriginFixtureTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	copy := request.Clone(request.Context())
+	copy.URL.Host = transport.host
+	copy.Host = ""
+	return transport.base.RoundTrip(copy)
 }

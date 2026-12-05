@@ -90,7 +90,7 @@ func TestATurnThatSpansASwitchAndMeetsTheOldLoginsLimitLeavesTheNewLoginUsable(t
 	if err := os.WriteFile(filepath.Join(dir, "cache.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reader, err := usages.New(dir)
+	reader, err := newIsolatedUsages(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

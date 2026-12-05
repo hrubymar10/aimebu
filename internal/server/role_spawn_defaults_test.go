@@ -41,7 +41,7 @@ func setUsageProfile(t *testing.T, f *fixture, provider, status string) {
 	if err := os.WriteFile(filepath.Join(dir, "cache.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	reader, err := usages.New(dir)
+	reader, err := newIsolatedUsages(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func setUsageProfileFull(t *testing.T, f *fixture, provider string, profile usag
 	if err := os.WriteFile(filepath.Join(dir, "cache.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	reader, err := usages.New(dir)
+	reader, err := newIsolatedUsages(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestSpawnDefaultAllEntriesUnhealthyFallsBackAndSaysSo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "cache.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	reader, err := usages.New(dir)
+	reader, err := newIsolatedUsages(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -895,7 +895,7 @@ func TestAgentToolUsageLeftIncludesProviderSnapshot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "cache.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	f.srv.Usages, err = usages.New(dir)
+	f.srv.Usages, err = newIsolatedUsages(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -935,7 +935,7 @@ func TestAgentToolUsageLeftIncludesProviderSnapshot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "cache.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	f.srv.Usages, err = usages.New(dir)
+	f.srv.Usages, err = newIsolatedUsages(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

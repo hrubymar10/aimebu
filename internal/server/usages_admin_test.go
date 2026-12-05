@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hrubymar10/aimebu/v2/internal/usages"
 	"github.com/hrubymar10/aimebu/v2/internal/usages/providers"
 )
 
@@ -16,7 +15,7 @@ func TestUsagesAreReadOnlyForAnAdminAndHoldNoSecrets(t *testing.T) {
 	t.Parallel()
 	w := newAdminWorld(t)
 	var err error
-	w.f.srv.Usages, err = usages.New(t.TempDir())
+	w.f.srv.Usages, err = newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

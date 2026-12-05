@@ -30,7 +30,7 @@ func TestSwitcherRoutesShowImpactAndSwitchPastARunningTurn(t *testing.T) {
 	}
 	m.SetHomeDir(root)
 	f.srv.Switcher = m
-	f.srv.Usages, err = usages.New(filepath.Join(root, "usage-cache"))
+	f.srv.Usages, err = newIsolatedUsages(filepath.Join(root, "usage-cache"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestCLIProfileRemovalNotifiesOpenUsagesView(t *testing.T) {
 	if err := os.WriteFile(stored, []byte(expired), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reader, err := usages.New(filepath.Join(root, "cache"))
+	reader, err := newIsolatedUsages(filepath.Join(root, "cache"))
 	if err != nil {
 		t.Fatal(err)
 	}

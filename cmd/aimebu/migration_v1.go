@@ -24,6 +24,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// TestMain replaces this probe with the test network guard. Production keeps
+// net.DialTimeout's exact behavior when checking local v1 listener addresses.
+var legacyDialTimeout = net.DialTimeout
+
+// Tests narrow this address list to loopback; production probes every local interface.
+var legacyInterfaceAddrs = net.InterfaceAddrs
+
 const v1BackupName = ".old-v1-bkp"
 
 // v1DatabaseOpener opens a database the probe has no lock on (a pure v1 root, where no v2 server has ever run); v1LockedDatabaseOpener
@@ -75,7 +82,7 @@ func checkV1CutoverPort(root string, boundPort, legacyPort int, stderr io.Writer
 	if host := strings.TrimSpace(os.Getenv("AIMEBU_BIND")); host != "" {
 		hosts[host] = true
 	}
-	if addresses, err := net.InterfaceAddrs(); err == nil {
+	if addresses, err := legacyInterfaceAddrs(); err == nil {
 		for _, address := range addresses {
 			if network, ok := address.(*net.IPNet); ok && !network.IP.IsUnspecified() {
 				hosts[network.IP.String()] = true
@@ -83,7 +90,7 @@ func checkV1CutoverPort(root string, boundPort, legacyPort int, stderr io.Writer
 		}
 	}
 	for host := range hosts {
-		conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, fmt.Sprint(legacyPort)), 200*time.Millisecond)
+		conn, err := legacyDialTimeout("tcp", net.JoinHostPort(host, fmt.Sprint(legacyPort)), 200*time.Millisecond)
 		if err == nil {
 			conn.Close()
 			return errors.New("stop the v1 aimebu server, then start v2 again: legacy listener is active")

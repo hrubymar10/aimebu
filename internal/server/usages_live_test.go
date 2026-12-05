@@ -21,7 +21,7 @@ func TestUsageAlertInboxIsGlobalButUsagesChangesStayOwnerOnly(t *testing.T) {
 	f := newFixture(t)
 	root := t.TempDir()
 	var err error
-	f.srv.Usages, err = usages.New(root)
+	f.srv.Usages, err = newIsolatedUsages(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestUsageAlertInboxIsGlobalButUsagesChangesStayOwnerOnly(t *testing.T) {
 func TestUsagesUpdateSocketOnlyForGlobalAdmin(t *testing.T) {
 	f := newFixture(t)
 	var err error
-	f.srv.Usages, err = usages.New(t.TempDir())
+	f.srv.Usages, err = newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestGuardHoldChangesRefreshNonOwnerAdminInbox(t *testing.T) {
 func TestUsageAlertThresholdSettings(t *testing.T) {
 	f := newFixture(t)
 	var err error
-	f.srv.Usages, err = usages.New(t.TempDir())
+	f.srv.Usages, err = newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func TestUsageAlertThresholdSettings(t *testing.T) {
 func TestWarmupSettingsValidateAndPublish(t *testing.T) {
 	f := newFixture(t)
 	var err error
-	f.srv.Usages, err = usages.New(t.TempDir())
+	f.srv.Usages, err = newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestWarmupSettingsValidateAndPublish(t *testing.T) {
 func TestUsagesUpdatePushedToOwnerSocket(t *testing.T) {
 	f := newFixture(t)
 	var err error
-	f.srv.Usages, err = usages.New(t.TempDir())
+	f.srv.Usages, err = newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestUsagesUpdatePushedToOwnerSocket(t *testing.T) {
 func TestUsagesSettingsAndNoopToggleAlsoPush(t *testing.T) {
 	f := newFixture(t)
 	var err error
-	f.srv.Usages, err = usages.New(t.TempDir())
+	f.srv.Usages, err = newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func TestUsagesSettingsAndNoopToggleAlsoPush(t *testing.T) {
 func TestUsagesRefreshCooldown(t *testing.T) {
 	f := newFixture(t)
 	var err error
-	f.srv.Usages, err = usages.New(t.TempDir())
+	f.srv.Usages, err = newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +444,7 @@ func TestUsageResetNoticeIsNoOpenInboxItem(t *testing.T) {
 	f := newFixture(t)
 	root := t.TempDir()
 	var err error
-	f.srv.Usages, err = usages.New(root)
+	f.srv.Usages, err = newIsolatedUsages(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +528,7 @@ func TestLoginRejectedBellEventAndInboxItem(t *testing.T) {
 	f := newFixture(t)
 	root := t.TempDir()
 	var err error
-	f.srv.Usages, err = usages.New(root)
+	f.srv.Usages, err = newIsolatedUsages(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,7 +643,7 @@ func TestStartUsageAlertsWiresTheRejectionTimes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "cache.json"), cache, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.srv.Usages, err = usages.New(root)
+	f.srv.Usages, err = newIsolatedUsages(root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -44,6 +44,7 @@ func TestMain(m *testing.M) {
 		return
 	}
 	root, cleanup := testenv.Isolate()
+	legacyDialTimeout = testenv.GuardedDialTimeout
 	// A server a test starts in this process runs no local supervisor unless the test asks for one (useLocalSupervisor): the supervisor is a
 	// process of its own, and without that helper it would be this test binary run again.
 	_ = os.Unsetenv("AIMEBU_SUPERVISOR")

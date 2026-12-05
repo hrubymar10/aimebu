@@ -30,7 +30,7 @@ import (
 // ones. All credentials are fake and live under t.TempDir().
 
 func TestProviderLimitWithoutSnapshotReleasesAfterKnownReset(t *testing.T) {
-	reader, err := usages.New(t.TempDir())
+	reader, err := newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestProviderLimitKnownResetWaitsDespiteFreshHeadroom(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"tokens":{"access_token":"fixture-token"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	reader, err := usages.New(t.TempDir())
+	reader, err := newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func quotaEnv(t *testing.T) (f *fixture, m *switcher.Manager, live string) {
 		t.Fatal(err)
 	}
 	migrateClaude(t, m)
-	reader, err := usages.New(t.TempDir())
+	reader, err := newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,7 +614,7 @@ func TestQuotaSourceMapsTheUsageSnapshotAndTheSwitcher(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "cache.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reader, err := usages.New(dir)
+	reader, err := newIsolatedUsages(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +777,7 @@ func TestAProviderLimitOnTheHostSwitchesAutomaticallyAndTheSwitchLiftsIt(t *test
 	if err := os.WriteFile(filepath.Join(dir, "cache.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reader, err := usages.New(dir)
+	reader, err := newIsolatedUsages(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

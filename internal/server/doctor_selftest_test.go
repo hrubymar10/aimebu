@@ -9,7 +9,6 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
-	"github.com/hrubymar10/aimebu/v2/internal/usages"
 )
 
 func selfTestRequest(t *testing.T, f *fixture, key string) (int, protocol.DoctorSelfTest) {
@@ -48,7 +47,7 @@ func TestDoctorSelfTestListsEnabledDockerLauncherModelsBehindTheDoctorGuard(t *t
 	f := newFixture(t)
 	f.seed()
 	var err error
-	if f.srv.Usages, err = usages.New(t.TempDir()); err != nil {
+	if f.srv.Usages, err = newIsolatedUsages(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()

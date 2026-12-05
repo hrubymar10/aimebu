@@ -9,14 +9,23 @@
 package testenv
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
+
+var originalHTTPTransport = http.DefaultTransport
+var blockedDials atomic.Int64
 
 // Variables names every environment variable a command takes a home or a data directory from.
 var Variables = []string{"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "VIBE_HOME", "AIMEBU_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG"}
@@ -42,6 +51,8 @@ func dropAgentGitGuards() {
 // (the install wrapper's) must not start from an empty build cache. Inherited credentials are removed unless an AIMEBU_LIVE_ variable
 // explicitly opts into a live run; the home directories remain isolated in either mode. It panics when the result is not isolated.
 func Isolate() (root string, cleanup func()) {
+	priorBlockedDials := blockedDials.Load()
+	live := liveRun()
 	scrubCredentials()
 	pinGoCacheEnv()
 	temp, err := filepath.EvalSymlinks(os.TempDir())
@@ -66,6 +77,13 @@ func Isolate() (root string, cleanup func()) {
 	for _, name := range []string{"AIMEBU_URL", "AIMEBU_PORT", "AIMEBU_TLS_PORT", "AIMEBU_BIND", "AIMEBU_ALLOW", "AIMEBU_ALLOWED_HOSTS", "AIMEBU_TLS_CERT", "AIMEBU_TLS_KEY", "AIMEBU_PUBLIC_URL", "AIMEBU_AGENT_DEBUG", "AIMEBU_FORCE_BUILD", "AIMEBU_UPDATE_RESTARTED", "AIMEBU_OWNER_LOGIN", "AIMEBU_OWNER_PASSWORD", "AIMEBU_FORCE_ENABLE_REMOTE_MACHINES", "AIMEBU_TEST_LOCK_QUIET", "AIMEBU_TEST_LOCK_QUIET_TZ", "AIMEBU_TEST_LOCK_HELD"} {
 		if err := os.Unsetenv(name); err != nil {
 			panic(err)
+		}
+	}
+	if !live {
+		for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+			if err := os.Unsetenv(name); err != nil {
+				panic(err)
+			}
 		}
 	}
 	for name, value := range map[string]string{
@@ -101,11 +119,97 @@ func Isolate() (root string, cleanup func()) {
 	}
 	// An agent process carries its own guards as environment; drop them, in a live run too (see dropAgentGitGuards).
 	dropAgentGitGuards()
+	previousTransport := http.DefaultTransport
+	if live {
+		http.DefaultTransport = originalHTTPTransport
+	} else {
+		http.DefaultTransport = guardedHTTPTransport()
+	}
 	if err := Check(); err != nil {
+		http.DefaultTransport = previousTransport
 		_ = os.RemoveAll(root)
 		panic(err)
 	}
-	return root, func() { _ = os.RemoveAll(root) }
+	return root, func() {
+		// The outer TestMain exits immediately after cleanup. Leave its transport
+		// installed: asynchronous test work may still be finishing a request.
+		if previousTransport != originalHTTPTransport {
+			http.DefaultTransport = previousTransport
+		}
+		_ = os.RemoveAll(root)
+		if blocked := blockedDials.Load() - priorBlockedDials; blocked != 0 {
+			panic(fmt.Errorf("test network guard: %d non-loopback dial(s) were refused; inspect the host-naming errors and use a local fixture", blocked))
+		}
+	}
+}
+
+func liveRun() bool {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AIMEBU_LIVE_") {
+			return true
+		}
+	}
+	return false
+}
+
+func guardedHTTPTransport() *http.Transport {
+	transport := originalHTTPTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = guardedDialContext
+	return transport
+}
+
+func guardedDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if strings.HasPrefix(network, "unix") {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, address)
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("test network guard: invalid address %q: %w", address, err)
+	}
+	if !loopbackHost(host) {
+		return nil, refusedDial(host, "")
+	}
+	dialer := net.Dialer{Control: func(_, peer string, _ syscall.RawConn) error {
+		ipHost, _, err := net.SplitHostPort(peer)
+		if err != nil {
+			return fmt.Errorf("test network guard: invalid resolved address for %q: %w", host, err)
+		}
+		ip := net.ParseIP(ipHost)
+		if ip == nil || !ip.IsLoopback() {
+			return refusedDial(host, ipHost)
+		}
+		return nil
+	}}
+	return dialer.DialContext(ctx, network, address)
+}
+
+func refusedDial(host, peer string) error {
+	blockedDials.Add(1)
+	message := fmt.Sprintf("test network guard: refusing non-loopback host %q", host)
+	if peer != "" {
+		message += fmt.Sprintf(" at %q", peer)
+	}
+	fmt.Fprintln(os.Stderr, message)
+	return errors.New(message)
+}
+
+// GuardedDialTimeout is for a test's explicit TCP probe. Production keeps its
+// original dial function; TestMain installs this only in the test process.
+func GuardedDialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return guardedDialContext(ctx, network, address)
+}
+
+func loopbackHost(host string) bool {
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // scrubCredentials removes inherited provider logins before any ordinary test
@@ -113,11 +217,8 @@ func Isolate() (root string, cleanup func()) {
 // run and keeps credentials available while Isolate still redirects homes.
 func scrubCredentials() {
 	environment := os.Environ()
-	for _, entry := range environment {
-		name, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(name, "AIMEBU_LIVE_") {
-			return
-		}
+	if liveRun() {
+		return
 	}
 	for _, entry := range environment {
 		name, _, _ := strings.Cut(entry, "=")

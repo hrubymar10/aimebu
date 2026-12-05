@@ -118,6 +118,18 @@ starting with `OLLAMA_`, `OPENAI_`, `ANTHROPIC_`, `MISTRAL_`, `GEMINI_`,
 `XAI_`, `OPENROUTER_`, `OPENCODE_`, `AZURE_`, `AWS_`, `GOOGLE_`, or `GCP_`.
 An explicitly set `AIMEBU_LIVE_*` variable opts that process into a live run:
 the helper keeps its credentials, but still redirects HOME and XDG homes.
+Ordinary Go tests also use a loopback-only HTTP transport: a dial to a
+non-loopback host fails with an error naming the host, before DNS lookup, and
+the resolved peer is checked again. Inherited proxy settings are removed so a
+local proxy cannot relay a request out. Tests needing remote access must set
+`AIMEBU_LIVE_*` before their own `testenv.Isolate` call. A package that uses
+`testenv.Main` makes that call in `TestMain`, so its live variable must be set
+before starting `go test`. New raw HTTP transports
+and direct dialers must be reviewed in the counted source guard in
+`internal/testenv/testenv_test.go`; test clients with custom settings clone
+`http.DefaultTransport`. A child process does not inherit the in-process
+transport guard; tests that start one must isolate its credentials and use
+local endpoint fixtures.
 It also removes `AIMEBU_TEST_LOCK_QUIET`, `AIMEBU_TEST_LOCK_QUIET_TZ` and
 `AIMEBU_TEST_LOCK_HELD`, in a live run too: the test lock has already applied
 them, and a run_command environment carries them, so a test must not inherit

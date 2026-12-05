@@ -46,6 +46,8 @@ when `AIMEBU_SENTRY_DSN` is set (they do not read Settings, which live in the se
 **Tests never send.** The test environment (`internal/testenv`, `scripts/scratch-server.cjs`, `scripts/test-ui.cjs`) sets
 `AIMEBU_SENTRY_DSN=off`, `testenv.Check` refuses an environment where it is not, and `telemetry.Init` refuses the real network
 transport inside a test binary.
+`internal/testenv` also guards ordinary Go test HTTP dials to allow only loopback peers; this applies to other HTTP clients as well as
+telemetry. Child processes started by tests need local endpoint fixtures because they do not inherit that in-process transport guard.
 
 ## What is sent
 

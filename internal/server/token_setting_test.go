@@ -55,7 +55,7 @@ func settingEnv(t *testing.T, left time.Duration, clock *settingClock, runningCo
 			t.Fatal(err)
 		}
 	}
-	reader, err := usages.New(t.TempDir())
+	reader, err := newIsolatedUsages(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

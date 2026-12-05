@@ -205,7 +205,9 @@ func TestHTTPSListenerNegotiatesHTTP2(t *testing.T) {
 		{"a browser", []string{"h2", "http/1.1"}, "HTTP/2.0"},
 		{"a client that only speaks HTTP/1.1", []string{"http/1.1"}, "HTTP/1.1"},
 	} {
-		transport := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: tc.protos}, ForceAttemptHTTP2: len(tc.protos) > 1}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, NextProtos: tc.protos}
+		transport.ForceAttemptHTTP2 = len(tc.protos) > 1
 		response, err := (&http.Client{Transport: transport, Timeout: 10 * time.Second}).Get("https://" + listener.Addr().String() + "/")
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)

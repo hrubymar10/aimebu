@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/switcher"
-	"github.com/hrubymar10/aimebu/v2/internal/usages"
 )
 
 // codexSwitchEnv is a server whose switcher holds the Codex profiles old (live, account acct-old) and new (stored, account acct-new). The timed
@@ -28,7 +27,7 @@ func codexSwitchEnv(t *testing.T) (f *fixture, m *switcher.Manager, live string)
 	}
 	m.SetHomeDir(root)
 	f.srv.Switcher = m
-	f.srv.Usages, err = usages.New(filepath.Join(root, "usage-cache"))
+	f.srv.Usages, err = newIsolatedUsages(filepath.Join(root, "usage-cache"))
 	if err != nil {
 		t.Fatal(err)
 	}

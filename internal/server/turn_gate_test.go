@@ -4,8 +4,6 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"github.com/hrubymar10/aimebu/v2/internal/usages"
 )
 
 // A switch refreshes the usage snapshot in the background, and that refresh writes the usage cache into the usages directory. Once
@@ -13,7 +11,7 @@ import (
 func TestWaitUsageRefreshesJoinsTheRefreshASwitchStarted(t *testing.T) {
 	f, _, _ := quotaEnv(t)
 	dir := t.TempDir()
-	reader, err := usages.New(dir)
+	reader, err := newIsolatedUsages(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

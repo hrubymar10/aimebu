@@ -5,6 +5,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +20,187 @@ import (
 )
 
 func TestMain(m *testing.M) { Main(m) }
+
+func TestNetworkGuardRejectsRemoteAndAllowsLoopback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "local")
+	}))
+	defer server.Close()
+	response, err := http.Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("loopback status = %d", response.StatusCode)
+	}
+
+	expectBlockedHost(t, "chatgpt.com", func() error {
+		_, err := http.Get("https://chatgpt.com/backend-api/wham/usage")
+		return err
+	})
+	expectBlockedHost(t, "8.8.8.8", func() error {
+		_, err := http.Get("http://8.8.8.8/")
+		return err
+	})
+}
+
+func TestNetworkGuardCannotUseAnInheritedProxy(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("request reached a proxy")
+	}))
+	defer proxy.Close()
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		t.Setenv(name, proxy.URL)
+	}
+	_, cleanup := Isolate()
+	defer cleanup()
+	expectBlockedHost(t, "chatgpt.com", func() error {
+		_, err := http.Get("https://chatgpt.com/")
+		return err
+	})
+}
+
+func expectBlockedHost(t *testing.T, host string, request func() error) {
+	t.Helper()
+	before := blockedDials.Load()
+	err := request()
+	if err == nil || !strings.Contains(err.Error(), "test network guard: refusing non-loopback host \""+host+"\"") {
+		t.Fatalf("request to %q: error = %v, want host-naming guard error", host, err)
+	}
+	if got := blockedDials.Load() - before; got != 1 {
+		t.Fatalf("request to %q: refusal count = %d, want 1", host, got)
+	}
+	blockedDials.Add(-1) // The test has verified and accounted for this refusal.
+}
+
+func TestNetworkGuardLiveOptInIsPerIsolate(t *testing.T) {
+	t.Setenv("AIMEBU_LIVE_NETWORK_TEST", "1")
+	_, cleanup := Isolate()
+	cleaned := false
+	defer func() {
+		if !cleaned {
+			cleanup()
+		}
+	}()
+	if http.DefaultTransport != originalHTTPTransport {
+		t.Error("live opt-in did not restore the normal HTTP transport")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	response, err := http.Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Errorf("live local request status = %d, want 204", response.StatusCode)
+	}
+	cleaned = true
+	cleanup()
+	if http.DefaultTransport == originalHTTPTransport {
+		t.Error("live opt-in leaked into the parent test")
+	}
+}
+
+func TestNetworkGuardAllowsUnixSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "aimebu-guard-sock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	listener, err := net.Listen("unix", filepath.Join(dir, "sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	conn, err := guardedDialContext(t.Context(), "unix", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+}
+
+// Every new raw transport or dialer must be reviewed here: either it clones
+// the guarded default transport or the source rule must name its exception.
+// The scan matches standard import names; an aliased import can evade it.
+func TestNoUnguardedNetworkConstructors(t *testing.T) {
+	root := moduleRoot(t)
+	allowed := map[string]struct {
+		count  int
+		reason string
+	}{
+		"cmd/aimebu/migration_v1.go net.DialTimeout":    {1, "production v1 probe retains its original dialer; TestMain replaces it"},
+		"internal/server/request_size_test.go net.Dial": {1, "raw HTTP body test dials its own httptest listener"},
+		"internal/testenv/testenv.go net.Dialer":        {1, "the guarded dialer checks the resolved peer in Control"},
+		"scripts/e2e/driver/main.go net.Dial":           {1, "e2e driver selects its container address with a UDP route probe"},
+	}
+	seen := map[string]int{}
+	cmd := exec.Command("git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.go")
+	cmd.Dir = root
+	cmd.Env = cleanGitEnvironment()
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range strings.Split(string(output), "\x00") {
+		if !strings.HasSuffix(rel, ".go") || strings.Contains(rel, "/testdata/") {
+			continue
+		}
+		path := filepath.Join(root, rel)
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		set := token.NewFileSet()
+		file, err := parser.ParseFile(set, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			var selector *ast.SelectorExpr
+			switch item := node.(type) {
+			case *ast.SelectorExpr:
+				if owner, ok := item.X.(*ast.Ident); ok && owner.Name == "net" && strings.HasPrefix(item.Sel.Name, "Dial") && item.Sel.Name != "Dialer" {
+					selector = item
+				}
+			case *ast.CompositeLit:
+				if selected, ok := item.Type.(*ast.SelectorExpr); ok && (selected.Sel.Name == "Transport" || selected.Sel.Name == "Dialer") {
+					selector = selected
+				}
+			case *ast.CallExpr:
+				if fn, ok := item.Fun.(*ast.Ident); ok && fn.Name == "new" && len(item.Args) == 1 {
+					if selected, ok := item.Args[0].(*ast.SelectorExpr); ok && (selected.Sel.Name == "Transport" || selected.Sel.Name == "Dialer") {
+						selector = selected
+					}
+				}
+			}
+			if selector == nil {
+				return true
+			}
+			owner, ok := selector.X.(*ast.Ident)
+			if !ok || owner.Name != "net" && owner.Name != "http" {
+				return true
+			}
+			name := owner.Name + "." + selector.Sel.Name
+			if name != "http.Transport" && name != "net.Dialer" && !strings.HasPrefix(name, "net.Dial") {
+				return true
+			}
+			key := filepath.ToSlash(rel) + " " + name
+			seen[key]++
+			if _, ok := allowed[key]; !ok {
+				t.Errorf("unguarded network constructor %s:%d: %s", rel, set.Position(node.Pos()).Line, name)
+			}
+			return true
+		})
+	}
+	for key, entry := range allowed {
+		if entry.reason == "" || seen[key] != entry.count {
+			t.Errorf("network constructor exception %s: found %d, want %d; reason %q", key, seen[key], entry.count, entry.reason)
+		}
+	}
+}
 
 func TestTheEnvironmentIsolateSetsUpPassesCheck(t *testing.T) {
 	if err := Check(); err != nil {

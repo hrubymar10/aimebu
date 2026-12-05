@@ -30,7 +30,9 @@ func fetchRaw(t *testing.T, url string, gzipped bool) (*http.Response, []byte) {
 	if gzipped {
 		request.Header.Set("Accept-Encoding", "gzip")
 	}
-	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableCompression = true
+	client := &http.Client{Transport: transport}
 	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +318,9 @@ func TestTheBundleIsPartOfTheVersionAndHasAnETag(t *testing.T) {
 	request, _ := http.NewRequest(http.MethodGet, f.http.URL+"/bundle/app.js", nil)
 	request.Header.Set("Accept-Encoding", "gzip")
 	request.Header.Set("If-None-Match", tag)
-	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableCompression = true
+	client := &http.Client{Transport: transport}
 	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)
