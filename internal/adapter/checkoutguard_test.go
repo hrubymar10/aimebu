@@ -74,7 +74,9 @@ func TestCheckoutGuardRefusesTheMainCheckoutForAWorker(t *testing.T) {
 	if out, _ := gitIn(t, main, nil, "rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(out) != "master" {
 		t.Fatalf("main moved: %q", out)
 	}
-	for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", "in worktree"}, {"branch", "held/a22-test"}, {"checkout", "-q", "-b", "held/other"}, {"reset", "-q", "--soft", "HEAD~1"}} {
+	// reset moves the current branch's ref, so it runs while the worktree is still on its own task branch: once HEAD is on
+	// a held branch, advancing it is a move of an existing held ref and the held-branch rule refuses it.
+	for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", "in worktree"}, {"reset", "-q", "--soft", "HEAD~1"}, {"branch", "held/a22-test"}, {"checkout", "-q", "-b", "held/other"}} {
 		if out, ok := gitIn(t, worktree, env, args...); !ok {
 			t.Errorf("git %v in the worktree: %s", args, out)
 		}
@@ -221,6 +223,71 @@ func TestCheckoutGuardAllowsWorktreeAdd(t *testing.T) {
 	}
 	if out, ok := gitIn(t, main, env, "worktree", "add", "-b", "via-main", filepath.Join(filepath.Dir(main), "m")); ok {
 		t.Fatalf("worktree add run in the main checkout was allowed: %s", out)
+	}
+}
+
+// A worker may create a new held/* branch but never delete, move or force-update one that already exists — not from its own
+// worktree, not from the main checkout, not after pack-refs has packed it — and every refusal names the rule. A lead, which
+// gets no guard, may do all of it, and a repository of its own is not the project's. An update that changes nothing (the
+// branch already points there) is no move, and pack-refs retiring the loose copy it has just packed keeps the ref, so both
+// stay allowed and git gc keeps working.
+func TestCheckoutGuardHeldBranchesAreFrozen(t *testing.T) {
+	main, worktree := guardFixture(t)
+	for _, args := range [][]string{{"branch", "held/pin"}, {"branch", "held/other", "HEAD~1"}} {
+		if out, ok := gitIn(t, main, nil, args...); !ok {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+	env := CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, "")
+	// Creating a new held branch, at HEAD or at another branch's value, stays allowed, and so do an update that changes
+	// nothing and pack-refs packing the loose copies it just wrote.
+	for _, args := range [][]string{{"branch", "held/new"}, {"branch", "held/copy", "held/pin"}, {"branch", "-f", "held/pin", "held/pin"}, {"pack-refs", "--all"}} {
+		if out, ok := gitIn(t, worktree, env, args...); !ok {
+			t.Fatalf("git %v in the worktree was refused: %s", args, out)
+		}
+	}
+	for _, args := range [][]string{
+		{"branch", "-D", "held/pin"}, {"branch", "-d", "held/other"}, {"branch", "-f", "held/pin", "held/other"},
+		{"update-ref", "-d", "refs/heads/held/pin"}, {"update-ref", "refs/heads/held/pin", "refs/heads/held/other"},
+		{"branch", "-m", "held/pin", "held/moved"}, {"branch", "-M", "held/pin", "held/moved"}, {"branch", "-m", "held/pin", "plain"},
+		{"branch", "-D", "held/new"},
+	} {
+		out, ok := gitIn(t, worktree, env, args...)
+		if ok || !strings.Contains(out, "held-branch rule") {
+			t.Errorf("git %v in the worktree: ok=%t out=%q", args, ok, out)
+		}
+	}
+	// The main checkout is refused by the held-branch rule too, not only by the main-checkout rule.
+	if out, ok := gitIn(t, main, env, "update-ref", "-d", "refs/heads/held/other"); ok || !strings.Contains(out, "held-branch rule") {
+		t.Errorf("held delete in main: ok=%t out=%q", ok, out)
+	}
+	for _, name := range []string{"held/pin", "held/other", "held/new"} {
+		if out, ok := gitIn(t, main, nil, "rev-parse", "--verify", "-q", "refs/heads/"+name); !ok {
+			t.Errorf("%s did not survive the refused moves: %s", name, out)
+		}
+	}
+	// A branch outside held/ is the worker's to manage.
+	if out, ok := gitIn(t, worktree, env, "branch", "plain"); !ok {
+		t.Fatalf("plain branch: %s", out)
+	}
+	if out, ok := gitIn(t, worktree, env, "branch", "-D", "plain"); !ok {
+		t.Errorf("plain branch delete: %s", out)
+	}
+	// A lead gets no guard variables, and unguarded git may move and delete held branches.
+	if env := CheckoutGuardEnv(workerSpec(worktree, "lead"), nil, false, ""); len(env) != 0 {
+		t.Fatalf("lead got %v", env)
+	}
+	for _, args := range [][]string{{"branch", "-f", "held/pin", "HEAD~1"}, {"branch", "-D", "held/pin"}} {
+		if out, ok := gitIn(t, main, nil, args...); !ok {
+			t.Errorf("unguarded git %v: %s", args, out)
+		}
+	}
+	// A scratch repository of the agent's own is not the project's, its held branches included.
+	scratch := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "x"}, {"branch", "held/s"}, {"branch", "-D", "held/s"}} {
+		if out, ok := gitIn(t, scratch, env, args...); !ok {
+			t.Fatalf("git %v in a scratch repository: %s", args, out)
+		}
 	}
 }
 

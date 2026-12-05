@@ -58,7 +58,7 @@ Commit messages must use a conventional subject, a blank line, and a wrapped
 body explaining the reason and tradeoffs. Do not add AI attribution or
 override the configured Git author.
 
-For concurrent agent work, use only your assigned worktree. Agent processes (leads excepted) carry a git guard that refuses to move HEAD or a branch in any checkout but their own, the main checkout included; see docs/adapter.md, "Main-checkout guard". Never `git stash`: the stash is shared by every worktree of the repo; commit a WIP on your own branch instead.
+For concurrent agent work, use only your assigned worktree. Agent processes (leads excepted) carry a git guard that refuses to move HEAD or a branch in any checkout but their own, the main checkout included, and never lets an agent delete, rename, move or force-update an existing `held/*` branch of the project (creating a new one is fine; the one gap is a rename into `held/*` under a fresh name, which git's rename creates without a reference-transaction event); see docs/adapter.md, "Main-checkout guard". Never `git stash`: the stash is shared by every worktree of the repo; commit a WIP on your own branch instead.
 Run test commands
 under the shared test lock for their full duration: `scripts/test-lock.sh
 <command>`, which lets up to three commands hold the lock at once

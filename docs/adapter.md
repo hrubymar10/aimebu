@@ -1334,9 +1334,14 @@ parent) is one checkout:
 `git checkout`, `switch`, `commit`, `reset` and `branch` fail in the project's main checkout, with a message that names the agent's own worktree. The hook needs a shell whose `[` supports `-ef`; on one that lacks it `[` exits 2 and the hook fails
 open (allows the move), as it does for any check git cannot answer. A repository
 of its own is never refused — the guard's variables reach every subprocess of the agent, so a scratch repository a test fixture builds, or a clone of the
-agent's own checkout, must work; only the main checkout of the project's own repository is refused. A linked worktree is never refused, so everything in the agent's own worktree works, `held/*` branches and `git worktree add`
+agent's own checkout, must work; only the main checkout of the project's own repository is refused. A linked worktree is never refused by that half, so everything in the agent's own worktree works, `git worktree add`
 (from its own checkout, for a scratch worktree) included; reading is never refused. `git worktree add` run inside the main checkout
 is refused like any other ref move there.
+The same hook also freezes the lead's held pins, in every working tree of the project's repository (the main checkout and every worktree, the agent's own included, because the refs are shared): a transaction that
+deletes, renames, moves or force-updates a `refs/heads/held/*` branch that already exists is refused with a message that names the rule, while creating a new `held/*` branch stays allowed. The hook checks existence
+itself (`git rev-parse --verify`) instead of trusting the event's old value, which is the caller's expectation, not the ref's current one — a `git branch -f` of an existing branch reports the zero OID. An update that
+changes nothing stays allowed, and so does pack-refs retiring the loose copy of a ref it has just packed (the packed entry keeps the ref), so `git gc` and `git pack-refs` keep working in a worktree. A branch renamed
+into `held/*` under a fresh name is not seen — git's rename creates the new name without a reference-transaction event; a rename out of `held/*` is caught through the deletion of the held name. A commit or reset on a held branch checked out in a worktree is refused too, because it moves the held ref: pins are frozen once created.
 Config hooks run in addition to the repository's `.git/hooks`
 (the owner's pre-push stays), the variables exist only in agent processes (a person's shell, in the same checkout, is not affected),
 and a Docker launcher forwards them by name.

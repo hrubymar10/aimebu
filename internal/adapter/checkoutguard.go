@@ -30,6 +30,16 @@ const checkoutGuardEnvName = "AIMEBU_GUARD_CHECKOUT"
 // directory is the common one) of THIS project's repository — the repository the agent's own checkout shares — and not the toplevel of the agent's
 // own checkout; two paths are one checkout when they are the same file (test -ef: device and inode), not when their strings match, because git
 // can spell one directory two ways (a firmlink or a bind mount, a symlinked parent) and the leader's own checkout then looked like a foreign one.
+// The same hook also holds the held-branch rule, in every working tree of THIS project's repository (the main checkout and every worktree, the
+// agent's own included, because the refs are shared): a transaction that deletes, renames (a deletion of the old name), moves or force-updates a
+// refs/heads/held/* branch that already exists is refused with a message that names the rule, while creating a new held/* branch stays allowed.
+// Held branches are the lead's pins, so a lead (which gets no guard) is exempt. The event's old value is the caller's expectation, not the ref's
+// current one — a `git branch -f` that updates an existing branch reports the zero OID, and a rename creates the new name with no event at all —
+// so the hook checks existence itself (`git rev-parse --verify`) instead of trusting old. An update that changes nothing (the ref already points at
+// the new value, as when pack-refs re-records a ref it has just packed) is no move and stays allowed, and so does pack-refs retiring the loose copy
+// of a ref that packed-refs already carries: there the loose file goes and the packed entry stays, so the ref survives the deletion, and `git gc`
+// and `git pack-refs` keep working in a worktree. Every other change to an existing held ref is refused, a commit or reset
+// on a held branch checked out in a worktree included: it moves the held ref, so pins are frozen once created.
 // Every other repository, a scratch repo a test fixture builds and a clone of the agent's own checkout included, has a common git
 // directory of its own and is never refused: the environment reaches every subprocess of the agent, so a guard on every standalone checkout would
 // fail the agent's own tests. A linked worktree is never refused: an agent adds its own (`git worktree add` writes the new worktree's HEAD from
@@ -37,10 +47,17 @@ const checkoutGuardEnvName = "AIMEBU_GUARD_CHECKOUT"
 const checkoutGuardHook = `g() { [ "$1" = prepared ] || return 0; [ -n "$` + checkoutGuardEnvName + `" ] || return 0; ` +
 	`own=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$` + checkoutGuardEnvName + `" rev-parse --show-toplevel 2>/dev/null) || return 0; ` +
 	`owncd=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$` + checkoutGuardEnvName + `" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; ` +
-	`here=$(git rev-parse --show-toplevel 2>/dev/null) || return 0; [ "$here" -ef "$own" ] && return 0; ` +
-	`gd=$(git rev-parse --absolute-git-dir 2>/dev/null) || return 0; cd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; [ "$gd" -ef "$cd" ] || return 0; [ "$cd" -ef "$owncd" ] || return 0; ` +
-	`while read -r old new ref; do case "$ref" in HEAD|refs/heads/*) ` +
-	`echo "aimebu: refused: $here is a main checkout that is not yours, and an agent never moves HEAD or a branch there. Work in your task worktree: $own" >&2; return 1;; esac; done; return 0; }; g`
+	`here=$(git rev-parse --show-toplevel 2>/dev/null) || return 0; ` +
+	`gd=$(git rev-parse --absolute-git-dir 2>/dev/null) || return 0; cd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; [ "$cd" -ef "$owncd" ] || return 0; ` +
+	`moves=; held=; while read -r old new ref; do case "$ref" in HEAD|refs/heads/*) ;; *) continue;; esac; moves="$moves $ref"; ` +
+	`case "$ref" in refs/heads/held/*) ;; *) continue;; esac; ` +
+	`cur=$(git rev-parse --verify --quiet "$ref" 2>/dev/null) || cur=; ` +
+	`if [ -n "$cur" ] && [ "$new" != "$cur" ]; then ` +
+	`if grep -q " $ref\$" "$cd/packed-refs" 2>/dev/null && [ -f "$cd/$ref" ]; then continue; fi; held="$held $ref"; fi; done; ` +
+	`if [ -n "$held" ]; then for r in $held; do ` +
+	`echo "aimebu: refused (held-branch rule): the held branch $r already exists, and an agent never deletes, renames, moves or force-updates it. Pin your work as a new held/ name instead; the lead unpins and repins." >&2; done; return 1; fi; ` +
+	`[ "$here" -ef "$own" ] && return 0; [ "$gd" -ef "$cd" ] || return 0; [ -n "$moves" ] || return 0; ` +
+	`echo "aimebu: refused: $here is a main checkout that is not yours, and an agent never moves HEAD or a branch there. Work in your task worktree: $own" >&2; return 1; }; g`
 
 var gitVersionPattern = regexp.MustCompile(`(\d+)\.(\d+)`)
 
