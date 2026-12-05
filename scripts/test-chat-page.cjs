@@ -2824,6 +2824,42 @@ async function main() {
       assert.match(await page.$eval('.visual-plan-chart-tooltip', node => node.textContent), /2/);
       await page.close();
     }
+    // Chart geometry stays at chat text size in wide and phone message columns.
+    {
+      const page = await mount();
+      await page.evaluate(async () => {
+        const { renderVisualPlan } = await import('/js/visual-plan.js');
+        const labels = ['claude sonnet latest release', 'another long model name'];
+        document.body.append(renderVisualPlan({ visual_plan: ['bar', 'line', 'stacked_bar'].map(kind =>
+          ({ type: 'chart', data: { kind, labels, unit: '%', series: [{ name: 'A', values: [25, 75] }] } })) }));
+      });
+      await page.waitForSelector('.visual-plan-chart[data-kind="stacked_bar"] svg');
+      for (const width of [1200, 2400, 390]) {
+        await page.setViewport({ width, height: 900 });
+        await new Promise(resolve => setTimeout(resolve, 80));
+        const measurements = await page.$$eval('.visual-plan-chart', figures => figures.map(figure => {
+          const svg = figure.querySelector('svg'), tick = svg.querySelector('.visual-plan-chart-y-tick');
+          const xTick = svg.querySelector('.visual-plan-chart-x-tick');
+          const font = parseFloat(getComputedStyle(tick).fontSize) * tick.getScreenCTM().a;
+          const bodyFont = parseFloat(getComputedStyle(figure.closest('.visual-plan-block-body')).fontSize);
+          return { kind: figure.dataset.kind, font, bodyFont, height: figure.getBoundingClientRect().height,
+            svgWidth: svg.getBoundingClientRect().width, available: figure.closest('.visual-plan-block-body').clientWidth,
+            bottomGap: svg.getBoundingClientRect().bottom - xTick.getBoundingClientRect().bottom,
+            unit: tick.textContent, label: xTick.getAttribute('aria-label'), title: xTick.querySelector('title')?.textContent };
+        }));
+        console.log(`chart geometry ${width}: ${JSON.stringify(measurements[0])}`);
+        for (const chart of measurements) {
+          assert.ok(Math.abs(chart.font - chart.bodyFont) <= 1, `${chart.kind} font at ${width}: ${JSON.stringify(chart)}`);
+          assert.ok(chart.height <= 320, `${chart.kind} height at ${width}: ${JSON.stringify(chart)}`);
+          assert.ok(chart.svgWidth <= Math.min(640, chart.available), `${chart.kind} width at ${width}: ${JSON.stringify(chart)}`);
+          assert.ok(chart.bottomGap < 40, `${chart.kind} axis gap at ${width}: ${JSON.stringify(chart)}`);
+          assert.match(chart.unit, /%/, `${chart.kind} unit at ${width}`);
+          assert.equal(chart.label, 'claude sonnet latest release');
+          assert.equal(chart.title, chart.label);
+        }
+      }
+      await page.close();
+    }
     // a pick of several files stops once the room has changed
     {
       const page = await mount();

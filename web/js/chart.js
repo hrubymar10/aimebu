@@ -1,4 +1,4 @@
-import { html, useState } from './ui.js';
+import { html, useEffect, useRef, useState } from './ui.js';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, limit) => typeof value === 'string' && Array.from(value).length <= limit;
@@ -18,9 +18,8 @@ export function validChartData(data) {
   try { return new TextEncoder().encode(JSON.stringify(data)).length <= 64000 && scaleFor(data) !== null; } catch { return false; }
 }
 
-const width = 640, height = 320;
-const plot = { left: 70, right: 20, top: 24, bottom: 86 };
-const plotWidth = width - plot.left - plot.right;
+const maxWidth = 640, height = 250;
+const plot = { left: 70, right: 20, top: 18, bottom: 36 };
 const plotHeight = height - plot.top - plot.bottom;
 const tickText = value => new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 }).format(value);
 
@@ -57,8 +56,18 @@ const shorten = label => Array.from(label).length > 15 ? `${Array.from(label).sl
 
 export function Chart({ data }) {
   const [active, setActive] = useState(null);
+  const figure = useRef(null);
+  const [width, setWidth] = useState(maxWidth);
+  useEffect(() => {
+    const observer = new ResizeObserver(entries => {
+      setWidth(Math.min(maxWidth, Math.max(1, Math.floor(entries[0].contentRect.width))));
+    });
+    observer.observe(figure.current);
+    return () => observer.disconnect();
+  }, []);
   const scale = scaleFor(data);
   if (!scale) return null;
+  const plotWidth = Math.max(1, width - plot.left - plot.right);
   const groupWidth = plotWidth / data.labels.length;
   const seriesNames = data.series.map((series, index) => data.series.some((other, otherIndex) => otherIndex !== index && other.name === series.name) ? `${series.name} (${index + 1})` : series.name);
   const summary = `${data.title || 'Chart'}: ${data.kind.replace('_', ' ')}, ${data.labels.length} labels, ${seriesNames.join(', ')}; values ${tickText(scale.minimum)} to ${tickText(scale.maximum)}${data.unit ? ` ${data.unit}` : ''}`;
@@ -93,16 +102,16 @@ export function Chart({ data }) {
       });
     }
   });
-  const tickEvery = Math.max(1, Math.ceil(data.labels.length / 7));
-  return html`<figure class="visual-plan-chart" data-kind=${data.kind}>
+  const tickEvery = Math.max(1, Math.ceil(data.labels.length / Math.max(2, Math.floor(plotWidth / 90))));
+  return html`<figure class="visual-plan-chart" data-kind=${data.kind} ref=${figure}>
     ${data.title ? html`<figcaption>${data.title}</figcaption>` : null}
-    <svg viewBox=${`0 0 ${width} ${height}`} role="img" aria-label=${summary} preserveAspectRatio="xMidYMid meet">
+    <svg width=${width} height=${height} role="img" aria-label=${summary}>
       <title>${summary}</title>
-      ${scale.ticks.map(value => html`<g><line class="visual-plan-chart-grid" x1=${plot.left} x2=${width - plot.right} y1=${scale.y(value)} y2=${scale.y(value)} /><text class="visual-plan-chart-y-tick" x=${plot.left - 10} y=${scale.y(value) + 4} text-anchor="end">${tickText(value)}</text></g>`)}
+      ${scale.ticks.map(value => html`<g><line class="visual-plan-chart-grid" x1=${plot.left} x2=${width - plot.right} y1=${scale.y(value)} y2=${scale.y(value)} /><text class="visual-plan-chart-y-tick" x=${plot.left - 10} y=${scale.y(value) + 4} text-anchor="end">${tickText(value)}${data.unit || ''}</text></g>`)}
       <line class="visual-plan-chart-axis" x1=${plot.left} x2=${plot.left} y1=${plot.top} y2=${height - plot.bottom} />
       <line class="visual-plan-chart-axis" x1=${plot.left} x2=${width - plot.right} y1=${scale.y(0)} y2=${scale.y(0)} />
-      ${data.labels.map((label, index) => index % tickEvery === 0 || index === data.labels.length - 1 ? html`<text class="visual-plan-chart-x-tick" x=${plot.left + groupWidth * (index + .5)} y=${height - plot.bottom + 18} text-anchor="middle"><title>${label}</title>${shorten(label)}</text>` : null)}
-      ${data.x_label ? html`<text class="visual-plan-chart-axis-label" x=${plot.left + plotWidth / 2} y=${height - 18} text-anchor="middle">${data.x_label}</text>` : null}
+      ${data.labels.map((label, index) => index % tickEvery === 0 || index === data.labels.length - 1 ? html`<text class="visual-plan-chart-x-tick" x=${plot.left + groupWidth * (index + .5)} y=${height - plot.bottom + 18} text-anchor="middle" aria-label=${label}><title>${label}</title>${shorten(label)}</text>` : null)}
+      ${data.x_label ? html`<text class="visual-plan-chart-axis-label" x=${plot.left + plotWidth / 2} y=${height - 4} text-anchor="middle">${data.x_label}</text>` : null}
       ${data.y_label ? html`<text class="visual-plan-chart-axis-label" transform=${`translate(16 ${plot.top + plotHeight / 2}) rotate(-90)`} text-anchor="middle">${data.y_label}</text>` : null}
       ${marks}
     </svg>
