@@ -2861,9 +2861,27 @@ async function main() {
     await appReady(quotaPage);
     await quotaPage.waitForFunction(() => document.querySelector('[data-inbox-id="mock_provider_limit"] .btn-primary')?.textContent === 'Retry now');
     await domClick(quotaPage, '#inbox-toggle');
-    await domClick(quotaPage, '[data-inbox-id="mock_provider_limit"] button:last-child');
+    // The card offers Retry now (primary) and Abandon (danger); each is addressed by its data-choice, never by position.
+    assert.deepEqual(await quotaPage.$$eval('[data-inbox-id="mock_provider_limit"] .inbox-decisions button', els => els.map(el => [el.textContent, el.dataset.choice])), [['Retry now', 'retry'], ['Abandon', 'abandon']]);
+    await domClick(quotaPage, '[data-inbox-id="mock_provider_limit"] button[data-choice="retry"]');
     await quotaPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
     await quotaPage.close();
+    // Abandon withdraws queued requests, so it asks first: cancelling keeps the card, accepting resolves it.
+    const abandonPage = await a.newPage();
+    await gotoPage(abandonPage, `${origin}/?mock_provider_limit=1`);
+    await appReady(abandonPage);
+    await domClick(abandonPage, '#inbox-toggle');
+    await domClick(abandonPage, '[data-inbox-id="mock_provider_limit"] button[data-choice="abandon"]');
+    await abandonPage.waitForFunction(() => document.querySelector('#app-dialog')?.open);
+    assert.deepEqual(await abandonPage.$eval('#app-dialog', dialog => [dialog.textContent.includes('Withdraw requests?'), dialog.querySelector('.app-dialog-ok').textContent]), [true, 'Abandon']);
+    await abandonPage.click('#app-dialog .app-dialog-cancel');
+    await abandonPage.waitForFunction(() => !document.querySelector('#app-dialog')?.open);
+    assert.equal(await abandonPage.$('[data-inbox-id="mock_provider_limit"]') !== null, true, 'cancelling the confirm keeps the card');
+    await domClick(abandonPage, '[data-inbox-id="mock_provider_limit"] button[data-choice="abandon"]');
+    await abandonPage.waitForFunction(() => document.querySelector('#app-dialog')?.open);
+    await abandonPage.click('#app-dialog .app-dialog-ok');
+    await abandonPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
+    await abandonPage.close();
     const usageAlertPage = await a.newPage();
     await gotoPage(usageAlertPage, `${origin}/?mock_usage_alert=1`);
     await appReady(usageAlertPage);
