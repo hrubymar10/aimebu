@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+
+	"github.com/hrubymar10/aimebu/v2/internal/commitguard"
 )
 
 type ProjectRecoverySettings struct {
@@ -21,6 +23,8 @@ type ProjectRecoverySettings struct {
 	WorkerRecoveryEscalateMinutes int    `json:"worker_recovery_escalate_minutes"`
 	// WorkerIdleNoticeMinutes is how long an idle worker waits for its idle notice; see SweepIdleWorkers.
 	WorkerIdleNoticeMinutes int `json:"worker_idle_notice_minutes"`
+	// CommitGuardPatterns is the project's own commit-guard list: one regular expression per line, `#` comments allowed (internal/commitguard).
+	CommitGuardPatterns string `json:"commit_guard_patterns"`
 }
 
 // ProjectSettingsUpdate is a partial update of the project settings; a nil field is left as it is.
@@ -33,6 +37,17 @@ type ProjectSettingsUpdate struct {
 	WorkerRecoveryToLead           *bool
 	WorkerRecoveryEscalateMinutes  *int
 	WorkerIdleNoticeMinutes        *int
+	CommitGuardPatterns            *string
+}
+
+// ProjectCommitGuardPatterns is the project's commit-guard pattern text, empty when it has none or no settings row.
+func (s *Store) ProjectCommitGuardPatterns(ctx context.Context, projectID string) (string, error) {
+	var text string
+	err := s.db.QueryRowContext(ctx, `SELECT commit_guard_patterns FROM settings_project WHERE project_id=?`, projectID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return text, err
 }
 
 // RoomCheckoutMode is where a task room's agents work once that has been decided: "worktree", "project_folder", or "" before the first spawn.
@@ -76,8 +91,8 @@ func (s *Store) GetProjectRecoverySettings(ctx context.Context, projectID, userI
 		return ProjectRecoverySettings{}, err
 	}
 	var settings ProjectRecoverySettings
-	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes FROM settings_project WHERE project_id=?`, projectID).
-		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes)
+	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns FROM settings_project WHERE project_id=?`, projectID).
+		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns)
 	if err == nil {
 		err = s.fillReviewerSettings(ctx, &settings)
 	}
@@ -101,6 +116,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 	}
 	if update.WorkerIdleNoticeMinutes != nil && (*update.WorkerIdleNoticeMinutes < 1 || *update.WorkerIdleNoticeMinutes > 1440) {
 		return ProjectRecoverySettings{}, ErrInvalidTransition
+	}
+	if update.CommitGuardPatterns != nil {
+		if _, err := commitguard.ParseSetting(*update.CommitGuardPatterns); err != nil {
+			return ProjectRecoverySettings{}, ErrInvalidTransition
+		}
 	}
 	var settings ProjectRecoverySettings
 	err := s.Tx(ctx, func(tx *Tx) error {
@@ -149,6 +169,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				return err
 			}
 		}
+		if update.CommitGuardPatterns != nil {
+			if _, err := tx.Exec(`UPDATE settings_project SET commit_guard_patterns=? WHERE project_id=?`, *update.CommitGuardPatterns, projectID); err != nil {
+				return err
+			}
+		}
 		if worktreeMode != nil {
 			var current string
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT worktree_mode FROM settings_project WHERE project_id=?`, projectID).Scan(&current); err != nil {
@@ -161,8 +186,8 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				}
 			}
 		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes FROM settings_project WHERE project_id=?`, projectID).
-			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns FROM settings_project WHERE project_id=?`, projectID).
+			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns); err != nil {
 			return err
 		}
 		if err := tx.fillReviewerSettings(&settings); err != nil {

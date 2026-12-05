@@ -21,7 +21,7 @@ const commitGuardURLEnvName = "AIMEBU_COMMIT_GUARD_URL"
 
 // commitGuardFunction is both hooks' body. Its first argument is the kind (message or staged), its second the message file for a message. It builds
 // the text with git alone, posts it with the key in a header file (so the key is in no argument list), and turns the answer into a refusal.
-// A refusal names the matching text and its place, never a pattern. The answer's first line is `ok`, `match<TAB>where<TAB>substring` or
+// A refusal names the matching text, its place and the pattern's place in its list (never the pattern). The answer's first line is `ok`, `match<TAB>where<TAB>substring<TAB>pattern place` or
 // `error<TAB>code` (HTTP 200 or 409); anything else is a failure to get an answer, and refuses.
 const commitGuardFunction = `g() { ` +
 	`no() { echo "commit guard could not reach aimebu${1:+ ($1)}; tell the person in your home room" >&2; }; ` +
@@ -32,9 +32,9 @@ const commitGuardFunction = `g() { ` +
 	`out=$(curl -sS --max-time 30 -H "@$d/h" -H 'Accept: text/plain' -H 'Content-Type: text/plain' --data-binary "@$d/in" -w '\n%{http_code}' "$` + commitGuardURLEnvName + `/api/agent/commit-guard?kind=$1" 2>/dev/null); rm -rf "$d"; ` +
 	`code=$(printf '%s\n' "$out" | tail -n 1); body=$(printf '%s\n' "$out" | sed '$d' | head -n 1); ` +
 	`case "$code" in 200|409) ;; 413) echo "commit guard: the text to check is too large; tell the person in your home room" >&2; return 1;; 000|"") no "no answer"; return 1;; *) no "HTTP $code"; return 1;; esac; ` +
-	`tab=$(printf '\t'); verdict=$(printf '%s\n' "$body" | cut -d "$tab" -f 1); where=$(printf '%s\n' "$body" | cut -d "$tab" -f 2); text=$(printf '%s\n' "$body" | cut -d "$tab" -f 3-); ` +
+	`tab=$(printf '\t'); verdict=$(printf '%s\n' "$body" | cut -d "$tab" -f 1); where=$(printf '%s\n' "$body" | cut -d "$tab" -f 2); text=$(printf '%s\n' "$body" | cut -d "$tab" -f 3); pat=$(printf '%s\n' "$body" | cut -d "$tab" -f 4-); ` +
 	`case "$verdict" in ok) return 0;; ` +
-	`match) if [ "$where" = message ]; then printf 'commit guard: refused: the commit message contains "%s": reword or remove it. This check is a slip guard, not a security boundary.\n' "$text" >&2; else printf 'commit guard: refused: the added line %s contains "%s": reword or remove it. This check is a slip guard, not a security boundary.\n' "$where" "$text" >&2; fi; return 1;; ` +
+	`match) if [ "$where" = message ]; then printf 'commit guard: refused: the commit message contains "%s"%s: reword or remove it. This check is a slip guard, not a security boundary.\n' "$text" "${pat:+ (pattern: $pat)}" >&2; else printf 'commit guard: refused: the added line %s contains "%s"%s: reword or remove it. This check is a slip guard, not a security boundary.\n' "$where" "$text" "${pat:+ (pattern: $pat)}" >&2; fi; return 1;; ` +
 	`error) case "$where" in pattern_file_does_not_compile) echo "commit guard: the owner's pattern file does not compile; tell the person in your home room" >&2;; *) echo "commit guard: the owner's pattern file cannot be read; tell the person in your home room" >&2;; esac; return 1;; ` +
 	`*) no "unexpected answer"; return 1;; esac; }; `
 

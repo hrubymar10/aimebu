@@ -1217,7 +1217,8 @@ Inbox, usage, events, settings
   auto_resume_after_clean_diagnostic=false, memory_enabled=false,
   worktree_mode='auto', worktree_auto_since, home_lead_only=true,
   reviewer_agents='inherit', worker_recovery_to_lead=true,
-  worker_recovery_escalate_minutes=30, worker_idle_notice_minutes=20);
+  worker_recovery_escalate_minutes=30, worker_idle_notice_minutes=20,
+  commit_guard_patterns='' (migration 171));
   **global_setting** holds reviewer_agents_enabled
   (absent means on); **cleanup_log**(id, seq, category, target, project_id,
   reason, bytes, action, actor, created_at) (the cleanup log: what each cleanup
@@ -1249,9 +1250,14 @@ Inbox, usage, events, settings
   staged diff (`kind: staged`, `git diff --cached -U0`) holds a pattern of the
   owner's list. The server reads the list itself, from `commit-guard-patterns`
   in its config directory or the file `AIMEBU_COMMIT_GUARD_PATTERNS` names, at
-  each call; it answers `{ok: true}` or `{match, where}` (the matching
-  substring, and `message` or `file:line` of an added line) and never the list
-  or a pattern. The list is not secret from the instance's agents: any active
+  each call, and applies it together with the calling agent's project's own
+  `commit_guard_patterns` project setting (one RE2 expression per line, `#`
+  comments; validated on save, a bad line refused with its number); the check
+  runs the union of both lists and one project's list never applies to another
+  project. It answers `{ok: true}` or `{match, where, pattern}` (the matching
+  substring, `message` or `file:line` of an added line, and the place of the
+  pattern that matched, `server file line N` or `project setting line N`) and
+  never the list or a pattern. The list is not secret from the instance's agents: any active
   agent learns which substring of its own text matched, and the route has no
   rate limit. A match of the empty string never counts: a pattern that only
   matches nothing is a no-op, and `x|` still matches `x`. Matching is case-insensitive and per line, on added lines only.

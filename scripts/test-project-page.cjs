@@ -142,7 +142,7 @@ async function main() {
       const page = await mount();
       await ready(page);
       assert.deepEqual(await page.evaluate(() => [...document.querySelector('#project-settings-body').children].map(node => `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ''}`)),
-        ['form#project-details', 'section#project-scope-control', 'section#project-usage-limit', 'section#project-role-defaults', 'section#project-role-prompts', 'section#project-team-flow', 'div#project-reviewers', 'section#project-usage', 'div#project-home-room', 'div#project-recovery', 'div#project-session-import', 'div#project-lifecycle', 'p#project-settings-error']);
+        ['form#project-details', 'section#project-scope-control', 'section#project-usage-limit', 'section#project-role-defaults', 'section#project-role-prompts', 'section#project-team-flow', 'div#project-reviewers', 'section#project-usage', 'div#project-home-room', 'div#project-commit-guard-section', 'div#project-recovery', 'div#project-session-import', 'div#project-lifecycle', 'p#project-settings-error']);
       assert.deepEqual(await page.evaluate(() => ({ name: [document.querySelector('#project-details-name').value, document.querySelector('#project-details-name').disabled], folder: [document.querySelector('#project-details-folder').value, document.querySelector('#project-details-folder').disabled],
         save: document.querySelector('#project-details-save').disabled, status: document.querySelector('#project-details-status').textContent,
         flags: ['#project-auto-resume', '#project-worktrees', '#project-home-lead-only'].map(id => [document.querySelector(id).checked, document.querySelector(id).disabled]),
@@ -950,6 +950,39 @@ async function main() {
       await page.$eval('#worker-recovery-escalate-minutes', el => { el.value = '45'; el.dispatchEvent(new Event('change', { bubbles: true })); });
       await page.waitForFunction(() => window.__calls.some(call => call[0] === 'update' && call[2]?.worker_recovery_escalate_minutes === 45));
       await page.close();
+    }
+    // The commit guard field: it shows the saved patterns, saves the text with the icon button, keeps the text when the server names a bad line,
+    // reads back after a reload, and is read-only for someone who cannot edit the project.
+    {
+      const page = await mount({ settings: { worktree_mode: 'auto', commit_guard_patterns: '# mine\nfirst-word\n' } });
+      await ready(page);
+      await page.waitForSelector('#project-commit-guard');
+      assert.equal(await page.$eval('#project-commit-guard', el => el.value), '# mine\nfirst-word\n');
+      assert.deepEqual(await page.$eval('#project-commit-guard-save', el => [el.disabled, el.title, el.getAttribute('aria-label'), el.textContent.trim(), !!el.querySelector('.icon-mask-check')]), [true, 'Save commit guard patterns', 'Save commit guard patterns', '', true], 'an unchanged field cannot be saved; the button is an icon with a tooltip');
+      await page.$eval('#project-commit-guard', el => { el.value = 'first-word\nsecond-(word'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForFunction(() => !document.querySelector('#project-commit-guard-save').disabled);
+      await page.evaluate(() => { const real = window.__project.store.source.update; window.__project.store.source.update = async () => { throw new Error('commit_guard_patterns: line 2 is not a valid regular expression'); }; window.__realUpdate = real; });
+      await page.$eval('#project-commit-guard-save', el => el.click());
+      await page.waitForFunction(() => document.querySelector('#project-settings-error').textContent.includes('line 2'));
+      assert.equal(await page.$eval('#project-commit-guard', el => el.value), 'first-word\nsecond-(word', 'the text stays for the person to fix');
+      await page.$eval('#project-commit-guard', el => { el.value = 'first-word\nsecond-word\n'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.evaluate(() => { window.__project.store.source.update = window.__realUpdate; });
+      await page.$eval('#project-commit-guard-save', el => el.click());
+      await page.waitForFunction(() => document.querySelector('#project-settings-error').textContent === '' && document.querySelector('#project-commit-guard-save').disabled);
+      assert.deepEqual((await page.evaluate(() => window.__calls.filter(call => call[0] === 'update'))).at(-1), ['update', 'p1', { commit_guard_patterns: 'first-word\nsecond-word\n' }]);
+      assert.equal(await page.$eval('#project-commit-guard', el => el.value), 'first-word\nsecond-word\n');
+      await page.close();
+    }
+    {
+      const page = await mount({ settings: { worktree_mode: 'auto', commit_guard_patterns: 'saved-word\n' } });
+      await ready(page);
+      await page.waitForFunction(() => document.querySelector('#project-commit-guard')?.value === 'saved-word\n');
+      assert.equal(await page.$eval('#project-commit-guard', el => el.value), 'saved-word\n', 'a reload shows what was saved');
+      await page.close();
+      const viewer = await mount({ role: 'viewer', settings: { worktree_mode: 'auto', commit_guard_patterns: 'saved-word\n' } });
+      await viewer.waitForFunction(() => document.querySelector('#project-commit-guard')?.value === 'saved-word\n');
+      assert.deepEqual(await viewer.evaluate(() => [document.querySelector('#project-commit-guard').disabled, document.querySelector('#project-commit-guard-save').disabled]), [true, true]);
+      await viewer.close();
     }
     {
       const page = await mount({ settings: { auto_resume_after_clean_diagnostic: true, worktree_mode: 'auto', home_lead_only: false, reviewer_agents: 'inherit', reviewer_agents_global_enabled: false, reviewer_agents_enabled: false } });

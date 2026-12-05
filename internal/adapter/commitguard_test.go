@@ -86,12 +86,12 @@ func stage(t *testing.T, dir, name, text string) {
 // The hooks post what git has, as the agent, and turn the server's verdict into git's refusal: the matching text and its place, the advice to
 // reword, and never anything else.
 func TestCommitGuardHooksAskTheServerAndRefuseOnAMatch(t *testing.T) {
-	fake := &answering{status: 200, body: "match\tmessage\tFORBIDDEN-word\n"}
+	fake := &answering{status: 200, body: "match\tmessage\tFORBIDDEN-word\tproject setting line 4\n"}
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
 	dir, env := guardedWorker(t, srv.URL, "worker")
 	out, ok := gitIn(t, dir, env, "commit", "-q", "--allow-empty", "-m", "fix: a FORBIDDEN-word")
-	if ok || !strings.Contains(out, `the commit message contains "FORBIDDEN-word"`) || !strings.Contains(out, "reword or remove it") || !strings.Contains(out, "not a security boundary") {
+	if ok || !strings.Contains(out, `the commit message contains "FORBIDDEN-word" (pattern: project setting line 4): reword`) || !strings.Contains(out, "reword or remove it") || !strings.Contains(out, "not a security boundary") {
 		t.Fatalf("ok=%t out=%q", ok, out)
 	}
 	if auth, kind, text, accept := fake.seen(); auth != "Bearer "+guardKey || kind != "message" || !strings.Contains(text, "fix: a FORBIDDEN-word") || accept != "text/plain" {

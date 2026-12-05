@@ -2462,7 +2462,7 @@ CREATE TABLE IF NOT EXISTS provider_limit_notice (
   inbox_item_id TEXT NOT NULL REFERENCES inbox_item(id) ON DELETE CASCADE,
   PRIMARY KEY(machine_id,tool,login,window_key)
 );
-`}, {172, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {171, ``}, {172, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2791,6 +2791,21 @@ func ensureEffortColumns(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// ensureCommitGuardPatterns adds settings_project.commit_guard_patterns unless a database already has it: the project's own commit-guard
+// patterns, one regular expression per line (internal/commitguard), checked on top of the server-wide file. Empty by default, which checks
+// nothing extra.
+func ensureCommitGuardPatterns(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('settings_project') WHERE name='commit_guard_patterns'`).Scan(&present); err != nil {
+		return err
+	}
+	if present > 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE settings_project ADD COLUMN commit_guard_patterns TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
 // ensureWorkerIdleNoticeMinutes adds settings_project.worker_idle_notice_minutes unless a database already has it: how long a worker
 // spawned by another agent may sit idle after a turn that ended with no handoff before its manager is told once (the idle-worker
 // watchdog). 20 minutes by default; 1 to 1440, with no off switch. The same migration adds event_agent_kind, the (agent_id, kind)
@@ -2944,6 +2959,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 169 {
 			err = ensureGlobalMemoryReviewColumns(ctx, tx)
+		}
+		if err == nil && m.version == 171 {
+			err = ensureCommitGuardPatterns(ctx, tx)
 		}
 		if err == nil && m.version == 172 {
 			err = ensureAgentKeyBindingColumns(ctx, tx)

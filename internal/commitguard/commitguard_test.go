@@ -160,3 +160,57 @@ func TestPatternsPath(t *testing.T) {
 		t.Fatalf("override: %q", got)
 	}
 }
+
+func TestParseSettingNamesTheBrokenLine(t *testing.T) {
+	_, err := ParseSetting("# comment\n\nfine\nbroken(pattern\n")
+	var lineErr *LineError
+	if !errors.As(err, &lineErr) || lineErr.Line != 4 || !strings.HasPrefix(err.Error(), "line 4 ") {
+		t.Fatalf("want a line-4 error, got %v", err)
+	}
+	if _, err := ParseSetting("x\n" + strings.Repeat("a", MaxSettingBytes)); !errors.Is(err, ErrSettingTooLarge) {
+		t.Fatalf("an oversized setting: %v", err)
+	}
+	if p, err := ParseSetting("  \n# only a comment\n"); p != nil || err != nil {
+		t.Fatalf("comments only: %v %v", p, err)
+	}
+}
+
+func TestUnionKeepsBothListsAndNamesTheSource(t *testing.T) {
+	file := load(t, "alpha-word\n")
+	project, err := ParseSetting("# mine\nbeta-word\n(?i)GAMMA\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := Union(file, project)
+	for text, want := range map[string]string{
+		"an alpha-word here": "server file line 1",
+		"a beta-word here":   "project setting line 2",
+		"a gamma here":       "project setting line 3",
+	} {
+		hit, ok := both.Message(text)
+		if !ok || hit.Pattern != want || hit.Where != "message" {
+			t.Errorf("%q: %+v %v, want pattern %q", text, hit, ok, want)
+		}
+	}
+	if _, ok := both.Message("clean"); ok {
+		t.Error("a clean message hit")
+	}
+	if hit, ok := both.Added("diff --git a/f b/f\n+++ b/f\n@@ -0,0 +1,4 @@\n+ok\n+ok\n+ok\n+uses Beta-WORD\n"); !ok || hit.Where != "f:4" || hit.Pattern != "project setting line 2" {
+		t.Errorf("added: %+v %v", hit, ok)
+	}
+	if cs, err := ParseSetting("Exact-Case\n(?-i)Exact-Case\n"); err != nil {
+		t.Fatal(err)
+	} else if _, ok := cs.Message("exact-case"); !ok {
+		t.Error("the default is case-insensitive")
+	} else if hit, _ := cs.Message("exact-case"); hit.Pattern != "project setting line 1" {
+		t.Errorf("case-insensitive line: %q", hit.Pattern)
+	}
+	if only, err := ParseSetting("(?-i)Exact-Case\n"); err != nil {
+		t.Fatal(err)
+	} else if _, ok := only.Message("exact-case"); ok {
+		t.Error("(?-i) should make the line case-sensitive")
+	}
+	if Union(nil, nil) != nil || Union(file, nil) != file || Union(nil, project) != project {
+		t.Error("a nil list adds nothing")
+	}
+}

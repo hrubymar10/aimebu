@@ -20,7 +20,9 @@ type agentCommitGuardRequest struct {
 
 // agentToolCommitGuard answers an agent's commit hook: does this commit message ("message") or this staged diff ("staged", `git diff --cached
 // -U0`) hold a pattern of the owner's list? The server reads the list itself (commitguard.PatternsPath) at each call, so the list never reaches
-// an agent or a container, and the answer names the matching substring and its place, never the list. No file, or no pattern in it, answers ok.
+// an agent or a container, and the answer names the matching substring, its place and the place of the matching pattern (server file or project
+// setting, and its line), never the list. The calling agent's project's own patterns (settings_project.commit_guard_patterns) are checked on top
+// of the file: the union of both lists, never another project's. No file and no project patterns, or no pattern in either, answers ok.
 // A file that exists but cannot be read or compiled answers 409 (the hook refuses the commit, it does not pass it). The hook sends the text as is
 // (text/plain, kind in the query) and asks for a plain-text answer, so it needs no JSON in a shell; JSON in and out is the same route.
 func (s *Server) agentToolCommitGuard(w http.ResponseWriter, r *http.Request) {
@@ -67,6 +69,26 @@ func (s *Server) agentToolCommitGuard(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, code, err.Error())
 		return
 	}
+	// The project's own list is checked on top of the server-wide file. It was validated on save, so a text that no longer parses (a row
+	// edited by hand) fails closed like a broken file: the hook refuses and names no pattern.
+	projectText, perr := s.Store.ProjectCommitGuardPatterns(r.Context(), caller.ProjectID)
+	var projectPatterns *commitguard.Patterns
+	if perr == nil {
+		projectPatterns, perr = commitguard.ParseSetting(projectText)
+	}
+	if perr != nil {
+		code := "pattern_file_unreadable"
+		if errors.As(perr, new(*commitguard.LineError)) {
+			code = "pattern_file_does_not_compile"
+		}
+		if plain {
+			commitGuardPlain(w, http.StatusConflict, "error\t"+code)
+			return
+		}
+		apiError(w, http.StatusConflict, code, "the project's commit guard patterns cannot be used")
+		return
+	}
+	patterns = commitguard.Union(patterns, projectPatterns)
 	var hit commitguard.Hit
 	var found bool
 	if kind == "message" {
@@ -76,11 +98,11 @@ func (s *Server) agentToolCommitGuard(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case plain && found:
-		commitGuardPlain(w, http.StatusOK, "match\t"+oneLine(hit.Where)+"\t"+oneLine(hit.Match))
+		commitGuardPlain(w, http.StatusOK, "match\t"+oneLine(hit.Where)+"\t"+oneLine(hit.Match)+"\t"+oneLine(hit.Pattern))
 	case plain:
 		commitGuardPlain(w, http.StatusOK, "ok")
 	case found:
-		writeJSON(w, http.StatusOK, map[string]string{"match": hit.Match, "where": hit.Where})
+		writeJSON(w, http.StatusOK, map[string]string{"match": hit.Match, "where": hit.Where, "pattern": hit.Pattern})
 	default:
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}

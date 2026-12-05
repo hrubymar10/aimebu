@@ -1,8 +1,11 @@
 package server
 
 import (
+	"errors"
 	"net/http"
+	"strconv"
 
+	"github.com/hrubymar10/aimebu/v2/internal/commitguard"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
@@ -26,11 +29,12 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 		WorkerRecoveryToLead           *bool   `json:"worker_recovery_to_lead"`
 		WorkerRecoveryEscalateMinutes  *int    `json:"worker_recovery_escalate_minutes"`
 		WorkerIdleNoticeMinutes        *int    `json:"worker_idle_notice_minutes"`
+		CommitGuardPatterns            *string `json:"commit_guard_patterns"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil {
+	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil {
 		apiError(w, 400, "invalid_request", "a project setting is required")
 		return
 	}
@@ -54,7 +58,19 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 		apiError(w, 400, "invalid_request", "worker_idle_notice_minutes must be between 1 and 1440")
 		return
 	}
-	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes})
+	if req.CommitGuardPatterns != nil {
+		if _, err := commitguard.ParseSetting(*req.CommitGuardPatterns); err != nil {
+			var lineErr *commitguard.LineError
+			switch {
+			case errors.As(err, &lineErr):
+				apiError(w, 400, "invalid_request", "commit_guard_patterns: "+lineErr.Error())
+			default:
+				apiError(w, 400, "invalid_request", "commit_guard_patterns must be at most "+strconv.Itoa(commitguard.MaxSettingBytes>>10)+" KiB")
+			}
+			return
+		}
+	}
+	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns})
 	if err != nil {
 		fail(w, err)
 		return

@@ -61,8 +61,8 @@ func TestAgentCommitGuardRoute(t *testing.T) {
 	for _, tc := range []struct {
 		name, key, kind, text, plain, json string
 	}{
-		{"message", b.workerKey, "message", "fix: FORBIDDEN-word\n", "match\tmessage\tFORBIDDEN-word\n", `{"match":"FORBIDDEN-word","where":"message"}`},
-		{"staged", b.workerKey, "staged", diff, "match\tf.txt:2\tsecret-thing7\n", `{"match":"secret-thing7","where":"f.txt:2"}`},
+		{"message", b.workerKey, "message", "fix: FORBIDDEN-word\n", "match\tmessage\tFORBIDDEN-word\tserver file line 2\n", `{"match":"FORBIDDEN-word","pattern":"server file line 2","where":"message"}`},
+		{"staged", b.workerKey, "staged", diff, "match\tf.txt:2\tsecret-thing7\tserver file line 3\n", `{"match":"secret-thing7","pattern":"server file line 3","where":"f.txt:2"}`},
 		{"clean message", b.workerKey, "message", "fix: clean\n", "ok\n", `{"ok":true}`},
 		{"another project's key", otherKey, "message", "fine\n", "ok\n", `{"ok":true}`},
 	} {
@@ -108,7 +108,7 @@ func TestAgentCommitGuardRoute(t *testing.T) {
 	if code, body := b.commitGuardCall(t, b.workerKey, "message", "bcd", true); code != 200 || body != "ok\n" {
 		t.Fatalf("empty-only match: %d %q", code, body)
 	}
-	if code, body := b.commitGuardCall(t, b.workerKey, "message", "bxd", true); code != 200 || body != "match\tmessage\tx\n" {
+	if code, body := b.commitGuardCall(t, b.workerKey, "message", "bxd", true); code != 200 || body != "match\tmessage\tx\tserver file line 2\n" {
 		t.Fatalf("x|: %d %q", code, body)
 	}
 	t.Setenv(commitguard.EnvPatterns, t.TempDir()) // a directory exists but cannot be read as a file
@@ -228,3 +228,72 @@ func TestCommitGuardHooksAgainstTheRoute(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+func (b commitGuardFixture) setGuardPatterns(t *testing.T, project, text string) *http.Response {
+	t.Helper()
+	return b.request("PUT", "/api/projects/"+project+"/settings", map[string]string{"commit_guard_patterns": text}, true)
+}
+
+// A project's own patterns are checked on top of the server file; they never reach another project; an empty setting changes nothing; the
+// refusal names the pattern's line in its list; a line that does not compile is refused on save with its number, and the setting reads back.
+func TestAgentCommitGuardProjectPatterns(t *testing.T) {
+	b := newCommitGuardFixture(t)
+	_, otherKey := b.secondProjectAgent(t, "guardother")
+	patterns := filepath.Join(t.TempDir(), "patterns")
+	t.Setenv(commitguard.EnvPatterns, patterns)
+	if err := os.WriteFile(patterns, []byte("server-word\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An empty setting: only the server file counts.
+	if code, body := b.commitGuardCall(t, b.workerKey, "message", "project-word", true); code != 200 || body != "ok\n" {
+		t.Fatalf("empty setting: %d %q", code, body)
+	}
+	resp := b.setGuardPatterns(t, b.project.ID, "# mine\n\nproject-word\n(?i)Mixed-Case\n")
+	if resp.StatusCode != 200 {
+		t.Fatalf("save: %d", resp.StatusCode)
+	}
+	var saved struct {
+		CommitGuardPatterns string `json:"commit_guard_patterns"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil || saved.CommitGuardPatterns != "# mine\n\nproject-word\n(?i)Mixed-Case\n" {
+		t.Fatalf("saved %q %v", saved.CommitGuardPatterns, err)
+	}
+	resp.Body.Close()
+	resp = b.request("GET", "/api/projects/"+b.project.ID+"/settings", nil, false)
+	saved.CommitGuardPatterns = ""
+	if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil || saved.CommitGuardPatterns != "# mine\n\nproject-word\n(?i)Mixed-Case\n" {
+		t.Fatalf("reload %q %v", saved.CommitGuardPatterns, err)
+	}
+	resp.Body.Close()
+
+	diff := "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -0,0 +1,2 @@\n+fine\n+uses PROJECT-word\n"
+	for _, tc := range []struct{ name, key, kind, text, want string }{
+		{"union: server file", b.workerKey, "message", "a server-word", "match\tmessage\tserver-word\tserver file line 1\n"},
+		{"union: project, message", b.workerKey, "message", "a Project-Word", "match\tmessage\tProject-Word\tproject setting line 3\n"},
+		{"union: project, added line", b.workerKey, "staged", diff, "match\tf.txt:2\tPROJECT-word\tproject setting line 3\n"},
+		{"(?i) flag", b.workerKey, "message", "MIXED-case", "match\tmessage\tMIXED-case\tproject setting line 4\n"},
+		{"isolation: another project's agent", otherKey, "message", "project-word", "ok\n"},
+		{"isolation: the server file still applies", otherKey, "message", "server-word", "match\tmessage\tserver-word\tserver file line 1\n"},
+	} {
+		if code, body := b.commitGuardCall(t, tc.key, tc.kind, tc.text, true); code != 200 || body != tc.want {
+			t.Errorf("%s: %d %q, want %q", tc.name, code, body, tc.want)
+		}
+	}
+	// An invalid line is refused on save with its number, and nothing is stored.
+	resp = b.setGuardPatterns(t, b.project.ID, "fine\n\nbroken(pattern\n")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 400 || !strings.Contains(string(body), "line 3") {
+		t.Fatalf("invalid save: %d %s", resp.StatusCode, body)
+	}
+	if code, body := b.commitGuardCall(t, b.workerKey, "message", "project-word", true); code != 200 || !strings.HasPrefix(body, "match\t") {
+		t.Fatalf("the refused save changed the setting: %d %q", code, body)
+	}
+	// Clearing the setting restores the plain behaviour.
+	if resp = b.setGuardPatterns(t, b.project.ID, ""); resp.StatusCode != 200 {
+		t.Fatalf("clear: %d", resp.StatusCode)
+	}
+	if code, body := b.commitGuardCall(t, b.workerKey, "message", "project-word", true); code != 200 || body != "ok\n" {
+		t.Fatalf("cleared: %d %q", code, body)
+	}
+}

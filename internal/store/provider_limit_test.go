@@ -242,9 +242,8 @@ func TestMigration170AddsDurableLimitRetryAndNoticeKeys(t *testing.T) {
 	}
 	defer s.Close()
 	after := reportMigrationTableCounts(t, s.db)
-	// Opening applies every migration after 169: 170 here, plus any version
-	// above it this branch carries (a reserved number taken by parallel work
-	// leaves a gap the lead renumbers at integration).
+	// Opening applies every migration after 169: 170 here, plus every later
+	// version the tree carries.
 	appliedAbove := 0
 	for _, migration := range migrations {
 		if migration.version > 169 {
@@ -602,5 +601,31 @@ func TestProviderLimitedAgentsListsOnlyLimitsInForce(t *testing.T) {
 	insert(stamp(time.Hour))
 	if got, err := s.ProviderLimitedAgents(ctx, "mch_elsewhere"); err != nil || len(got) != 0 {
 		t.Fatalf("another machine: %v %v", got, err)
+	}
+}
+
+func TestMigration171AddsTheProjectCommitGuardColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "from-170.sqlite")
+	db := databaseAtVersion(t, path, 170)
+	var present int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('settings_project') WHERE name='commit_guard_patterns'`).Scan(&present); err != nil || present != 0 {
+		t.Fatalf("the column exists before migration 171: %d %v", present, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(context.Background(), path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var def string
+	var notNull int
+	if err := s.db.QueryRow(`SELECT dflt_value,"notnull" FROM pragma_table_info('settings_project') WHERE name='commit_guard_patterns'`).Scan(&def, &notNull); err != nil || def != "''" || notNull != 1 {
+		t.Fatalf("migration 171 column: default %q notnull %d error %v", def, notNull, err)
+	}
+	var nonEmpty int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM settings_project WHERE commit_guard_patterns<>''`).Scan(&nonEmpty); err != nil || nonEmpty != 0 {
+		t.Fatalf("existing projects start with patterns: %d %v", nonEmpty, err)
 	}
 }

@@ -114,25 +114,18 @@ func TestMigrationTwentyOneUpgradesExistingTwentyDatabase(t *testing.T) {
 	}
 }
 
-// TestLatestSchemaVersion pins the invariants the runner relies on: the list starts at 1, and versions are contiguous except across the
-// reserved range. The runner applies by MAX(version), so a migration numbered below the latest one could never run on a database already
-// past it; 171 is applied or reserved by parallel work that has not landed yet (the lead renumbers migrations above this branch's when
-// integrating), and everything this branch adds above it is contiguous.
+// TestLatestSchemaVersion pins the invariant the function relies on: migration
+// versions are contiguous from 1, so the last list entry is the latest.
 func TestLatestSchemaVersion(t *testing.T) {
 	if got := LatestSchemaVersion(); got != migrations[len(migrations)-1].version {
 		t.Fatalf("LatestSchemaVersion() = %d, want %d", got, migrations[len(migrations)-1].version)
 	}
-	reserved := map[int]bool{171: true}
+	previous := 0
 	for i, migration := range migrations {
-		below := 0
-		for version := range reserved {
-			if version < migration.version {
-				below++
-			}
+		if migration.version != previous+1 {
+			t.Fatalf("migrations[%d].version = %d after %d", i, migration.version, previous)
 		}
-		if migration.version != i+1+below {
-			t.Fatalf("migrations[%d].version = %d, want %d", i, migration.version, i+1+below)
-		}
+		previous = migration.version
 	}
 }
 

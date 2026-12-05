@@ -1401,11 +1401,19 @@ above names the rule).
   which holds what an extended expression needs); `#` comment lines and blank lines are ignored, white space around a line is trimmed.
   No file, or one without a pattern, means no check at all. The server reads the file at each check, so an edit needs no restart. It is
   the owner's local file and is never committed (it contains the words it forbids).
+- **Project patterns:** each project also has its own list in its settings (Project settings, "Commit guard"; `commit_guard_patterns` in
+  `PUT /api/projects/{project}/settings`, stored in `settings_project`): the same format, one regular expression per line, `#` comments
+  and blank lines ignored. A check runs the union of the server file and the calling agent's project's list, so a project's words can
+  be forbidden for its agents alone without blocking any other project. Each line is validated on save: a line that does not compile is
+  refused with its number (`line 3 is not a valid regular expression: ...`) and nothing is stored. An empty setting adds nothing, so a
+  project that does not use it is checked exactly as before. A setting that no longer compiles (a hand-edited row) fails closed like a
+  broken file. The matching is case-insensitive by default; `(?-i)` on a line makes that line case-sensitive.
 - **`message`** checks the commit message (the editor's `#` lines and anything under a scissors line are not the message); **`staged`**
   checks only the lines the staged diff adds, never context or removed lines, and never file names. Matching is per line.
-- **The refusal** names the text that matched and where, and says to reword or remove it. It never prints the pattern list. A message
-  hit prints `commit guard: refused: the commit message contains "<text>": reword or remove it. This check is a slip guard, not a security
-  boundary.`; an added-line hit prints `commit guard: refused: the added line <file>:<line> contains "<text>": reword or remove it. ...` with the
+- **The refusal** names the text that matched, where, and which pattern matched by its place (`server file line N` or `project setting
+  line N`), and says to reword or remove it. It never prints a pattern or the list. A message
+  hit prints `commit guard: refused: the commit message contains "<text>" (pattern: <place>): reword or remove it. This check is a slip guard, not a security
+  boundary.`; an added-line hit prints `commit guard: refused: the added line <file>:<line> contains "<text>" (pattern: <place>): reword or remove it. ...` with the
   same ending.
 - **A match of the empty string never counts.** A pattern that only matches nothing (`a*`) is a no-op, and one that can also match text
   (`x|`) still refuses on that text and names it. This is knowing, not a gap to fix.

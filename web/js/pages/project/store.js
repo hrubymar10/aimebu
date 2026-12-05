@@ -29,6 +29,7 @@ export class ProjectStore {
     this.detailsBusy = signal(false);
     this.flags = { autoResume: signal({ checked: false, disabled: true }), worktrees: signal({ checked: false, disabled: true }), homeLeadOnly: signal({ checked: false, disabled: true }), workerRecoveryToLead: signal({ checked: false, disabled: true }) };
     this.workerRecoveryMinutes = signal({ value: 30, disabled: true });
+    this.commitGuard = signal({ saved: '', disabled: true });
     this.maxLiveAgents = signal({ value: 10, disabled: true });
     this.reviewerAgents = signal({ value: 'inherit', global: true, enabled: true, disabled: true });
     this.lifecycleBusy = signal('');
@@ -69,6 +70,7 @@ export class ProjectStore {
       this.projectID.value = id || ''; this.revision.value++; this.error.value = ''; this.lifecycleBusy.value = ''; this.lifecycleTurn++;
       for (const flag of Object.values(this.flags)) flag.value = { checked: false, disabled: true };
       this.workerRecoveryMinutes.value = { value: 30, disabled: true };
+      this.commitGuard.value = { saved: '', disabled: true };
       this.reviewerAgents.value = { value: 'inherit', global: true, enabled: true, disabled: true };
     });
     this.refreshDetails(id);
@@ -80,6 +82,7 @@ export class ProjectStore {
       for (const name of Object.keys(this.flags)) this.flags[name].value = { checked: flagValue(name, settings), disabled: false };
       this.workerRecoveryMinutes.value = { value: settings.worker_recovery_escalate_minutes || 30, disabled: false };
       this.maxLiveAgents.value = { value: settings.max_live_agents || 10, disabled: false };
+      this.commitGuard.value = { saved: settings.commit_guard_patterns || '', disabled: false };
       this.reviewerAgents.value = { value: settings.reviewer_agents || 'inherit', global: settings.reviewer_agents_global_enabled !== false, enabled: settings.reviewer_agents_enabled !== false, disabled: false };
     } catch (failure) { if (this.alive && generation === this.generation) this.error.value = failure.message; }
   }
