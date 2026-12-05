@@ -1,4 +1,4 @@
-.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web e2e gate dev app-build app-release test-app-build test-tap-commit
+.PHONY: test test-race eval-replay eval vet fmt fmt-check test-full test-full-locked test-full-wiring test-upgrade test-release test-release-scratch upload-sourcemaps test-ui test-web e2e gate dev app-build app-release app-tap test-app-build test-app-tap test-tap-commit
 
 # A bare `make` runs the Go tests, as it did before the progress runner.
 .DEFAULT_GOAL := test
@@ -73,7 +73,7 @@ test-full: ## Run every test in CI, under one exclusive lock
 		scripts/test-lock.sh --exclusive make test-full-locked; \
 	fi
 
-test-full-locked: fmt-check vet test-race test-web test-full-wiring test-app-build test-tap-commit test-upgrade e2e test-release-scratch
+test-full-locked: fmt-check vet test-race test-web test-full-wiring test-app-build test-app-tap test-tap-commit test-upgrade e2e test-release-scratch
 
 test-tap-commit: ## Check the signed tap mutation with a local gh stub
 	@bash scripts/test-tap-commit.sh
@@ -82,6 +82,9 @@ test-app-build: ## Check scripts/app-build.sh against stubbed xcodebuild, ditto 
 	@bash scripts/test-app-build.sh
 	@bash scripts/test-app-source.sh
 
+test-app-tap: ## Check scripts/app-tap.sh against stubbed git, gpg and gh (no network, no real key)
+	@bash scripts/test-app-tap.sh
+
 # aimebu-app-mac, ad-hoc signed and not notarized, on a Mac with Xcode (docs/apple.md). VERSION=vX.Y.Z builds that tag from a temporary
 # worktree; AIMEBU_APP_SENTRY_DSN=<dsn>|off overrides the Sentry DSN.
 app-build: ## Build aimebu-app-mac into dist/apple/aimebu-app-mac-<version>.zip (+ .sha256), ad-hoc signed
@@ -89,6 +92,9 @@ app-build: ## Build aimebu-app-mac into dist/apple/aimebu-app-mac-<version>.zip 
 
 app-release: ## app-build of VERSION=vX.Y.Z, then gh release upload of the zip and .sha256 (never --clobber)
 	@bash scripts/app-build.sh --release
+
+app-tap: ## Sign, commit and push the tap's aimebu-app cask for VERSION=vX.Y.Z (the zip must already be on the release)
+	@bash scripts/app-tap.sh
 
 test-full-wiring: ## Check suite wiring and prerequisite failures without servers
 	@sh scripts/test-full-wiring.sh

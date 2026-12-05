@@ -8,6 +8,15 @@ created (the tag workflow creates it), run `make app-release VERSION=<tag>`: it 
 the same releases list ([Apple app](apple.md#building-and-releasing-aimebu-app-mac)). Release notes should tell users to open it with
 Gatekeeper's right-click Open, or `xattr -d com.apple.quarantine aimebu.app`.
 
+The release also carries a Homebrew cask: after the upload succeeds, `make app-release` offers to push the tap's `Casks/aimebu-app.rb`
+(commit `chore(aimebu-app): update to <tag>`, signed with the key configured in the aimebu checkout that runs the script — its repo-local
+identity and signing setup win over the global ones), or `make app-tap VERSION=<tag>` does it for an already uploaded release; both render
+the cask with the uploaded `.sha256` and refuse a mismatch ([Apple app](apple.md#building-and-releasing-aimebu-app-mac)).
+Users install it with `brew install --cask hrubymar10/tap/aimebu-app`. Unlike the formula, the cask is not published by CI: there is no
+dispatch workflow, so the push happens where `make app-release` runs — the owner's Mac — and a skipped offer leaves the cask one release
+behind until `make app-tap` runs. The clone and push go over `https://github.com/hrubymar10/homebrew-tap` by default, so the machine's
+GitHub credentials must allow a push to the tap; `AIMEBU_TAP_REMOTE=ssh://git@github.com/hrubymar10/homebrew-tap.git` switches both to SSH.
+
 ## Homebrew releases
 
 The public install path is `brew tap hrubymar10/tap`,

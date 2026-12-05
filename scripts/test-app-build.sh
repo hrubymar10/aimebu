@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks scripts/app-build.sh with xcodebuild, ditto and gh replaced by stubs, in a throwaway git repository: version derivation, the DSN
-# override, the temporary worktree for VERSION= (removed on success and on failure), the zip layout check, and the app-release refusals.
+# override, the temporary worktree for VERSION= (removed on success and on failure), the zip layout check, the app-release refusals, and
+# the post-upload tap-offer flow (scripts/app-tap.sh itself is scripts/test-app-tap.sh's subject).
 # It cannot prove that Xcode builds the app: the literal `make app-build` on a Mac does that.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -176,8 +177,43 @@ reset_stubs
 expect_fail "xcodebuild failed" env VERSION=v2.0.0-alpha.1 GH_ASSETS="$tmp/assets" XCODEBUILD_FAIL=1 bash -c "cd '$repo' && bash scripts/app-build.sh --release"
 [ ! -e "$STUB_DIR/gh.upload" ] || fail "a failed build uploaded"
 
+# 6b. After a successful upload the script offers the tap update: on a terminal it asks (Y and the empty
+# answer push, n skips), a run without a terminal pushes nothing and prints the later command, and a
+# failing tap update fails the script. scripts/app-tap.sh itself is scripts/test-app-tap.sh's subject.
+cat > "$bin/tap-stub" <<'SH'
+#!/bin/sh
+# Stub for scripts/app-tap.sh: records its arguments; TAP_STUB_FAIL makes it fail.
+printf '%s\n' "$*" >> "$STUB_DIR/tap.calls"
+[ -z "${TAP_STUB_FAIL:-}" ] || { echo "stub app-tap failed" >&2; exit 1; }
+SH
+chmod +x "$bin/tap-stub"
+export AIMEBU_APP_TAP_SCRIPT="$bin/tap-stub"
+unset AIMEBU_APP_TAP_TTY TAP_STUB_FAIL || true
+reset_stubs
+out="$(VERSION=v2.0.0-alpha.1 GH_ASSETS="$tmp/assets" build --release </dev/null)" || fail "a non-interactive release failed"
+printf '%s\n' "$out" | grep -Fq 'make app-tap VERSION=v2.0.0-alpha.1' || fail "the non-interactive run did not print the later command: $out"
+[ ! -f "$STUB_DIR/tap.calls" ] || fail "a non-interactive run pushed the cask"
+for answer in Y '' yes; do
+    reset_stubs
+    out="$(printf '%s\n' "$answer" | VERSION=v2.0.0-alpha.1 GH_ASSETS="$tmp/assets" AIMEBU_APP_TAP_TTY=1 build --release)" \
+        || fail "the '$answer' answer failed the release"
+    [ "$(cat "$STUB_DIR/tap.calls")" = "v2.0.0-alpha.1 $repo/dist/apple/aimebu-app-mac-v2.0.0-alpha.1.zip" ] \
+        || fail "the '$answer' answer did not push the cask: $(cat "$STUB_DIR/tap.calls")"
+    grep -Fq 'uploaded to release v2.0.0-alpha.1' <<< "$out" || fail "the upload was not reported"
+done
+reset_stubs
+out="$(printf 'n\n' | VERSION=v2.0.0-alpha.1 GH_ASSETS="$tmp/assets" AIMEBU_APP_TAP_TTY=1 build --release)" || fail "the n answer failed"
+[ ! -f "$STUB_DIR/tap.calls" ] || fail "the n answer pushed the cask"
+printf '%s\n' "$out" | grep -Fq 'make app-tap VERSION=v2.0.0-alpha.1' || fail "the n answer did not print the later command"
+reset_stubs
+out="$(printf 'Y\n' | VERSION=v2.0.0-alpha.1 GH_ASSETS="$tmp/assets" AIMEBU_APP_TAP_TTY=1 TAP_STUB_FAIL=1 build --release 2>&1)" \
+    && fail "a failing tap update did not fail the release"
+printf '%s\n' "$out" | grep -Fq 'make app-tap VERSION=v2.0.0-alpha.1' || fail "a failing tap update did not print the later command"
+unset AIMEBU_APP_TAP_SCRIPT
+
 # 7. The make targets are wired to the script (no Xcode, no run).
 make -C "$root" -n app-build | grep -F 'scripts/app-build.sh' | grep -vF -- '--release' >/dev/null || fail "make app-build does not run the script"
 make -C "$root" -n app-release | grep -F 'scripts/app-build.sh --release' >/dev/null || fail "make app-release does not pass --release"
+make -C "$root" -n app-tap | grep -F 'scripts/app-tap.sh' >/dev/null || fail "make app-tap does not run the script"
 
 echo "test-app-build: ok"

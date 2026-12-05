@@ -7,7 +7,10 @@
 #   make app-release VERSION=v2.0.0-alpha.22 app-build of that tag, then gh release upload (never --clobber)
 #
 # AIMEBU_APP_SENTRY_DSN=<dsn> builds with that DSN; `off` or an empty value builds with none; unset keeps the project's default.
-# Test hooks: XCODEBUILD, DITTO, GH and AIMEBU_RELEASE_REPO replace the tools (scripts/test-app-build.sh stubs them).
+# After a successful upload the script offers to publish the cask (scripts/app-tap.sh): on a terminal it asks, otherwise it
+# prints the make app-tap command to run later. Test hooks: XCODEBUILD, DITTO, GH and AIMEBU_RELEASE_REPO replace the
+# tools; AIMEBU_APP_TAP_SCRIPT replaces the tap script; AIMEBU_APP_TAP_TTY=1 pretends stdin is a terminal
+# (scripts/test-app-build.sh stubs them).
 set -euo pipefail
 
 release=0
@@ -145,8 +148,42 @@ printf '%s\n' "$entries" | grep -Fxq 'aimebu.app/' || printf '%s\n' "$entries" |
 echo "app-build: $dist/$zip_name"
 echo "app-build: $dist/$sha_name"
 
+# The zip is uploaded but the tap's cask still names the previous release; offer to publish it now (docs/apple.md).
+offer_tap() {
+    local tap_script="${AIMEBU_APP_TAP_SCRIPT:-$repo/scripts/app-tap.sh}"
+    later() {
+        echo "app-build: to publish the cask later, run:"
+        echo "  make app-tap VERSION=$requested"
+    }
+    if [ "${AIMEBU_APP_TAP_TTY:-0}" != 1 ] && ! [ -t 0 ]; then
+        echo "app-build: no terminal: skipped the tap update"
+        later
+        return 0
+    fi
+    printf 'also push commit to hrubymar10/homebrew-tap? (Y/n) '
+    local answer=""
+    if ! IFS= read -r answer; then
+        echo "app-build: no terminal: skipped the tap update"
+        later
+        return 0
+    fi
+    case "$answer" in
+        n|N|no|NO|No|nO)
+            echo "app-build: skipped the tap update"
+            later
+            return 0
+            ;;
+    esac
+    bash "$tap_script" "$requested" "$dist/$zip_name" || {
+        echo "app-build: the tap update failed; the zip and its checksum are uploaded. To publish the cask later, run:" >&2
+        echo "  make app-tap VERSION=$requested" >&2
+        return 1
+    }
+}
+
 if [ "$release" = 1 ]; then
     "$gh_bin" release upload "$requested" "$dist/$zip_name" "$dist/$sha_name" --repo "$gh_repo" \
         || die "gh release upload failed (nothing was replaced; the script never passes --clobber)"
     echo "app-build: uploaded to release $requested"
+    offer_tap
 fi

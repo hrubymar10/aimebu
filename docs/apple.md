@@ -109,10 +109,38 @@ only). It is separate from the server's [telemetry](telemetry.md) and has its ow
   (see Crash reports above).
 - `make app-release VERSION=v2.0.0-alpha.22` is `app-build` of that tag, then `gh release upload` of the zip and the `.sha256` to the
   release of that tag in `hrubymar10/aimebu`. It never passes `--clobber`: it fails before building when the release does not exist or
-  already has either asset.
+  already has either asset. After a successful upload it offers to publish the Homebrew cask (below): on a terminal it asks
+  `also push commit to hrubymar10/homebrew-tap? (Y/n)` (an empty answer pushes; only `n` or `no` skips), and a run without a terminal
+  pushes nothing and prints the `make app-tap VERSION=<tag>` command to run later.
+- `make app-tap VERSION=v2.0.0-beta.2` (`scripts/app-tap.sh`) renders, signs, commits and pushes the tap's cask for an already uploaded
+  release. Before it clones anything it checks the git identity (`user.name` and `user.email`) and a signing key (`user.signingkey` in the
+  keyring, or any secret key when it is unset; `gpg.format=ssh` needs `user.signingkey`; `gpg.format=x509` is refused — the cask commit
+  signs with openpgp or ssh). The config is read from the aimebu checkout that holds the script, so its repo-local values win over the
+  caller's global ones, and every value that is set is written into the tap clone's local config before the commit: the commit uses
+  exactly what was checked. The check calls the same binary `git commit -S` will call: `gpg.program` when it is configured (a wrapper or
+  gpg2 has its own keyring), otherwise `gpg`. When any check fails it prints the manual steps — the clone, the render through the
+  script's own absolute path, the signed commit, the verify and the push — and pushes nothing. It takes the sha256 from the release's
+  uploaded `.sha256` (with a local zip argument, as `app-build` calls it, from that zip and refuses a mismatch with the uploaded
+  `.sha256`), clones `hrubymar10/homebrew-tap` into a temporary directory, writes `Casks/aimebu-app.rb`, commits it with `git commit -S`
+  (`chore(aimebu-app): update to <tag>`), runs `git verify-commit HEAD`, pushes, and removes the temporary directory on every path. A cask
+  already at that version and sha is a no-op. `scripts/app-tap.sh --print <version> <sha256>` prints the cask without touching anything.
+- The clone and push go over `https://github.com/hrubymar10/homebrew-tap` by default, so the machine's GitHub credentials must allow a
+  push to the tap (a credential helper or `GH_TOKEN`-based `gh auth setup-git`); `AIMEBU_TAP_REMOTE=ssh://git@github.com/hrubymar10/homebrew-tap.git`
+  switches both to SSH instead.
+- The cask installs the release asset `aimebu-app-mac-<tag>.zip` and is updated on every release with no manual tap edit. It declares
+  `depends_on macos: ">= :sonoma"` for the app's `MACOSX_DEPLOYMENT_TARGET = 14.0` (`xcode/aimebu.xcodeproj/project.pbxproj:429`, the
+  aimebu target's Release configuration), and its `zap` deletes the app's sandbox container `~/Library/Containers/cz.hrubymar10.aimebu`
+  plus its saved state: the app is sandboxed (`com.apple.security.app-sandbox`, `xcode/aimebu/Aimebu.entitlements:5`) and its
+  `UserDefaults.standard` preferences plist lives inside that container (`xcode/aimebu/Model/AppModel.swift:30`). Its caveats tell the
+  reader the app is ad-hoc signed and how to open it the first time (right-click → Open, or `xattr -d com.apple.quarantine`), and that it
+  needs an aimebu server (`brew install hrubymar10/tap/aimebu`). The cask never uses `--no-quarantine` and has no postflight `xattr`
+  removal: the quarantine stays until the person opens the app.
+- `make test-app-tap` (part of `make test-full`, no network and no real key) runs the script against stubbed `git`, `gpg` and `gh`: the
+  rendered cask against a golden file, the signed and verified commit, the single push, the no-op for an up-to-date cask, the preflight
+  failures, the `gpg.program` redirection, the repo-local identity winning over the global one, the x509 refusal and the remote override.
 - `make test-app-build` (part of `make test-full`, no Xcode needed) runs the script against stubbed `xcodebuild`, `ditto` and `gh`:
-  version derivation, the DSN override, the temporary worktree, the zip layout and the `app-release` refusals. Only a Mac proves the
-  build itself.
+  version derivation, the DSN override, the temporary worktree, the zip layout, the `app-release` refusals and the tap-offer flow. Only a
+  Mac proves the build itself.
 
 ## Never on the main thread: the Keychain, alerts and sound
 
