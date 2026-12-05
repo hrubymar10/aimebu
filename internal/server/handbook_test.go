@@ -221,6 +221,73 @@ func TestHandbookLineLimit(t *testing.T) {
 	}
 }
 
+// The lead's one way out of a section holding a legacy line the agent answer
+// cap refuses: a content edit that keeps every line inside the update limit
+// replaces the section and the section reads back without the line. An
+// append over the stored line is still refused, and so is a new over-long
+// line introduced by a later edit.
+func TestHandbookContentEditReplacesSectionWithLegacyLongLine(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgentNamed(t, "role_leader_default", "leader")
+	seed := handbookToolPut(t, f, key, map[string]any{"section": "current_state", "content": "state", "rev": 0})
+	seed.Body.Close()
+	if seed.StatusCode != 200 {
+		t.Fatalf("seed status=%d", seed.StatusCode)
+	}
+	doc, err := f.db.GetHandbook(t.Context(), f.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Sections["timeline"] = strings.Repeat("y", handbookAnswerCap)
+	encoded, err := json.Marshal(doc.Sections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE project_handbook SET sections_json=? WHERE project_id=?`, string(encoded), f.project.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	appendResp := handbookToolPut(t, f, key, map[string]any{"section": "timeline", "patch": "more", "rev": doc.Rev})
+	var refused struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(appendResp.Body).Decode(&refused); err != nil {
+		t.Fatal(err)
+	}
+	appendResp.Body.Close()
+	if appendResp.StatusCode != 400 || refused.Error != "invalid_request" || refused.Message != "line 1 of section timeline is longer than 8 KiB; split it into shorter lines" {
+		t.Fatalf("append over legacy line: %d %+v", appendResp.StatusCode, refused)
+	}
+	resp := handbookToolPut(t, f, key, map[string]any{"section": "timeline", "content": "replaced\n", "rev": doc.Rev})
+	var updated map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&updated); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || updated["rev"] != float64(doc.Rev+1) {
+		t.Fatalf("replace with legacy long line: %d %+v", resp.StatusCode, updated)
+	}
+	readResp := f.toolRequest(t, "/api/agent/handbook?section=timeline", key)
+	var view handbookView
+	if err := json.NewDecoder(readResp.Body).Decode(&view); err != nil {
+		t.Fatal(err)
+	}
+	readResp.Body.Close()
+	if readResp.StatusCode != 200 || view.TotalLines != 1 || len(view.Lines) != 1 || view.Lines[0].Text != "replaced" {
+		t.Fatalf("readback after replace: %d %+v", readResp.StatusCode, view)
+	}
+	after := handbookToolPut(t, f, key, map[string]any{"section": "timeline", "content": strings.Repeat("z", 8<<10+1), "rev": int(doc.Rev) + 1})
+	after.Body.Close()
+	if after.StatusCode != 400 {
+		t.Fatalf("new long line accepted: %d", after.StatusCode)
+	}
+}
+
 func TestHandbookCapContinuationKeepsFilters(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
