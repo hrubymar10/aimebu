@@ -110,7 +110,15 @@ retire as if the journal were settled.
 Settings → Machines labels a machine and each older supervisor instance
 "older build than the server" when the release tag in its hello precedes the
 server's release tag. The tooltip shows both builds. A development build with
-`-N-g<sha>` compares as its tag, and an unknown build has no badge. The label
+`-N-g<sha>` compares as its tag, and an unknown build has no badge. A build
+whose version carries no revision (a plain `go build` when the Go toolchain
+cannot stamp the VCS state, or `make dev` in a checkout whose `git describe`
+fails) reports `aimebu … build-<12 hex>`, a hash of its own executable taken at
+startup, where the revision it cannot read would be: two different unstamped
+builds no longer compare equal, so the older supervisor is retired like any
+other build mismatch, and restarts of the same binary still compare equal. The
+binary logs a warning once when it runs unstamped. The hash is not a release
+tag, so such a build still has no badge and is never offered an update. The label
 does not stop turns. `aimebu doctor --live` warns once for each such machine.
 The machine card shows current instances first. Its collapsed **Past instances**
 section shows the three newest gone instances and any older gone instance still

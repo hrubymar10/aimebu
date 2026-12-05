@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -30,6 +31,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/vibe"
 	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
 	"github.com/hrubymar10/aimebu/v2/internal/auth"
+	"github.com/hrubymar10/aimebu/v2/internal/buildversion"
 	"github.com/hrubymar10/aimebu/v2/internal/configroot"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/server"
@@ -232,41 +234,66 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 // resolveVersion returns the version string plus, when the binary carries VCS
 // stamping (go build inside a checkout), the short revision, commit time and a
 // dirty marker. A -ldflags override of version is returned unchanged.
+// A build without a usable stamp (the bare default, an empty or dev fallback
+// stamp) is never reported bare: two different builds reporting the same bare
+// string compare equal on the server, which then never retires the older
+// supervisor. When the toolchain embedded a VCS revision it is appended as
+// before; otherwise the build is identified by a hash of its own executable.
 func resolveVersion() string {
-	const defaultVersion = "aimebu v2"
-	if version != defaultVersion {
-		return version
-	}
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return version
-	}
 	var rev, stamp string
 	var dirty bool
-	for _, setting := range info.Settings {
-		switch setting.Key {
-		case "vcs.revision":
-			rev = setting.Value
-			if len(rev) > 12 {
-				rev = rev[:12]
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				rev = setting.Value
+				if len(rev) > 12 {
+					rev = rev[:12]
+				}
+			case "vcs.time":
+				stamp = setting.Value
+			case "vcs.modified":
+				dirty = setting.Value == "true"
 			}
-		case "vcs.time":
-			stamp = setting.Value
-		case "vcs.modified":
-			dirty = setting.Value == "true"
 		}
 	}
-	if rev == "" {
+	if !buildversion.Unstamped(version) {
 		return version
 	}
-	result := version + " " + rev
-	if stamp != "" {
-		result += " " + stamp
+	if rev != "" {
+		result := version + " " + rev
+		if stamp != "" {
+			result += " " + stamp
+		}
+		if dirty {
+			result += " dirty"
+		}
+		return result
 	}
-	if dirty {
-		result += " dirty"
+	return unstampedVersion(version)
+}
+
+// unstampedVersion names a build whose version carries no revision by the
+// content of its own executable, so two different builds never compare equal
+// while restarts of the same binary do. It logs once that the build runs
+// unstamped; when the executable cannot be read, the bare version is kept and
+// the log says that two such builds cannot be told apart.
+func unstampedVersion(base string) string {
+	warnUnstampedBuild()
+	if executable, err := os.Executable(); err == nil {
+		if hash := buildversion.Fingerprint(executable); hash != "" {
+			return base + " build-" + hash
+		}
 	}
-	return result
+	return base
+}
+
+var unstampedBuildWarning sync.Once
+
+func warnUnstampedBuild() {
+	unstampedBuildWarning.Do(func() {
+		log.Printf("warning: this aimebu build has no stamped version; builds are told apart by a hash of the executable (build-<12 hex>), or not at all when the executable cannot be read")
+	})
 }
 
 func printUsage(w io.Writer) {
