@@ -1,4 +1,4 @@
-# Implementation contract (revision 21)
+# Implementation contract (revision 22)
 
 This contract defines the data model, state machines, and wire protocol.
 It implements the architecture decisions and validated adapter behavior.
@@ -672,6 +672,7 @@ Roles, agents
   pool_origin[pool|explicit|approved|unknown] (default unknown), pool_launcher_id?, pool_model?,
   pool_kept_sig? (migration 143), effort_preference? (migration 156),
   machine_id, checkout_id, home_room_id?, key_hash, revoked_at?,
+  key_machine_id?, key_generation? (migration 172),
   desired[active|not_accepting|stopped], desired_rev,
   observed[idle|in_turn|interrupting|stopped|lost], generation,
   launch_path (default empty), removed_slug (default empty, migration 93),
@@ -684,7 +685,23 @@ Roles, agents
   worker's home comes from its first non-DM agent join; a database upgrade
   applied the same rule to existing seats. It limits room bulk control to
   that agent's current home membership; `generation`
-  is a **session** counter; `launch_path` (migration 87) is the spelling of the
+  is a **session** counter; `key_machine_id` and `key_generation`
+  (migration 172) record what a key was issued for: issuing a key stores its
+  hash together with the agent's current machine and generation read in the
+  same transaction, and the toolbox key lookup refuses a key whose recorded
+  binding no longer matches the row (the same generic unauthorized answer any
+  bad credential gets). Keys issued before the migration have no recorded
+  binding and keep authenticating, so a running agent survives the upgrade
+  without a rotation; every statement that raises the generation (a respawn,
+  a context clear, a switch) and every reassignment to another machine clears
+  the stored key in the same transaction. A reactivation raises the generation
+  and clears the key; its replacement is issued by the same grant that would
+  hand over to a fresh instance (the standalone `agent_keys` frame before the
+  next delivery, extended to grant whenever the stored key can no longer
+  authenticate, so a stop on the same instance — whose supervisor dropped its
+  copy at the stop ack — does not leave the reactivated agent keyless). A pause
+  or resume raises no generation and keeps the key.
+  `launch_path` (migration 87) is the spelling of the
   checkout's folder a Claude Code session was saved under (a link to it), when it
   differs from the canonical `checkout.canonical_path`: the harness is started
   there (`launch_path` on the delivery), and it is ignored once the agent is not a

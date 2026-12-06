@@ -67,7 +67,20 @@ func (s *Server) grantHandoverKey(ctx context.Context, machine *machineConn, age
 	machine.keysMu.Lock()
 	defer machine.keysMu.Unlock()
 	if machine.keys[agentID] {
-		return nil
+		// The map says this instance holds the key. That is only a reason to
+		// skip when the stored key still authenticates: a stop made the
+		// supervisor drop its copy while this connection's map still says
+		// held, and a cleared or binding-mismatched key verifies against
+		// nothing, so the agent would run without a working key until the
+		// instance reconnected. Granting a key whose predecessor cannot
+		// authenticate breaks nothing that worked.
+		valid, err := s.Store.AgentKeyValidFor(ctx, agentID)
+		if err != nil {
+			return err
+		}
+		if valid {
+			return nil
+		}
 	}
 	if s.spawnKeys[fmt.Sprintf("%s/%d", agentID, generation)] != "" {
 		return ErrMachineUnavailable

@@ -571,7 +571,7 @@ func (s *Store) RevokeMachine(ctx context.Context, id string) error {
 		// Revocation must cut the machine's agents' keys in the same transaction: the key lookup joins an approved, unrevoked machine, so a
 		// machine that is gone cannot keep speaking for the agents it ran, even with an aak_ key it still holds in memory. The cut covers
 		// every agent the machine ran, stopped or not; the stop lifecycle below only the ones not stopped yet.
-		if _, err := tx.Exec(`UPDATE agent SET key_hash='' WHERE machine_id=? AND revoked_at IS NULL`, id); err != nil {
+		if _, err := tx.Exec(`UPDATE agent SET key_hash='',key_machine_id=NULL,key_generation=NULL WHERE machine_id=? AND revoked_at IS NULL`, id); err != nil {
 			return err
 		}
 		// The machine's not-yet-stopped agents go through the same stop lifecycle a deliberate stop runs (internal/store/spawn.go), in this
@@ -663,9 +663,38 @@ func (s *Store) AgentKeyByID(ctx context.Context, id string) (keyHash string, re
 	return keyHash, revokedAt.Valid, err
 }
 
-func (s *Store) SetAgentKeyHash(ctx context.Context, id, keyHash string) error {
+// AgentKeyValidFor reports whether the agent's stored key can still
+// authenticate for the row as it stands: a hash is stored, the agent is not
+// revoked, and a recorded binding (migration 172) still matches the row's
+// machine and generation. A supervisor whose copy of the key no longer
+// authenticates holds nothing, so a caller that skips re-granting on that
+// account would leave the agent without a working key.
+func (s *Store) AgentKeyValidFor(ctx context.Context, id string) (bool, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return false, err
+	}
+	var valid int
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent WHERE id=? AND revoked_at IS NULL AND key_hash<>''
+		AND (key_machine_id IS NULL OR (key_machine_id=machine_id AND key_generation=generation)))`, id).Scan(&valid)
+	return valid == 1, err
+}
+
+// SetAgentKeyBound stores a freshly issued key hash together with the binding
+// it was issued for: the agent's current machine and generation, read from the
+// row in the same transaction, so a hash can never be stored without the
+// machine and generation it authenticates. A key whose binding no longer
+// matches the row (the agent moved machine or changed generation) stops
+// resolving as a toolbox identity; every transition that raises the generation
+// or moves the machine clears the stored key instead of leaving a stale
+// binding behind.
+func (s *Store) SetAgentKeyBound(ctx context.Context, id, keyHash string) error {
 	return s.Tx(ctx, func(tx *Tx) error {
-		result, err := tx.Exec(`UPDATE agent SET key_hash=? WHERE id=? AND revoked_at IS NULL`, keyHash, id)
+		var machineID string
+		var generation int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT machine_id,generation FROM agent WHERE id=? AND revoked_at IS NULL`, id).Scan(&machineID, &generation); err != nil {
+			return err
+		}
+		result, err := tx.Exec(`UPDATE agent SET key_hash=?,key_machine_id=?,key_generation=? WHERE id=? AND revoked_at IS NULL`, keyHash, machineID, generation, id)
 		if err != nil {
 			return err
 		}

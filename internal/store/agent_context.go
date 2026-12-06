@@ -139,7 +139,7 @@ func (s *Store) AdvanceAgentContextClears(ctx context.Context) ([]AgentCard, err
 			if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,native_session_id,start_mode,started_at) VALUES (?,?,?,?,'fresh_with_history',?)`, id, p.id, generation+1, nullableString(handle), timestamp()); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE agent SET generation=generation+1,desired_rev=desired_rev+1 WHERE id=?`, p.id); err != nil {
+			if _, err := tx.Exec(`UPDATE agent SET generation=generation+1,desired_rev=desired_rev+1,key_hash='',key_machine_id=NULL,key_generation=NULL WHERE id=?`, p.id); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`DELETE FROM agent_context_clear WHERE agent_id=?`, p.id); err != nil {

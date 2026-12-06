@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/auth"
 	"github.com/hrubymar10/aimebu/v2/internal/ccsessions"
 	"github.com/hrubymar10/aimebu/v2/internal/pricing"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
@@ -1263,19 +1263,18 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		apiError(w, 409, "folder_unverified", err.Error())
 		return
 	}
-	secret := make([]byte, 32)
-	if _, err = rand.Read(secret); err != nil {
+	agentKey, keyHash, err := auth.NewAgentKey()
+	if err != nil {
 		fail(w, err)
 		return
 	}
-	agentKey := "aak_" + base64.RawURLEncoding.EncodeToString(secret)
-	keyHashBytes := sha256.Sum256([]byte(agentKey))
+	// agentKey is sent to the supervisor on the spawn frame; the stored row keeps only keyHash.
 	var card store.AgentCard
 	// The spawn runs where the room works (path). Workers may share that checkout;
 	// an agent-specific worktree is used only for an explicit session copy.
 	spawn := func(where string, own *store.AgentWorktree) (string, bool, error) {
 		return s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: actorKind, ActorID: actorID, Kind: "spawn", Key: key, Digest: digest}, func(tx *store.Tx) (string, error) {
-			input := store.SpawnInput{RoomID: room.ID, ActorKind: actorKind, ActorID: actorID, MachineID: machine.id, Path: where, RoleKey: req.RoleKey, Tool: req.Tool, Variant: req.Variant, LauncherID: launcherID, Model: req.Model, Provider: req.Provider, Reason: req.Reason, KeyHash: hex.EncodeToString(keyHashBytes[:]), Effort: req.Effort}
+			input := store.SpawnInput{RoomID: room.ID, ActorKind: actorKind, ActorID: actorID, MachineID: machine.id, Path: where, RoleKey: req.RoleKey, Tool: req.Tool, Variant: req.Variant, LauncherID: launcherID, Model: req.Model, Provider: req.Provider, Reason: req.Reason, KeyHash: keyHash, Effort: req.Effort}
 			if actorKind == "agent" {
 				input.ApprovedBy = req.ApprovedBy
 			}

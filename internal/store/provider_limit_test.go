@@ -242,10 +242,19 @@ func TestMigration170AddsDurableLimitRetryAndNoticeKeys(t *testing.T) {
 	}
 	defer s.Close()
 	after := reportMigrationTableCounts(t, s.db)
+	// Opening applies every migration after 169: 170 here, plus any version
+	// above it this branch carries (a reserved number taken by parallel work
+	// leaves a gap the lead renumbers at integration).
+	appliedAbove := 0
+	for _, migration := range migrations {
+		if migration.version > 169 {
+			appliedAbove++
+		}
+	}
 	for table, count := range before {
 		want := count
 		if table == "schema_version" {
-			want++
+			want += appliedAbove
 		}
 		if after[table] != want {
 			t.Errorf("%s rows changed: %d to %d, want %d", table, count, after[table], want)

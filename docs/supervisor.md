@@ -447,6 +447,19 @@ when the agent is stopped (once its running turn has ended), so nothing a stoppe
 behind can authenticate. A supervisor that starts removes the `supervisor/agent-tools/` folder an
 older version wrote, and the generated adapter configs that held a key.
 
+A key is issued for the agent's current machine and generation, and the server records that
+binding with the key's hash (migration 172). The toolbox refuses a key whose binding no longer
+matches the agent row: a key from a previous generation, or one whose agent has since been
+reassigned to another machine, gets the same unauthorized answer any bad credential gets. Every
+transition that raises the generation (a respawn, a context clear, a switch) and every
+reassignment clears the stored key in the same transaction, and the new key arrives with the
+pending spawn, so a rotation never interrupts a running turn; a reactivation clears it too and its
+replacement arrives through the same pre-delivery grant a fresh instance gets. A pause or resume
+raises no generation and keeps the key. Keys issued before the binding
+existed (migration 172) have no recorded machine or generation and keep authenticating until
+their next issuance or generation change replaces them, so an upgrade asks nothing of a running
+agent or the person.
+
 A supervisor that restarts has lost its keys, and a confirmed spawn is not sent again. It says
 `supports_agent_keys=true` in `hello` and lists the agents whose key it holds (`held_keys`); the server
 answers in `hello_ack` with `agent_keys` (agent id, generation, a **new** key) for every agent the

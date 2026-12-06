@@ -23,7 +23,10 @@ func TestCheckoutPerProjectMigrationPreservesAgents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := migrateUpTo(ctx, db, 103); err != nil {
+	// The migration under test is 102 (the per-project checkout scope); the
+	// lookup below runs against the current schema, so migrate all the way
+	// up: the 102 assertions above hold at any later version too.
+	if err := migrateUpTo(ctx, db, 0); err != nil {
 		t.Fatal(err)
 	}
 	var foreignKeys int

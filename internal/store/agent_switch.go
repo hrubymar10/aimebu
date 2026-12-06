@@ -482,7 +482,7 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 			if _, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at,native_session_id) VALUES (?,?,?,'fresh_with_history',?,?)`, sessionID, item.id, generation+1, timestamp(), nullableString(nativeID)); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE agent SET tool=?,variant=?,launcher_id=?,model=?,provider=?,desired='active',desired_rev=desired_rev+1,generation=generation+1,observed='idle',stopped_at=NULL WHERE id=?`, item.tool, item.variant, nullableString(item.launcherID), item.model, item.provider, item.id); err != nil {
+			if _, err := tx.Exec(`UPDATE agent SET tool=?,variant=?,launcher_id=?,model=?,provider=?,desired='active',desired_rev=desired_rev+1,generation=generation+1,observed='idle',stopped_at=NULL,key_hash='',key_machine_id=NULL,key_generation=NULL WHERE id=?`, item.tool, item.variant, nullableString(item.launcherID), item.model, item.provider, item.id); err != nil {
 				return err
 			}
 			var effort sql.NullString
@@ -639,7 +639,7 @@ func (tx *Tx) moveSwitchCheckout(agentID, projectID, machineID, path string) err
 		return err
 	}
 	// A spelling of the old checkout's folder (agent.launch_path) means nothing in another checkout, which may be on another machine.
-	_, err = tx.Exec(`UPDATE agent SET machine_id=?,checkout_id=?,key_hash='',launch_path=CASE WHEN checkout_id=? THEN launch_path ELSE '' END WHERE id=?`, machineID, targetID, targetID, agentID)
+	_, err = tx.Exec(`UPDATE agent SET machine_id=?,checkout_id=?,key_hash='',key_machine_id=NULL,key_generation=NULL,launch_path=CASE WHEN checkout_id=? THEN launch_path ELSE '' END WHERE id=?`, machineID, targetID, targetID, agentID)
 	return err
 }
 

@@ -1121,8 +1121,19 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 			return AgentCard{}, err
 		}
 	} else {
-		if _, err := tx.Exec(`UPDATE agent SET desired=?,desired_rev=desired_rev+1,observed=?,generation=?,stopped_at=NULL WHERE id=?`, desired, observed, generation, id); err != nil {
-			return AgentCard{}, err
+		// A key is cleared only when the generation actually changes (the
+		// stopped→active reactivation above is the only path here that raises
+		// it): pause and resume take this branch with the generation
+		// unchanged, and a paused agent's key must keep working — the toolbox
+		// still serves reads and a running turn keeps its access.
+		if current == "stopped" && desired == "active" {
+			if _, err := tx.Exec(`UPDATE agent SET desired=?,desired_rev=desired_rev+1,observed=?,generation=?,stopped_at=NULL,key_hash='',key_machine_id=NULL,key_generation=NULL WHERE id=?`, desired, observed, generation, id); err != nil {
+				return AgentCard{}, err
+			}
+		} else {
+			if _, err := tx.Exec(`UPDATE agent SET desired=?,desired_rev=desired_rev+1,observed=?,generation=?,stopped_at=NULL WHERE id=?`, desired, observed, generation, id); err != nil {
+				return AgentCard{}, err
+			}
 		}
 	}
 	if current == "stopped" && desired == "active" {

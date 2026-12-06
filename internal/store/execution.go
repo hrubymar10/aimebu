@@ -66,10 +66,10 @@ func (tx *Tx) CreateAgent(agent Agent) (Agent, error) {
 	}
 	_, err = tx.Exec(`INSERT INTO agent
 		(id, slug, project_id, role_id, tool, variant, launcher_id, model, provider,
-		 machine_id, checkout_id, key_hash, created_by, created_at, approved_by, pool_origin, pool_launcher_id, pool_model, effort_preference)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, agent.ID, agent.Slug,
+		 machine_id, checkout_id, key_hash, key_machine_id, key_generation, created_by, created_at, approved_by, pool_origin, pool_launcher_id, pool_model, effort_preference)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, agent.ID, agent.Slug,
 		agent.ProjectID, agent.RoleID, agent.Tool, agent.Variant, nullableString(agent.LauncherID), agent.Model,
-		agent.Provider, agent.MachineID, agent.CheckoutID, agent.KeyHash,
+		agent.Provider, agent.MachineID, agent.CheckoutID, agent.KeyHash, agent.MachineID, 0,
 		agent.CreatedBy, timestamp(), nullableString(agent.ApprovedBy), poolOrigin,
 		nullableString(poolLauncher), nullableString(poolModel), agent.EffortPreference)
 	if err != nil {

@@ -213,6 +213,12 @@ their HTTP endpoint from the same access and forward the variable by name (`HARN
 agents homed in the same task room share a checkout, and a co-tenant Docker agent running as the same container user could read another agent's
 bearer and act as it. A key in a process's environment is still readable by a same-user process that can read its environment (see
 [the supervisor](supervisor.md)). Correction and diagnostic turns have no access; no messaging tools are given to them.
+A key works only for what it was issued for: the server records the machine and generation a key was
+issued for (migration 172) and the toolbox refuses a key whose agent has since changed generation or
+machine, with the same unauthorized answer any bad credential gets; a new key arrives with the spawn
+of the new generation (a reactivation's replacement comes through the same pre-delivery grant a
+fresh instance gets), and keys issued before the binding existed keep working until they are
+replaced. A pause or resume raises no generation and keeps the key.
 
 The in-process `Fake` consumes a script keyed by turn ID. Scripts can emit
 events, append a file or run an effect hook, wait on a gate, hang until

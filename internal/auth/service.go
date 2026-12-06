@@ -294,12 +294,25 @@ func (service *Service) BootstrapWithKeySink(ctx context.Context, login, passwor
 	return ownerID, machineID, machineKey, true, nil
 }
 
-func (service *Service) IssueAgentKey(ctx context.Context, agentID string) (string, error) {
+// NewAgentKey generates one agent key and its stored hash: the one token
+// generation every issuance shares (a spawn's inline key, a hello_ack regrant,
+// a handover frame, and IssueAgentKey itself). The caller that stores the hash
+// records the binding it was issued for in the same transaction (Store.
+// SetAgentKeyBound, or the spawn's own CreateAgent INSERT).
+func NewAgentKey() (string, string, error) {
 	key, err := randomToken("aak_")
+	if err != nil {
+		return "", "", err
+	}
+	return key, hashToken(key), nil
+}
+
+func (service *Service) IssueAgentKey(ctx context.Context, agentID string) (string, error) {
+	key, hash, err := NewAgentKey()
 	if err != nil {
 		return "", err
 	}
-	if err := service.Store.SetAgentKeyHash(ctx, agentID, hashToken(key)); err != nil {
+	if err := service.Store.SetAgentKeyBound(ctx, agentID, hash); err != nil {
 		return "", err
 	}
 	return key, nil

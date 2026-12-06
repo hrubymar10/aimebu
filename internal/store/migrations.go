@@ -2462,7 +2462,7 @@ CREATE TABLE IF NOT EXISTS provider_limit_notice (
   inbox_item_id TEXT NOT NULL REFERENCES inbox_item(id) ON DELETE CASCADE,
   PRIMARY KEY(machine_id,tool,login,window_key)
 );
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {172, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2742,6 +2742,33 @@ func ensureEventRawHash(ctx context.Context, tx *sql.Tx) error {
 // ensureEffortColumns adds the effort preference and turn snapshot fields once.
 // A migration replay can find some or all columns already present; each is
 // checked independently so the upgrade remains safe in that case.
+// ensureAgentKeyBindingColumns adds migration 172's agent key binding columns
+// (key_machine_id, key_generation). It is idempotent: tests replay migrations
+// by rolling schema_version back and re-running migrate, so a plain ALTER
+// would fail on the second run. An existing key keeps both columns NULL — the
+// legacy state that keeps a running agent's key working across the upgrade;
+// the migration never guesses a binding, because a generation can change
+// without a key write and backfilling the current one could bless a
+// previous-generation key.
+func ensureAgentKeyBindingColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, column := range []struct{ name, definition string }{
+		{"key_machine_id", "TEXT"},
+		{"key_generation", "INTEGER"},
+	} {
+		var present int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('agent') WHERE name=?`, column.name).Scan(&present); err != nil {
+			return err
+		}
+		if present > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE agent ADD COLUMN `+column.name+` `+column.definition); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func ensureEffortColumns(ctx context.Context, tx *sql.Tx) error {
 	for _, column := range []struct{ table, name, definition string }{
 		{"agent", "effort_preference", "TEXT"},
@@ -2917,6 +2944,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 169 {
 			err = ensureGlobalMemoryReviewColumns(ctx, tx)
+		}
+		if err == nil && m.version == 172 {
+			err = ensureAgentKeyBindingColumns(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {
