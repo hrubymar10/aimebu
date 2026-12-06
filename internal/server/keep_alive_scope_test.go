@@ -195,6 +195,33 @@ func TestKeepAliveScopeNotAppliedLogsTheReason(t *testing.T) {
 	}
 }
 
+// A scope frame the server applies, but whose ack send fails (the machine's connection is gone or too slow to drain), leaves the supervisor waiting
+// for an answer that never comes: it treats the ping as unstarted or the lift as unconfirmed. The failed send is logged with the agent, the machine
+// and the reason, so the server log says why a confirmation never arrived. Not parallel: it swaps the process-wide log output.
+func TestKeepAliveScopeAckNotSentIsLogged(t *testing.T) {
+	var logs lockedBuffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	f := newFixture(t)
+	f.seed()
+	machine := connectHost(t, f, true)
+	close(machine.done) // the machine is gone; its send answers ErrMachineUnavailable
+	f.srv.handleKeepAliveScope(machine, protocol.Frame{ReqID: "lift", AgentID: "agt_a", ScopeOn: false}, func(string) bool { return true })
+	want := "keep_alive_scope ack not sent: agent=agt_a machine=" + machine.id + " scope_on=false gen= reason="
+	if got := strings.Count(logs.String(), want); got != 1 {
+		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
+	}
+	// A refusal whose send fails is logged too (the refusal's own reason is in the not-applied line above it).
+	gone := connectHost(t, f, true)
+	gone.supportsScopeRefusal = true
+	close(gone.done)
+	f.srv.handleKeepAliveScope(gone, protocol.Frame{ReqID: "lift", AgentID: "agt_not_here", ScopeOn: false}, func(string) bool { return false })
+	want = "keep_alive_scope ack not sent: agent=agt_not_here machine=" + gone.id + " scope_on=false gen= reason="
+	if got := strings.Count(logs.String(), want); got != 1 {
+		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
+	}
+}
+
 // The supervisor of an unconfirmed ping renews its scope with the same "on" frame, and that extends the lease.
 func TestKeepAliveScopeRenewalExtendsTheLease(t *testing.T) {
 	t.Parallel()

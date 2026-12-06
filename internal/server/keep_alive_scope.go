@@ -69,7 +69,11 @@ func (s *Server) handleKeepAliveScope(c *machineConn, frame protocol.Frame, runs
 			}
 		}
 		s.scopeKeepAlive(frame.AgentID, c.id, frame.ScopeGen, frame.ScopeOn)
-		_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.KeepAliveScopeAckFrame, ReqID: frame.ReqID})
+		// The scope is applied, but a send that fails here leaves the supervisor waiting for an ack that never comes: it treats the ping as unstarted
+		// or the lift as unconfirmed, and retries or requeues. Log the failed send, so the server log says why a confirmation never arrived.
+		if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.KeepAliveScopeAckFrame, ReqID: frame.ReqID}); err != nil {
+			log.Printf("keep_alive_scope ack not sent: agent=%s machine=%s scope_on=%t gen=%s reason=%v", frame.AgentID, c.id, frame.ScopeOn, frame.ScopeGen, err)
+		}
 		return
 	}
 	// A frame the server does not apply used to be dropped in silence, and a supervisor that waited for an ack that was never coming treated the
@@ -83,7 +87,10 @@ func (s *Server) handleKeepAliveScope(c *machineConn, frame protocol.Frame, runs
 	}
 	log.Printf("keep_alive_scope not applied: agent=%s machine=%s scope_on=%t gen=%s reason=%s", frame.AgentID, c.id, frame.ScopeOn, frame.ScopeGen, reason)
 	if c.supportsScopeRefusal {
-		_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.KeepAliveScopeAckFrame, ReqID: frame.ReqID, Result: protocol.ScopeRefused, Message: reason})
+		if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.KeepAliveScopeAckFrame, ReqID: frame.ReqID, Result: protocol.ScopeRefused, Message: reason}); err != nil {
+			// The refusal itself was logged above; this says why the supervisor still saw no answer.
+			log.Printf("keep_alive_scope ack not sent: agent=%s machine=%s scope_on=%t gen=%s reason=%v", frame.AgentID, c.id, frame.ScopeOn, frame.ScopeGen, err)
+		}
 	}
 }
 

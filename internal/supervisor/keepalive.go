@@ -949,15 +949,21 @@ func (c *Client) keepAliveLiftForTurn(ctx context.Context, agentID string) error
 
 // keepAliveLiftRound is one bounded round of lift tries for a real turn's start: kaLiftTries settle attempts, a short wait between them (a late ack, a
 // connection that came back). A refusal is returned at once - no try on this connection can succeed - and so is a wait that the context or a stop ended.
+// A try the server did not answer is logged with the try's number and the reason, so an unconfirmed lift names itself in the supervisor log; a round
+// whose tries were all answered logs nothing. The old line here was printed before any try was made, so every real turn's start was logged as an
+// unconfirmed lift whether or not one was owed, and the log could not tell a failure from the routine path.
 func (c *Client) keepAliveLiftRound(ctx context.Context, agentID string) error {
 	backoff := c.liftBackoff()
-	log.Printf("keep-alive %s: the lift of the last ping's scope was not confirmed; trying again (%d tries, %v apart)", agentID, kaLiftTries, backoff)
 	err := c.keepAliveSettleLifts(ctx, agentID)
-	for try := 1; err != nil && try < kaLiftTries && !errors.Is(err, errScopeNotHere); try++ {
+	for try := 2; err != nil && try <= kaLiftTries && !errors.Is(err, errScopeNotHere); try++ {
+		log.Printf("keep-alive %s: the lift of the last ping's scope was not confirmed (try %d of %d, %v apart): %v", agentID, try-1, kaLiftTries, backoff, err)
 		if err = waitLiftRetry(ctx, backoff, func() bool { return c.stoppedWhileWaiting(agentID) }); err != nil {
 			return err
 		}
 		err = c.keepAliveSettleLifts(ctx, agentID)
+	}
+	if err != nil && !errors.Is(err, errScopeNotHere) {
+		log.Printf("keep-alive %s: the lift of the last ping's scope was not confirmed (try %d of %d, %v apart): %v", agentID, kaLiftTries, kaLiftTries, backoff, err)
 	}
 	return err
 }

@@ -1029,7 +1029,9 @@ supervisor sends the harness a tiny **ping** shortly before the cache would expi
   the sending machine's connection is refused with `result:"refused"` on the ack (and a reason in `message`) —
   but only to a supervisor whose hello advertised `supports_scope_refusal`; an older supervisor keeps the older
   silence, which it reads as no answer. A frame the server does not apply is logged with the agent, the machine and
-  the reason, so the next occurrence names itself in the server log. A refused supervisor fails at once what it was
+  the reason, so the next occurrence names itself in the server log; a frame the server applies but whose ack cannot
+  be sent (the machine's connection is gone, its queue is full) is logged the same way — `keep_alive_scope ack not
+  sent` — so a confirmation that never arrives names why. A refused supervisor fails at once what it was
   starting, without retries: no try on that connection can lift the scope. A supervisor whose lift gets no answer
   retries it three times, a second apart, before it requeues the start once: it waits out the scope TTL — the server
   lapses the scope by itself — and tries the whole round again, and the wait ends at once when the agent is stopped.

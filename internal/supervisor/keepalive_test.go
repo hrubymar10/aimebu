@@ -754,6 +754,52 @@ func TestKeepAliveOwedScopeLiftIsResentBeforeARealTurnAndOnReconnect(t *testing.
 	}
 }
 
+// A lift the server confirmed at once is not logged as unconfirmed: the try line belongs to a try that failed, and a turn that starts with nothing
+// owed (or with an answered lift) must leave the log quiet about it.
+func TestKeepAliveConfirmedLiftIsNotLoggedAsUnconfirmed(t *testing.T) {
+	for _, owed := range []bool{false, true} {
+		h := newKAHarness(t)
+		h.spawn("agt_a")
+		h.run("agt_a", nil)
+		if owed {
+			h.c.keepAliveOweLift("agt_a", "ka_old")
+		}
+		logged := captureLog(t)
+		spec := adapter.TurnSpec{TurnID: "turn_next", Agent: adapter.AgentSpec{ID: "agt_a", Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal}
+		if _, err := h.c.startTurn(context.Background(), spec, nil, h.cred); err != nil {
+			t.Fatalf("the turn starts when the lift is answered at once (owed=%t): %v", owed, err)
+		}
+		if n := strings.Count(logged(), "the lift of the last ping's scope was not confirmed"); n != 0 {
+			t.Fatalf("a lift the server confirmed at once is not a lift that was not confirmed (owed=%t), %d lines:\n%s", owed, n, logged())
+		}
+	}
+}
+
+// A lift try the server did not answer is logged, with the reason, so an unconfirmed lift names itself in the supervisor log instead of a silent
+// retry. The second try is answered and the turn starts.
+func TestKeepAliveUnconfirmedLiftTryIsLoggedWithItsReason(t *testing.T) {
+	h := newKAHarness(t)
+	h.spawn("agt_a")
+	h.run("agt_a", nil)
+	h.c.keepAliveOweLift("agt_a", "ka_old")
+	h.mu.Lock()
+	h.offFails = 1
+	h.mu.Unlock()
+	h.c.kaLiftBackoff = time.Millisecond
+	logged := captureLog(t)
+	spec := adapter.TurnSpec{TurnID: "turn_next", Agent: adapter.AgentSpec{ID: "agt_a", Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal}
+	if _, err := h.c.startTurn(context.Background(), spec, nil, h.cred); err != nil {
+		t.Fatalf("the turn starts once the lift is retried: %v", err)
+	}
+	want := "the lift of the last ping's scope was not confirmed"
+	if n := strings.Count(logged(), want); n != 1 {
+		t.Fatalf("the one failed lift try is logged, want 1, got %d in:\n%s", n, logged())
+	}
+	if !strings.Contains(logged(), want+" (try 1 of ") || !strings.Contains(logged(), "the server did not confirm it") {
+		t.Fatalf("the failed try's line names the try and the reason:\n%s", logged())
+	}
+}
+
 // A lift the server does not confirm at once is tried again before a real turn's start gives up: a late or lost answer (the connection dropped between
 // the frame and its ack, a server restart, a slow store) must not fail the turn. The second try is answered and the turn starts.
 func TestKeepAliveUnconfirmedLiftIsRetriedBeforeARealTurnStarts(t *testing.T) {
