@@ -2462,7 +2462,11 @@ CREATE TABLE IF NOT EXISTS provider_limit_notice (
   inbox_item_id TEXT NOT NULL REFERENCES inbox_item(id) ON DELETE CASCADE,
   PRIMARY KEY(machine_id,tool,login,window_key)
 );
-`}, {171, ``}, {172, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {171, ``}, {172, ``}, {173, `
+-- The project's prelimit spawn threshold: the percent of a session or weekly usage window at or above which the role spawn
+-- pool's default pick passes the provider over (1-100, default 90). The column is added by ensureUsageSkipThresholdColumn,
+-- so a replayed migration skips it when a database already has it.
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2935,6 +2939,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 163 {
 			err = ensureUsageThresholdColumn(ctx, tx)
+		}
+		if err == nil && m.version == 173 {
+			err = ensureUsageSkipThresholdColumn(ctx, tx)
 		}
 		if err == nil && m.version == roleDefaultBaseMigrationVersion {
 			err = ensureRoleDefaultColumns(ctx, tx)

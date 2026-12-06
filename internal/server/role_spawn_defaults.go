@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -100,6 +101,71 @@ func (s *Server) providerUsageLimited(ctx context.Context, machineID, tool strin
 	return err == nil && limited
 }
 
+// usagePrelimitFreshAge is how old a reading may be and still count for the prelimit skip: a fresher one reflects the account
+// the pool would spawn onto; an older one does not (no reading, no skip).
+const usagePrelimitFreshAge = 15 * time.Minute
+
+// usagePrelimitDetail says the snapshot's active profile of provider reads a window at or above the prelimit threshold whose
+// reset has not come, and returns the window detail for the skip notice ("session 92% resets 2026-12-06T00:26:00Z"). Only a
+// profile the provider answered `ok` with a fresh reading (at most usagePrelimitFreshAge old) counts, the same two-signal rule
+// providerWindowExhausted follows: an errored, stale or older reading is not the account's confirmed state. A window whose
+// reset has already passed is spent, not pending. An empty result means the entry stays eligible.
+func usagePrelimitDetail(resp usages.Response, provider string, threshold int, now time.Time) string {
+	if threshold < 1 || threshold > 100 {
+		return ""
+	}
+	for _, item := range resp.Providers {
+		if item.ProviderName != provider {
+			continue
+		}
+		for _, profile := range item.Profiles {
+			if !profile.Active || profile.Status != "ok" {
+				continue
+			}
+			if profile.LastRefreshAt == nil || now.Sub(*profile.LastRefreshAt) > usagePrelimitFreshAge {
+				return ""
+			}
+			var parts []string
+			for _, window := range profile.Windows {
+				if window.PercentUsed < float64(threshold) || window.Key != "session" && window.Key != "weekly" {
+					continue
+				}
+				if window.ResetAt != nil && !now.Before(*window.ResetAt) {
+					continue
+				}
+				detail := window.Key + " " + strconv.FormatFloat(window.PercentUsed, 'f', -1, 64) + "%"
+				if window.ResetAt != nil {
+					detail += " resets " + window.ResetAt.UTC().Format(time.RFC3339)
+				}
+				parts = append(parts, detail)
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, ", ")
+			}
+			return ""
+		}
+		break
+	}
+	return ""
+}
+
+// providerUsagePrelimit says a pool entry's provider reads a fresh window at or above the project's prelimit threshold
+// (settings_project.usage_skip_threshold, default 90), so a default spawn there would likely stop at the limit before the
+// window resets. It returns the window detail for the skip notice. The threshold read follows the same failed-read rule
+// providerUsageLimited counts by (a failed read is no skip): an error or a row out of range falls back to the default 90. No
+// usage reader, no skip. Only the pool's default pick walks here, so an explicit tool/variant/model spawn is never blocked.
+func (s *Server) providerUsagePrelimit(ctx context.Context, projectID, tool string) (bool, string) {
+	if s.Usages == nil {
+		return false, ""
+	}
+	threshold, err := s.Store.ProjectUsageSkipThreshold(ctx, projectID)
+	if err != nil || threshold < 1 || threshold > 100 {
+		threshold = 90
+	}
+	detail := usagePrelimitDetail(s.Usages.Snapshot(), snapshotProvider(tool), threshold, time.Now())
+	return detail != "", detail
+}
+
 // skippedSpawnNote is the room notice's tail naming the pool entries a default spawn passed over:
 // " (skipped codex/native/gpt-6-sol: login rejected)"; when every entry was skipped it says so instead.
 func skippedSpawnNote(selection roleSpawnSelection) string {
@@ -108,7 +174,11 @@ func skippedSpawnNote(selection roleSpawnSelection) string {
 	}
 	parts := make([]string, 0, len(selection.Skipped))
 	for _, skip := range selection.Skipped {
-		parts = append(parts, skip.Tool+"/"+skip.Variant+"/"+skip.Model+": "+strings.ReplaceAll(skip.Reason, "_", " "))
+		part := skip.Tool + "/" + skip.Variant + "/" + skip.Model + ": " + strings.ReplaceAll(skip.Reason, "_", " ")
+		if skip.Detail != "" {
+			part += " (" + skip.Detail + ")"
+		}
+		parts = append(parts, part)
 	}
 	if selection.AllUnhealthy {
 		return " (every configured default entry is unhealthy: " + strings.Join(parts, "; ") + ")"
@@ -251,6 +321,17 @@ func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, r
 		if s.providerUsageLimited(ctx, launcher.MachineID, launcher.Tool) {
 			skipped = append(skipped, store.SpawnSkip{LauncherID: choice.LauncherID, Tool: launcher.Tool,
 				Variant: variant, Model: choice.Model, Provider: snapshotProvider(launcher.Tool), Reason: "usage_limited"})
+			if fallback == nil {
+				fallback = &item
+			}
+			continue
+		}
+		// A provider near its limit would likely stop the agent's first turn too: the project's prelimit threshold (default 90)
+		// passes an entry over when its latest fresh reading puts any session or weekly window at or above the threshold. Only a
+		// fresh `ok` reading counts (no reading, no skip); the detail names the windows and when they reset.
+		if prelimited, detail := s.providerUsagePrelimit(ctx, projectID, launcher.Tool); prelimited {
+			skipped = append(skipped, store.SpawnSkip{LauncherID: choice.LauncherID, Tool: launcher.Tool,
+				Variant: variant, Model: choice.Model, Provider: snapshotProvider(launcher.Tool), Reason: "usage_prelimit", Detail: detail})
 			if fallback == nil {
 				fallback = &item
 			}

@@ -25,6 +25,9 @@ type ProjectRecoverySettings struct {
 	WorkerIdleNoticeMinutes int `json:"worker_idle_notice_minutes"`
 	// CommitGuardPatterns is the project's own commit-guard list: one regular expression per line, `#` comments allowed (internal/commitguard).
 	CommitGuardPatterns string `json:"commit_guard_patterns"`
+	// UsageSkipThreshold is the percent of a session or weekly usage window at or above which the role spawn pool's default
+	// pick passes a provider over (1-100, default 90); see Server.providerUsagePrelimit.
+	UsageSkipThreshold int `json:"usage_skip_threshold"`
 }
 
 // ProjectSettingsUpdate is a partial update of the project settings; a nil field is left as it is.
@@ -38,6 +41,7 @@ type ProjectSettingsUpdate struct {
 	WorkerRecoveryEscalateMinutes  *int
 	WorkerIdleNoticeMinutes        *int
 	CommitGuardPatterns            *string
+	UsageSkipThreshold             *int
 }
 
 // ProjectCommitGuardPatterns is the project's commit-guard pattern text, empty when it has none or no settings row.
@@ -91,8 +95,8 @@ func (s *Store) GetProjectRecoverySettings(ctx context.Context, projectID, userI
 		return ProjectRecoverySettings{}, err
 	}
 	var settings ProjectRecoverySettings
-	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns FROM settings_project WHERE project_id=?`, projectID).
-		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns)
+	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,usage_skip_threshold FROM settings_project WHERE project_id=?`, projectID).
+		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.UsageSkipThreshold)
 	if err == nil {
 		err = s.fillReviewerSettings(ctx, &settings)
 	}
@@ -121,6 +125,9 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 		if _, err := commitguard.ParseSetting(*update.CommitGuardPatterns); err != nil {
 			return ProjectRecoverySettings{}, ErrInvalidTransition
 		}
+	}
+	if update.UsageSkipThreshold != nil && (*update.UsageSkipThreshold < 1 || *update.UsageSkipThreshold > 100) {
+		return ProjectRecoverySettings{}, ErrInvalidTransition
 	}
 	var settings ProjectRecoverySettings
 	err := s.Tx(ctx, func(tx *Tx) error {
@@ -174,6 +181,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				return err
 			}
 		}
+		if update.UsageSkipThreshold != nil {
+			if _, err := tx.Exec(`UPDATE settings_project SET usage_skip_threshold=? WHERE project_id=?`, *update.UsageSkipThreshold, projectID); err != nil {
+				return err
+			}
+		}
 		if worktreeMode != nil {
 			var current string
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT worktree_mode FROM settings_project WHERE project_id=?`, projectID).Scan(&current); err != nil {
@@ -186,16 +198,42 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				}
 			}
 		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns FROM settings_project WHERE project_id=?`, projectID).
-			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,usage_skip_threshold FROM settings_project WHERE project_id=?`, projectID).
+			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.UsageSkipThreshold); err != nil {
 			return err
 		}
 		if err := tx.fillReviewerSettings(&settings); err != nil {
 			return err
 		}
 		_, err := tx.AppendEvent(Event{Kind: "project_settings_updated", ProjectID: projectID,
-			PayloadJSON: payloadJSON(map[string]string{"auto_resume_after_clean_diagnostic": strconv.FormatBool(settings.AutoResumeAfterCleanDiagnostic), "worktree_mode": settings.WorktreeMode, "home_lead_only": strconv.FormatBool(settings.HomeLeadOnly), "max_live_agents": strconv.Itoa(settings.MaxLiveAgents), "reviewer_agents": settings.ReviewerAgents, "worker_recovery_to_lead": strconv.FormatBool(settings.WorkerRecoveryToLead), "worker_recovery_escalate_minutes": strconv.Itoa(settings.WorkerRecoveryEscalateMinutes), "worker_idle_notice_minutes": strconv.Itoa(settings.WorkerIdleNoticeMinutes)})})
+			PayloadJSON: payloadJSON(map[string]string{"auto_resume_after_clean_diagnostic": strconv.FormatBool(settings.AutoResumeAfterCleanDiagnostic), "worktree_mode": settings.WorktreeMode, "home_lead_only": strconv.FormatBool(settings.HomeLeadOnly), "max_live_agents": strconv.Itoa(settings.MaxLiveAgents), "reviewer_agents": settings.ReviewerAgents, "worker_recovery_to_lead": strconv.FormatBool(settings.WorkerRecoveryToLead), "worker_recovery_escalate_minutes": strconv.Itoa(settings.WorkerRecoveryEscalateMinutes), "worker_idle_notice_minutes": strconv.Itoa(settings.WorkerIdleNoticeMinutes), "usage_skip_threshold": strconv.Itoa(settings.UsageSkipThreshold)})})
 		return err
 	})
 	return settings, err
+}
+
+// ProjectUsageSkipThreshold reads the project's prelimit spawn threshold (the percent of a session or weekly usage window at
+// or above which the role spawn pool's default pick passes the provider over): 90 when the project has no settings row.
+func (s *Store) ProjectUsageSkipThreshold(ctx context.Context, projectID string) (int, error) {
+	var threshold int
+	err := s.db.QueryRowContext(ctx, `SELECT usage_skip_threshold FROM settings_project WHERE project_id=?`, projectID).Scan(&threshold)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 90, nil
+	}
+	return threshold, err
+}
+
+// ensureUsageSkipThresholdColumn adds the prelimit spawn threshold of settings_project the same way (see migration 173),
+// so replaying the migration cannot meet a column an earlier run already added.
+func ensureUsageSkipThresholdColumn(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('settings_project') WHERE name='usage_skip_threshold'`).Scan(&present); err != nil {
+		return err
+	}
+	if present > 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE settings_project ADD COLUMN usage_skip_threshold INTEGER NOT NULL DEFAULT 90
+  CHECK (usage_skip_threshold BETWEEN 1 AND 100)`)
+	return err
 }

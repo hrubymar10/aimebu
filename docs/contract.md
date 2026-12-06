@@ -612,7 +612,15 @@ Roles, agents
   global role edit already needs the owner or an admin).
   `spawn_defaults_json` stores at most 32 ordered `{launcher_id,model}` pairs
   listed by detected harness models when saved. Empty means manual choice. A
-  removed model or unavailable launcher is skipped at spawn.
+  removed model or unavailable launcher is skipped at spawn, as is an entry
+  whose provider's active login the usage snapshot knows is rejected
+  (`login_rejected`), one at a usage cap (`usage_limited`), or one whose
+  latest fresh reading (at most 15 minutes old, status `ok`) puts any session
+  or weekly window at or above the project's `usage_skip_threshold`
+  (`usage_prelimit`, with the windows and their resets in the skip's
+  `detail`); every entry skipped falls back to the first skipped entry in
+  rotation order. An explicit tool/variant/model spawn is never prelimit
+  checked.
 - **role.default_body_fingerprint** and **role.default_body_base** — for a
   nonempty edited built-in body, the SHA-256 fingerprint of its role key,
   a NUL byte, and shipped default text, plus that complete text, saved when the body
@@ -1218,7 +1226,10 @@ Inbox, usage, events, settings
   worktree_mode='auto', worktree_auto_since, home_lead_only=true,
   reviewer_agents='inherit', worker_recovery_to_lead=true,
   worker_recovery_escalate_minutes=30, worker_idle_notice_minutes=20,
-  commit_guard_patterns='' (migration 171));
+  commit_guard_patterns='' (migration 171),
+  usage_skip_threshold=90) (migration 173; 1–100, the percent of a session or
+  weekly usage window at or above which the role spawn pool's default pick
+  passes the provider over when its reading is at most 15 minutes fresh);
   **global_setting** holds reviewer_agents_enabled
   (absent means on); **cleanup_log**(id, seq, category, target, project_id,
   reason, bytes, action, actor, created_at) (the cleanup log: what each cleanup

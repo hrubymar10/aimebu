@@ -30,11 +30,12 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 		WorkerRecoveryEscalateMinutes  *int    `json:"worker_recovery_escalate_minutes"`
 		WorkerIdleNoticeMinutes        *int    `json:"worker_idle_notice_minutes"`
 		CommitGuardPatterns            *string `json:"commit_guard_patterns"`
+		UsageSkipThreshold             *int    `json:"usage_skip_threshold"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil {
+	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil && req.UsageSkipThreshold == nil {
 		apiError(w, 400, "invalid_request", "a project setting is required")
 		return
 	}
@@ -70,7 +71,11 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns})
+	if req.UsageSkipThreshold != nil && (*req.UsageSkipThreshold < 1 || *req.UsageSkipThreshold > 100) {
+		apiError(w, 400, "invalid_request", "usage_skip_threshold must be between 1 and 100")
+		return
+	}
+	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns, UsageSkipThreshold: req.UsageSkipThreshold})
 	if err != nil {
 		fail(w, err)
 		return

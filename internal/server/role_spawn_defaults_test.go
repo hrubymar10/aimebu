@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -197,26 +198,42 @@ func TestSpawnDefaultSkipsRejectedLoginAndReportsIt(t *testing.T) {
 // never reaches the network. Unlike setUsageProfile it carries the whole profile, so a test can name windows and error details.
 func setUsageProfileFull(t *testing.T, f *fixture, provider string, profile usages.Profile) {
 	t.Helper()
-	profile.Active = true
-	if profile.ProfileName == "" {
-		profile.ProfileName = "local"
+	setUsageProfiles(t, f, map[string]usages.Profile{provider: profile})
+}
+
+// setUsageProfiles gives the server a usage reader whose cache reads the given profiles as the named providers' active local
+// profiles; a provider the map does not name reads a healthy `local` profile. Unlike a second setUsageProfileFull call it keeps
+// every provider named so far: each call builds the whole snapshot, so a test that needs two prelimited providers names both.
+func setUsageProfiles(t *testing.T, f *fixture, profiles map[string]usages.Profile) {
+	t.Helper()
+	named := make(map[string]usages.Profile, len(profiles))
+	for provider, profile := range profiles {
+		profile.Active = true
+		if profile.ProfileName == "" {
+			profile.ProfileName = "local"
+		}
+		switch provider {
+		case "codex", "claude-code", "ollama-cloud":
+			named[provider] = profile
+		default:
+			t.Fatalf("unsupported provider %q", provider)
+		}
 	}
 	other := usages.Profile{ProfileName: "local", Active: true, Status: "ok"}
 	codex, claudeCode := other, other
-	switch provider {
-	case "codex":
+	if profile, ok := named["codex"]; ok {
 		codex = profile
-	case "claude-code":
+	}
+	if profile, ok := named["claude-code"]; ok {
 		claudeCode = profile
-	case "ollama-cloud":
-		// handled below: the provider is appended after the fixed local pair
-	default:
-		t.Fatalf("unsupported provider %q", provider)
 	}
 	snapshot := usages.Response{Providers: []usages.Provider{
 		{ProviderName: "codex", Profiles: []usages.Profile{codex}},
 		{ProviderName: "claude-code", Profiles: []usages.Profile{claudeCode}},
 	}}
+	if profile, ok := named["ollama-cloud"]; ok {
+		snapshot.Providers = append(snapshot.Providers, usages.Provider{ProviderName: "ollama-cloud", Profiles: []usages.Profile{profile}})
+	}
 	dir := t.TempDir()
 	data, err := json.Marshal(snapshot)
 	if err != nil {
@@ -1060,5 +1077,177 @@ func TestRoleDefaultPoolSkipsDisabledRemoteEntry(t *testing.T) {
 	}
 	if response.StatusCode != http.StatusCreated || card.MachineID != f.machineID {
 		t.Fatalf("spawn with machine_id omitted = %d %+v body=%s", response.StatusCode, card, body)
+	}
+}
+
+// ptrTime returns a pointer to at, so a profile literal can name a reading time inline.
+func ptrTime(at time.Time) *time.Time { return &at }
+
+// setUsageProfileWindows gives the server a usage reader whose cache reads one provider's active local profile with the given
+// session and weekly windows (percent and reset), read at the given time; the reader never reaches the network.
+func setUsageProfileWindows(t *testing.T, f *fixture, provider string, readAt time.Time, session, weekly float64, sessionReset, weeklyReset *time.Time) {
+	t.Helper()
+	windows := []usages.Window{}
+	if session >= 0 {
+		windows = append(windows, usages.Window{Key: "session", PercentUsed: session, ResetAt: sessionReset})
+	}
+	if weekly >= 0 {
+		windows = append(windows, usages.Window{Key: "weekly", PercentUsed: weekly, ResetAt: weeklyReset})
+	}
+	setUsageProfileFull(t, f, provider, usages.Profile{Status: "ok", LastRefreshAt: &readAt, Windows: windows})
+}
+
+// The prelimit skip: a pool entry whose provider's latest fresh reading puts any session or weekly window at or above the
+// project's threshold (default 90) must be skipped like a limited one, before the pool picks it.
+func TestSpawnDefaultPrelimitSkipsAtOrAboveThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		percent float64
+		pick    string
+		model   string
+	}{
+		{92, "claude", "haiku"},
+		{90, "claude", "haiku"},
+		{85, "codex", "gpt-6-sol"},
+	} {
+		f := roleDefaultPoolFixture(t, "codex", "claude")
+		reset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+		setUsageProfileWindows(t, f, "codex", time.Now(), tc.percent, 0, &reset, nil)
+		status, card := spawnRoleDefault(t, f, fmt.Sprintf("prelimit-%v", tc.percent))
+		if status != http.StatusCreated || !card.DefaultUsed || card.Tool != tc.pick || card.Model != tc.model {
+			t.Fatalf("%v%% session: entry must be %q: %d %+v", tc.percent, tc.pick, status, card)
+		}
+		if tc.percent >= 90 {
+			if len(card.Skipped) != 1 || card.Skipped[0].Tool != "codex" || card.Skipped[0].Reason != "usage_prelimit" ||
+				card.Skipped[0].Provider != "codex" || card.AllUnhealthy {
+				t.Fatalf("%v%% session: skip not reported as usage_prelimit: %+v", tc.percent, card.Skipped)
+			}
+			assertRoomNotice(t, f, "spawned per role default: claude/native/haiku (skipped codex/native/gpt-6-sol: usage prelimit (session "+
+				fmt.Sprintf("%v", tc.percent)+"% resets "+reset.Format(time.RFC3339)+"))")
+		} else if len(card.Skipped) != 0 {
+			t.Fatalf("%v%% session must not skip: %+v", tc.percent, card.Skipped)
+		}
+	}
+}
+
+// A weekly window at or above the threshold skips the entry too.
+func TestSpawnDefaultPrelimitSkipsWeeklyWindow(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	reset := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
+	setUsageProfileWindows(t, f, "codex", time.Now(), 40, 97, nil, &reset)
+	status, card := spawnRoleDefault(t, f, "prelimit-weekly")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "claude" ||
+		len(card.Skipped) != 1 || card.Skipped[0].Reason != "usage_prelimit" {
+		t.Fatalf("weekly window at 97%% must skip the entry: %d %+v", status, card)
+	}
+}
+
+// Only a fresh reading counts: a reading older than 15 minutes, or one with no reading time at all, never skips.
+func TestSpawnDefaultPrelimitKeepsStaleReading(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		readAt  time.Time
+		hasRead bool
+	}{
+		{"stale-20-minutes", time.Now().Add(-20 * time.Minute), true},
+		{"no-reading-time", time.Time{}, false},
+	} {
+		f := roleDefaultPoolFixture(t, "codex", "claude")
+		reset := time.Now().Add(time.Hour).UTC()
+		profile := usages.Profile{Status: "ok", Windows: []usages.Window{{Key: "session", PercentUsed: 92, ResetAt: &reset}}}
+		if tc.hasRead {
+			profile.LastRefreshAt = &tc.readAt
+		}
+		setUsageProfileFull(t, f, "codex", profile)
+		status, card := spawnRoleDefault(t, f, "prelimit-stale-"+tc.name)
+		if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || len(card.Skipped) != 0 {
+			t.Fatalf("%s: a %s reading must not skip the entry: %d %+v", tc.name, tc.name, status, card)
+		}
+	}
+}
+
+// A window whose reset has already passed is spent, not pending: it does not skip.
+func TestSpawnDefaultPrelimitKeepsPassedReset(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	passed := time.Now().Add(-time.Minute).UTC()
+	setUsageProfileWindows(t, f, "codex", time.Now(), 92, 0, &passed, nil)
+	status, card := spawnRoleDefault(t, f, "prelimit-passed-reset")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || len(card.Skipped) != 0 {
+		t.Fatalf("a passed reset must not skip the entry: %d %+v", status, card)
+	}
+}
+
+// When every pool entry sits at or above the threshold, the pool keeps today's all-unhealthy fallback and names every
+// window and when it resets.
+func TestSpawnDefaultPrelimitAllEntriesSkippedNamesWindows(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	sessionReset := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Minute)
+	weeklyReset := time.Now().Add(72 * time.Hour).UTC().Truncate(time.Minute)
+	setUsageProfiles(t, f, map[string]usages.Profile{
+		"codex":       {Status: "ok", LastRefreshAt: ptrTime(time.Now()), Windows: []usages.Window{{Key: "session", PercentUsed: 92, ResetAt: &sessionReset}}},
+		"claude-code": {Status: "ok", LastRefreshAt: ptrTime(time.Now()), Windows: []usages.Window{{Key: "weekly", PercentUsed: 95, ResetAt: &weeklyReset}}},
+	})
+	status, card := spawnRoleDefault(t, f, "prelimit-all-skipped")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "codex" || !card.AllUnhealthy || len(card.Skipped) != 2 {
+		t.Fatalf("all-skipped pool must fall back and say so: %d %+v", status, card)
+	}
+	assertRoomNotice(t, f, "every configured default entry is unhealthy: codex/native/gpt-6-sol: usage prelimit (session 92% resets "+
+		sessionReset.Format(time.RFC3339)+"); claude/native/haiku: usage prelimit (weekly 95% resets "+weeklyReset.Format(time.RFC3339)+")")
+}
+
+// An explicit spawn with tool, variant and model is never blocked by the prelimit reading: only the pool's default pick is.
+func TestSpawnExplicitChoiceUnaffectedByPrelimit(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "claude", "codex")
+	reset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	setUsageProfileWindows(t, f, "claude-code", time.Now(), 0, 98, nil, &reset)
+	req, _ := http.NewRequest(http.MethodPost, f.http.URL+"/api/rooms/"+f.room.ID+"/agents",
+		strings.NewReader(`{"role_key":"worker","tool":"claude","variant":"native","model":"haiku"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", f.csrf)
+	req.Header.Set("Idempotency-Key", "explicit-prelimit")
+	req.AddCookie(f.cookie)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var card store.AgentCard
+	if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusCreated || card.DefaultUsed || card.Tool != "claude" || len(card.Skipped) != 0 || card.AllUnhealthy {
+		t.Fatalf("explicit spawn must be unchanged: %d %+v", resp.StatusCode, card)
+	}
+}
+
+// The threshold is a project setting next to the other spawn settings: default 90, configurable per project, and a lower
+// threshold skips an entry the default would keep.
+func TestProjectUsageSkipThresholdSetting(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex", "claude")
+	path := "/api/projects/" + f.project.ID + "/settings"
+	get := map[string]any{}
+	response := f.request("GET", path, nil, false)
+	if err := json.NewDecoder(response.Body).Decode(&get); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if got, ok := get["usage_skip_threshold"].(float64); !ok || got != 90 {
+		t.Fatalf("default usage_skip_threshold = %v (%t)", get["usage_skip_threshold"], ok)
+	}
+	bad := f.request("PUT", path, map[string]int{"usage_skip_threshold": 101}, true)
+	if bad.StatusCode != http.StatusBadRequest {
+		bad.Body.Close()
+		t.Fatalf("usage_skip_threshold 101 must be refused: %d", bad.StatusCode)
+	}
+	save := f.request("PUT", path, map[string]int{"usage_skip_threshold": 80}, true)
+	save.Body.Close()
+	if save.StatusCode != 200 {
+		t.Fatalf("PUT usage_skip_threshold: %d", save.StatusCode)
+	}
+	reset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	setUsageProfileWindows(t, f, "codex", time.Now(), 85, 0, &reset, nil)
+	status, card := spawnRoleDefault(t, f, "prelimit-threshold-80")
+	if status != http.StatusCreated || !card.DefaultUsed || card.Tool != "claude" ||
+		len(card.Skipped) != 1 || card.Skipped[0].Reason != "usage_prelimit" {
+		t.Fatalf("85%% session must skip under threshold 80: %d %+v", status, card)
 	}
 }

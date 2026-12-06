@@ -20,6 +20,7 @@ type SpawnDefaultChoice struct {
 
 // SpawnSkip says which pool entry a default spawn passed over and why. Only a provider login the usage snapshot already knows is rejected
 // is recorded (reason "login_rejected"); the other availability skips (an offline machine, an unlisted model) stay as they were.
+// Detail is the windows a usage_prelimit skip read ("session 92% resets 2026-12-06T00:26:00Z"), empty on the other reasons.
 type SpawnSkip struct {
 	LauncherID string `json:"launcher_id"`
 	Tool       string `json:"tool,omitempty"`
@@ -27,6 +28,7 @@ type SpawnSkip struct {
 	Model      string `json:"model"`
 	Provider   string `json:"provider,omitempty"`
 	Reason     string `json:"reason"`
+	Detail     string `json:"detail,omitempty"`
 }
 
 type SpawnDefaultLauncher struct {

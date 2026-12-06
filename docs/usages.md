@@ -101,7 +101,15 @@ last fetch keeps its previous windows under an errored status and that
 retained cap is not the account's confirmed state — while the store's
 provider limit, recorded from the turn's own process evidence, can still skip
 whatever the snapshot says. A transient HTTP 429 without an exhausted window
-is not a cap either. When every entry is rejected or limited the pool falls back to
+is not a cap either. The pool also skips an entry whose provider's latest
+fresh reading (at most 15 minutes old) puts any session or weekly window at or
+above the project's prelimit threshold — the `usage_skip_threshold` project
+setting, default 90 (1–100) — naming the windows and when they reset in the
+skip (`skipped codex/native/gpt-6-sol: usage prelimit (session 92% resets
+2026-12-06T00:26:00Z)`); the same `ok`-reading rule applies, a window whose
+reset has already passed does not count, and a reading older than 15 minutes
+is not a skip. An explicit harness/model choice is never affected. When every
+entry is rejected, limited or prelimited the pool falls back to
 the first one and says so; an explicit harness/model choice is never affected
 (see [reference.md](reference.md)).
 
