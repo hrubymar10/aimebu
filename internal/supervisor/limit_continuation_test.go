@@ -295,10 +295,18 @@ func TestDeliveryHeldInTheQuarantineWaitEndsAsTheStopsCancel(t *testing.T) {
 				Notes: []protocol.DeliveryNote{{NoteID: "note_continue", RoomID: "room", MessageID: "msg", Body: "continue", From: "server"}}}
 			result := make(chan error, 1)
 			go func() { result <- h.c.handleDeliver(context.Background(), conn, delivery) }()
+			// See the delivery enter the wait before issuing the stop. A fixed
+			// delay can expire while the delivery goroutine is still unscheduled.
+			slot := h.c.pool().slot("agt_a")
+			eventually(t, "the delivery entering the quarantine wait", func() bool {
+				slot.mu.Lock()
+				defer slot.mu.Unlock()
+				return slot.stuck != nil && slot.stuck.waitReported.Load()
+			})
 			select {
 			case err := <-result:
 				t.Fatalf("the delivery must wait for the quarantine: %v", err)
-			case <-time.After(150 * time.Millisecond):
+			default:
 			}
 			if !h.c.warmStuck("agt_a") {
 				t.Fatal("the slot must still be stuck while the delivery waits")
@@ -314,13 +322,10 @@ func TestDeliveryHeldInTheQuarantineWaitEndsAsTheStopsCancel(t *testing.T) {
 				h.c.stopping = true
 				h.c.mu.Unlock()
 			}
-			select {
-			case err := <-result:
-				if err != nil {
-					t.Fatalf("the stopped delivery must be settled, not fail the connection: %v", err)
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("the wait did not end with the stop")
+			// The wait has its own limit and returns an error if the stop was
+			// missed. A second wall clock limit here only measures scheduling.
+			if err := <-result; err != nil {
+				t.Fatalf("the stopped delivery must be settled, not fail the connection: %v", err)
 			}
 			var exit *adapter.ExitInfo
 			for exit == nil {
@@ -349,7 +354,20 @@ func TestDeliveryHeldInTheQuarantineWaitEndsAsTheStopsCancel(t *testing.T) {
 				t.Fatalf("the agent is still marked busy with %q", active)
 			}
 			h.f.sessions[0].lingers.Store(false)
-			eventually(t, "the stuck slot released once the end is confirmed", func() bool { return !h.c.warmStuck("agt_a") })
+			// Lifting the fake launcher's uncertainty is not a watcher event.
+			// Nudge the watcher now instead of assuming its backoff has elapsed.
+			slot.mu.Lock()
+			if slot.stuck != nil {
+				select {
+				case slot.stuck.stuckNudge <- struct{}{}:
+				default:
+				}
+			}
+			slot.mu.Unlock()
+			h.c.pool().watchers.Wait()
+			if h.c.warmStuck("agt_a") {
+				t.Fatal("the confirmed process still holds the quarantine")
+			}
 		})
 	}
 }
