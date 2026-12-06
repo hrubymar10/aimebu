@@ -19,8 +19,8 @@ func itoa(v int64) string {
 	return string(b)
 }
 
-// The override is computed from the model's declared window: an exact provider/model match wins over a bare id match, a window at or below
-// the trigger writes nothing, and the base settings survive the merge.
+// The override is computed from the model's declared window: an exact provider/model match wins over a bare id match, and the base
+// settings survive the merge.
 func TestCompactionOverride(t *testing.T) {
 	settings, ok := compactionOverride(overrideTestCatalog(1048576), nil, "prov-a/big")
 	if !ok {
@@ -33,7 +33,7 @@ func TestCompactionOverride(t *testing.T) {
 	compaction := doc["compaction"].(map[string]any)
 	overrides := compaction["modelOverrides"].(map[string]any)
 	entry := overrides["prov-a/big"].(map[string]any)
-	if entry["reserveTokens"] != float64(1048576-adapter.CompactionTriggerTokens) {
+	if entry["reserveTokens"] != float64(1048576-adapter.CompactionTriggerFor(1048576)) {
 		t.Fatalf("reserveTokens: %+v", entry)
 	}
 	// A bare id match only fills in when no exact match exists, and takes the first provider's entry in sorted order.
@@ -44,9 +44,21 @@ func TestCompactionOverride(t *testing.T) {
 	if json.Unmarshal(settings, &doc) != nil || doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)["prov-a/big"] == nil {
 		t.Fatalf("the override names the wrong model: %s", settings)
 	}
-	// A window at or below the trigger, and a catalog without the model, write nothing.
-	if _, ok := compactionOverride(overrideTestCatalog(adapter.CompactionTriggerTokens), nil, "prov-a/big"); ok {
-		t.Fatal("an override was written for a window at the trigger")
+	// Each model gets 80% of its own window, capped at the incident-based trigger (reserveTokens is the rest); a
+	// model with no declared window, and a catalog without the model, write nothing.
+	settings, ok = compactionOverride(overrideTestCatalog(262144), nil, "prov-a/small")
+	if !ok {
+		t.Fatal("no override for a window below the trigger constant")
+	}
+	if json.Unmarshal(settings, &doc) != nil {
+		t.Fatal("the settings are not JSON")
+	}
+	entry = doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)["prov-a/small"].(map[string]any)
+	if entry["reserveTokens"] != float64(262144-262144*80/100) {
+		t.Fatalf("reserveTokens for a small window: %+v", entry)
+	}
+	if _, ok := compactionOverride(overrideTestCatalog(0), nil, "prov-a/big"); ok {
+		t.Fatal("an override was written for a model with no declared window")
 	}
 	if _, ok := compactionOverride(overrideTestCatalog(1048576), nil, "prov-a/absent"); ok {
 		t.Fatal("an override was written for an unknown model")
@@ -99,14 +111,14 @@ func TestApplyCompactionConfigNative(t *testing.T) {
 	if json.Unmarshal(raw, &doc) != nil || doc["quietStartup"] != true || doc["compaction"] == nil {
 		t.Fatalf("the merge lost the existing settings: %s", raw)
 	}
-	// A model the catalog does not name, or one at or below the trigger, writes nothing.
+	// A model the catalog does not name writes nothing.
 	if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(`{"quietStartup":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	applyCompactionConfig(agentDir, userDir, "prov-a/small")
+	applyCompactionConfig(agentDir, userDir, "prov-a/absent")
 	raw, _ = os.ReadFile(filepath.Join(agentDir, "settings.json"))
 	if string(raw) != `{"quietStartup":true}` {
-		t.Fatalf("an override was written for a small model: %s", raw)
+		t.Fatalf("an override was written for an unknown model: %s", raw)
 	}
 	// A dangling models.json link in the agent directory is no source: the user directory's file is.
 	if err := os.WriteFile(filepath.Join(userDir, "models.json"), []byte(`{"providers":{}}`), 0600); err != nil {
@@ -163,7 +175,7 @@ func TestApplyCompactionConfigFromProbe(t *testing.T) {
 	if _, err := os.Stat(target); err != nil {
 		t.Fatalf("the link target was touched: %v", err)
 	}
-	// A model at or below the trigger leaves the link (and everything else) alone.
+	// A model with no declared window leaves the link (and everything else) alone.
 	if err := os.Remove(filepath.Join(agentDir, "settings.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +185,7 @@ func TestApplyCompactionConfigFromProbe(t *testing.T) {
 	if err := os.MkdirAll(probe, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(probe, "models.json"), overrideTestCatalog(adapter.CompactionTriggerTokens), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(probe, "models.json"), overrideTestCatalog(0), 0600); err != nil {
 		t.Fatal(err)
 	}
 	applyCompactionConfigFromProbe(agentDir, "prov-a/big")

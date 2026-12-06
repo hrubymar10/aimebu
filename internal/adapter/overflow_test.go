@@ -34,3 +34,15 @@ func TestContextOverflowLeavesOtherErrorsAlone(t *testing.T) {
 		}
 	}
 }
+
+// The per-model trigger is 80% of the declared window, capped at the
+// incident-based ceiling; an unknown window uses that ceiling too.
+func TestCompactionTriggerFor(t *testing.T) {
+	for window, want := range map[int64]int64{0: CompactionTriggerTokens, -5: CompactionTriggerTokens, 1000: 800, 50000: 40000,
+		128000: 102400, 262144: 209715, 912500: 730000, 1048576: 730000, 2000000: 730000,
+		1<<63 - 1: 730000} {
+		if got := CompactionTriggerFor(window); got != want {
+			t.Errorf("CompactionTriggerFor(%d) = %d, want %d", window, got, want)
+		}
+	}
+}

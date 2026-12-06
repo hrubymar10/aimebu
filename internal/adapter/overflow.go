@@ -28,8 +28,8 @@ func ContextOverflow(texts ...string) bool {
 	return false
 }
 
-// CompactionTriggerTokens is the context size the adapters steer a harness's own auto-compaction under (see the pi and OpenCode launch
-// configuration), so a session compacts before the provider refuses the request as too large for routing.
+// CompactionTriggerTokens is the ceiling on auto-compaction, including when a
+// model's declared context window is unknown.
 //
 // Derivation (recorded incident, 2026-12-03, pi): the largest request the provider accepted carried 915,714 tokens of context — the
 // session's last successful turn reported 663 uncached input plus 914,688 cache-read input, and its reply added 363 output tokens, so the
@@ -39,13 +39,30 @@ func ContextOverflow(texts ...string) bool {
 // automatic continuation after an overflow (see the store's overflow continuation) is the backstop either way.
 const CompactionTriggerTokens = 730000
 
-// opencodeCompactionReservedTokens is the buffer OpenCode keeps out of its compaction trigger (its config `compaction.reserved`; the
-// harness's own default is 20,000). With `limit.input` set the harness compacts at `limit.input - reserved`, so the launch configuration
-// writes `limit.input = CompactionTriggerTokens + opencodeCompactionReservedTokens` to make the trigger land on the constant.
+// compactionWindowPercent is the share of each declared context window kept for
+// requests. The recorded incident above supplied the 80% safety margin.
+const compactionWindowPercent = 80
+
+// CompactionTriggerFor uses the lower of 80% of a declared window and the
+// incident-based ceiling. A provider can refuse requests before its declared
+// window fills. Splitting the division avoids overflow for large windows.
+func CompactionTriggerFor(window int64) int64 {
+	if window <= 0 {
+		return CompactionTriggerTokens
+	}
+	trigger := window/100*compactionWindowPercent + window%100*compactionWindowPercent/100
+	if trigger > CompactionTriggerTokens {
+		return CompactionTriggerTokens
+	}
+	return trigger
+}
+
+// opencodeCompactionReservedTokens is OpenCode's default buffer. With
+// `limit.input` set, OpenCode compacts at `limit.input - reserved`.
 const opencodeCompactionReservedTokens = 20000
 
-// OpencodeCompactionInputLimit is the per-model `limit.input` the OpenCode launch configuration writes for a custom provider's models, so
-// the harness's auto-compaction fires at CompactionTriggerTokens.
+// OpencodeCompactionInputLimit is the fallback window when no model context is
+// declared and the default reserved buffer applies.
 func OpencodeCompactionInputLimit() int64 {
 	return CompactionTriggerTokens + opencodeCompactionReservedTokens
 }

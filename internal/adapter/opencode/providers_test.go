@@ -103,13 +103,17 @@ func TestNativeTurnOnACustomProvider(t *testing.T) {
 	models := entry["models"].(map[string]any)
 	fast := models["fast"].(map[string]any)
 	limit := fast["limit"].(map[string]any)
-	if len(models) != 2 || fast["name"] != "Fast" || limit["context"] != float64(128000) || limit["output"] != float64(8192) {
+	if len(models) != 2 || fast["name"] != "Fast" || limit["context"] != float64(102400) || limit["output"] != float64(8192) {
 		t.Fatalf("models: %+v", models)
 	}
 	// The request-size ceiling rides the declared limits: the harness compacts at `limit.input - compaction.reserved`, below the size the
-	// provider is known to accept. The declared context is smaller than the ceiling, so the input limit is clamped to it.
-	if limit["input"] != float64(128000) {
+	// provider is known to accept. Both context and input are 80% of the declared window; the shared buffer moves compaction earlier.
+	if limit["input"] != float64(102400) || limit["input"].(float64)-float64(opencodeReservedTokens(s.Providers)) != 82400 {
 		t.Fatalf("the declared limit lost its input ceiling: %+v", limit)
+	}
+	// Large declarations remain below the observed provider ceiling.
+	if inputLimit(50000, 20000) != 40000 || inputLimit(2000000, 20000) != adapter.CompactionTriggerTokens {
+		t.Fatalf("inputLimit: %d %d", inputLimit(50000, 20000), inputLimit(2000000, 20000))
 	}
 	if !strings.Contains(raw, "[-m][corp-llm/fast]") {
 		t.Fatalf("the turn does not run the provider's model:\n%s", raw)
@@ -134,9 +138,9 @@ func TestNativeTurnOnACustomProvider(t *testing.T) {
 	}
 }
 
-// A delivery that declares no usable token pair still gets the request-size ceiling as the model's limit (the harness would otherwise never
-// auto-compact), and the compaction config pins the buffer the trigger subtracts.
-func TestCustomProviderWithoutLimitsGetsTheRequestSizeCeiling(t *testing.T) {
+// A delivery with a context but no output limit still uses its declared window
+// and OpenCode's default output assumption.
+func TestCustomProviderWithoutOutputLimitUsesDeclaredContext(t *testing.T) {
 	root := t.TempDir()
 	path, record := providerRecorder(t, root, false)
 	s := spec(t, t.TempDir())
@@ -157,13 +161,12 @@ func TestCustomProviderWithoutLimitsGetsTheRequestSizeCeiling(t *testing.T) {
 	if !ok {
 		t.Fatalf("the request-size ceiling was not written: %+v", entry["models"])
 	}
-	// The declared lone context is not honored (a limit needs the pair); the ceiling stands in for it.
-	if limit["context"] != float64(adapter.OpencodeCompactionInputLimit()) || limit["input"] != float64(adapter.OpencodeCompactionInputLimit()) ||
-		limit["output"] != float64(32000) {
+	if limit["context"] != float64(800) || limit["input"] != float64(800) ||
+		limit["output"] != float64(800) {
 		t.Fatalf("limit: %+v", limit)
 	}
 	compaction, _ := config["compaction"].(map[string]any)
-	if compaction["auto"] != true || compaction["reserved"] != float64(adapter.OpencodeCompactionInputLimit()-adapter.CompactionTriggerTokens) {
+	if compaction["auto"] != true || compaction["reserved"] != float64(opencodeReservedTokens(s.Providers)) {
 		t.Fatalf("compaction config: %+v", config["compaction"])
 	}
 	// A turn with no providers is unchanged: no compaction config, no provider section.
@@ -173,6 +176,35 @@ func TestCustomProviderWithoutLimitsGetsTheRequestSizeCeiling(t *testing.T) {
 	}
 	if config, _ := recordedConfig(t, record); config["compaction"] != nil || config["provider"] != nil {
 		t.Fatalf("a turn without providers got a provider or compaction section: %+v", config)
+	}
+}
+
+func TestProviderDocumentUsesEachDeclaredWindow(t *testing.T) {
+	providers := []adapter.CustomProvider{
+		{ID: "small", NPM: adapter.CustomProviderNPM, BaseURL: "http://127.0.0.1:8080/v1", ContextTokens: 1000, OutputTokens: 100,
+			Models: []adapter.CustomProviderModel{{ID: "x", Name: "X"}}},
+		{ID: "large", NPM: adapter.CustomProviderNPM, BaseURL: "http://127.0.0.1:8080/v1", ContextTokens: 1048576, OutputTokens: 8192,
+			Models: []adapter.CustomProviderModel{{ID: "x", Name: "X"}}},
+		{ID: "unknown", NPM: adapter.CustomProviderNPM, BaseURL: "http://127.0.0.1:8080/v1",
+			Models: []adapter.CustomProviderModel{{ID: "x", Name: "X"}}},
+	}
+	doc, _, err := ProviderDocument(providers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := opencodeReservedTokens(providers); got != 200 {
+		t.Fatalf("shared reserved buffer = %d, want 200", got)
+	}
+	for _, tc := range []struct {
+		id   string
+		want int64
+	}{{"small", 800}, {"large", 730000}, {"unknown", 730200}} {
+		entry := doc[tc.id].(map[string]any)
+		model := entry["models"].(map[string]any)["x"].(map[string]any)
+		limit := model["limit"].(map[string]any)
+		if limit["context"] != tc.want || limit["input"] != tc.want {
+			t.Errorf("%s limit = %+v, want context and input %d", tc.id, limit, tc.want)
+		}
 	}
 }
 

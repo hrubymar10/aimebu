@@ -12,14 +12,16 @@ import (
 // Pi auto-compacts at `contextWindow - reserveTokens` (its settings `compaction.reserveTokens`, with per-model
 // `compaction.modelOverrides["provider/id"].reserveTokens`). A provider whose declared context window is larger than the request size the
 // provider actually accepts never reaches that threshold: the request is refused before the window is full. The launch configuration
-// therefore writes a model override that pulls the threshold down to adapter.CompactionTriggerTokens for the turn's model, reading the
-// model's declared window from the agent directory's models.json. A model whose declared window is at or below the trigger, one the
-// models.json does not name, or a models.json that cannot be read, is left alone: the model then overflows on its real window (or not at
+// therefore writes a model override that pulls the threshold down to 80% of
+// the turn's model window from the agent directory's models.json, capped by
+// the incident-based request ceiling. A model the
+// catalog does not name, one with no declared window, or an unreadable catalog
+// is left alone: the model then overflows on its real window (or not at
 // all), which the overflow detection and the automatic continuation handle.
 
 // compactionOverride builds the settings.json content for a private agent directory: the base settings (nil for a fresh file) with the
 // turn's model's reserveTokens override merged in. It reports ok=false when there is nothing to write: no models.json, no matching model,
-// or a declared window at or below the trigger.
+// or no declared window.
 func compactionOverride(modelsJSON, base []byte, model string) (settings []byte, ok bool) {
 	var catalog struct {
 		Providers map[string]json.RawMessage `json:"providers"`
@@ -53,9 +55,10 @@ func compactionOverride(modelsJSON, base []byte, model string) (settings []byte,
 			}
 		}
 	}
-	if window <= adapter.CompactionTriggerTokens {
+	if window <= 0 {
 		return nil, false
 	}
+	trigger := adapter.CompactionTriggerFor(window)
 	var doc map[string]any
 	if len(base) > 0 {
 		if json.Unmarshal(base, &doc) != nil || doc == nil {
@@ -74,7 +77,7 @@ func compactionOverride(modelsJSON, base []byte, model string) (settings []byte,
 		overrides = map[string]any{}
 		compaction["modelOverrides"] = overrides
 	}
-	overrides[key] = map[string]any{"reserveTokens": window - adapter.CompactionTriggerTokens}
+	overrides[key] = map[string]any{"reserveTokens": window - trigger}
 	out, err := json.Marshal(doc)
 	if err != nil {
 		return nil, false
