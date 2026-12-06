@@ -104,7 +104,8 @@ func TestBridgeRetriesOnlyReplaySafeCalls(t *testing.T) {
 		{"maintenance read", "list_rooms", `{}`, "0", http.StatusServiceUnavailable, 2},
 		{"maintenance keyed write", "run_command", `{"cmd":"true","request_key":"stable"}`, "0", http.StatusServiceUnavailable, 2},
 		{"unkeyed write", "memory_add", `{"scope":"project","body":"note"}`, "0", http.StatusServiceUnavailable, 1},
-		{"revisioned write", "handbook_update", `{"section":"current_state","content":"note","rev":1}`, "0", http.StatusServiceUnavailable, 1},
+		{"deliberate unavailable revisioned write", "handbook_update", `{"section":"current_state","content":"note","rev":1}`, "", http.StatusServiceUnavailable, 1},
+		{"maintenance revisioned write", "handbook_update", `{"section":"current_state","content":"note","rev":1}`, "0", http.StatusServiceUnavailable, 2},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			calls := 0

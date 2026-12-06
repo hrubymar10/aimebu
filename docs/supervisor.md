@@ -15,8 +15,12 @@ supervisor reconnects and replays its durable journal state. A normal
 `aimebu server stop` leaves it running; `aimebu server stop --with-supervisor`
 stops both.
 The agent-tools bridge retries connection failures and maintenance responses
-for up to a minute; keyed writes retain their request key. Other server
-errors reach the agent immediately.
+for up to a minute before the call fails; reads and keyed writes can be
+replayed, and so can a write guarded by an optimistic revision (`rev`), whose
+replay either lands or answers `stale_rev` — an error that then says the
+earlier attempt may have landed during the restart and to re-read before
+retrying. Keyed writes retain their request key. Other server errors reach the
+agent immediately.
 `aimebu supervisor status` shows its PID (one line per instance while several run side by side), and `aimebu supervisor restart`
 asks the running server to replace it using the server's environment. If the
 server is absent, the command starts a replacement from the CLI environment.

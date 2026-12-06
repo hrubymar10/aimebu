@@ -756,11 +756,23 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 	if client == nil {
 		client = http.DefaultClient
 	}
-	// Reads and keyed writes can be replayed after a restart. An unkeyed
-	// memory_add or revisioned write cannot: the first request may have landed.
-	retryable := method == http.MethodGet || method == http.MethodPost && requestKey != "" || name == "react"
+	// A call is replayed across a restart only when replaying it is safe: a
+	// read starts nothing, a keyed write is deduplicated by its request key,
+	// and a write guarded by an optimistic revision is decided by that
+	// revision — a replay that lands after the first attempt answers
+	// stale_rev instead of applying twice. react is its own idempotency.
+	// Everything else cannot be replayed.
+	revisioned := false
+	if fields, ok := body.(map[string]any); ok {
+		_, revisioned = fields["rev"]
+	}
+	if req.URL.Query().Has("rev") {
+		revisioned = true
+	}
+	replayable := method == http.MethodGet || revisioned || method == http.MethodPost && requestKey != "" || name == "react"
 	var resp *http.Response
-	if retryable {
+	restarted := false
+	if replayable {
 		window := s.retryWindow
 		if window <= 0 {
 			window = time.Minute
@@ -800,6 +812,7 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 				} else {
 					lastMaintenance = "HTTP 503: " + string(body)
 				}
+				restarted = true
 			} else {
 				if err != nil && retryableConnectionError(err) {
 					lastConnErr = err.Error()
@@ -807,6 +820,7 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 				if err == nil || !retryableConnectionError(err) {
 					break
 				}
+				restarted = true
 			}
 			if cancel == nil {
 				retryCtx, cancel = context.WithTimeout(ctx, window)
@@ -860,6 +874,15 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 				detail = "HTTP 503: " + string(data)
 			}
 			return restartingResult(detail, method == http.MethodGet, method == http.MethodPost && requestKey != "")
+		}
+		if restarted && resp.StatusCode == http.StatusConflict {
+			var conflict struct {
+				Error string `json:"error"`
+			}
+			_ = json.Unmarshal(data, &conflict)
+			if conflict.Error == "stale_rev" {
+				return toolResult(s.httpFailure(name, resp.StatusCode, data)+"\nThe aimebu server restarted while this call was being retried, so an earlier attempt may have landed already: re-read the section or record for its current revision and repeat the call only with that revision.", true)
+			}
 		}
 		return toolResult(s.httpFailure(name, resp.StatusCode, data), true)
 	}
