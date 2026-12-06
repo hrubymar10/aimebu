@@ -89,6 +89,7 @@ function installServer() {
     if (method === 'GET' && parts[1] === 'rooms' && parts[3] === 'export') return ok({ messages: [] });
     if (method === 'GET' && parts[1] === 'rooms' && ['read-receipts', 'agents', 'mention-users'].includes(parts[3])) return ok([]);
     if (method === 'GET' && parts[1] === 'rooms' && parts[3] === 'members') return ok({ humans: [], agents: [], singletons: [] });
+    if (method === 'GET' && parts[1] === 'rooms' && parts[3] === 'reply-in') return ok({ rooms: window.__replyInRooms ?? [{ id: 'room_shared', title: 'Shared room' }, { id: 'room_other', title: 'Other room' }] });
     return { status: 404, body: { message: `unexpected ${method} ${path}` } };
   };
   window.__respond = respond;
@@ -3589,6 +3590,34 @@ async function main() {
     await open('');
     // A message that is not text (an error object, null) reads as text on the error line and does not break the checks that read it back.
     assert.deepEqual(await page.evaluate(() => { const chat = window.__chat; chat.say(null); const none = document.querySelector('#chat-error').textContent; chat.say(new Error('boom')); const error = document.querySelector('#chat-error').textContent; chat.setRoomFacts(chat.room); chat.say(''); return [none, error]; }), ['', 'Error: boom'], 'the error line takes any value as text');
+    await page.close();
+  }
+
+  // A person's agent DM offers a room reference without sending the draft.
+  {
+    const page = await mount({ rooms: { dm_a: 0 } });
+    await openRoom(page, 'dm_a', { kind: 'dm', dm_key: 'user:usr_me:agent:agt_a' }); await opened(page); await settle(page);
+    assert.equal(await page.$eval('#reply-in-host button', button => button.title), 'Reply in…');
+    await page.click('#reply-in-host > .reply-in-control > button');
+    await page.waitForSelector('.reply-in-menu [role=option]');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$eval('#reply-in-host button', button => button.getAttribute('aria-expanded')), 'false');
+    await page.click('#reply-in-host > .reply-in-control > button');
+    await page.waitForSelector('.reply-in-menu [role=option]');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.$eval('#composer textarea[name=body]', input => input.value), '#room_other ');
+    assert.equal(await page.evaluate(() => window.__posted.length), 0);
+    assert.equal(await page.$eval('.reply-in-menu', menu => menu.hidden), true);
+    await page.evaluate(() => { window.__replyInRooms = []; });
+    await page.click('#reply-in-host > .reply-in-control > button');
+    await page.waitForFunction(() => document.querySelector('.reply-in-menu [role=status]')?.textContent === 'No shared rooms');
+    assert.equal(await page.$eval('.reply-in-menu [role=status]', status => status.textContent), 'No shared rooms');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.$eval('#composer textarea[name=body]', input => input.value), '#room_other ');
+    assert.equal(await page.evaluate(() => window.__posted.length), 0);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$eval('.reply-in-menu', menu => menu.hidden), true);
     await page.close();
   }
 

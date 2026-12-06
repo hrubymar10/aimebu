@@ -42,6 +42,11 @@ export function RoomControls({ raw, disabled, onJump, onRaw }) {
   return html`<button id="room-jump" class="btn-icon quiet" type="button" title="Go to message #" aria-label="Go to message number" disabled=${disabled} onClick=${onJump}>${JUMP_ICON}</button><button id="room-raw" class="btn-icon quiet" type="button" title=${label} aria-label=${label} aria-pressed=${String(raw)} disabled=${disabled} onClick=${onRaw}>${RAW_ICONS}</button>`;
 }
 
+export function ReplyIn({ visible, open, onToggle }) {
+  if (!visible) return null;
+  return html`<span class="reply-in-control"><button type="button" class="btn-icon" title="Reply in…" aria-label="Reply in…" aria-haspopup="listbox" aria-expanded=${String(open)} onClick=${onToggle}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v12H9l-5 4V5z"/><path d="M8 9h8M8 13h5"/></svg></button></span>`;
+}
+
 export function LightboxBody({ url, onClose }) {
   return html`<button id="image-lightbox-close" type="button" aria-label="Close image" class="btn-icon" title="Close image" onClick=${onClose}><span class="icon-mask icon-mask-close" aria-hidden="true"></span></button><img alt="Attached image" src=${url || undefined} />`;
 }
@@ -61,6 +66,7 @@ export class Frame {
     render(html`<${ThreadHeader} ...${view.threadHeader} />`, hosts.threadHeader);
     render(html`<${ThreadRootPin} pin=${view.threadPin} />`, hosts.threadPin);
     render(html`<${RoomControls} ...${view.controls} />`, hosts.controls);
+    render(html`<${ReplyIn} ...${view.replyIn} />`, hosts.replyIn);
     render(html`<${LightboxBody} ...${view.lightbox} />`, hosts.lightbox);
   }
   destroy() {

@@ -432,6 +432,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/rooms/{room}/task-notes/{id}", s.Auth.RequireUser(http.HandlerFunc(s.taskNote)))
 	mux.Handle("GET /api/rooms/{room}/mention-users", s.Auth.RequireUser(http.HandlerFunc(s.roomMentionUsers)))
 	mux.Handle("GET /api/rooms/{room}/members", s.Auth.RequireUser(http.HandlerFunc(s.roomMembers)))
+	mux.Handle("GET /api/rooms/{room}/reply-in", s.Auth.RequireUser(http.HandlerFunc(s.dmReplyInRooms)))
 	mux.Handle("POST /api/presence", s.Auth.RequireUser(http.HandlerFunc(s.touchPresence)))
 	mux.Handle("GET /api/rooms/{room}/agents", s.Auth.RequireUser(http.HandlerFunc(s.roomAgents)))
 	mux.Handle("GET /api/rooms/{room}/agent-name", s.Auth.RequireUser(http.HandlerFunc(s.agentNameSuggestion)))

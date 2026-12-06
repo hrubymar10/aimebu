@@ -11,6 +11,7 @@ import { senderIdentity, senderKind, agentLabel } from './sender-identity.js';
 import { openSenderProfile } from './pages/sender-profile/page.js';
 import { RoomPanel } from './pages/room-panel/page.js';
 import { QuickCommands } from './quick-commands.js';
+import { Picker } from './picker.js';
 import { MacroAutocomplete } from './macros.js';
 import { MentionAutocomplete, MentionIndex } from './mentions.js';
 import { highlightMentions } from './mentions-highlight.js';
@@ -81,6 +82,7 @@ export class Chat {
       threadHeader: document.querySelector('#thread-panel-header'),
       threadPin: document.querySelector('#thread-root-pin-host'),
       controls: document.querySelector('#room-controls-host'),
+      replyIn: document.querySelector('#reply-in-host'),
       lightbox: document.querySelector('#image-lightbox'),
     });
     this.frameView = {
@@ -91,9 +93,11 @@ export class Chat {
       threadHeader: { title: 'Thread', onClose: () => this.closeThread() },
       threadPin: { hidden: true, text: '', top: null, onClick: () => { this.threadList.scrollTop = 0; } },
       controls: { raw: false, disabled: true, onJump: () => this.promptJump(), onRaw: () => this.toggleRaw() },
+      replyIn: { visible: false, open: false, rooms: [], onToggle: () => this.toggleReplyIn() },
       lightbox: { url: '', onClose: () => this.lightbox.close() },
     };
     this.paintFrame();
+    document.addEventListener('click', event => { if (this.frameView.replyIn.open && !event.target.closest?.('#reply-in-host') && !this.replyInPicker?.popup.contains(event.target)) this.closeReplyIn(); });
     this.attachmentInput = document.querySelector('#attachment-input'); // the pending strip is the frame's (pages/chat/frame.js)
     this.attachmentInput.onchange = () => { this.addFiles([...this.attachmentInput.files]); this.attachmentInput.value = ''; };
     // The thread's composer offers the same attach and emoji controls, over its own list of waiting files.
@@ -145,7 +149,7 @@ export class Chat {
     this.threadFormatting.input.addEventListener('keydown', event => { this.recallKey(event, true); });
     for (const field of [this.draft, this.threadDraft]) field.addEventListener('focus', () => { if (this.room) this.loadMentionLogins(this.room); });
     this.draft.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && enterSends() && !event.shiftKey && !event.isComposing && this.quickCommands?.popup.hidden !== false && this.macroAutocomplete?.popup.hidden !== false && this.mentionAutocomplete?.popup.hidden !== false && this.emojiAutocomplete?.popup.hidden !== false && this.roomRefAutocomplete?.popup.hidden !== false) { event.preventDefault(); this.form.requestSubmit(); }
+      if (event.key === 'Enter' && enterSends() && !event.shiftKey && !event.isComposing && this.quickCommands?.popup.hidden !== false && this.macroAutocomplete?.popup.hidden !== false && this.mentionAutocomplete?.popup.hidden !== false && this.emojiAutocomplete?.popup.hidden !== false && this.roomRefAutocomplete?.popup.hidden !== false && this.replyInPicker?.popup.hidden !== false) { event.preventDefault(); this.form.requestSubmit(); }
     });
     this.threadDraft.addEventListener('input', () => this.resizeThreadDraft());
     this.threadDraft.addEventListener('keydown', event => {
@@ -159,6 +163,12 @@ export class Chat {
     this.notice = new Notice(this.form, 'composer-notice'); this.threadNotice = new Notice(this.threadForm, 'thread-notice'); this.mentionAutocomplete = new MentionAutocomplete(this.formatting.input); this.threadMentionAutocomplete = new MentionAutocomplete(this.threadFormatting.input); this.mentionIndex = null; this.mentionLogins = []; this.mentionLoginsRoom = ''; this.mentionLoginsAt = 0; this.mentionLoginsSeq = (this.mentionLoginsSeq || 0) + 1;
     this.roomRefAutocomplete = new RoomRefAutocomplete(this.formatting.input); this.threadRoomRefAutocomplete = new RoomRefAutocomplete(this.threadFormatting.input); this.roomRefIndex = null; this.roomRefSignature = ''; this.roomOrdinals = new Map(); this.roomOrdinalKey = '';
     this.emojiAutocomplete = new EmojiAutocomplete(this.formatting.input); this.threadEmojiAutocomplete = new EmojiAutocomplete(this.threadFormatting.input);
+    this.replyInPicker = new Picker(this.formatting.input, 'reply-in-menu', index => this.chooseReplyIn(index));
+    this.formatting.input.addEventListener('keydown', event => {
+      if (!this.frameView.replyIn.open) return;
+      if (this.replyInPicker.keydown(event) && !this.replyInPicker.open) { this.frameView.replyIn.open = false; this.paintFrame(); }
+    });
+    this.formatting.input.addEventListener('input', () => { if (this.frameView.replyIn.open) this.closeReplyIn(); });
     this.emojiButton = document.querySelector('#emoji-button'); this.emojiButton.onclick = () => openEmojiPicker({ anchor: this.emojiButton, onPick: glyph => this.insertEmoji(glyph) });
     this.threadEmojiButton = document.querySelector('#thread-emoji-button'); this.threadEmojiButton.onclick = () => openEmojiPicker({ anchor: this.threadEmojiButton, onPick: glyph => this.insertEmoji(glyph, this.threadDraft) });
     // The two static emoji buttons have no component to read the picker's open anchor, so the expanded state bridges to them here.
@@ -209,6 +219,7 @@ export class Chat {
   reset() {
     this.store.reset(); if (this.recall) this.recall.index = null; this.announcer.reset();
     this.room = null; this.syncEmpty(); this.panel.reset();
+    this.frameView.replyIn.visible = false; this.closeReplyIn();
     this.say(''); this.notice.clear(); this.threadNotice.clear(); this.agents.clear(); this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; this.latestButton.hidden = true; this.updateLatestLabel(); this.closeBlocked?.clear(); this.worktree = null;
     this.receiptsByMessage = new Map(); this.receiptSigs = new Map();
     this.setReply(null); this.closeThread(); this.renderPending(); this.draft.value = ''; this.recall.index = null; this.resizeDraft();
@@ -230,6 +241,32 @@ export class Chat {
   syncEmpty() { this.onEmptyChange?.(!this.room); }
   // The frame's one paint: chat.js keeps the state, frame.js draws it. A synchronous render, so callers read the nodes back.
   paintFrame() { this.frame.paint(this.frameView); }
+  closeReplyIn() { this.replyInPicker?.close(); this.frameView.replyIn.open = false; this.paintFrame(); }
+  async toggleReplyIn() {
+    const menu = this.frameView.replyIn;
+    if (menu.open) { this.closeReplyIn(); return; }
+    for (const picker of [this.quickCommands, this.macroAutocomplete, this.mentionAutocomplete, this.emojiAutocomplete, this.roomRefAutocomplete]) picker?.close();
+    menu.open = true; menu.rooms = []; this.replyInPicker.show([], 'Loading rooms…'); this.paintFrame();
+    this.formatting.input.focus();
+    const roomID = this.room?.id;
+    try {
+      const { rooms } = await request(`/api/rooms/${roomID}/reply-in`);
+      if (this.room?.id !== roomID || !menu.open) return;
+      menu.rooms = rooms || [];
+      this.replyInPicker.show(menu.rooms.map(room => ({ id: room.id, key: `#${room.title}`, preview: room.id })), menu.rooms.length ? '' : 'No shared rooms');
+    } catch { if (this.room?.id === roomID && menu.open) this.replyInPicker.show([], 'Could not load rooms'); }
+  }
+  chooseReplyIn(index) {
+    const id = this.frameView.replyIn.rooms[index]?.id;
+    if (!id) return;
+    const input = this.formatting.input;
+    const prefix = input.value && !/\s$/.test(input.value.slice(0, input.selectionStart)) ? ' ' : '';
+    const suffix = input.value.slice(input.selectionEnd).startsWith(' ') ? '' : ' ';
+    input.setRangeText(`${prefix}#${id}${suffix}`, input.selectionStart, input.selectionEnd, 'end');
+    this.closeReplyIn();
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+  }
   // The room controls chat owns (message number, raw toggle) are the frame's; the others in that row (task notes, export, the members toggle) belong to their own
   // pages and are static buttons that this loop only disables, as it always did. Two owners meet here on purpose: the frame never touches those buttons, and this
   // loop never touches the frame's two.
@@ -398,6 +435,9 @@ export class Chat {
   setRoomFacts(room) {
     if (this.room?.id !== room.id) { this.mentionLogins = []; this.mentionLoginsRoom = ''; this.mentionLoginsAt = 0; this.mentionLoginsSeq = (this.mentionLoginsSeq || 0) + 1; }
     this.room = room;
+    if (this.replyInRoom !== room.id) { this.replyInRoom = room.id; this.closeReplyIn(); this.frameView.replyIn.rooms = []; }
+    this.frameView.replyIn.visible = room.kind === 'dm' && room.dm_key?.startsWith(`user:${currentUser}:agent:`) === true;
+    this.paintFrame();
     this.panel.setRoom(room);
     this.refreshMentions();
     this.loadMentionLogins(room);
@@ -413,6 +453,8 @@ export class Chat {
     const agentChat = !!room.agent_chat;
     const viewer = agentChat ? room.can_write === false : this.projectRole?.(room.project_id) === 'viewer';
     const writable = open && !this.setupPending && (!viewer || (room.kind === 'dm' && !agentChat));
+    this.frameView.replyIn.visible &&= writable;
+    this.paintFrame();
     this.draft.disabled = !writable; this.emojiButton.disabled = !writable;
     this.form.querySelector('button[type=submit]').disabled = !writable || this.pendingUploads > 0;
     this.attachmentInput.disabled = !writable;
@@ -631,7 +673,7 @@ export class Chat {
   // Returns true when the key was consumed. Open pickers (mentions, macros, commands, emoji) keep their own arrow keys.
   recallKey(event, thread = false) {
     if (event.defaultPrevented || event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
-    const popups = thread ? [this.threadMentionAutocomplete, this.threadEmojiAutocomplete, this.threadRoomRefAutocomplete] : [this.quickCommands, this.macroAutocomplete, this.mentionAutocomplete, this.emojiAutocomplete, this.roomRefAutocomplete];
+    const popups = thread ? [this.threadMentionAutocomplete, this.threadEmojiAutocomplete, this.threadRoomRefAutocomplete] : [this.quickCommands, this.macroAutocomplete, this.mentionAutocomplete, this.emojiAutocomplete, this.roomRefAutocomplete, this.replyInPicker];
     if (!popups.every(popup => popup?.popup.hidden !== false)) return false;
     const draft = thread ? this.threadDraft : this.draft, formatting = thread ? this.threadFormatting : this.formatting, input = formatting.input, recall = thread ? this.threadRecall : this.recall;
     const walking = event.key === 'ArrowUp' || event.key === 'ArrowDown';

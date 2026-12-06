@@ -103,9 +103,13 @@ func TestSwitchContinuityHandoffAndBootstrap(t *testing.T) {
 				t.Fatal(err)
 			}
 			foundWritten := false
+			change := agent.Tool + "/" + agent.Variant + "/" + agent.Provider + "/" + agent.Model + " to claude/native/anthropic/haiku"
 			for _, message := range messages {
 				if strings.Contains(message.Body, "Feature X") && message.AuthorKind == "system" {
 					foundWritten = strings.Contains(message.SwitchHandoffJSON, `"source":"written"`)
+					if !strings.Contains(message.Body, change) {
+						t.Fatalf("handoff omits switch details: %q", message.Body)
+					}
 					if strings.HasPrefix(message.Body, "@") {
 						t.Fatalf("raw mention in handoff: %q", message.Body)
 					}

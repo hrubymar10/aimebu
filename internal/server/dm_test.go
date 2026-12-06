@@ -431,3 +431,58 @@ func TestPeopleDMIsTitledWithTheOtherPerson(t *testing.T) {
 		t.Fatalf("the peer's list: %q", got)
 	}
 }
+
+func TestAgentDMReplyInListsOnlySharedOpenRooms(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	agent, _ := f.createToolAgent(t, "role_worker_default")
+	owner, err := f.db.UserByLogin(t.Context(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := f.db.OpenDM(t.Context(), owner.ID, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "shared", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.AddMember(t.Context(), other.ID, "agent", agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "closed", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.AddMember(t.Context(), closed.ID, "agent", agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, closed.ID); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.request(http.MethodGet, "/api/rooms/"+chat.ID+"/reply-in", nil, false)
+	defer resp.Body.Close()
+	var result struct {
+		Rooms []struct{ ID, Title string } `json:"rooms"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("reply in: %d", resp.StatusCode)
+	}
+	found := map[string]bool{}
+	for _, room := range result.Rooms {
+		found[room.ID] = true
+	}
+	if !found[f.room.ID] || !found[other.ID] || found[chat.ID] || found[closed.ID] || len(found) != 2 {
+		t.Fatalf("rooms: %+v", result.Rooms)
+	}
+	outsider, csrf := registerSecondUser(t, f, "reply-outside")
+	denied := f.requestAs(t, outsider, csrf, http.MethodGet, "/api/rooms/"+chat.ID+"/reply-in", nil)
+	denied.Body.Close()
+	if denied.StatusCode != 403 {
+		t.Fatalf("outside chat access: %d", denied.StatusCode)
+	}
+}

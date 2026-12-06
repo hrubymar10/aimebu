@@ -225,11 +225,11 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 			return err
 		}
 		for _, item := range items {
-			var projectID, desired, observed, currentTool, currentModel string
+			var projectID, desired, observed, currentTool, currentVariant, currentProvider, currentModel string
 			var generation int
 			var blocked bool
-			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,desired,observed,generation,tool,model,recovery_block FROM agent WHERE id=?`, item.id).
-				Scan(&projectID, &desired, &observed, &generation, &currentTool, &currentModel, &blocked); err != nil {
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,desired,observed,generation,tool,variant,provider,model,recovery_block FROM agent WHERE id=?`, item.id).
+				Scan(&projectID, &desired, &observed, &generation, &currentTool, &currentVariant, &currentProvider, &currentModel, &blocked); err != nil {
 				return err
 			}
 			handoffStatus, handoffRoom, overallDeadline, handoffTurn, err := tx.switchHandoffStatus(item.id)
@@ -504,7 +504,7 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 			if err := tx.clearProviderLimit(item.id); err != nil {
 				return err
 			}
-			if err := tx.insertSwitchHandoff(item.id, item.roomID, currentTool, item.tool, currentModel, item.model, moved); err != nil {
+			if err := tx.insertSwitchHandoff(item.id, item.roomID, currentTool, currentVariant, currentProvider, currentModel, item.tool, item.variant, item.provider, item.model, moved); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`UPDATE agent_switch SET state='starting' WHERE agent_id=?`, item.id); err != nil {
@@ -534,7 +534,8 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 
 // The handoff is room-local: content from other joined rooms must never be
 // copied into this room. The addressed system message creates a queued note.
-func (tx *Tx) insertSwitchHandoff(agentID, roomID, oldTool, newTool, oldModel, newModel string, moved bool) error {
+func (tx *Tx) insertSwitchHandoff(agentID, roomID, oldTool, oldVariant, oldProvider, oldModel, newTool, newVariant, newProvider, newModel string, moved bool) error {
+	change := fmt.Sprintf("%s/%s/%s/%s to %s/%s/%s/%s", oldTool, oldVariant, oldProvider, oldModel, newTool, newVariant, newProvider, newModel)
 	var slug string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT slug FROM agent WHERE id=?`, agentID).Scan(&slug); err != nil {
 		return err
@@ -546,7 +547,7 @@ func (tx *Tx) insertSwitchHandoff(agentID, roomID, oldTool, newTool, oldModel, n
 		if err := json.Unmarshal([]byte(raw), &handoff); err != nil {
 			return err
 		}
-		body := "Switch handoff (" + source + "). The " + oldTool + " session ended; this " + newTool + " session starts fresh.\n" +
+		body := "Switch handoff (" + source + "). Switched from " + change + "; the previous session ended and this session starts fresh.\n" +
 			formatSwitchHandoffBody(handoff)
 		if moved {
 			body += "\nMachine changed; verify files in the target checkout."
@@ -591,7 +592,7 @@ func (tx *Tx) insertSwitchHandoff(agentID, roomID, oldTool, newTool, oldModel, n
 	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
 		lines[i], lines[j] = lines[j], lines[i]
 	}
-	body := "Continue the work in this room after the model/tool switch. The previous " + oldTool + " session ended cleanly; this " + newTool + " session starts fresh. Recent room context:\n" + strings.Join(lines, "\n")
+	body := "Continue the work in this room after the switch from " + change + ". The previous session ended cleanly; this session starts fresh. Recent room context:\n" + strings.Join(lines, "\n")
 	if moved {
 		body += "\nThis agent moved to another machine. Files in the target checkout may differ from the previous machine."
 	}

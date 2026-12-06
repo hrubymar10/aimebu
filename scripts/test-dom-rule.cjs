@@ -147,7 +147,7 @@ const ALLOWED = {
   'composer-editor.js': { tier1: 9, tier2: 3, section: 'Raw-DOM files the Preact rule allows + Step 6', quote: 'remains the ProseMirror island', line: 585 },
   'composer-input.js': { tier1: 0, tier2: 2, section: 'Step 6: chat (message box)', quote: 'unchanged bridge over the page', line: 585 },
   'live-region.js': { tier1: 0, tier2: 3, section: 'Raw-DOM files the Preact rule allows', quote: 'screen-reader announcer', line: 428 },
-  'picker.js': { tier1: 2, tier2: 7, section: 'Step 6: chat (composer pickers)', quote: 'mount host in the composer', line: 587 },
+  'picker.js': { tier1: 2, tier2: 8, section: 'Step 6: chat (composer pickers)', quote: 'mount host in the composer', line: 587 },
   'ui-variant.js': { tier1: 2, tier2: 12, section: 'Step 7: the shell (top bar widgets)', quote: 'static pill adapter controls', line: 612 },
   'dialogs.js': { tier1: 2, tier2: 2, section: 'Step 7: the shell (shared in-app dialog)', quote: 'which it makes on the first call', line: 620 },
   'folder-field.js': { tier1: 0, tier2: 21, section: 'Step 7: the shell (v1 import wizard)', quote: 'folder field stays an island', line: 619 },
