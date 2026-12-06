@@ -113,6 +113,13 @@ Codex, Pi, OpenCode and Vibe always get the full text, so the marker never reach
 adapter's `error_summary`, its `error_event` (OpenCode and Claude report a failure as an event on stdout and leave stderr empty) and the
 stderr tail; a failure that said nothing anywhere says "no output on stdout or stderr".
 
+**A provider usage limit.** A harness failure whose evidence matches the provider-limit rules the store holds a turn with
+(`store.ProviderLimitEvidence`, `internal/store/provider_limit.go` — the provider's own cap wording in the adapter's error evidence, never a
+bare rate limit) stops the run's dispatch to that target, and to every other selected target that draws quota from the same provider account
+(`providers.ProviderFor`, the same mapping the quota guard reads). Cases already running finish; the cases the run never starts are recorded
+as `skipped: provider limit`, with the reset time the provider reported when it did; other targets run to the end. The skipped cases are
+harness failures to every count and the retry list carries them, so `--retry-failed` dispatches them again.
+
 **An OpenCode target on its own provider.** For a model on one of OpenCode's built-in providers (`ollama-cloud/...`, not one of the target's custom
 `providers`), OpenCode can use either a provider key in the launcher's environment or credentials in its mounted `auth.json`. The runner does not reject
 a target merely because its own environment has no key. A failure reading `UnknownError` carries a hint that the provider key or model may be unavailable.
@@ -271,6 +278,13 @@ dispatched round-robin across selected targets; when the limit exceeds the targe
 gets its own checkout. The quota guard applies to each target's provider; a stopped target does not stop other targets. The cost cap covers
 the whole run. Progress lines begin with the target name, while the report lists results in selected-target and scenario order. The cap is
 checked between cases; turns already in progress can raise the final reported cost above it.
+
+When a case meets the provider's usage limit — the provider's own cap wording in the harness's error evidence, classified by the same rules
+the store holds a turn with (`internal/store`, `provider_limit.go`), never a bare rate limit — self-test starts no further case on that
+target or on any target that shares its provider account (`providers.ProviderFor`, the mapping the quota guard reads). Cases already running
+finish; the remaining ones are recorded as `skipped: provider limit`, with the reset time the provider reported when it did, and the other
+targets run to the end. The skipped cases sit in the retry list like any harness failure, so the terminal question and
+`--retry-failed` dispatch them again.
 
 | flag | meaning |
 |---|---|

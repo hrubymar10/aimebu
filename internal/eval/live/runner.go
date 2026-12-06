@@ -74,6 +74,9 @@ type Options struct {
 	repOffset     int
 	preflightDone map[string]bool
 	sharedSpend   *spendState
+	// quietLimits silences the provider-limit stop line a sequential child of a parallel run would otherwise log twice (the dispatch loop
+	// logs it once, when the case's result arrives).
+	quietLimits bool
 }
 
 type spendState struct {
@@ -191,6 +194,7 @@ func (o *Options) runParallel(ctx context.Context) ([]eval.Case, error) {
 			child.PriorUSD = o.PriorUSD
 			child.turnCounter = 0
 			child.sharedSpend = spend
+			child.quietLimits = true
 			child.QuotaBefore, child.QuotaAfter = nil, nil
 			child.Quota = quota
 			if o.Preflight != nil {
@@ -209,11 +213,29 @@ func (o *Options) runParallel(ctx context.Context) ([]eval.Case, error) {
 		}()
 	}
 	stopped := make([]bool, len(o.Targets))
+	// targetLimited is a target whose own case met the limit; limited maps a provider account to the reset time its limit reported, so the
+	// targets that share the account stop too. Only the dispatch loop below touches them, so no lock is needed.
+	targetLimited := make([]bool, len(o.Targets))
+	targetResets := make([]string, len(o.Targets))
+	limited := map[string]string{}
 	next, active := 0, 0
 	for next < len(jobs) || active > 0 {
 		for active < limit && next < len(jobs) {
 			j := jobs[next]
 			next++
+			target := o.Targets[j.targetIndex]
+			// The target's own limit, then its account's: a stopped target's remaining cases are recorded as skipped, an errored target's
+			// (a checkout that failed, say) stay missing as before.
+			reset, limitedNow := "", false
+			if targetLimited[j.targetIndex] {
+				reset, limitedNow = targetResets[j.targetIndex], true
+			} else if accountReset, hit := limitReached(target, limited); hit {
+				reset, limitedNow = accountReset, true
+			}
+			if limitedNow {
+				results[j.targetIndex][j.caseIndex] = result{job: j, cases: []eval.Case{skippedCase(target, j.scenario, j.rep, reset)}}
+				continue
+			}
 			if stopped[j.targetIndex] {
 				continue
 			}
@@ -226,9 +248,13 @@ func (o *Options) runParallel(ctx context.Context) ([]eval.Case, error) {
 		r := <-done
 		active--
 		results[r.job.targetIndex][r.job.caseIndex] = r
-		if r.err != nil {
-			stopped[r.job.targetIndex] = true
+		// The batch is settled through one door, so a limit its cases met is recorded even when the batch also errored: an error must not
+		// swallow the limit that stops the target's account siblings. The jobs already running finish.
+		parentLog := o.log()
+		if o.Log != nil {
+			parentLog = lockedWriter{mu: &logMu, w: o.Log}
 		}
+		o.settleBatch(r.job.targetIndex, r.cases, r.err, stopped, targetLimited, targetResets, limited, parentLog)
 	}
 	var cases []eval.Case
 	var errs []error
@@ -292,7 +318,11 @@ func (o *Options) run(ctx context.Context) ([]eval.Case, error) {
 	}
 	var cases []eval.Case
 	count := 0
+	// limited maps a provider account to the reset time its limit reported: no further case starts on a target whose account is in it.
+	limited := map[string]string{}
 	for _, target := range o.Targets {
+		// targetLimited is this target's own limit, met in this loop: its remaining cases are skipped even when it shares no known account.
+		targetLimited, targetReset := false, ""
 		if o.CaseFilter != nil {
 			selected := false
 			for _, scenario := range o.Scenarios {
@@ -330,6 +360,15 @@ func (o *Options) run(ctx context.Context) ([]eval.Case, error) {
 				if o.CaseFilter != nil && !o.CaseFilter[CaseKey{Target: target.Name, Scenario: scenario.ID, Rep: rep}] {
 					continue
 				}
+				caseRep := rep + o.repOffset
+				if targetLimited {
+					cases = append(cases, skippedCase(target, scenario, caseRep, targetReset))
+					continue
+				}
+				if reset, stopped := limitReached(target, limited); stopped {
+					cases = append(cases, skippedCase(target, scenario, caseRep, reset))
+					continue
+				}
 				if err := ctx.Err(); err != nil {
 					return cases, fmt.Errorf("%w: %v", ErrStopped, err)
 				}
@@ -347,10 +386,13 @@ func (o *Options) run(ctx context.Context) ([]eval.Case, error) {
 						return cases, fmt.Errorf("%w: %s", ErrStopped, over)
 					}
 				}
-				caseRep := rep + o.repOffset
 				c := o.runCase(ctx, impl, target, row, checkout, scenario, caseRep)
 				cases = append(cases, c)
 				count++
+				if reset, hit := caseProviderLimit(c); hit {
+					targetLimited, targetReset = true, reset
+				}
+				noteProviderLimit(o.log(), o.quietLimits, target, c, limited)
 				fmt.Fprintf(o.log(), "%s %s rep %d: %s\n", target.Name, scenario.ID, caseRep, summary(c))
 			}
 		}
@@ -368,6 +410,93 @@ func (o *Options) targetTools() map[string]bool {
 		}
 	}
 	return tools
+}
+
+// providerAccount is the provider account a target draws its quota from, named the way the quota guard names it (providers.ProviderFor, the
+// server's own mapping). Targets that share an account share one subscription, so a usage limit met on one stops the others too. An empty
+// account is no known provider: then only the target itself is stopped.
+func providerAccount(target Target) string {
+	name, ok := providers.ProviderFor(target.Tool, target.Model, target.Provider)
+	if !ok {
+		return ""
+	}
+	return name
+}
+
+// limitReached says the target's provider account has met its usage limit in this run, and the reset time that account reported, if any.
+func limitReached(target Target, limited map[string]string) (string, bool) {
+	account := providerAccount(target)
+	if account == "" {
+		return "", false
+	}
+	reset, hit := limited[account]
+	return reset, hit
+}
+
+// caseProviderLimit says a finished case ended on the provider's usage limit (a harness-class attempt the turn classifier marked,
+// runcase.go) and returns the reset time the provider reported, if any.
+func caseProviderLimit(c eval.Case) (string, bool) {
+	if len(c.Attempts) == 0 {
+		return "", false
+	}
+	last := c.Attempts[len(c.Attempts)-1]
+	if last.Class != eval.ClassHarness || !last.ProviderLimit {
+		return "", false
+	}
+	return last.ProviderLimitReset, true
+}
+
+// noteProviderLimit records, on the run's account map, a usage limit a finished case met, and logs the stop: no further case starts on the
+// target and, when its provider account is known, on every target that shares it. The reset time is printed when the provider reported one.
+// quiet silences the log line: a parallel run's child cases must not log it, the dispatch loop does.
+func noteProviderLimit(w io.Writer, quiet bool, target Target, c eval.Case, limited map[string]string) {
+	reset, hit := caseProviderLimit(c)
+	if !hit {
+		return
+	}
+	if account := providerAccount(target); account != "" {
+		limited[account] = reset
+	}
+	if quiet {
+		return
+	}
+	until := ""
+	if reset != "" {
+		until = " until " + reset
+	}
+	if account := providerAccount(target); account != "" {
+		fmt.Fprintf(w, "%s: provider usage limit%s; no further case starts on target %s or any other target of account %s\n", target.Name, until, target.Name, account)
+		return
+	}
+	fmt.Fprintf(w, "%s: provider usage limit%s; no further case starts on target %s\n", target.Name, until, target.Name)
+}
+
+// settleBatch records what a finished parallel batch reported. Every case of the batch that met the provider's usage limit stops the batch's
+// target and, when its provider account is known, every target that shares it, and it is recorded before the batch's own error is settled, so
+// a batch that reports an error and a limit together still stops the siblings (an error alone stops the target; its remaining jobs stay
+// missing, as before). The jobs already running finish. w is the run's log, already locked by the caller.
+func (o *Options) settleBatch(targetIndex int, batch []eval.Case, batchErr error, stopped, targetLimited []bool, targetResets []string, limited map[string]string, w io.Writer) {
+	for _, c := range batch {
+		if reset, hit := caseProviderLimit(c); hit {
+			stopped[targetIndex] = true
+			targetLimited[targetIndex] = true
+			targetResets[targetIndex] = reset
+			noteProviderLimit(w, false, o.Targets[targetIndex], c, limited)
+		}
+	}
+	if batchErr != nil {
+		stopped[targetIndex] = true
+	}
+}
+
+// skippedCase records a case the run never started because its target's provider account had met its usage limit: a harness-class attempt
+// whose reason names the skip, which is what puts the case in the retry list (--retry-failed, self-test's lost cases).
+func skippedCase(target Target, scenario eval.Scenario, rep int, reset string) eval.Case {
+	reason := "skipped: provider limit"
+	if reset != "" {
+		reason += " until " + reset
+	}
+	return eval.Case{Model: target.Name, Scenario: scenario.ID, Rep: rep, Attempts: []eval.Attempt{{Class: eval.ClassHarness, Err: reason}}}
 }
 
 // Spent is the cost the harnesses reported so far, in dollars.

@@ -15,6 +15,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/eval"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/supervisor"
 )
 
@@ -299,6 +300,12 @@ func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Targ
 	}
 	if err != nil || !hasAnswer {
 		a.Class, a.Err = eval.ClassHarness, harnessFailure(exit, err)
+		// The same evidence rules the store holds a turn with: a provider
+		// usage limit is a known launcher failure, and the runner stops the
+		// target's account on it (runner.go, noteProviderLimit).
+		if reset, limited := store.ProviderLimitEvidence(target.Tool, exit.StderrTail, exit.ErrorEvent, time.Now()); limited {
+			a.ProviderLimit, a.ProviderLimitReset = true, reset
+		}
 		return a, newSession, used
 	}
 	r := eval.Score(answer, withDeliveredNotes(scenario, delivered), tools)

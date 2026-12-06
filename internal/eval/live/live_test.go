@@ -101,11 +101,13 @@ func TestQuotaFetchReadsTheServersUsages(t *testing.T) {
 	}
 }
 
-// stub is an adapter whose turns answer from a function; it records every spec it was started with.
+// stub is an adapter whose turns answer from a function; it records every spec it was started with. exit, when set, is the exit evidence of
+// every turn (a turn that ends with no answer reports it as the harness failure); unset, a turn ends cleanly.
 type stub struct {
 	mu    sync.Mutex
 	specs []adapter.TurnSpec
 	reply func(spec adapter.TurnSpec, n int) []adapter.Event
+	exit  func(n int) adapter.ExitInfo
 }
 
 func (s *stub) Catalog() []adapter.CatalogEntry { return nil }
@@ -116,6 +118,10 @@ func (s *stub) Start(_ context.Context, spec adapter.TurnSpec) (adapter.Turn, er
 	s.mu.Lock()
 	s.specs = append(s.specs, spec)
 	n := len(s.specs)
+	exit := adapter.ExitInfo{TerminalEvent: true}
+	if s.exit != nil {
+		exit = s.exit(n)
+	}
 	s.mu.Unlock()
 	// What the Docker adapters do (adapter.DockerMCPAt): a normal turn without agent tools access cannot start.
 	if spec.Mode == adapter.ModeNormal && spec.AgentTools == nil {
@@ -126,14 +132,17 @@ func (s *stub) Start(_ context.Context, spec adapter.TurnSpec) (adapter.Turn, er
 		ch <- e
 	}
 	close(ch)
-	return stubTurn{ch}, nil
+	return stubTurn{ch: ch, exit: exit}, nil
 }
 
-type stubTurn struct{ ch chan adapter.Event }
+type stubTurn struct {
+	ch   chan adapter.Event
+	exit adapter.ExitInfo
+}
 
 func (t stubTurn) Events() <-chan adapter.Event    { return t.ch }
 func (t stubTurn) Cancel() error                   { return nil }
-func (t stubTurn) Wait() (adapter.ExitInfo, error) { return adapter.ExitInfo{TerminalEvent: true}, nil }
+func (t stubTurn) Wait() (adapter.ExitInfo, error) { return t.exit, nil }
 
 func answerEvent(text string) adapter.Event {
 	return adapter.Event{Kind: adapter.EventFinalAnswer, Answer: json.RawMessage(text)}

@@ -32,6 +32,11 @@ type Attempt struct {
 	// Turns is 2 for an attempt that took the command's completion note as a second turn (Expect.CommandDone): the answer, its scores and its
 	// time, tokens and cost are of the pair, the cost and tokens being both turns' sums. Zero (one turn) otherwise.
 	Turns int `json:"turns,omitempty"`
+	// ProviderLimit, on a harness-class attempt, says the failure was the provider's usage limit, classified with the store's own evidence
+	// rules for a turn (internal/store, provider_limit.go, via store.ProviderLimitEvidence); ProviderLimitReset is the reset time the
+	// provider reported, empty when it did not. Empty on every other attempt.
+	ProviderLimit      bool   `json:"provider_limit,omitempty"`
+	ProviderLimitReset string `json:"provider_limit_reset,omitempty"`
 }
 
 // How an answer arrived.

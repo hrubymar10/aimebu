@@ -94,6 +94,16 @@ func providerLimitEvidence(tool, stderr, errorEvent string, now time.Time) (stri
 	return "", true
 }
 
+// ProviderLimitEvidence classifies process evidence as the provider's usage
+// limit, exactly as the store classifies a failed turn's (providerLimitEvidence):
+// it is the one copy of those rules, so the eval runner marks a case failure
+// the same failure the store holds a turn for. It returns the reset time the
+// provider reported (empty when it did not) and whether the evidence is a
+// provider limit at all.
+func ProviderLimitEvidence(tool, stderr, errorEvent string, now time.Time) (string, bool) {
+	return providerLimitEvidence(tool, stderr, errorEvent, now)
+}
+
 // providerCapWording recognises the wording providers behind Pi, OpenCode and Vibe
 // use for a plan or quota cap, the same kind the harness itself refuses to
 // retry. A bare "rate limit" or HTTP 429 is deliberately not enough.
