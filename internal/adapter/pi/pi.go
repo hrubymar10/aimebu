@@ -24,6 +24,7 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/prompt"
+	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
 )
@@ -499,6 +500,48 @@ func (t *turn) Cancel() error {
 	return nil
 }
 
+// stop ends Pi's process group like Cancel, but records no cancel intent: the turn is not cancelled, it has its answer.
+func (t *turn) stop() {
+	t.mu.Lock()
+	reaped := t.reap.Reaped()
+	t.mu.Unlock()
+	if reaped || t.cmd.Process == nil {
+		return
+	}
+	_ = adapter.SignalGroup(t.cmd.Process.Pid, syscall.SIGTERM, t.reap.Reaped)
+	go adapter.KillAfter(t.cmd.Process.Pid, 5*time.Second, t.done, t.reap.Reaped)
+}
+
+// replyShape says what an assistant message holds: "reasoning only" when it has thinking but neither text nor a tool call.
+func replyShape(content json.RawMessage) string {
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(content, &blocks) != nil {
+		return ""
+	}
+	thinking, other := false, false
+	for _, block := range blocks {
+		switch {
+		case block.Type == "thinking":
+			thinking = true
+		case block.Type == "text" && strings.TrimSpace(block.Text) == "":
+		default:
+			other = true
+		}
+	}
+	if thinking && !other {
+		return "reasoning only"
+	}
+	return ""
+}
+
+// answerToolName is how Pi names the answer tool in its events.
+func answerToolName(name string) bool {
+	return name == "mcp__aimebu__submit_answer" || name == "aimebu_submit_answer"
+}
+
 func (t *turn) Wait() (adapter.ExitInfo, error) {
 	<-t.done
 	t.mu.Lock()
@@ -530,6 +573,11 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	// line.
 	lastError := ""
 	settled, aborted, sessionConfirmed, sawTurnEnd := false, false, false, false
+	// accepted is set when aimebu_submit_answer returned its acceptance: the answer is final, Pi is stopped, and what it prints while it
+	// dies is ignored. lastStop describes the newest assistant message, for the evidence of an exit without an answer.
+	accepted := false
+	lastStop := ""
+	lastShape := ""
 	for scanner.Scan() {
 		t.lastOutput.Store(time.Now().UnixNano())
 		var event piEvent
@@ -540,6 +588,9 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			continue
 		}
 		transcribe(t.conv, event, scanner.Bytes())
+		if accepted {
+			continue
+		}
 		switch event.Type {
 		case "session":
 			if event.ID != t.expectedSession {
@@ -566,6 +617,8 @@ func (t *turn) run(stdout, stderr io.Reader) {
 				lastError = event.Message.ErrorMessage
 			}
 			if event.Message.Role == "assistant" {
+				lastShape = replyShape(event.Message.Content)
+				lastStop = event.Message.StopReason
 				if event.Type == "turn_end" {
 					sawTurnEnd = true
 				}
@@ -579,7 +632,7 @@ func (t *turn) run(stdout, stderr io.Reader) {
 		case "agent_settled":
 			settled, aborted = true, event.Aborted
 		case "tool_execution_start":
-			if event.ToolName == "mcp__aimebu__submit_answer" || event.ToolName == "aimebu_submit_answer" {
+			if answerToolName(event.ToolName) {
 				toolArgs[event.ToolCallID] = append(json.RawMessage(nil), event.Args...)
 			}
 			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.ToolCallID}}})
@@ -589,6 +642,17 @@ func (t *turn) run(stdout, stderr io.Reader) {
 					submitted = append([]byte(nil), args...)
 				}
 				delete(toolArgs, event.ToolCallID)
+			}
+			// A Pi worker that is told "End the turn now." may keep calling the tool (empty answers every few seconds until the turn
+			// limit), so acceptance ends the turn here instead of waiting for Pi to stop.
+			if answerToolName(event.ToolName) && !event.IsError && submitted != nil && sessionConfirmed {
+				var tool struct {
+					Result json.RawMessage `json:"result"`
+				}
+				if json.Unmarshal(scanner.Bytes(), &tool) == nil && resultText(tool.Result) == agenttools.AnswerAccepted {
+					accepted = true
+					t.stop()
+				}
 			}
 			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.ToolCallID, Done: true}}})
 		case "compaction_end":
@@ -616,6 +680,10 @@ func (t *turn) run(stdout, stderr io.Reader) {
 		candidate = submitted
 	}
 	terminal := sessionConfirmed && sawTurnEnd && settled && !aborted && candidate != nil && scanner.Err() == nil
+	if accepted {
+		candidate = submitted
+		terminal = scanner.Err() == nil
+	}
 	if terminal {
 		t.emit(adapter.Event{Kind: adapter.EventFinalAnswer, Answer: candidate})
 	}
@@ -623,7 +691,7 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	waitErr := t.cmd.Wait()
 	t.reap.MarkReaped()
 	exit := adapter.ExitInfo{TerminalEvent: terminal}
-	if waitErr != nil {
+	if waitErr != nil && !accepted { // our own SIGTERM after the acceptance is how the turn ends, not a failure
 		if status, ok := waitErr.(*exec.ExitError); ok {
 			exit.ExitCode = status.ExitCode()
 		} else {
@@ -634,6 +702,12 @@ func (t *turn) run(stdout, stderr io.Reader) {
 		exit.StderrTail = withoutSessionNotice(tail.String())
 		if lastError != "" {
 			exit.ErrorEvent = adapter.SanitizeStderr("Pi provider error: " + lastError)
+		} else if exit.ExitCode == 0 && !sawTurnEnd {
+			exit.ErrorEvent = adapter.SilentExitMarker + "Pi exited 0 before the end of a model turn (no turn_end event, no provider error)"
+		} else if exit.ExitCode == 0 && lastShape == "reasoning only" {
+			// Pi's agent loop ends a run when an assistant message holds no tool call, and reports no error for it: the provider
+			// finished the stream with only reasoning (a stream cut without finish_reason is an error in Pi, so it would be lastError).
+			exit.ErrorEvent = adapter.SanitizeStderr(adapter.SilentExitMarker + "Pi model ended the turn with a reasoning-only reply: no text, no tool call (stop reason: " + lastStop + ")")
 		}
 	}
 	// Pi prints this notice for a fresh start too. Only a turn that was asked to

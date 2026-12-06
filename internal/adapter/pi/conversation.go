@@ -38,6 +38,10 @@ func transcribe(conv *adapter.Conversation, event piEvent, line []byte) {
 		}
 		conv.Thinking(thinking.String())
 		conv.Assistant(text.String())
+		if replyShape(event.Message.Content) == "reasoning only" {
+			// Pi ends its run on a message without a tool call; the stop reason is what tells the model's stop from a length cut.
+			conv.Event("reasoning-only reply, no text, no tool call (stop reason: " + event.Message.StopReason + ")")
+		}
 		if event.Message.StopReason == "error" {
 			conv.Error(event.Message.ErrorMessage)
 		}

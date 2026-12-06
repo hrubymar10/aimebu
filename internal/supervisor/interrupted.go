@@ -14,9 +14,13 @@ import (
 // kill, and any exit the harness explained (an error result, a definite failure, a stderr message with an ordinary non-zero status)
 // are not interruptions: they keep their own handling.
 func interruptedReason(exit adapter.ExitInfo) (string, bool) {
+	silent := strings.HasPrefix(exit.ErrorEvent, adapter.SilentExitMarker)
 	if exit.TerminalEvent || exit.CancelIntent || exit.StartFailure || exit.DefiniteFailure || exit.LimitStall ||
-		exit.ErrorEvent != "" || exit.ErrorSummary != "" {
+		exit.ErrorEvent != "" && !silent || exit.ErrorSummary != "" {
 		return "", false
+	}
+	if silent && exit.ExitCode == 0 {
+		return strings.TrimPrefix(exit.ErrorEvent, adapter.SilentExitMarker), true
 	}
 	switch {
 	case exit.ExitCode == -1:

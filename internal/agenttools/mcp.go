@@ -318,6 +318,9 @@ func toolResult(body string, failed bool) any {
 	return map[string]any{"content": []map[string]string{{"type": "text", "text": body}}, "isError": failed}
 }
 
+// AnswerAccepted is the text submit_answer returns for a valid answer. An adapter that must end the turn itself matches on it.
+const AnswerAccepted = "Answer accepted. End the turn now."
+
 func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any {
 	var args map[string]json.RawMessage
 	if len(raw) > 0 && json.Unmarshal(raw, &args) != nil {
@@ -341,7 +344,7 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		if _, err := answer.Parse(raw, false); err != nil {
 			return toolResult(answer.SafeError(err), true)
 		}
-		return toolResult("Answer accepted. End the turn now.", false)
+		return toolResult(AnswerAccepted, false)
 	case "list_recoveries":
 		path = "/api/agent/recoveries"
 	case "resolve_recovery":

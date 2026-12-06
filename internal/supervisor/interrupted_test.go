@@ -145,3 +145,17 @@ func TestInterruptedReasonLeavesExplainedExitsAlone(t *testing.T) {
 		}
 	}
 }
+
+// An adapter's own reading of a silent exit 0 keeps the turn interrupted (so it is continued) and supplies the reason.
+func TestSilentExitReasonKeepsTheInterruption(t *testing.T) {
+	reason, ok := interruptedReason(adapter.ExitInfo{ErrorEvent: adapter.SilentExitMarker + "Pi model ended the turn with a reasoning-only reply"})
+	if !ok || reason != "Pi model ended the turn with a reasoning-only reply" {
+		t.Fatalf("reason=%q ok=%v", reason, ok)
+	}
+	if _, ok := interruptedReason(adapter.ExitInfo{ErrorEvent: "Pi provider error: overloaded"}); ok {
+		t.Fatal("a reported provider error must not be an interruption")
+	}
+	if _, ok := interruptedReason(adapter.ExitInfo{TerminalEvent: true, ErrorEvent: adapter.SilentExitMarker + "x"}); ok {
+		t.Fatal("a terminal exit is not an interruption")
+	}
+}

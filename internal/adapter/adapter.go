@@ -303,3 +303,8 @@ var ErrTurnAlreadyStarted = errors.New("fake adapter turn already started")
 // LauncherPathMap is one prefix a launcher's process sees at another path: Host is the canonical path on the supervisor, Visible the path
 // inside the launcher's process.
 type LauncherPathMap struct{ Host, Visible string }
+
+// SilentExitMarker starts an ExitInfo.ErrorEvent that is not a failure the harness reported but our own precise reading of an exit 0
+// without an answer. The supervisor still treats such a turn as interrupted (it is continued automatically) and uses the text after the
+// marker as the reason.
+const SilentExitMarker = "silent exit: "

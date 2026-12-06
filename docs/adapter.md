@@ -893,6 +893,26 @@ Pi reported in the exit evidence, so recovery shows the real cause rather than
 a clean exit code. Only that provider error counts, and only wording such as
 `usage limit`, `usage_limit` or a weekly, hourly, monthly or daily limit (never a
 plain `rate limit`) routes into the provider-limit gate.
+Once `aimebu_submit_answer` returns its acceptance (`agenttools.AnswerAccepted`), the Pi adapter
+ends the turn itself: it takes the accepted arguments as the final answer, sends the process group
+SIGTERM without recording a cancel intent, ignores whatever Pi prints while it dies, and reports a
+terminal exit 0. A Pi worker told "End the turn now." can keep calling the tool every few seconds
+until the turn limit (the beta.2 self-test's pi + `ollama-cloud/gemma4:31b` s01 results show 427 to 581
+submit calls in 8 minutes, exit 143), so waiting for Pi to stop is not enough.
+
+An exit 0 without an answer is named when Pi's events say why, with the
+`silent exit: ` marker (`adapter.SilentExitMarker`) in the exit's error event. The supervisor still treats it as
+an interruption (it is continued automatically) and uses the text as the reason. Two labels exist.
+"Pi model ended the turn with a reasoning-only reply" is the case of the pi + `ollama-cloud/gemma4:31b`
+turns that ended "without an answer (exit code 0)": the last assistant message held only a thinking
+block, no text and no tool call, so Pi's agent loop ended the run cleanly. Pi would have reported a
+stream that ended without `finish_reason` as a provider error (pi-ai `openai-completions`: "Stream ended
+without finish_reason"), which the adapter already keeps, so those turns are not cut streams; their
+last thinking blocks were 227 to 11055 characters long and their runs lasted 19 to 90 s, so neither a
+fixed output limit nor a timeout explains them. Whether the stop reason was `stop` or `length` was not
+logged; the label and the turn log's event line now carry it (`stop reason: length` for an output cut). "Pi exited 0 before the end of a model turn" is the case of no
+`turn_end` event at all.
+
 If Pi reports that the native session it was asked to resume is missing and
 creates a new one with the same ID, the adapter marks the exit as a recreated
 session. The server clears the old native handle and context delivery state,
