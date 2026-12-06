@@ -618,6 +618,30 @@ func TestAmbiguousIDLessHolderIsLeftAloneAndToldSoOnce(t *testing.T) {
 	}
 }
 
+// A holder that has only just started has not written its journal ID yet (the ID follows the pid once its database is open), so two instances
+// starting together are briefly two holders without an ID. That is not a refusal worth a log line: the line comes only once a holder has stayed
+// without an ID for longer than a start takes.
+func TestHoldersStartingTogetherAreNotToldTheyCannotBeIdentified(t *testing.T) {
+	logged := newLogCapture(t)
+	r := newInstanceRig(t)
+	kill(t, r)
+	pid := sleeper(t)
+	r.views = []instanceView{
+		{path: r.legacy(), held: true, pid: pid},
+		{path: filepath.Join(r.dir, "journals", "other.sqlite"), held: true, pid: 4243},
+	}
+	r.active = true
+	r.pass(t, 0)
+	r.pass(t, 3*time.Second)
+	if n := strings.Count(logged.String(), "leaving it alone"); n != 0 {
+		t.Fatalf("two holders that had just started were reported %d times: %s", n, logged.String())
+	}
+	r.pass(t, 2*idlessLogGrace)
+	if n := strings.Count(logged.String(), "leaving it alone"); n != 2 {
+		t.Fatalf("two holders without an ID for longer than a start were reported %d times, want 2: %s", n, logged.String())
+	}
+}
+
 // writeStuckJournal leaves a journal of the confirmed A13-13 shape: one turn of an older generation, exited and never acknowledged by the
 // server, and nothing else owed.
 func writeStuckJournal(t *testing.T, path, turnID string) {

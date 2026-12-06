@@ -21,6 +21,8 @@ const (
 	// instanceStartWait is how long an instance that holds its journal without a server connection may be the only hope for an active
 	// instance before another is started next to it. A healthy supervisor connects within seconds, also after a server restart.
 	instanceStartWait = 30 * time.Second
+	// idlessLogGrace is how long a holder may lack a journal ID in its lock before the manager says it cannot identify it.
+	idlessLogGrace = 10 * time.Second
 	// instanceSpawnGuard keeps the manager from starting a second process before the first has taken its journal lock.
 	instanceSpawnGuard = 15 * time.Second
 	// instanceInspectEvery is how often a journal whose lock is free is opened to see what it owes.
@@ -203,9 +205,11 @@ func (m *detachedSupervisorManager) pass(ctx context.Context) {
 				if matched, why, ok := m.identifyHolder(ctx, identity, conns); ok {
 					id = matched
 					t.identityLogged = false
-				} else if !t.identityLogged {
+				} else if !t.identityLogged && !t.heldSince.IsZero() && now.Sub(t.heldSince) >= idlessLogGrace {
+					// An instance writes its journal ID into the lock after its database is open (internal/supervisor/journal.go), so a holder that
+					// has only just started is ID-less for a moment; the line is for a holder that stayed so.
 					t.identityLogged = true
-					log.Printf("supervisor swap: instance pid %d holds %s without a journal ID in its lock file; %s; leaving it alone", v.pid, filepath.Base(v.path), why)
+					log.Printf("supervisor swap: instance pid %d holds %s without a journal ID in its lock file for %s; %s; leaving it alone", v.pid, filepath.Base(v.path), now.Sub(t.heldSince).Round(time.Second), why)
 				}
 			}
 		}

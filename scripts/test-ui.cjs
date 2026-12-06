@@ -9377,7 +9377,6 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
       assert.deepEqual(state.expired, state.old, 'only the three old messages are expired');
       assert.equal(state.marks, 3, 'each expired message carries one hourglass');
       assert.equal(state.dividers, 1, 'exactly one boundary');
-      const topsExpired = state.tops, boxesExpired = state.boxes;
       assert.equal(state.after, state.order[4], 'the boundary marks the first message newer than the window (the old human message sits above it, unmarked)');
       assert.equal(await expiryPage.$eval('#messages .chat-msg-expired-icon', el => el.getAttribute('aria-label')), 'Expired from AI context');
       // The hourglass is the SVG icon, not an emoji, with the explaining tooltip; the boundary says in words what it means.
@@ -9393,16 +9392,21 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
       const setExpiry = async value => { await expiryPage.select('#message-expiry-unit', 'seconds'); await expiryPage.$eval('#message-expiry-amount', el => { el.focus(); el.select(); }); await expiryPage.keyboard.type(String(value)); await expiryPage.click('#message-expiry-save'); };
       await setExpiry(5);
       await expiryPage.waitForFunction(() => /60/.test(document.querySelector('#message-expiry-error')?.textContent || ''));
-      assert.equal((await expiryState()).expired.length, 3, 'a rejected value changes nothing');
+      // The rows' positions that the label comparisons below start from are read here, right before the change they are compared across: a
+      // read taken before the settings dialog opened can differ for reasons that have nothing to do with the label (a row that grew while the
+      // dialog and the room's agents loaded moved every row under it by 136 px once in the gate), and the assertion would blame the label.
+      const withLabel = await expiryState();
+      assert.equal(withLabel.expired.length, 3, 'a rejected value changes nothing');
       await setExpiry(0);
       await expiryPage.waitForFunction(() => /no longer expire/.test(document.querySelector('#message-retention [role=status]')?.textContent || ''));
       await expiryPage.waitForFunction(() => document.querySelectorAll('#messages > article.chat-msg-expired').length === 0 && document.querySelectorAll('#messages > article.expiry-boundary').length === 0);
       state = await expiryState();
       assert.equal(state.marks, 0, 'with expiry off no message is marked');
-      assert.deepEqual(state.tops, topsExpired, `the boundary label is out of flow: removing it moves no message (expired ${JSON.stringify(boxesExpired)}, then ${JSON.stringify(state.boxes)})`);
+      assert.deepEqual(state.tops, withLabel.tops, `the boundary label is out of flow: removing it moves no message (with the label ${JSON.stringify(withLabel.boxes)}, then ${JSON.stringify(state.boxes)})`);
       await setExpiry(21600);
       await expiryPage.waitForFunction(() => document.querySelectorAll('#messages > article.chat-msg-expired').length === 3 && document.querySelectorAll('#messages > article.expiry-boundary').length === 1);
-      assert.deepEqual((await expiryState()).tops, topsExpired, 'adding the boundary label moves no message');
+      const labelBack = await expiryState();
+      assert.deepEqual(labelBack.tops, state.tops, `adding the boundary label moves no message (without it ${JSON.stringify(state.boxes)}, then ${JSON.stringify(labelBack.boxes)})`);
       assert.equal(await expiryPage.evaluate(async () => (await (await fetch('/api/retention')).json()).messages_considered_expired_after_seconds), 21600, 'the setting is back at its default');
       await expiryContext.close();
     }
