@@ -2220,6 +2220,15 @@ connection with a 30-second limit; when the limit is reached it reads
 for server-managed agents, ordered by ID. The server reads these rows from its
 already-open store; the CLI never opens the database while the server holds
 its startup lock. No keys or environment variables are returned.
+`GET /api/doctor/closed-rooms` uses the same doctor-key and same-host guard as
+`GET /api/doctor`. It returns
+`{rooms:[{id,project_id,closed_at}]}`, every room whose lifecycle is `closed`
+ordered by ID, optionally narrowed to one project with `?project=<id>`. The
+server reads the rows from its already-open store, so `aimebu prune-branches`
+learns the closed rooms without ever opening the database file: a second
+process opening the SQLite file while the server runs took a live server down
+once. A wrong or missing key answers the same `403` the other doctor routes
+answer. No keys or environment variables are returned.
 `GET /api/doctor/self-test` alone returns launcher `args` and `env_refs` (variable names, never values).
 It uses the same doctor-key and same-host guard as `GET /api/doctor`: it rejects forwarded requests and requests without the
 current doctor key with HTTP 403. It returns

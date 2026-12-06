@@ -274,6 +274,15 @@ skip the prompt. `aimebu prune -a` also clears all server and supervisor data.
 Both modes require the server and supervisor to be stopped, and both preserve
 `switcher/` and `usages/` under `AIMEBU_CONFIG_DIR`. See
 [pruning](prune.md) for the exact paths and retention effects. The server also cleans up after itself, safely (old attachment files after 90 days by default, orphaned uploads, a bloated database; never a message, a room or a worktree) and shows disk usage in Health: see [cleanup](cleanup.md).
+`aimebu prune-branches` removes the worktrees of closed rooms that have no
+uncommitted changes, and their branches (`aimebu/room_*`) when every commit is on
+master by SHA or `git patch-id` (pins are cherry-picked). It never touches a
+branch checked out in a worktree that stays. `--held` also prunes `held/*`
+branches under the same rule. It is a dry run unless `--apply` is given, and it
+asks the running server for the closed rooms through `GET
+/api/doctor/closed-rooms` (same-host doctor key, answered from the server's own
+store; the command never opens the server database). See
+[prune-branches](prune-branches.md).
 
 
 ## Message expiry, prompts, the variant gate and telemetry

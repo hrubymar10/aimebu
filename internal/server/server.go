@@ -463,6 +463,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/machine", s.machineSocket)
 	mux.HandleFunc("GET /api/doctor", s.doctorLive)
 	mux.HandleFunc("GET /api/doctor/sessions", s.doctorSessions)
+	mux.HandleFunc("GET /api/doctor/closed-rooms", s.doctorClosedRooms)
 	mux.HandleFunc("GET /api/doctor/self-test", s.doctorSelfTest)
 	mux.HandleFunc("GET /api/backup/database", s.backupDatabase)
 	mux.HandleFunc("POST /api/local-supervisor/restart", s.restartLocalSupervisorDoctor)

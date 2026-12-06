@@ -39,3 +39,37 @@ func ReadDoctorSessions(ctx context.Context, db *sql.DB) ([]protocol.DoctorSessi
 	}
 	return out, rows.Err()
 }
+
+// ReadDoctorClosedRooms supplies GET /api/doctor/closed-rooms: the identity of
+// every room whose lifecycle is closed, optionally narrowed to one project. The
+// server is the database's owner and answers from its already-open store, so a
+// CLI that asks this route never opens the database file itself. A closed room
+// always has closed_at set, but the COALESCE keeps the scan honest.
+func ReadDoctorClosedRooms(ctx context.Context, db *sql.DB, project string) ([]protocol.DoctorClosedRoom, error) {
+	query := `SELECT id,project_id,COALESCE(closed_at,'') FROM room WHERE lifecycle='closed'`
+	args := []any{}
+	if project != "" {
+		query += ` AND project_id=?`
+		args = append(args, project)
+	}
+	query += ` ORDER BY id`
+	var rows *sql.Rows
+	err := sqliteutil.Retry(func() error {
+		var queryErr error
+		rows, queryErr = db.QueryContext(ctx, query, args...)
+		return queryErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []protocol.DoctorClosedRoom{}
+	for rows.Next() {
+		var room protocol.DoctorClosedRoom
+		if err := rows.Scan(&room.ID, &room.ProjectID, &room.ClosedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, room)
+	}
+	return out, rows.Err()
+}

@@ -141,6 +141,8 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 		return 0
 	case "prune":
 		return pruneCommand(ctx, args[1:], os.Stdin, stdout, stderr)
+	case "prune-branches":
+		return pruneBranchesCommand(ctx, args[1:], os.Stdin, stdout, stderr)
 	case "backup":
 		return backupCommand(ctx, args[1:], stdout, stderr)
 	case "restore":

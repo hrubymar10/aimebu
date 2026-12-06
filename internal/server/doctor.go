@@ -240,6 +240,27 @@ func (s *Server) doctorSessions(w http.ResponseWriter, r *http.Request) {
 	}{Sessions: sessions})
 }
 
+// doctorClosedRooms answers GET /api/doctor/closed-rooms (same-host doctor key):
+// the identity of every room whose lifecycle is closed, optionally narrowed to
+// one project with ?project=<id>. `aimebu prune-branches` reads this route
+// instead of the server database, because a second process opening the SQLite
+// file while the server runs took the server down once; the read stays inside
+// the server's own store here.
+func (s *Server) doctorClosedRooms(w http.ResponseWriter, r *http.Request) {
+	if !s.doctorAuthorized(r) {
+		apiError(w, 403, "forbidden", "a same-host request with the doctor key is required")
+		return
+	}
+	rooms, err := store.ReadDoctorClosedRooms(r.Context(), s.Store.DoctorReadDB(), r.URL.Query().Get("project"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, struct {
+		Rooms []protocol.DoctorClosedRoom `json:"rooms"`
+	}{Rooms: rooms})
+}
+
 // selfTestNameUnsafe is what a target name may not hold: it names a scratch directory.
 var selfTestNameUnsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 

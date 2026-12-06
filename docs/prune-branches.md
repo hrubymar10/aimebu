@@ -1,0 +1,63 @@
+# prune-branches
+
+`aimebu prune-branches` removes the worktrees and branches of closed rooms. A person or the project lead runs it; it is a dry
+run unless `--apply` is given.
+
+## Usage
+
+```sh
+aimebu prune-branches [--repo <path>] [--apply] [--held]
+```
+
+- `--repo` is the project checkout. Without it the command uses the main checkout of the repository it runs in (the parent of
+  `git rev-parse --git-common-dir`), so running it from inside a room worktree still finds `<repo>/.aimebu/worktrees`.
+- `--apply` deletes what the dry run lists.
+- `--held` also considers `held/*` branches.
+
+Which rooms are closed comes from the running server through
+`GET /api/doctor/closed-rooms` (see [api](api.md)), authenticated with the
+doctor key in `<config root>/server/doctor.key` and answered from the server's
+own store, the root `AIMEBU_CONFIG_DIR` resolves to (the same root as
+`aimebu prune`); `--repo` only selects the git repository. The command never
+opens the server database: a second process opening the SQLite file while the
+server runs can take the server down. With no server reachable, no doctor key,
+or a server too old to answer the route, nothing is pruned: the command says so
+on stderr and exits non-zero.
+
+## What it removes
+
+- **Worktrees** under `<repo>/.aimebu/worktrees/<room id>` of closed rooms, with `git worktree remove` and no `--force`. A
+  worktree with uncommitted changes is listed as `Skip dirty worktree`; a directory that is not a git worktree of its own is
+  listed as `Skip non-worktree directory`. Neither is touched.
+- **Room branches** `aimebu/<room id>` of closed rooms, when every commit that is not on master by SHA has the same
+  `git patch-id` as a commit on master (pins are cherry-picked, so the SHAs differ). The patch-ids of master are computed once per
+  run, and only when a branch needs them.
+- **`held/*` branches**, only with `--held`, under the same patch-id rule.
+
+The room id keeps its `room_` prefix: the branch is `aimebu/room_<ulid>`, the directory `room_<ulid>`.
+
+## What it never removes
+
+`master`, tags, `int/*`, the main checkout, any branch with a commit that is not on master, and any branch checked out in a
+worktree that is not itself being removed in the same run. The checked-out set is read from `git worktree list --porcelain`
+(which prints `branch refs/heads/<name>`), covers the main checkout, and a failure to read it stops the run. A branch checked
+out in a dirty or unlisted worktree is therefore skipped, and the next run takes it once that worktree is gone.
+
+## Deleting a branch
+
+`git branch -d` first. It refuses a cherry-picked pin (not merged into HEAD), and the command never falls back to `-D`.
+Instead it re-reads the checked-out set and runs `git update-ref -d refs/heads/<name> <tip>` with the tip the report judged:
+a branch that moved since the report is left alone.
+
+## Output
+
+```text
+Dry-run report:
+Prune worktree: /repo/.aimebu/worktrees/room_01M9...
+Skip dirty worktree: /repo/.aimebu/worktrees/room_01M9...
+Skip non-worktree directory: /repo/.aimebu/worktrees/room_01M9...
+Prune branch: aimebu/room_01M9...
+Skip branch (checked out, or commits not all on master): aimebu/room_01M9...
+```
+
+With `--apply` each action prints `Removed worktree:` or `Deleted branch:`, and a failure prints to stderr and the run goes on.

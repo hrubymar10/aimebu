@@ -28,6 +28,15 @@ type DoctorCheck struct {
 	Scope       string `json:"scope,omitempty"`
 }
 
+// DoctorClosedRoom is one row of GET /api/doctor/closed-rooms: the identity of
+// a room whose lifecycle is closed, which `aimebu prune-branches` reads
+// instead of the server database.
+type DoctorClosedRoom struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	ClosedAt  string `json:"closed_at"`
+}
+
 type DoctorSession struct {
 	ID              string `json:"id"`
 	Desired         string `json:"desired"`
