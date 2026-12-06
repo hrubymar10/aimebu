@@ -24,6 +24,7 @@ type statusWriter struct {
 	ctx           context.Context
 	telemetry     *Telemetry
 	errorReported bool
+	restartNotice bool
 }
 
 // RequestContext lets the server distinguish a client disconnect from a
@@ -43,6 +44,12 @@ func (w *statusWriter) CaptureHTTPError(err error) {
 	w.telemetry.CaptureError(w.ctx, err)
 	w.errorReported = true
 }
+
+// MarkRestartNotice lets a handler mark its 503 as the restart-or-maintenance
+// answer the agent's toolbox already turns into its restart notice
+// (internal/agenttools): the answer is the system working, so the middleware
+// keeps the generic report to itself. A 503 that is not marked stays reported.
+func (w *statusWriter) MarkRestartNotice() { w.restartNotice = true }
 
 func (w *statusWriter) WriteHeader(code int) {
 	if w.status == 0 {
@@ -83,7 +90,8 @@ func tracedPath(path string) bool {
 	return strings.HasPrefix(path, "/api/") || path == "/" || path == "/index.html" || path == "/setup"
 }
 
-// Middleware wraps h: a panic is reported (and then re-raised, so net/http answers it as it always did), a 5xx answer is reported, and
+// Middleware wraps h: a panic is reported (and then re-raised, so net/http answers it as it always did), a 5xx answer is reported (a 503 a handler
+// marked as the restart-or-maintenance answer is not: the agent's toolbox already turns it into its restart notice, see MarkRestartNotice), and
 // each API request and page is a trace span ("http.server") carrying the method, the route pattern and the status; never the path, the query, a header or
 // a body. A static file of the app is not traced (see tracedPath), nor is a long-lived request (an event stream, a WebSocket upgrade): its span would last
 // as long as the connection.
@@ -137,7 +145,7 @@ func Middleware(h http.Handler) http.Handler {
 				t.CapturePanic(ctx, value)
 				panic(value)
 			}
-			if status >= 500 && !writer.errorReported {
+			if status >= 500 && !writer.errorReported && !(status == http.StatusServiceUnavailable && writer.restartNotice) {
 				scope := scopeFor(ctx)
 				scope.SetTag("http.route", route)
 				scope.SetTag("http.status_code", fmt.Sprint(status))

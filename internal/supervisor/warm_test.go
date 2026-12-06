@@ -2530,3 +2530,26 @@ func TestWarmNotKeptDuringServerOutageIsOnlyLogged(t *testing.T) {
 		t.Fatal("a process the server could not confirm was kept")
 	}
 }
+
+// A refused Codex login is the person's account state, not a defect: the class is only logged, and the agent card's cold reason shows it where
+// the person sees the agent. (A login a usage poll reports as rejected raises the usage page's login_rejected episode separately.) Nothing goes
+// to Sentry.
+func TestWarmCredentialsRefusalIsOnlyLogged(t *testing.T) {
+	transport := &warmWarningTransport{}
+	reporter, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test"}, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reporter.Close)
+	var logged []error
+	c := &Client{OnError: func(err error) { logged = append(logged, err) }}
+	spec := adapter.TurnSpec{Agent: adapter.AgentSpec{ID: "first-agent", Tool: "codex"}}
+	refusal := fmt.Errorf("%w: Codex warm needs token-only credentials", adapter.ErrNoWarm)
+	c.reportWarmRefusal(spec, credentials{}, "warm unavailable", refusal)
+	if len(transport.events) != 0 {
+		t.Fatalf("the account-state refusal reached Sentry: %+v", transport.events)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0].Error(), "the turn runs cold") {
+		t.Fatalf("local log lost the refusal: %v", logged)
+	}
+}

@@ -13,6 +13,7 @@ import (
 func (s *Server) SetLocalSupervisorID(id string) {
 	s.localSupervisorIDMu.Lock()
 	s.LocalSupervisorID = id
+	s.localSupervisorConfiguredAt.Store(time.Now().Unix())
 	s.localSupervisorIDMu.Unlock()
 }
 
@@ -100,6 +101,9 @@ func (s *Server) forceLocalSupervisorRestart(ctx context.Context) error {
 		s.localRestartTurns[id] = time.Now().Add(10 * time.Minute)
 	}
 	s.localRestartMu.Unlock()
+	// The deliberate restart is the start of its own missing-connection window: a long-lived connection registered long ago must not make
+	// the restart's 503s read as an outage.
+	s.localSupervisorRestartAt.Store(time.Now().Unix())
 	wasPending := s.localSupervisorPending.Swap(true)
 	if err := s.LocalSupervisorRestart(); err != nil {
 		s.localSupervisorPending.Store(wasPending)

@@ -651,12 +651,17 @@ func (c *Client) reportWarmRefusal(spec adapter.TurnSpec, cred credentials, acti
 	}
 	if errors.Is(err, adapter.ErrNoWarm) {
 		class := warmRefusalClass(err)
-		tool := spec.Agent.Tool
-		if tool != "claude" && tool != "codex" {
-			tool = "other"
+		if class != "credentials" {
+			tool := spec.Agent.Tool
+			if tool != "claude" && tool != "codex" {
+				tool = "other"
+			}
+			telemetry.CaptureWarning(context.Background(), "warm-refusal:"+tool+":"+class,
+				fmt.Errorf("%s warm refused: %s", tool, class))
 		}
-		telemetry.CaptureWarning(context.Background(), "warm-refusal:"+tool+":"+class,
-			fmt.Errorf("%s warm refused: %s", tool, class))
+		// The credentials class is the person's account state (a login the warm process cannot keep), not a defect: the agent card's cold
+		// reason already shows it and a login the provider really refused raises the usage page's login_rejected episode, so only the local
+		// log carries it here.
 	}
 	key := strings.Join([]string{action, err.Error(), cred.stamp, spec.Agent.Model, spec.Agent.LauncherID}, "\x00")
 	c.mu.Lock()

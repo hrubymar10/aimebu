@@ -137,7 +137,7 @@ func (s *Server) agentAttachmentFromPath(w http.ResponseWriter, r *http.Request)
 	a, err := s.machineAttachmentPut(r.Context(), machineID, caller.ID, turnID, r.PathValue("room"), input.Path)
 	switch {
 	case errors.Is(err, ErrMachineUnavailable):
-		apiError(w, 503, "machine_unavailable", "the agent's machine is not connected")
+		s.machineUnavailable(w, machineID, err, "the agent's machine is not connected")
 	case errors.Is(err, errAttachmentPutUnsupported):
 		apiError(w, 409, "attachment_put_unsupported", err.Error())
 	case err != nil:
@@ -332,7 +332,7 @@ func (s *Server) agentAttachmentSave(w http.ResponseWriter, r *http.Request) {
 	saved, err := s.machineAttachmentSave(r.Context(), machineID, caller.ID, turnID, a.ID)
 	switch {
 	case errors.Is(err, ErrMachineUnavailable):
-		apiError(w, http.StatusServiceUnavailable, "machine_unavailable", "the agent's machine is not connected")
+		s.machineUnavailable(w, machineID, err, "the agent's machine is not connected")
 	case errors.Is(err, errAttachmentSaveUnsupported):
 		apiError(w, http.StatusConflict, "attachment_save_unsupported", err.Error())
 	case err != nil:

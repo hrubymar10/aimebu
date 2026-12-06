@@ -141,10 +141,18 @@ type Server struct {
 	localSupervisorLoggedBuild       atomic.Value // the build of the last local supervisor connection that was logged
 	localSupervisorUpgradeRequired   atomic.Bool
 	localSupervisorCanInterrupt      atomic.Bool
-	localRestartMu                   sync.Mutex
-	localRestartTurns                map[string]time.Time
-	telemetryTransport               sentry.Transport // tests replace the network transport; nil is the real one
-	CleanupClock                     func() time.Time // tests set the clock of the daily cleanup; nil is time.Now
+	// localSupervisorLastSeen is when a local supervisor connection was last present (machineSocket: registered, or the moment its connection
+	// ended), and localSupervisorConfiguredAt when SetLocalSupervisorID named the managed supervisor (the server's start): the ends of the
+	// bounded restart window localSupervisorRestartWindowOpen judges. A deliberate restart (forceLocalSupervisorRestart) also records its
+	// time in localSupervisorRestartAt, so a long-lived connection replaced after an hour starts its own window at the restart, not at the
+	// stale registration. A pending-restart flag is deliberately not an input: a replacement that never connects would leave it set for good.
+	localSupervisorLastSeen     atomic.Int64
+	localSupervisorConfiguredAt atomic.Int64
+	localSupervisorRestartAt    atomic.Int64
+	localRestartMu              sync.Mutex
+	localRestartTurns           map[string]time.Time
+	telemetryTransport          sentry.Transport // tests replace the network transport; nil is the real one
+	CleanupClock                func() time.Time // tests set the clock of the daily cleanup; nil is time.Now
 	// claudeModelsFetch gets the Anthropic SDK source Claude's model list is read from; tests replace it. nil is the real fetch.
 	claudeModelsFetch func(ctx context.Context, etag string) (body []byte, newETag string, notModified bool, err error)
 	claudeModels      claudeModelCache
@@ -717,6 +725,7 @@ func (s *Server) maintenanceMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		if s.maintenance.Load() {
+			markRestartNotice(w)
 			w.Header().Set("Retry-After", "5")
 			apiError(w, 503, "maintenance", "import in progress; retry this write")
 			return
@@ -724,6 +733,7 @@ func (s *Server) maintenanceMiddleware(next http.Handler) http.Handler {
 		s.maintenanceMu.RLock()
 		defer s.maintenanceMu.RUnlock()
 		if s.maintenance.Load() {
+			markRestartNotice(w)
 			w.Header().Set("Retry-After", "5")
 			apiError(w, 503, "maintenance", "import in progress; retry this write")
 			return

@@ -53,9 +53,12 @@ telemetry. Child processes started by tests need local endpoint fixtures because
 
 **Server (Go)**
 
-- Panics and 5xx answers in the HTTP handlers (each linked to its request's trace): the underlying error and its wrapped causes for a handled internal failure (the scrubbed error chain is also written to the server log), or a generic status report when no error is available. A handler error caused by a cancelled client request answers 499, is logged at debug level, and is not reported; a cancellation while the client request is still active remains a 500 and is reported. Reports include the stack (function names, file paths with your home directory
+- Panics and 5xx answers in the HTTP handlers (each linked to its request's trace): the underlying error and its wrapped causes for a handled internal failure (the scrubbed error chain is also written to the server log), or a generic status report when no error is available. A handler error caused by a cancelled client request answers 499, is logged at debug level, and is not reported; a cancellation while the client request is still active remains a 500 and is reported. A 503 the server answers while it is in maintenance, and the one an agent tool gets while the local supervisor's connection is missing inside a bounded restart or start-up window, are not reported: the agent's toolbox already turns them into its restart notice, so the answer is marked for the middleware (`MarkRestartNotice`) and only a 503 nobody marked is reported — an outage that outlasts the window (a supervisor gone for good) is reported again. Reports include the stack (function names, file paths with your home directory
   shown as `~`), the request **method and route pattern** (for example `GET /api/projects/{id}`), the status code. A panic is reported
-  and then raised again, so the process behaves exactly as it would without telemetry.
+  and then raised again, so the process behaves exactly as it would without telemetry. The window is judged only by timestamps — the latest
+  of the last time a local supervisor connection was registered or ended, a deliberate restart, and, before the first connection, the
+  server's start — never by a pending-restart flag, so an outage past the ten minutes is reported again even when a replacement never
+  connected, and a stale restart does not write off a newer gap (its own timestamps are the newer ones).
 - Panics at the entry points of the subcommands (server, supervisor, CLI).
 - Panics in the long-lived background goroutines (the dispatcher, the supervisor's connection loops and warm/keep-alive/launcher workers, the
   credential refreshers, the quota runner, the machine and event-stream writers): reported as `fatal` and then raised again, so the process
@@ -63,7 +66,13 @@ telemetry. Child processes started by tests need local endpoint fixtures because
   life (and the work it puts off to one, an import job, a usage refresh, a machine report) runs under this; the spawn sites that predate it
   were moved onto it when the crash file below was added.
 - A classified warm-process refusal and an unrecognized Docker Codex host
-  config key are warnings. `CaptureWarning` and `CaptureOnce` send each stable
+  config key are warnings, except the `credentials` class: a login the warm
+  process cannot keep is the person's account state, not a defect, so it is
+  only logged, and the agent card's cold reason shows it to the person.
+  Separately, a login a usage poll reports as rejected (`auth_missing` or
+  `scope_missing`) raises the usage page's `login_rejected` episode —
+  docs/usages.md describes it.
+  `CaptureWarning` and `CaptureOnce` send each stable
   reason key once a day (per process) with a key-only fingerprint; values, paths, and
   agent IDs are excluded from the event and fingerprint.
 - **Fatal errors, through the crash file.** A Go runtime throw (`fatal error: fault` after a SIGSEGV or SIGBUS in

@@ -345,6 +345,37 @@ func TestMiddleware5xxAndTransaction(t *testing.T) {
 	}
 }
 
+// A 503 a handler marked as the restart-or-maintenance answer is the agent's toolbox restart notice working (internal/agenttools turns every 503
+// into it), not a defect: the middleware keeps the generic report to itself. A 503 nobody marked is still reported.
+func TestMarkedRestartNotice503IsNotReported(t *testing.T) {
+	_, transport := startTest(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/agent/commands", func(w http.ResponseWriter, _ *http.Request) {
+		w.(interface{ MarkRestartNotice() }).MarkRestartNotice()
+		http.Error(w, "machine unavailable", 503)
+	})
+	mux.HandleFunc("POST /api/agent/other", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "machine unavailable", 503)
+	})
+	handler := Middleware(mux)
+	for _, path := range []string{"/api/agent/commands", "/api/agent/other"} {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", path, nil))
+	}
+	Current().Flush(time.Second)
+	var marked, genuine int
+	for _, event := range transport.sent() {
+		if strings.HasPrefix(event.Message, "HTTP 503 POST /api/agent/commands") {
+			marked++
+		}
+		if strings.HasPrefix(event.Message, "HTTP 503 POST /api/agent/other") {
+			genuine++
+		}
+	}
+	if marked != 0 || genuine != 1 {
+		t.Fatalf("marked restart-notice reports=%d, genuine 503 reports=%d", marked, genuine)
+	}
+}
+
 func TestHandlerErrorReplacesGeneric5xxReport(t *testing.T) {
 	_, transport := startTest(t)
 	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -1437,7 +1437,7 @@ func (s *Server) ensureSpawnDelivery(w http.ResponseWriter, r *http.Request, car
 	}
 	if err != nil {
 		if errors.Is(err, ErrMachineUnavailable) {
-			apiError(w, 503, "machine_unavailable", "agent created but supervisor is disconnected; retry with the same key after it reconnects")
+			s.machineUnavailable(w, pending.MachineID, err, "agent created but supervisor is disconnected; retry with the same key after it reconnects")
 		} else {
 			fail(w, fmt.Errorf("find spawn machine: %w", err))
 		}
@@ -1445,7 +1445,7 @@ func (s *Server) ensureSpawnDelivery(w http.ResponseWriter, r *http.Request, car
 	}
 	if err := s.sendPendingSpawn(r.Context(), machine, pending); err != nil {
 		if errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) {
-			apiError(w, 503, "machine_unavailable", "agent created but spawn delivery could not reach the supervisor; retry with the same key after it reconnects")
+			s.machineUnavailable(w, pending.MachineID, err, "agent created but spawn delivery could not reach the supervisor; retry with the same key after it reconnects")
 		} else {
 			fail(w, fmt.Errorf("deliver spawn to supervisor: %w", err))
 		}

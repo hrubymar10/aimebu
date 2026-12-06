@@ -711,7 +711,9 @@ the app-server schema test rejects newly added, unclassified keys while
 allowing older installed Codex versions to omit keys. MCP servers and
 plugins are disabled or reset when safe; settings that cannot be overridden
 force a cold turn with a reason naming the key. Each classified warm refusal
-is reported once per tool and reason class as a warning. The
+is reported once per tool and reason class as a warning, except the
+`credentials` class: a login the warm process cannot keep is the person's
+account state, so it is only logged. The
 latest classified warm refusal appears in the agent card's cold tooltip.
 The generated private config bytes (or Docker host config bytes) are part of the warm
 fingerprint, so a change retires the old process before reuse. A token-only auth callback can receive a newer access token only

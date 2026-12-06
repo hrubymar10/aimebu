@@ -89,7 +89,7 @@ func (s *Server) agentToolCommandRun(w http.ResponseWriter, r *http.Request) {
 	}
 	conn, err := s.machineForDispatch(agent.MachineID)
 	if err != nil {
-		apiError(w, 503, "machine_unavailable", err.Error())
+		s.machineUnavailable(w, agent.MachineID, err, err.Error())
 		return
 	}
 	job := store.CommandJob{AgentID: caller.ID, Generation: agent.Generation, MachineID: agent.MachineID, JournalID: conn.journalID,

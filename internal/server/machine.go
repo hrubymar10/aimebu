@@ -487,6 +487,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	if localSupervisor {
 		s.localSupervisorPending.Store(!active)
+		s.markLocalSupervisorSeen()
 	}
 	if !c.supportsWarm {
 		s.applyWarmCount(c, 0, 0, false)
@@ -494,6 +495,11 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	// A newly connected machine can take its agents queued notes.
 	s.wakeDispatch()
 	defer func() {
+		// The connection was present until now: a long-lived connection's disconnect is the start of its own missing-connection window, so
+		// the 503s of the gap before a replacement connects are the restart notice, not an outage (F005's same reasoning).
+		if localSupervisor {
+			s.markLocalSupervisorSeen()
+		}
 		c.stop()
 		c.workers.Wait()
 		// The instance was seen until its connection ended: record that, so a write-off's quiet check counts a recent disconnect (F005).
@@ -1385,4 +1391,58 @@ func (s *Server) machineForDispatch(id string) (*machineConn, error) {
 		return nil, ErrMachineUnavailable
 	}
 	return c, nil
+}
+
+// markRestartNotice marks the answer as the restart-or-maintenance 503 the agent's toolbox turns into its restart notice (internal/agenttools), so the
+// telemetry middleware keeps the generic report to itself.
+func markRestartNotice(w http.ResponseWriter) {
+	if marked, ok := w.(interface{ MarkRestartNotice() }); ok {
+		marked.MarkRestartNotice()
+	}
+}
+
+// localSupervisorRestartWindow is how long a missing local supervisor connection is read as the restart or start-up window rather than an outage:
+// the supervisor starts after the listener and reconnects across a server restart in seconds, so a window many times that covers the restarts,
+// while a supervisor that has been gone longer is genuinely unavailable and its 503s are reported again.
+const localSupervisorRestartWindow = 10 * time.Minute
+
+// localSupervisorRestartWindowOpen says the local supervisor's connection is missing inside a bounded window, judged only by timestamps: the
+// latest of when a connection was registered or ended (the supervisor reconnects across a server restart, and a long-lived connection's
+// disconnect is itself the start of the gap), when a deliberate restart was asked for (forceLocalSupervisorRestart, which can replace a
+// long-lived connection whose registration is long past), and — before the first connection — when the server was configured for the
+// supervisor (it starts after the listener). The latest wins: an old restart must not close a new gap's window (the gap's own timestamps
+// are newer), and a newer registration must not widen an expired restart. A pending flag is never enough on its own: a replacement that
+// never connects leaves it set, and past the window the supervisor is genuinely gone and its 503s are reported again.
+func (s *Server) localSupervisorRestartWindowOpen() bool {
+	latest := int64(0)
+	if seen := s.localSupervisorLastSeen.Load(); seen > latest {
+		latest = seen
+	}
+	if restarted := s.localSupervisorRestartAt.Load(); restarted > latest {
+		latest = restarted
+	}
+	if latest != 0 {
+		return time.Since(time.Unix(latest, 0)) < localSupervisorRestartWindow
+	}
+	if configured := s.localSupervisorConfiguredAt.Load(); configured != 0 {
+		return time.Since(time.Unix(configured, 0)) < localSupervisorRestartWindow
+	}
+	return false
+}
+
+// markLocalSupervisorSeen records when a local supervisor connection was last present (registered at machineSocket, or the moment its
+// connection ended), opening (or widening) the restart window.
+func (s *Server) markLocalSupervisorSeen() {
+	s.localSupervisorLastSeen.Store(time.Now().Unix())
+}
+
+// machineUnavailable answers the 503 a call gets because the machine that would serve it is not connected. When that machine is the local
+// supervisor and its missing connection is still inside the bounded restart or start-up window (localSupervisorRestartWindowOpen), the agent's
+// toolbox already turns the answer into its restart notice and retries it (internal/agenttools), so the answer is marked for the telemetry
+// middleware, which keeps the generic report to itself. A supervisor that has been gone longer, or any other machine, keeps its report.
+func (s *Server) machineUnavailable(w http.ResponseWriter, machineID string, err error, message string) {
+	if errors.Is(err, ErrMachineUnavailable) && machineID != "" && machineID == s.localSupervisorID() && s.localSupervisorRestartWindowOpen() {
+		markRestartNotice(w)
+	}
+	apiError(w, http.StatusServiceUnavailable, "machine_unavailable", message)
 }
