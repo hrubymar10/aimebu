@@ -6,5 +6,10 @@
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<key>com.apple.security.temporary-exception.files.absolute-path.read-only</key>
+	<array>
+		<string>/opt/homebrew/Caskroom/aimebu-app</string>
+		<string>/usr/local/Caskroom/aimebu-app</string>
+	</array>
 </dict>
 </plist>

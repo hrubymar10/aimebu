@@ -97,11 +97,15 @@ enum UpdateCheck {
         return best
     }
 
-    /// The release to offer: the highest one when it is newer than `current`, unless its tag was skipped (`honorSkip`).
+    /// The release to offer: stable after that major has a stable release,
+    /// otherwise including pre-releases, unless its tag was skipped (`honorSkip`).
     /// A skipped version hides only itself: the next higher release offers again. A `current` that is not a version (a
     /// development build says `dev`) never offers.
     static func offer(current: String, releases: [ReleaseInfo], skipped: Set<String>, honorSkip: Bool = true) -> ReleaseInfo? {
-        guard let running = SemVer(current), let best = latest(releases), best.version > running else { return nil }
+        guard let running = SemVer(current) else { return nil }
+        let hasStable = releases.contains { $0.version.major == running.major && $0.version.preRelease.isEmpty }
+        let candidates = releases.filter { $0.version.major == running.major && (!hasStable || $0.version.preRelease.isEmpty) }
+        guard let best = latest(candidates), best.version > running else { return nil }
         if honorSkip && skipped.contains(best.tag) { return nil }
         return best
     }

@@ -128,6 +128,7 @@ type Server struct {
 	DataRoot                         string       // the config root; falls back to ImportV1Root
 	Version                          string       // the build's version string, shown in the page header (GET /api/buildinfo)
 	updateStatus                     updateStatus // the latest update check's conclusion (StartUpdateCheck writes it)
+	updateInstallMethod              string       // tests can set the method returned with update status
 	localSupervisorIDMu              sync.RWMutex
 	LocalSupervisorID                string
 	LocalSupervisorEnvironment       string

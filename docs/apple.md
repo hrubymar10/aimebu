@@ -56,11 +56,15 @@ out** removes it. If the page cannot load, an overlay offers **Settings** and **
 ## Update check (aimebu-app-mac only)
 
 At launch aimebu-app-mac asks `GET https://api.github.com/repos/hrubymar10/aimebu/releases?per_page=30`, takes the highest `v2.*` tag by
-SemVer (pre-releases included: `-alpha.N < -beta.N < -rc.N < release`; drafts and other tags are ignored) and compares it with its own
+SemVer on its release channel (pre-releases until v2 has a stable release, then stable releases;
+`-alpha.N < -beta.N < -rc.N < release`; drafts and other tags are ignored) and compares it with its own
 version, the Info.plist key `AimebuVersion` (`dev` for a plain Xcode build, which never offers). A newer release opens an alert with
 **Open release page** (the release's `html_url`, in the default browser), **Later**, and **Skip this version** (remembered per version:
 it hides that tag only, the next higher one offers again). **Settings → Updates** switches the launch check off; the menu item **Check for
 Updates…** always checks, ignores the skip list and reports "up to date" or a failure. There is no auto-download and no update framework.
+When `/opt/homebrew/Caskroom/aimebu-app` or `/usr/local/Caskroom/aimebu-app` exists, aimebu-app-mac instead says **Installed with Homebrew**
+and offers **Copy command** for `brew upgrade --cask aimebu-app`. Its sandbox entitlement allows read-only access to exactly those two
+cask paths; the app does not run the command.
 The pure decision is `xcode/Shared/UpdateCheck.swift` (tests: `xcode/aimebuTests/UpdateCheckTests.swift`); the alert and the request
 are `xcode/aimebu/Native/UpdateChecker.swift`. aimebu-app-ios has no update check.
 

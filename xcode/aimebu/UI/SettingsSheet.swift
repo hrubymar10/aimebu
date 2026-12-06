@@ -22,7 +22,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Updates")
                 } footer: {
-                    Text("Asks GitHub for the list of aimebu releases and offers the release page when a newer one exists. Nothing is downloaded or installed, and nothing about you or your server is sent.")
+                    Text("Asks GitHub for the list of aimebu releases and offers a Homebrew command for a cask install or the release page otherwise. Nothing is downloaded or installed, and nothing about you or your server is sent.")
                 }
                 if reports.isAvailable {
                     Section {

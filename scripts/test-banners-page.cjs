@@ -82,12 +82,15 @@ async function main() {
       out.skipped = [bar.hidden, bar.title, window.__acks.slice()];
       window.__status = { checked: true, state: 'unbuilt', version: 'v2.2.0' };
       await window.__update.refresh(); out.unbuilt = bar.querySelector('.update-banner-text').innerHTML;
+      window.__status = { checked: true, state: 'available', version: 'v2.2.0', install_method: 'homebrew' };
+      await window.__update.refresh(); out.homebrew = bar.querySelector('.update-banner-text').innerHTML;
       return out;
     });
     assert.deepEqual(updated.shown, [false, '<strong>v2.1.0</strong> is available on this channel — run <code>aimebu update</code> on the server host.']);
     assert.deepEqual(updated.refused, [false, 'Could not save your answer: refused', ['remind']]);
     assert.deepEqual(updated.skipped, [true, '', ['remind', 'skip']]);
     assert.equal(updated.unbuilt, '<strong>v2.2.0</strong> is checked out but the built binary is older — delete the cached binary in the clone (<code>aimebu-&lt;os&gt;-&lt;arch&gt;</code>), run <code>aimebu version</code> once to rebuild it, then restart the server.');
+    assert.equal(updated.homebrew, '<strong>v2.2.0</strong> is available on this channel — run <code>brew upgrade aimebu</code> on the server host.');
 
     // The update bar is made on its first call and put first in the body: stale() keeps it up while a draft would be lost, with a reload icon
     // button; a later show() keeps what it says.

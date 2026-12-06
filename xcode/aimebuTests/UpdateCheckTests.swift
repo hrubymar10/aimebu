@@ -1,6 +1,17 @@
 import XCTest
 
 final class UpdateCheckTests: XCTestCase {
+    func testHomebrewCaskDetectionUsesOnlyInjectedRoots() {
+        let roots = ["/test/arm", "/test/intel"]
+        var checked: [String] = []
+        XCTAssertTrue(HomebrewCask.installed(roots: roots) { path in
+            checked.append(path)
+            return path == "/test/intel/Caskroom/aimebu-app"
+        })
+        XCTAssertEqual(checked, ["/test/arm/Caskroom/aimebu-app", "/test/intel/Caskroom/aimebu-app"])
+        XCTAssertFalse(HomebrewCask.installed(roots: roots) { _ in false })
+    }
+
     private func releaseJSON(_ entries: [(tag: String, draft: Bool)], host: String = "https://github.com/hrubymar10/aimebu/releases/tag/") -> Data {
         let items = entries.map { "{\"tag_name\":\"\($0.tag)\",\"html_url\":\"\(host)\($0.tag)\",\"draft\":\($0.draft),\"prerelease\":true}" }
         return Data("[\(items.joined(separator: ","))]".utf8)
@@ -38,6 +49,12 @@ final class UpdateCheckTests: XCTestCase {
         let offered = try XCTUnwrap(UpdateCheck.offer(current: "v2.0.0-alpha.21", json: json, skipped: []))
         XCTAssertEqual(offered.tag, "v2.0.0-beta.1")
         XCTAssertEqual(offered.pageURL.absoluteString, "https://github.com/hrubymar10/aimebu/releases/tag/v2.0.0-beta.1")
+    }
+
+    func testStableReleaseKeepsTheAppOnTheStableChannel() {
+        let json = releaseJSON([("v2.1.0-beta.2", false), ("v2.0.1", false), ("v2.0.2", true)])
+        XCTAssertEqual(UpdateCheck.offer(current: "v2.0.0", json: json, skipped: [])?.tag, "v2.0.1")
+        XCTAssertNil(UpdateCheck.offer(current: "v2.0.1", json: json, skipped: []))
     }
 
     func testNonV2TagsAndDraftsAreIgnored() throws {

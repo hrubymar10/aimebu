@@ -40,6 +40,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/switcher"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 	"github.com/hrubymar10/aimebu/v2/internal/tlsclient"
+	"github.com/hrubymar10/aimebu/v2/internal/updatecheck"
 	"github.com/hrubymar10/aimebu/v2/internal/usages"
 	"modernc.org/sqlite"
 )
@@ -126,7 +127,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	warnLegacyEnvironment(stderr)
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: aimebu <server|supervisor|agent-tools|switcher|prune|backup|restore|doctor|self-test|sessions|usages|fe|version|help>")
+		fmt.Fprintln(stderr, "usage: aimebu <server|supervisor|agent-tools|switcher|prune|backup|restore|doctor|self-test|sessions|usages|fe|update|version|help>")
 		return 2
 	}
 	if args[0] != "help" && args[0] != "-h" && args[0] != "--help" && args[0] != "version" {
@@ -171,6 +172,24 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 			return 2
 		}
 		fmt.Fprintln(stdout, resolveVersion())
+		return 0
+	case "update":
+		if !updatecheck.RunningHomebrew() || len(args) > 2 || len(args) == 2 && args[1] != "--check" {
+			fmt.Fprintln(stderr, "usage: aimebu update [--check] (Homebrew installs); clone installs use bin/aimebu update")
+			return 2
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		status, err := updatecheck.CheckHomebrew(requestCtx, http.DefaultClient, "", resolveVersion())
+		if err != nil {
+			fmt.Fprintf(stderr, "could not check for updates: %v\n", err)
+			return 1
+		}
+		if status.State == "available" {
+			fmt.Fprintf(stdout, "aimebu %s is available; run brew upgrade aimebu, then brew services restart aimebu.\n", status.Version)
+		} else {
+			fmt.Fprintln(stdout, "No Homebrew update is available.")
+		}
 		return 0
 	case "server":
 		if len(args) == 3 && args[1] == "stop" && args[2] == "--with-supervisor" {
@@ -323,6 +342,7 @@ Utilities:
   fe                                  Open the web UI in the browser (prints the address where there is no browser)
 
 Other:
+  update [--check]                    Show the Homebrew upgrade command when a release is available
   version                             Print version and VCS revision
   help                                Show this help
 

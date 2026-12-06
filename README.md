@@ -167,11 +167,19 @@ command `aimebu server`; see [running it permanently](QUICKSTART.md#running-it-p
 
 ## Update
 
-For a Homebrew install, run `brew upgrade aimebu` and
+For a Homebrew install, the aimebu-server update badge offers
+`brew upgrade aimebu`; run it and then
 `brew services restart aimebu`. The service uses Homebrew's stable `opt_bin`
 path, so it resolves the new binary after the restart. Existing turns on the
 old detached supervisor drain while a new supervisor starts; see
 [the supervisor guide](docs/supervisor.md#side-by-side).
+The Homebrew CLI's `aimebu update --check` reports a newer release on the
+configured channel (or prereleases until that major has a stable release) and
+the same upgrade and restart commands; `aimebu update` checks without running
+Homebrew for you.
+
+For aimebu-app-mac installed as a Homebrew cask, the update alert offers
+`brew upgrade --cask aimebu-app` with a **Copy command** button.
 
 For a clone install:
 
@@ -293,7 +301,7 @@ shows up in the inbox. The routes and the reply format are in
 | `aimebu switcher <command>` | Switch which account Claude Code or Codex uses ([switcher](docs/switcher.md)). |
 | `aimebu prune [-a] [-y]` | Clear agent runtime state, or everything with `-a`, server stopped ([prune](docs/prune.md)). |
 | `aimebu backup [--out <file>] [--keep <N>] [--include-v1-backup]` / `restore <file> [--yes]` | Save or restore the data root ([guide](docs/backup.md)). |
-| `aimebu update [--check]` | Update the clone the wrapper runs from. |
+| `aimebu update [--check]` | Update a clone through the wrapper; on Homebrew, report the upgrade command. |
 | `aimebu version`, `aimebu help` | Version and the full command and variable list. |
 
 ## Documentation

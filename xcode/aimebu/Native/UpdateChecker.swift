@@ -3,7 +3,7 @@ import AppKit
 import Foundation
 
 /// aimebu-app-mac's update check: asks GitHub for the releases list, and when a newer v2 release exists offers its page.
-/// No download and no install: the button opens the release page in the default browser. The decision is `UpdateCheck`.
+/// No download and no install: a cask install offers a command to copy; other installs offer the release page.
 @MainActor
 final class UpdateChecker {
     static let shared = UpdateChecker()
@@ -52,12 +52,24 @@ final class UpdateChecker {
     private func present(_ release: ReleaseInfo, current: String) async {
         let alert = NSAlert()
         alert.messageText = "aimebu \(release.tag) is available"
-        alert.informativeText = "You have \(current). The release page has the download; this app does not install updates itself."
-        alert.addButton(withTitle: "Open release page")
+        let cask = HomebrewCask.installed()
+        if cask {
+            alert.informativeText = "You have \(current). Installed with Homebrew. Run brew upgrade --cask aimebu-app to update."
+            alert.addButton(withTitle: "Copy command")
+        } else {
+            alert.informativeText = "You have \(current). The release page has the download; this app does not install updates itself."
+            alert.addButton(withTitle: "Open release page")
+        }
         alert.addButton(withTitle: "Later")
         alert.addButton(withTitle: "Skip this version")
         switch UpdateChoice(modalResponse: await AlertPresenter.present(alert).rawValue) {
-        case .openReleasePage: NSWorkspace.shared.open(release.pageURL)
+        case .openReleasePage:
+            if cask {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("brew upgrade --cask aimebu-app", forType: .string)
+            } else {
+                NSWorkspace.shared.open(release.pageURL)
+            }
         case .skipVersion: settings.skip(release.tag)
         case .later: break
         }

@@ -65,10 +65,10 @@ export function updateBannerText(status) {
     return [version, ' is checked out but the built binary is older — delete the cached binary in the clone (', ['code', 'aimebu-<os>-<arch>'], '), run ', ['code', 'aimebu version'], ' once to rebuild it, then restart the server.'];
   }
   if (status.state === 'installed') return [version, ' is installed on disk but this server still runs the old build — restart the server to pick it up.'];
-  return [version, ' is available on this channel — run ', ['code', 'aimebu update'], ' on the server host.'];
+  return [version, ' is available on this channel — run ', ['code', updateCommand(status)], ' on the server host.'];
 }
 
-export const UPDATE_COMMAND = 'aimebu update';
+export const updateCommand = status => status?.install_method === 'homebrew' ? 'brew upgrade aimebu' : 'aimebu update';
 
 // `getStatus` reads GET /api/update-status; `ack` posts skip or remind; `copy` puts text on the clipboard.
 export class UpdateBannerModel {
@@ -83,7 +83,7 @@ export class UpdateBannerModel {
   async refresh() {
     try {
       const answer = await this.getStatus();
-      this.status = answer && answer.checked ? { state: answer.state, version: answer.version } : null;
+      this.status = answer && answer.checked ? { state: answer.state, version: answer.version, install_method: answer.install_method } : null;
       this.ackRecord = answer?.ack || null;
     } catch { this.status = null; }
     return this.sync();
@@ -99,7 +99,7 @@ export class UpdateBannerModel {
     this.onChange();
     return wanted;
   }
-  copy() { return this.copyText(UPDATE_COMMAND); }
+  copy() { return this.copyText(updateCommand(this.status)); }
   // Remember the answer and close the bar only once the server took it; a refused or lost answer keeps the bar and says why in its tooltip.
   async answer(kind) {
     try { await this.acknowledge(kind); } catch (error) {

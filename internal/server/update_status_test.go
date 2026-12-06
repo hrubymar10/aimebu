@@ -18,8 +18,13 @@ func TestUpdateStatusAnswersAndRecordsAcks(t *testing.T) {
 
 	// Nothing has been checked yet: the answer says so and the acks are refused.
 	code, body := w.json(t, w.owner, "GET", "/api/update-status", nil)
-	if code != 200 || body["checked"] != false {
+	if code != 200 || body["checked"] != false || body["install_method"] != "other" {
 		t.Fatalf("unchecked status: code=%d body=%v", code, body)
+	}
+	w.f.srv.updateInstallMethod = "homebrew"
+	code, body = w.json(t, w.owner, "GET", "/api/update-status", nil)
+	if code != 200 || body["install_method"] != "homebrew" {
+		t.Fatalf("Homebrew status: code=%d body=%v", code, body)
 	}
 	if code := w.call(t, w.owner, "POST", "/api/update-status/skip", nil); code != 409 {
 		t.Fatalf("skip with no status: %d", code)

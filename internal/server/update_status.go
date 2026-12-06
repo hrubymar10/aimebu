@@ -47,11 +47,44 @@ func (u *updateStatus) store(status updatecheck.Status) {
 
 // StartUpdateCheck runs the periodic check for the life of ctx. The first check
 // comes 30 to 90 seconds after the call (the jitter keeps a farm of servers from
-// all knocking on the remote in the same second), then one every 6 hours. A clone the
+// all knocking on the remote in the same second), then one every 6 hours. A Homebrew
+// formula checks its release channel; a clone checks its wrapper channel. A clone the
 // wrapper did not make (a bare `go install` binary) has nothing to check, and
 // AIMEBU_UPDATE_CHECK=0 turns the whole loop off.
 func (s *Server) StartUpdateCheck(ctx context.Context) {
 	if os.Getenv("AIMEBU_UPDATE_CHECK") == "0" {
+		return
+	}
+	if updatecheck.RunningHomebrew() {
+		runningVersion := s.Version
+		go func() {
+			defer telemetry.Recover(ctx)
+			delay := updateCheckDelay + time.Duration(rand.Float64()*float64(time.Minute))
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			check := func() {
+				requestCtx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+				defer cancel()
+				status, err := updatecheck.CheckHomebrew(requestCtx, http.DefaultClient, "", runningVersion)
+				if err == nil {
+					s.recordUpdateStatus(ctx, status)
+				}
+			}
+			check()
+			ticker := time.NewTicker(updateCheckInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					check()
+				}
+			}
+		}()
 		return
 	}
 	layout, ok := updatecheck.LayoutFromExecutable()
@@ -143,7 +176,14 @@ func (s *Server) updateStatusHandler(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	response := map[string]any{"checked": set}
+	installMethod := s.updateInstallMethod
+	if installMethod == "" {
+		installMethod = "other"
+	}
+	if s.updateInstallMethod == "" && updatecheck.RunningHomebrew() {
+		installMethod = "homebrew"
+	}
+	response := map[string]any{"checked": set, "install_method": installMethod}
 	if set {
 		response["state"] = status.State
 		response["version"] = status.Version
