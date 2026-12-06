@@ -44,11 +44,13 @@ func (f dmFixture) leadTurn(t *testing.T, lead Agent, people ...string) Turn {
 	return turn
 }
 
+// dm sends with force: the fixture's agents share rooms, and these tests are about the other rules; the shared-room refusal is tested in
+// agent_dm_shared_room_test.go.
 func (f dmFixture) dm(t *testing.T, from, to Agent, body string) (AgentDMResult, error) {
 	t.Helper()
 	var result AgentDMResult
 	err := f.s.Tx(context.Background(), func(tx *Tx) (err error) {
-		result, err = tx.DMAgentAsTool(from.ID, to.ID, body)
+		result, err = tx.DMAgentAsTool(from.ID, to.ID, body, true)
 		return err
 	})
 	return result, err
@@ -250,7 +252,7 @@ func TestDMAgentResolvesSlugAtProject(t *testing.T) {
 	resolve := func(target string) (AgentDMResult, error) {
 		var result AgentDMResult
 		err := f.s.Tx(context.Background(), func(tx *Tx) (err error) {
-			result, err = tx.DMAgentAsTool(f.lead1.ID, target, "hello")
+			result, err = tx.DMAgentAsTool(f.lead1.ID, target, "hello", true)
 			return err
 		})
 		return result, err

@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/goccy/go-json"
@@ -165,7 +167,14 @@ func TestDispatcherCanDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sent store.AgentDMResult
-	resp = f.toolPost(t, "/api/agent/dms", dispatcherKey, "dm-1", map[string]string{"target_agent_id": worker.ID, "body": "your brief"})
+	// The dispatcher and its worker share the task room: a plain dm_agent is refused naming it, and force:true sends.
+	resp = f.toolPost(t, "/api/agent/dms", dispatcherKey, "dm-0", map[string]string{"target_agent_id": worker.ID, "body": "your brief"})
+	refusal, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 409 || !strings.Contains(string(refusal), `"shared_room_exists"`) || !strings.Contains(string(refusal), task.ID) {
+		t.Fatalf("dispatcher dm_agent to a worker in a shared room: %d %s", resp.StatusCode, refusal)
+	}
+	resp = f.toolPost(t, "/api/agent/dms", dispatcherKey, "dm-1", map[string]any{"target_agent_id": worker.ID, "body": "your brief", "force": true})
 	if resp.StatusCode != 200 {
 		t.Fatalf("dispatcher dm_agent to its worker: %d", statusOf(resp))
 	}
@@ -180,7 +189,7 @@ func TestDispatcherCanDispatch(t *testing.T) {
 	if status := statusOf(f.toolPost(t, "/api/agent/dms", dispatcherKey, "dm-3", map[string]string{"target_agent_id": peer.ID, "body": "hi"})); status != 403 {
 		t.Fatalf("dispatcher dm_agent to another project: %d", status)
 	}
-	if status := statusOf(f.toolPost(t, "/api/agent/dms", workerKey, "dm-4", map[string]string{"target_agent_id": dispatcher.ID, "body": "hi"})); status != 200 {
+	if status := statusOf(f.toolPost(t, "/api/agent/dms", workerKey, "dm-4", map[string]any{"target_agent_id": dispatcher.ID, "body": "hi", "force": true})); status != 200 {
 		t.Fatalf("worker dm_agent to its own dispatcher: %d", status)
 	}
 	if status := statusOf(f.toolPost(t, "/api/agent/dms", workerKey, "dm-5", map[string]string{"target_agent_id": peer.ID, "body": "hi"})); status != 403 {

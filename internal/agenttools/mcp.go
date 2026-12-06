@@ -103,9 +103,10 @@ var catalog = []tool{
 		"base_ref":    map[string]string{"type": "string", "description": "Committed base branch or ref; defaults to current HEAD"},
 		"request_key": map[string]string{"type": "string"},
 	}, "required": []string{"title", "request_key"}}},
-	{"dm_agent", "Send a private message to an agent. Active lead: any agent of your project, or the lead of another project (never another project's workers). The flow's coordinator (the dispatcher): an agent of your project you manage, such as a worker you spawned. Any other agent: only your own project's lead or dispatcher. The first message starts a chat with it; the chat is shared by the two of you and its people, and kept apart from every project room. The target is woken under its own project and answers in the chat; its answer wakes you in the chat, where you may also report into your own project's rooms. Name the target by its agent ID or as slug@project-slug (the project's name); a note from an agent of another project carries its agent_id, so you can always answer by ID. The server decides whether you may message that agent from the people behind this turn, never the model: an agent that does not exist in a project you may reach answers not_found, an ambiguous name lists the IDs. There is a limit on turns per chat and on new chats per hour. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+	{"dm_agent", "Send a private message to an agent. Active lead: any agent of your project, or the lead of another project (never another project's workers). The flow's coordinator (the dispatcher): an agent of your project you manage, such as a worker you spawned. Any other agent: only your own project's lead or dispatcher. The first message starts a chat with it; the chat is shared by the two of you and its people, and kept apart from every project room. An agent of your own project with which you share an open room (home, task or general) is refused with shared_room_exists, naming those rooms: post there instead; force:true bypasses the refusal. The target is woken under its own project and answers in the chat; its answer wakes you in the chat, where you may also report into your own project's rooms. Name the target by its agent ID or as slug@project-slug (the project's name); a note from an agent of another project carries its agent_id, so you can always answer by ID. The server decides whether you may message that agent from the people behind this turn, never the model: an agent that does not exist in a project you may reach answers not_found, an ambiguous name lists the IDs. There is a limit on turns per chat and on new chats per hour. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
 		"target_agent_id": map[string]string{"type": "string", "description": "The agent to message: its full agent ID (agt_...), or slug@project-slug (for example wren@aimebu) for an agent of any project the people behind this turn may reach"},
 		"body":            map[string]string{"type": "string"},
+		"force":           map[string]string{"type": "boolean", "description": "Send even though you share an open room with the target (refused with shared_room_exists otherwise): use only when a private chat is really needed"},
 		"request_key":     map[string]string{"type": "string"},
 	}, "required": []string{"target_agent_id", "body", "request_key"}}},
 	{"dm_human", "Send a private message to a person who is a member of your own project, starting a chat with them the first time; use it when you need that person's attention or decision and no room is the right place. Any active agent may, a worker as much as a lead. Give the person's login. The chat is between the two of you: the person's reply wakes you in it, and you answer there. The server decides who you may message, never the model; there is a limit on messages per chat and on new chats per hour. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
@@ -296,7 +297,7 @@ func writeRPC(w *bufio.Writer, id, result, rpcError any) error {
 // never the message text; any other code, an answer without one, and every 5xx is not self-correctable and carries the hint.
 var selfCorrectCodes = map[string]bool{
 	"invalid_request": true, "invalid_answer": true, "invalid_attachment": true, "invalid_scope": true, "invalid_kind": true,
-	"stale_rev": true, "idempotency_conflict": true,
+	"stale_rev": true, "idempotency_conflict": true, "shared_room_exists": true,
 }
 
 // httpFailure adds the shared hint to server failures that the agent cannot correct.
@@ -465,7 +466,11 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		if strings.TrimSpace(getString("target_agent_id")) == "" || strings.TrimSpace(getString("body")) == "" {
 			return toolResult("target_agent_id and body are required", true)
 		}
-		body = map[string]any{"target_agent_id": strings.TrimSpace(getString("target_agent_id")), "body": getString("body")}
+		dm := map[string]any{"target_agent_id": strings.TrimSpace(getString("target_agent_id")), "body": getString("body")}
+		if getBool("force") {
+			dm["force"] = true
+		}
+		body = dm
 	case "dm_human":
 		method, path = http.MethodPost, "/api/agent/human-dms"
 		requestKey = getString("request_key")

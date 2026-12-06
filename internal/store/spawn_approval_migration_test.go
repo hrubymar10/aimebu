@@ -28,7 +28,7 @@ func TestFreshProjectRolesCarryTheApprovalRule(t *testing.T) {
 	if strings.Contains(bodies["leader"], "dispatcher") {
 		t.Error("the base leader body mentions the dispatcher")
 	}
-	if bodies["leader"] != structuredApprovalLeadRoleBody || bodies["dispatcher"] != structuredApprovalDispatcherRoleBody {
+	if bodies["leader"] != reachLeadRoleBody || bodies["dispatcher"] != reachDispatcherRoleBody {
 		t.Error("fresh built-in bodies differ from the shipped definitions")
 	}
 	for _, flow := range TeamFlowTemplates() {
@@ -79,7 +79,7 @@ func TestMigration174UpdatesOnlyUneditedSpawningRoles(t *testing.T) {
 			if _, err := db.Exec(`UPDATE role SET body=?,rev=? WHERE id=?`, tc.old, tc.rev, tc.id); err != nil {
 				t.Fatal(err)
 			}
-			if err := migrate(ctx, db); err != nil {
+			if err := migrateUpTo(ctx, db, 174); err != nil {
 				t.Fatal(err)
 			}
 			for i := 0; i < 2; i++ {
@@ -101,9 +101,9 @@ func TestRoleResumeMigrationChainsAfterCloseout(t *testing.T) {
 		name, oldLead, oldDispatcher, afterCloseout, wantLead, wantDispatcher string
 		leadRev                                                               int
 	}{
-		{"unchanged", currentLeadRoleBody, priorResumeDispatcherRoleBody, shippedLeadRoleBody, structuredApprovalLeadRoleBody, structuredApprovalDispatcherRoleBody, 1},
-		{"edited leader", currentLeadRoleBody + " owner edit", priorResumeDispatcherRoleBody, currentLeadRoleBody + " owner edit", currentLeadRoleBody + " owner edit", structuredApprovalDispatcherRoleBody, 2},
-		{"edited dispatcher", currentLeadRoleBody, "owner dispatcher text", shippedLeadRoleBody, structuredApprovalLeadRoleBody, "owner dispatcher text", 1},
+		{"unchanged", currentLeadRoleBody, priorResumeDispatcherRoleBody, shippedLeadRoleBody, reachLeadRoleBody, reachDispatcherRoleBody, 1},
+		{"edited leader", currentLeadRoleBody + " owner edit", priorResumeDispatcherRoleBody, currentLeadRoleBody + " owner edit", currentLeadRoleBody + " owner edit", reachDispatcherRoleBody, 2},
+		{"edited dispatcher", currentLeadRoleBody, "owner dispatcher text", shippedLeadRoleBody, reachLeadRoleBody, "owner dispatcher text", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(t.TempDir(), "before-resume.sqlite")))

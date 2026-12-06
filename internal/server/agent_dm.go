@@ -16,6 +16,7 @@ import (
 type agentDMRequest struct {
 	TargetAgentID string `json:"target_agent_id"`
 	Body          string `json:"body"`
+	Force         bool   `json:"force,omitempty"`
 }
 
 // agentHumanDMRequest is the body of POST /api/agent/human-dms, the dm_human tool.
@@ -49,7 +50,7 @@ func (s *Server) agentToolDM(w http.ResponseWriter, r *http.Request) {
 	}
 	result, _, err := s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: "agent", ActorID: caller.ID,
 		Kind: "dm_agent", Key: key, Digest: toolDigest(req)}, func(tx *store.Tx) (string, error) {
-		sent, err := tx.DMAgentAsTool(caller.ID, req.TargetAgentID, req.Body)
+		sent, err := tx.DMAgentAsTool(caller.ID, req.TargetAgentID, req.Body, req.Force)
 		if err != nil {
 			return "", err
 		}
@@ -131,7 +132,10 @@ func humanDMError(w http.ResponseWriter, err error) {
 func toolDMError(w http.ResponseWriter, err error) {
 	var notFound *store.AgentNotFoundError
 	var ambiguous *store.AgentAmbiguousError
+	var shared *store.SharedRoomExistsError
 	switch {
+	case errors.As(err, &shared):
+		apiError(w, 409, "shared_room_exists", shared.Error())
 	case errors.As(err, &notFound):
 		apiError(w, 404, "not_found", store.AgentDMRefusalText(err))
 	case errors.As(err, &ambiguous):

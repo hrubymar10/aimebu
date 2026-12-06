@@ -1,4 +1,4 @@
-# Implementation contract (revision 22)
+# Implementation contract (revision 23)
 
 This contract defines the data model, state machines, and wire protocol.
 It implements the architecture decisions and validated adapter behavior.
@@ -194,7 +194,7 @@ Projects, rooms, people
   under the project's home room, as in every flow (a `parent_id` is ignored); it
   need not be a member of home. The dispatcher manages what it
   starts: it may create, list and delete schedules in rooms it belongs to,
-  `dm_agent` agents of its own project it manages, close task rooms it belongs
+  `dm_agent` agents of its own project it manages (subject to the shared-room refusal below), close task rooms it belongs
   to or created, and stop the agents in them. Any flow coordinator, the
   leader included, may also stop an agent it spawned or whose home room it
   created even when the current flow's spawn rules exclude that role, so
@@ -1087,6 +1087,7 @@ Execution
   schedule_create, inbox_answer, recovery_decision, dm_agent (a private
   message to an agent, named by agent ID or `slug@project`: a lead to an agent of its own project or the lead of another
   project, the dispatcher to an agent of its project it manages, any other agent to its own project's lead or dispatcher;
+  `dm_agent` from an agent to another agent of its own project with which it shares an open non-DM room (home, task or general) is refused with 409 `shared_room_exists`. The error names those rooms (id and title) and tells the caller to post there. `force:true` bypasses it. A chat that already exists between the two still receives a forced message. Cross-project lead chats are unaffected;
   the name resolves only among projects the people behind the
   turn may reach, `not_found` is answered only for a reachable project, and a note from an agent of another project carries its agent ID), dm_human (an agent's private message to a person of
   its project) and command_run (an agent's long command outside its turn).

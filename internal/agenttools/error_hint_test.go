@@ -79,10 +79,10 @@ func TestErrorHintAbsentFromLocalValidation(t *testing.T) {
 	}
 }
 
-// The exact set of codes that end an error without the hint, and a few that must keep it: stale_rev and idempotency_conflict are always the caller's
+// The exact set of codes that end an error without the hint, and a few that must keep it: stale_rev, idempotency_conflict and shared_room_exists are always the caller's
 // own state to fix, while not_found and invalid_transition have hidden real defects and keep the line.
 func TestErrorHintCodeLists(t *testing.T) {
-	without := []string{"invalid_request", "invalid_answer", "invalid_attachment", "invalid_scope", "invalid_kind", "stale_rev", "idempotency_conflict"}
+	without := []string{"invalid_request", "invalid_answer", "invalid_attachment", "invalid_scope", "invalid_kind", "stale_rev", "idempotency_conflict", "shared_room_exists"}
 	with := []string{"not_found", "invalid_transition", "forbidden", "team_flow_rule", "internal_error", "machine_unavailable", "project_archived", "room_closed"}
 	if len(selfCorrectCodes) != len(without) {
 		t.Fatalf("selfCorrectCodes has %d entries, want exactly %d: %v", len(selfCorrectCodes), len(without), selfCorrectCodes)

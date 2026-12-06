@@ -27,6 +27,45 @@ var (
 	ErrCrossProjectLeadOnly = errors.New("across projects you may message only that project's lead")
 )
 
+// SharedRoom is an open non-DM room two agents of one project are both in.
+type SharedRoom struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// SharedRoomExistsError is a dm_agent to an agent of the caller's own project with which the caller shares an open non-DM room: the message
+// belongs in that room, where the person sees it. force:true bypasses it.
+type SharedRoomExistsError struct{ Rooms []SharedRoom }
+
+func (e *SharedRoomExistsError) Error() string {
+	parts := make([]string, len(e.Rooms))
+	for i, r := range e.Rooms {
+		parts[i] = fmt.Sprintf("%s (%s)", r.ID, r.Title)
+	}
+	return "you share an open room with that agent: post there instead of dm_agent (" + strings.Join(parts, ", ") + "); pass force:true only when a private chat is really needed"
+}
+
+// sharedRooms lists the open non-DM rooms both agents are active members of, oldest first.
+func (tx *Tx) sharedRooms(a, b string) ([]SharedRoom, error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT r.id,r.title FROM room r
+		JOIN room_member ma ON ma.room_id=r.id AND ma.member_kind='agent' AND ma.member_id=? AND ma.left_at IS NULL
+		JOIN room_member mb ON mb.room_id=r.id AND mb.member_kind='agent' AND mb.member_id=? AND mb.left_at IS NULL
+		WHERE r.kind<>'dm' AND r.lifecycle='open' ORDER BY r.created_at,r.id`, a, b)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SharedRoom
+	for rows.Next() {
+		var r SharedRoom
+		if err := rows.Scan(&r.ID, &r.Title); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // AgentNotFoundError is a slug@project target that names no live agent in a project the people behind the turn may reach. It is returned
 // only when they reach the named project, so it tells them nothing they could not see; otherwise the answer is ErrForbidden.
 type AgentNotFoundError struct{ Slug, Project string }
@@ -332,7 +371,10 @@ func (tx *Tx) agentChatReady(callerID, targetID string) (room Room, created bool
 // Everything is decided here, never by the model: for a lead or coordinator the people who caused the turn must reach the target's project
 // (see leadMayReach); the target must be live and its project not archived; and a caller opens only so many new chats an hour and a chat takes
 // only so many turns.
-func (tx *Tx) DMAgentAsTool(callerID, targetID, body string) (AgentDMResult, error) {
+//
+// A caller that shares an open non-DM room with a target of its own project is refused with SharedRoomExistsError unless force is set: the
+// message belongs in that room. A target of another project is never refused for this.
+func (tx *Tx) DMAgentAsTool(callerID, targetID, body string, force bool) (AgentDMResult, error) {
 	c, err := tx.agentDMCallerClass(callerID)
 	if err != nil {
 		return AgentDMResult{}, err
@@ -344,8 +386,19 @@ func (tx *Tx) DMAgentAsTool(callerID, targetID, body string) (AgentDMResult, err
 	if targetID == callerID {
 		return AgentDMResult{}, ErrInvalidTransition
 	}
-	if _, err := tx.agentDMGate(c, targetID); err != nil {
+	targetProject, err := tx.agentDMGate(c, targetID)
+	if err != nil {
 		return AgentDMResult{}, err
+	}
+	// After the gate, so the rooms named are only those of an agent the caller may reach.
+	if !force && targetProject == c.project {
+		rooms, err := tx.sharedRooms(callerID, targetID)
+		if err != nil {
+			return AgentDMResult{}, err
+		}
+		if len(rooms) > 0 {
+			return AgentDMResult{}, &SharedRoomExistsError{Rooms: rooms}
+		}
 	}
 	room, created, err := tx.agentChatReady(callerID, targetID)
 	if err != nil {

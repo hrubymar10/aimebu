@@ -21,7 +21,10 @@ const priorReviewerStart = "Start code review when the implementer requests it."
 const reviewerStart = "Start code review when the lead or implementer requests it."
 
 const roleCommunication = `Your final answer delivers room messages. Put substantive decisions, evidence, blockers, and next actions in each message body. Set ask on a message to a human when a question or approval must enter the inbox; prose alone does not create an inbox item. Use handoff on a completed worker report to wake the lead. Use visual_plan for structure when it helps, and appendix_pages for long detail; neither replaces the body. Use memory_recall to check relevant history and memory_add, memory_update, or memory_remove for durable curated knowledge when enabled. Keep acknowledgements brief; use a reaction tool when the current toolbox offers one.`
-const roomMentionGuidance = `A mention only reaches members of the message's room; for a worker use their task room or dm_agent. A final-answer message with a live mention of a project agent outside that room is held unless you set force:true on that message.`
+
+// priorRoomMentionGuidance is the text through migration 174; the frozen prior role bodies (and so the migrations that match them) keep it.
+const priorRoomMentionGuidance = `A mention only reaches members of the message's room; for a worker use their task room or dm_agent. A final-answer message with a live mention of a project agent outside that room is held unless you set force:true on that message.`
+const roomMentionGuidance = `A mention only reaches members of the message's room; reach an agent in a room you share with it; use dm_agent only when you share none. A final-answer message with a live mention of a project agent outside that room is held unless you set force:true on that message.`
 
 const leadSpawnParagraph = `In that room, decide which agents the task needs. When the choice of roles, tools, or models is unclear, ask the human with a structured ask: {"kind":"question","text":"Which agents should take this task?","options":["short descriptions of the candidate choices"],"free_text":true}. After the answer, call spawn_agent once per agent with role_key, tool, variant, and model, and assign bounded work in the task room. `
 
@@ -63,7 +66,7 @@ var priorLeadDirectRoleBody = strings.Replace(strings.Replace(priorNoDirectLeadR
 	"If no worker can be spawned (spawn_agent fails, or no suitable harness or model is available), do not do the work yourself: say in a message what is blocked and ask the human how to proceed.",
 	"If no worker can be spawned for delegated work (spawn_agent fails, or no suitable harness or model is available), say in a message what is blocked and ask the human how to proceed.", 1)
 
-var priorHandbookLeadRoleBody = priorLeadDirectRoleBody + "\n\n" + roomMentionGuidance
+var priorHandbookLeadRoleBody = priorLeadDirectRoleBody + "\n\n" + priorRoomMentionGuidance
 var leadRoleBody = priorHandbookLeadRoleBody + "\n\nMaintain the project handbook with handbook_get and handbook_update at decisions and handoffs. At close-out, update Current state and Open backlog and append a concise Timeline entry. Verify handbook state inherited from a previous leader. Compress oldest Timeline entries when the handbook exceeds about 1000 lines. Keep canonical details in repository docs."
 var finalLeadRoleBody = strings.Replace(leadRoleBody,
 	"At close-out, update Current state and Open backlog and append a concise Timeline entry. Verify handbook state inherited from a previous leader. Compress oldest Timeline entries when the handbook exceeds about 1000 lines. Keep canonical details in repository docs.",
@@ -179,8 +182,8 @@ type builtinRole struct {
 // agent receives are the resolved body (the parent's, a blank line, then the role's own).
 func builtinRoles() map[string]builtinRole {
 	roles := map[string]builtinRole{
-		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: structuredApprovalLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
-		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: structuredApprovalDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
+		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: reachLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
+		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: reachDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
 		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: currentWorkerRoleBody, Cardinality: "multi", Writer: true},
 		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: currentReviewerRoleBody, Cardinality: "multi"},
@@ -246,6 +249,22 @@ const structuredApprovalRuleDispatcher = `Spawn agents with role_key only, so th
 
 var structuredApprovalLeadRoleBody = strings.Replace(resumeLeadRoleBody, spawnApprovalRuleLead, structuredApprovalRuleLead, 1)
 var structuredApprovalDispatcherRoleBody = strings.Replace(poolDispatcherRoleBody, spawnApprovalRuleDispatcher, structuredApprovalRuleDispatcher, 1)
+
+// Migration 175 moves the leader and dispatcher to the shared-room wording: dm_agent only when no room is shared. The dispatcher body
+// gains the rule as a paragraph of its own (it carried no mention guidance); the leader's guidance sentence is replaced in place.
+const dispatcherReachRule = `Reach an agent in a room you share with it; use dm_agent only when you share none (dm_agent to an agent of your project that shares an open room is refused unless force is set).`
+
+var reachLeadRoleBody = strings.Replace(structuredApprovalLeadRoleBody, priorRoomMentionGuidance, roomMentionGuidance, 1)
+var reachFinalLeadRoleBody = strings.Replace(finalLeadRoleBody, priorRoomMentionGuidance, roomMentionGuidance, 1)
+var reachDispatcherRoleBody = structuredApprovalDispatcherRoleBody + "\n\n" + dispatcherReachRule
+
+// roleSharedRoomMigration changes only the exact unedited stored bodies written by migration 174; an owner edit stays.
+func roleSharedRoomMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_leader_default' AND project_id IS NULL AND deleted_at IS NULL AND rev=1 AND body=%s;\n"+
+		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND rev=1 AND body=%s;\n",
+		quote(reachLeadRoleBody), quote(structuredApprovalLeadRoleBody), quote(reachDispatcherRoleBody), quote(structuredApprovalDispatcherRoleBody))
+}
 
 // Only replace untouched stored built-in bodies. Empty bodies already resolve
 // to the current shipped text, and owner edits keep their saved contents.

@@ -393,6 +393,14 @@ func TestRoomToolsForwardToNarrowRoutes(t *testing.T) {
 	if len(calls) != 4 || calls[2].Method != "POST" || calls[2].Path != "/api/agent/dms" || calls[2].Key != "dm-key" || calls[2].Body["target_agent_id"] != "agt_other" || calls[2].Body["body"] != "a question" {
 		t.Fatalf("dm_agent call=%+v", calls)
 	}
+	if _, sent := calls[2].Body["force"]; sent {
+		t.Fatalf("dm_agent without force sent a force key: %+v", calls[2].Body)
+	}
+	forced, _ := s.Process(context.Background(), []byte(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"dm_agent","arguments":{"target_agent_id":"agt_other","body":"private","force":true,"request_key":"dm-force"}}}`))
+	if strings.Contains(string(forced), `"isError":true`) || len(calls) != 5 || calls[4].Body["force"] != true {
+		t.Fatalf("forced dm_agent: %s calls=%+v", forced, calls)
+	}
+	calls = calls[:4]
 	if calls[3].Method != "POST" || calls[3].Path != "/api/agent/human-dms" || calls[3].Key != "human-key" || calls[3].Body["target_user"] != "casey" || calls[3].Body["body"] != "a decision" {
 		t.Fatalf("dm_human call=%+v", calls)
 	}
