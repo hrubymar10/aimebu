@@ -605,7 +605,11 @@ type Delivery struct {
 	AllowedTools []string          `json:"allowed_tools,omitempty"`
 	Agent        adapter.AgentSpec `json:"agent"`
 	// AgentIsLead says the agent holds the lead capability (its role's cap_is_lead), so the supervisor's checkout guard exempts it.
-	AgentIsLead          bool   `json:"agent_is_lead,omitempty"`
+	AgentIsLead bool `json:"agent_is_lead,omitempty"`
+	// AgentIsReviewer says the agent's role is the reviewer role or extends it (the role lineage the store reads), so the supervisor gives
+	// its git environment the reviewer's hook: no ref move in any checkout but its own. An older server sends none; the supervisor then falls
+	// back to the role key in the turn context.
+	AgentIsReviewer      bool   `json:"agent_is_reviewer,omitempty"`
 	NativeSessionHandle  string `json:"native_session,omitempty"`
 	NativeSessionStarted bool   `json:"native_session_started,omitempty"`
 	ImportLegacySession  bool   `json:"import_legacy_session,omitempty"`

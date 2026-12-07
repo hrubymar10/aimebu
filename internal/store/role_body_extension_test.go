@@ -418,3 +418,69 @@ func TestRolePromptSettingsView(t *testing.T) {
 		t.Fatalf("a viewer reads the settings: err=%v, want ErrForbidden", err)
 	}
 }
+
+// Every reviewer's delivered text says its checkout is its own and the worker's is off limits; a worker's text does not.
+func TestDeliveredReviewerBodyNamesItsOwnCheckout(t *testing.T) {
+	t.Parallel()
+	s, project := extensionFixture(t)
+	ctx := context.Background()
+	delivered := func(roleID string) string {
+		var out string
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			var err error
+			out, _, err = tx.deliveredRoleBody(roleID, project.ID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if _, err := s.db.Exec(`INSERT INTO role(id,key,label,body,role_key,extends) VALUES ('role_qa_rule','qa-rule','QA rule','qa','qa-rule','reviewer')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"role_reviewer_default", "role_qa_rule"} {
+		if got := delivered(id); !strings.Contains(got, reviewerCheckoutRule) {
+			t.Errorf("%s: the delivered text lacks the checkout rule", id)
+		}
+	}
+	if got := delivered("role_worker"); strings.Contains(got, reviewerCheckoutRule) {
+		t.Error("a worker's text carries the reviewer's checkout rule")
+	}
+}
+
+// The dispatch tells the supervisor which agents are reviewers, by role lineage and not by key: the reviewer role, a role extending it under
+// another key, and not a worker.
+func TestDeliveryNamesReviewersByRoleLineage(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker, lead := wakeFixture(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`INSERT INTO role(id,key,label,body,role_key,extends) VALUES ('role_qa_check','qa-check','QA check','qa','qa-check','reviewer')`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	custom, err := s.CreateAgent(ctx, Agent{Slug: "qa", ProjectID: project.ID, RoleID: "role_qa_check", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: "mch_wake", CheckoutID: "chk_wake", KeyHash: "key", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, room.ID, "agent", custom.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_qa',?,0,'fresh_with_history',?)`, custom.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: lead.ID, Body: "@one @qa please look"}); err != nil {
+		t.Fatal(err)
+	}
+	for agent, want := range map[Agent]bool{worker: false, custom: true} {
+		delivery, ready, err := s.PrepareDispatch(ctx, agent.ID, "")
+		if err != nil || !ready {
+			t.Fatalf("%s: ready=%t err=%v", agent.Slug, ready, err)
+		}
+		if delivery.AgentIsReviewer != want {
+			t.Errorf("%s: AgentIsReviewer=%t, want %t", agent.Slug, delivery.AgentIsReviewer, want)
+		}
+	}
+}

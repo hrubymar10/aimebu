@@ -1259,6 +1259,23 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		}
 		path, sessionSpelling = own.Path, ""
 	}
+	if own == nil && session == nil && !resuming && room.Kind == "task" {
+		// A reviewer never works in the room's shared worktree: that is the worker's, and a reviewer's run there (a test, a commit, a
+		// "fix" it was not asked to write) lands in the worker's tree. It gets a worktree of its own at the room's base, which it moves
+		// to each pin itself. When none can be made (worktree mode off, not a Git root) it shares the checkout and is told so.
+		isReviewer, err := s.Store.RoleIsReviewer(r.Context(), req.RoleKey)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if isReviewer {
+			if made, reason := s.agentWorktreeFor(r.Context(), room, machineInfo, &slug, req.BaseRef); made != nil {
+				own, path = made, made.Path
+			} else {
+				log.Printf("spawn: reviewer in room %s shares the room's checkout: %s", room.ID, reason)
+			}
+		}
+	}
 	if err := s.validateLauncherCheckout(r.Context(), machineInfo, launcherID, path); err != nil {
 		apiError(w, 409, "folder_unverified", err.Error())
 		return

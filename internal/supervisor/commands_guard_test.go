@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
@@ -92,6 +93,7 @@ func TestCommandGuardEnvRefusesAMainCheckoutCommit(t *testing.T) {
 			t.Fatalf("git %v: %s %v", args, out, err)
 		}
 	}
+	c.noteReviewer(protocol.Delivery{AgentID: "agt_one"}, adapterSpecForRole("worker"))
 	cmd := "cd " + main + " && GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid git commit -q --allow-empty -m x; echo rc=$?"
 	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_guard_refuse", AgentID: "agt_one", Generation: 1,
 		CheckoutPath: worktree, Cmd: cmd, TimeoutSeconds: 60})
@@ -307,4 +309,63 @@ func TestLeadDockerCommandCarriesNoMainCheckoutGuard(t *testing.T) {
 	if strings.Contains(record["FORWARD"], "AIMEBU_AGENT_KEY") {
 		t.Errorf("the launcher was told to forward the agent key: %q", record["FORWARD"])
 	}
+}
+
+// A reviewer's run_command job gets the reviewer's hook, as its turns do: the job frame carries no role, so the supervisor takes it from the
+// agent's last delivery (noteReviewer). From the reviewer's own checkout the job may commit there but not in the worker's linked worktree;
+// a known worker's job is not refused in a linked worktree (the ordinary hook), and an agent with no delivery on this supervisor is guarded as a reviewer.
+func TestReviewerCommandCannotMoveTheWorkersWorktree(t *testing.T) {
+	guardTestClient(t)
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	root := canonicalTempDir(t)
+	main := filepath.Join(root, "main")
+	workerTree := filepath.Join(main, ".aimebu", "worker")
+	reviewerTree := filepath.Join(main, ".aimebu", "reviewer")
+	for _, args := range [][]string{{"init", "-q", "-b", "master"}, {"commit", "-q", "--allow-empty", "-m", "one"}, {"worktree", "add", "-q", "-b", "task", workerTree}, {"worktree", "add", "-q", "--detach", reviewerTree}} {
+		if out, err := runGit(t, main, args...); err != nil {
+			t.Fatalf("git %v: %s %v", args, out, err)
+		}
+	}
+	c.noteReviewer(protocol.Delivery{AgentID: "agt_rev", AgentIsReviewer: true}, adapterSpecForRole("custom-qa"))
+	identity := "GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid "
+	run := func(id, agent, checkout, cmd string) string {
+		t.Helper()
+		result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: id, AgentID: agent, Generation: 1, CheckoutPath: checkout, Cmd: cmd, TimeoutSeconds: 60})
+		if result.Result != "ok" {
+			t.Fatalf("start %s: %+v", id, result)
+		}
+		waitCommandExit(t, sink)
+		data, err := os.ReadFile(result.LogPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	inWorker := "cd " + workerTree + " && " + identity + "git commit -q --allow-empty -m x; echo rc=$?"
+	if log := run("cmd_rev_worker", "agt_rev", reviewerTree, inWorker); !strings.Contains(log, "a reviewer never moves HEAD or a branch in another checkout") || !strings.Contains(log, "rc=128") || strings.Contains(log, "rc=0") {
+		t.Errorf("a reviewer's job committed in the worker's worktree: %q", log)
+	}
+	if log := run("cmd_rev_own", "agt_rev", reviewerTree, identity+"git commit -q --allow-empty -m own; echo rc=$?"); !strings.Contains(log, "rc=0") {
+		t.Errorf("a reviewer's job could not commit in its own checkout: %q", log)
+	}
+	// A worker whose last delivery here said so keeps the ordinary hook; an agent with no delivery on this supervisor (its turn began on the
+	// instance a swap replaced) is guarded as a reviewer until its first one, so a reviewer cannot slip through that gap.
+	c.noteReviewer(protocol.Delivery{AgentID: "agt_other"}, adapterSpecForRole("worker"))
+	if log := run("cmd_other_worker", "agt_other", reviewerTree, inWorker); !strings.Contains(log, "rc=0") {
+		t.Errorf("a known worker is refused in a linked worktree: %q", log)
+	}
+	if log := run("cmd_swap_unknown", "agt_swap", reviewerTree, inWorker); !strings.Contains(log, "a reviewer never moves HEAD or a branch in another checkout") || !strings.Contains(log, "rc=128") {
+		t.Errorf("an agent with no delivery on this supervisor committed in the worker's worktree: %q", log)
+	}
+	c.reviewerAgents.Store("agt_gone", true)
+	c.forgetAgentKey("agt_gone")
+	if _, still := c.reviewerAgents.Load("agt_gone"); still {
+		t.Error("forgetting an agent keeps its reviewer flag")
+	}
+}
+
+func adapterSpecForRole(role string) adapter.TurnSpec {
+	return adapter.TurnSpec{ContextJSON: []byte(`{"you_are":{"role":"` + role + `"}}`)}
 }

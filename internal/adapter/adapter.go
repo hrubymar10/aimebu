@@ -77,7 +77,10 @@ type TurnSpec struct {
 	Mode       Mode
 	// AgentIsLead says the turn's agent holds the lead capability (its role row's cap_is_lead), which the store knows and the
 	// dispatch carries; the checkout guard exempts a lead, whose fast-forwards of master in the main checkout are its work.
-	AgentIsLead           bool
+	AgentIsLead bool
+	// AgentIsReviewer says the turn's agent's role is the reviewer role or extends it; the checkout guard then refuses its ref moves in every
+	// checkout but its own. A turn that does not say falls back to the role key in the context (IsReviewerRole).
+	AgentIsReviewer       bool
 	NotesJSON             json.RawMessage
 	ContextJSON           json.RawMessage
 	AllowedTools          []string

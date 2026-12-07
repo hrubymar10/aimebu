@@ -314,6 +314,11 @@ func (tx *Tx) deliveredRoleBody(roleID, projectID string) (string, bool, error) 
 	if flowKey == "leader-dispatcher" && (roleKey == "worker" || roleKey == "reviewer" || strings.HasSuffix(roleKey, "-reviewer")) {
 		roleBody += "\n\nIn a task room, report to the agent who briefed you (normally the dispatcher) and @mention them; a handoff reaches the dispatcher. Do not @mention the leader there; the leader is not a member of task rooms in this flow."
 	}
+	if reviewer, err := tx.roleLineageContains(roleKey, "reviewer"); err != nil {
+		return "", false, err
+	} else if reviewer {
+		roleBody += reviewerCheckoutRule
+	}
 	if roleBody, err = tx.withInlinePlan(roleID, roleBody); err != nil {
 		return "", false, err
 	}
@@ -329,3 +334,8 @@ func (tx *Tx) deliveredRoleBody(roleID, projectID string) (string, bool, error) 
 	}
 	return roleBody, lead, nil
 }
+
+// reviewerCheckoutRule is added to every reviewer's delivered role text (the reviewer role and the roles that extend it): a reviewer's working
+// directory is a worktree made for it, never the worker's, and a git write anywhere else is refused by its environment's guard
+// (docs/adapter.md, "Main-checkout guard").
+const reviewerCheckoutRule = "\n\nYour working directory is a checkout of your own, made for you at the room's base commit; it is not the worker's worktree, and your git environment refuses any commit, checkout, reset or branch change in another checkout. Move your own checkout to the commit under review (git checkout --detach <commit>) and review and run tests there; never edit, commit or run tests in the worker's worktree, and never write or fix the implementation yourself. Keep any scratch work in your own checkout or a clone of it."

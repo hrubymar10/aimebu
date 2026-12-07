@@ -83,6 +83,7 @@ func (c *Client) forgetAgentKey(agentID string) {
 	c.mu.Lock()
 	delete(c.agentKeys, agentID)
 	c.mu.Unlock()
+	c.reviewerAgents.Delete(agentID)
 	if forgetter, ok := c.Adapter.(interface{ ForgetAgent(string) }); ok {
 		forgetter.ForgetAgent(agentID)
 	}

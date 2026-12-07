@@ -2418,6 +2418,12 @@ CLI takes that same lock before opening the database to snapshot it.
   (a lead fast-forwards master in the project's main checkout). A supervisor that gets no
   field falls back to the `lead` role key in the turn context, and an older supervisor
   ignores the field.
+- S→M `deliver` carries `agent_is_reviewer` for a turn whose agent's role is the
+  reviewer role or extends it (by role lineage, under any key): a bool, omitted
+  when false. The supervisor's git guard then refuses the agent a move of HEAD or
+  a branch in every checkout but its own, a worker's linked worktree included.
+  When the field is absent, the supervisor also treats a role key `reviewer` or
+  one ending in `-reviewer` as a reviewer, which covers an older server.
 - S→M `deliver` carries `providers[{id,name,npm,base_url,key_env?,context_tokens?,output_tokens?,
   models[{id,name}]}]` for an OpenCode agent whose model id starts with `<id>/` of a custom
   provider of its harness: the one provider the turn's model names, with the harness's models of

@@ -56,8 +56,29 @@ const checkoutGuardHook = `g() { [ "$1" = prepared ] || return 0; [ -n "$` + che
 	`if grep -q " $ref\$" "$cd/packed-refs" 2>/dev/null && [ -f "$cd/$ref" ]; then continue; fi; held="$held $ref"; fi; done; ` +
 	`if [ -n "$held" ]; then for r in $held; do ` +
 	`echo "aimebu: refused (held-branch rule): the held branch $r already exists, and an agent never deletes, renames, moves or force-updates it. Pin your work as a new held/ name instead; the lead unpins and repins." >&2; done; return 1; fi; ` +
-	`[ "$here" -ef "$own" ] && return 0; [ "$gd" -ef "$cd" ] || return 0; [ -n "$moves" ] || return 0; ` +
+	`[ "$here" -ef "$own" ] && return 0; ` + checkoutGuardTail
+
+// checkoutGuardTail ends the hook of every agent but a reviewer: only a main working tree (its git directory is the common one) is refused;
+// a linked worktree is the agent's to add to and use.
+const checkoutGuardTail = `[ "$gd" -ef "$cd" ] || return 0; [ -n "$moves" ] || return 0; ` +
 	`echo "aimebu: refused: $here is a main checkout that is not yours, and an agent never moves HEAD or a branch there. Work in your task worktree: $own" >&2; return 1; }; g`
+
+// reviewerGuardTail ends the hook of a reviewer: a reviewer's own checkout is a worktree made for it, so it has no reason to move HEAD or a branch
+// in any other working tree of the project's repository, a worker's linked worktree included (the room's shared worktree is where a reviewer
+// once wrote and committed a whole implementation). The same refusal covers the main checkout and every linked worktree that is not its own.
+const reviewerGuardTail = `[ -n "$moves" ] || return 0; ` +
+	`echo "aimebu: refused: $here is not your checkout, and a reviewer never moves HEAD or a branch in another checkout, the worker's worktree included. Your own checkout is $own: move it to the commit under review with git checkout --detach <commit> there, and keep any scratch work in a clone of your own." >&2; return 1; }; g`
+
+// reviewerGuardHook is the hook of a reviewer (see CheckoutGuardEnv): checkoutGuardHook with reviewerGuardTail in place of checkoutGuardTail.
+var reviewerGuardHook = strings.TrimSuffix(checkoutGuardHook, checkoutGuardTail) + reviewerGuardTail
+
+// IsReviewerRole says whether a role key names a reviewer: the reviewer role or one of its specialists ("sec-reviewer", "test-reviewer",
+// "ux-reviewer"), the same names the team flows treat as reviewers. It is the fallback for a turn whose delivery carries no
+// agent_is_reviewer (an older server): the delivery's flag is decided by role lineage, which also covers a custom role extending the
+// reviewer role under another key.
+func IsReviewerRole(key string) bool {
+	return key == "reviewer" || strings.HasSuffix(key, "-reviewer")
+}
 
 var gitVersionPattern = regexp.MustCompile(`(\d+)\.(\d+)`)
 
@@ -181,7 +202,11 @@ func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) 
 		if spec.VisibleCheckoutPath != "" {
 			checkout = spec.VisibleCheckoutPath
 		}
-		settings = append(settings, [2]string{"hook.aimebu-guard.event", "reference-transaction"}, [2]string{"hook.aimebu-guard.command", checkoutGuardHook})
+		hook := checkoutGuardHook
+		if spec.AgentIsReviewer || IsReviewerRole(RoleOf(spec)) {
+			hook = reviewerGuardHook
+		}
+		settings = append(settings, [2]string{"hook.aimebu-guard.event", "reference-transaction"}, [2]string{"hook.aimebu-guard.command", hook})
 		vars = append(vars, checkoutGuardEnvName+"="+checkout)
 	}
 	forward := []string{}

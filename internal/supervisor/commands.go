@@ -1155,6 +1155,14 @@ func (c *Client) commandGuardSpec(spec protocol.CommandSpec, docker *commandDock
 	guard := adapter.TurnSpec{Agent: adapter.AgentSpec{ID: spec.AgentID, Tool: spec.Tool, Variant: spec.Variant, LauncherID: spec.LauncherID},
 		Mode: adapter.ModeNormal, CheckoutPath: spec.CheckoutPath}
 	guard.AgentIsLead = spec.AgentIsLead
+	// A job carries no role, and its frame no reviewer flag (docs/contract.md, command_run); the agent's own deliveries do, so the guard of a
+	// job follows what the agent's last admitted delivery said (noteReviewer). An agent this supervisor has no delivery for (a turn that began
+	// on the instance a supervisor swap replaced, or a restart) is guarded as a reviewer until its first delivery here: the reviewer's hook
+	// only refuses ref moves outside the agent's own checkout, so the cost is a scratch `git worktree add` refused for a short while, and
+	// the gain is that a reviewer's job can never slip through the gap.
+	if reviewer, known := c.reviewerAgents.Load(spec.AgentID); !known || reviewer.(bool) {
+		guard.AgentIsReviewer = true
+	}
 	if docker != nil {
 		guard.LauncherPath = docker.command
 		guard.LauncherArgs = append([]string(nil), docker.args...)
@@ -1302,4 +1310,11 @@ func (c *Client) commandReportFrame(ctx context.Context) (protocol.Frame, error)
 		owed = append(owed, protocol.CommandExit{JobID: exit.JobID, AgentID: exit.AgentID, Generation: exit.Generation})
 	}
 	return protocol.Frame{V: protocol.Version, Type: protocol.CommandReport, MachineID: c.MachineID, CommandOpen: open, CommandExits: owed}, nil
+}
+
+// noteReviewer records whether a delivery names its agent a reviewer (the flag the server decides by role lineage, or the role key in the
+// turn context when the field is absent: adapter.IsReviewerRole), so the git guard of that agent's run_command jobs, which have neither,
+// is the reviewer's hook too: a reviewer's job must not move a ref in the worker's worktree any more than its turn may.
+func (c *Client) noteReviewer(delivery protocol.Delivery, spec adapter.TurnSpec) {
+	c.reviewerAgents.Store(delivery.AgentID, delivery.AgentIsReviewer || adapter.IsReviewerRole(adapter.RoleOf(spec)))
 }

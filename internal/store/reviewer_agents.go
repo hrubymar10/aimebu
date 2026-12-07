@@ -54,6 +54,15 @@ func (tx *Tx) reviewerSpawnDisabled(projectID, roleKey string) (bool, error) {
 	return !enabled, err
 }
 
+// roleIDIsReviewer is roleLineageContains(…, "reviewer") for a role row id: the dispatch tells the supervisor, which builds the agent's git guard.
+func (tx *Tx) roleIDIsReviewer(roleID string) (bool, error) {
+	var key string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT role_key FROM role WHERE id=?`, roleID).Scan(&key); err != nil {
+		return false, err
+	}
+	return tx.roleLineageContains(key, "reviewer")
+}
+
 func (tx *Tx) roleLineageContains(roleKey string, targets ...string) (bool, error) {
 	rows, err := tx.tx.QueryContext(tx.ctx, `WITH RECURSIVE lineage(role_key,extends,depth) AS (
 		SELECT role_key,extends,0 FROM role WHERE role_key=? AND deleted_at IS NULL
@@ -106,4 +115,15 @@ func withoutReviewerStaffing(body string) string {
 		body = strings.ReplaceAll(body, pair[0], pair[1])
 	}
 	return body
+}
+
+// RoleIsReviewer says whether the role is the reviewer role or one that extends it (a specialist such as sec-reviewer, or a custom role built
+// on it). The spawn path reads it to give such an agent a checkout of its own instead of the room's shared worktree.
+func (s *Store) RoleIsReviewer(ctx context.Context, roleKey string) (bool, error) {
+	var isReviewer bool
+	err := s.Tx(ctx, func(tx *Tx) (err error) {
+		isReviewer, err = tx.roleLineageContains(roleKey, "reviewer")
+		return err
+	})
+	return isReviewer, err
 }

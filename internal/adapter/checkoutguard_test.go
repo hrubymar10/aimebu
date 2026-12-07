@@ -331,3 +331,66 @@ func TestCheckoutGuardTreatsTwoPathsToOneCheckoutAsOne(t *testing.T) {
 		t.Fatalf("the agent's own worktree was refused: %s", out)
 	}
 }
+
+// A reviewer's environment refuses a ref move in every working tree but its own: the main checkout and the worker's linked worktree alike,
+// where a worker's environment, in the same fixture, is only refused in the main checkout. Its own checkout (a worktree made for it) moves
+// freely, so it can go to each commit under review.
+func TestCheckoutGuardRefusesAReviewerInTheWorkersWorktree(t *testing.T) {
+	main, workerTree := guardFixture(t)
+	reviewerTree := filepath.Join(filepath.Dir(main), "reviewer-wt")
+	if out, ok := gitIn(t, main, nil, "worktree", "add", "-q", "--detach", reviewerTree, "HEAD"); !ok {
+		t.Fatalf("reviewer worktree: %s", out)
+	}
+	reviewer := CheckoutGuardEnv(workerSpec(reviewerTree, "reviewer"), nil, false, "")
+	for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", "written by a reviewer"}, {"checkout", "-q", "--detach", "HEAD~1"}, {"branch", "stray"}} {
+		out, ok := gitIn(t, workerTree, reviewer, args...)
+		if ok || !strings.Contains(out, "a reviewer never moves HEAD or a branch in another checkout") || !strings.Contains(out, "Your own checkout is "+reviewerTree) {
+			t.Errorf("git %v in the worker's worktree: ok=%t out=%q", args, ok, out)
+		}
+	}
+	if out, ok := gitIn(t, main, reviewer, "checkout", "-q", "-b", "fix/x"); ok || !strings.Contains(out, "a reviewer never moves HEAD or a branch") {
+		t.Errorf("git checkout in main: ok=%t out=%q", ok, out)
+	}
+	if out, _ := gitIn(t, workerTree, nil, "rev-list", "--count", "HEAD"); strings.TrimSpace(out) != "2" {
+		t.Fatalf("the worker's worktree moved: %q commits", out)
+	}
+	for _, args := range [][]string{{"checkout", "-q", "--detach", "HEAD~1"}, {"checkout", "-q", "--detach", "master"}, {"commit", "-q", "--allow-empty", "-m", "scratch in its own checkout"}} {
+		if out, ok := gitIn(t, reviewerTree, reviewer, args...); !ok {
+			t.Errorf("git %v in the reviewer's own checkout: %s", args, out)
+		}
+	}
+	if out, ok := gitIn(t, workerTree, reviewer, "log", "--oneline"); !ok {
+		t.Errorf("reading the worker's worktree is not refused: %s", out)
+	}
+	// A worker in the same fixture is still free to use a linked worktree that is not its own (the half the reviewer's hook tightens).
+	worker := CheckoutGuardEnv(workerSpec(reviewerTree, "worker"), nil, false, "")
+	if out, ok := gitIn(t, workerTree, worker, "commit", "-q", "--allow-empty", "-m", "worker's own tree"); !ok {
+		t.Errorf("a worker's linked worktree is not refused: %s", out)
+	}
+}
+
+func TestIsReviewerRole(t *testing.T) {
+	for key, want := range map[string]bool{"reviewer": true, "sec-reviewer": true, "test-reviewer": true, "ux-reviewer": true, "worker": false, "leader": false, "reviewers": false, "": false} {
+		if got := IsReviewerRole(key); got != want {
+			t.Errorf("IsReviewerRole(%q) = %t", key, got)
+		}
+	}
+}
+
+// The delivery's reviewer flag, decided by role lineage, gives the reviewer's hook to a role whose key does not say reviewer (a custom role
+// extending it); without the flag the same key gets the ordinary hook.
+func TestCheckoutGuardFollowsTheDeliverysReviewerFlag(t *testing.T) {
+	main, workerTree := guardFixture(t)
+	customTree := filepath.Join(filepath.Dir(main), "custom-wt")
+	if out, ok := gitIn(t, main, nil, "worktree", "add", "-q", "--detach", customTree, "HEAD"); !ok {
+		t.Fatalf("worktree: %s", out)
+	}
+	flagged := workerSpec(customTree, "qa-check")
+	flagged.AgentIsReviewer = true
+	if out, ok := gitIn(t, workerTree, CheckoutGuardEnv(flagged, nil, false, ""), "commit", "-q", "--allow-empty", "-m", "x"); ok || !strings.Contains(out, "a reviewer never moves HEAD or a branch") {
+		t.Errorf("a flagged custom role in the worker's worktree: ok=%t out=%q", ok, out)
+	}
+	if out, ok := gitIn(t, workerTree, CheckoutGuardEnv(workerSpec(customTree, "qa-check"), nil, false, ""), "commit", "-q", "--allow-empty", "-m", "x"); !ok {
+		t.Errorf("an unflagged custom key keeps the ordinary hook: %s", out)
+	}
+}

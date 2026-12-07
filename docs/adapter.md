@@ -1382,6 +1382,26 @@ Config hooks run in addition to the repository's `.git/hooks`
 (the owner's pre-push stays), the variables exist only in agent processes (a person's shell, in the same checkout, is not affected),
 and a Docker launcher forwards them by name.
 
+A reviewer gets a stricter hook and a checkout of its own. The aimebu-server gives an agent whose role is the reviewer role, or extends it
+(`Store.RoleIsReviewer`), a git worktree made for it when it is spawned into a task room (`<project>/.aimebu/worktrees/<room-id>-<name>`, branch
+`aimebu/<room-id>-<name>`, from the room's base ref: the same worktree an agent gets for a session copy), instead of the room's shared worktree, which
+is the worker's. When none can be made (worktree mode off, the folder not a Git root) the reviewer shares the room's checkout and the server logs
+why. The stricter hook is chosen by role lineage: the S→M `deliver` carries `agent_is_reviewer` (decided by role lineage, as `Store.RoleIsReviewer` does, so a
+custom role extending the reviewer role under another key is included), which the supervisor puts on the turn spec; a supervisor that gets no field
+falls back, for an absent field, to the role key in the turn context (`adapter.IsReviewerRole`: `reviewer` or `*-reviewer`), which covers an older server, and an older supervisor ignores the field. The hook refuses a move of `HEAD`
+or a branch in every working tree of the project's repository that is not the reviewer's own, a linked worktree (the worker's) included, where the
+ordinary hook refuses only the main checkout, and it names the reviewer's own checkout and `git checkout --detach <commit>` as the way to move it.
+`git worktree add` run by a reviewer is refused too (it writes the new worktree's `HEAD` from inside it); scratch work goes in a clone of its own
+checkout, which has a git directory of its own and is never refused. The held-branch rule applies as for everyone. The hook sees ref moves only: a reviewer's
+file edits and `git add` in the worker's worktree are not stopped (no sandbox exists where the reviewer runs), but nothing it writes there can be
+committed, and its working directory is not the worker's tree. A reviewer's delivered role text states all of this (`reviewerCheckoutRule`). A
+reviewer's `run_command` jobs get the reviewer's hook too: a job frame carries no role and no reviewer flag, so the aimebu-supervisor remembers, per agent,
+whether the agent's last admitted delivery named it a reviewer (`Client.noteReviewer`, internal/supervisor/commands.go; a delivery that admission refuses
+records nothing, and `forgetAgentKey` drops the entry) and `commandGuardSpec` sets `AgentIsReviewer` from it. The memory is in the supervisor's process
+only, and a turn can begin on the instance a supervisor swap replaced, so an agent this instance has no delivery for is guarded as a reviewer until its
+first delivery here: the reviewer's hook refuses only ref moves outside the agent's own checkout, so an unknown worker's job loses only a scratch
+`git worktree add` (and any other move in another worktree) for that short while; a lead's job stays exempt (`agent_is_lead`).
+
 Leads are exempt from this guard (a lead fast-forwards master in the main checkout; the commit guard below still applies to them): the
 delivery carries the lead capability its role row names (`cap_is_lead`, as `agent_is_lead` on the S→M `deliver`, which the supervisor puts
 on the turn spec), and a context that names the `lead` role key is exempt too, which a supervisor that gets no field falls back to; an older

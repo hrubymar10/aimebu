@@ -143,6 +143,7 @@ type Client struct {
 	activeTurns        map[string]activeTurn     // the turn each agent was last admitted for (see turn_interrupt.go)
 	turnInterrupts     map[string]*turnInterrupt // the interrupt asked for an agent's running turn
 	agentKeys          map[string]string         // each agent's key, in memory only (see agent_tools.go)
+	reviewerAgents     sync.Map                  // agent id -> bool: whether its last delivery named it a reviewer, for the git guard of its run_command jobs (see noteReviewer)
 	telemetryEnv       map[string]string         // the reporting variables the agent-tools bridge is started with (SetTelemetryEnv)
 	currentConn        *websocket.Conn
 	stopping           bool
@@ -1265,7 +1266,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	}
 	spec := adapter.TurnSpec{TurnID: delivery.TurnID, Agent: delivery.Agent, NativeSessionHandle: delivery.NativeSessionHandle,
 		NativeSessionStarted: delivery.NativeSessionStarted, ForkSession: delivery.ForkSession, CheckoutPath: delivery.CheckoutPath, LaunchPath: launchSpelling(delivery.LaunchPath, delivery.CheckoutPath),
-		Mode: delivery.Mode, ContextJSON: delivery.Context, AllowedTools: delivery.AllowedTools, Providers: delivery.Providers, AgentIsLead: delivery.AgentIsLead}
+		Mode: delivery.Mode, ContextJSON: delivery.Context, AllowedTools: delivery.AllowedTools, Providers: delivery.Providers, AgentIsLead: delivery.AgentIsLead, AgentIsReviewer: delivery.AgentIsReviewer}
 	containerized := c.deliveryContainerized(delivery)
 	sharesHome := !containerized // a Docker launcher's login is the host's file only when it says it shares the host's Claude home
 	launcherConfirmsEnd := false // a Docker launcher's process is kept warm only when its wrapper confirms the end of the session in the container
@@ -1365,6 +1366,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		if _, err := c.Journal.RecordStart(ctx, start); err != nil {
 			return err
 		}
+		c.noteReviewer(delivery, spec) // a replay of a turn this machine already admitted
 		return c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Ack, AgentID: delivery.AgentID, Generation: delivery.Generation, TurnID: delivery.TurnID, Ref: delivery.TurnID, Level: "accepted"})
 	}
 	c.mu.Lock()
@@ -1397,6 +1399,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		return fmt.Errorf("delivery admission rejected for agent %s", delivery.AgentID)
 	}
 	c.active[delivery.AgentID] = delivery.TurnID
+	c.noteReviewer(delivery, spec) // an admitted delivery only: a refused one must not change what an active turn's jobs are guarded as
 	c.noteActiveTurn(delivery.AgentID, activeTurn{turnID: delivery.TurnID, mode: delivery.Mode, containerized: containerized, confirmsEnd: launcherConfirmsEnd, checkout: delivery.CheckoutPath, launcherID: delivery.Agent.LauncherID})
 	c.turns.Add(1)
 	c.mu.Unlock()

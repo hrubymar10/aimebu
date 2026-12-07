@@ -39,7 +39,9 @@ stop when their room closes and stay stopped after it reopens.
 Task rooms can opt into a Git worktree at
 `<project>/.aimebu/worktrees/<room-id>` on `aimebu/<room-id>`.
 New agents in that room use its worktree checkout, allowing separate rooms to
-keep their files separate. The worktree starts from committed HEAD of
+keep their files separate. A reviewer is the exception: it gets a worktree of
+its own (`aimebu/<room-id>-<name>`) so it never works in the worker's, and its
+git environment refuses ref moves in any other checkout ([adapter](adapter.md)). The worktree starts from committed HEAD of
 the selected base ref; if the base has uncommitted changes, the room and API
 show their count because those changes are not copied. Archiving removes a
 clean, merged worktree and keeps its branch. Dirty or unmerged worktrees stay
