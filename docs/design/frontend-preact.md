@@ -411,7 +411,7 @@ Every migrated page follows the same lifecycle, so the settings shell (and later
 
 Raw-DOM files the Preact rule allows (each: file, what it may do, why):
 
-- `web/js/composer-editor.js`: the ProseMirror island; it owns the editor's DOM inside its container.
+- `web/js/composer-editor.js`: the ProseMirror island; it owns the editor's DOM inside its container. Pasting clipboard text inside a code block inserts the plain text there, keeping its newlines and spaces even when the clipboard also offers HTML; pastes elsewhere follow the normal Markdown and HTML parsing rules.
 - `web/js/composer.js`: builds the two composer forms (`#composer`, `#thread-composer`: attach label, emoji button, textarea, send button) and moves their nodes between the form's rows as the phone layout changes (`place()`). Everything else in it that draws is Preact (the toolbar row, the "Aa" switch, the link row). Why: the forms hold the editor's textarea and the island's node moves; a Preact owner would be a second owner of the same subtree.
 - `web/js/live-region.js`: the screen-reader announcer; it clears `#live-announcer`'s text and sets it a moment later, because only a changed text is spoken again. A render would not clear first. `chat.js` does not draw it.
 - Static hosts: `#thread-panel` (its `hidden`) and `.send-bar` (its `drag-attachment` class) are index.html elements `chat.js` sets an attribute on; their children are the frame's, the lists' or the forms'. `#image-lightbox` is a native `<dialog>` (`showModal`/`close` are the browser's API); the frame draws its contents.

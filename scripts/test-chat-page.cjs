@@ -173,6 +173,40 @@ async function main() {
   const openRoom = (page, id, extra = {}) => page.evaluate((room, id) => { window.__opening = window.__chat.open(room); return null; }, { id, project_id: 'prj_a', title: id, kind: 'task', lifecycle: 'open', member_count: 2, ...extra }, id);
   const opened = page => page.evaluate(() => window.__opening);
 
+  // Clipboard text inside a code block keeps its terminal layout, even when the clipboard also offers HTML.
+  {
+    const page = await mount({ rooms: { rm_a: 0 } });
+    await openRoom(page, 'rm_a'); await opened(page);
+    await page.waitForSelector('#composer .ProseMirror');
+    const snippet = 'status command\nExclude masking: 2 paths hidden\n   PROJECT               VERSION    SESSIONS LAST_HEARTBEAT  \n*  example-project       abc123     1        14s   \n-  second row  \n#  header text\n1. numbered row';
+    for (const html of ['', '<div><span>status command</span><br><span>Exclude masking: 2 paths hidden</span></div>', `<pre><code>${snippet}</code></pre>`, snippet.split('\n').map(line => `<p>${line}</p>`).join('')]) {
+      await page.evaluate(() => { window.__chat.formatting.input.value = ''; });
+      await page.focus('#composer .ProseMirror');
+      await page.keyboard.type('```');
+      const before = await page.evaluate(() => window.__chat.formatting.editor.view.state.doc.toJSON());
+      assert.equal(before.content[0].type, 'code_block', `three backticks open a code block: ${JSON.stringify(before)}`);
+      assert.equal(before.content[0].content?.[0]?.text || '', '', 'the typed fence marker is removed');
+      const handled = await page.evaluate((text, html) => {
+        const editor = window.__chat.formatting.editor;
+        return editor.pasteMarkdownOverPlainHtml(editor.view, { clipboardData: { getData: type => type === 'text/plain' ? text : type === 'text/html' ? html : '' } });
+      }, snippet, html);
+      assert.equal(handled, true, 'code paste is handled as literal clipboard text');
+      const pasted = await page.evaluate(() => ({ value: document.querySelector('#composer textarea[name=body]').value, doc: window.__chat.formatting.editor.view.state.doc.toJSON() }));
+      assert.equal(pasted.value, `\`\`\`\n${snippet}\n\`\`\``, `code paste keeps every line and space in one fence: ${JSON.stringify(pasted.doc)}`);
+      assert.deepEqual(await page.$$eval('#composer .ProseMirror > *', nodes => nodes.map(node => node.tagName)), ['PRE'], 'the paste stays one code block');
+      await page.evaluate(() => { window.__sending = window.__chat.send(); });
+      await page.evaluate(() => window.__sending);
+      assert.equal((await page.evaluate(() => window.__requests.filter(request => request.method === 'POST' && /\/messages$/.test(request.path)).at(-1)?.body.body)), `\`\`\`\n${snippet}\n\`\`\``, 'the sent body is one fence');
+    }
+    await page.focus('#composer .ProseMirror');
+    await page.evaluate(() => {
+      const data = new DataTransfer(); data.setData('text/plain', '- one\n- two');
+      document.querySelector('#composer .ProseMirror').dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+    });
+    assert.deepEqual(await page.$$eval('#composer .ProseMirror li', nodes => nodes.map(node => node.textContent)), ['one', 'two'], 'outside code, Markdown paste still makes a list');
+    await page.close();
+  }
+
   // Opening a room draws its newest page (100 messages) oldest first, scrolled to the bottom, marks it read once, asks for what came after it and
   // knows there is more behind it.
   {

@@ -204,6 +204,13 @@ export class ComposerEditor {
   // text, so the plain text is converted instead. HTML that carries formatting is the editor's to read as it is.
   pasteMarkdownOverPlainHtml(view, event) {
     const data = event.clipboardData;
+    if (data && view.state.selection.$from.parent.type === this.schema.nodes.code_block) {
+      const text = data.getData('text/plain');
+      if (text) {
+        view.dispatch(view.state.tr.insertText(text.replace(/\r\n?/g, '\n')).setMeta('paste', true));
+        return true;
+      }
+    }
     if (!data || view.input?.shiftKey) return false;
     const html = data.getData('text/html'), text = data.getData('text/plain');
     if (!html || carriesFormatting(html)) return false;
@@ -225,14 +232,10 @@ export class ComposerEditor {
   markdown() { return docToMarkdown(this.view.state.doc.toJSON()); }
   // Replace the whole document with plain text (one paragraph per line). Used when something outside sets the draft.
   setText(value) {
-    const { schema, PM } = this;
-    const lines = String(value).split('\n');
-    const paragraphs = lines.map(line => schema.nodes.paragraph.create(null, line ? schema.text(line) : null));
-    const doc = schema.nodes.doc.create(null, paragraphs.length ? paragraphs : [schema.nodes.paragraph.create()]);
+    const { schema } = this;
+    const doc = schema.nodes.doc.create(null, String(value).split('\n').map(line => schema.nodes.paragraph.create(null, line ? schema.text(line) : null)));
     // The caret ends up at the end of the text, as a textarea's does after its value is set.
-    const state = PM.EditorState.create({ schema, doc, plugins: this.view.state.plugins, selection: PM.TextSelection.atEnd(doc) });
-    this.view.updateState(state);
-    this.onState?.();
+    this.setDoc(doc);
   }
   // The whole document, to put back later exactly as it was (marks, lists, quotes and all): a ProseMirror document is immutable, so this is a reference, not a copy.
   getDoc() { return this.view.state.doc; }
