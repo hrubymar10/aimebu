@@ -217,7 +217,7 @@ Projects, rooms, people
   `model_not_approved` unless it carries `approved_by`: the number (`#N`) or id
   of a message a person wrote no more than 24 hours ago in a room of the same
   project that the requesting agent may read. The message must contain a line
-  of its own: `approve-model tool=<tool> variant=<variant> model=<model>`.
+  of its own (leading mentions are ignored): `approve-model tool=<tool> variant=<variant> model=<model>`.
   The keys are `tool`, `variant`, `model`, and optional `standing=true|false`.
   Values match exactly, case-insensitively; the model may be its ID or the
   launcher's label (quote a label containing spaces), and `docker` aliases

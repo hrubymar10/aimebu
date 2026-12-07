@@ -94,7 +94,7 @@ func (s *Server) validatedApprovalMessage(ctx context.Context, projectID, agentI
 		return "", fmt.Errorf("approved_by has an invalid or future date; ask a person for a new approval message")
 	}
 	if message.ApprovalScope != "standing" && created.Before(now.Add(-24*time.Hour)) {
-		return "", fmt.Errorf("approved_by expired after 24 hours; ask a person for a new approval message and use its number as approved_by")
+		return "", fmt.Errorf("approved_by expired after 24 hours; ask a person for a new approval message and use its number as approved_by; the message's author can also use “Make standing approval” on it so it does not expire")
 	}
 	if req.Model == "" {
 		return "", fmt.Errorf("approved_by requires an explicit requested model")
@@ -104,13 +104,42 @@ func (s *Server) validatedApprovalMessage(ctx context.Context, projectID, agentI
 		return "", err
 	}
 	if mismatch := modelApprovalMarkerMismatch(message.Body, req, labels, message.ApprovalScope == "standing"); mismatch != "" {
-		return "", fmt.Errorf("approved_by %s", mismatch)
+		refusal := &approvalRefusal{text: "approved_by " + mismatch}
+		if strings.HasSuffix(mismatch, standingScopeMismatch) {
+			// The suggested marker keeps the standing value the message used.
+			refusal.standing = approvalMarkerStanding(message.Body)
+			if message.ApprovalScope != "standing" {
+				refusal.text += "; the message is not a standing approval, its author can use “Make standing approval” on it, or drop standing=true"
+			}
+		}
+		return "", refusal
 	}
 	return id, nil
 }
 
-// approvalRuleText gives the caller a line to quote to the person.
-func approvalRuleText(req agentSpawnRequest) string {
+// standingScopeMismatch ends the refusal for a marker whose standing value
+// differs from the message's scope.
+const standingScopeMismatch = "standing value differs from the message scope"
+
+// approvalRefusal is a marker refusal that also tells the caller which
+// standing value the suggested marker keeps.
+type approvalRefusal struct{ text, standing string }
+
+func (e *approvalRefusal) Error() string { return e.text }
+
+// approvalMarkerStanding is the standing value of the first marker line that has one.
+func approvalMarkerStanding(body string) string {
+	for _, line := range strings.Split(body, "\n") {
+		if fields, marker, problem := parseModelApprovalLine(stripLeadingMentions(line)); marker && problem == "" && fields["standing"] != "" {
+			return strings.ToLower(fields["standing"])
+		}
+	}
+	return ""
+}
+
+// approvalRuleText gives the caller a line to quote to the person; standing
+// adds that value to the marker when it is not empty.
+func approvalRuleText(req agentSpawnRequest, standing string) string {
 	words := []string{"approve-model"}
 	if req.Tool != "" {
 		words = append(words, "tool="+markerValue(req.Tool))
@@ -120,6 +149,9 @@ func approvalRuleText(req agentSpawnRequest) string {
 	}
 	if req.Model != "" {
 		words = append(words, "model="+markerValue(req.Model))
+	}
+	if standing != "" {
+		words = append(words, "standing="+standing)
 	}
 	return "ask a person to put this approval marker on its own line, with no prose, quote, backtick or list bullet before it (a fenced code block is fine; exact values, case-insensitive; model id or label; docker aliases harness-docker): '" + strings.Join(words, " ") + "'"
 }
@@ -136,7 +168,7 @@ func markerValue(value string) string {
 func modelApprovalMarkerMismatch(body string, req agentSpawnRequest, labels []string, standing bool) string {
 	first := "has no approve-model marker line"
 	for _, line := range strings.Split(body, "\n") {
-		fields, marker, problem := parseModelApprovalLine(strings.TrimSpace(line))
+		fields, marker, problem := parseModelApprovalLine(stripLeadingMentions(line))
 		if !marker {
 			continue
 		}
@@ -149,6 +181,21 @@ func modelApprovalMarkerMismatch(body string, req agentSpawnRequest, labels []st
 		first = "marker " + problem
 	}
 	return first
+}
+
+// stripLeadingMentions drops the whitespace and the @mention tokens a reply
+// puts before its text, so a marker answering someone still has its own line.
+// Any other word before the marker stays and keeps the line from matching.
+func stripLeadingMentions(line string) string {
+	line = strings.TrimSpace(line)
+	for strings.HasPrefix(line, "@") {
+		end := strings.IndexAny(line, " \t")
+		if end < 0 {
+			return ""
+		}
+		line = strings.TrimSpace(line[end:])
+	}
+	return line
 }
 
 func parseModelApprovalLine(line string) (map[string]string, bool, string) {
@@ -228,7 +275,7 @@ func compareModelApprovalFields(fields map[string]string, req agentSpawnRequest,
 			return "has invalid standing value"
 		}
 		if strings.EqualFold(value, "true") != standing {
-			return "standing value differs from the message scope"
+			return standingScopeMismatch
 		}
 	}
 	return ""

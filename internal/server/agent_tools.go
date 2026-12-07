@@ -450,13 +450,18 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !inPool && req.ApprovedBy == "" {
-			apiError(w, http.StatusConflict, "model_not_approved", "the harness or model is not in the role's default pool; send the marker to a person and cite their reply as approved_by: "+approvalRuleText(req))
+			apiError(w, http.StatusConflict, "model_not_approved", "the harness or model is not in the role's default pool; send the marker to a person and cite their reply as approved_by: "+approvalRuleText(req, ""))
 			return
 		}
 		if req.ApprovedBy != "" {
 			id, err := s.validatedApprovalMessage(r.Context(), room.ProjectID, caller.ID, req.ApprovedBy, req, !inPool)
 			if err != nil {
-				apiError(w, http.StatusConflict, "model_not_approved", err.Error()+": "+approvalRuleText(req))
+				standing := ""
+				var refusal *approvalRefusal
+				if errors.As(err, &refusal) {
+					standing = refusal.standing
+				}
+				apiError(w, http.StatusConflict, "model_not_approved", err.Error()+": "+approvalRuleText(req, standing))
 				return
 			}
 			approvedBy = id

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strconv"
 	"strings"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
@@ -82,6 +85,12 @@ func TestModelApprovalMarkerCases(t *testing.T) {
 		{"malformed", "approve-model tool claude variant=docker model=claude-opus-5-5", "marker must use key=value fields", false},
 		{"duplicate key", "approve-model tool=claude tool=codex variant=docker model=claude-opus-5-5", "marker repeats key tool", false},
 		{"two markers", "approve-model tool=codex variant=docker model=sonnet\napprove-model tool=claude variant=docker model=claude-opus-5-5", "", false},
+		{"one leading mention", "@agt_01M97SQZ3M4MTBSZCNNFTC77TQ approve-model tool=claude variant=docker model=claude-opus-5-5", "", false},
+		{"two leading mentions", "@agt_01M97SQZ3M4MTBSZCNNFTC77TQ @usr_01M7Q3EMS7WGJDSYQ4XWV5XZ6F\tapprove-model tool=claude variant=docker model=claude-opus-5-5", "", false},
+		{"slug and login mentions", "  @zeno @alice approve-model tool=claude variant=docker model=claude-opus-5-5", "", false},
+		{"mention then prose", "@zeno please approve-model tool=claude variant=docker model=claude-opus-5-5", "has no approve-model marker line", false},
+		{"prose before marker", "please approve-model tool=claude variant=docker model=claude-opus-5-5", "has no approve-model marker line", false},
+		{"mention only", "@zeno", "has no approve-model marker line", false},
 		{"standing", "approve-model tool=claude variant=docker model=claude-opus-5-5 standing=true", "", true},
 		{"standing mismatch", "approve-model tool=claude variant=docker model=claude-opus-5-5 standing=true", "marker standing value differs from the message scope", false},
 		{"standing false mismatch", "approve-model tool=claude variant=docker model=claude-opus-5-5 standing=false", "marker standing value differs from the message scope", true},
@@ -251,7 +260,7 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-old", outOfPool, oldID)); !failed ||
-		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "expired after 24 hours") || !strings.Contains(text, "new approval message") {
+		!strings.Contains(text, "model_not_approved") || !strings.Contains(text, "expired after 24 hours") || !strings.Contains(text, "new approval message") || !strings.Contains(text, "Make standing approval") {
 		t.Fatalf("expired approval: failed=%v %s", failed, text)
 	}
 	hidden, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "private approval", CreatedBy: "owner"})
@@ -355,7 +364,7 @@ func TestStandingModelApprovalCanBeGrantedAndRevoked(t *testing.T) {
 	choice := func(requestKey string) map[string]any {
 		return map[string]any{"room_id": f.room.ID, "role_key": "worker", "tool": "fake", "variant": "test", "model": "model-b", "reason": "approved choice", "approved_by": approvedID, "request_key": requestKey}
 	}
-	if text, failed := mcpToolCall(t, f, key, "spawn_agent", choice("standing-before")); !failed || !strings.Contains(text, "expired after 24 hours") {
+	if text, failed := mcpToolCall(t, f, key, "spawn_agent", choice("standing-before")); !failed || !strings.Contains(text, "expired after 24 hours") || !strings.Contains(text, "Make standing approval") {
 		t.Fatalf("old ordinary approval: failed=%v %s", failed, text)
 	}
 	grant := f.request(http.MethodPost, "/api/messages/"+approvedID+"/standing-approval", map[string]any{}, true)
@@ -586,5 +595,82 @@ func TestLeadSpawnsResearcherInDispatcherFlow(t *testing.T) {
 	}
 	if dispCard.ApprovedBy != "" {
 		t.Fatalf("dispatcher pool spawn recorded an approval: %q", dispCard.ApprovedBy)
+	}
+}
+
+// TestModelApprovalThroughAnAskOptionAnswer: a person answering an ask with
+// the option button posts "@<asker> <option>"; when the option is the marker,
+// that reply approves, because the leading mention is ignored.
+func TestModelApprovalThroughAnAskOptionAnswer(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	asker, turn, _, _ := f.execution(t)
+	lead, key := f.createToolAgent(t, "role_leader_default")
+	seedFakePool(t, f, "worker")
+	connectFakeSupervisor(t, f, map[string]string{lead.ID: key})
+
+	marker := "approve-model tool=fake variant=test model=model-b"
+	raw := `{"messages":[{"room":"` + f.room.ID + `","body":"May I use model-b?","ask":{"kind":"question","text":"Approve model-b?","options":["` + marker + `"]}}]}`
+	parsed, err := answer.Parse([]byte(raw), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(raw))
+	if receipt, err := f.db.ApplyAnswer(t.Context(), store.AnswerInput{TurnID: turn.ID, AgentID: asker.ID, Generation: turn.Generation, Digest: hex.EncodeToString(digest[:]), Candidate: []byte(raw), Parsed: &parsed}); err != nil || receipt.Result != "committed" {
+		t.Fatalf("ask=%+v err=%v", receipt, err)
+	}
+	list := f.request(http.MethodGet, "/api/inbox", nil, false)
+	defer list.Body.Close()
+	var items []store.InboxEntry
+	if err := json.NewDecoder(list.Body).Decode(&items); err != nil || len(items) != 1 || len(items[0].Options) != 1 || items[0].Options[0] != marker {
+		t.Fatalf("items=%+v err=%v", items, err)
+	}
+	answerBody, _ := json.Marshal(map[string]any{"body": "@" + asker.ID + " " + items[0].Options[0], "rev": items[0].Rev})
+	answerReq, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/inbox/"+items[0].ID+"/answer", strings.NewReader(string(answerBody)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerReq.Header.Set("Content-Type", "application/json")
+	answerReq.Header.Set("X-CSRF-Token", f.csrf)
+	answerReq.Header.Set("Idempotency-Key", "ask-option-answer")
+	answerReq.AddCookie(f.cookie)
+	reply, err := f.http.Client().Do(answerReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reply.Body.Close()
+	var message store.Message
+	if err := json.NewDecoder(reply.Body).Decode(&message); err != nil || reply.StatusCode != 201 || message.ID == "" {
+		t.Fatalf("answer: status=%d err=%v", reply.StatusCode, err)
+	}
+
+	args := map[string]any{"room_id": f.room.ID, "role_key": "worker", "reason": "the task asked for it", "request_key": "ma-ask",
+		"tool": "fake", "variant": "test", "model": "model-b", "approved_by": message.ID}
+	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args); !failed ||
+		!strings.Contains(text, "adapter_unlisted") || strings.Contains(text, "model_not_approved") {
+		t.Fatalf("spawn approved by an option answer: failed=%v %s", failed, text)
+	}
+}
+
+// TestModelApprovalStandingMarkerOnOrdinaryMessage: a marker with
+// standing=true on a message of 24 hour scope stays refused (only the message
+// action sets the scope), and the refusal says how to fix it and suggests a
+// marker that keeps the standing value the message used.
+func TestModelApprovalStandingMarkerOnOrdinaryMessage(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	lead, key := f.createToolAgent(t, "role_leader_default")
+	seedFakePool(t, f, "worker")
+	connectFakeSupervisor(t, f, map[string]string{lead.ID: key})
+	id, _ := personMessage(t, f, f.room.ID, "approve-model tool=fake variant=test model=model-b standing=true")
+	args := map[string]any{"room_id": f.room.ID, "role_key": "worker", "reason": "the task asked for it", "request_key": "ma-standing",
+		"tool": "fake", "variant": "test", "model": "model-b", "approved_by": id}
+	text, failed := mcpToolCall(t, f, key, "spawn_agent", args)
+	for _, want := range []string{"model_not_approved", "standing value differs from the message scope",
+		"the message is not a standing approval, its author can use “Make standing approval” on it, or drop standing=true",
+		"'approve-model tool=fake variant=test model=model-b standing=true'"} {
+		if !failed || !strings.Contains(text, want) {
+			t.Fatalf("refusal lacks %q: failed=%v %s", want, failed, text)
+		}
 	}
 }
