@@ -44,11 +44,15 @@ async function main() {
     });
     await signIn(page, server.origin);
     await page.waitForFunction(() => document.querySelector('#build-version')?.textContent.length > 1);
+    // Earlier failed chunks can leave this same toast visible for five seconds. Let it clear so the next toast belongs to the Settings open.
+    await page.waitForFunction(() => document.querySelector('#app-toast').hidden, { timeout: 20000 });
     await page.$eval('#settings-toggle', button => button.click());
+    const reportDeadline = Date.now() + 8000;
+    while (!reported.includes('settings') && Date.now() < reportDeadline) await sleep(25);
+    assert.ok(reported.includes('settings'), `the person's own open of Settings reports (${reported})`);
     await page.waitForFunction(() => !document.querySelector('#app-toast').hidden && /Could not load that part of the page/.test(document.querySelector('#app-toast').textContent), { timeout: 8000 });
     assert.equal(await page.evaluate(() => document.querySelector('#settings-dialog').open), false, 'Settings did not open without its chunk');
     assert.equal(await page.$('#update-bar'), null, 'the same build is no reason to ask for a reload');
-    assert.ok(reported.includes('settings'), 'the person'+"'s own open of Settings reports");
     assert.ok(!reported.includes('health'), `the app's own health refresh reports nothing (${reported})`);
 
     // 2. The server is another build: with something typed a bar stays up (and Settings is retried by the next click); with nothing typed the page reloads.
