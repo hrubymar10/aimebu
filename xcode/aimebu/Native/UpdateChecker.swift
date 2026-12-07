@@ -3,7 +3,7 @@ import AppKit
 import Foundation
 
 /// aimebu-app-mac's update check: asks GitHub for the releases list, and when a newer v2 release exists offers its page.
-/// No download and no install: a cask install offers a command to copy; other installs offer the release page.
+/// No download and no install: a cask install of the running version offers a command to copy; other installs offer the release page.
 @MainActor
 final class UpdateChecker {
     static let shared = UpdateChecker()
@@ -52,7 +52,7 @@ final class UpdateChecker {
     private func present(_ release: ReleaseInfo, current: String) async {
         let alert = NSAlert()
         alert.messageText = "aimebu \(release.tag) is available"
-        let cask = HomebrewCask.installed()
+        let cask = HomebrewCask.installed(version: current)
         if cask {
             alert.informativeText = "You have \(current). Installed with Homebrew. Run brew upgrade --cask aimebu-app to update."
             alert.addButton(withTitle: "Copy command")

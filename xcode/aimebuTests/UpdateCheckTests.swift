@@ -4,12 +4,33 @@ final class UpdateCheckTests: XCTestCase {
     func testHomebrewCaskDetectionUsesOnlyInjectedRoots() {
         let roots = ["/test/arm", "/test/intel"]
         var checked: [String] = []
-        XCTAssertTrue(HomebrewCask.installed(roots: roots) { path in
+        // The running version arrives as the tag (`v2.0.1`); the checked paths carry the cask's
+        // `v`-less directory name.
+        XCTAssertTrue(HomebrewCask.installed(roots: roots, version: "v2.0.1") { path in
             checked.append(path)
-            return path == "/test/intel/Caskroom/aimebu-app"
+            return path == "/test/intel/Caskroom/aimebu-app/2.0.1"
         })
-        XCTAssertEqual(checked, ["/test/arm/Caskroom/aimebu-app", "/test/intel/Caskroom/aimebu-app"])
-        XCTAssertFalse(HomebrewCask.installed(roots: roots) { _ in false })
+        XCTAssertEqual(checked, ["/test/arm/Caskroom/aimebu-app/2.0.1", "/test/intel/Caskroom/aimebu-app/2.0.1"])
+        XCTAssertFalse(HomebrewCask.installed(roots: roots, version: "v2.0.1") { _ in false })
+    }
+
+    /// A stale cask directory from an older install does not make a different running version
+    /// count as cask-installed: the check is the running version's own directory, and the app's
+    /// tagged version (`v2.0.1`, the tag as is) is matched against the cask's directory without
+    /// the `v`. Build metadata and the plain-Xcode `dev` build never count.
+    func testAStaleCaskDirectoryDoesNotCountForADifferentRunningVersion() {
+        let roots = ["/test/intel"]
+        // The app reports the tag as is (`v2.0.1`); the cask's directory is the tag without `v`.
+        XCTAssertTrue(HomebrewCask.installed(roots: roots, version: "v2.0.1") { path in
+            path == "/test/intel/Caskroom/aimebu-app/2.0.1"
+        })
+        XCTAssertFalse(HomebrewCask.installed(roots: roots, version: "v2.0.2") { path in
+            path == "/test/intel/Caskroom/aimebu-app/2.0.1"
+        })
+        // Build metadata (`v2.0.1+3.gabc1234`, an untagged checkout) is no cask directory.
+        XCTAssertFalse(HomebrewCask.installed(roots: roots, version: "v2.0.1+3.gabc1234") { _ in true })
+        XCTAssertFalse(HomebrewCask.installed(roots: roots, version: "dev") { _ in true })
+        XCTAssertFalse(HomebrewCask.installed(roots: roots, version: "") { _ in true })
     }
 
     private func releaseJSON(_ entries: [(tag: String, draft: Bool)], host: String = "https://github.com/hrubymar10/aimebu/releases/tag/") -> Data {
