@@ -442,6 +442,11 @@ func TestDeliveredReviewerBodyNamesItsOwnCheckout(t *testing.T) {
 		if got := delivered(id); !strings.Contains(got, reviewerCheckoutRule) {
 			t.Errorf("%s: the delivered text lacks the checkout rule", id)
 		}
+		// The rule covers the fallback where no reviewer worktree could be made (worktree mode off, the folder not a Git root): a reviewer
+		// then shares the room's checkout with the worker, and the delivered text must say so instead of claiming a checkout of its own.
+		if got := delivered(id); !strings.Contains(got, "you share the room's checkout with the worker") {
+			t.Errorf("%s: the delivered text does not cover the shared-checkout fallback", id)
+		}
 	}
 	if got := delivered("role_worker"); strings.Contains(got, reviewerCheckoutRule) {
 		t.Error("a worker's text carries the reviewer's checkout rule")
