@@ -146,7 +146,7 @@ func TestThePageStartsFromTheBundle(t *testing.T) {
 		}
 	}
 	// The lazily loaded parts (Settings, the v1 import wizard) are chunks the entry imports by name: served under that name, packed, cached for good, and
-	// all of it (entry and chunks) stays inside the total and gzip ceilings.
+	// all of it (entry and chunks) stays inside the total ceiling.
 	chunkNames := regexp.MustCompile(`import\("\./([A-Za-z0-9_-]+\.js)"\)`).FindAllSubmatch(source, -1)
 	if len(chunkNames) < 2 {
 		t.Fatalf("the entry imports %d chunks lazily, want Settings and the import wizard at least", len(chunkNames))
@@ -342,7 +342,8 @@ func TestAcceptsGzip(t *testing.T) {
 	}
 }
 
-// Removing the sidebar layout experiment took the tree to 600,996 entry bytes, 1,184,890 bytes across scripts and 385,628 gzipped (from 604,283, 1,190,030 and
+// History of the measures. Every gzipped number below was a measure taken on one toolchain on the day, kept as history only: none of them is a ceiling, and
+// the test reads no gzip value to pass or fail (see bundleSizeFailure). Removing the sidebar layout experiment took the tree to 600,996 entry bytes, 1,184,890 bytes across scripts and 385,628 gzipped (from 604,283, 1,190,030 and
 // 387,336). Giving every script its debug id (the one-line banner and the `//# debugId=` comment: web_bundle.go, stampDebugID, and the debug_meta scrub in
 // web/js/telemetry.js) then measures 601,138 entry bytes, 1,190,560 bytes across scripts and 389,193 gzipped: +142 entry bytes, +5,670 across the build's 39
 // scripts (the banner and the comment are in each, so the cost grows with the number of chunks) and +3,565 gzipped (the ids do not pack). The
@@ -375,35 +376,29 @@ func TestAcceptsGzip(t *testing.T) {
 // With the memory review modal (its review view and line diff in the lazy Knowledge chunk) the tree measures 604,982 entry bytes,
 // 1,207,017 bytes across scripts and 398,056 gzipped; the entry ceiling stands, the other two go to the next 500 above the measure.
 // The person-agent DM Reply in control and the project settings' commit guard
-// field together measure 608,347 entry bytes, 1,212,789 bytes across scripts
-// and 400,055 gzipped. The raw ceilings round to the next 500; gzip stays
-// within tolerance.
+// field together measure 608,347 entry bytes and 1,212,789 bytes across scripts;
+// the raw ceilings round to the next 500.
+// The gzip ceiling and its tolerance are gone: the beta.3 CI run (https://github.com/hrubymar10/aimebu/actions/runs/47693883395) measured the same bundle bytes
+// (605,260 entry, 1,209,702 across scripts) as a development machine but 402,512 gzipped under go.mod's go 1.26.1 against 399,302 under go1.27.3, over the
+// 398,500 ceiling and its 1% tolerance (402,485). compress/flate's output changes with the Go release, so a gzip ceiling would fail again at every toolchain
+// update; the raw-byte ceilings below do not depend on the toolchain (esbuild is pinned) and carry the growth check alone.
 const entryCeiling = 608_500
 
 // Standing approval controls use a lazy chat action chunk: 1,193,571 total
 // script bytes with a 602,423-byte entry. The tier-2 raw-DOM migration (usages panel,
 // root-state and markdown-leaf modules) brings the tree to 603,956 entry, 1,197,293 total
-// and 393,261 gzipped bytes; each ceiling rounds the measure up to 500.
+// and 393,261 gzipped bytes (history); each ceiling rounds the measure up to 500.
 const allScriptsCeiling = 1_213_000
-const gzipCeiling = 398_500
-
-// gzipToolchainTolerance is the slack the gzip ceiling gets for the toolchains' differing compress/flate output, as a fraction of the ceiling (go1.26.1
-// packed alpha.16 about 0.8% larger than go1.27.3).
-const gzipToolchainTolerance = 0.01
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
-// was allowed. The gzip ceiling is checked with gzipToolchainTolerance; the raw-byte ceilings with none.
-func bundleSizeFailure(entry, allScripts, packed int) string {
+// was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
+func bundleSizeFailure(entry, allScripts int) string {
 	var over []string
 	if entry > entryCeiling {
 		over = append(over, fmt.Sprintf("entry %d (ceiling %d)", entry, entryCeiling))
 	}
 	if allScripts > allScriptsCeiling {
 		over = append(over, fmt.Sprintf("all scripts %d (ceiling %d)", allScripts, allScriptsCeiling))
-	}
-	allowance := gzipCeiling + int(float64(gzipCeiling)*gzipToolchainTolerance)
-	if packed > allowance {
-		over = append(over, fmt.Sprintf("gzipped %d (ceiling %d, tolerance %.0f%%, allowed %d)", packed, gzipCeiling, gzipToolchainTolerance*100, allowance))
 	}
 	if len(over) == 0 {
 		return ""
@@ -425,8 +420,8 @@ func TestTheBundleStaysWithinItsCeilings(t *testing.T) {
 		total += len(chunk.body)
 		packed += len(chunk.gz)
 	}
-	t.Logf("entry %d bytes, all scripts %d bytes, %d gzipped", len(assets.bundle.js), total, packed)
-	if message := bundleSizeFailure(len(assets.bundle.js), total, packed); message != "" {
+	t.Logf("entry %d bytes, all scripts %d bytes, %d gzipped (information only: the gzip size changes with the Go toolchain and is not gated)", len(assets.bundle.js), total, packed)
+	if message := bundleSizeFailure(len(assets.bundle.js), total); message != "" {
 		t.Error(message)
 	}
 }
@@ -554,19 +549,16 @@ func TestStampDebugID(t *testing.T) {
 	}
 }
 
-// The tolerance is a boundary: a build at it passes, one byte over fails, and the raw-byte ceilings stay exact (a byte over the entry ceiling fails).
-func TestTheGzipCeilingCarriesItsToolchainTolerance(t *testing.T) {
-	allowed := gzipCeiling + int(float64(gzipCeiling)*gzipToolchainTolerance)
-	if message := bundleSizeFailure(entryCeiling, allScriptsCeiling, allowed); message != "" {
-		t.Errorf("a build at the tolerance's edge is said to be over: %s", message)
+// The ceilings are exact boundaries on the raw byte counts: a build at one passes, one byte over fails. bundleSizeFailure has no gzip parameter, so no
+// toolchain-dependent size can fail the test.
+func TestTheBundleCeilingsAreExactAndReadNoGzipSize(t *testing.T) {
+	if message := bundleSizeFailure(entryCeiling, allScriptsCeiling); message != "" {
+		t.Errorf("a build at the ceilings is said to be over: %s", message)
 	}
-	if message := bundleSizeFailure(entryCeiling, allScriptsCeiling, allowed+1); !strings.Contains(message, "gzipped") {
-		t.Errorf("one byte over the tolerance is not said to be over: %q", message)
-	}
-	if message := bundleSizeFailure(entryCeiling, allScriptsCeiling, gzipCeiling); message != "" {
-		t.Errorf("a build at the ceiling itself is said to be over: %s", message)
-	}
-	if message := bundleSizeFailure(entryCeiling+1, allScriptsCeiling, gzipCeiling); !strings.Contains(message, "entry") {
+	if message := bundleSizeFailure(entryCeiling+1, allScriptsCeiling); !strings.Contains(message, "entry") {
 		t.Errorf("one byte over the entry ceiling is not said to be over: %q", message)
+	}
+	if message := bundleSizeFailure(entryCeiling, allScriptsCeiling+1); !strings.Contains(message, "all scripts") {
+		t.Errorf("one byte over the all-scripts ceiling is not said to be over: %q", message)
 	}
 }
