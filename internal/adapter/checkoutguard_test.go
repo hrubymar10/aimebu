@@ -369,6 +369,35 @@ func TestCheckoutGuardRefusesAReviewerInTheWorkersWorktree(t *testing.T) {
 	}
 }
 
+// Even in its own checkout a reviewer cannot move a branch another worktree has checked out: low-level plumbing (`git update-ref`) does
+// not check worktree ownership the way `git branch -f` does, so the guard does it itself. HEAD and a branch checked out nowhere still move.
+func TestCheckoutGuardRefusesAReviewerMovingAWorktreesBranchFromItsOwnCheckout(t *testing.T) {
+	main, workerTree := guardFixture(t) // the worker's worktree is on the task branch
+	reviewerTree := filepath.Join(filepath.Dir(main), "reviewer-wt")
+	if out, ok := gitIn(t, main, nil, "worktree", "add", "-q", "--detach", reviewerTree, "HEAD"); !ok {
+		t.Fatalf("reviewer worktree: %s", out)
+	}
+	reviewer := CheckoutGuardEnv(workerSpec(reviewerTree, "reviewer"), nil, false, "")
+	if out, ok := gitIn(t, reviewerTree, reviewer, "update-ref", "refs/heads/task", "HEAD"); ok || !strings.Contains(out, "the branch refs/heads/task is checked out in another checkout") {
+		t.Errorf("git update-ref of the worker's checked-out branch from the reviewer's own checkout: ok=%t out=%q", ok, out)
+	}
+	if out, _ := gitIn(t, workerTree, nil, "rev-parse", "refs/heads/task"); strings.TrimSpace(out) == "" {
+		t.Fatal("the worker's branch vanished")
+	}
+	// A branch checked out nowhere, and the reviewer's own HEAD, still move in its own checkout.
+	if out, ok := gitIn(t, reviewerTree, reviewer, "update-ref", "refs/heads/stray", "HEAD"); !ok {
+		t.Errorf("git update-ref of a branch no worktree checks out: %s", out)
+	}
+	if out, ok := gitIn(t, reviewerTree, reviewer, "checkout", "-q", "--detach", "HEAD~1"); !ok {
+		t.Errorf("git checkout --detach in the reviewer's own checkout: %s", out)
+	}
+	// A worker in the same position keeps moving refs from its own worktree: the tightening is the reviewer's alone.
+	worker := CheckoutGuardEnv(workerSpec(reviewerTree, "worker"), nil, false, "")
+	if out, ok := gitIn(t, reviewerTree, worker, "update-ref", "refs/heads/task", "HEAD"); !ok {
+		t.Errorf("git update-ref of the worker's branch from a worker's own worktree: %s", out)
+	}
+}
+
 func TestIsReviewerRole(t *testing.T) {
 	for key, want := range map[string]bool{"reviewer": true, "sec-reviewer": true, "test-reviewer": true, "ux-reviewer": true, "worker": false, "leader": false, "reviewers": false, "": false} {
 		if got := IsReviewerRole(key); got != want {

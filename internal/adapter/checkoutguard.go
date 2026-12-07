@@ -44,7 +44,10 @@ const checkoutGuardEnvName = "AIMEBU_GUARD_CHECKOUT"
 // directory of its own and is never refused: the environment reaches every subprocess of the agent, so a guard on every standalone checkout would
 // fail the agent's own tests. A linked worktree is never refused: an agent adds its own (`git worktree add` writes the new worktree's HEAD from
 // inside it) and the main checkout is what the guard protects. A checkout that is no git repository, or a git that cannot tell, refuses nothing.
-const checkoutGuardHook = `g() { [ "$1" = prepared ] || return 0; [ -n "$` + checkoutGuardEnvName + `" ] || return 0; ` +
+//
+// The hook is assembled as checkoutGuardHead (everything through the held-branch rule, shared by every agent) + the own-checkout exit
+// (checkoutGuardOwnExit, or the reviewer's reviewerGuardOwnCheck) + the tail (checkoutGuardTail, or the reviewer's reviewerGuardTail).
+const checkoutGuardHead = `g() { [ "$1" = prepared ] || return 0; [ -n "$` + checkoutGuardEnvName + `" ] || return 0; ` +
 	`own=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$` + checkoutGuardEnvName + `" rev-parse --show-toplevel 2>/dev/null) || return 0; ` +
 	`owncd=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$` + checkoutGuardEnvName + `" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; ` +
 	`here=$(git rev-parse --show-toplevel 2>/dev/null) || return 0; ` +
@@ -55,8 +58,27 @@ const checkoutGuardHook = `g() { [ "$1" = prepared ] || return 0; [ -n "$` + che
 	`if [ -n "$cur" ] && [ "$new" != "$cur" ]; then ` +
 	`if grep -q " $ref\$" "$cd/packed-refs" 2>/dev/null && [ -f "$cd/$ref" ]; then continue; fi; held="$held $ref"; fi; done; ` +
 	`if [ -n "$held" ]; then for r in $held; do ` +
-	`echo "aimebu: refused (held-branch rule): the held branch $r already exists, and an agent never deletes, renames, moves or force-updates it. Pin your work as a new held/ name instead; the lead unpins and repins." >&2; done; return 1; fi; ` +
-	`[ "$here" -ef "$own" ] && return 0; ` + checkoutGuardTail
+	`echo "aimebu: refused (held-branch rule): the held branch $r already exists, and an agent never deletes, renames, moves or force-updates it. Pin your work as a new held/ name instead; the lead unpins and repins." >&2; done; return 1; fi; `
+
+// checkoutGuardOwnExit ends the shared part of the hook for an agent that is not a reviewer: when git runs in the agent's own checkout, every
+// ref move through it is the agent's own business (a commit there moves its branch, a detach moves its HEAD), however the move is spelled.
+const checkoutGuardOwnExit = `[ "$here" -ef "$own" ] && return 0; `
+
+// reviewerGuardOwnCheck replaces checkoutGuardOwnExit for a reviewer. Even in its own checkout a branch that another worktree of this
+// repository has checked out is not the reviewer's to move: low-level plumbing (`git update-ref refs/heads/<branch>`) does not check
+// worktree ownership the way `git branch -f` does, so without this check a reviewer could move a worker's checked-out branch from its own
+// checkout and never reach the refusal below. HEAD and a branch checked out nowhere (a scratch branch, the reviewer's own) still move.
+const reviewerGuardOwnCheck = `[ "$here" -ef "$own" ] && { for r in $moves; do case "$r" in refs/heads/*) ;; *) continue;; esac; ` +
+	`wt=$(git worktree list --porcelain 2>/dev/null | awk -v r="$r" '$1=="worktree"{w=$2} $1=="branch"&&$2==r{print w}'); [ -n "$wt" ] || continue; ` +
+	`[ "$wt" -ef "$here" ] && continue; ` +
+	`echo "aimebu: refused: the branch $r is checked out in another checkout ($wt), and a reviewer never moves a branch there. Work in your own checkout: $own" >&2; return 1; done; return 0; }; `
+
+// checkoutGuardHook is the hook's command, as the comment above describes it.
+const checkoutGuardHook = checkoutGuardHead + checkoutGuardOwnExit + checkoutGuardTail
+
+// reviewerGuardHook is the hook of a reviewer (see CheckoutGuardEnv): checkoutGuardHook with reviewerGuardOwnCheck and
+// reviewerGuardTail in place of checkoutGuardOwnExit and checkoutGuardTail.
+const reviewerGuardHook = checkoutGuardHead + reviewerGuardOwnCheck + reviewerGuardTail
 
 // checkoutGuardTail ends the hook of every agent but a reviewer: only a main working tree (its git directory is the common one) is refused;
 // a linked worktree is the agent's to add to and use.
@@ -68,9 +90,6 @@ const checkoutGuardTail = `[ "$gd" -ef "$cd" ] || return 0; [ -n "$moves" ] || r
 // once wrote and committed a whole implementation). The same refusal covers the main checkout and every linked worktree that is not its own.
 const reviewerGuardTail = `[ -n "$moves" ] || return 0; ` +
 	`echo "aimebu: refused: $here is not your checkout, and a reviewer never moves HEAD or a branch in another checkout, the worker's worktree included. Your own checkout is $own: move it to the commit under review with git checkout --detach <commit> there, and keep any scratch work in a clone of your own." >&2; return 1; }; g`
-
-// reviewerGuardHook is the hook of a reviewer (see CheckoutGuardEnv): checkoutGuardHook with reviewerGuardTail in place of checkoutGuardTail.
-var reviewerGuardHook = strings.TrimSuffix(checkoutGuardHook, checkoutGuardTail) + reviewerGuardTail
 
 // IsReviewerRole says whether a role key names a reviewer: the reviewer role or one of its specialists ("sec-reviewer", "test-reviewer",
 // "ux-reviewer"), the same names the team flows treat as reviewers. It is the fallback for a turn whose delivery carries no
