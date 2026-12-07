@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 func TestHomebrewExecutableResolvesSymlinks(t *testing.T) {
@@ -16,7 +18,7 @@ func TestHomebrewExecutableResolvesSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	executable := filepath.Join(bin, "aimebu")
-	if err := os.WriteFile(executable, []byte("binary"), 0o755); err != nil {
+	if err := testenv.WriteExecutable(executable, []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "aimebu")
@@ -30,7 +32,7 @@ func TestHomebrewExecutableResolvesSymlinks(t *testing.T) {
 		t.Fatal("missing executable was recognised")
 	}
 	plain := filepath.Join(root, "aimebu-other")
-	if err := os.WriteFile(plain, nil, 0o755); err != nil {
+	if err := testenv.WriteExecutable(plain, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if HomebrewExecutable(plain) {
