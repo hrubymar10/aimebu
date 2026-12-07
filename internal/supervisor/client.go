@@ -205,6 +205,7 @@ type Client struct {
 	warmClaim         func(ctx context.Context, seq uint64, count int) error // tests replace the server's answer to a warm claim (see claimWarm)
 	warmEnded         func(agentID, reason string)                           // tests see the real end of a kept warm process here (see noteWarmEnded)
 	processSink       func(turnID string, exit adapter.ExitInfo)             // tests see each turn's exit as it is sent to the server
+	startFailureSent  func()                                                 // tests hold a failed start's goroutine here, after its exit frame went out and before handleDeliver's cleanup (see TestStartFailureReleaseKeepsTheFollowUpsSlot)
 	commands          *commandRunner                                         // long commands this supervisor runs outside turns (see commands.go)
 	commandSink       func(protocol.CommandExit)                             // tests see each command's end as it is sent to the server
 	kaRenewEvery      time.Duration                                          // tests shorten protocol.KeepAliveScopeRenewEvery here; zero is the default
@@ -1411,7 +1412,12 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		}
 		if release {
 			c.mu.Lock()
-			delete(c.active, delivery.AgentID)
+			// The delete is guarded by the turn this delivery admitted: reportStartFailure can have freed the slot already and the agent's
+			// next turn can have been admitted meanwhile, and a delivery refused as busy returns here without having set the slot at all.
+			// An unguarded delete would free a turn that is still running.
+			if c.active[delivery.AgentID] == delivery.TurnID {
+				delete(c.active, delivery.AgentID)
+			}
 			c.mu.Unlock()
 		}
 	}()
@@ -1533,8 +1539,24 @@ func (c *Client) reportStartFailure(ctx context.Context, conn *websocket.Conn, d
 	if err := c.Journal.RecordExitInfo(ctx, delivery.TurnID, exit); err != nil {
 		return err
 	}
-	return c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: delivery.AgentID,
+	// The exit is journaled, so the slot is freed before the frame goes out, the way a settled turn frees it (client.go:1942-1944):
+	// since e2e4258f the delivery runs in a goroutine (client.go:966-975), so the server's Ping and the Pong the frame loop answers can
+	// overtake this function's deferred cleanup and observe the slot still held (the failure the gate caught on 096c5d2b). Freeing it
+	// here also puts the release ahead of every frame that could prompt a follow-up delivery, so none is refused as busy
+	// (docs/supervisor.md:849-851). The delete is guarded by the turn it belongs to: handleDeliver's deferred cleanup still runs
+	// afterwards, and a follow-up delivery admitted in between must keep the slot it was given. An exit that could not be journaled
+	// keeps the slot: the connection drops with the error and the replay re-reports the turn.
+	c.mu.Lock()
+	if c.active[delivery.AgentID] == delivery.TurnID {
+		delete(c.active, delivery.AgentID)
+	}
+	c.mu.Unlock()
+	sendErr := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Process, AgentID: delivery.AgentID,
 		Generation: delivery.Generation, TurnID: delivery.TurnID, Exit: &exit})
+	if c.startFailureSent != nil {
+		c.startFailureSent()
+	}
+	return sendErr
 }
 
 // markDockerDownStart classifies a failed start of a containerized harness whose Docker daemon is not running: an

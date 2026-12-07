@@ -211,15 +211,121 @@ func TestStartFailureIsJournaledAndKeepsMachineConnection(t *testing.T) {
 			if err != nil || len(exits) != 1 || exits[0].TurnID != "turn-start-fail" || !strings.Contains(exits[0].Exit.StderrTail, tc.evidence) {
 				t.Fatalf("journaled exits=%+v %v", exits, err)
 			}
-			c.mu.Lock()
-			busy := c.active[agentID]
-			c.mu.Unlock()
-			if busy != "" {
-				t.Fatalf("admission slot still held by %q", busy)
+			// A warm-capable delivery runs in a goroutine (client.go:966), so the slot's release can race the Pong the frame loop answers:
+			// wait for it instead of checking once. The slot must still end up free while the connection stays up.
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				c.mu.Lock()
+				busy := c.active[agentID]
+				c.mu.Unlock()
+				if busy == "" {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("admission slot still held by %q", busy)
+				}
+				time.Sleep(time.Millisecond)
 			}
 			cancel()
 			<-done
 		})
+	}
+}
+
+// waitSlot waits until the agent's admission slot holds the wanted turn ("" means free), within waitGuard.
+func waitSlot(t *testing.T, c *Client, agentID, want string) {
+	t.Helper()
+	deadline := time.After(waitGuard)
+	for {
+		c.mu.Lock()
+		got := c.active[agentID]
+		c.mu.Unlock()
+		if got == want {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("admission slot of %s is %q, want %q", agentID, got, want)
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+// The start-failure release and handleDeliver's deferred cleanup must not take a follow-up turn's slot: after the failed turn's exit
+// frame the agent's next delivery can be admitted while the failed delivery's winding down, and a delete that does not check which
+// turn the slot belongs to frees the new turn while it runs (a third delivery would then be admitted on top of it). Red on 298d7a66,
+// whose deferred cleanup deleted the follow-up's slot.
+//
+// The failed delivery runs on the frame loop (a fake harness is not warm-capable), so the test holds the loop with the hook and admits
+// the follow-up from its own goroutine over a second raw connection, the way a warm-capable machine's goroutine and the frame loop would
+// interleave.
+func TestStartFailureReleaseKeepsTheFollowUpsSlot(t *testing.T) {
+	ctx := context.Background()
+	j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	const agentID = "agt_release"
+	fake := adapter.NewFake()
+	// turn-start-fail has no script, so its harness start fails and reportStartFailure reports it; turn-follow-up runs until its gate
+	// closes and ends on its own.
+	hold := make(chan struct{})
+	gate := make(chan struct{})
+	fake.Script("turn-follow-up",
+		adapter.Step{Kind: adapter.StepGate, Gate: gate},
+		adapter.Step{Kind: adapter.StepEmit, Event: adapter.Event{Kind: adapter.EventFinalAnswer, Answer: json.RawMessage(`{"messages":[]}`)}},
+		adapter.Step{Kind: adapter.StepExit, Exit: adapter.ExitInfo{TerminalEvent: true}})
+	peer := newMachinePeer(t, activeAck(agentID))
+	c := NewClient("machine", "key", peer.server.URL, j, fake)
+	c.OnError = func(error) {}
+	if err := c.setAgentKey(agentID, "aak_"+strings.Repeat("s", 43)); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the failed delivery after its exit frame went out, before handleDeliver's deferred cleanup can run.
+	released := make(chan struct{})
+	c.startFailureSent = func() { close(released); <-hold }
+	runClient(t, c, true)
+	peer.out <- testDelivery(agentID, "turn-start-fail", "fake", "test", t.TempDir())
+	peer.next(t, protocol.Process) // the start failure's exit frame
+	select {
+	case <-released:
+	case <-time.After(waitGuard):
+		t.Fatal("the failed delivery never reached its exit-frame send")
+	}
+	// Admit the follow-up from here, on a second connection the peer also serves: the frame loop is held by the hook.
+	conn2, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(peer.server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn2.CloseNow()
+	delivered := make(chan error, 1)
+	go func() {
+		delivered <- c.handleDeliver(ctx, conn2, testDelivery(agentID, "turn-follow-up", "fake", "test", t.TempDir()).Delivery())
+	}()
+	deadline := time.After(waitGuard)
+	for {
+		c.mu.Lock()
+		got := c.active[agentID]
+		c.mu.Unlock()
+		if got == "turn-follow-up" {
+			break
+		}
+		select {
+		case err := <-delivered:
+			t.Fatalf("the follow-up delivery ended without being admitted: %v", err)
+		case <-deadline:
+			t.Fatalf("the follow-up delivery was not admitted within %s", waitGuard)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	close(hold)                               // the failed delivery's cleanup runs now
+	waitSlot(t, c, agentID, "turn-follow-up") // and must not have taken the follow-up's slot
+	close(gate)                               // the follow-up's turn ends on its own
+	peer.next(t, protocol.Process)            // its exit frame
+	waitSlot(t, c, agentID, "")               // freed by its own end, not by the old winding-down
+	if err := <-delivered; err != nil {
+		t.Fatalf("the follow-up delivery failed: %v", err)
 	}
 }
 
