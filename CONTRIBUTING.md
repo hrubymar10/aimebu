@@ -8,7 +8,7 @@ stops working, fix this file in the same commit as the change that broke it.
 
 ## Prerequisites
 
-- **Go**: the version in `go.mod` (`go 1.26.1` or newer). Dependencies are the
+- **Go**: the version in `go.mod` (`go 1.27.0` or newer). Dependencies are the
   standard library plus the ones `AGENTS.md` approves (go-json, the websocket
   and sqlite libraries, go-toml, esbuild and the telemetry set; `air` is a
   `make dev` tool only); ask before adding, removing or updating any other.
@@ -25,7 +25,7 @@ stops working, fix this file in the same commit as the change that broke it.
   node must be able to run `make test-full`, and `scripts/gotestprogress/makefile_test.go` checks that with a
   PATH that has no node.
   `make e2e` builds a scratch server with the host Go toolchain and runs the
-  browser checks in a pinned Playwright image with `playwright@1.65.1` installed
+  browser checks in a pinned Playwright image with `playwright@1.65.2` installed
   into a local Docker layer; it needs no host Node, browser or `node_modules`.
   For a focused repeat, set `AIMEBU_E2E_BROWSER=firefox` and
   `AIMEBU_E2E_SPEC=01-signin.cjs` on `make e2e`. An e2e failure prints the

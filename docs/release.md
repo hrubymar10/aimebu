@@ -230,7 +230,7 @@ Notes:
   release in Sentry and check that a frame resolves to a `web/js/...` file and not to `/bundle/app.js`; a frame that stays minified means the upload or the
   id match failed.
   Skipping the step costs nothing at runtime: errors then show the minified frames with their function names (docs/telemetry.md).
-- `go.mod` says `go 1.26.1`; CI uses `go-version-file: go.mod`, so releases build
+- `go.mod` says `go 1.27.0`; CI uses `go-version-file: go.mod`, so releases build
   with the same toolchain as CI.
 - `github.com/air-verse/air` runs through `go run` for `make dev` only. It is
   absent from go.mod and not linked into the binary.
@@ -285,7 +285,7 @@ quarantine problem does not arise for a locally built binary.
   when git metadata exists, since v2's `version` is a full string
   (`aimebu v2`) that `resolveVersion` compares with its default;
   without git metadata it keeps the default so the VCS suffix still appears.
-- It needs a Go toolchain at least as new as `go.mod` (`go 1.26.1`); with the
+- It needs a Go toolchain at least as new as `go.mod` (`go 1.27.0`); with the
   default `GOTOOLCHAIN=auto` an older Go downloads the right one. The README
   states this.
 - It resolves symlinks to its own location, so `bin/aimebu` can be symlinked

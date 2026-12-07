@@ -97,7 +97,7 @@ You are a coding assistant setting aimebu up for a person. Do the steps in order
 git --version && go version && curl --version | head -1 && jq --version
 ```
 
-Expect four version lines and `go1.26.1` or newer. A missing tool: install it with the system package manager. An older Go is fine, `bin/aimebu` fetches the pinned toolchain itself (needs network on first build).
+Expect four version lines and `go1.27.0` or newer. A missing tool: install it with the system package manager. An older Go is fine, `bin/aimebu` fetches the pinned toolchain itself (needs network on first build).
 
 Find out what the person has installed (read-only, nothing runs but `--version`):
 

@@ -70,7 +70,7 @@ are `xcode/aimebu/Native/UpdateChecker.swift`. aimebu-app-ios has no update chec
 
 ## Crash reports (aimebu-app-mac only)
 
-aimebu-app-mac can report crashes and errors to the maintainers' Sentry (sentry-cocoa, pinned to 9.36.0, linked into the macOS build
+aimebu-app-mac can report crashes and errors to the maintainers' Sentry (sentry-cocoa, pinned to 9.36.1, linked into the macOS build
 only). It is separate from the server's [telemetry](telemetry.md) and has its own consent:
 
 - The build carries a DSN in the Info.plist key `AimebuSentryDSN`, from the build setting `AIMEBU_APP_SENTRY_DSN` (default: the

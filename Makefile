@@ -184,7 +184,7 @@ e2e: ## Smoke-test the scratch app in Chromium, Firefox and WebKit inside Docker
 gate: ## The full gate: test-full and test-ui (GATE_UI_RUNS times, default 2) as two lanes side by side
 	@sh scripts/gate.sh
 
-AIR_VERSION ?= v1.67.4
+AIR_VERSION ?= v1.67.5
 
 dev: ## Run the server with live reload
 	go run github.com/air-verse/air@$(AIR_VERSION) -c .air.toml
