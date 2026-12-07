@@ -1346,9 +1346,10 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name    string `json:"name"`
-		Folder  string `json:"folder"`
-		RepoURL string `json:"repo_url"`
+		Name         string `json:"name"`
+		Folder       string `json:"folder"`
+		RepoURL      string `json:"repo_url"`
+		CreateFolder bool   `json:"create_folder"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -1357,8 +1358,13 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_request", "name and folder required")
 		return
 	}
-	folder, err := checkProjectFolder(req.Folder)
+	folder, err := checkProjectFolder(req.Folder, req.CreateFolder)
 	if err != nil {
+		var missing *folderMissingError
+		if errors.As(err, &missing) {
+			apiError(w, 400, "folder_missing", err.Error())
+			return
+		}
 		apiError(w, 400, "invalid_folder", err.Error())
 		return
 	}
@@ -1393,18 +1399,41 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 
 // checkProjectFolder is the project folder as it will be stored: an absolute path to a folder that exists on the machine the server runs on
 // (the host's project folder; other machines have their own folders set per machine). A relative path would mean whatever directory the
-// server happened to start in.
-func checkProjectFolder(folder string) (string, error) {
+// server happened to start in. With create the caller is offering to make a missing path: checkProjectFolder makes it (all the missing
+// levels, 0755, on the machine the server runs on — where the agents work) instead of refusing it; an existing folder is left as it is,
+// and a path that cannot be made (a file in the way, a denied parent) fails with MkdirAll's own error, which names the path and the OS
+// reason. A path that is simply not there comes back as *folderMissingError, the one refusal the New project dialog answers with its own
+// offer; every other refusal is an ordinary error the caller reports as invalid_folder.
+func checkProjectFolder(folder string, create bool) (string, error) {
 	folder = strings.TrimSpace(folder)
 	if !filepath.IsAbs(folder) {
 		return "", fmt.Errorf("the folder must be an absolute path, such as /home/you/repo (got %q)", folder)
 	}
 	clean := filepath.Clean(folder)
 	info, err := os.Stat(clean)
-	if err != nil || !info.IsDir() {
+	if err == nil && info.IsDir() {
+		return clean, nil
+	}
+	if !create {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", &folderMissingError{clean}
+		}
 		return "", fmt.Errorf("%s is not a folder on the machine running the server", clean)
 	}
+	if err := os.MkdirAll(clean, 0o755); err != nil {
+		// MkdirAll names only the component in the way; the refusal carries the path that was asked for too.
+		return "", fmt.Errorf("%s could not be created: %v", clean, err)
+	}
 	return clean, nil
+}
+
+// folderMissingError marks the path that is simply not there, so it could be created.
+type folderMissingError struct {
+	folder string
+}
+
+func (e *folderMissingError) Error() string {
+	return fmt.Sprintf("%s is not a folder on the machine running the server", e.folder)
 }
 
 // projectUpdate renames a project or moves its folder. The project's owner or an admin may rename it; moving the folder points agents at
@@ -1518,7 +1547,7 @@ func (s *Server) projectUpdate(w http.ResponseWriter, r *http.Request) {
 				apiError(w, 403, "forbidden", "admin required to change a project's folder")
 				return
 			}
-			folder, err := checkProjectFolder(*req.Folder)
+			folder, err := checkProjectFolder(*req.Folder, false)
 			if err != nil {
 				apiError(w, 400, "invalid_folder", err.Error())
 				return

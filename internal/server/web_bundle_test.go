@@ -378,17 +378,20 @@ func TestAcceptsGzip(t *testing.T) {
 // The person-agent DM Reply in control and the project settings' commit guard
 // field together measure 608,347 entry bytes and 1,212,789 bytes across scripts;
 // the raw ceilings round to the next 500.
+// The New project dialog's create-folder offer (the offer button in the entry's
+// new-project form and the retry field in app.js) measures 608,799 entry bytes
+// and 1,213,241 bytes across scripts; both ceilings go to the next 500 above.
 // The gzip ceiling and its tolerance are gone: the beta.3 CI run (https://github.com/hrubymar10/aimebu/actions/runs/47693883395) measured the same bundle bytes
 // (605,260 entry, 1,209,702 across scripts) as a development machine but 402,512 gzipped under go.mod's go 1.26.1 against 399,302 under go1.27.3, over the
 // 398,500 ceiling and its 1% tolerance (402,485). compress/flate's output changes with the Go release, so a gzip ceiling would fail again at every toolchain
 // update; the raw-byte ceilings below do not depend on the toolchain (esbuild is pinned) and carry the growth check alone.
-const entryCeiling = 608_500
+const entryCeiling = 609_000
 
 // Standing approval controls use a lazy chat action chunk: 1,193,571 total
 // script bytes with a 602,423-byte entry. The tier-2 raw-DOM migration (usages panel,
 // root-state and markdown-leaf modules) brings the tree to 603,956 entry, 1,197,293 total
 // and 393,261 gzipped bytes (history); each ceiling rounds the measure up to 500.
-const allScriptsCeiling = 1_213_000
+const allScriptsCeiling = 1_213_500
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

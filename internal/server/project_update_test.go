@@ -16,7 +16,7 @@ func TestProjectFolderMustBeAnAbsoluteFolderThatExists(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for name, folder := range map[string]string{"relative": "work/repo", "dot": ".", "missing": filepath.Join(t.TempDir(), "nope"), "a file": file} {
+	for name, folder := range map[string]string{"relative": "work/repo", "dot": ".", "a file": file} {
 		resp := f.request("POST", "/api/projects", map[string]string{"name": "p", "folder": folder}, true)
 		var body map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&body)
@@ -25,9 +25,17 @@ func TestProjectFolderMustBeAnAbsoluteFolderThatExists(t *testing.T) {
 			t.Fatalf("%s: %d %+v", name, resp.StatusCode, body)
 		}
 	}
+	// A folder that is not there is refused with its own code, the one the New project dialog offers to create from.
+	resp := f.request("POST", "/api/projects", map[string]string{"name": "p", "folder": filepath.Join(t.TempDir(), "nope")}, true)
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if resp.StatusCode != 400 || body["error"] != "folder_missing" {
+		t.Fatalf("missing: %d %+v", resp.StatusCode, body)
+	}
 	// A trailing slash is tidied, not refused.
 	dir := t.TempDir()
-	resp := f.request("POST", "/api/projects", map[string]string{"name": "p", "folder": dir + "/"}, true)
+	resp = f.request("POST", "/api/projects", map[string]string{"name": "p", "folder": dir + "/"}, true)
 	var created store.Project
 	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
 		t.Fatal(err)

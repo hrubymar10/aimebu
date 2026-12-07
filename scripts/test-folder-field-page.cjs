@@ -44,10 +44,11 @@ async function main() {
     await page.evaluate(async home => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner: true, admin: true, host_home: home });
       // The dialog's form is Preact now (web/js/pages/project/new-project.js): mount it the way the app does,
-      // then attach the folder field the way its island does.
+      // then attach the folder field the way its island does. onCreate goes through window.__onCreate when a
+      // block set one (it stands in for web/js/app.js's adapter), and the mounted handle lands on window.__newProject.
       const { mountNewProject } = await import('/js/pages/project/new-project.js');
       const { attachFolderField } = await import('/js/folder-field.js');
-      mountNewProject(document.querySelector('#project-dialog'), { onHome: () => home, onCreate: () => {} });
+      window.__newProject = mountNewProject(document.querySelector('#project-dialog'), { onHome: () => home, onCreate: (...args) => window.__onCreate && window.__onCreate(...args) });
       attachFolderField(document.querySelector('#project-form').elements.folder);
       document.querySelector('#project-dialog').showModal();
     }, home);
@@ -91,6 +92,29 @@ async function main() {
     const page = await mount({ home: '' });
     const none = await state(page);
     assert.deepEqual([none.button, none.value, none.inset], [null, '', false], 'nothing is offered without a home folder');
+    await page.close();
+  }
+  // The dialog's folder-missing offer: the adapter says the message with the offer, Create folder repeats the POST with create_folder, and typing a different path clears it.
+  {
+    const page = await mount();
+    await page.evaluate(() => {
+      window.__calls = [];
+      window.__onCreate = (form, createFolder) => {
+        window.__calls.push({ folder: form.elements.folder.value, createFolder: !!createFolder });
+        window.__newProject.say('/tmp/nope is not a folder on the machine running the server', window.__calls.length === 1);
+      };
+    });
+    await page.$eval('#project-form [name=name]', el => { el.value = 'p'; });
+    await page.$eval('#project-form [name=folder]', el => { el.value = '/tmp/nope'; });
+    await page.$eval('#project-form', el => el.requestSubmit()); await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.__calls), [{ folder: '/tmp/nope', createFolder: false }]);
+    await page.waitForSelector('#project-error #project-create-folder');
+    assert.match(await page.$eval('#project-error', el => el.textContent), /is not a folder on the machine running the server/, 'the offer sits with the folder_missing message');
+    await page.click('#project-error #project-create-folder'); await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.__calls), [{ folder: '/tmp/nope', createFolder: false }, { folder: '/tmp/nope', createFolder: true }], 'Create folder repeats the POST with create_folder');
+    await page.$eval('#project-form [name=folder]', el => { el.focus(); el.value = '/tmp/other'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+    await settle(page);
+    assert.equal(await page.$('#project-error #project-create-folder'), null, 'typing a different path clears the offer');
     await page.close();
   }
   // Path completion uses the machine's directory list and leaves files/hidden names out.

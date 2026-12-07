@@ -757,7 +757,7 @@ const projectDialog = document.querySelector('#project-dialog');
 // The dialog's form is Preact (web/js/pages/project/new-project.js); the adapter keeps the open state and the error line.
 const newProject = mountNewProject(projectDialog, {
   onHome: () => rights.hostHome,
-  onCreate: async form => {
+  onCreate: async (form, createFolder) => {
     const generation = sessionGeneration;
     newProject.say('');
     const name = form.elements.name.value.trim();
@@ -768,11 +768,11 @@ const newProject = mountNewProject(projectDialog, {
       return;
     }
     try {
-      const project = await request('/api/projects', { method: 'POST', body: { name, folder } });
+      const project = await request('/api/projects', { method: 'POST', body: { name, folder, create_folder: !!createFolder } });
       if (generation !== sessionGeneration) return;
       newProject.reset(); newProject.close();
       const rooms = await sidebar.addProject(project); if (rooms[0]) await selectRoom(rooms[0]);
-    } catch (error) { if (generation === sessionGeneration) newProject.say(error.message); }
+    } catch (error) { if (generation === sessionGeneration) newProject.say(error.message, error.code === 'folder_missing'); }
   },
 });
 // Creating a project is the owner's and the admins'; for anyone else the button is off, with the reason, instead of ending in a 403.
