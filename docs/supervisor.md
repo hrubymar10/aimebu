@@ -1251,7 +1251,8 @@ processes are never on one session.
   The same wait covers a turn that itself ended the agent's idle process (its login changed, its
   command changed, its lifetime was over) and could not confirm the end: when Docker does not answer
   in time, as while a harness-docker generation is being rebuilt, the watcher takes the process
-  over and the turn waits for it, once, instead of being refused at once seconds before the watcher
+  over and the turn waits for it, once, in its own goroutine so the frame loop can still read stops
+  and other agents' deliveries, instead of being refused at once seconds before the watcher
   confirms the end. A turn still refused after the wait says that the launcher did not confirm the
   end, or that its container could not be checked (for example during a harness-docker rebuild),
   and that the agent's lead can `retry` it once the process has settled or `abandon` it; the

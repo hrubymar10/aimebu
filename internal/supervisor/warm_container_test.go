@@ -14,6 +14,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
@@ -365,6 +366,45 @@ func TestWarmTurnWaitsForTheWatcherWhenDockerDidNotAnswer(t *testing.T) {
 	if h.f.started != 2 {
 		t.Fatalf("no fresh process started: %d", h.f.started)
 	}
+}
+
+// A delivery may discover an unconfirmed warm end after it was dispatched. Its
+// wait must leave the machine's frame loop free to read a stop and other frames.
+func TestWarmReplacementWaitDoesNotBlockTheFrameLoop(t *testing.T) {
+	h, docker := containerHarness(t, time.Hour)
+	h.c.warmStuckWait, h.c.warmStuckPoll = 5*time.Second, 10*time.Millisecond
+	h.run("agt_a", containerTurn)
+	h.seen("agt_a")
+	h.f.sessions[0].lingers.Store(true)
+	docker.set(func(d *fakeDocker) { d.down = errors.New("docker did not answer in time") })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	peer := newMachinePeer(t, activeAck("agt_a"))
+	h.c.ServerURL = peer.server.URL
+	done := make(chan error, 1)
+	go func() { done <- peer.ran(h.c.RunOnce(ctx)) }()
+	<-peer.hellos
+	peer.out <- testDelivery("agt_a", "turn_waiting_for_warm_end", "fake", "native", t.TempDir())
+	eventually(t, "the replacement became stuck", func() bool { return h.stuck("agt_a") })
+	peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.Ping}
+	if _, err := peer.wait(time.Second, protocol.Pong); err != nil {
+		t.Fatal(err)
+	}
+	peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.Control, AgentID: "agt_a", Generation: 1, DesiredRev: 2, DesiredState: "stopped"}
+	eventually(t, "the stop was read during the wait", func() bool {
+		h.c.mu.Lock()
+		defer h.c.mu.Unlock()
+		return h.c.desired["agt_a"].Desired == "stopped"
+	})
+	h.f.mu.Lock()
+	started := h.f.started
+	h.f.mu.Unlock()
+	if started != 1 {
+		t.Fatalf("another process started while the old end was unconfirmed: %d", started)
+	}
+	cancel()
+	<-done
 }
 
 // While Docker never answers and the quarantine has not ended, the turn is still refused, and the refusal says what to do.

@@ -962,10 +962,10 @@ func (c *Client) RunOnce(ctx context.Context) error {
 				c.applyQuietHours(*frame.QuietHours)
 			}
 		case protocol.Deliver:
-			if delivery := frame.Delivery(); c.keepAliveBusy(delivery.AgentID) || c.warmStuck(delivery.AgentID) {
-				// A ping of the agent runs (or was not confirmed gone), or its last warm process is not confirmed gone (a turn-limit kill in a
-				// container): the delivery waits for it to end, which can take as long as a container's cleanup or the warm quarantine, so it does
-				// that in a goroutine of its own and the loop goes on reading frames (pings, controls, a stop, the keep-alive pause).
+			delivery := frame.Delivery()
+			if c.keepAliveBusy(delivery.AgentID) || c.warmStuck(delivery.AgentID) || c.warmCapable() {
+				// A warm delivery can discover a wait only while it starts: ending an idle process may fail to confirm its end even though
+				// the slot was clear when this frame arrived. Keep that wait off the loop so a stop and other agents' frames still arrive.
 				go func() {
 					defer telemetry.Recover(ctx)
 					if err := c.handleDeliver(ctx, conn, delivery); err != nil {
@@ -975,7 +975,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 				}()
 				continue
 			}
-			if err := c.handleDeliver(ctx, conn, frame.Delivery()); err != nil {
+			if err := c.handleDeliver(ctx, conn, delivery); err != nil {
 				return err
 			}
 		case protocol.Receipt:

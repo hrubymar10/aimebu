@@ -376,7 +376,6 @@ func (tx *Tx) settledRecoveryError(itemID, agentID, state string) error {
 	return e
 }
 
-// choiceOffered says whether a decision (the lowercase form of a button label) is among the stored options; an item without any offers all.
 // recoveryKindOf says which kind of recovery an item is, from the phase it stored and whether it has a turn.
 func recoveryKindOf(phase string, hasTurn bool) string {
 	switch {
@@ -405,6 +404,7 @@ func (e *ChoiceRefusedError) Error() string {
 
 func (e *ChoiceRefusedError) Unwrap() error { return ErrInvalidTransition }
 
+// choiceOffered says whether a decision (the lowercase form of a button label) is among the stored options; an item without any offers all.
 func choiceOffered(options []string, choice string) bool {
 	if len(options) == 0 {
 		return true
