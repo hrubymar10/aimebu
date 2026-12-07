@@ -60,6 +60,24 @@ func TestCompactionOverride(t *testing.T) {
 	if _, ok := compactionOverride(overrideTestCatalog(0), nil, "prov-a/big"); ok {
 		t.Fatal("an override was written for a model with no declared window")
 	}
+	// A window whose 80% reserve would fall below Pi's own default reserve (piDefaultReserveTokens, 16384) writes no override: the
+	// default reserves more, so Pi then compacts earlier than the derived threshold would, never later.
+	if _, ok := compactionOverride([]byte(`{"providers":{"p":{"models":[{"id":"tiny","contextWindow":32768}]}}}`), nil, "p/tiny"); ok {
+		t.Fatal("an override was written whose reserve is below Pi's default")
+	}
+	// At the boundary the derived reserve equals Pi's default (16384, the value of piDefaultReserveTokens) and the override is still
+	// written.
+	settings, ok = compactionOverride([]byte(`{"providers":{"p":{"models":[{"id":"edge","contextWindow":81920}]}}}`), nil, "p/edge")
+	if !ok {
+		t.Fatal("no override at the reserve boundary")
+	}
+	if json.Unmarshal(settings, &doc) != nil {
+		t.Fatal("the settings are not JSON")
+	}
+	entry = doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)["p/edge"].(map[string]any)
+	if entry["reserveTokens"] != float64(16384) {
+		t.Fatalf("reserveTokens at the boundary: %+v", entry)
+	}
 	if _, ok := compactionOverride(overrideTestCatalog(1048576), nil, "prov-a/absent"); ok {
 		t.Fatal("an override was written for an unknown model")
 	}

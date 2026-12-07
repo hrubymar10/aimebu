@@ -14,14 +14,22 @@ import (
 // provider actually accepts never reaches that threshold: the request is refused before the window is full. The launch configuration
 // therefore writes a model override that pulls the threshold down to 80% of
 // the turn's model window from the agent directory's models.json, capped by
-// the incident-based request ceiling. A model the
-// catalog does not name, one with no declared window, or an unreadable catalog
-// is left alone: the model then overflows on its real window (or not at
-// all), which the overflow detection and the automatic continuation handle.
+// the incident-based request ceiling. A window whose derived reserve would
+// fall below Pi's own default reserve is left alone: the default reserves
+// more, so Pi then compacts earlier than the derived threshold, never later.
+// A model the catalog does not name, one with no declared window, or an
+// unreadable catalog is left alone too: the model then overflows on its real
+// window (or not at all), which the overflow detection and the automatic
+// continuation handle.
+
+// piDefaultReserveTokens is Pi's own default compaction reserveTokens (the reserve in its DEFAULT_COMPACTION_SETTINGS). An override whose
+// derived reserve would be smaller is not written: Pi's default stays in force, and reserving more means compacting earlier, which the
+// override must never undo.
+const piDefaultReserveTokens = 16384
 
 // compactionOverride builds the settings.json content for a private agent directory: the base settings (nil for a fresh file) with the
 // turn's model's reserveTokens override merged in. It reports ok=false when there is nothing to write: no models.json, no matching model,
-// or no declared window.
+// no declared window, or a window whose derived reserve would fall below Pi's own default (piDefaultReserveTokens).
 func compactionOverride(modelsJSON, base []byte, model string) (settings []byte, ok bool) {
 	var catalog struct {
 		Providers map[string]json.RawMessage `json:"providers"`
@@ -59,6 +67,9 @@ func compactionOverride(modelsJSON, base []byte, model string) (settings []byte,
 		return nil, false
 	}
 	trigger := adapter.CompactionTriggerFor(window)
+	if window-trigger < piDefaultReserveTokens {
+		return nil, false
+	}
 	var doc map[string]any
 	if len(base) > 0 {
 		if json.Unmarshal(base, &doc) != nil || doc == nil {

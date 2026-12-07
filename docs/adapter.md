@@ -895,7 +895,10 @@ recorded provider incident: the last accepted request carried 915,714 tokens,
 and the next request was refused; the earlier fixed trigger was roughly 80% of
 that accepted size. The cap remains because this provider refused a request
 before its declared window filled; a large catalog window alone cannot rule
-out that failure. The ratio scales smaller model windows. A native turn reads
+out that failure. The ratio scales smaller model windows. A window whose
+derived reserve would fall below Pi's own default reserve (16,384 tokens)
+gets no override: the default reserves more, so Pi then compacts earlier
+than the derived threshold would, never later. A native turn reads
 the person's linked `models.json` and never copies their settings in; a Docker
 turn merges the copy the layer step makes of the
 container's own `settings.json` and `models.json`, so the person's settings ride
@@ -1400,6 +1403,9 @@ custom role extending the reviewer role under another key is included), which th
 falls back, for an absent field, to the role key in the turn context (`adapter.IsReviewerRole`: `reviewer` or `*-reviewer`), which covers an older server, and an older supervisor ignores the field. The hook refuses a move of `HEAD`
 or a branch in every working tree of the project's repository that is not the reviewer's own, a linked worktree (the worker's) included, where the
 ordinary hook refuses only the main checkout, and it names the reviewer's own checkout and `git checkout --detach <commit>` as the way to move it.
+Even in its own checkout a branch that another worktree of the repository has checked out stays refused: low-level plumbing (`git update-ref
+refs/heads/<branch>`) does not check worktree ownership the way `git branch -f` does, so the hook looks the moved branch up in `git worktree list`
+itself and refuses when another checkout holds it; `HEAD` and a branch checked out nowhere still move there.
 `git worktree add` run by a reviewer is refused too (it writes the new worktree's `HEAD` from inside it); scratch work goes in a clone of its own
 checkout, which has a git directory of its own and is never refused. The held-branch rule applies as for everyone. The hook sees ref moves only: a reviewer's
 file edits and `git add` in the worker's worktree are not stopped (no sandbox exists where the reviewer runs), but nothing it writes there can be
