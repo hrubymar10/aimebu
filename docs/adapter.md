@@ -976,7 +976,9 @@ container's agent directory (`$PI_CODING_AGENT_DIR` as the container sees it, el
 `auth.json` through a link, so a refreshed login stays in the one file. A real file or
 directory already in the private one under a linked entry's name is left as it is
 (only links are replaced, with `ln -sfn`); the run writes an exit marker, and a 126
-without it (a container image from before command runs) is reported with the rebuild hint. Pi's built-in
+without it (a container image from before command runs) is reported with the rebuild hint. The run has 60 seconds; when
+the launcher does not answer in that time the start fails saying so (the harness container did not answer within 60 s, a
+fresh harness-docker generation may still be starting, or Docker is busy; retry) rather than with an empty killed error. Pi's built-in
 MCP support has no flag for an extra config file, and trusting the project's
 `.pi/mcp.json` would also load the repository's own Pi extensions, so the directory is
 the one lever. The container may run the person's configuration with the pi-mcp-adapter

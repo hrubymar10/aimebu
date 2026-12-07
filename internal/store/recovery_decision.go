@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/recoverychoice"
 )
 
 type RecoveryDecision struct {
@@ -131,6 +132,13 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 		if options != "" {
 			if err := json.Unmarshal([]byte(options), &ask); err != nil {
 				return "", err
+			}
+		}
+		if kind == "recovery" {
+			// The one table of what each kind of recovery takes (see recoverychoice); the branches below only act on a choice it let through.
+			rkind := recoveryKindOf(ask.Phase, source.Valid)
+			if !recoverychoice.Allows(rkind, recorded) {
+				return "", &ChoiceRefusedError{Kind: rkind, Choice: recorded, Offered: recoverychoice.Offered(rkind, ask.Options)}
 			}
 		}
 		decision := RecoveryDecision{ItemID: itemID, Choice: recorded, Rev: rev + 1}
@@ -369,6 +377,34 @@ func (tx *Tx) settledRecoveryError(itemID, agentID, state string) error {
 }
 
 // choiceOffered says whether a decision (the lowercase form of a button label) is among the stored options; an item without any offers all.
+// recoveryKindOf says which kind of recovery an item is, from the phase it stored and whether it has a turn.
+func recoveryKindOf(phase string, hasTurn bool) string {
+	switch {
+	case phase == answerHeldReason:
+		return recoverychoice.AnswerHeld
+	case phase == brokenSessionReason:
+		return recoverychoice.BrokenSession
+	case !hasTurn:
+		return recoverychoice.Paused
+	case phase == "quiescence_wait":
+		return recoverychoice.OverlapWait
+	}
+	return recoverychoice.Turn
+}
+
+// ChoiceRefusedError says a recovery item does not take a choice, and which choices it does take now. It is an ErrInvalidTransition.
+type ChoiceRefusedError struct {
+	Kind    string
+	Choice  string
+	Offered []string
+}
+
+func (e *ChoiceRefusedError) Error() string {
+	return "recovery of kind " + e.Kind + " does not take " + e.Choice + "; it takes " + strings.Join(e.Offered, ", ")
+}
+
+func (e *ChoiceRefusedError) Unwrap() error { return ErrInvalidTransition }
+
 func choiceOffered(options []string, choice string) bool {
 	if len(options) == 0 {
 		return true

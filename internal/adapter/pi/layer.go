@@ -45,8 +45,14 @@ done
 // the supervisor's commands do, so that a 126 without one (the launcher refusing a container image from before command runs) is told from the
 // script's own failure. A real file or directory already in the private directory under a linked entry's name is left alone, like a native
 // turn's; only links are replaced.
+//
+// layerTimeout bounds the run. 60 s is kept: a cold first start of a harness-docker generation needs a container start and a few file links,
+// and a run that took the whole minute twice in a row (about a minute apart, while Docker also answered nothing in time) is a daemon that is
+// not answering, which a longer wait would only delay; the error says so instead. Tests shorten it.
+var layerTimeout = 60 * time.Second
+
 func layerAgentDir(ctx context.Context, command string, args []string, checkout, dir string, refs map[string]string) error {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, layerTimeout)
 	defer cancel()
 	marker := filepath.Join(filepath.Dir(dir), filepath.Base(dir)+".layer-exit")
 	hostMarker := filepath.Join(checkout, ".aimebu", "pi", filepath.Base(marker))
@@ -61,6 +67,9 @@ func layerAgentDir(ctx context.Context, command string, args []string, checkout,
 		var exit *exec.ExitError
 		if _, marked := os.Stat(hostMarker); errors.As(err, &exit) && exit.ExitCode() == 126 && marked != nil {
 			return errors.New("Pi Docker agent directory: the harness container cannot run commands outside a turn; rebuild the harness image (`bin/harness-docker-ctrl rebuild` in harness-docker), then retry")
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("Pi Docker agent directory: the harness container did not answer within %g s (a fresh harness-docker generation may still be starting, or Docker is busy); retry", layerTimeout.Seconds())
 		}
 		return fmt.Errorf("Pi Docker agent directory: %s: %w", adapter.SanitizeStderr(string(out)), err)
 	}

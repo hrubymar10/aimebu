@@ -420,6 +420,9 @@ func (tx *Tx) ensureRecoveryItem(originID, reason string) error {
 		}
 		if startFailure {
 			question = "The agent could not start: " + sentenceEnd(resultText) + " The harness did not run. Retry after fixing the start problem."
+			if strings.Contains(resultText, "warm process could not be confirmed ended") {
+				question = "The agent could not start: its previous warm process was not confirmed ended (its launcher did not confirm the end, or its container could not be checked, for example after a harness-docker rebuild), so no second process is started on its session. The supervisor keeps checking: Retry once it has settled, or Abandon. Restart does not apply here."
+			}
 			if strings.Contains(resultText, "normal turn requires agent tools access") {
 				question = "The agent could not start: " + sentenceEnd(resultText) + " Start the agent again to restore tools access, then Retry."
 			}

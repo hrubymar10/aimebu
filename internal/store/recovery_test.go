@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -589,6 +590,35 @@ func TestHarnessStartFailureHasActionableRecovery(t *testing.T) {
 	var diagnostics int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM turn WHERE parent_turn_id=? AND mode='diagnostic'`, f.turn.ID).Scan(&diagnostics); err != nil || diagnostics != 0 {
 		t.Fatalf("diagnostic for a turn that never started: %d %v", diagnostics, err)
+	}
+}
+
+// A start refused because the agent's warm process is not confirmed ended says why, offers Retry and Abandon, and never points at Restart (the
+// store refuses Restart on this kind of recovery).
+func TestUnconfirmedWarmStartFailureRecoveryAdvisesRetryOrAbandon(t *testing.T) {
+	t.Parallel()
+	s, f, owner := recoveryFixture(t, false)
+	ctx := context.Background()
+	reason := "the agent's warm process could not be confirmed ended, so no other process is started on its session"
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{
+		ExitCode: 1, StderrTail: "harness failed to start: " + reason,
+		ErrorSummary: reason, DefiniteFailure: true, StartFailure: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items=%+v %v", items, err)
+	}
+	item := items[0]
+	if strings.Join(item.Options, ",") != "Retry,Abandon" || !strings.Contains(item.Question, "harness-docker rebuild") ||
+		!strings.Contains(item.Question, "Retry once it has settled, or Abandon") || strings.Contains(item.Question, "Restart starts") {
+		t.Fatalf("unconfirmed warm recovery=%+v", item)
+	}
+	_, _, err = s.DecideRecovery(ctx, item.ID, owner, "restart-unconfirmed", "restart", int(item.Rev))
+	var refused *ChoiceRefusedError
+	if !errors.As(err, &refused) || !errors.Is(err, ErrInvalidTransition) || strings.Join(refused.Offered, ",") != "retry,abandon,abandon_stop" {
+		t.Fatalf("restart on this kind: %v", err)
 	}
 }
 

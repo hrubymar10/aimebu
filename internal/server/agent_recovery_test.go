@@ -3,12 +3,14 @@ package server
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/recoverychoice"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
@@ -187,5 +189,50 @@ func TestAgentRecoveryToolRestartOnAnotherKindIsConflict(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 409 || !strings.Contains(string(body), `"invalid_transition"`) {
 		t.Fatalf("restart on another kind: status=%d body=%s", resp.StatusCode, body)
+	}
+}
+
+// Every kind of recovery takes the choices its table row says and refuses the others with a 409 that names the choices that work now. The
+// refusal's text is checked for each kind and each choice of the tool, so a choice one side gains and the other lacks fails here.
+func TestAgentRecoveryRefusalNamesTheChoicesTheKindTakes(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "choicelead")
+	worker, _ := f.createToolAgentNamed(t, "role_worker_default", "choiceworker")
+	kinds := map[string]struct{ options, takes string }{
+		recoverychoice.Paused:        {``, "continue, abandon, abandon_stop"},
+		recoverychoice.BrokenSession: {`{"phase":"broken_session"}`, "restart, abandon, abandon_stop"},
+		recoverychoice.AnswerHeld:    {`{"phase":"answer_held"}`, "retry, abandon, abandon_stop"},
+	}
+	n := 0
+	for kind, tc := range kinds {
+		for _, choice := range recoverychoice.ToolChoices {
+			if choice == "abandon_stop" {
+				continue // needs the stop permission, which is its own rule
+			}
+			n++
+			itemID := fmt.Sprintf("inb_choice_%d", n)
+			err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+				_, err := tx.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,options_json,lead_due_at,recovery_lead_id,created_at) VALUES (?,?,?,?,'agent',?,'recovery',?,'2099-01-01T00:00:00.000000000Z',?,?)`,
+					itemID, f.project.ID, f.room.ID, worker.ID, worker.ID, tc.options, lead.ID, "2026-01-01T00:00:00.000000000Z")
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := f.toolPost(t, "/api/agent/recoveries/"+itemID+"/decision", leadKey, "choice-"+itemID, map[string]string{"choice": choice})
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			refused := resp.StatusCode == 409 && strings.Contains(string(body), `"invalid_transition"`)
+			if taken := recoverychoice.Allows(kind, choice); taken == refused {
+				t.Fatalf("%s %s: the table says taken=%t, the server answered %d %s", kind, choice, taken, resp.StatusCode, body)
+			}
+			if refused && !strings.Contains(string(body), "it takes "+tc.takes+" now") {
+				t.Fatalf("%s %s: the refusal does not name %q: %s", kind, choice, tc.takes, body)
+			}
+			if refused && strings.Contains(string(body), "quarantine") {
+				t.Fatalf("%s %s: the refusal talks of a quarantine: %s", kind, choice, body)
+			}
+		}
 	}
 }

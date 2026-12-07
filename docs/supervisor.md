@@ -1248,6 +1248,15 @@ processes are never on one session.
   the agent (or the supervisor stopping) during the wait wins: no process is started and the turn
   is reported as the stop's cancel (exit 130, `cancel_intent`). A process still provably alive
   after the 150 s is not released, and the turn fails to start as before.
+  The same wait covers a turn that itself ended the agent's idle process (its login changed, its
+  command changed, its lifetime was over) and could not confirm the end: when Docker does not answer
+  in time, as while a harness-docker generation is being rebuilt, the watcher takes the process
+  over and the turn waits for it, once, instead of being refused at once seconds before the watcher
+  confirms the end. A turn still refused after the wait says that the launcher did not confirm the
+  end, or that its container could not be checked (for example during a harness-docker rebuild),
+  and that the agent's lead can `retry` it once the process has settled or `abandon` it; the
+  recovery item says the same and offers Retry and Abandon only (`restart` is not a choice of
+  this kind of recovery).
 - **Never fails a turn.** A process that cannot be started, noted in the journal or handed the
   turn is reported and the turn runs cold.
 - **Limits.** `AIMEBU_WARM_MAX_LIFETIME` (default 1h): a process that old is not reused and is

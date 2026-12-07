@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
@@ -334,5 +335,62 @@ func TestParseContainerState(t *testing.T) {
 	c := &Client{}
 	if _, err := c.containerState("harness-1"); err == nil {
 		t.Error("a name was asked about as if it were an ID")
+	}
+}
+
+// A turn that replaces a warm process whose end Docker could not be asked about (the daemon is busy while a harness-docker generation is
+// rebuilt) is not refused at once: its watcher confirms the end as soon as Docker answers that the container is gone, and the turn then
+// starts a fresh process. Until then nothing starts on the session.
+func TestWarmTurnWaitsForTheWatcherWhenDockerDidNotAnswer(t *testing.T) {
+	h, docker := containerHarness(t, time.Hour)
+	h.c.warmStuckWait, h.c.warmStuckPoll = 10*time.Second, 10*time.Millisecond
+	h.run("agt_a", containerTurn)
+	h.seen("agt_a")
+	h.f.sessions[0].lingers.Store(true)
+	docker.set(func(d *fakeDocker) { d.down = errors.New("docker did not answer in time") })
+	h.cred.stamp = "login-2" // the login changed, as in the report: the turn must end the idle process first
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		docker.set(func(d *fakeDocker) { d.down = nil; delete(d.containers, containerOne) })
+	}()
+	h.f.container = containerTwo
+	spec := adapter.TurnSpec{TurnID: "turn_after_rebuild", Agent: adapter.AgentSpec{ID: "agt_a", Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal, NotesJSON: json.RawMessage(`[]`), ContextJSON: json.RawMessage(`{}`)}
+	containerTurn(&spec)
+	if h.f.started != 1 {
+		t.Fatalf("something started before the turn: %d", h.f.started)
+	}
+	if _, err := h.c.startTurn(context.Background(), spec, nil, h.cred); err != nil {
+		t.Fatalf("the turn was refused although its old container is gone: %v", err)
+	}
+	if h.f.started != 2 {
+		t.Fatalf("no fresh process started: %d", h.f.started)
+	}
+}
+
+// While Docker never answers and the quarantine has not ended, the turn is still refused, and the refusal says what to do.
+func TestWarmTurnIsRefusedWithAdviceWhileTheEndIsUnconfirmed(t *testing.T) {
+	h, docker := containerHarness(t, time.Hour)
+	h.c.warmStuckWait, h.c.warmStuckPoll = 100*time.Millisecond, 10*time.Millisecond
+	h.run("agt_a", containerTurn)
+	h.seen("agt_a")
+	h.f.sessions[0].lingers.Store(true)
+	docker.set(func(d *fakeDocker) { d.down = errors.New("docker did not answer in time") })
+	h.cred.stamp = "login-2"
+	spec := adapter.TurnSpec{TurnID: "turn_refused", Agent: adapter.AgentSpec{ID: "agt_a", Tool: "claude", Variant: "native", Model: "haiku"}, Mode: adapter.ModeNormal, NotesJSON: json.RawMessage(`[]`), ContextJSON: json.RawMessage(`{}`)}
+	containerTurn(&spec)
+	_, err := h.c.startTurn(context.Background(), spec, nil, h.cred)
+	if !errors.Is(err, errWarmUnconfirmed) {
+		t.Fatalf("err=%v, want errWarmUnconfirmed", err)
+	}
+	for _, want := range []string{"harness-docker", "retry", "abandon"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal %q does not mention %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "restart") {
+		t.Fatalf("the refusal suggests restart: %q", err)
+	}
+	if h.f.started != 1 {
+		t.Fatalf("a second process started on the session: %d", h.f.started)
 	}
 }

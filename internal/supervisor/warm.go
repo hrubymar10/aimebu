@@ -970,6 +970,21 @@ func warmAccount(spec adapter.TurnSpec, codexFile ...string) string {
 // mode is on and the adapter serves the turn warm, and as a process of its own otherwise. A recoverable warm refusal falls back cold; a selected
 // Docker launcher's interface failure is a start failure and must not silently retry cold.
 func (c *Client) startTurn(ctx context.Context, spec adapter.TurnSpec, sink io.Writer, cred credentials) (adapter.Turn, error) {
+	turn, err := c.startTurnOnce(ctx, spec, sink, cred)
+	if err == nil || !errors.Is(err, errWarmUnconfirmed) || spec.KeepAlive || !c.warmStuck(spec.Agent.ID) {
+		return turn, err
+	}
+	// Ending the agent's warm process just failed to be confirmed (Docker did not answer in time, as while a harness-docker generation is
+	// being rebuilt) and its watcher took it over: the delivery waits for the watcher's answer, as it does for a process stuck from an
+	// earlier turn, instead of refusing at once and sending the turn to recovery seconds before the watcher confirms the end. The safety rule
+	// stays: nothing starts until the end is confirmed or the quarantine releases the slot.
+	if werr := c.waitWarmStuck(ctx, spec.Agent.ID); werr != nil {
+		return nil, werr
+	}
+	return c.startTurnOnce(ctx, spec, sink, cred)
+}
+
+func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink io.Writer, cred credentials) (adapter.Turn, error) {
 	if !spec.KeepAlive {
 		c.clearWarmRefusal(spec.Agent.ID)
 	}
@@ -1234,7 +1249,7 @@ func (c *Client) stoppedWhileWaiting(agentID string) bool {
 
 // errWarmUnconfirmed is why a turn is not started: a warm process of the agent was ended and is not confirmed gone, and a second process on the
 // session must never exist. The turn fails to start; the next delivery tries the process again.
-var errWarmUnconfirmed = errors.New("the agent's warm process could not be confirmed ended, so no other process is started on its session")
+var errWarmUnconfirmed = errors.New("the agent's warm process could not be confirmed ended (its launcher did not confirm the end, or its container could not be checked, for example while a harness-docker generation is being rebuilt), so no other process is started on its session; retry once it has settled, or abandon the turn")
 
 // credentials is what warmCredentials says about a turn.
 type credentials struct {

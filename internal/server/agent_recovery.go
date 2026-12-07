@@ -99,8 +99,8 @@ func (s *Server) agentToolResolveRecovery(w http.ResponseWriter, r *http.Request
 		case errors.Is(err, store.ErrChoiceNotOffered):
 			apiError(w, 400, "invalid_choice", "choice not offered")
 		case errors.Is(err, store.ErrInvalidTransition):
-			// An expected refusal, not a server fault: restart exists only for a broken session.
-			apiError(w, 409, "invalid_transition", "this recovery can't take that choice; for a failed start or an unconfirmed warm process, abandon it, or retry once the quarantine ends")
+			// An expected refusal, not a server fault: each kind of recovery takes its own choices, and the answer names the ones that work now.
+			apiError(w, 409, "invalid_transition", recoveryRefusalText(err))
 		default:
 			spawnError(w, err)
 		}
@@ -115,4 +115,14 @@ func (s *Server) agentToolResolveRecovery(w http.ResponseWriter, r *http.Request
 		s.sendRoomControls(r.Context(), []store.AgentCard{*decision.StoppedAgent})
 	}
 	writeJSON(w, status, decision)
+}
+
+// recoveryRefusalText says why a recovery refused a choice, naming only the choices it takes now. The server holds nothing back: a choice it takes
+// is taken at once (a supervisor's own wait for a process to end happens before the recovery item exists), so no choice is described as later.
+func recoveryRefusalText(err error) string {
+	var refused *store.ChoiceRefusedError
+	if errors.As(err, &refused) && len(refused.Offered) > 0 {
+		return "this recovery can't take " + refused.Choice + "; it takes " + strings.Join(refused.Offered, ", ") + " now"
+	}
+	return "this recovery can't take that choice"
 }

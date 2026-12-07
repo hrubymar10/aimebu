@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/recoverychoice"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -546,4 +547,52 @@ func TestHandbookGetForwardsReadFilters(t *testing.T) {
 			t.Fatalf("%s=%q want %q", key, values.Get(key), want)
 		}
 	}
+}
+
+// The resolve_recovery description lists the choices each kind of recovery takes, from the table the store enforces (recoverychoice), and the tool's
+// enum is that table's enum. A kind that gains a choice there, or a description edited by hand, fails here until both say the same.
+func TestMCPResolveRecoveryDescriptionListsTheChoicesOfEachKind(t *testing.T) {
+	server := Server{URL: "http://127.0.0.1:1", Key: "aak_test"}
+	var listed struct {
+		Result struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				InputSchema struct {
+					Properties struct {
+						Choice struct {
+							Enum []string `json:"enum"`
+						} `json:"choice"`
+					} `json:"properties"`
+				} `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(listTools(t, server), &listed); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range listed.Result.Tools {
+		if tool.Name != "resolve_recovery" {
+			continue
+		}
+		if strings.Join(tool.InputSchema.Properties.Choice.Enum, ",") != strings.Join(recoverychoice.ToolChoices, ",") {
+			t.Fatalf("enum %v differs from the table's %v", tool.InputSchema.Properties.Choice.Enum, recoverychoice.ToolChoices)
+		}
+		// What a person reading the description may rely on, written out by hand: a change to the table must change this too.
+		for _, want := range []string{
+			"a broken session takes restart, abandon, abandon_stop",
+			"a held answer takes retry, abandon, abandon_stop",
+			"left a warm process unconfirmed ended takes resume, retry, abandon, abandon_stop",
+			"a loop-budget pause takes abandon, abandon_stop",
+		} {
+			if !strings.Contains(tool.Description, want) {
+				t.Fatalf("the description lacks %q: %s", want, tool.Description)
+			}
+		}
+		if !strings.Contains(tool.Description, recoverychoice.Describe()) {
+			t.Fatalf("the description is not the table's: %s", tool.Description)
+		}
+		return
+	}
+	t.Fatal("resolve_recovery is not listed")
 }
