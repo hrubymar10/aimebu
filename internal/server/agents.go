@@ -991,6 +991,15 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		writeJSON(w, 201, card)
 		return
 	}
+	// Before the machine and the role's default pool are resolved: a disabled reviewer role must answer reviewer_agents_disabled, not a
+	// "no configured default pool" refusal that asks for a tool and model an explicit spawn would be refused with anyway.
+	if disabled, err := s.Store.ReviewerSpawnDisabled(r.Context(), room.ProjectID, req.RoleKey); err != nil {
+		fail(w, err)
+		return
+	} else if disabled {
+		spawnErrorFor(w, store.ErrReviewerAgentsDisabled, actorKind)
+		return
+	}
 	if !s.resolveSpawnMachine(w, r.Context(), room.ProjectID, &req.MachineID) {
 		return
 	}

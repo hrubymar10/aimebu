@@ -35,3 +35,32 @@ func TestSetRoleRejectsDisabledReviewer(t *testing.T) {
 		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
 	}
 }
+
+// With reviewer agents off, spawning a reviewer role answers 409 reviewer_agents_disabled even when the role has no configured default pool
+// and the request names no harness: the refusal comes before the pool is resolved, so it never asks for a tool and model that an explicit
+// spawn would be refused with anyway. A worker spawn with the same empty request still answers the pool error.
+func TestDisabledReviewerSpawnAnswersBeforeThePoolIsResolved(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	if err := f.db.SetGlobalSettingValue(t.Context(), store.ReviewerAgentsGlobalKey, "0"); err != nil {
+		t.Fatal(err)
+	}
+	empty := map[string]any{"tool": "", "variant": "", "model": "", "machine_id": ""}
+	for _, role := range []string{"reviewer", "sec-reviewer"} {
+		body := map[string]any{"role_key": role}
+		for k, v := range empty {
+			body[k] = v
+		}
+		if status, got := f.spawnSession(t, "off-"+role, body); status != 409 || got["error"] != "reviewer_agents_disabled" {
+			t.Errorf("%s: %d %v, want 409 reviewer_agents_disabled", role, status, got)
+		}
+	}
+	body := map[string]any{"role_key": "worker"}
+	for k, v := range empty {
+		body[k] = v
+	}
+	if status, got := f.spawnSession(t, "off-worker", body); status == 409 && got["error"] == "reviewer_agents_disabled" {
+		t.Errorf("a worker spawn was refused as a reviewer: %d %v", status, got)
+	}
+}

@@ -127,3 +127,15 @@ func (s *Store) RoleIsReviewer(ctx context.Context, roleKey string) (bool, error
 	})
 	return isReviewer, err
 }
+
+// ReviewerSpawnDisabled says whether spawning the role is refused because it is a reviewer role (or extends one) and the project has reviewer
+// agents off. The spawn route asks before it resolves the role's default pool, so the refusal names the setting and not a pool that could not
+// help.
+func (s *Store) ReviewerSpawnDisabled(ctx context.Context, projectID, roleKey string) (bool, error) {
+	var disabled bool
+	err := s.Tx(ctx, func(tx *Tx) (err error) {
+		disabled, err = tx.reviewerSpawnDisabled(projectID, roleKey)
+		return err
+	})
+	return disabled, err
+}
