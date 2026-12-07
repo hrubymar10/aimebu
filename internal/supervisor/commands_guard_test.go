@@ -42,6 +42,28 @@ func guardTestClient(t *testing.T) {
 
 var gitVersionPattern = regexp.MustCompile(`(\d+)\.(\d+)`)
 
+// containerGitOK skips the test when the git the fake launcher's container runs cannot carry the guard's config-based hooks. The container
+// is PATH=/usr/bin:/bin, the PATH every command guardDockerLauncher runs goes through, so this is the git the guard probe must test (the
+// host's PATH can hold a newer git, as the GitHub macOS runners' does: Homebrew's git is in front of the older Apple git at /usr/bin, and
+// an older git silently ignores hook.* config, which would leave the guard set and inert). A test that needs the guard to be carried and
+// to fire cannot run there; guardTestClient makes the same call for the host's own git.
+func containerGitOK(t *testing.T) {
+	t.Helper()
+	out, err := exec.Command("env", "-i", "PATH=/usr/bin:/bin", "git", "--version").Output()
+	if err != nil {
+		t.Skipf("the git the container runs could not be probed: %v", err)
+	}
+	tooOld := true
+	if m := gitVersionPattern.FindStringSubmatch(string(out)); m != nil {
+		major, _ := strconv.Atoi(m[1])
+		minor, _ := strconv.Atoi(m[2])
+		tooOld = major < 2 || (major == 2 && minor < 54)
+	}
+	if tooOld {
+		t.Skipf("the git the container runs is %s: no config-based hooks", strings.TrimSpace(string(out)))
+	}
+}
+
 func TestNativeCommandCarriesTheMainCheckoutGuard(t *testing.T) {
 	guardTestClient(t)
 	c, _, _ := commandTestClient(t)
@@ -138,6 +160,8 @@ func runGit(t *testing.T, dir string, args ...string) (string, error) {
 // the directory the checkout's visible spelling names, so the command's environment holds only what the launcher forwarded, with every
 // path in it spelled as the container sees it. With --no-forward it models harness-docker's command mode, which hands a command no forwarded
 // variable at all (bin/lib/launch.sh: "A command gets the session variables and nothing else"): nothing but the command line crosses.
+// The probe runs the way every command this launcher runs does, under env -i PATH=/usr/bin:/bin: the git version it reports is the git a
+// job will run, not the host's (the real harness-docker runs the probe in the container, docs/design/harness-docker-run-command.md).
 func guardDockerLauncher(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -148,7 +172,9 @@ func guardDockerLauncher(t *testing.T) (string, string) {
 		"while [ \"$#\" -gt 0 ]; do case \"$1\" in --map) MAP=\"$2\"; shift 2 ;; --require-guard) REQUIRE_GUARD=1; shift ;; --no-forward) NO_FORWARD=1; shift ;; *) shift ;; esac; done\n" +
 		"MAP_HOST=${MAP%%=*}; MAP_VISIBLE=${MAP#*=}\n" +
 		"if [ -n \"${HARNESS_DOCKER_RUN_COMMAND+x}\" ]; then\n" +
-		"  if [ -z \"${HARNESS_DOCKER_EXIT_MARKER+x}\" ]; then exec sh -c \"$HARNESS_DOCKER_RUN_COMMAND\"; fi\n" +
+		"  if [ -z \"${HARNESS_DOCKER_EXIT_MARKER+x}\" ]; then\n" +
+		"    env -i PATH=/usr/bin:/bin sh -c \"$HARNESS_DOCKER_RUN_COMMAND\"; exit $?\n" +
+		"  fi\n" +
 		"  { echo \"FORWARD=$HARNESS_DOCKER_FORWARD_ENV\"; echo \"KEY=${AIMEBU_AGENT_KEY-<unset>}\"; } > '" + dir + "/record'\n" +
 		"  case \",$HARNESS_DOCKER_FORWARD_ENV,\" in *,AIMEBU_AGENT_KEY,*) exit 96;; esac\n" +
 		"  if [ -n \"$REQUIRE_GUARD\" ]; then case \",$HARNESS_DOCKER_FORWARD_ENV,\" in *,AIMEBU_GUARD_CHECKOUT,*) ;; *) exit 95;; esac; fi\n" +
@@ -179,6 +205,7 @@ func guardDockerLauncher(t *testing.T) (string, string) {
 // checkout the hook guards is the one the container sees: the host path never crosses, and no agent key travels with the job.
 func TestDockerCommandForwardsTheMainCheckoutGuard(t *testing.T) {
 	guardTestClient(t)
+	containerGitOK(t)
 	c, _, _ := commandTestClient(t)
 	sink := make(chan protocol.CommandExit, 1)
 	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
@@ -377,6 +404,7 @@ func adapterSpecForRole(role string) adapter.TurnSpec {
 // carries (the guard's variables and git config, the quiet-hours schedule) is there inside the job. Names only: a value can hold a token.
 func TestDockerCommandEnvironmentTravelsInTheCommandLine(t *testing.T) {
 	guardTestClient(t)
+	containerGitOK(t)
 	c, _, _ := commandTestClient(t)
 	c.quietWindowExplicit, c.quietZoneExplicit = false, false
 	c.applyQuietHours(protocol.QuietHoursSettings{Schedules: []quiet.Schedule{{Days: quiet.Weekdays, Window: "22:00-09:00", Cores: 2}}, TimeZone: "UTC"})
@@ -421,6 +449,7 @@ func TestDockerCommandEnvironmentTravelsInTheCommandLine(t *testing.T) {
 // The same boundary, end to end: a git commit in the agent's main checkout, from a Docker job whose launcher forwards nothing, is refused.
 func TestDockerCommandGuardRefusesAMainCheckoutCommit(t *testing.T) {
 	guardTestClient(t)
+	containerGitOK(t)
 	c, _, _ := commandTestClient(t)
 	sink := make(chan protocol.CommandExit, 1)
 	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
