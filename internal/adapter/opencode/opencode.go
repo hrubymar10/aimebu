@@ -38,6 +38,7 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/prompt"
+	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
 )
@@ -614,6 +615,43 @@ func (t *turn) Cancel() error {
 	return nil
 }
 
+// stop ends OpenCode's process group like Cancel, but records no cancel intent: the turn is not cancelled, it has its answer.
+func (t *turn) stop() {
+	t.mu.Lock()
+	reaped := t.reap.Reaped()
+	t.mu.Unlock()
+	if reaped || t.cmd.Process == nil {
+		return
+	}
+	_ = adapter.SignalGroup(t.cmd.Process.Pid, syscall.SIGTERM, t.reap.Reaped)
+	go adapter.KillAfter(t.cmd.Process.Pid, 5*time.Second, t.done, t.reap.Reaped)
+}
+
+// answerToolName is how OpenCode names the answer tool in its events.
+func answerToolName(name string) bool {
+	return name == "mcp__aimebu__submit_answer" || name == "aimebu_submit_answer"
+}
+
+// toolResultText renders an MCP tool result the way the conversation log does: the text blocks of a content list, or the raw JSON.
+func toolResultText(raw json.RawMessage) string {
+	var result struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(raw, &result) == nil && len(result.Content) > 0 {
+		var parts []string
+		for _, block := range result.Content {
+			if block.Text != "" {
+				parts = append(parts, block.Text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return adapter.ConversationJSON(raw)
+}
+
 func (t *turn) Wait() (adapter.ExitInfo, error) {
 	<-t.done
 	t.mu.Lock()
@@ -633,6 +671,7 @@ type ocEvent struct {
 		State  struct {
 			Status string          `json:"status"`
 			Input  json.RawMessage `json:"input"`
+			Output json.RawMessage `json:"output"`
 		} `json:"state"`
 		Tokens struct {
 			Input     *int64 `json:"input"`
@@ -711,6 +750,9 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	lastError := ""
 	sessionSeen, stopped := false, false
 	firstSession := ""
+	// accepted is set when aimebu_submit_answer returned its acceptance: the answer is final, OpenCode is stopped, and what it prints
+	// while it dies is ignored.
+	accepted := false
 	var scanError error
 	for scanner.Scan() {
 		t.lastOutput.Store(time.Now().UnixNano())
@@ -719,6 +761,13 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			if len(bytes.TrimSpace(scanner.Bytes())) > 0 {
 				t.conv.Event("(not an event)")
 			}
+			continue
+		}
+		if event.Type == "tool_use" {
+			// OpenCode reports a tool part once, already finished; the log keeps it even when the turn ends on this call.
+			transcribeTool(t.conv, scanner.Bytes())
+		}
+		if accepted {
 			continue
 		}
 		if event.SessionID != "" {
@@ -746,11 +795,16 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			}
 			t.conv.Assistant(event.Part.Text)
 		case "tool_use":
-			// A tool part is reported once, already finished.
-			transcribeTool(t.conv, scanner.Bytes())
-			if event.Part.Tool == "aimebu_submit_answer" || event.Part.Tool == "mcp__aimebu__submit_answer" {
+			if answerToolName(event.Part.Tool) {
 				if event.Part.State.Status == "completed" && len(event.Part.State.Input) > 0 && validAnswer(event.Part.State.Input) {
 					submitted = append([]byte(nil), event.Part.State.Input...)
+				}
+				// An OpenCode worker that is told "End the turn now." may keep calling the tool (empty answers every few seconds until
+				// the turn limit), so acceptance ends the turn here instead of waiting for OpenCode to stop.
+				if event.Part.State.Status == "completed" && submitted != nil && sessionSeen &&
+					toolResultText(event.Part.State.Output) == agenttools.AnswerAccepted {
+					accepted = true
+					t.stop()
 				}
 			}
 			t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: event.Type, Tools: []adapter.ToolEvent{{ID: event.Part.CallID}, {ID: event.Part.CallID, Done: true}}})
@@ -774,6 +828,10 @@ func (t *turn) run(stdout, stderr io.Reader) {
 		candidate = submitted
 	}
 	terminal := sessionSeen && stopped && candidate != nil && lastError == "" && scanError == nil
+	if accepted {
+		candidate = submitted
+		terminal = scanError == nil
+	}
 	// What the steps cost is known whether or not the turn finished; one that did not is recorded as partial, so a failed or killed turn's
 	// spend still counts against the limits.
 	if usage.seen {
@@ -799,7 +857,7 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	waitErr := t.cmd.Wait()
 	t.reap.MarkReaped()
 	exit := adapter.ExitInfo{TerminalEvent: terminal}
-	if waitErr != nil {
+	if waitErr != nil && !accepted { // our own SIGTERM after the acceptance is how the turn ends, not a failure
 		if status, ok := waitErr.(*exec.ExitError); ok {
 			exit.ExitCode = status.ExitCode()
 		} else {

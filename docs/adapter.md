@@ -70,7 +70,16 @@ repair note include the exact schema JSON. An invalid tool argument returns a
 field-specific, content-free error so the agent can correct it in the turn;
 the adapter adopts a call's input only when `answer.Parse` accepts it (the harness
 reports a rejected call as finished too), otherwise the text candidate stands, and
-a later valid call still wins.
+a later valid call still wins until one is accepted.
+Once `aimebu_submit_answer` returns its acceptance (`agenttools.AnswerAccepted`), the
+OpenCode adapter ends the turn itself: it takes the accepted arguments as the final
+answer, sends the process group SIGTERM through `turn.stop` without recording a cancel
+intent, ignores whatever OpenCode prints while it dies, and reports a terminal exit 0.
+An OpenCode worker told "End the turn now." can keep calling the tool every few seconds
+until the turn limit (the beta.3 self-test's opencode worker mia3 resubmitted at about
+one call per 5 s to the 1h30m limit, exit 143), so waiting for OpenCode to stop is not
+enough. Claude, Codex and Vibe need no such stop: their turns are never offered the
+tool, so they cannot loop on it.
 The tool instruction is gated by the probed CLI version: OpenCode 1.19.6 and
 Pi 1.6.1 or newer receive it; older or unknown versions keep the original
 free-text prompt. The tool is also listed only to those turns: the MCP catalog
