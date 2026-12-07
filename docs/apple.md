@@ -24,6 +24,8 @@ xcodebuild -project xcode/aimebu.xcodeproj -scheme aimebu -destination 'platform
 
 To run on a real iPhone or iPad, choose your own team in the target's Signing settings; nothing else changes.
 
+The web view is inspectable in every build, Release included (`xcode/aimebu/WebView/WebShell.swift`): in Safari, open Develop, pick the Mac or the device, then the app's web view. On a device, turn on Settings > Safari > Advanced > Web Inspector first.
+
 ## First connection and the fingerprint
 
 The first run asks for the server address (`https://host:9996`; a bare `host:9996` means https). The app then asks the server

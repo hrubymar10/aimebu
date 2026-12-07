@@ -74,9 +74,7 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         #endif
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        #if DEBUG
-        webView.isInspectable = true
-        #endif
+        webView.isInspectable = true // every build, Release too; the targets' minimums (macOS 14, iOS 17) are above the API's
         model.webView = webView
         load(in: webView)
         return webView
