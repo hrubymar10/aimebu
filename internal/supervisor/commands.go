@@ -492,6 +492,9 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	// command_run), so a commit made inside a command is not checked against the owner's prohibited-substring list.
 	cmd.Env = adapter.CheckoutGuardEnv(c.commandGuardSpec(spec, docker), cmd.Env, docker != nil, guardCommand(docker))
 	cmd.Env = adapter.QuietEnv(cmd.Env, docker != nil)
+	if docker != nil {
+		cmd.Env = exportForwardedEnv(cmd.Env)
+	}
 	if detachable {
 		// A session of its own: the command is no part of this supervisor's, and outlives it.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -1249,8 +1252,9 @@ func (c *Client) commandInContainer(spec protocol.CommandSpec) bool {
 // dockerCommand is the launcher in command mode (docs/design/harness-docker-run-command.md): the command line goes in
 // HARNESS_DOCKER_RUN_COMMAND, by name only, and like a native one it writes its exit code to the marker before it exits. The working
 // directory is relative to the checkout, from which the launcher is run. The quiet-hours variables and the main-checkout git guard
-// (AIMEBU_GUARD_CHECKOUT and the guard's git config, forwarded by name, see commandGuardSpec) are forwarded into the container; no agent
-// key or toolbox is passed to a command, so the commit guard is not among them.
+// (AIMEBU_GUARD_CHECKOUT and the guard's git config, see commandGuardSpec) are named in HARNESS_DOCKER_FORWARD_ENV and also exported at the
+// start of the command line (exportForwardedEnv), because harness-docker forwards nothing to a command; no agent key or toolbox is passed
+// to a command, so the commit guard is not among them.
 func dockerCommand(docker *commandDocker, spec protocol.CommandSpec, marker string) *exec.Cmd {
 	line := "aimebu_exit_marker=" + shellQuote(marker) + "; ( eval " + shellQuote(spec.Cmd) + ` ); rc=$?; printf %s "$rc" > "$aimebu_exit_marker"; exit $rc`
 	cwd := spec.Cwd
@@ -1262,6 +1266,50 @@ func dockerCommand(docker *commandDocker, spec protocol.CommandSpec, marker stri
 	cmd.Env = append(adapter.DockerControlEnv(docker.refs), "HARNESS_DOCKER_RUN_COMMAND="+line, "HARNESS_DOCKER_CWD="+cwd,
 		"HARNESS_DOCKER_EXIT_MARKER="+marker, "HARNESS_DOCKER_TIMEOUT_SECONDS="+strconv.Itoa(spec.TimeoutSeconds))
 	return cmd
+}
+
+// exportForwardedEnv makes a Docker job's environment arrive inside the container. harness-docker hands a command no forwarded variable
+// (bin/lib/launch.sh, command mode: "A command gets the session variables and nothing else"), so every variable HARNESS_DOCKER_FORWARD_ENV
+// names, with the value env gives it, is also exported at the start of the command line in HARNESS_DOCKER_RUN_COMMAND, quoted for sh: the
+// quiet-hours schedule, the main-checkout guard's variables and git config, and whatever is added to the list later. The list stays the one
+// source. A name the launcher itself refuses to forward (HARNESS_DOCKER_*) and a name with no value are skipped; the values are never logged.
+func exportForwardedEnv(env []string) []string {
+	const forwardKey, commandKey = "HARNESS_DOCKER_FORWARD_ENV=", "HARNESS_DOCKER_RUN_COMMAND="
+	values := map[string]string{}
+	var list string
+	command := -1
+	for i, item := range env {
+		if v, ok := strings.CutPrefix(item, forwardKey); ok {
+			list = v
+		} else if strings.HasPrefix(item, commandKey) {
+			command = i
+		} else if name, value, ok := strings.Cut(item, "="); ok {
+			values[name] = value
+		}
+	}
+	if command < 0 {
+		return env
+	}
+	var exports strings.Builder
+	for _, name := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
+		value, ok := values[name]
+		if !ok || strings.HasPrefix(name, "HARNESS_DOCKER_") || !validEnvName(name) {
+			continue
+		}
+		exports.WriteString("export " + name + "=" + shellQuote(value) + "; ")
+	}
+	out := append([]string(nil), env...)
+	out[command] = commandKey + exports.String() + strings.TrimPrefix(env[command], commandKey)
+	return out
+}
+
+func validEnvName(name string) bool {
+	for i, r := range name {
+		if !(r == '_' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || i > 0 && r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return name != ""
 }
 
 // shellQuote makes one word of a value for sh: single quotes, with each quote in it closed, escaped and reopened.

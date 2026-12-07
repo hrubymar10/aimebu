@@ -25,6 +25,7 @@ import (
 // probe. features is what it prints; mode picks how it behaves in command mode:
 //
 //   - "run": runs the command (in the mapped cwd); a TERM ends it and the launcher exits 143, the confirmed stop;
+//   - "scrub": like "run", but the command starts with an empty environment (harness-docker passes no forwarded variable to a command);
 //   - "unconfirmed": the same, but the launcher cannot confirm the stop and exits 125;
 //   - "old-image": the container's image predates command runs: it refuses with 126 and runs nothing;
 //   - "leftover": runs the command, but first leaves a host-side process behind that holds its output (its pids in <dir>/leftover);
@@ -56,6 +57,12 @@ func fakeDockerLauncher(t *testing.T, features []string, mode string) (path, dir
 		t.Fatal("the fake launcher needs pgrep in /usr/bin or /bin")
 	}
 	refuse, leftover := "", ""
+	runLine := `sh -c "$HARNESS_DOCKER_RUN_COMMAND"`
+	if mode == "scrub" {
+		// harness-docker in command mode: a command gets the session variables and nothing else, so the forward list reaches no command
+		// (bin/lib/launch.sh: "A command gets the session variables and nothing else").
+		runLine = `env -i PATH="$PATH" sh -c "$HARNESS_DOCKER_RUN_COMMAND"`
+	}
 	if mode == "leftover" {
 		leftover = "  sleep 120 & echo $! >> '" + dir + "/leftover'\n"
 	}
@@ -77,7 +84,7 @@ func fakeDockerLauncher(t *testing.T, features []string, mode string) (path, dir
 		// command writes no exit marker.
 		"  killtree() { kids=$(" + pgrep + " -P \"$1\"); kill -KILL \"$1\" 2>/dev/null; for kid in $kids; do killtree \"$kid\"; done; }\n" +
 		leftover +
-		"  sh -c \"$HARNESS_DOCKER_RUN_COMMAND\" </dev/null &\n" +
+		"  " + runLine + " </dev/null &\n" +
 		"  child=$!\n" +
 		"  trap ': > " + dir + "/termed; killtree $child; wait $child 2>/dev/null; : > " + dir + "/confirmed; exit " + stop + "' TERM\n" +
 		"  : > '" + dir + "/trapped'\n" +

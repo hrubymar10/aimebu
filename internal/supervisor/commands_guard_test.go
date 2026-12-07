@@ -11,6 +11,7 @@ import (
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/quiet"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
@@ -135,15 +136,16 @@ func runGit(t *testing.T, dir string, args ...string) (string, error) {
 // what the job's launcher was told to forward. It models the container boundary on the host: it takes one --map argument (host=visible),
 // keeps only the names HARNESS_DOCKER_FORWARD_ENV lists inside the "container", unsets the rest (PWD included), and runs the command in
 // the directory the checkout's visible spelling names, so the command's environment holds only what the launcher forwarded, with every
-// path in it spelled as the container sees it.
+// path in it spelled as the container sees it. With --no-forward it models harness-docker's command mode, which hands a command no forwarded
+// variable at all (bin/lib/launch.sh: "A command gets the session variables and nothing else"): nothing but the command line crosses.
 func guardDockerLauncher(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "guard-docker")
 	source := "#!/bin/sh\n" +
 		"if [ \"$HARNESS_DOCKER_PRINT_FEATURES\" = 1 ]; then printf '%s\\n' forward_env run_command; exit 0; fi\n" +
-		"MAP=; REQUIRE_GUARD=\n" +
-		"while [ \"$#\" -gt 0 ]; do case \"$1\" in --map) MAP=\"$2\"; shift 2 ;; --require-guard) REQUIRE_GUARD=1; shift ;; *) shift ;; esac; done\n" +
+		"MAP=; REQUIRE_GUARD=; NO_FORWARD=\n" +
+		"while [ \"$#\" -gt 0 ]; do case \"$1\" in --map) MAP=\"$2\"; shift 2 ;; --require-guard) REQUIRE_GUARD=1; shift ;; --no-forward) NO_FORWARD=1; shift ;; *) shift ;; esac; done\n" +
 		"MAP_HOST=${MAP%%=*}; MAP_VISIBLE=${MAP#*=}\n" +
 		"if [ -n \"${HARNESS_DOCKER_RUN_COMMAND+x}\" ]; then\n" +
 		"  if [ -z \"${HARNESS_DOCKER_EXIT_MARKER+x}\" ]; then exec sh -c \"$HARNESS_DOCKER_RUN_COMMAND\"; fi\n" +
@@ -153,7 +155,7 @@ func guardDockerLauncher(t *testing.T) (string, string) {
 		// The container: only the names the launcher was told to forward cross its boundary, nothing else of the launcher's environment
 		// does, and the command runs in the mapped working directory.
 		"  ROOT=$(pwd -P)\n" +
-		"  for name in $(env | cut -d= -f1); do\n" +
+		"  [ -z \"$NO_FORWARD\" ] && for name in $(env | cut -d= -f1); do\n" +
 		"    case \",$HARNESS_DOCKER_FORWARD_ENV,\" in *,\"$name\",*) ;; *) unset \"$name\" ;; esac\n" +
 		"  done\n" +
 		"  case \"$HARNESS_DOCKER_CWD\" in \"\"|.) ROOT=$MAP_VISIBLE ;; *) ROOT=$MAP_VISIBLE/$HARNESS_DOCKER_CWD ;; esac\n" +
@@ -161,6 +163,7 @@ func guardDockerLauncher(t *testing.T) (string, string) {
 		"  PATH=/usr/bin:/bin\n" +
 		"  unset PWD OLDPWD\n" +
 		"  echo \"PWD=$(pwd -P)\" >> '" + dir + "/record'\n" +
+		"  if [ -n \"$NO_FORWARD\" ]; then env -i PATH=/usr/bin:/bin sh -c \"$HARNESS_DOCKER_RUN_COMMAND\" </dev/null; exit $?; fi\n" +
 		"  sh -c \"$HARNESS_DOCKER_RUN_COMMAND\" </dev/null\n" +
 		"  exit $?\n" +
 		"fi\n" +
@@ -368,4 +371,87 @@ func TestReviewerCommandCannotMoveTheWorkersWorktree(t *testing.T) {
 
 func adapterSpecForRole(role string) adapter.TurnSpec {
 	return adapter.TurnSpec{ContextJSON: []byte(`{"you_are":{"role":"` + role + `"}}`)}
+}
+
+// harness-docker's command mode forwards no variable, so the job's environment must travel in the command line: every name the forward list
+// carries (the guard's variables and git config, the quiet-hours schedule) is there inside the job. Names only: a value can hold a token.
+func TestDockerCommandEnvironmentTravelsInTheCommandLine(t *testing.T) {
+	guardTestClient(t)
+	c, _, _ := commandTestClient(t)
+	c.quietWindowExplicit, c.quietZoneExplicit = false, false
+	c.applyQuietHours(protocol.QuietHoursSettings{Schedules: []quiet.Schedule{{Days: quiet.Weekdays, Window: "22:00-09:00", Cores: 2}}, TimeZone: "UTC"})
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := canonicalTempDir(t)
+	row := dockerLauncherRow("-")
+	launcherPath, _ := guardDockerLauncher(t)
+	row.ResolvedCommand = launcherPath
+	row.Args = []string{"--map", checkout + "=" + checkout, "--no-forward"}
+	row.PathMaps = []protocol.LauncherPathMap{{Host: checkout, Visible: checkout}}
+	c.Launchers = []protocol.LauncherRow{row}
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_guard_docker_names", AgentID: "agt_one", Generation: 1,
+		LauncherID: "ln_docker", CheckoutPath: checkout, Cmd: "env | cut -d= -f1", TimeoutSeconds: 90})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	if exit := waitCommandExit(t, sink); exit.ExitCode == nil || *exit.ExitCode != 0 {
+		t.Fatalf("exit: %+v", exit)
+	}
+	data, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, name := range strings.Fields(string(data)) {
+		names[name] = true
+	}
+	for _, want := range []string{"AIMEBU_GUARD_CHECKOUT", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1",
+		"AIMEBU_TEST_LOCK_QUIET", "AIMEBU_TEST_LOCK_QUIET_TZ"} {
+		if !names[want] {
+			t.Errorf("the job's environment misses %s", want)
+		}
+	}
+	for _, gone := range []string{"AIMEBU_AGENT_KEY", "AIMEBU_COMMIT_GUARD_URL"} {
+		if names[gone] {
+			t.Errorf("the job's environment holds %s", gone)
+		}
+	}
+}
+
+// The same boundary, end to end: a git commit in the agent's main checkout, from a Docker job whose launcher forwards nothing, is refused.
+func TestDockerCommandGuardRefusesAMainCheckoutCommit(t *testing.T) {
+	guardTestClient(t)
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	root := canonicalTempDir(t)
+	main := filepath.Join(root, "main")
+	worktree := filepath.Join(main, ".aimebu", "wt")
+	for _, args := range [][]string{{"init", "-q", "-b", "master"}, {"commit", "-q", "--allow-empty", "-m", "one"}, {"worktree", "add", "-q", "-b", "task", worktree}} {
+		if out, err := runGit(t, main, args...); err != nil {
+			t.Fatalf("git %v: %s %v", args, out, err)
+		}
+	}
+	row := dockerLauncherRow("-")
+	launcherPath, _ := guardDockerLauncher(t)
+	row.ResolvedCommand = launcherPath
+	row.Args = []string{"--map", worktree + "=" + worktree, "--no-forward"}
+	row.PathMaps = []protocol.LauncherPathMap{{Host: worktree, Visible: worktree}}
+	c.Launchers = []protocol.LauncherRow{row}
+	c.noteReviewer(protocol.Delivery{AgentID: "agt_one"}, adapterSpecForRole("worker"))
+	cmd := "cd " + main + " && GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid git commit -q --allow-empty -m x; echo rc=$?"
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_guard_docker_refuse", AgentID: "agt_one", Generation: 1,
+		LauncherID: "ln_docker", CheckoutPath: worktree, Cmd: cmd, TimeoutSeconds: 90})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	waitCommandExit(t, sink)
+	data, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	if !strings.Contains(log, "aimebu: refused") || !strings.Contains(log, "rc=128") || strings.Contains(log, "rc=0") {
+		t.Errorf("the commit in the main checkout was not refused: %q", log)
+	}
 }

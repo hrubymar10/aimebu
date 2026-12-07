@@ -54,10 +54,16 @@ these variables in its environment:
 | `HARNESS_DOCKER_EXIT_MARKER` | an absolute path, in the container's spelling of the checkout, of a file the **command itself** writes its exit code to before it exits (aimebu's command line does that; the wrapper needs only to make sure the path resolves inside the mounted checkout). |
 | `HARNESS_DOCKER_TIMEOUT_SECONDS` | advisory only: aimebu kills the wrapper at this wall-clock time and the wrapper may use it as a backstop. |
 
-`HARNESS_DOCKER_FORWARD_ENV` names `AIMEBU_TEST_LOCK_QUIET` and
-`AIMEBU_TEST_LOCK_QUIET_TZ` when the supervisor has them. The wrapper passes
-those two variables into the container, where `scripts/test-lock.sh` applies
-the active core cap (`GOMAXPROCS` and `GOFLAGS=-p=N`). No agent key or toolbox
+`HARNESS_DOCKER_FORWARD_ENV` names the variables a command needs: the
+quiet-hours pair (`AIMEBU_TEST_LOCK_QUIET`, `AIMEBU_TEST_LOCK_QUIET_TZ`) and
+the main-checkout guard's (`AIMEBU_GUARD_CHECKOUT` and the guard's
+`GIT_CONFIG_*`), when the supervisor has them. A wrapper's command mode need
+not honor the list, and harness-docker does not: a command gets the session
+variables only. aimebu therefore also exports every named variable, quoted for
+sh, at the start of the command line it puts in `HARNESS_DOCKER_RUN_COMMAND`;
+the list stays the one source. With that, `scripts/test-lock.sh` in the
+container applies the active core cap (`GOMAXPROCS` and `GOFLAGS=-p=N`) and the
+git guard refuses a commit in a main checkout that is not the agent's. No agent key or toolbox
 is forwarded to a command. It runs with the same rights the agent's own Bash
 has in that container, and nothing more.
 

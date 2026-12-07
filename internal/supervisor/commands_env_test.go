@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -80,5 +81,62 @@ func TestChangedQuietHoursReachTestLockCommand(t *testing.T) {
 		if !strings.Contains(string(log), want) {
 			t.Errorf("%s absent from command output", want)
 		}
+	}
+}
+
+// harness-docker hands a command no forwarded variable, so a Docker job must carry the saved quiet-hours values in its own command line:
+// what the job prints is what scripts/test-lock.sh inside the container sees.
+func TestChangedQuietHoursReachDockerCommandInsideLauncher(t *testing.T) {
+	t.Setenv("AIMEBU_TEST_LOCK_QUIET", "")
+	t.Setenv("AIMEBU_TEST_LOCK_QUIET_TZ", "")
+	c, _, _ := commandTestClient(t)
+	c.quietWindowExplicit, c.quietZoneExplicit = false, false
+	c.applyQuietHours(protocol.QuietHoursSettings{Schedules: []quiet.Schedule{{Days: quiet.Weekdays, Window: "22:00-09:00", Cores: 2}}, TimeZone: "Europe/Prague"})
+	launcher, _ := fakeDockerLauncher(t, []string{"forward_env", "run_command"}, "scrub")
+	c.Launchers = []protocol.LauncherRow{dockerLauncherRow(launcher)}
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_docker_quiet_env", AgentID: "agt_one", Generation: 1, LauncherID: "ln_docker",
+		CheckoutPath: t.TempDir(), Cmd: "env | grep AIMEBU_TEST_LOCK", TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	waitCommandExit(t, sink)
+	log, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"AIMEBU_TEST_LOCK_QUIET=22:00-09:00", "AIMEBU_TEST_LOCK_QUIET_TZ=Europe/Prague"} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("%s absent from the job's output: %q", want, log)
+		}
+	}
+}
+
+// The values the forward list names are exported through sh, so a space, a quote or a `$` in one arrives as it was: nothing is split, closed
+// early or expanded. A failure reports lengths only (a value can hold a token).
+func TestExportForwardedEnvQuotesValues(t *testing.T) {
+	value := "a b'c \"d\" $HOME `x` \\ end"
+	env := []string{"HARNESS_DOCKER_FORWARD_ENV=WEIRD,UNSET,HARNESS_DOCKER_CWD,bad-name", "WEIRD=" + value, "HARNESS_DOCKER_CWD=zz", "bad-name=nope",
+		"HARNESS_DOCKER_RUN_COMMAND=printf %s \"$WEIRD\""}
+	got := exportForwardedEnv(env)
+	var command string
+	for _, item := range got {
+		if v, ok := strings.CutPrefix(item, "HARNESS_DOCKER_RUN_COMMAND="); ok {
+			command = v
+		}
+	}
+	if strings.Contains(command, "HARNESS_DOCKER_CWD") || strings.Contains(command, "bad-name") || strings.Contains(command, "UNSET") {
+		t.Errorf("a name the launcher refuses or a name with no value was exported")
+	}
+	out, err := exec.Command("/bin/sh", "-c", command).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != value {
+		t.Errorf("the value did not arrive intact: got %d bytes, want %d", len(out), len(value))
+	}
+	if env[len(env)-1] != "HARNESS_DOCKER_RUN_COMMAND=printf %s \"$WEIRD\"" {
+		t.Errorf("the caller's slice was changed")
 	}
 }
