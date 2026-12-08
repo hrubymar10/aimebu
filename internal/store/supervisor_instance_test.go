@@ -608,3 +608,51 @@ func TestMarkSupervisorInstanceGoneByRefusesARecentlySeenInstance(t *testing.T) 
 		t.Fatalf("after the quiet period: %+v err=%v", result, err)
 	}
 }
+
+// The reference lookups match settled work too, so migration 140's open-work
+// indexes cannot serve them: without the full indexes (migration 176) both the
+// reference count and the prune's NOT EXISTS checks read the whole turn and
+// command_job tables on every hello reconcile and prune.
+func TestInstanceReferenceLookupsUseTheJournalIndexes(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	plan := func(query string, args ...any) string {
+		t.Helper()
+		rows, err := s.db.Query("EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var one, two, three any
+			var detail string
+			if err := rows.Scan(&one, &two, &three, &detail); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, detail)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(out, "\n")
+	}
+	for _, tc := range []struct {
+		what, query, index string
+	}{
+		{"the turn reference count", "SELECT COUNT(*) FROM turn WHERE journal_id=?", "turn_journal"},
+		{"the command reference count", "SELECT COUNT(*) FROM command_job WHERE machine_id=? AND journal_id=?", "command_job_machine_journal"},
+		{"the prune's turn check", "SELECT 1 FROM turn t WHERE t.journal_id='x' LIMIT 1", "turn_journal"},
+		{"the prune's command check", "SELECT 1 FROM command_job j WHERE j.machine_id='mch' AND j.journal_id='x' LIMIT 1", "command_job_machine_journal"},
+	} {
+		var args []any
+		if strings.Contains(tc.query, "machine_id=?") {
+			args = []any{"mch_test", "journal-one"}
+		} else if strings.HasSuffix(tc.query, "?") {
+			args = []any{"journal-one"}
+		}
+		if got := plan(tc.query, args...); !strings.Contains(got, tc.index) {
+			t.Fatalf("%s does not use %s: %s", tc.what, tc.index, got)
+		}
+	}
+}

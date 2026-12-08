@@ -70,7 +70,7 @@ func checkLoginFree(ctx context.Context, q rowQuerier, login string) error {
 	return nil
 }
 
-// slugInUse is the error for an agent name that projectID cannot have, naming what holds it: a person's login (any project), an agent or a
+// slugInUse is the error for an agent name that projectID cannot have, naming what holds it: a person's login (any project), the agent or a
 // role key of the project. ErrSlugTaken without a holder when nothing is found (a race that resolved meanwhile).
 func slugInUse(ctx context.Context, q rowQuerier, projectID, name string) error {
 	if holder, err := loginHolder(ctx, q, name); err != nil {
@@ -79,9 +79,11 @@ func slugInUse(ctx context.Context, q rowQuerier, projectID, name string) error 
 		return &NameInUseError{Name: name, Holder: holder, kind: ErrSlugTaken}
 	}
 	var found string
-	err := q.QueryRowContext(ctx, `SELECT slug FROM agent a WHERE a.project_id=? AND lower(a.slug)=lower(?) AND `+liveAgentCondition+` LIMIT 1`, projectID, name, nameFreeCutoff()).Scan(&found)
+	err := q.QueryRowContext(ctx, `SELECT slug FROM agent a WHERE a.project_id=? AND lower(a.slug)=lower(?) AND `+liveAgentCondition+` ORDER BY a.created_at,a.id LIMIT 1`, projectID, name, nameFreeCutoff()).Scan(&found)
 	if err == nil {
-		return &NameInUseError{Name: name, Holder: "an agent of this project", kind: ErrSlugTaken}
+		// The holder agent is named: a slug clash reaches the spawner (a lead, a dispatcher, the owner or operator) in the spawn
+		// answer, and every one of them can list the project's agents, so the name is not hidden information.
+		return &NameInUseError{Name: name, Holder: "the agent " + found, kind: ErrSlugTaken}
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err

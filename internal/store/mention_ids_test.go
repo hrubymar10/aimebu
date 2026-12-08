@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -841,5 +842,21 @@ func TestPersonMentionPunctuationAndCaseStorage(t *testing.T) {
 		if got := storedBody(t, s, message.ID); got != tc.want {
 			t.Errorf("%q stored as %q, want %q", tc.body, got, tc.want)
 		}
+	}
+}
+
+// A slug clash names the agent that holds the name: the spawner that reads the
+// error (a lead, a dispatcher, the project's owner or operator) can list the
+// project's agents, so the holder's name is not hidden information, and a
+// generic "an agent of this project" costs a round trip to find the clash.
+func TestSlugInUseNamesTheAgentHolder(t *testing.T) {
+	s, _ := testStore(t, Options{})
+	mentionSeed(t, s)
+	task := mentionRoom(t, s, "task", "first")
+	mentionAgent(t, s, "wren", task.ID)
+	err := s.SlugInUse(context.Background(), "prj_mentions", "wren")
+	var inUse *NameInUseError
+	if !errors.As(err, &inUse) || inUse.Holder != "the agent wren" || !errors.Is(err, ErrSlugTaken) {
+		t.Fatalf("slug clash holder = %q (%v), want the agent's name", inUse.Holder, err)
 	}
 }

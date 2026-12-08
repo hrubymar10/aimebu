@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -145,25 +147,51 @@ func TestFakeDispatcherWakesHumanRoomAndTargetedAgent(t *testing.T) {
 	}
 	events := f.dial(t, cursor, f.http.URL)
 	defer events.CloseNow()
-	readyDeadline := time.Now().Add(machineWaitGuard)
-	for {
-		_, initial, err := events.Read(t.Context())
-		if err != nil {
-			t.Fatalf("event stream not ready: %v", err)
-		}
-		var frame struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(initial, &frame); err != nil {
-			t.Fatal(err)
-		}
-		if frame.Type == "ready" {
-			break
-		}
-		if time.Now().After(readyDeadline) {
-			t.Fatal("the event stream never said ready")
+	// A Read with no deadline blocks for as long as the stream is quiet, so the
+	// guards below would never run: the waits run in a goroutine and the test
+	// bounds them with time.After instead (a per-read deadline context would
+	// close the stream, which coder/websocket does on a cancelled Read).
+	readEvents := func() ([]byte, error) {
+		_, frame, err := events.Read(t.Context())
+		return frame, err
+	}
+	waitReady := func() {
+		done := make(chan error, 1)
+		go func() {
+			deadline := time.Now().Add(machineWaitGuard)
+			for {
+				initial, err := readEvents()
+				if err != nil {
+					done <- fmt.Errorf("event stream not ready: %w", err)
+					return
+				}
+				var frame struct {
+					Type string `json:"type"`
+				}
+				if err := json.Unmarshal(initial, &frame); err != nil {
+					done <- err
+					return
+				}
+				if frame.Type == "ready" {
+					done <- nil
+					return
+				}
+				if time.Now().After(deadline) {
+					done <- errors.New("the event stream never said ready")
+					return
+				}
+			}
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * machineWaitGuard):
+			t.Fatal("waiting for the event stream to say ready took past the guard")
 		}
 	}
+	waitReady()
 	dispatcher := NewDispatcher(f.srv)
 	post := func(body string) string {
 		response := f.request("POST", "/api/rooms/"+f.room.ID+"/messages", map[string]string{"body": body}, true)
@@ -180,24 +208,39 @@ func TestFakeDispatcherWakesHumanRoomAndTargetedAgent(t *testing.T) {
 		return message.ID
 	}
 	waitDone := func(agentID, messageID string) {
-		deadline := time.Now().Add(machineWaitGuard)
-		for {
-			note, err := f.db.NoteForAgentMessage(ctx, agentID, messageID)
-			if err == nil && note.State == "done" {
-				return
+		done := make(chan error, 1)
+		go func() {
+			deadline := time.Now().Add(machineWaitGuard)
+			for {
+				note, err := f.db.NoteForAgentMessage(ctx, agentID, messageID)
+				if err == nil && note.State == "done" {
+					done <- nil
+					return
+				}
+				if err == nil && (note.State == "dropped" || note.State == "aborted" || note.State == "bad") {
+					done <- fmt.Errorf("the note for agent %s ended in state %q instead of done", agentID, note.State)
+					return
+				}
+				if time.Now().After(deadline) {
+					done <- fmt.Errorf("the note for agent %s did not finish within %s (state %q)", agentID, machineWaitGuard, note.State)
+					return
+				}
+				_, _, readErr := events.Read(t.Context())
+				if readErr != nil {
+					done <- fmt.Errorf("waiting for note %s for agent %s: %+v %v; event stream: %v", messageID, agentID, note, err, readErr)
+					return
+				}
+				// State transitions and their events commit together. Each event
+				// gives us a new point at which to check the note.
 			}
-			if err == nil && (note.State == "dropped" || note.State == "aborted" || note.State == "bad") {
-				t.Fatalf("the note for agent %s ended in state %q instead of done", agentID, note.State)
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the note for agent %s did not finish within %s (state %q)", agentID, machineWaitGuard, note.State)
-			}
-			_, _, readErr := events.Read(t.Context())
-			if readErr != nil {
-				t.Fatalf("waiting for note %s for agent %s: %+v %v; event stream: %v", messageID, agentID, note, err, readErr)
-			}
-			// State transitions and their events commit together. Each event
-			// gives us a new point at which to check the note.
+		case <-time.After(2 * machineWaitGuard):
+			t.Fatalf("the note for agent %s did not finish within %s (the wait itself hung past its own guard)", agentID, 2*machineWaitGuard)
 		}
 	}
 	first := post("everyone please work")

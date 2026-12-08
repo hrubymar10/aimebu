@@ -2466,7 +2466,14 @@ CREATE TABLE IF NOT EXISTS provider_limit_notice (
 -- The project's prelimit spawn threshold: the percent of a session or weekly usage window at or above which the role spawn
 -- pool's default pick passes the provider over (1-100, default 90). The column is added by ensureUsageSkipThresholdColumn,
 -- so a replayed migration skips it when a database already has it.
-`}, {174, roleStructuredApprovalMigration()}, {175, roleSharedRoomMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {174, roleStructuredApprovalMigration()}, {175, roleSharedRoomMigration()}, {176, `
+-- The supervisor-instance reference lookups count every turn and command job a journal ever held, settled work included
+-- (supervisor_instance.go: SupervisorInstanceReferences, PrunableSupervisorInstances). Migration 140's indexes cover only
+-- the open rows, so both lookups scanned the whole turn and command_job tables on every hello reconcile and prune.
+-- Additive full indexes put both at the journal's own rows.
+CREATE INDEX IF NOT EXISTS turn_journal ON turn(journal_id);
+CREATE INDEX IF NOT EXISTS command_job_machine_journal ON command_job(machine_id,journal_id);
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
