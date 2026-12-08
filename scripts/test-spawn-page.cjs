@@ -200,9 +200,15 @@ async function main() {
     assert.deepEqual((await effort()).options.map(option => option[0]), ['', 'low', 'medium', 'high']);
     await select(page, 'effort', 'high');
     // Switching tool and back revives nothing: the discarded pick (medium, left on gpt-6-sol) stays gone under the other tool's
-    // model, whose levels never offered it.
+    // model, whose levels never offered it. Back on codex the model is gpt-6-plain (the person's last pick for this tool), whose
+    // select is disabled — the pick of a level it cannot take is refused there, so nothing is sent for it.
     await select(page, 'tool', '0');
     assert.equal((await effort()).value, '', 'switching tool and back does not revive a discarded effort');
+    await select(page, 'effort', 'high');
+    assert.equal((await effort()).value, '', 'a pick a no-control model cannot take is refused');
+    // Another tool lists its own levels: back on Claude the pick takes, and the pick is sent with the spawn.
+    await select(page, 'tool', '1');
+    assert.deepEqual((await effort()).options.map(option => option[0]), ['', 'low', 'medium', 'high']);
     await select(page, 'effort', 'high');
     await page.$eval('#spawn-form button[type=submit]', node => node.click());
     const sent = await waitRequest(page, 'POST', '/api/rooms/r1/agents');
