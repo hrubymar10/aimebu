@@ -424,14 +424,27 @@ func TestMigrateWaitsForTheAccountLockWithoutHoldingTheSwitcherFlock(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Wait until migrate is waiting on the account lock: the hook below fires when the run reaches the
+	// account-lock stage, which nothing else exposes (the wait itself leaves no trace). Without it the
+	// poll further down could pass before migrate had even started, proving nothing. The poll itself
+	// covers a migrate that has not reached the flock stage yet; migrate stays blocked until release().
+	reached := make(chan string, 1)
+	// The test is in the package, so the hook field is set directly: SetTokenCopyHooks would drop the
+	// fan-out hook the manager was installed with.
+	m.copyHooks.BeforeAccountLock = func(tool, profile string) { reached <- tool + "/" + profile }
 	done := make(chan error, 1)
 	go func() {
 		_, merr := m.MigrateToTokenCopies(MigrateOptions{Tools: []string{ToolClaude}})
 		done <- merr
 	}()
-	// Wait until migrate is waiting on the account lock by its effect: the switcher flock is free, so a Switch
-	// could take it. Polling instead of sleeping covers both a migrate that has not reached the lock yet (the
-	// flock is still held) and a slow start; migrate stays blocked until release() below.
+	select {
+	case waited := <-reached:
+		if waited != ToolClaude+"/main" {
+			t.Fatalf("migrate reached the account lock for %q, want claude/main", waited)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("migrate never reached the account-lock stage")
+	}
 	deadline := time.Now().Add(20 * time.Second)
 	var lock *fileLock
 	for {

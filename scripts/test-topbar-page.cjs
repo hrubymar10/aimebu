@@ -208,6 +208,19 @@ async function main() {
     await page.setViewport({ width: 320, height: 568, isMobile: true, hasTouch: true }); await settle();
     const phone = await crowd();
     assert.ok(phone.tucked > 0 && phone.more && !phone.spills, `a narrow phone (320px) folds some controls into ⋯: ${JSON.stringify(phone)}`);
+    // At 320px the brand is hidden with the version in it (components-extra.css hides .topbar-left at most 360px), so the version has a home
+    // in the more menu: a static row that takes no click or focus, and the ⋯ button shows for it even with every control still in the bar.
+    const versionRow = () => page.evaluate(() => ({ more: getComputedStyle(document.querySelector('#more-toggle')).display !== 'none', row: (element => element && { hidden: element.hidden, text: element.textContent, role: element.getAttribute('role') })(document.querySelector('#more-menu .more-item-version')), brandHidden: getComputedStyle(document.querySelector('.topbar-left')).display === 'none' }));
+    const version = await versionRow();
+    assert.deepEqual([version.brandHidden, version.more], [true, true], `at 320px the brand is hidden and ⋯ shows for the version row: ${JSON.stringify(version)}`);
+    assert.deepEqual([version.row?.hidden, version.row?.role], [false, 'note'], `the version row is on offer in the menu: ${JSON.stringify(version.row)}`);
+    assert.ok((version.row?.text || '').length > 0, 'the version row carries the build version text');
+    await page.$eval('#more-toggle', button => button.click());
+    assert.deepEqual(await page.evaluate(() => ({ open: !document.querySelector('#more-menu').hidden, focusIsButton: document.activeElement?.classList.contains('more-item') })), { open: true, focusIsButton: true }, 'opening the menu focuses a control item, never the static version row');
+    await page.keyboard.press('Escape');
+    await page.setViewport({ width: 390, height: 844 }); await settle();
+    const wide = await versionRow();
+    assert.deepEqual([wide.brandHidden, wide.more, wide.row?.hidden], [false, false, true], 'where the brand is back the version row is hidden and ⋯ is gone: the row follows the brand');
     await page.setViewport({ width: 744, height: 1133, isMobile: true, hasTouch: true }); await settle();
     assert.deepEqual([(await crowd()).tucked, (await crowd()).more], [0, false], 'and widening the window brings them back');
     await page.setViewport({ width: 390, height: 844 });

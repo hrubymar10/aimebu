@@ -8,6 +8,8 @@ export class TopbarStore {
     this.items = signal(items.map(item => ({ label: item.label, hidden: false, badge: item.badge ? { text: '', hidden: true } : null })));
     this.open = signal(false);
     this.issues = signal(false);
+    // The version row: the build version read out of the brand, offered only where the brand itself is hidden (a phone at most 360px wide).
+    this.version = signal({ text: '', hidden: true });
     this.focus = signal({ n: 0, index: -1 });
     this.click = click; this.flush = () => {};
   }
@@ -23,6 +25,8 @@ export class TopbarStore {
   setHidden(index, hidden) { this.items.value = this.items.value.map((item, at) => (at === index ? { ...item, hidden } : item)); }
 
   setBadge(index, text, hidden) { this.items.value = this.items.value.map((item, at) => (at === index ? { ...item, badge: { text, hidden } } : item)); }
+
+  setVersion(text, hidden) { this.set(() => { this.version.value = { text, hidden }; }); }
 
   setIssues(issues) { this.issues.value = issues; }
 

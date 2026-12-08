@@ -137,6 +137,9 @@ func (m *Manager) MigrateToTokenCopies(opts MigrateOptions) (MigrateResult, erro
 			if profile == "" || m.TokenCopiesFor(tool) || validateProfileName(profile) != nil {
 				continue
 			}
+			if m.copyHooks.BeforeAccountLock != nil {
+				m.copyHooks.BeforeAccountLock(tool, profile)
+			}
 			release, holdErr := usages.HoldMaintenance(m.root, tool, profile, m.profileCredPath(tool, profile), MaintenanceWait)
 			if holdErr != nil {
 				return MigrateResult{}, fmt.Errorf("lock %s/%s: %w", tool, profile, holdErr)

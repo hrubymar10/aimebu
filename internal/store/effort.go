@@ -13,6 +13,11 @@ func ValidateEffort(value *string) error {
 	if value == nil {
 		return nil
 	}
+	// An empty string is the explicit clear — "no preference" — sent by a caller that wants the harness default over a pool default's
+	// effort; it is stored as no preference at all.
+	if *value == "" {
+		return nil
+	}
 	switch *value {
 	case "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
 		return nil

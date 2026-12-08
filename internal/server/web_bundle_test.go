@@ -385,13 +385,19 @@ func TestAcceptsGzip(t *testing.T) {
 // (605,260 entry, 1,209,702 across scripts) as a development machine but 402,512 gzipped under go.mod's go 1.26.1 against 399,302 under go1.27.3, over the
 // 398,500 ceiling and its 1% tolerance (402,485). compress/flate's output changes with the Go release, so a gzip ceiling would fail again at every toolchain
 // update; the raw-byte ceilings below do not depend on the toolchain (esbuild is pinned) and carry the growth check alone.
-const entryCeiling = 609_000
+const entryCeiling = 610_000
+
+// The review-leftovers cleanup (the effort clear in the spawn model and store,
+// the wizard's effort_levels, the version row in the more menu, the project
+// status pill's native title) measures 609,784 entry bytes and 1,214,290 across
+// scripts (400,485 gzipped, information only); each ceiling rounds the measure
+// up to 500.
+const allScriptsCeiling = 1_214_500
 
 // Standing approval controls use a lazy chat action chunk: 1,193,571 total
 // script bytes with a 602,423-byte entry. The tier-2 raw-DOM migration (usages panel,
 // root-state and markdown-leaf modules) brings the tree to 603,956 entry, 1,197,293 total
 // and 393,261 gzipped bytes (history); each ceiling rounds the measure up to 500.
-const allScriptsCeiling = 1_213_500
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

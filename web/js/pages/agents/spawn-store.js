@@ -27,6 +27,9 @@ export class SpawnStore {
     this.model = signal('');
     // The person's effort pick; what is shown and sent is effortChoice, which drops a level the selected model does not offer.
     this.effort = signal('');
+    // Whether the person touched the effort select: an untouched field sends nothing (a pool default's effort stands), a touched one
+    // sends its value as it is, '' included — the explicit clear.
+    this.effortTouched = false;
     this.effortLevels = computed(() => this.models.value.find(option => option.value === this.model.value)?.effort_levels || []);
     this.effortChoice = computed(() => keepEffort(this.effortLevels.value, this.effort.value) || '');
     this.roles = signal([]);
@@ -254,6 +257,11 @@ export class SpawnStore {
     const chosen = chooseModel(models, { picked: this.pickedModel, toolKey: toolKey(tool), named: this.resume.peek()?.model, preferred: preferred?.id });
     batch(() => {
       this.models.value = models; if (chosen) this.model.value = chosen; else if (!models.length) this.model.value = '';
+      // The chosen model's levels decide the effort here too, not only in pickModel: a level the
+      // model the tool switch lands on does not offer is dropped for good, so switching tool and back
+      // cannot revive it unseen (effortChoice would hide it, and coming back would bring it back).
+      const levels = models.find(option => option.value === this.model.peek())?.effort_levels || [];
+      this.effort.value = keepEffort(levels, this.effort.peek()) || '';
       this.reasonText.value = spawnReason({ needsUpdate: this.needsUpdate, tool, catalogCount: this.catalog.peek().length, modelCount: models.length });
       this.notesOverride.value = '';
     });
@@ -277,7 +285,7 @@ export class SpawnStore {
     batch(() => { this.model.value = value; this.effort.value = keepEffort(levels, this.effort.peek()) || ''; this.notesOverride.value = ''; });
   }
 
-  pickEffort(value) { this.effort.value = value; }
+  pickEffort(value) { this.effortTouched = true; this.effort.value = value; }
 
   pickRole(value) {
     this.role.value = value;
@@ -322,7 +330,7 @@ export class SpawnStore {
     this.host.setError('');
     this.name.value = fields.name; this.baseRef.value = fields.baseRef;
     const resume = this.resume.peek(), mode = fields.mode;
-    const request_ = spawnRequest({ role: this.role.peek(), tool: this.tool.peek(), model: this.model.peek(), effort: this.effortChoice.peek(), typed: fields.name, machineID: this.machine.id.peek(), resume, mode, confirmed: fields.confirmed, worktree: this.worktree.peek(), baseRef: fields.baseRef, target, newRoom: this.startRoom.peek() === NEW_ROOM , workOnCopy });
+    const request_ = spawnRequest({ role: this.role.peek(), tool: this.tool.peek(), model: this.model.peek(), effort: this.effortChoice.peek(), effortTouched: this.effortTouched, typed: fields.name, machineID: this.machine.id.peek(), resume, mode, confirmed: fields.confirmed, worktree: this.worktree.peek(), baseRef: fields.baseRef, target, newRoom: this.startRoom.peek() === NEW_ROOM , workOnCopy });
     if (request_.skip) return;
     if (request_.nameError) { this.nameError.value = request_.nameError; this.host.focusName(); return; }
     if (request_.error) { this.host.setError(request_.error); return; }

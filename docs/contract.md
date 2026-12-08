@@ -1014,7 +1014,15 @@ Execution
   the turn is dispatched (the journal of the connection it is sent on) and read
   only by that instance's `hello` reconcile (§5). Spawn effort overrides the
   selected role-pool entry, the resolved preference stays on the agent, and
-  each turn snapshots it before launch. Null means no reliable level was
+  each turn snapshots it before launch. An explicit `effort: ""` on a spawn is
+  the clear: the agent gets no preference, so the pool entry's effort does not
+  stand in for it, while an omitted field leaves the pool default to apply.
+  A turn dispatched to a supervisor whose `hello` said `supports_effort`
+  records the selection from the preference (§4.1); one dispatched to a
+  supervisor without it records unknown, even when an earlier dispatch of the
+  same turn had recorded more, because the supervisor would drop
+  `Delivery.Agent.Effort` as an unknown JSON field and launch with the
+  harness's own effort. Null means no reliable level was
   observed; reasoning content or token usage alone never supplies one. A
   non-null value is not evidence of provider acceptance. A preference the
   selected harness cannot pass is refused before the harness process starts,
@@ -2264,7 +2272,7 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
   supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_launchers?, supports_providers?, supports_detect?,
-  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
+  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
   digest?}]}], command_open?[{job_id, agent_id, generation, pid, pid_start?,
@@ -2280,6 +2288,9 @@ CLI takes that same lock before opening the database to snapshot it.
   instance it holds as retiring, so one that reconnects resumes retiring. An
   instance that retired with nothing owed removes its journal; started again on
   that path it has a new `journal_id` and counts as a new instance.
+- `supports_effort` in `hello`: the supervisor passes Delivery.Agent.Effort
+  through to the adapter; a supervisor without it launches with the harness's
+  own effort and the server records no selection.
 - `supports_turn_interrupt=true` in `hello` says the supervisor cuts one
   running turn on a `turn_interrupt` frame (§4.2) and leaves its agent
   running. The server sends the frame only to a supervisor that says so; for
@@ -3207,8 +3218,10 @@ Computed in the message-insert transaction; every decision → note or
   Archiving a chat also withdraws what waits in it: normal turns created for
   it but not yet admitted to a machine are cancelled (`turn_dispatch_cancelled`,
   reason `chat_archived`; their notes stay queued for the reopen), and its
-  open question, approval, usage, recovery and failed-delivery inbox items
-  are withdrawn. Running and admitted turns finish. `aimebu prune` archives
+  open question, approval and usage inbox items are withdrawn. Its recovery and
+  failed-delivery items settle the way a room close settles them: abandoned when
+  their turn is decidable, dismissed when failed, left open where the close rules
+  leave them (a live agent's pause, a lost turn nothing has proved gone). Running and admitted turns finish. `aimebu prune` archives
   the chats of every agent it stops the same way;
 - never: own messages, duplicates, routine system chatter, agents that are
   revoked or have left the room. An agent's own role/control changes ride in

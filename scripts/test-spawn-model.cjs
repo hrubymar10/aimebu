@@ -238,8 +238,12 @@ assert.equal(switchReason({ tool: { available: true }, modelCount: 1 }), '');
 // A non-Git folder simply has no worktree option.
 assert.deepEqual(plain(worktreeOption({ roomKind: 'task', check: { ok: false, reason: 'not Git' } })), { hidden: true, disabled: true, refused: true, note: '' });
 
-// A chosen effort is sent; none sends no field at all (the harness default).
+// A chosen effort is sent; an untouched field sends none (a pool default's effort stands); a touched empty value is the explicit clear.
 assert.equal(plain(spawnRequest({ ...ready, effort: 'high' })).params.effort, 'high');
 assert.equal('effort' in plain(spawnRequest({ ...ready, effort: '' })).params, false);
 assert.equal('effort' in plain(spawnRequest(ready)).params, false);
+assert.equal(plain(spawnRequest({ ...ready, effort: 'high', effortTouched: true })).params.effort, 'high');
+const cleared = plain(spawnRequest({ ...ready, effort: '', effortTouched: true })).params;
+assert.equal('effort' in cleared, true, 'the explicit clear sends effort');
+assert.equal(cleared.effort, '', 'the explicit clear sends an empty effort');
 console.log('spawn model tests passed');

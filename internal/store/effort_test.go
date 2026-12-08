@@ -72,10 +72,15 @@ func TestEffortSpawnResolutionAndTurnSnapshot(t *testing.T) {
 }
 
 func TestEffortValidation(t *testing.T) {
-	for _, value := range []string{"", "HIGH", "very-high", "some-unbounded-value"} {
+	for _, value := range []string{"HIGH", "very-high", "some-unbounded-value"} {
 		if ValidateEffort(&value) == nil {
 			t.Fatalf("accepted %q", value)
 		}
+	}
+	// The empty string is the explicit clear: "no preference", distinct from nil (no field sent, a pool default's effort stands).
+	clear := ""
+	if ValidateEffort(&clear) != nil {
+		t.Fatal("the explicit clear was refused")
 	}
 	if ValidateEffort(nil) != nil {
 		t.Fatal("nil preference was refused")

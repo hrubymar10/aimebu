@@ -244,11 +244,19 @@ func (a *Adapter) StartWarm(ctx context.Context, spec adapter.TurnSpec) (adapter
 	}
 	if err == nil {
 		if spec.Agent.Effort != nil {
-			// The preference wins on every turn/start (warm_turn.go), so the
-			// model/list default is never sent: an agent with an effort needs
-			// no list round-trip, and a model the installed Codex cannot
-			// describe offline still warms.
-			w.defaultEffort = *spec.Agent.Effort
+			// The same refusal the turn start makes (warm_turn.go), made here:
+			// an effort the harness cannot pass must end the launch before the
+			// process is kept warm, not after — and through the failed-launch
+			// path below, like any other refused launch.
+			if !adapter.EffortSupported("codex", *spec.Agent.Effort) {
+				err = adapter.EffortRefusal("codex", *spec.Agent.Effort)
+			} else {
+				// The preference wins on every turn/start (warm_turn.go), so the
+				// model/list default is never sent: an agent with an effort needs
+				// no list round-trip, and a model the installed Codex cannot
+				// describe offline still warms.
+				w.defaultEffort = *spec.Agent.Effort
+			}
 		} else {
 			w.defaultEffort, err = w.modelDefaultEffort(initCtx, spec.Agent.Model)
 		}

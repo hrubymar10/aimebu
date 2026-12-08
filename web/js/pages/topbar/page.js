@@ -18,6 +18,7 @@ export class TopbarMenu {
     owners.get(menu)?.destroy(); owners.set(menu, this);
     this.toggle = toggle; this.menu = menu; this.targets = sources.map(source => source.target);
     this.bar = bar; this.nav = bar?.querySelector('nav') || null; this.health = health;
+    this.brand = bar?.querySelector('.topbar-left') || null; this.versionText = bar?.querySelector('#build-version') || null;
     this.tucked = new Set(); this.widths = new Map(); this.frame = 0;
     const badges = this.targets.map(target => target.querySelector?.('.badge') || null);
     this.store = new TopbarStore({ items: sources.map((source, index) => ({ label: source.label, badge: badges[index] })), click: index => this.targets[index].click() });
@@ -37,6 +38,8 @@ export class TopbarMenu {
     });
     // The bar button shows the health warning even while the Health button itself is tucked away.
     if (health) watch(health, { attributes: true, attributeFilter: ['class'] }, () => this.syncIssues());
+    // The version row mirrors the build version text wherever the brand writes it.
+    if (this.versionText) watch(this.versionText, { childList: true, characterData: true, subtree: true }, () => this.syncVersion());
     if (this.nav) this.measure();
     this.onToggle = event => { event.stopPropagation(); this.store.setOpen(menu.hidden); };
     this.onClick = event => { if (!menu.hidden && !menu.contains(event.target)) this.store.setOpen(false); };
@@ -48,6 +51,15 @@ export class TopbarMenu {
 
   // Whether an item is on offer in the menu: always without a bar, or when the bar had to tuck its control.
   offered(index) { return !this.bar || this.tucked.has(index); }
+
+  // The version row is on offer wherever the brand is hidden (components-extra.css hides .topbar-left at most 360px), the one place the
+  // version has no home of its own; the menu button then shows for it alone, even with every control still in the bar.
+  brandHidden() { return !!this.brand && getComputedStyle(this.brand).display === 'none'; }
+
+  syncVersion() {
+    if (!this.versionText) return;
+    this.store.setVersion(this.versionText.textContent, !this.brandHidden());
+  }
 
   syncItem(index) { this.store.setHidden(index, this.targets[index].hidden || !this.offered(index)); }
 
@@ -104,10 +116,12 @@ export class TopbarMenu {
     this.tucked = new Set(tucked);
     this.targets.forEach((target, index) => { target.classList.toggle('topbar-tucked', this.tucked.has(index)); this.syncItem(index); });
     if (held >= 0 && (this.targets[held].hidden || !this.offered(held))) this.moveFocusOffItem(held);
-    this.bar.classList.toggle('topbar-has-overflow', this.tucked.size > 0);
+    this.bar.classList.toggle('topbar-has-overflow', this.tucked.size > 0 || this.brandHidden());
+    this.syncVersion();
     this.syncIssues();
-    if (!this.tucked.size && !this.menu.hidden) {
-      // Every control fits again, so the menu has nothing to offer. Focus that was in it goes to a control that came back to the bar.
+    if (!this.tucked.size && !this.brandHidden() && !this.menu.hidden) {
+      // Every control fits again and the brand is back, so the menu has nothing to offer. Focus that was in it goes to a control that came
+      // back to the bar.
       const focused = this.menu.contains(document.activeElement);
       this.store.setOpen(false);
       if (focused) [...before].map(index => this.targets[index]).find(target => !target.hidden)?.focus();

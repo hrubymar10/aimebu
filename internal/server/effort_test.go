@@ -3,11 +3,13 @@ package server
 import (
 	"bytes"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
 func TestEffortCatalogAndSpawnValidation(t *testing.T) {
@@ -90,5 +92,51 @@ func TestEffortCatalogAndSpawnValidation(t *testing.T) {
 	}
 	if card.EffortPreference == nil || *card.EffortPreference != "high" {
 		t.Fatalf("spawn effort = %v", card.EffortPreference)
+	}
+}
+
+// An explicit clear (effort: "") spawns with no preference at all: the pool entry's effort does not stand in for it, unlike an omitted
+// field, which leaves the pool default to apply.
+func TestSpawnExplicitEffortClearOverridesThePool(t *testing.T) {
+	f := roleDefaultPoolFixture(t, "codex")
+	// The pool entry carries an effort: the clear must beat it, and an omitted field must not.
+	if _, err := f.exec(`UPDATE role SET spawn_defaults_json=? WHERE role_key='worker'`,
+		`[{"launcher_id":"`+f.harness(t, "codex", "native").ID+`","model":"gpt-6-sol","effort":"low"}]`); err != nil {
+		t.Fatal(err)
+	}
+	spawn := func(key, body string) (int, store.AgentCard) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/rooms/"+f.room.ID+"/agents", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", f.csrf)
+		req.Header.Set("Idempotency-Key", key)
+		req.AddCookie(f.cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var card store.AgentCard
+		if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, card
+	}
+	status, cleared := spawn("effort-clear", `{"role_key":"worker","effort":""}`)
+	if status != http.StatusCreated {
+		t.Fatalf("cleared spawn status %d", status)
+	}
+	if cleared.EffortPreference != nil {
+		t.Fatalf("the explicit clear stored a preference: %v", *cleared.EffortPreference)
+	}
+	status, pool := spawn("effort-pool", `{"role_key":"worker"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("pool spawn status %d", status)
+	}
+	if pool.EffortPreference == nil || *pool.EffortPreference != "low" {
+		t.Fatalf("an omitted field loses the pool effort: %v", pool.EffortPreference)
 	}
 }

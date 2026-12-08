@@ -1035,9 +1035,10 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		apiError(w, 400, "invalid_request", "tool, and either launcher_id (model optional: the harness default) or variant and model required; no available role default could fill them; "+s.rolePoolChoicesText(r.Context(), room.ProjectID, req.RoleKey))
 		return
 	}
-	if req.Effort != nil && req.Tool != "fake" && !adapter.EffortSupported(req.Tool, *req.Effort) {
+	if req.Effort != nil && *req.Effort != "" && req.Tool != "fake" && !adapter.EffortSupported(req.Tool, *req.Effort) {
 		// Check after the role pool fills the tool, so the refusal names the
-		// harness the spawn would actually launch.
+		// harness the spawn would actually launch. An empty string is the
+		// explicit clear — "no preference" — and needs no level check.
 		apiError(w, 400, "invalid_effort", adapter.EffortRefusal(req.Tool, *req.Effort).Error())
 		return
 	}

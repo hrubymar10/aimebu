@@ -120,3 +120,73 @@ func TestCorrectionDispatchRecordsEffortSelection(t *testing.T) {
 		t.Fatalf("correction effort = %v %v %q %v", requested, effective, source, provider)
 	}
 }
+
+// The effort selection is recorded only for a supervisor that says
+// supports_effort (Admission.SupportsEffort): an older supervisor drops
+// Delivery.Agent.Effort as an unknown JSON field and launches with the
+// harness's own effort, so a recorded launch_explicit would claim a decision
+// the launch never made. A turn dispatched without the capability loses the
+// selection an earlier dispatch recorded.
+func TestAdmitTurnRecordsEffortSelectionOnlyWhenTheMachineSupportsIt(t *testing.T) {
+	t.Parallel()
+	s, _, room, worker, _ := wakeFixture(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE agent SET tool='claude',effort_preference='high' WHERE id=?`, worker.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "owner", Body: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	delivery, ready, err := s.PrepareDispatch(ctx, worker.ID, "")
+	if err != nil || !ready {
+		t.Fatalf("dispatch: ready=%t %v", ready, err)
+	}
+	noteIDs := func() []string {
+		t.Helper()
+		rows, err := s.db.Query(`SELECT note_id FROM turn_note WHERE turn_id=?`, delivery.TurnID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, id)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}()
+	admit := func(supports bool) error {
+		t.Helper()
+		return s.AdmitTurn(ctx, Admission{TurnID: delivery.TurnID, AgentID: worker.ID, MachineID: worker.MachineID, Generation: 0, DesiredRev: 0, NoteIDs: noteIDs, SupportsEffort: supports})
+	}
+	snapshot := func() (effective *string, source string) {
+		t.Helper()
+		if err := s.db.QueryRow(`SELECT effort_effective,effort_source FROM turn WHERE id=?`, delivery.TurnID).Scan(&effective, &source); err != nil {
+			t.Fatal(err)
+		}
+		return effective, source
+	}
+	// PrepareDispatch recorded the selection already (the old behaviour); the admit gates it.
+	if effective, source := snapshot(); effective == nil || source != "launch_explicit" {
+		t.Fatalf("pre-admit snapshot = %v %q", effective, source)
+	}
+	if err := admit(false); err != nil {
+		t.Fatalf("admit without the capability: %v", err)
+	}
+	if effective, source := snapshot(); effective != nil || source != "unknown" {
+		t.Fatalf("without supports_effort the selection stayed: %v %q", effective, source)
+	}
+	// A turn sent again takes the flag of the supervisor it is sent to now: with the capability it records again.
+	if err := admit(true); err != nil {
+		t.Fatalf("admit with the capability: %v", err)
+	}
+	if effective, source := snapshot(); effective == nil || *effective != "high" || source != "launch_explicit" {
+		t.Fatalf("with supports_effort snapshot = %v %q", effective, source)
+	}
+}

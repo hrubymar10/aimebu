@@ -199,6 +199,11 @@ async function main() {
     await select(page, 'tool', '1');
     assert.deepEqual((await effort()).options.map(option => option[0]), ['', 'low', 'medium', 'high']);
     await select(page, 'effort', 'high');
+    // Switching tool and back revives nothing: the discarded pick (medium, left on gpt-6-sol) stays gone under the other tool's
+    // model, whose levels never offered it.
+    await select(page, 'tool', '0');
+    assert.equal((await effort()).value, '', 'switching tool and back does not revive a discarded effort');
+    await select(page, 'effort', 'high');
     await page.$eval('#spawn-form button[type=submit]', node => node.click());
     const sent = await waitRequest(page, 'POST', '/api/rooms/r1/agents');
     assert.deepEqual(await body(page, sent), { role_key: 'worker', tool: 'claude', variant: 'native', model: 'opus', effort: 'high', name: 'nova', launcher_id: 'l2', machine_id: 'm1' });

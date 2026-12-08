@@ -68,6 +68,11 @@ type TokenCopyHooks struct {
 	// store before converting, because on an unmigrated tool nothing else ever would. Optional: nil
 	// means none.
 	PendingLogins func(tool string) []PendingLogin
+	// BeforeAccountLock is called just before MigrateToTokenCopies waits for an account's
+	// maintenance lock, once per profile it will wait for. Production leaves it nil; tests use it
+	// to observe that the wait has begun, which nothing else exposes (the wait itself leaves no
+	// trace), so a test can poll for what the waiter must not hold only once it is really waiting.
+	BeforeAccountLock func(tool, profile string)
 	// StripLogin rewrites the external target id of tool token-only from full, once its login is
 	// filed. original is the login that was filed: the target is read again and left alone unless it
 	// still holds exactly that login (a newer pair, a logout or an already stripped file are not

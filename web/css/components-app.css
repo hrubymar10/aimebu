@@ -774,6 +774,8 @@ body:has(.import-v1-dialog[open]) #app-view { visibility: hidden; }
 .more-menu .more-item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); width: 100%; min-height: 40px; padding: 0 var(--space-6); text-align: left; background: transparent; border-color: transparent; }
 .more-menu .more-item[hidden] { display: none; }
 .more-menu .more-item:hover { background: var(--bg-hover); }
+.more-menu .more-item-version { display: flex; align-items: center; min-height: 40px; padding: 0 var(--space-6); color: var(--text-muted); font-size: 0.85rem; }
+.more-menu .more-item-version[hidden] { display: none; }
 
 
 /* Touch dialogs: every control is a 40px target. Checkboxes and radios are sized through their label row. */

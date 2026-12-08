@@ -247,7 +247,7 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
     finally { setInterrupting(false); }
   };
   const finishCustom = async () => { await flow.apply(); if (!flow.error.peek()) onClose(); };
-  const optionsList = options.map(item => { const choice = modelChoiceForMachine(item.model, item.model_label, item.tool, '', item.machine_name, choices?.machines?.length || 0); return { launcher_id: item.launcher_id, model: item.model, label: `${item.tool_label} · ${choice.text}`, title: choice.title }; });
+  const optionsList = options.map(item => { const choice = modelChoiceForMachine(item.model, item.model_label, item.tool, '', item.machine_name, choices?.machines?.length || 0); return { launcher_id: item.launcher_id, model: item.model, label: `${item.tool_label} · ${choice.text}`, title: choice.title, effort_levels: item.effort_levels || [] }; });
   const from = state.key, fromLetter = flowLetter(templates, from), toLetter = flowLetter(templates, selected);
   const keptOf = role => (entryOf(role)?.status === 'kept' || role === 'worker' || role === 'reviewer') ? entryOf(role)?.agents || [] : [];
   // The harness and machine a role's panel is about: the new agent's pick, else the kept agent as it will be (current, or the model change chosen).

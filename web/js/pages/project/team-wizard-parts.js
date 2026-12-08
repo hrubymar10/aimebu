@@ -4,6 +4,7 @@ import { ModelPicker } from '../agents/model-picker.js';
 import { IconButton } from '../../components/icon-button.js';
 import { confirmDialog } from '../../dialogs.js';
 import { modelChoice } from '../../model-choice.js';
+import { levelsOf } from '../../effort.js';
 
 // Pieces of the team-flow wizard that carry no wizard state: choices of machine/tool/model, the pickers, and the switch-mode banners,
 // recommendations, kept-agent rows, summary and progress. The wizard itself is team-setup-page.js.
@@ -32,6 +33,10 @@ export async function loadChoices(projectID) {
     (tool.models || []).filter(model => model.id && !model.unavailable).map(model => ({
       ...targetOf(machine, tool, model), machine_name: machine.name, tool_label: tool.label, model_label: model.label || model.id,
       default_model: !!model.default, containerized: !!tool.containerized, shares_claude_home: !!tool.shares_claude_home,
+      // The wizard's default-agent rows carry an effort select per model (components/spawn-defaults.js
+      // reads effort_levels); without it the row shows "No effort control" and a saved effort is
+      // dropped when the model changes.
+      effort_levels: levelsOf(model),
     }))));
   return { machines, options, defaults: Array.isArray(defaults) ? defaults : [] };
 }

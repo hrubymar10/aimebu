@@ -442,6 +442,10 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	effort := in.Effort
 	if effort == nil {
 		effort = in.PoolEffort
+	} else if *effort == "" {
+		// An explicit clear: the caller chose the harness default over the pool entry's effort, so no preference is stored at all —
+		// neither the caller's empty string nor the pool's level. An omitted field (nil) instead leaves the pool default to apply.
+		effort = nil
 	}
 	agent, err := tx.CreateAgent(Agent{Slug: slug, ProjectID: projectID, RoleID: roleID, Tool: in.Tool, Variant: in.Variant, LauncherID: in.LauncherID, Model: in.Model, Provider: provider, MachineID: in.MachineID, CheckoutID: checkoutID, KeyHash: in.KeyHash, CreatedBy: in.ActorID, ApprovedBy: in.ApprovedBy, PoolOrigin: poolOrigin, EffortPreference: effort})
 	if err != nil {

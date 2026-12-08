@@ -214,6 +214,9 @@ type Frame struct {
 	// SupportsTurnInterrupt says the supervisor cuts one turn on a turn_interrupt frame and leaves its agent running. An older one does not
 	// know the frame, so the server keeps to stopping the agent and starting it again.
 	SupportsTurnInterrupt bool `json:"supports_turn_interrupt,omitempty"`
+	// SupportsEffort says the supervisor passes Delivery.Agent.Effort through to the adapter; a supervisor without it launches with the
+	// harness's own effort and the server records no selection.
+	SupportsEffort bool `json:"supports_effort,omitempty"`
 	// SupportsAttachmentSave says the supervisor answers an attachment_save frame. An older one does not know the frame, so the server never
 	// sends it one and attachment_get says the file cannot be saved.
 	SupportsAttachmentSave bool `json:"supports_attachment_save,omitempty"`

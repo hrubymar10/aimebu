@@ -32,6 +32,10 @@ type Admission struct {
 	// HandoffOutcomeRequired is the dispatching supervisor's supports_handoff_outcome. It is recorded on the turn, and the turn's answer
 	// is judged by it (AnswerInput), whichever connection later delivers that answer.
 	HandoffOutcomeRequired bool
+	// SupportsEffort is the dispatching supervisor's supports_effort. A supervisor without it ignores Delivery.Agent.Effort (an unknown
+	// JSON field to it), so the server records no effort selection on the turn: the launch uses the harness's own effort and the turn's
+	// columns stay unknown, never a launch_explicit the launch did not make.
+	SupportsEffort bool
 	// JournalID is the supervisor instance the turn is sent to: it owns the turn until the turn ends. Empty takes the machine's last
 	// accepted journal.
 	JournalID string
@@ -207,6 +211,24 @@ func (s *Store) AdmitTurn(ctx context.Context, input Admission) error {
 		// Set on every dispatch, so a turn sent again takes the flag of the supervisor it is sent to now.
 		if _, err := tx.Exec(`UPDATE turn SET handoff_outcome_required=? WHERE id=?`, input.HandoffOutcomeRequired, input.TurnID); err != nil {
 			return err
+		}
+		if input.SupportsEffort {
+			var preference sql.NullString
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT effort_preference FROM agent WHERE id=?`, input.AgentID).Scan(&preference); err != nil {
+				return err
+			}
+			// A nil pointer on a NULL column; a level the harness does not take is refused at the launch, not here.
+			if preference.Valid {
+				if err := tx.recordTurnEffortSelection(input.TurnID, tool, &preference.String); err != nil {
+					return err
+				}
+			}
+		} else {
+			// A supervisor without supports_effort ignores Delivery.Agent.Effort (it reads it as an unknown JSON field), so any
+			// selection an earlier dispatch of this turn recorded is not what the launch will make: the columns go back to unknown.
+			if _, err := tx.Exec(`UPDATE turn SET effort_effective=NULL,effort_source='unknown',effort_provider_value=NULL WHERE id=? AND exec='pending'`, input.TurnID); err != nil {
+				return err
+			}
 		}
 		owner := input.JournalID
 		if owner == "" {

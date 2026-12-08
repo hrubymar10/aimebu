@@ -610,6 +610,19 @@ func TestWarmLaunchSkipsModelListWhenTheAgentHasAnEffortPreference(t *testing.T)
 	}
 }
 
+// The launch refuses an effort the harness cannot pass before the process is
+// kept warm, the same refusal the turn start makes (warm_turn.go): a warm
+// process whose every turn would fail the effort is a process kept for
+// nothing, and the refusal names the supported levels.
+func TestWarmLaunchRefusesAnEffortTheHarnessCannotPass(t *testing.T) {
+	a, spec := warmSpec(t, warmHelperScript(t, "stale"))
+	spec.Agent.Effort = strPtr("max")
+	_, err := a.StartWarm(context.Background(), spec)
+	if err == nil || !strings.Contains(err.Error(), `codex does not support reasoning effort "max"`) {
+		t.Fatalf("the launch must refuse an unsupported effort before the process is kept warm: %v", err)
+	}
+}
+
 // A failed launch closes before any turn ran, so Codex's exporter has nothing
 // to flush: the close must keep the caller's grace, not extend to
 // otelFlushGrace (warm_session.go's Close extends it only while no turn is
