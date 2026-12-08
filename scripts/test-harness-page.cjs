@@ -155,7 +155,8 @@ async function main() {
     for (const owner of [true, false]) {
       const page = await mount({}, { owner });
       const state = await page.evaluate(card => ({
-        note: !document.querySelector('#harness-readonly').hidden,
+        note: !!document.querySelector('#harness-readonly'),
+        banner: document.querySelector('#settings-harnesses').firstElementChild.className,
         add: [document.querySelector('#harness-add').disabled, document.querySelector('#harness-add').title],
         detect: document.querySelector('#harness-detect').disabled,
         enabled: document.querySelector(`${card} [name=enabled]`).disabled,
@@ -163,8 +164,16 @@ async function main() {
         panels: document.querySelector(`${card} .machine-harness-readonly`).disabled,
         reason: document.querySelector(`${card} .machine-harness-fields`).title,
       }), card('a1'));
-      if (owner) assert.deepEqual(state, { note: false, add: [false, ''], detect: false, enabled: false, fields: false, panels: false, reason: '' }, 'the owner can change harnesses');
-      else assert.deepEqual(state, { note: true, add: [true, 'Only the owner can change what a machine runs.'], detect: true, enabled: true, fields: true, panels: true, reason: 'Only the owner can change what a machine runs.' }, 'an admin cannot, and is told why');
+      if (owner) assert.deepEqual(state, { note: false, banner: 'settings-intro harness-intro-wide', add: [false, ''], detect: false, enabled: false, fields: false, panels: false, reason: '' }, 'the owner can change harnesses');
+      else assert.deepEqual(state, { note: true, banner: 'settings-readonly', add: [true, 'Only the owner can change what a machine runs.'], detect: true, enabled: true, fields: true, panels: true, reason: 'Only the owner can change what a machine runs.' }, 'an admin cannot, and is told why');
+      if (!owner) {
+        // The read-only banner opens the page, and a primary button the page keeps off loses the green (it read as live under "the controls are off").
+        assert.deepEqual(await page.evaluate(() => {
+          const probe = document.createElement('i'); probe.style.backgroundColor = 'var(--bg-tertiary)'; document.body.append(probe);
+          const muted = getComputedStyle(probe).backgroundColor; probe.remove();
+          return [getComputedStyle(document.querySelector('#harness-readonly')).borderTopWidth !== '0px', getComputedStyle(document.querySelector('#harness-add')).backgroundColor === muted];
+        }), [true, true], 'the banner is a banner, and the off Add harness is grey, not green');
+      }
       if (!owner) {
         // Every disabled control looks disabled the same way: its own opacity times its ancestors' is one value (buttons used to be dimmed and inputs not).
         const seen = await page.evaluate(card => [...document.querySelectorAll(`${card} :is(input, select, textarea, button):disabled, ${card} .machine-harness-readonly :is(input, select, textarea, button)`)].map(el => {
@@ -541,11 +550,14 @@ async function main() {
       const wide = page.viewport();
       await page.setViewport({ ...wide, width: 390, height: 800 });
       assert.deepEqual(await page.evaluate(() => { const select = document.querySelector('.harness-master-select'), tabs = document.querySelector('.harness-master'); return [getComputedStyle(select).display !== 'none', getComputedStyle(tabs).display === 'none', Math.round(select.getBoundingClientRect().height), select.options.length === tabs.querySelectorAll('[role=tab]').length]; }), [true, true, 44, true], 'a phone picks the harness from a select, 44px tall');
+      // On a phone the long intro hides behind an "About harnesses" disclosure, so controls start on the first screen.
+      assert.deepEqual(await page.evaluate(() => [getComputedStyle(document.querySelector('.harness-intro-wide')).display, getComputedStyle(document.querySelector('.harness-about-phone')).display, document.querySelector('.harness-about-phone > summary').textContent]), ['none', 'block', 'About harnesses'], 'on a phone the intro hides behind About harnesses');
       await page.select('.harness-master-select', 'a2');
       assert.deepEqual(await shown(), [false, true], 'choosing from the select shows that harness');
       await page.select('.harness-master-select', 'a1');
       await page.setViewport(wide);
       assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.harness-master-select')).display), 'none', 'a wider screen keeps the tab strip');
+      assert.deepEqual(await page.evaluate(() => [getComputedStyle(document.querySelector('.harness-intro-wide')).display, getComputedStyle(document.querySelector('.harness-about-phone')).display]), ['block', 'none'], 'a wide screen keeps the intro as a paragraph');
       assert.equal(await page.$('.machine-harness-models-toggle'), null, 'the models are always shown: no Models toggle');
       await page.$eval('#harness-tab-a2', el => el.click());
       assert.deepEqual(await shown(), [false, true], 'choosing a harness shows its detail');

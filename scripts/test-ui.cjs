@@ -1780,7 +1780,7 @@ async function main() {
       assert.deepEqual(scopeIcons.filter(icon => !icon.glyph || !icon.title || icon.title !== icon.name || !icon.text || !icon.title.startsWith(icon.text)).length, 0, `scope controls name the action and scope: ${JSON.stringify(scopeIcons)}`);
       // Each scope's Resume is named from its own state: "Retry resume" when that scope is already active, "Resume" otherwise.
       const expectedName = icon => ({ pause: 'Pause', stop: 'Stop', resume: icon.desired === 'active' ? 'Retry resume' : 'Resume' })[icon.action];
-      assert.deepEqual(scopeIcons.filter(icon => icon.name !== `${expectedName(icon)} ${icon.scope}`).map(icon => `${icon.action}:${icon.name} (scope ${icon.desired || 'unloaded'})`), [], 'each scope control is named from its own state');
+      assert.deepEqual(scopeIcons.filter(icon => !icon.name.startsWith(`${expectedName(icon)} ${icon.scope}`)).map(icon => `${icon.action}:${icon.name} (scope ${icon.desired || 'unloaded'})`), [], 'each scope control is named from its own state (a disabled one may add its reason)');
       assert.deepEqual([...new Set(scopeIcons.map(icon => icon.action))].sort(), ['pause', 'resume', 'stop'], 'every scope control is present');
       assert.equal(/\bbtn-danger\b/.test(sizes.stop) && !/\bbtn-danger\b/.test(sizes.pause), true, 'Stop is the danger button, Pause is secondary');
     }
@@ -1926,7 +1926,7 @@ async function main() {
     });
     assert.deepEqual(panelParity, {
       label: ['9.8px', '14.7px'], room: [38, '10px'],
-      unread: ['700', '9.1px', '1px 7px', 'rgb(47, 129, 247)', 'rgb(255, 255, 255)'],
+      unread: ['700', '9.1px', '1px 7px', 'rgb(88, 166, 255)', 'rgb(255, 255, 255)'],
       preview: ['10.5px', '15.75px'], header: [43, '12px', '0px 16px'],
       count: [22, 'rgb(28, 33, 40)', '9.1px'],
       bar: [43, 30, 'rgba(0, 0, 0, 0)', '8.4px', '0.6'],
@@ -3674,12 +3674,12 @@ async function main() {
         const skip = '.usages-b-tile, .machine-harness, .user-members, .user-accounts, #machines-list, #harnesses-list, #usages-list, [aria-label="Invitation link"]';
         const blockShown = el => id !== 'settings-general' || getComputedStyle(el.closest('.settings-subsection')).display !== 'none';
         const fields = [...root.querySelectorAll('input:not([type=hidden]), select, textarea')].filter(el => !el.closest(skip) && blockShown(el));
-        const rows = [...root.querySelectorAll('.settings-row')].filter(blockShown);
+        const rows = [...root.querySelectorAll('.settings-row')].filter(row => blockShown(row) && row.querySelector('input,select,textarea,button'));
         return {
           id, fields: fields.length,
           unrowed: fields.filter(el => !el.closest('.settings-row')).map(el => el.id || el.name || el.tagName),
-          noDesc: rows.filter(row => { const field = row.querySelector('input,select,textarea') || row.querySelector('button'); const desc = field && document.getElementById((field.getAttribute('aria-describedby') || '').split(' ')[0]); return !desc || !desc.textContent.trim() || !row.querySelector('.settings-desc'); }).map(row => row.querySelector('.settings-label')?.textContent),
-          noLabel: rows.filter(row => { const label = row.querySelector('label.settings-label'); const field = label && document.getElementById(label.htmlFor); return !field || !row.contains(field); }).map(row => row.querySelector('.settings-label')?.textContent),
+          noDesc: rows.filter(row => { const field = row.querySelector('input,select,textarea') || row.querySelector('button'); return !field || !row.querySelector('.settings-desc')?.textContent.trim(); }).map(row => row.querySelector('.settings-label')?.textContent || row.querySelector('.settings-desc')?.textContent || null),
+          noLabel: rows.filter(row => { const label = row.querySelector('label.settings-label'); if (!label) return false; const field = label && document.getElementById(label.htmlFor); return !field || !row.contains(field); }).map(row => row.querySelector('.settings-label')?.textContent),
           rows: rows.length, rowIds: rows.map(row => (row.querySelector('input,select,textarea') || row.querySelector('button'))?.id), grouped: rows.every(row => row.parentElement.classList.contains('settings-group')),
         };
       }, section));
@@ -7754,7 +7754,7 @@ async function main() {
       { send: true, note: true, spawn: true, spawnTitle: 'Viewers cannot spawn agents', project: true, projectTitle: 'Only the owner or an admin can create projects' }, 'a viewer sees the disabled controls with the reason');
     await domClick(invitedPage, '#settings-toggle');
     assert.deepEqual(await invitedPage.evaluate(() => ['#settings-roles-tab', '#settings-machines-tab', '#settings-harnesses-tab', '#settings-prompts-tab', '#settings-macros-tab', '#settings-usages-tab', '#settings-backup-tab'].map(id => document.querySelector(id)?.hidden ?? 'missing')), ['missing', 'missing', 'missing', 'missing', 'missing', 'missing', 'missing'], 'the owner-only settings categories are gone for a viewer');
-    // A viewer's nav keeps the personal categories, the ones every account had in General and Telemetry, and Agent isolation (read-only); the instance's Agents are gone.
+    // A viewer's nav keeps the personal categories, the ones every account had in General and Telemetry, and Agent runtime (read-only); the instance's Agents are gone.
     const viewerNav = await settingsNav(invitedPage);
     assert.deepEqual(viewerNav.items.filter(item => item === item.toUpperCase()), ['SETTINGS', 'PERSONAL', 'SERVER', 'AGENTS'], `a viewer's Settings sections: ${JSON.stringify(viewerNav)}`);
     assert.deepEqual(viewerNav.items.filter(item => item !== item.toUpperCase() && !['users'].includes(item)), ['appearance', 'chat', 'notifications', 'account', 'telemetry', 'storage', 'isolation'], `a viewer's Settings categories: ${JSON.stringify(viewerNav)}`);

@@ -69,6 +69,7 @@ async function main() {
     await click('#room-info-members-tab');
     assert.equal((await state()).hash, room_(home.id) + '/members');
     assert.deepEqual([await shown('#room-member-list'), await shown('#project-details')], [true, false]);
+    assert.equal(await page.$('#room-member-list h3'), null, 'the Members category does not repeat its own name as a heading');
     await click('#room-info-limits-tab');
     assert.equal((await state()).hash, `${project_}/limits`, 'a project category is under the project');
     assert.deepEqual([await shown('#project-usage-limit'), await shown('#project-usage')], [true, true]);

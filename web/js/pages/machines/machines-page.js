@@ -1,9 +1,10 @@
 import { html } from '../../ui.js';
 import { confirmDialog } from '../../dialogs.js';
 import { IconButton } from '../../components/icon-button.js';
+import { Icon } from '../shell/icons.js';
 import { cardView, instanceView } from './model.js';
 import { absoluteTime } from '../../time.js';
-import { activeQuietSchedule, quietScheduleLabel, quietScheduleSummaries } from './quiet-hours.js';
+import { activeQuietSchedule, quietActiveUntil, quietScheduleLabel, quietScheduleSummaries } from './quiet-hours.js';
 
 const updateHelp = 'Update: install the server\'s version on this machine and start `aimebu supervisor` again (or restart its service); the old instance retires.';
 const sideBySide = 'https://github.com/hrubymar10/aimebu/blob/master/docs/supervisor.md#side-by-side';
@@ -34,7 +35,7 @@ function MachineCard({ store, machine }) {
     view.approve = false;
   }
   return html`<article class="machine-card" data-machine-id=${machine.id} data-remote-disabled=${store.remoteEnabled.value === false && !machine.is_host ? 'true' : null}>
-    <strong>${view.title}</strong><span class="machine-status">${view.status}</span>${store.remoteEnabled.value === false && !machine.is_host && html`<span class="icon-mask icon-mask-ban machine-remote-disabled" role="img" aria-label="Remote machine disabled in v2.0" title=${disabledTip}></span>`}${activeQuiet && html`<span class="machine-quiet-active" role="img" aria-label=${quietLabel} title=${quietLabel}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>`}${machine.older_build && html`<${BuildBadge} build=${machine.supervisor_version} server=${machine.server_version} className="machine-older-build" />`}<small data-time-tip=${absoluteTime(machine.last_seen) || null}>${view.detail}</small>
+    <strong>${view.title}</strong><span class="machine-status">${view.status}</span>${store.remoteEnabled.value === false && !machine.is_host && html`<span class="icon-mask icon-mask-ban machine-remote-disabled" role="img" aria-label="Remote machine disabled in v2.0" title=${disabledTip}></span>`}${machine.older_build && html`<${BuildBadge} build=${machine.supervisor_version} server=${machine.server_version} className="machine-older-build" />`}<small data-time-tip=${absoluteTime(machine.last_seen) || null}>${view.detail}</small>
     <div class="machine-card-actions">
       ${view.approve && html`<${IconButton} name="check" label="Approve" ...${lock('Approve')} onClick=${() => store.change(machine, 'approve')} /><span class="machine-action-label">Approve</span>`}
       ${view.revoke && html`<${IconButton} name="key-off" label="Revoke" ...${lock('Revoke')} onClick=${() => store.change(machine, 'revoke')} /><span class="machine-action-label">Revoke</span>`}
@@ -42,10 +43,11 @@ function MachineCard({ store, machine }) {
       ${view.restart && html`<button type="button" class="btn btn-danger" onClick=${() => store.restartSupervisor(machine)}>Restart now</button>`}
     </div>
     <p class="settings-desc">${machine.scope_mode === 'listed' ? `Allowed projects: ${machine.allowed_project_ids?.length || 0}` : 'Allowed projects: All'}</p>
-    ${!machine.revoked_at && html`<button type="button" class="btn machine-quiet-edit" onClick=${() => store.openQuiet(machine)}>Quiet hours</button>`}
+    ${activeQuiet && html`<p class="machine-quiet-now"><span class="machine-quiet-active" title=${quietLabel} aria-label=${quietLabel}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>${quietActiveUntil(machine)}</span></span></p>`}
+    ${!machine.revoked_at && html`<button type="button" class="machine-section-toggle machine-quiet-edit" aria-expanded=${store.quietMachine.value?.id === machine.id} onClick=${() => store.openQuiet(machine)}><span>Quiet hours</span><${Icon} name="chevron" size=${14} className="machine-section-chevron" /></button>`}
     ${!machine.revoked_at && quietScheduleSummaries(machine).map(summary => html`<p class="settings-desc machine-quiet-summary">${summary}</p>`)}
     ${(machine.quiet_window_override || machine.quiet_zone_override) && html`<p class="settings-desc machine-quiet-override">Quiet hours setting overridden by supervisor environment.</p>`}
-    ${!machine.revoked_at && html`<button type="button" class="btn machine-scope-edit" onClick=${() => store.openScope(machine)}>Projects & availability</button>`}
+    ${!machine.revoked_at && html`<button type="button" class="machine-section-toggle machine-scope-edit" aria-expanded=${store.scopeMachine.value === machine.id} onClick=${() => store.openScope(machine)}><span>Projects &amp; availability</span><${Icon} name="chevron" size=${14} className="machine-section-chevron" /></button>`}
     ${store.scopeMachine.value === machine.id && html`<div class="settings-group machine-scope-editor" role="group" aria-label=${`Projects allowed on ${machine.name}`}>
       <label><input type="checkbox" class="machine-scope-all" checked=${store.scopeAll.value} onChange=${event => store.scopeAll.value = event.currentTarget.checked} />All projects</label>
       <div hidden=${store.scopeAll.value}>${store.scopeProjects.value.map(project => html`<label key=${project.id}><input type="checkbox" class="machine-scope-project" value=${project.id} checked=${store.scopeSelected.value.includes(project.id)} onChange=${event => store.toggleProject(project.id, event.currentTarget.checked)} />${project.name}</label>`)}</div>

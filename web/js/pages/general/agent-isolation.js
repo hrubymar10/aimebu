@@ -46,21 +46,21 @@ export function AgentIsolation() {
     try { await agentIsolation.saveWarm(minutes); if (alive()) setWarmDraft(null); } catch (failure) { if (alive()) setWarmError(failure.message || 'Could not save'); } finally { writing.current = false; if (alive()) { setWarmSaving(false); changed(count => count + 1); } }
   };
   return html`
+    ${!canEdit && html`<p class="settings-readonly" role="note">${READ_ONLY}</p>`}
     <h3>Agents</h3>
     <${SettingsGroup} label="Agents">
       <${SettingsRow} label="Reviewer agents" desc="Allow new reviewer agents by default. A project can override this setting. Existing reviewers keep running." id="agent-reviewer-enabled" className="settings-row-toggle">
         <input type="checkbox" checked=${agentIsolation.reviewerAgentsEnabled} disabled=${!canEdit || reviewerSaving} onChange=${event => changeReviewers(event.currentTarget.checked)} />
       <//>
-      <${SettingsRow} label="Only run agents in docker" desc=${DESC} id="agent-docker-only" className="settings-row-toggle">
+      <${SettingsRow} label="Only run agents in Docker" desc=${DESC} id="agent-docker-only" className="settings-row-toggle">
         <input type="checkbox" checked=${agentIsolation.dockerOnly} disabled=${!canEdit || saving} onChange=${event => change(event.currentTarget.checked)} />
       <//>
       <${SettingsRow} label="Keep agents warm (minutes)" desc=${WARM_DESC} id="agent-warm-idle">
-        <input type="number" min="0" max="1440" step="1" value=${warmDraft ?? agentIsolation.warmIdleMinutes} disabled=${!agentIsolation.canEditWarm || warmSaving}
+        <input class="settings-text-input" type="number" min="0" max="1440" step="1" value=${warmDraft ?? agentIsolation.warmIdleMinutes} disabled=${!agentIsolation.canEditWarm || warmSaving}
           title=${agentIsolation.canEditWarm ? undefined : WARM_OWNER_ONLY}
           onInput=${event => setWarmDraft(event.currentTarget.value)} onBlur=${saveWarm} onKeyDown=${event => { if (event.key === 'Enter') { event.preventDefault(); saveWarm(); } }} />
       <//>
     <//>
-    <p class="settings-intro" role="status">${canEdit ? '' : READ_ONLY}</p>
     <p id="agent-docker-only-error" class="error" role="alert">${error}</p>
     <p id="agent-reviewer-error" class="error" role="alert">${reviewerError}</p>
     <p class="settings-intro" role="note" hidden=${agentIsolation.canEditWarm}>${WARM_OWNER_ONLY}</p>

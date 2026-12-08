@@ -362,6 +362,8 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
    v2 adds stays here: states v1 has no badge for, the icon buttons in the overlay, the card that opens into its profile, and the phone layout (theme-v1.css). */
 .agent-state-paused, .agent-state-attention { color: var(--orange); border-color: rgba(210, 153, 34, 0.42); background: rgba(210, 153, 34, 0.12); }
 [data-theme="high-contrast-dark"] .agent-state-badge { background: var(--bg-primary); border-color: currentColor; }
+/* High contrast light: the idle chip's translucent green wash read as green on light green; it takes the stopped chip's opaque look with the dark green of the theme. */
+[data-theme="high-contrast-light"] .agent-state-idle { color: var(--green-text); border-color: var(--green-text); background: var(--bg-secondary); }
 .agent-online-dot.dead { background: var(--red); }
 /* A phone card shows the harness name in small text beside its glyph (the beta.4 review's Q7: the glyphs read as noise on a phone); elsewhere it is the tooltip's job. */
 .agent-harness-label { display: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: var(--font-xs); }
@@ -468,6 +470,13 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 /* An Inbox recovery card: the summary line and the decision first, what the harness left behind folded under Details. */
 .inbox-card .inbox-usage-chart { margin: var(--space-4) 0 var(--space-5); max-width: 420px; }
 .inbox-usage-chart .usages-progress { background: var(--bg-tertiary); }
+/* High contrast light: the mid-tone provider fills read as pastel on white, so each takes a darker grade; the 48-hour line is at least 1.5 px. */
+:root:root[data-theme="high-contrast-light"] :is(.usages-provider-tile, .inbox-usage-chart)[data-provider="codex"] { --usage-provider-color: #0b616b; }
+:root:root[data-theme="high-contrast-light"] :is(.usages-provider-tile, .inbox-usage-chart)[data-provider="claude-code"] { --usage-provider-color: #9c4426; }
+:root:root[data-theme="high-contrast-light"] :is(.usages-provider-tile, .inbox-usage-chart)[data-provider="github-copilot"] { --usage-provider-color: var(--purple); }
+:root:root[data-theme="high-contrast-light"] :is(.usages-provider-tile, .inbox-usage-chart)[data-provider="ollama-cloud"] { --usage-provider-color: var(--text-secondary); }
+[data-theme^="high-contrast"] .usages-b-spark polyline { stroke-width: 1.6; opacity: 1; }
+[data-theme^="high-contrast"] .usages-b-spark .usages-spark-rejected { stroke-width: 1.6; }
 .inbox-card .inbox-summary { margin: var(--space-3) 0 var(--space-5); color: var(--text-primary); font-size: var(--font-xl); }
 /* A long question: the heading is its first line, this is the rest, as rendered Markdown in the body text size, never as heading text. */
 .inbox-card .inbox-question-body { margin: -4px 0 var(--space-6); color: var(--text-primary); font-size: var(--font-xl); line-height: 1.5; overflow-wrap: anywhere; }
@@ -543,9 +552,18 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 [data-theme^="high-contrast"] button.btn-danger { background: rgba(220, 38, 38, 0.15); color: #ef4444; border-color: rgba(220, 38, 38, 0.35); }
 [data-theme^="high-contrast"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { background: rgba(220, 38, 38, 0.25); color: var(--red); border-color: var(--red); }
 [data-theme^="high-contrast"] button.btn-danger:disabled { opacity: 1; background: rgba(220, 38, 38, 0.15); color: #ef4444; border-color: rgba(220, 38, 38, 0.35); }
+/* TEMPORARY N13 A/B (removed once the owner picks): hc-dark destructive buttons. Variant A ships: red text on black with a bright red border.
+   Variant B (white text on black, same red border) waits behind html[data-danger-variant="b"] — a data attribute on the root, no setting, no JS;
+   the loser and this whole block go before the pin is accepted. */
+[data-theme="high-contrast-dark"] button.btn-danger { background: var(--bg-primary); color: var(--red); border-color: var(--red); }
+[data-theme="high-contrast-dark"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { background: var(--bg-hover); color: var(--red); border-color: var(--red); }
+[data-theme="high-contrast-dark"] button.btn-danger:disabled { opacity: 1; background: var(--bg-primary); color: var(--text-muted); border-color: var(--text-muted); }
+[data-theme="high-contrast-dark"][data-danger-variant="b"] button.btn-danger,
+[data-theme="high-contrast-dark"][data-danger-variant="b"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { color: var(--text-primary); }
+[data-theme="high-contrast-dark"][data-danger-variant="b"] button.btn-danger:disabled { color: var(--text-muted); }
 /* The active usages profile is edged in its "Active" pill's green. High contrast's --green is a dark fill colour that vanishes as a 1px line on
    black, which left the inactive card (cyan edge) looking the highlighted one. */
-[data-theme="high-contrast-dark"] .topbar nav .badge, [data-theme="high-contrast-dark"] .badge { background: var(--accent); color: #000000; }
+[data-theme="high-contrast-dark"] .topbar nav .badge, [data-theme="high-contrast-dark"] .badge, [data-theme="high-contrast-dark"] .room-item-unread { background: var(--accent); color: #000000; }
 [data-theme^="high-contrast"] :is(#composer, #thread-composer) :is(.attachment-picker-btn, .composer-format, .composer-aa) { border: 1px solid var(--border); background: var(--bg-tertiary); } /* (no #id inside the :is(): its weight would put this above the pressed rule below, and a pressed format button showed nothing) */
 [data-theme^="high-contrast"] :is(#composer, #thread-composer) .composer-format[aria-pressed="true"] { background: var(--accent-dim); border-color: var(--accent); color: var(--text-primary); }
 [data-theme="high-contrast-light"] :is(.room-health, .health-flag) { background: var(--bg-primary); color: var(--text-primary); border-color: var(--border); }
@@ -669,7 +687,7 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 
 /* A machine card's action icons say what they do beside the icon (a lone square glyph under a machine's name told nobody). */
 .machine-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); }
-.machine-quiet-active { display: inline-flex; width: 18px; height: 18px; color: var(--accent); }
+.machine-quiet-active { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--accent); font-size: 0.82rem; }
 .machine-quiet-rows { display: grid; gap: var(--space-3); margin: var(--space-4) 0; }
 .machine-quiet-row { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3); }
 .machine-quiet-days { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
@@ -1067,6 +1085,8 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 
 /* System events: a repeat count beside the text; on a phone the panel (a sheet) has its own close control and ends above the bottom tab bar, so its last row is reachable. */
 .system-event-count { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+/* High contrast light: no extra opacity over the muted text — the theme's muted token is near-black and the hierarchy comes from weight and size. */
+:root:root[data-theme="high-contrast-light"] :is(.system-event-where, .system-event-details, .system-event-time, .system-events-empty) { opacity: 1; }
 :root:root .system-events-close { display: none; }
 @media (max-width: 700px) {
   :root:root .system-events-close { display: inline-flex; }
@@ -1180,6 +1200,11 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
   :root:root .harness-master-select { display: block; width: 100%; height: 44px; min-height: 44px; margin: var(--space-2) 0 var(--space-5); }
   :root:root .harness-master { display: none; }
   :root:root :is(#settings-harnesses, #onboarding-harnesses) .settings-control select { height: 44px; min-height: 44px; }
+  /* Phone Settings -> Harnesses: the icon tile and the long intro filled the first screen before any control. */
+  :root:root #settings-dialog[data-category="harnesses"] .settings-cat-icon { display: none; }
+  .harness-intro-wide { display: none; }
+  .harness-about-phone { display: block; margin: 0 0 var(--space-5); }
+  .harness-about-phone > summary { margin: 0 0 var(--space-4); color: var(--accent); cursor: pointer; font-size: 0.85rem; }
 }
 
 /* Settings as iPad and iPhone have it: a left column of sections and their categories, and on the right the chosen category's head (icon, name, one line), its
@@ -1208,7 +1233,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 @keyframes settings-flash { from { background: var(--accent-dim); box-shadow: 0 0 0 3px var(--accent); } to { background: transparent; box-shadow: 0 0 0 3px transparent; } }
 .settings-flash { border-radius: var(--radius); animation: settings-flash 1.8s ease-out; }
 @media (prefers-reduced-motion: reduce) { .settings-flash { animation: none; outline: 3px solid var(--accent); } }
-:root:root[data-theme^="high-contrast"] :is(.settings-subs, .settings-sub-row, .settings-cat-icon) { border-color: var(--text-primary); }
+:root:root[data-theme^="high-contrast"] :is(.settings-subs, .settings-sub-row, .settings-cat-icon) { border-color: var(--border); }
 :root:root[data-theme^="high-contrast"] .settings-cat-icon { border: 2px solid var(--accent); }
 #settings-general[data-cat="appearance"] > .settings-subsection:not(#settings-appearance),
 #settings-general[data-cat="chat"] > .settings-subsection:not(#chat-preferences),
@@ -1255,7 +1280,9 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .settings-result-name { font-size: 0.85rem; color: var(--text-primary); overflow-wrap: anywhere; }
 .settings-result-path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.72rem; color: var(--text-muted); }
 .settings-results-empty { margin: var(--space-4) var(--space-3); font-size: 0.82rem; color: var(--text-muted); }
-:root:root[data-theme^="high-contrast"] :is(.settings-search-input, .settings-result:hover) { border-color: var(--text-primary); outline: 1px solid var(--accent); }
+/* High contrast: the search box reads as its own field by its border alone — the resting accent outline read as a focus ring — and focus keeps the focus outline. */
+:root:root[data-theme^="high-contrast"] .settings-search-input { border-color: var(--text-primary); }
+:root:root[data-theme^="high-contrast"] .settings-result:hover { border-color: var(--text-primary); }
 @media (max-width: 700px), (pointer: coarse) { .settings-search-input { height: 40px; } .settings-result { min-height: 48px; } }
 
 /* The model list's search and provider filter. */

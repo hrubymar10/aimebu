@@ -12,7 +12,7 @@ export function PromptsPage({ openToken, projectContext, onDirty = () => {} }) {
 
   return html`
     <${Fragment}>
-      <p class="settings-intro">The wording an agent gets around its role instructions. A project override wins over a global one, which wins over the shipped text. The response format stays fixed, so a wording change cannot stop answers from being read.</p>
+      <p class="settings-intro">A project override wins over a global one, which wins over the shipped text. The response format stays fixed, so a wording change cannot stop answers from being read.</p>
       <${SettingsGroup} label="Prompt scope">
         <${SettingsRow} label="Scope" desc="Whose prompts you are looking at. Global applies to every project that has no override of its own." id="prompt-scope">
           <select class="settings-select" value=${scope} disabled=${busy} onChange=${event => chooseScope(event.currentTarget.value)}>

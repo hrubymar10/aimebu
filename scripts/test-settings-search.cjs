@@ -26,7 +26,7 @@ assert.ok(paths('colour').includes('Personal › Appearance › Theme'), 'a word
 assert.ok(paths('sentry').includes('Server › Telemetry › Send telemetry'), 'a keyword');
 assert.equal(paths('mentions')[0], 'Agents › Prompts › Mentions', 'a prompt slot names its path down to the slot');
 assert.ok(paths('keepalive').includes('Server › Storage & performance › Keep the prompt cache warm'), 'a keyword of a setting in Storage & performance');
-assert.ok(paths('docker').includes('Agents › Agent isolation › Only run agents in docker'));
+assert.ok(paths('docker').includes('Agents › Agent runtime › Only run agents in Docker'));
 assert.equal(find('roles')[0].kind, 'category', 'a category named by the query comes before the settings that mention it');
 assert.equal(find('roles')[0].path, 'Agents › Roles');
 // Every word must match (in any field), so more words narrow.

@@ -15,6 +15,8 @@ import { IdPrefix } from './id-prefix.js';
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // What the result step says was added: the harnesses and how many models they offer.
 const resultLine = rows => `${plural(rows.length, 'harness', 'harnesses')}, ${plural(rows.reduce((sum, row) => sum + (row.models?.length || 0), 0), 'model', 'models')} found.`;
+// The page's one intro, shown as a paragraph on a wide screen and behind "About harnesses" on a phone (it filled the first screen there).
+const INTRO = 'A harness is a coding tool installed on a machine, with the models it can start agents with. Nothing is listed until you add it. Pick a machine, add its harnesses (or auto-detect them), then give each harness its models: exactly one is the default, which an agent falls back to when its own model is removed.';
 
 // `wanted` is the machine to open on. Embedded (the onboarding step) the detect panel has no Add button: `controls` lets the step add what is ticked, `onTick` says how many are.
 export function HarnessesPage({ openToken, wanted, idPrefix = '', embedded = false, controls = null, result = false, showRoles = !embedded, onTick, onOpened, onDirty = () => {}, onView = () => {}, onReady = () => {}, isHidden = () => false }) {
@@ -66,7 +68,9 @@ export function HarnessesPage({ openToken, wanted, idPrefix = '', embedded = fal
 
   return html`
     <${IdPrefix.Provider} value=${idPrefix}>
-      <p class="settings-intro">A harness is a coding tool installed on a machine, with the models it can start agents with. Nothing is listed until you add it. Pick a machine, add its harnesses (or auto-detect them), then give each harness its models: exactly one is the default, which an agent falls back to when its own model is removed.</p>
+      ${readOnly && html`<p class="settings-readonly" id=${`${idPrefix}harness-readonly`} role="note">${OWNER_ONLY} You can look at the harnesses here; the controls are off.</p>`}
+      <p class="settings-intro harness-intro-wide">${INTRO}</p>
+      <details class="harness-about-phone"><summary>About harnesses</summary><p class="settings-intro">${INTRO}</p></details>
       <${SettingsGroup} label="Harness machine">
         <${SettingsRow} label="Machine" desc="The supervisor whose harnesses and recent changes are shown below." id=${`${idPrefix}harness-machine`}>
           <select value=${machineID} onChange=${event => data.chooseMachine(event.currentTarget.value)}>
@@ -78,7 +82,6 @@ export function HarnessesPage({ openToken, wanted, idPrefix = '', embedded = fal
       <p class="settings-intro" role="status" hidden=${!state.info.value}>${state.info.value}</p>
       <p class="error" role="alert">${state.error.value}</p>
       <${DetectionDetails} detail=${state.errorDetail.value} />
-      <p class="settings-intro" id=${`${idPrefix}harness-readonly`} role="note" hidden=${!readOnly}>${OWNER_ONLY} You can look at the harnesses here; the controls are off.</p>
       <p class="settings-intro" id=${`${idPrefix}harness-offline`} role="note" hidden=${!offline || state.toolbarHidden.value}>${NOT_CONNECTED}</p>
       <div class="machine-actions" hidden=${state.toolbarHidden.value}>
         <button type="button" class="btn btn-primary" id=${`${idPrefix}harness-add`} disabled=${readOnly || offline} title=${blocked} onClick=${() => setPanel({ kind: 'add', machineID })}>Add harness</button>

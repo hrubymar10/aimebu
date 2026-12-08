@@ -65,14 +65,25 @@ export class ScopeStore {
 
 const ACTIONS = [['pause', 'Pause', 'pause', 'btn'], ['stop', 'Stop', 'stop', 'btn btn-danger'], ['resume', 'Resume', 'play', 'btn']];
 
+// Why a control of the agent control is off: the tooltip of a disabled button keeps the action's name and adds the reason, never just the action.
+function scopeTitle(action, name, scope, state, { busy, retryResume }) {
+  const named = `${name} ${scope}`;
+  if (!state || busy) return named;
+  if (action === 'pause' && state.desired !== 'active') return `${named} — the agents are not running; there is nothing to pause`;
+  if (action === 'stop' && state.desired === 'stopped') return `${named} — the agents are already stopped`;
+  if (action === 'resume' && state.desired === 'active' && !retryResume) return `${named} — the agents are already wanted running; there is nothing to resume`;
+  return named;
+}
+
 export function ScopeControl({ store }) {
-  const state = store.state.value, buttons = scopeButtons(state, { busy: store.busy.value, retryResume: store.retryResume.value });
+  const state = store.state.value, busy = store.busy.value, retryResume = store.retryResume.value;
+  const buttons = scopeButtons(state, { busy, retryResume });
   const scope = store.kind === 'project' ? 'project agents' : 'room agents';
   const status = scopeStatus(state, store.id.value);
   return html`<p class="scope-control-status" role="status">${status ? `${store.kind === 'project' ? 'Project agents' : 'Room agents'}: ${status.replace(/^State: /, '')}` : ''}</p>
     <div class="scope-control-actions">${ACTIONS.map(([action, label, glyph, classes]) => {
       const name = action === 'resume' ? buttons.resume.label : label;
-      const title = `${name} ${scope}`;
+      const title = scopeTitle(action, name, scope, state, { busy, retryResume });
       return html`<button type="button" data-scope-action=${action} class=${`${classes} btn-glyph`} title=${title} aria-label=${title} disabled=${buttons[action].disabled} onClick=${() => store.act(action)}><span class=${`icon-mask icon-mask-${glyph}`} aria-hidden="true"></span><span>${name}</span></button>`;
     })}</div>
     <p class="scope-control-results" role="status">${store.results.value}</p>

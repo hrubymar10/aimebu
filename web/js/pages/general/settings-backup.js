@@ -110,6 +110,9 @@ export function SettingsBackup({ store }) {
         <div class="settings-row-info"><label class="settings-label" for="settings-backup-file">Import settings</label><span class="settings-desc" id="settings-backup-file-desc">Choose a file from Export. You see what it would change before anything is saved; matching macros and roles are overwritten, nothing is deleted.</span></div>
         <div class="settings-control"><input type="file" id="settings-backup-file" aria-describedby="settings-backup-file-desc" accept="application/json,.json" ref=${file} onChange=${choose} /></div>
       </div>
+      <div class="settings-row" hidden=${owner}>
+        <div class="settings-row-info"><span class="settings-label">Import settings</span><span class="settings-desc" id="settings-backup-import-desc">Only the owner can import settings.</span></div>
+      </div>
     <//>
     <div class="backup-plan" id="settings-backup-plan" hidden=${!pending}>${pending && html`<${Plan} preview=${pending.preview} ticked=${ticked} busy=${busy} onTick=${tick} onApply=${apply} onCancel=${clear} />`}</div>
     <p class="settings-intro" id="settings-backup-status" role="status">${status}</p>

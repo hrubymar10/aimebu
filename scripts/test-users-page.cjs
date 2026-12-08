@@ -124,6 +124,22 @@ async function main() {
       assert.deepEqual((await calls(page, 'DELETE'))[0], ['/api/projects/p1/members/usr_off', null]);
       await page.close();
     }
+    // The last owner's role select is off with the reason (demoting them would have gone around the removal guard); one of two owners is usable.
+    {
+      const page = await mount();
+      await ready(page);
+      const self = await rowOf(page, '.user-members', 'owner');
+      assert.deepEqual(await self.$eval('select', el => [el.disabled, el.title]), [true, 'A project needs at least one owner'], 'you are the only owner: your own role select is off with the reason');
+      const owners = [{ id: 'usr_solo', login: 'solo', role: 'owner' }, { id: 'usr_amy', login: 'amy', role: 'owner' }, { id: 'usr_bob', login: 'bob', role: 'viewer' }];
+      const page2 = await mount({ auto: { ...everything, 'GET /api/users?project_id=p3': { users: owners } } });
+      await ready(page2);
+      await page2.select('#users-project', 'p3');
+      await page2.waitForFunction(() => document.querySelectorAll('#settings-users .user-members .user-row').length === 3);
+      const solo = await rowOf(page2, '.user-members', 'solo');
+      assert.deepEqual(await solo.$eval('select', el => [el.disabled, el.title]), [false, ''], 'one of two owners is demotable');
+      await page2.close();
+      await page.close();
+    }
     // A refused change says why and puts the control back; a refused admin switch flips back.
     {
       const page = await mount({ auto: { ...everything, 'PUT /api/projects/p1/members/usr_bob': { status: 403, body: { message: 'Only an owner may change roles' } }, 'PUT /api/users/usr_bob/admin': { status: 500, body: { message: 'Nope' } } } });

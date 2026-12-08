@@ -455,7 +455,7 @@ agent's checkout (Claude's launch folder when it has one), where `attachment_get
 (which runs as the same user as the supervisor and has that user's files within reach) can read the environment of a running sibling agent's process
 (`ps eww`, `/proc/<pid>/environ` on Linux, `sysctl kern.procargs2` on macOS) and act as that agent while its turn lasts. Keeping keys out of files removes the
 easy path (the old shared directory, left-over configs, a backup of the home folder) and shortens a key's life to a turn plus a restart; it is not a
-sandbox. **Only run agents in docker (below) is the real boundary**: a Docker launcher does not mount the supervisor's directories and the container has its
+sandbox. **Only run agents in Docker (below) is the real boundary**: a Docker launcher does not mount the supervisor's directories and the container has its
 own process table. Turn it on for an install where more than one person can start agents.
 
 Correction and diagnostic turns have no toolbox. The supervisor drops the key, and deletes the
@@ -499,7 +499,7 @@ server's allowlist must admit its source IP. A stale spawn is rejected before
 the key is kept; an invalid key sends a failed
 `spawn_result` for that agent while the machine connection stays open.
 
-**Only run agents in docker.** An instance setting (Settings → Agents → Agent isolation, owner or admin, off by default;
+**Only run agents in Docker.** An instance setting (Settings → Agents → Agent runtime, owner or admin, off by default;
 `GET`/`PUT /api/agent-isolation`) that refuses native launchers. A native agent runs as the person who runs the
 supervisor, with that person's files and other agents' folders within reach; a Docker launcher does not mount the
 supervisor's directories. With it on, the server refuses to create or switch an agent onto a native launcher (409
@@ -1078,7 +1078,7 @@ supervisor sends the harness a tiny **ping** shortly before the cache would expi
 
 ### Warm agents (5 minutes by default)
 
-*Instance setting.* The window is set by the owner in Settings → Agents → Agent isolation ("Keep agents warm
+*Instance setting.* The window is set by the owner in Settings → Agents → Agent runtime ("Keep agents warm
 (minutes)", 5 until the owner saves another, 0 is off, at most 1440; `GET`/`PUT /api/agent-isolation`,
 `warm_idle_minutes` with `warm_idle_saved`, owner only to change). The order is **the owner's saved value, then
 `AIMEBU_WARM_IDLE` on the supervisor, then 5 minutes**: the server puts a window on a delivery and on an

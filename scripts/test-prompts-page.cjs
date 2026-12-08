@@ -89,6 +89,8 @@ async function main() {
     // While another scope's read is pending or has failed, the rows drawn for the previous scope cannot write anywhere.
     {
       const page = await mount();
+      // The intro no longer repeats the category head's line about what prompts are.
+      assert.equal(await page.$eval('#settings-prompts .settings-intro', el => el.textContent.startsWith('A project override')), true, 'the intro starts with the override order, not the category head wording line');
       await chooseScope(page, 'prj_a'); const first = await pending(page, 'GET', '/api/prompts?project_id=prj_a');
       await chooseScope(page, 'prj_b'); const second = await pending(page, 'GET', '/api/prompts?project_id=prj_b');
       await chooseScope(page, 'prj_a');

@@ -85,7 +85,7 @@ async function main() {
       await rights(page, { owner: false, admin: true });
       assert.deepEqual(await nav(page), everything, 'an admin has every category');
       await rights(page, { owner: false, admin: false });
-      assert.deepEqual(await nav(page), ['personal-title', 'appearance*', 'chat', 'notifications', 'account', 'server-title', 'users', 'telemetry', 'storage', 'agents-title', 'isolation'], 'anyone else loses the instance categories (Agent isolation, which General always showed them read-only, stays)');
+      assert.deepEqual(await nav(page), ['personal-title', 'appearance*', 'chat', 'notifications', 'account', 'server-title', 'users', 'telemetry', 'storage', 'agents-title', 'isolation'], 'anyone else loses the instance categories (Agent runtime, which General always showed them read-only, stays)');
       await rights(page, { owner: true, admin: false });
       await page.evaluate(() => window.__shell.store.hideUsages());
       await settle(page);
@@ -157,6 +157,14 @@ async function main() {
         widths.push(await page.$eval('#settings-dialog .settings-pane', pane => Math.round(pane.getBoundingClientRect().width)));
       }
       assert.deepEqual([...new Set(widths)].length, 1, `one width across the categories: ${widths}`);
+      // On a phone the Harnesses category's icon tile is dropped: it and the intro filled the first screen before any control.
+      const wide = page.viewport();
+      await page.setViewport({ ...wide, width: 390, height: 800 });
+      await page.evaluate(() => window.__shell.store.select('harnesses')); await settle(page);
+      assert.equal(await page.evaluate(() => [document.querySelector('#settings-dialog').dataset.category, getComputedStyle(document.querySelector('#settings-dialog .settings-cat-icon')).display].join(':')), 'harnesses:none', 'a phone drops the Harnesses icon tile');
+      await page.evaluate(() => window.__shell.store.select('appearance')); await settle(page);
+      assert.notEqual(await page.evaluate(() => getComputedStyle(document.querySelector('#settings-dialog .settings-cat-icon')).display), 'none', 'another category keeps its tile');
+      await page.setViewport(wide);
       await page.close();
     }
     // A phone shows the list of categories or one category: the list first (full screen, with its own close button), a category with a back arrow and a centred title (and
@@ -236,6 +244,38 @@ async function main() {
       await page.evaluate(() => { window.__shell.store.select('usages'); window.__shell.store.setRights({ owner: true, admin: true }); });
       await settle(page);
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#settings-dialog nav').children.length, document.querySelector('#settings-dialog header').children.length, document.querySelectorAll('.settings-cat-host').length, document.querySelector('#settings-general').dataset.cat]), [0, 0, 0, 'appearance']);
+      await page.close();
+    }
+    // High-contrast rest states: the search box is its own field by its border alone (no focus-like ring at rest), the hc-light muted text is
+    // near-black with no extra opacity, and the hc-dark destructive button ships variant A (red on black, red border) with B behind data-danger-variant.
+    {
+      const page = await mount();
+      const theme = async name => { await page.evaluate(name => { document.documentElement.dataset.theme = name; }, name); await settle(page); };
+      const probe = html => page.evaluate(html => {
+        const host = document.createElement('div'); host.id = 'settings-dialog'; document.body.append(host);
+        host.innerHTML = html;
+        const read = el => { const s = getComputedStyle(el); return { border: `${s.borderTopWidth} ${s.borderTopStyle} ${s.borderTopColor}`, outline: `${s.outlineWidth} ${s.outlineStyle} ${s.outlineColor}`, color: s.color, background: s.backgroundColor, opacity: s.opacity }; };
+        const out = {};
+        const search = host.querySelector('.settings-search-input'); if (search) out.search = read(search);
+        const danger = host.querySelector('.btn-danger'); if (danger) out.danger = read(danger);
+        const time = document.createElement('span'); time.className = 'system-event-time'; host.append(time);
+        out.eventTime = { color: getComputedStyle(time).color, opacity: getComputedStyle(time).opacity };
+        host.remove(); return out;
+      }, html);
+      await theme('high-contrast-dark');
+      let state = await probe('<input class="settings-search-input"><button class="btn btn-danger">Delete</button>');
+      assert.equal(state.search.outline.split(' ')[1], 'none', 'the hc-dark search box has no ring at rest');
+      assert.match(state.danger.color, /255, 0, 0/, 'hc-dark destructive ships variant A: red text');
+      assert.match(state.danger.background, /0, 0, 0/, 'on black');
+      assert.match(state.danger.border, /255, 0, 0/, 'with a bright red border');
+      await page.evaluate(() => { document.documentElement.dataset.dangerVariant = 'b'; });
+      state = await probe('<input class="settings-search-input"><button class="btn btn-danger">Delete</button>');
+      assert.equal(state.danger.color, 'rgb(255, 255, 255)', 'variant B flips the text to white');
+      await page.evaluate(() => { delete document.documentElement.dataset.dangerVariant; });
+      await theme('high-contrast-light');
+      state = await probe('<span class="system-event-time">3m</span>');
+      assert.deepEqual([state.eventTime.color, state.eventTime.opacity], ['rgb(51, 51, 51)', '1'], 'hc-light secondary text is near-black with no extra opacity');
+      await theme('dark');
       await page.close();
     }
     assert.deepEqual(errors, [], 'no page errors');

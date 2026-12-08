@@ -609,7 +609,7 @@
   font-size: 0.65rem;
   font-weight: 700;
   color: #fff;
-  background: var(--color-accent, #2f81f7);
+  background: var(--accent);
   padding: 1px 7px;
   border-radius: 10px;
   flex-shrink: 0;
@@ -2915,7 +2915,9 @@
   height: 6px;
   overflow: hidden;
   border-radius: var(--radius-pill);
-  background: var(--bg-primary);
+  background: var(--bg-tertiary);
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
 }
 
 .usages-progress span {

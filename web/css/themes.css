@@ -221,7 +221,8 @@
   --border-hover: #292929;
   --text-primary: #292929;
   --text-secondary: #292929;
-  --text-muted: #4a4a4a;
+  /* Near-black: hierarchy comes from weight and size, not from a grey (the mid-grey muted read as washed-out secondary text). */
+  --text-muted: #333333;
   --accent: #0f4a85;
   --accent-hover: #06335c;
   --accent-dim: rgba(15, 74, 133, 0.15);

@@ -92,7 +92,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .usage-limit input { width: 110px; }
 .usage-limit button { margin: 0; }
 .room-members { border-top: 1px solid var(--border); margin: var(--space-7) 0; padding-top: 14px; }
-.room-members h3 { margin: 0 0 var(--space-4); font-size: var(--font-xl); }
 .room-members-status { color: var(--text-secondary); font-size: var(--font-lg); margin: var(--space-4) 0; overflow-wrap: anywhere; }
 .room-members-heading { margin: var(--space-5) 0 var(--space-2); font-size: var(--font-md); color: var(--text-secondary); font-weight: 600; }
 .room-members-list { list-style: none; margin: 0; padding: 0; }
@@ -2041,4 +2040,32 @@ html.col-grips .col-resizer-thread:not(:hover, :focus-visible, .dragging)::after
 @media (min-width: 1280px) {
   .chat:not(.agents-collapsed) .col-resizer-thread { right: calc(var(--agents-w, 260px) + var(--gap, 0px) + var(--thread-w, 420px) - var(--gap, 6px) / 2); }
 }
+/* The machines card's "Quiet hours" and "Projects & availability" open editors: they read as section headers with a chevron, not as full-width buttons. */
+.machine-section-toggle { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; margin: var(--space-4) 0 0; padding: var(--space-3) 0 0; border: 0; border-top: 1px solid var(--border); background: none; color: var(--text-secondary); font: 600 0.85rem var(--font-sans); text-align: left; cursor: pointer; }
+.machine-section-toggle:hover { color: var(--text-primary); }
+.machine-section-toggle .machine-section-chevron { color: var(--text-muted); transition: transform var(--transition); }
+.machine-section-toggle[aria-expanded="true"] .machine-section-chevron { transform: rotate(90deg); }
+/* The room's agent control: a control that is off takes the standard disabled look (the dashed edge read as a kind of button, not as disabled). */
+#room-info-dialog .scope-control-actions button:disabled { border-style: solid; }
+
+/* The harnesses page's intro: a paragraph on a wide screen; on a phone it hides behind the "About harnesses" disclosure (see components-extra.css). */
+.harness-about-phone { display: none; }
+
+/* Settings pages: one checkbox style in the theme accent (the pages had taken the browser's own fill, which read differently per page). */
+:is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
+/* A read-only page says so once, at the top, in a banner: the notes it replaces sat at the bottom or under the controls. */
+.settings-readonly { display: flex; align-items: baseline; gap: var(--space-3); margin: 0 0 var(--space-5); padding: var(--space-4) var(--space-5); border: 1px solid var(--accent-border); border-radius: var(--radius); background: var(--accent-dim); color: var(--text-primary); font-size: 0.85rem; }
+/* A control the General page keeps off says so in its look: greyed, with a not-allowed cursor, whatever the browser paints on its own; every kind dims alike.
+   (Harnesses, Telemetry and Usages dim their own rows besides.) A checked box that is off keeps its fill: dimmed, it read as unchecked. */
+#settings-general :is(input, select, textarea, button):disabled { opacity: .5; color: var(--text-muted); cursor: not-allowed; }
+:is(#settings-general, #settings-harnesses, #onboarding-harnesses) .btn-primary:disabled { background: var(--bg-tertiary); border-color: var(--border); }
+/* Light themes: dimming put white on pale green at about 2:1, so the off control carries its state in explicit colours instead (its text at 4.5:1 or better). */
+[data-theme$="light"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) :is(input, select, textarea, .btn):disabled { opacity: 1; background: var(--bg-tertiary); border-color: var(--border-hover); color: var(--text-secondary); cursor: not-allowed; }
+/* High contrast keeps full opacity: the muted text and a visible border carry the off state (the cyan border left a black-on-black icon button). */
+:root:root[data-theme^="high-contrast"] #settings-general :is(input, select, textarea, button):disabled { opacity: 1; background: var(--bg-primary); border-color: var(--text-muted); color: var(--text-muted); }
+/* High contrast dark: the unchecked box was a borderless grey square; it takes the input look — a black box with the input border — and the checked one the theme accent. */
+:root:root[data-theme="high-contrast-dark"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input:is([type="checkbox"], [type="radio"]) { appearance: none; box-sizing: border-box; width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; background: var(--bg-primary); border: 2px solid var(--text-primary); }
+:root:root[data-theme="high-contrast-dark"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="radio"] { border-radius: 50%; }
+:root:root[data-theme="high-contrast-dark"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input:is([type="checkbox"], [type="radio"]):checked { background: var(--accent); border-color: var(--text-primary); }
+
 }

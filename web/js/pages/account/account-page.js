@@ -70,10 +70,11 @@ export function AccountPage({ openToken }) {
         </div>
         <div class="settings-row">
           <div class="settings-row-info"><label class="settings-label" for="account-confirm-password">Confirm new password</label><span class="settings-desc" id="account-confirm-password-desc">The same again.</span></div>
-          <div class="settings-control"><div class="settings-inline-control">
-            <input class="settings-text-input" id="account-confirm-password" aria-describedby="account-confirm-password-desc" type="password" autocomplete="new-password" value=${confirm} disabled=${password.busy} onInput=${event => setConfirm(event.currentTarget.value)} />
-            <button type="submit" id="account-password-save" class="btn btn-primary" disabled=${password.busy}>Change password</button>
-          </div></div>
+          <div class="settings-control"><input class="settings-text-input" id="account-confirm-password" aria-describedby="account-confirm-password-desc" type="password" autocomplete="new-password" value=${confirm} disabled=${password.busy} onInput=${event => setConfirm(event.currentTarget.value)} /></div>
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-info"><span class="settings-desc">Your other sessions are signed out when it changes.</span></div>
+          <div class="settings-control"><button type="submit" id="account-password-save" class="btn btn-primary" disabled=${password.busy}>Change password</button></div>
         </div>
     </form>
     <p class="settings-intro" id="account-password-status" role="status">${password.status}</p>

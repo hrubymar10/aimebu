@@ -25,6 +25,13 @@ export function memberRemoval(user, members, currentUser) {
   return { disabled: false, reason: '' };
 }
 
+// Whether the row's role select may move this member off owner: the last owner cannot be demoted any more than removed (the removal guard
+// above stops the button; the select would have gone around it). The server still has the last word.
+export function memberRoleChange(user, members) {
+  if (user.role === 'owner' && members.filter(member => member.role === 'owner').length < 2) return { disabled: true, reason: 'A project needs at least one owner' };
+  return { disabled: false, reason: '' };
+}
+
 // A link made on this computer only works here, and the person it is for is usually elsewhere.
 export function inviteHint(url) {
   let host = '';

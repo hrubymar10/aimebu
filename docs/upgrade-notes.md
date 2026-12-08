@@ -107,7 +107,7 @@ starts. A supervisor that restarts is sent a **new** key for each agent it shoul
 agents keep running across a restart with rotated keys. This needs the server and the supervisor both upgraded: an older supervisor keeps its
 keys on disk and is sent none. Upgrade the server first. See [Supervisor](supervisor.md).
 
-## "Only run agents in docker" (opt-in)
+## "Only run agents in Docker" (opt-in)
 
 Settings → General → Agents has a new switch, off by default, that refuses native launchers: no agent is started or switched onto one, and an
 agent already on one gets no turns until it is moved to a Docker launcher. Turn it on for an install that others can spawn agents on. See

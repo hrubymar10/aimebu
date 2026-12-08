@@ -1027,7 +1027,8 @@ async function main() {
       const page = await mount({ auto: { ...base(), 'POST /api/projects/p1/control': { desired: 'paused', effective_state: 'paused', rev: 8, results: [{ error: 'busy' }] } } });
       await ready(page);
       assert.deepEqual(await page.$$eval('#project-scope-control [data-scope-action]', buttons => buttons.map(b => [b.dataset.scopeAction, b.title, b.getAttribute('aria-label'), b.disabled, b.className, b.querySelector('.icon-mask').className.replace('icon-mask ', '')])),
-        [['pause', 'Pause project agents', 'Pause project agents', false, 'btn btn-glyph', 'icon-mask-pause'], ['stop', 'Stop project agents', 'Stop project agents', false, 'btn btn-danger btn-glyph', 'icon-mask-stop'], ['resume', 'Retry resume project agents', 'Retry resume project agents', true, 'btn btn-glyph', 'icon-mask-play']]);
+        [['pause', 'Pause project agents', 'Pause project agents', false, 'btn btn-glyph', 'icon-mask-pause'], ['stop', 'Stop project agents', 'Stop project agents', false, 'btn btn-danger btn-glyph', 'icon-mask-stop'], ['resume', 'Retry resume project agents — the agents are already wanted running; there is nothing to resume', 'Retry resume project agents — the agents are already wanted running; there is nothing to resume', true, 'btn btn-glyph', 'icon-mask-play']]);
+      assert.equal(await page.$eval('#project-scope-control [data-scope-action=resume]', el => getComputedStyle(el).borderTopStyle), 'solid', 'a control that is off takes the standard disabled edge in the room dialog, not the dashed one');
       await page.$eval('#project-scope-control [data-scope-action=stop]', el => el.click());
       await page.waitForFunction(() => document.querySelector('#app-dialog')?.open);
       await page.$eval('#app-dialog .app-dialog-cancel', el => el.click());

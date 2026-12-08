@@ -167,6 +167,8 @@ async function main() {
         description: root.querySelector('.schedule-cron-description')?.textContent || '', error: root.querySelector('.schedule-cron-error')?.textContent || '', next: [...root.querySelectorAll('.schedule-cron-next li')].map(li => li.textContent) },
         presets: [...root.querySelectorAll('#schedule-cron-presets option')].length, textButtons: [...root.querySelectorAll('.schedule-form button')].filter(b => b.textContent.trim()).length };
     });
+    // The form is one column: a second column left the "New schedule" form with an empty left column beside it.
+    assert.equal(await page.$eval('.schedule-form', form => getComputedStyle(form).gridTemplateColumns.split(' ').length), 1, 'the New schedule form is a single column');
     assert.deepEqual((await cronView()).input, null, 'the cron input is hidden until Cron is chosen');
     await page.$eval('#room-schedules [name=timezone]', el => { el.value = 'Europe/Prague'; });
     // Daily 08:00 -> "0 8 * * *".

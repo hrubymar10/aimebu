@@ -61,7 +61,6 @@ export function NotificationsPage({ openToken, notifications }) {
   const volume = notifications.volume;
   const permission = nativeMode ? { disabled: true, label: 'Shown by the app' } : permissionView(notifications.available, notifications.available ? Notification.permission : 'default'); // in the app the shell shows the notes, so there is no browser permission
   return html`
-    <p class="settings-intro">New items in your inbox</p>
     <${SettingsGroup} label="Inbox alerts">
       <${SettingsRow} label="Mute inbox sound" desc="A short chime plays for new inbox items, and for chat messages that address you, after you interact with this tab. Turn this on to keep it silent everywhere; each room can also be quieter on its own (Room settings → Notifications)." id="notification-muted" className="settings-row-toggle">
         <input type="checkbox" checked=${notifications.muted} onChange=${event => { notifications.muted = event.currentTarget.checked; refresh(); }} />

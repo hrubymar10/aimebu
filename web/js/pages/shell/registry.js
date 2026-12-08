@@ -32,7 +32,7 @@ export const CATEGORIES = [
   { id: 'macros', section: 'agents', title: 'Macros', icon: 'zap', page: 'macros', description: 'Short keys that expand into longer messages' },
   { id: 'harnesses', section: 'agents', title: 'Harnesses & models', icon: 'terminal', page: 'harnesses', description: 'The tools each machine runs, their providers and models' },
   { id: 'machines', section: 'agents', title: 'Machines', icon: 'server', page: 'machines', description: 'The computers agents run on, and pairing a new one' },
-  { id: 'isolation', section: 'agents', title: 'Agent isolation', icon: 'shield', page: 'general', rights: 'general', blocks: ['agent-isolation'], description: 'Docker-only runs, reviewer agents and keeping agents warm' },
+  { id: 'isolation', section: 'agents', title: 'Agent runtime', icon: 'shield', page: 'general', rights: 'general', blocks: ['agent-isolation'], description: 'Reviewer agents, Docker-only runs and keeping agents warm' },
 ];
 
 // anchor: the id of the row (or control) in the page, template: the same id as the page's source writes it when it is built from a variable (a quota row is
@@ -84,7 +84,7 @@ export const SETTINGS = [
   { anchor: 'full-backup-create', category: 'backup', group: 'Full backups', name: 'Create full backup now', description: 'The owner writes the same archive as aimebu backup into the backups folder; the list and the restore commands are below it.', keywords: ['archive', 'tar', 'restore', 'aimebu backup', 'keys'] },
   { anchor: 'settings-backup-file', category: 'backup', group: 'Settings backup', name: 'Import settings', description: 'Choose a backup file, review what it changes, and apply it.', keywords: ['upload', 'restore', 'json', 'migrate'] },
   { anchor: 'agent-reviewer-enabled', category: 'isolation', group: 'Agents', name: 'Reviewer agents', description: 'Allow new reviewer agents by default.', keywords: ['review', 'default'] },
-  { anchor: 'agent-docker-only', category: 'isolation', group: 'Agents', name: 'Only run agents in docker', description: 'Refuse agents that would run directly on a machine.', keywords: ['container', 'sandbox', 'security', 'isolate'] },
+  { anchor: 'agent-docker-only', category: 'isolation', group: 'Agents', name: 'Only run agents in Docker', description: 'Refuse agents that would run directly on a machine.', keywords: ['container', 'sandbox', 'security', 'isolate'] },
   { anchor: 'agent-warm-idle', category: 'isolation', group: 'Agents', name: 'Keep agents warm (minutes)', description: 'How long an idle agent stays running.', keywords: ['idle', 'timeout', 'warm'] },
   { anchor: 'roles-list', category: 'roles', group: 'Roles', name: 'Roles', description: 'Add, edit or remove the roles an agent can hold.', keywords: ['role', 'leader', 'worker', 'reviewer', 'cardinality', 'extends', 'emoji', 'instructions'] },
   { anchor: 'prompt-scope', category: 'prompts', group: 'Prompt scope', name: 'Scope', description: 'Whose prompts you are looking at: global or a project.', keywords: ['global', 'project', 'override'] },

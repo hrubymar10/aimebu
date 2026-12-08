@@ -84,6 +84,12 @@ async function main() {
         ['Where you are signed in', 'account-sessions-desc', true], 'the sign-out row labels and describes its control');
       assert.deepEqual(await page.$eval('#account-password-form', form => [form.classList.contains('settings-group'), form.getAttribute('role'), form.getAttribute('aria-label'), [...form.querySelectorAll('.settings-row')].every(row => row.parentElement === form)]),
         [true, 'group', 'Password', true], 'password rows are direct children of their labelled settings group');
+      // The confirm input is a row of its own (it used to share one with the button, narrower and shifted), and the submit has a row after it.
+      assert.deepEqual(await page.evaluate(() => {
+        const form = document.querySelector('#account-password-form'), rows = [...form.querySelectorAll('.settings-row')];
+        const confirm = rows.findIndex(row => row.querySelector('#account-confirm-password')), save = rows.findIndex(row => row.querySelector('#account-password-save'));
+        return [!!document.querySelector('#account-password-form .settings-inline-control'), confirm, save, save === confirm + 1, rows[save].querySelector('.settings-control').firstElementChild.id];
+      }), [false, 2, 3, true, 'account-password-save'], 'the confirm input has its own row and the button the next one');
       await page.close();
     }
     // The form is checked before anything is sent; a wrong current password (403) says so and keeps what was typed.

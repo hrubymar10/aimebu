@@ -72,7 +72,7 @@ shows unavailable harnesses with the reason and points to Settings → Agents �
 the dialog's machine for the owner; anyone else, an admin included, is told to ask the owner). A
 harness can be selected by ID or by its name in `variant`; `native` and `docker` keep their
 meaning for the harnesses named `native` and `harness-docker`.
-"Only run agents in docker" (Settings → Agents → Agent isolation, an owner or admin setting, off by
+"Only run agents in Docker" (Settings → Agents → Agent runtime, an owner or admin setting, off by
 default; `GET`/`PUT /api/agent-isolation`) refuses to create an agent on, or switch one to, a native
 launcher (409 `docker_only`) and holds the turns of one already there; the supervisor refuses
 too, so a stale server or an older machine cannot get around it. A managed agent's key is held in
@@ -423,7 +423,7 @@ enables it without a reload, and the room's messages return when setup closes.
 If the flow list fails to load, the composer remains usable and the card offers Retry.
 Each card also says when its flow fits, and a disabled "Leader, advisor and
 dispatcher" card (coming later) sits before Custom, which is always last.
-Settings → Agents → Agent isolation has an instance-wide **Reviewer agents** switch,
+Settings → Agents → Agent runtime has an instance-wide **Reviewer agents** switch,
 on by default. Initial team setup and Project settings offer Inherit, On,
 and Off per project. When off, new reviewer agents and roles extending
 reviewer cannot be spawned or assigned to another agent; existing reviewers
@@ -598,7 +598,7 @@ categories, then one category under a ← button and a centred title.
 
 - **Personal:** Appearance (theme, room preview), Chat (system events, debug inspector), Notifications.
 - **Server:** Users & invites, Accounts & usage, Telemetry, Storage & performance (message expiry, prompt cache), Backup & restore (owner or admin).
-- **Agents** (owner or admin, except Agent isolation, which everyone can read): Roles, Prompts, Macros, Harnesses & models, Machines, Agent isolation.
+- **Agents** (owner or admin, except Agent runtime, which everyone can read): Roles, Prompts, Macros, Harnesses & models, Machines, Agent runtime.
 
 The box above the sections searches every setting by name, description and keywords, in categories you have not opened. A result shows its path (Agents ›
 Prompts › Mentions); clicking it (or Enter on the first) opens the category and briefly highlights the setting. Settings your account may not open are never
@@ -893,7 +893,7 @@ stored record, who it addressed, the wake note and turn each agent got,
 and the related events, with previous and next to walk the room's messages and the Reply in thread, Copy
 text and Copy link actions). The HTML revalidates on refresh and its CSS and JS
 modules use a content version, so a deploy reaches a normal browser refresh.
-Settings → Agents → Agent isolation has an owner-only **Supervisor replacement
+Settings → Agents → Agent runtime has an owner-only **Supervisor replacement
 grace (minutes)**. After a server update, or a change of its environment, the
 supervisor on the server's machine has to be replaced, and until it is no local
 agent gets a new turn ("restart pending" in Machines and Health). It first waits

@@ -3,19 +3,20 @@ import { currentUser } from '../../api.js';
 import { confirmDialog } from '../../dialogs.js';
 import { SettingsGroup, SettingsRow } from '../../components/settings-row.js';
 import { IconButton } from '../../components/icon-button.js';
-import { ROLES, accountActions, memberRemoval, uniqueAccounts } from './model.js';
+import { ROLES, accountActions, memberRemoval, memberRoleChange, uniqueAccounts } from './model.js';
 
 const roleOptions = () => ROLES.map(value => html`<option value=${value}>${value[0].toUpperCase() + value.slice(1)}</option>`);
 
 function MemberRow({ store, user, members }) {
   const removal = memberRemoval(user, members, currentUser);
+  const role = memberRoleChange(user, members);
   const change = event => { const select = event.currentTarget; store.setRole(user, select.value, () => { select.value = user.role; }); };
   const remove = async () => {
     if (!await confirmDialog(`Remove ${user.login} from this project?`, { title: 'Remove member', confirm: 'Remove', danger: true })) return;
     store.removeMember(user);
   };
   return html`<div class="user-row user-member-row"><strong>${user.login}</strong><span>${user.disabled ? 'Deactivated' : ''}</span>
-    <select class="settings-select" aria-label=${`Role for ${user.login}`} value=${user.role} onChange=${change}>${roleOptions()}</select>
+    <select class="settings-select" aria-label=${`Role for ${user.login}`} value=${user.role} title=${role.disabled ? role.reason : undefined} disabled=${role.disabled} onChange=${change}>${roleOptions()}</select>
     <${IconButton} name="trash" label=${removal.disabled ? removal.reason : `Remove ${user.login} from this project`} danger disabled=${removal.disabled} onClick=${remove} /></div>`;
 }
 

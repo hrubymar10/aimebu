@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'users', 'model.js'), 'utf8');
 const context = vm.createContext({ URL });
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { ROLES, chosenProject, uniqueAccounts, accountActions, memberRemoval, inviteHint };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { ROLES, chosenProject, uniqueAccounts, accountActions, memberRemoval, memberRoleChange, inviteHint };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -41,3 +41,8 @@ assert.equal(removal(team[0], team, 'o').disabled, true, 'not yourself');
 assert.equal(removal(team[1], team, 'o').disabled, false, 'another owner when there are two');
 assert.equal(removal(team[2], team, 'o').disabled, false, 'a viewer');
 assert.deepEqual(removal(team[0], [team[0], team[2]], 'x'), { disabled: true, reason: 'A project needs at least one owner' }, 'the last owner');
+
+const roleChange = (user, members) => plain(m.memberRoleChange(user, members));
+assert.deepEqual(roleChange(team[1], team), { disabled: false, reason: '' }, 'one of two owners may be demoted');
+assert.deepEqual(roleChange(team[0], [team[0], team[2]]), { disabled: true, reason: 'A project needs at least one owner' }, 'the last owner cannot be demoted');
+assert.deepEqual(roleChange(team[2], team), { disabled: false, reason: '' }, 'a viewer is demotable');

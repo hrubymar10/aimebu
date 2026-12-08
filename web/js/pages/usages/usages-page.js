@@ -19,7 +19,7 @@ export function UsagesPage({ page, onDirty = () => {} }) {
   useDirty(onDirty, 'usages-typed', typed);
   return html`<div class="usages-page" style="display: contents" onInput=${event => { if (isTyping(event)) setTyped(true); }}>
     <div class="usages-head"><p class="settings-intro">Provider limits and account profiles</p><${UsagesActions} store=${page.store} /></div>
-    ${!owner && html`<p id="usages-readonly" class="settings-intro usages-readonly" role="note">Only the owner can change Usages. You can see the limits here.</p>`}
+    ${!owner && html`<p id="usages-readonly" class="settings-readonly" role="note">Only the owner can change Usages. You can see the limits here.</p>`}
     <p id="usages-error" class="error" role="alert">${page.store.error.value}</p>
     ${owner && html`<div class="usage-switcher-controls" id="usages-switcher"><${SwitcherControls} store=${page.store} /></div>
     <${QuotaBlock} store=${page.quota} />`}

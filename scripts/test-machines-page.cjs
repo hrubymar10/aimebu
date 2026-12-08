@@ -449,7 +449,8 @@ async function main() {
       const page = await mount({ auto: { [MACHINES]: { machines: [{ ...host, quiet_hours: quiet, effective_quiet_hours: quiet, quiet_window_override: true, quiet_window_value: `${row.window}/4` }] } } });
       await cards(page);
       assert.equal(await page.$eval('.machine-card .machine-quiet-summary', el => el.textContent), `${row.window} · 0.05 h · every day · 4 cores`);
-      assert.deepEqual(await page.$eval('.machine-quiet-active', el => [el.getAttribute('role'), el.getAttribute('aria-label'), el.title, !!el.querySelector('svg')]), ['img', `Quiet hours active: Every day ${row.window}, 4 cores`, `Quiet hours active: Every day ${row.window}, 4 cores`, true]);
+      assert.deepEqual(await page.$eval('.machine-quiet-active', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('svg'), el.textContent]), [`Quiet hours active: Every day ${row.window}, 4 cores`, `Quiet hours active: Every day ${row.window}, 4 cores`, true, `Quiet hours active until ${row.window.split('-')[1]}`], 'the active quiet window is the clock icon with its end in visible text and the full schedule in the tooltip');
+      assert.deepEqual(await page.$eval('.machine-quiet-edit', el => [el.className, el.getAttribute('aria-expanded'), el.textContent.trim()]), ['machine-section-toggle machine-quiet-edit', 'false', 'Quiet hours'], 'the Quiet hours editor opens from a section header with a chevron, not a full-width button');
       await page.$eval('.machine-quiet-edit', el => el.click());
       await page.waitForFunction(() => document.querySelector('#machine-quiet-title')?.closest('dialog')?.open);
       assert.equal(await page.$eval('.machine-quiet-row .machine-quiet-summary', el => el.textContent), `${row.window} · 0.05 h · every day · 4 cores`);

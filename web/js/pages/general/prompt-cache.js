@@ -35,7 +35,7 @@ export function PromptCache() {
       saveKeep({ [field]: value });
     };
     return html`<${SettingsRow} label=${label} desc=${desc} id=${`agent-keepalive-${field.split('_').join('-')}`}>
-      <input type="number" min="0" max=${max} step="1" value=${keepDraft[field] ?? keep[field]} disabled=${!agentIsolation.canEditWarm || keepSaving} title=${agentIsolation.canEditWarm ? undefined : WARM_OWNER_ONLY}
+      <input class="settings-text-input" type="number" min="0" max=${max} step="1" value=${keepDraft[field] ?? keep[field]} disabled=${!agentIsolation.canEditWarm || keepSaving} title=${agentIsolation.canEditWarm ? undefined : WARM_OWNER_ONLY}
         onInput=${event => { const value = event.currentTarget.value; setKeepDraft(draft => ({ ...draft, [field]: value })); }} onBlur=${commit} onKeyDown=${event => { if (event.key === 'Enter') { event.preventDefault(); commit(); } }} />
     <//>`;
   };

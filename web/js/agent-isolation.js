@@ -1,7 +1,7 @@
 import { request } from './api.js';
 import { captureError } from './telemetry.js';
 
-// "Only run agents in docker": an instance setting. It is read from the server for any signed-in person and written by an admin.
+// "Only run agents in Docker": an instance setting. It is read from the server for any signed-in person and written by an admin.
 export const agentIsolation = {
   dockerOnly: false,
   reviewerAgentsEnabled: true,

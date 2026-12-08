@@ -169,7 +169,35 @@ async function main() {
       await admin.evaluate(() => window.__general.open());
       await admin.waitForFunction(() => document.querySelector('#agent-warm-idle').value === '5');
       assert.deepEqual(await admin.evaluate(() => [document.querySelector('#agent-warm-idle').disabled, document.querySelector('#agent-warm-idle').title]), [true, 'Only the owner can change this.']);
+      // An admin may change the switches, so the page shows no read-only banner; the warm window alone stays off, greyed with the reason.
+      assert.deepEqual(await admin.evaluate(() => [!!document.querySelector('#agent-isolation .settings-readonly'), document.querySelector('#agent-reviewer-enabled').disabled, document.querySelector('#agent-docker-only').disabled, getComputedStyle(document.querySelector('#agent-warm-idle')).cursor]), [false, false, false, 'not-allowed'], 'an admin changes the switches; only the warm window stays off');
       await admin.close();
+    }
+    // A viewer who may change nothing here sees the read-only banner at the top of the page, and every off control greyed with a not-allowed cursor.
+    {
+      const page = await mount({}, { auto: { 'GET /api/agent-isolation': { docker_only: false, can_edit: false, warm_idle_minutes: 5, can_edit_warm: false } } });
+      await page.evaluate(() => window.__general.open());
+      await page.waitForFunction(() => !!document.querySelector('#agent-isolation .settings-readonly'));
+      assert.deepEqual(await page.evaluate(() => {
+        const section = document.querySelector('#agent-isolation'), banner = section.querySelector('.settings-readonly');
+        const controls = [...section.querySelectorAll('input')].map(el => [el.disabled, getComputedStyle(el).cursor, Number(getComputedStyle(el).opacity) < 1]);
+        return [section.firstElementChild.className, banner.textContent, banner.getAttribute('role'), document.querySelector('label[for="agent-docker-only"]').textContent, ...controls.flat()];
+      }), ['settings-readonly', 'Only the owner or an admin can change this.', 'note', 'Only run agents in Docker',
+        [true, 'not-allowed', true], [true, 'not-allowed', true], [true, 'not-allowed', true]].flat(), 'the banner opens the page and the off controls say so in their look');
+      await page.close();
+    }
+    // One checkbox style: every checkbox of the page takes the theme accent (accent-color), whatever block draws it.
+    {
+      const page = await mount();
+      await page.evaluate(() => window.__general.open());
+      await page.waitForFunction(() => !!document.querySelector('#pref-system-events'));
+      assert.equal(await page.evaluate(() => {
+        const probe = document.createElement('i'); probe.style.accentColor = 'var(--accent)'; document.body.append(probe);
+        const accent = getComputedStyle(probe).accentColor; probe.remove();
+        const boxes = [...document.querySelectorAll('#settings-general input[type="checkbox"]')];
+        return boxes.length >= 4 && boxes.every(box => getComputedStyle(box).accentColor === accent);
+      }), true, 'every checkbox of the General page takes the theme accent');
+      await page.close();
     }
     // The retired replacement setting is absent from the Agents page.
     {
@@ -187,6 +215,11 @@ async function main() {
       await page.evaluate(() => window.__general.open());
       await page.waitForFunction(() => !document.querySelector('#agent-keepalive-enabled').disabled);
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#agent-keepalive-enabled').checked, document.querySelector('#agent-keepalive-claude-minutes').value, document.querySelector('#agent-keepalive-codex-minutes').value, document.querySelector('#agent-keepalive-stop-after-hours').value]), [true, '50', '10', '24'], 'on by default, with the defaults');
+      // Every settings input carries the same border: the bare number inputs took the browser's 2px inset edge beside the 1px fields.
+      assert.equal(await page.evaluate(() => {
+        const border = el => { const s = getComputedStyle(el); return `${s.borderTopWidth} ${s.borderTopStyle}`; };
+        return new Set([border(document.querySelector('#agent-keepalive-claude-minutes')), border(document.querySelector('#agent-warm-idle')), border(document.querySelector('#message-expiry-amount'))]).size;
+      }), 1, 'the number fields share one border weight with the text fields');
       const last = () => page.evaluate(() => window.__requests.findLastIndex(request => request.method === 'PUT' && request.path === '/api/agent-isolation'));
       await page.$eval('#agent-keepalive-enabled', el => el.click());
       await page.waitForFunction(() => window.__requests.some(request => request.method === 'PUT' && request.path === '/api/agent-isolation' && !request.answered));
@@ -322,7 +355,7 @@ async function main() {
       const viewer = await mount({}, { auto: { 'GET /api/agent-isolation': { docker_only: true, can_edit: false } } });
       await viewer.evaluate(() => window.__general.open());
       await viewer.waitForFunction(() => document.querySelector('#agent-docker-only').checked);
-      assert.deepEqual(await viewer.evaluate(() => [document.querySelector('#agent-docker-only').disabled, document.querySelector('#agent-isolation [role=status]').textContent]), [true, 'Only the owner or an admin can change this.']);
+      assert.deepEqual(await viewer.evaluate(() => [document.querySelector('#agent-docker-only').disabled, document.querySelector('#agent-isolation [role=note]').textContent]), [true, 'Only the owner or an admin can change this.'], 'the read-only banner at the top of the page says who may change it');
       await viewer.close();
     }
     // Reviewer agents default on; an admin can turn new reviewer spawning off for projects that inherit it.
@@ -363,8 +396,14 @@ async function main() {
       const sections = [{ section: 'macros', new: 1, overwrite: 0, unchanged: 0 }, { section: 'roles', new: 0, overwrite: 0, unchanged: 2 }, { section: 'ui_prefs', new: 0, overwrite: 1, unchanged: 0 }];
       const preview = { digest: 'd1', sections, ignored: ['spawn_models', 'mystery'] };
       const file = (name, body) => { const target = path.join(os.tmpdir(), `${process.pid}-${name}.json`); fs.writeFileSync(target, JSON.stringify(body)); return target; };
-      const visible = page => page.evaluate(() => [!document.querySelector('#settings-backup').hidden, !document.querySelector('#settings-backup-file').closest('.settings-row').hidden, document.querySelector('#settings-backup-export-desc').textContent.includes('quota switcher')]);
-      for (const [rights, expected] of [[{ owner: true, admin: true }, [true, true, true]], [{ owner: false, admin: true }, [true, false, false]], [{ owner: false, admin: false }, [false, false, false]]]) {
+      const visible = page => page.evaluate(() => {
+        const rows = [...document.querySelectorAll('#settings-backup .settings-row')];
+        const picker = rows.find(row => row.querySelector('#settings-backup-file')), note = rows.find(row => row.textContent.includes('Only the owner can import settings'));
+        const shown = !document.querySelector('#settings-backup').hidden;
+        return [shown, !!picker && !picker.hidden, document.querySelector('#settings-backup-export-desc').textContent.includes('quota switcher'),
+          shown && !!note && !note.hidden && note.textContent.includes('Only the owner can import settings')];
+      });
+      for (const [rights, expected] of [[{ owner: true, admin: true }, [true, true, true, false]], [{ owner: false, admin: true }, [true, false, false, true]], [{ owner: false, admin: false }, [false, false, false, false]]]) {
         const page = await mount({}, { rights });
         assert.deepEqual(await visible(page), expected, JSON.stringify(rights));
         await page.close();

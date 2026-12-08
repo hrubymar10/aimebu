@@ -386,6 +386,10 @@ func TestAcceptsGzip(t *testing.T) {
 // and 1,213,241 bytes across scripts; both ceilings go to the next 500 above.
 // The owner's Full backups section of Settings -> Backup & restore (its own module in the General page chunk, with its system-event label)
 // measures 607,829 entry bytes and 1,217,211 bytes across scripts; the all-scripts ceiling goes to the next 500 above, the entry ceiling stands.
+// The b5-ux settings work (read-only banners, the machines section toggles, the
+// hc theme rules and their tests) measures 609,227 entry bytes and 1,214,801
+// bytes across scripts on its own parent (history; the final stack commit
+// re-measures both ceilings).
 // The gzip ceiling and its tolerance are gone: the beta.3 CI run (https://github.com/hrubymar10/aimebu/actions/runs/47693883395) measured the same bundle bytes
 // (605,260 entry, 1,209,702 across scripts) as a development machine but 402,512 gzipped under go.mod's go 1.26.1 against 399,302 under go1.27.3, over the
 // 398,500 ceiling and its 1% tolerance (402,485). compress/flate's output changes with the Go release, so a gzip ceiling would fail again at every toolchain

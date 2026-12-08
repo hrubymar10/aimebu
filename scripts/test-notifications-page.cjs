@@ -81,7 +81,7 @@ async function main() {
     {
       const page = await mount();
       assert.deepEqual(await page.evaluate(() => [...document.querySelector('#settings-notifications').children].map(node => `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ''}${node.getAttribute('aria-label') ? `[${node.getAttribute('aria-label')}]` : ''}`)),
-        ['p', 'div[Inbox alerts]', 'div[Inbox sound]', 'p', 'p#notification-status']);
+        ['div[Inbox alerts]', 'div[Inbox sound]', 'p', 'p#notification-status'], 'the stray "New items in your inbox" line is gone; the groups lead');
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-notifications .settings-row')].map(row => { const field = row.querySelector('input, select, button'); return [field.id, row.querySelector('label').htmlFor === field.id, field.getAttribute('aria-describedby') === `${field.id}-desc`, row.hidden]; })),
         [['notification-muted', true, true, false], ['notification-permission', true, true, false], ['notification-text', true, true, false], ['notification-sound', true, true, false], ['notification-volume', true, true, false], ['notification-sound-upload', true, true, false]]);
       assert.deepEqual(await page.evaluate(() => ({ options: [...document.querySelectorAll('#notification-sound option')].map(option => option.textContent), value: document.querySelector('#notification-sound').value, volume: [document.querySelector('#notification-volume').value, document.querySelector('#notification-volume-value').textContent,

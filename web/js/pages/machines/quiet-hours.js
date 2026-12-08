@@ -55,6 +55,14 @@ export function quietScheduleLabel(row) {
   return `${days} ${row.window}, ${row.cores || 2} cores`;
 }
 
+// What the machine card shows beside its clock icon: the active window's end, in the schedule's own wall time ("Quiet hours active until 09:00").
+export function quietActiveUntil(machine, now = new Date()) {
+  const active = activeQuietSchedule(machine, now);
+  if (!active) return '';
+  const end = active.window.split('-')[1] || active.window;
+  return `Quiet hours active until ${end}`;
+}
+
 // Keep the schedule itself in 24-hour time even when the browser's clock is 12-hour.
 export function quietScheduleSummary(row) {
   const window = readWindow(row.window);
