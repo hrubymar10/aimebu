@@ -70,6 +70,9 @@ export function updateBannerText(status) {
 
 export const updateCommand = status => status?.install_method === 'homebrew' ? 'brew upgrade aimebu' : 'aimebu update';
 
+// The one line a phone shows before "Details" is opened: what state the server is in, without the full sentence and the version.
+export const updateBannerSummary = status => ({ available: 'Update available', installed: 'Restart the server to pick up the installed update', unbuilt: 'The built binary is older than the checkout' }[status?.state] || 'aimebu update');
+
 // `getStatus` reads GET /api/update-status; `ack` posts skip or remind; `copy` puts text on the clipboard.
 export class UpdateBannerModel {
   constructor({ getStatus, ack, copy, setTimeout: set, clearTimeout: clear, onChange = () => {} }) {

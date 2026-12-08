@@ -10,10 +10,13 @@ export const MOVE_KEYS = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
 
 export const visibleIndexes = items => items.flatMap((item, index) => (item.hidden ? [] : [index]));
 
-// The menu's items in the order the bar gives them up when a phone is too narrow for every control: Sign out, System events, Memory, then Health
-// (indexes into the host's items).
-export const TUCK_ORDER = [3, 0, 2, 1];
+// The menu's items in the order the bar gives them up when a phone is too narrow for every control: Sign out, System events, Memory, then Health,
+// then Usages (indexes into the host's items).
+export const TUCK_ORDER = [3, 0, 2, 1, 4];
 
+// What a phone gives up before measuring (the beta.4 review's Q11): Health, Memory, Usages and Sign out live in the ⋯ menu; the bar keeps the
+// Inbox, the bell, Settings and the rooms drawer. Indexes into the host's items.
+export const PHONE_TUCK = [1, 2, 4, 3];
 // Which items move from the bar into the menu so that the bar fits `available` pixels. `entries` are the bar's shown controls, each with its
 // width and the index of the menu item it stands for (-1 for one that is never tucked); `gap` separates neighbours and `moreWidth` is the menu's
 // own button, which only takes room once something is tucked. Returns the tucked item indexes in the order they went, none when everything fits.

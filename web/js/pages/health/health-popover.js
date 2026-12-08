@@ -2,6 +2,7 @@ import { html } from '../../ui.js';
 import { GUARD_TOOLS, guardHealthRow } from '../../limit-guard-format.js';
 import { DiskSection } from './disk.js';
 import { healthExplanation, healthSentence } from './model.js';
+import { updateBannerSummary } from '../banners/model.js';
 
 export function LimitRows({ guard }) {
   const rows = GUARD_TOOLS.map(([tool, label]) => guard?.tools?.[tool] && guardHealthRow(tool, label, guard.tools[tool], guard.percent_display)).filter(Boolean);
@@ -16,7 +17,11 @@ export function HealthPopover({ store, disk, onEntry }) {
   const rows = store.rows.value;
   const entries = (rows || []).flatMap(row => row.flags.map(flag => html`<button type="button" class="row-btn health-item" data-health-agent=${row.id} data-code=${flag.code} onClick=${() => onEntry(row, flag)}>
     <span class="health-item-title">${healthSentence(row.name, flag)}</span><span class="health-item-hint">${healthExplanation(flag)}</span></button>`));
-  // A title, then what matters first: the verdict on the agents (it was the last line, under the disk and the limits), the disk, the limits, and the agents that need a look. "No agent needs
-  // attention" says what the list is; it does not claim the agents are running (a stopped agent is not flagged).
-  return html`<header class="health-title"><strong>Health</strong></header>${store.supervisorUpgradeRequired?.value && html`<p class="health-warning">Restart the server to finish the local supervisor upgrade.</p>`}${store.supervisorRestartPending?.value && html`<p class="health-warning">Local supervisor restart pending; running work will finish first.</p>`}${!entries.length && html`<p class="health-ok">No agent needs attention</p>`}${disk && html`<${DiskSection} disk=${disk} />`}<${LimitRows} guard=${store.guard.value} />${entries}`;
+  // A title, then what matters first: the verdict line (it was the last line, under the disk and the limits), the disk, the limits, and the agents
+  // that need a look. The verdict names both halves, so a server warning is never read as "all fine" while its banner is up: the agents and the
+  // server are counted apart ("Agents: all fine · Server: 1 warning"), and the server's own warnings are listed with the agents' flags.
+  const binary = store.binaryState?.value || '';
+  const serverWarnings = [store.supervisorUpgradeRequired?.value, store.supervisorRestartPending?.value, binary].filter(Boolean).length;
+  const verdict = `Agents: ${entries.length ? `${entries.length} need a look` : 'all fine'}${serverWarnings ? ` · Server: ${serverWarnings} warning${serverWarnings === 1 ? '' : 's'}` : ''}`;
+  return html`<header class="health-title"><strong>Health</strong></header>${store.supervisorUpgradeRequired?.value && html`<p class="health-warning">Restart the server to finish the local supervisor upgrade.</p>`}${store.supervisorRestartPending?.value && html`<p class="health-warning">Local supervisor restart pending; running work will finish first.</p>`}${binary && html`<p class="health-warning">${updateBannerSummary({ state: store.binaryState?.value })}</p>`}${html`<p class="health-ok">${verdict}</p>`}${disk && html`<${DiskSection} disk=${disk} />`}<${LimitRows} guard=${store.guard.value} />${entries}`;
 }

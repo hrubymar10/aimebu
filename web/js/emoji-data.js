@@ -11,7 +11,8 @@ export const CATEGORIES = [
   { key: 'flags', label: 'Flags', icon: '🏁', sources: ['Flags'] },
 ];
 // The picker's two sections before the categories ("Frequently used" is the person's own, from the server; this is the fixed "Getting work done" one).
-export const WORK_EMOJI = ['✅', '👀', '🙌', '🙏', '➕', '👏', '💡', '🎯', '👋', '👍', '🎉', '1️⃣', '2️⃣', '3️⃣', '📣', '⚪', '🔵', '🔴', '🆒', '🆗', '🆘', '🚨', '🚀', '🔥', '❤️', '💯'];
+// ➕ read as a disabled add button in the work set (the beta.4 review's C23); 📝 says what it means.
+export const WORK_EMOJI = ['✅', '👀', '🙌', '🙏', '📝', '👏', '💡', '🎯', '👋', '👍', '🎉', '1️⃣', '2️⃣', '3️⃣', '📣', '⚪', '🔵', '🔴', '🆒', '🆗', '🆘', '🚨', '🚀', '🔥', '❤️', '💯'];
 export const SKIN_TONES = [
   { key: '', label: 'Default', swatch: '👋' }, { key: '\u{1F3FB}', label: 'Light', swatch: '👋🏻' }, { key: '\u{1F3FC}', label: 'Medium-light', swatch: '👋🏼' },
   { key: '\u{1F3FD}', label: 'Medium', swatch: '👋🏽' }, { key: '\u{1F3FE}', label: 'Medium-dark', swatch: '👋🏾' }, { key: '\u{1F3FF}', label: 'Dark', swatch: '👋🏿' },

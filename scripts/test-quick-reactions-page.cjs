@@ -40,7 +40,7 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'Quick' && document.querySelector('#emoji-button'));
 
 
-    const WORK = ['✅', '👀', '🙌', '🙏', '➕', '👏', '💡', '🎯', '👋', '👍', '🎉', '1️⃣', '2️⃣', '3️⃣', '📣', '⚪', '🔵', '🔴', '🆒', '🆗', '🆘', '🚨', '🚀', '🔥', '❤️', '💯'];
+    const WORK = ['✅', '👀', '🙌', '🙏', '📝', '👏', '💡', '🎯', '👋', '👍', '🎉', '1️⃣', '2️⃣', '3️⃣', '📣', '⚪', '🔵', '🔴', '🆒', '🆗', '🆘', '🚨', '🚀', '🔥', '❤️', '💯'];
     const openPicker = async anchor => { await page.click(anchor); await page.waitForSelector('.emoji-picker .emoji-cell'); };
     const closePicker = async () => { await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('.emoji-picker')); };
     const tabs = () => page.$$eval('.emoji-tab', nodes => nodes.map(node => ({ label: node.getAttribute('aria-label'), hidden: node.hidden, svg: !!node.querySelector('svg'), text: node.textContent })));

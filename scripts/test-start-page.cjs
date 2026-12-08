@@ -112,7 +112,7 @@ async function main() {
     title: document.querySelector('#room-title').textContent,
     emptyShown: !!document.querySelector('#chat-empty').getClientRects().length,
     emptyText: document.querySelector('#chat-empty-text').textContent,
-    emptyAction: document.querySelector('#chat-empty-action').textContent,
+    emptyAction: document.querySelector('#chat-empty-action')?.textContent ?? null,
     error: document.querySelector('#chat-error').textContent,
     lastRoom: localStorage.getItem('aimebu2.lastRoom'),
     address: decodeURIComponent(location.hash.slice(1)),
@@ -135,6 +135,12 @@ async function main() {
     assert.equal(await page.$$eval('#projects .room-group', nodes => nodes.length) > 0, true, 'clean start: the list is still drawn');
     // The hint answers like the empty state always did: "Show rooms" opens the list (the mobile drawer, or the collapsed column).
     assert.equal(seen.emptyAction, 'Show rooms', 'clean start: the empty state keeps its action');
+    assert.equal(await page.$eval('.chat > header', node => getComputedStyle(node).display), 'none', 'clean start: the header strip with only panel toggles is hidden');
+    // With the list already on screen the button would offer to show what is showing: it drops out, and comes back with the list gone.
+    await page.$eval('#rooms-toggle', node => node.click());
+    await page.waitForFunction(() => !document.querySelector('#chat-empty-action'));
+    await page.$eval('#rooms-toggle', node => node.click());
+    await page.waitForFunction(() => document.querySelector('#chat-empty-action')?.textContent === 'Show rooms');
     await page.close();
   }
   // 2. A remembered room still opens, as today.
@@ -195,6 +201,7 @@ async function main() {
     assert.equal(await page.$eval('.sidebar', node => !!node.getClientRects().length && getComputedStyle(node).visibility === 'visible'), true, 'phone: the Rooms list is visible');
     assert.equal(await page.$eval('#projects', node => !!node.getClientRects().length), true, 'phone: the projects are visible in the list');
     assert.equal(await page.$eval('.chat', node => !!node.getClientRects().length), false, 'phone: the empty chat card does not cover the list');
+    assert.equal(await page.$('#chat-empty-action'), null, 'phone: the list is already showing, so the empty card has no show-rooms button');
     assert.equal(errors.length, 0, `phone: nothing went wrong on the page: ${JSON.stringify(errors)}`);
     await page.close();
   }

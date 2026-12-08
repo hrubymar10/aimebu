@@ -189,6 +189,7 @@ async function main() {
       await page.waitForFunction(() => window.__requests.length === 4);
       await answer(page, 3, 200, base()[`GET ${PROJECT}`]);
       await page.waitForFunction(() => /38\/4096/.test(document.querySelector('.memory-usage-meta')?.textContent || ''));
+      assert.equal(await page.$eval('.memory-usage-bar', el => el.dataset.level), 'ok', 'a scope far from its cap carries no near-full mark');
       await answer(page, 0, 200, { records: [record('old', 'Late answer')], enabled: true, can_edit: true, cap_bytes: 4096 });
       await answer(page, 1, 200, base()[`GET ${PROFILE}`]); await answer(page, 2, 200, base()[`GET ${SHARED}`]);
       await settle(page);

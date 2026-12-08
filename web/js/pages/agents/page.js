@@ -62,7 +62,10 @@ export class AgentsPanel {
     this.panelTitle = this.panel.querySelector('header h2');
     this.stopPanel = effect(() => {
       const open = !!this.store.profileId.value;
-      this.panel.classList.toggle('profile-open', open); this.panelTitle.textContent = open ? 'Agent profile' : 'Members'; this.profileClose.hidden = !open;
+      // The panel's title follows what it shows: an open profile, the phone's Agents tab, or the members list. On a phone a tab needs no
+      // close button of its own (the tab closes it), so the ✕ stays a desktop control (CSS hides it while the panel is the tab).
+      const phone = matchMedia('(max-width: 700px)').matches && this.store.mobileOpen.value;
+      this.panel.classList.toggle('profile-open', open); this.panelTitle.textContent = open ? 'Agent profile' : phone ? 'Agents' : 'Members'; this.profileClose.hidden = !open;
     });
     this.onKey = event => { if (event.key === 'Escape' && this.store.profileId.peek() && !document.querySelector('dialog[open]')) { event.preventDefault(); this.closeProfile(); } };
     document.addEventListener('keydown', this.onKey);
@@ -86,6 +89,7 @@ export class AgentsPanel {
     this.panel.classList.toggle('mobile-open', open);
     document.querySelector('.chat').classList.toggle('agents-open', open);
     document.querySelector('#agents-toggle').setAttribute('aria-expanded', String(open));
+    this.store.mobileOpen.value = open; // the title effect reads it: the tab is "Agents", not "Members"
   }
   setDesktopOpen(open, remember = !TABLET.matches) {
     document.querySelector('.chat').classList.toggle('agents-collapsed', !open);

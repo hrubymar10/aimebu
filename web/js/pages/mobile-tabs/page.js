@@ -7,7 +7,7 @@ import { MobileTabsStore } from './store.js';
 export function initMobileTabs() {
   const bar = document.querySelector('#mobile-tabs');
   if (!bar) return null;
-  const store = new MobileTabsStore({ app: document.querySelector('#app-view'), agentsPanel: document.querySelector('#agents-panel') });
+  const store = new MobileTabsStore({ app: document.querySelector('#app-view'), agentsPanel: document.querySelector('#agents-panel'), inboxView: document.querySelector('#inbox-view') });
   const page = mountPreactPage(bar, () => html`<${MobileTabs} store=${store} />`);
   return { store, destroy() { store.destroy(); page.destroy(); } };
 }

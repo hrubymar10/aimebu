@@ -74,6 +74,7 @@ async function main() {
     // Tabs, search, tone.
     await page.click('.emoji-tab[aria-label=Flags]');
     assert.equal(await page.$eval('.emoji-tab[aria-label=Flags]', node => node.getAttribute('aria-current')), 'true', 'a tab scrolls its category to the top');
+    assert.ok(await page.$eval('.emoji-tab[aria-label="Getting work done"] svg', node => !!node.querySelector('rect')), "the work tab reads as a briefcase, not a check (the beta.4 review's C23)");
     assert.ok((await page.$$eval('.emoji-picker .emoji-heading', list => list.map(node => node.textContent))).includes('Flags'), 'and its heading is drawn');
     await page.focus('.emoji-search'); await page.keyboard.type('rocket');
     await page.waitForFunction(() => document.querySelector('.emoji-picker .emoji-cell')?.getAttribute('aria-label') === 'rocket');
@@ -107,11 +108,22 @@ async function main() {
     await page.keyboard.press('End');
     const widths = await page.evaluate(() => { const cells = [...document.querySelectorAll('.emoji-picker .emoji-cell')]; const last = cells.at(-1).getBoundingClientRect(), first = cells[0].getBoundingClientRect(); return { first: Math.round(first.width), last: Math.round(last.width) }; });
     assert.equal(widths.last, widths.first, `a cell of a short last row is as wide as the others: ${JSON.stringify(widths)}`);
-    // A tone change with nothing found keeps the message instead of wiping it.
+    // The tone row shows only while the previewed emoji can take a tone (the beta.4 review's C22), labelled "Skin tone"; a tone chosen on a
+    // capable preview sticks, and a preview that cannot take a tone hides the row again.
     await page.focus('.emoji-search'); await page.keyboard.type('zzzzqqqq');
     await page.waitForSelector('.emoji-picker .emoji-empty');
-    await page.click('.emoji-tone:nth-child(2)');
-    assert.ok(await page.$('.emoji-picker .emoji-empty'), 'choosing a skin tone with no results keeps the message');
+    assert.equal(await page.$('.emoji-tones'), null, 'with nothing previewed the picker shows no tone row');
+    await page.$eval('.emoji-search', node => { node.value = ''; node.dispatchEvent(new Event('input', { bubbles: true })); });
+    await page.waitForSelector('.emoji-picker .emoji-cell');
+    await page.hover('.emoji-picker .emoji-cell[data-i="9"]'); // 👍, tone-capable
+    await page.waitForSelector('.emoji-tones');
+    assert.equal(await page.$eval('.emoji-tones-label', node => node.textContent), 'Skin tone', 'the tone row says what it is');
+    await page.evaluate(() => document.querySelectorAll('.emoji-tone')[1].click());
+    assert.equal(await page.evaluate(() => document.querySelectorAll('.emoji-tone')[1].getAttribute('aria-pressed')), 'true', 'the chosen tone is the pressed one');
+    await page.focus('.emoji-search'); await page.keyboard.type('rocket');
+    await page.waitForFunction(() => document.querySelector('.emoji-picker .emoji-cell')?.getAttribute('aria-label') === 'rocket');
+    await page.hover('.emoji-picker .emoji-cell');
+    assert.equal(await page.$('.emoji-tones'), null, 'a preview that cannot take a tone hides the row again');
     await page.$eval('.emoji-search', node => { node.value = ''; node.dispatchEvent(new Event('input', { bubbles: true })); });
     await page.waitForSelector('.emoji-picker .emoji-cell');
     // Across the phone breakpoint the cells get bigger: the rows are laid out again, so none overlaps the next.
@@ -122,6 +134,32 @@ async function main() {
     // The scrollbar takes its width from the grid, so the columns are counted without it: no cell is cut under it (a ninth column was half hidden on a phone).
     const cut = await page.evaluate(() => { const grid = document.querySelector('.emoji-grid'), edge = grid.getBoundingClientRect().left + grid.clientWidth; return Math.max(...[...document.querySelectorAll('.emoji-picker .emoji-cell')].map(cell => cell.getBoundingClientRect().right - edge)); });
     assert.ok(cut <= 8, `no emoji cell reaches under the scrollbar (${cut}px past the content edge, 6px of it is the grid's padding)`);
+    // The phone sheet (the beta.4 review's C21): a grab handle and a close button of its own, and a swipe down the handle closes it.
+    await page.setViewport({ width: 390, height: 844 });
+    await page.waitForFunction(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
+    assert.deepEqual(await page.evaluate(() => { const head = document.querySelector('.emoji-sheet-head'), grip = document.querySelector('.emoji-sheet-grip'), close = document.querySelector('.emoji-sheet-close'); return [getComputedStyle(head).display !== 'none', !!grip, close?.getAttribute('aria-label')]; }), [true, true, 'Close emoji picker'], 'the sheet carries a grab handle and a close button');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('.emoji-picker'));
+    await openPicker();
+    const grip = await page.$eval('.emoji-sheet-grip', node => { const box = node.getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) }; });
+    await page.mouse.move(grip.x, grip.y);
+    await page.mouse.down();
+    for (let step = 1; step <= 6; step++) await page.mouse.move(grip.x, grip.y + step * 40);
+    await page.mouse.up();
+    await page.waitForFunction(() => !document.querySelector('.emoji-picker'));
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'emoji-button', 'a swipe down the handle closes the sheet and refocuses the anchor');
+    // A short drag springs back instead of closing.
+    await openPicker();
+    const grip2 = await page.$eval('.emoji-sheet-grip', node => { const box = node.getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) }; });
+    await page.mouse.move(grip2.x, grip2.y);
+    await page.mouse.down();
+    await page.mouse.move(grip2.x, grip2.y + 40);
+    await page.mouse.up();
+    await page.waitForSelector('.emoji-picker');
+    assert.ok(await page.$('.emoji-picker'), 'a short drag leaves the sheet open');
+    await page.click('.emoji-sheet-close');
+    await page.waitForFunction(() => !document.querySelector('.emoji-picker'));
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'emoji-button', 'the close button closes it too');
     await page.setViewport({ width: 1280, height: 900 });
     await closePicker();
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'emoji-button', 'Escape closes it and the focus goes back to the button');

@@ -3,7 +3,7 @@ import { mountPreactPage } from '../mount-page.js';
 import { clearHost } from '../mount-host.js';
 import { TopbarStore } from './store.js';
 import { MoreItems } from './components.js';
-import { MOVE_KEYS, planTuck } from './model.js';
+import { MOVE_KEYS, PHONE_TUCK, planTuck } from './model.js';
 
 // "⋯" overflow menu for the top bar. At every width the bar keeps every control that fits and the adapter measures it, tucking System events,
 // Health, Memory and Sign out into the menu only as far as needed (a class on the real button, so CSS hides it), and shows the menu button only
@@ -11,7 +11,7 @@ import { MOVE_KEYS, planTuck } from './model.js';
 // watches those buttons and writes the toggle's aria and health mark and the menu's hidden. A menu with no bar around it has nothing to measure:
 // all its items are on offer.
 const owners = new WeakMap();
-const ITEMS = [['#system-events-toggle', 'System events'], ['#health-toggle', 'Health'], ['#knowledge-toggle', 'Memory'], ['#logout', 'Sign out']];
+const ITEMS = [['#system-events-toggle', 'System events'], ['#health-toggle', 'Health'], ['#knowledge-toggle', 'Memory'], ['#logout', 'Sign out'], ['#usages-toggle', 'Usages']];
 
 export class TopbarMenu {
   constructor({ toggle = document.querySelector('#more-toggle'), menu = document.querySelector('#more-menu'), sources = ITEMS.map(([selector, label]) => ({ target: document.querySelector(selector), label })), health = document.querySelector('#health-toggle'), bar = toggle.closest('.topbar') } = {}) {
@@ -108,7 +108,11 @@ export class TopbarMenu {
       .flatMap(element => getComputedStyle(element).display === 'contents' && element.children.length ? [...element.children] : [element])
       .filter(element => element !== this.toggle && !element.hidden && (element.classList.contains('topbar-tucked') || getComputedStyle(element).display !== 'none'))
       .map(element => ({ item: this.targets.indexOf(element), width: this.width(element) }));
-    const tucked = planTuck({ available: this.nav.clientWidth, gap: parseFloat(getComputedStyle(this.nav).columnGap) || 0, moreWidth: this.width(this.toggle), entries });
+    // A phone gives up its secondary controls before measuring (the beta.4 review's Q11): Health, Memory, Usages and Sign out live in the ⋯ menu.
+    // They are forced out whatever they measured last (the filter above has already dropped a control carrying the class), so the set is a union.
+    const phone = matchMedia('(max-width: 700px)').matches;
+    const forced = phone ? PHONE_TUCK.filter(index => this.targets[index] && !this.targets[index].hidden) : [];
+    const tucked = [...forced, ...planTuck({ available: this.nav.clientWidth, gap: parseFloat(getComputedStyle(this.nav).columnGap) || 0, moreWidth: this.width(this.toggle), entries, ...(phone ? { order: PHONE_TUCK } : {}) }).filter(index => !forced.includes(index))];
     const before = this.tucked;
     // The menu item that has focus, if any: its control may come back to the bar in this very layout, which hides the item and would drop the
     // focus on the body, even though the menu stays open for the controls that are still tucked.

@@ -121,8 +121,6 @@ export function groupItems(items) {
   return [...groups].map(([key, list]) => ({ key, items: list }));
 }
 
-export const groupTitle = (item, projects, rooms) => (item.kind === 'usage_alert' ? 'Usages' : `${projects.get(item.project_id)?.name || 'Project'} / ${rooms.get(item.room_id)?.title || 'Room'}`);
-
 // A card is drawn again, not updated in place, when what it shows changes under the same id.
 export function cardKey(item) {
   if (item.kind === 'usage_alert') return `${item.id}|${item.question}`;

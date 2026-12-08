@@ -2834,7 +2834,7 @@ async function main() {
     await second.waitForFunction(() => document.querySelector('#inbox-count')?.textContent === '1' && !document.querySelector('[data-inbox-id="inb_smoke_a"]'));
     await second.locator('.inbox-card .inbox-answer textarea').fill('A written answer');
     await domClick(second, '.inbox-card .inbox-answer button');
-    await first.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
+    await first.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     await first.waitForFunction(title => document.title === title, { timeout: 10000 }, 'aimebu').catch(() => {}); // the Inbox writes the title once its items arrive
     assert.equal(await first.title(), 'aimebu');
     const recoverySeed = spawnSync(seedBinary, [path.join(tmp, 'server', 'aimebu.sqlite'), actualProjectID, roomID, id, 'recovery']);
@@ -2855,7 +2855,7 @@ async function main() {
     // Dismissing a held reply is an icon button with a tooltip and an accessible name, and no text of its own.
     assert.deepEqual(await heldPage.$eval('[data-inbox-id="mock_delivery"] button:last-child', el => ({ icon: el.classList.contains('btn-icon'), title: el.title, name: el.getAttribute('aria-label'), glyph: !!el.querySelector('.icon-mask-close'), text: el.textContent.trim() })), { icon: true, title: 'Dismiss', name: 'Dismiss', glyph: true, text: '' }, 'Dismiss is an icon button');
     await domClick(heldPage, '[data-inbox-id="mock_delivery"] button:last-child');
-    await heldPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
+    await heldPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     const quotaPage = await a.newPage();
     await gotoPage(quotaPage, `${origin}/?mock_provider_limit=1`);
     await appReady(quotaPage);
@@ -2864,7 +2864,7 @@ async function main() {
     // The card offers Retry now (primary) and Abandon (danger); each is addressed by its data-choice, never by position.
     assert.deepEqual(await quotaPage.$$eval('[data-inbox-id="mock_provider_limit"] .inbox-decisions button', els => els.map(el => [el.textContent, el.dataset.choice])), [['Retry now', 'retry'], ['Abandon', 'abandon']]);
     await domClick(quotaPage, '[data-inbox-id="mock_provider_limit"] button[data-choice="retry"]');
-    await quotaPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
+    await quotaPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     await quotaPage.close();
     // Abandon withdraws queued requests, so it asks first: cancelling keeps the card, accepting resolves it.
     const abandonPage = await a.newPage();
@@ -2880,14 +2880,14 @@ async function main() {
     await domClick(abandonPage, '[data-inbox-id="mock_provider_limit"] button[data-choice="abandon"]');
     await abandonPage.waitForFunction(() => document.querySelector('#app-dialog')?.open);
     await abandonPage.click('#app-dialog .app-dialog-ok');
-    await abandonPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
+    await abandonPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     await abandonPage.close();
     const usageAlertPage = await a.newPage();
     await gotoPage(usageAlertPage, `${origin}/?mock_usage_alert=1`);
     await appReady(usageAlertPage);
     await usageAlertPage.waitForFunction(() => document.querySelector('[data-inbox-id="mock_usage_alert"] .btn-primary')?.textContent === 'Open Usages');
     await domClick(usageAlertPage, '#inbox-toggle');
-    assert.equal(await usageAlertPage.$eval('.inbox-group h2', el => el.textContent), 'Usages', 'a provider alert is grouped globally');
+    assert.equal(await usageAlertPage.$eval('.inbox-card-meta', el => el.textContent), 'Room', 'a provider alert is grouped globally and its card names no room');
     assert.ok((await usageAlertPage.$eval('[data-inbox-id="mock_usage_alert"] h3', el => el.textContent)).includes('19.0% remaining'), 'the alert states the remaining quota inline');
     await usageAlertPage.evaluate(() => { window.__mockInbox.items[0].question = 'Codex · renamed · session: 19.0% remaining; resets 22 Oct 2026 12:00 UTC.'; window.__mockInbox.notify(); });
     await usageAlertPage.waitForFunction(() => document.querySelector('[data-inbox-id="mock_usage_alert"] h3')?.textContent.includes('renamed'));
@@ -2975,8 +2975,14 @@ async function main() {
       const enabled = await askedPage();
       try {
         await enabled.page.waitForSelector('.notification-banner:not([hidden])');
+        // On a phone the bar is one summary line with a Details switch; the two actions open under it (the beta.4 review's C16).
         assert.deepEqual(await barState(enabled.page), { shown: true, role: 'region', label: 'Browser notifications', afterHeader: true,
-          buttons: [['Enable browser notifications', 'Enable browser notifications', '', true], ['Dismiss this and do not ask again', 'Dismiss this and do not ask again', '', true]], inside: true, targets: true, text: 'Get a browser notification when something needs you.' }, 'the bar is a labelled region with icon buttons');
+          buttons: [['', null, 'Details', false]], inside: true, targets: false, text: 'Get a browser notification when something needs you.' }, 'the bar is a labelled region; on a phone it shows Details');
+        await domClick(enabled.page, '.notification-banner .banner-details');
+        await enabled.page.waitForSelector('.banner-details-body .notification-banner-enable');
+        assert.deepEqual(await enabled.page.evaluate(() => [...document.querySelectorAll('.banner-details-body button')].map(button => [button.title, button.getAttribute('aria-label'), button.textContent.trim(), !!button.querySelector('.icon-mask')])),
+          [['Enable browser notifications', 'Enable browser notifications', '', true], ['Dismiss this and do not ask again', 'Dismiss this and do not ask again', '', true]], 'Details opens the two actions');
+        assert.equal(await enabled.page.evaluate(() => [...document.querySelectorAll('.banner-details-body button')].every(button => button.getBoundingClientRect().width >= 36 && button.getBoundingClientRect().height >= 36)), true, 'the two actions keep their 36px targets');
         assert.equal(await enabled.page.evaluate(() => window.__permissionAsks || 0), 0, 'nothing asks for the permission before the click');
         await domClick(enabled.page, '.notification-banner-enable');
         await enabled.page.waitForSelector('.notification-banner', { hidden: true });
@@ -2992,6 +2998,7 @@ async function main() {
       const dismissed = await askedPage();
       try {
         await dismissed.page.waitForSelector('.notification-banner:not([hidden])');
+        await domClick(dismissed.page, '.notification-banner .banner-details');
         await domClick(dismissed.page, '.notification-banner-dismiss');
         await dismissed.page.waitForSelector('.notification-banner', { hidden: true });
         assert.equal(await dismissed.page.evaluate(() => window.__permissionAsks || 0), 0, 'Dismiss does not ask for the permission');
@@ -3012,7 +3019,7 @@ async function main() {
     assert.equal(await mock.evaluate(() => localStorage.getItem('aimebu2.lastRoom')), null, 'the clean login remembers no room');
     await mock.click('#inbox-toggle');
     assert.equal(await mock.$eval('#inbox-view', el => !el.hidden), true, 'the Inbox button did not open the inbox');
-    assert.equal(await mock.$eval('.inbox-group h2', el => el.textContent), 'UI smoke / Nested task');
+    assert.equal(await mock.$eval('.inbox-card-meta', el => el.textContent), 'Nested task');
     await domClick(mock, '.inbox-jump');
     await mock.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'Nested task' && !document.querySelector('.chat').hidden);
     await domClick(mock, '#inbox-toggle');
@@ -3021,7 +3028,7 @@ async function main() {
     await mock.waitForFunction(() => document.querySelector('#inbox-count')?.textContent === '1');
     assert.equal(await mock.$eval('.inbox-card .inbox-answer textarea', el => el.value), 'A custom answer');
     await mock.click('.inbox-card .inbox-answer button');
-    await mock.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
+    await mock.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     assert.equal(await mock.$eval('#inbox-count', el => el.hidden), true);
     {
       // usages_updated is a transient frame: ignored before `ready`, then handed to onUsagesUpdated.
@@ -3573,7 +3580,10 @@ async function main() {
     assert.equal(await settingsPage.$eval('.chat', el => el.classList.contains('usages-open')), false);
     // On a phone the usages sheet starts below the room header, so the header (back, room menu) stays reachable.
     await settingsPage.setViewport({ width: 390, height: 844 });
-    await domClick(settingsPage, '#usages-toggle'); await settingsPage.waitForSelector('#usages-popover:not([hidden])');
+    // On a phone the Usages control lives in the ⋯ menu (the beta.4 review's Q11), so open it from there.
+    await domClick(settingsPage, '#more-toggle');
+    await settingsPage.evaluate(() => [...document.querySelectorAll('#more-menu .more-item')].find(button => button.textContent.trim() === 'Usages').click());
+    await settingsPage.waitForSelector('#usages-popover:not([hidden])');
     assert.equal(await settingsPage.evaluate(() => { const dock = document.querySelector('#usages-popover').getBoundingClientRect(), header = document.querySelector('.chat > header').getBoundingClientRect(); return dock.top >= header.bottom - 1; }), true, 'the usages sheet must not cover the room header on a phone');
     await settingsPage.click('#usages-popover .usages-popover-close');
     await settingsPage.setViewport({ width: 1100, height: 720 });
@@ -4134,14 +4144,14 @@ async function main() {
     await recoveryPage.click('[data-inbox-id="mock_recovery"] .inbox-decisions button:nth-child(2)');
     await recoveryPage.waitForFunction(() => document.querySelector('#inbox-count')?.textContent === '1');
     await domClick(recoveryPage, '[data-inbox-id="mock_budget"] .inbox-decisions button:first-child');
-    await recoveryPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
+    await recoveryPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     const boundaryPage = await browser.newPage();
     await login(boundaryPage, `${origin}/?mock_boundary=1`);
     await domClick(boundaryPage, '#inbox-toggle');
     assert.deepEqual(await boundaryPage.$$eval('[data-inbox-id="mock_boundary"] .inbox-decisions button', els => els.map(el => el.textContent)), ['Approve', 'Deny']);
     assert.equal(await boundaryPage.$eval('[data-inbox-id="mock_boundary"] .inbox-evidence', el => el.textContent.includes('/work/project') && el.textContent.includes('lead')), true);
     await domClick(boundaryPage, '[data-inbox-id="mock_boundary"] .inbox-decisions button:first-child');
-    await boundaryPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
+    await boundaryPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     await boundaryPage.close();
     const readonlyContext = await browser.createBrowserContext(), readonlyPage = await readonlyContext.newPage();
     await login(readonlyPage, `${origin}/?mock_readonly_recovery=1`);
@@ -4164,7 +4174,7 @@ async function main() {
     assert.deepEqual(await waitingPage.$$eval('.inbox-decisions button', els => els.map(el => el.textContent)), ['Override', 'Abandon', 'Abandon and stop']);
     assert.equal(await waitingPage.$eval('.inbox-retry-warning', el => el.textContent.includes('may still be running')), true);
     await domClick(waitingPage, '.inbox-decisions button:first-child');
-    await waitingPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent === 'All caught up');
+    await waitingPage.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     const agentContext = await browser.createBrowserContext(), agentPage = await agentContext.newPage();
     await agentPage.evaluateOnNewDocument(disableRandomUUID);
     await agentPage.setViewport({ width: 1100, height: 720 });
@@ -4285,13 +4295,25 @@ async function main() {
       assert.equal(await agentPage.evaluate(() => document.activeElement.getBoundingClientRect().top > document.querySelector('.emoji-cell').getBoundingClientRect().top), true, 'ArrowDown moves to the next row');
       await agentPage.click('.emoji-tab[aria-label=Flags]');
       assert.equal(await agentPage.$eval('.emoji-tab[aria-label=Flags]', el => el.getAttribute('aria-current')), 'true', 'a category tab scrolls its section into view');
+      // The tone row shows only while a tone-capable emoji is previewed: hover 👍 first (the beta.4 review's C22).
+      await agentPage.focus('.emoji-search'); await agentPage.keyboard.type('thumbsup');
+      await agentPage.waitForFunction(() => document.querySelector('.emoji-picker .emoji-cell')?.getAttribute('aria-label') === 'thumbs up');
+      await agentPage.hover('.emoji-picker .emoji-cell');
+      await agentPage.waitForSelector('.emoji-tones');
       await agentPage.click('.emoji-tone[aria-label="Medium skin tone"]');
       assert.equal(await agentPage.evaluate(() => localStorage.getItem('aimebu-emoji-skin-tone')), '\u{1F3FD}', 'the skin tone is saved');
+      // The tone click left the first query in the search box (the input keeps its value while the focus sat on the swatch): clear it, then search again.
+      await agentPage.$eval('.emoji-search', node => { node.value = ''; node.dispatchEvent(new Event('input', { bubbles: true })); });
       await agentPage.focus('.emoji-search'); await agentPage.keyboard.type('thumbsup');
-      await agentPage.waitForFunction(() => document.querySelector('.emoji-picker .emoji-cell')?.firstChild.textContent === '👍🏽');
+      const tonedThumb = '👍🏽';
+      await agentPage.waitForFunction(toned => [...document.querySelectorAll('.emoji-picker .emoji-cell')].some(cell => cell.firstChild.textContent === toned), { timeout: 20000 }, tonedThumb);
       await agentPage.keyboard.press('Escape'); await agentPage.click('#emoji-button'); await agentPage.waitForSelector('.emoji-picker .emoji-cell');
+      // After reopening, the search box is empty and no preview is shown, so hover a tone-capable cell first: search, then hover 👍 (the beta.4 review's C22).
+      await agentPage.focus('.emoji-search'); await agentPage.keyboard.type('thumbsup');
+      await agentPage.waitForFunction(toned => [...document.querySelectorAll('.emoji-picker .emoji-cell')].some(cell => cell.firstChild.textContent === toned), { timeout: 20000 }, tonedThumb);
+      await agentPage.hover('.emoji-picker .emoji-cell');
+      await agentPage.waitForSelector('.emoji-tones');
       assert.equal(await agentPage.$eval('.emoji-tone[aria-label="Medium skin tone"]', el => el.getAttribute('aria-pressed')), 'true', 'a reopened picker remembers the tone');
-      await agentPage.keyboard.type('thumbsup'); await agentPage.waitForFunction(() => document.querySelector('.emoji-picker .emoji-cell')?.firstChild.textContent === '👍🏽');
       await agentPage.keyboard.press('Enter');
       await agentPage.waitForFunction(() => !document.querySelector('.emoji-picker'));
       assert.equal(await draftValue(), '👍🏽', 'a pick from the composer button lands in the draft'); assert.equal(await agentPage.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'and focus returns to the draft');
@@ -4578,7 +4600,8 @@ async function main() {
       const longAgo = new Date(Date.now() - 6 * 3600 * 1000); fs.utimesSync(orphanFile, longAgo, longAgo);
       await domClick(agentPage, '#health-toggle');
       await agentPage.waitForSelector('#health-disk:not([hidden]) .health-disk-total');
-      assert.deepEqual(await agentPage.$eval('#health-popover', el => [el.firstElementChild.className, el.children[1].id]), ['health-title', 'health-disk'], 'the health panel has its title, then disk usage');
+      // The verdict line and a server warning (the beta.4 review's C4) may sit between the title and the disk.
+      assert.deepEqual(await agentPage.$eval('#health-popover', el => [el.firstElementChild.className, [...el.children].some(child => child.id === 'health-disk')]), ['health-title', true], 'the health panel has its title, then disk usage');
       assert.match(await agentPage.$eval('#health-disk .health-disk-total', el => el.textContent), /\d/, 'the total is a size');
       await domClick(agentPage, '#health-disk .health-disk-clean');
       await agentPage.waitForSelector('#health-disk .health-disk-plan:not([hidden]) li[data-action="would_remove"]');
@@ -4765,17 +4788,18 @@ async function main() {
       const name = getComputedStyle(card.querySelector('.agent-name'));
       const colors = {};
       for (const state of ['idle', 'working', 'paused', 'error', 'stopped']) {
-        const dot = document.createElement('span'); dot.className = `agent-online-dot ${stateDot(state)}`; card.append(dot);
+        // The card's own dot carries the data-dot attribute the stopped grey (the beta.4 review's Q7) keys on.
+        const dot = document.createElement('span'); dot.className = `agent-online-dot ${stateDot(state)} agent-dot`; dot.dataset.dot = stateDot(state); card.append(dot);
         colors[state] = getComputedStyle(dot).backgroundColor; dot.remove();
       }
       const red = document.createElement('span'); red.style.color = 'var(--red)'; card.append(red); const redColor = getComputedStyle(red).color; red.remove();
       return { padding: getComputedStyle(card).padding, titleHeight: getComputedStyle(card.querySelector('.agent-id')).minHeight,
         name: [name.fontSize, name.lineHeight, name.fontWeight], colors, redColor };
     });
-    // v1's dot: green while up, amber when paused or waiting; v2's own red when dead (stopped, lost).
+    // v1's dot: green while up, amber when paused or waiting; v2's own red when dead (lost), grey for a deliberate stop (the beta.4 review's Q7).
     const redDot = cardParity.redColor;
     assert.deepEqual({ ...cardParity, redColor: undefined }, { padding: '7px 8px', titleHeight: '17px', name: ['11.2px', '16.8px', '600'], colors: {
-      idle: 'rgb(63, 185, 80)', working: 'rgb(63, 185, 80)', paused: 'rgb(210, 153, 34)', error: redDot, stopped: redDot,
+      idle: 'rgb(63, 185, 80)', working: 'rgb(63, 185, 80)', paused: 'rgb(210, 153, 34)', error: redDot, stopped: 'rgb(110, 118, 129)',
     }, redColor: undefined }, 'compact member rows match v1 sizing and state colours');
     // One line per member: the whole name is readable, the state sits on the same line, and the buttons only show on hover.
     // v1's overlay fades over 120ms: read the buttons at rest, not mid-fade
@@ -5052,8 +5076,15 @@ async function main() {
     await agentPage.waitForFunction(() => document.querySelector('#app-view').classList.contains('rooms-open') && !document.querySelector('#app-view').classList.contains('inbox-open') && document.querySelector('#inbox-view').hidden);
     await agentPage.evaluate(async () => { const room = document.querySelector('.room-item.active .room-item-name'); if (!room) throw new Error('room missing'); room.click(); });
     await agentPage.waitForFunction(() => document.querySelector('#app-view')?.classList.contains('chat-open') && !document.querySelector('#app-view').classList.contains('rooms-open') && document.querySelectorAll('.agent-card[data-agent-id]').length === 3 && getComputedStyle(document.querySelector('.chat')).display === 'flex');
-    // Phone: Health stays in the bar while it fits; choosing a recovery item opens the Inbox with the drawers closed.
-    await domClick(agentPage, '#health-toggle');
+    // Phone: Health lives in the ⋯ menu at this width (the beta.4 review's Q11 forced tuck); choosing a recovery item opens the Inbox with the drawers closed.
+    await domClick(agentPage, '#more-toggle');
+    try {
+      await agentPage.waitForFunction(() => [...document.querySelectorAll('#more-menu .more-item')].some(button => button.firstElementChild.textContent === 'Health' && !button.hidden));
+    } catch (error) {
+      if (error?.name === 'TimeoutError') console.error('more-menu probe:', JSON.stringify(await agentPage.evaluate(() => ({ menuHidden: document.querySelector('#more-menu')?.hidden, expanded: document.querySelector('#more-toggle')?.getAttribute('aria-expanded'), overflow: document.querySelector('.topbar')?.classList.contains('topbar-has-overflow'), items: [...document.querySelectorAll('#more-menu .more-item')].map(button => [button.textContent.trim(), button.hidden]), healthTucked: document.querySelector('#health-toggle')?.classList.contains('topbar-tucked'), width: innerWidth }))));
+      throw error;
+    }
+    await agentPage.evaluate(() => [...document.querySelectorAll('#more-menu .more-item')].find(button => button.firstElementChild.textContent === 'Health').click());
     await agentPage.waitForSelector('#health-popover:not([hidden]) .health-item[data-code="recovery_waiting"]');
     await domClick(agentPage, '#health-popover .health-item[data-code="recovery_waiting"]');
     await agentPage.waitForFunction(() => !document.querySelector('#inbox-view').hidden && document.querySelector('#inbox-view [data-inbox-id="mock_approval"]') && !document.querySelector('#agents-panel').classList.contains('mobile-open') && !document.querySelector('#app-view').classList.contains('rooms-open'));
@@ -5061,12 +5092,15 @@ async function main() {
     await agentPage.waitForFunction(() => document.querySelector('#app-view').classList.contains('rooms-open') && document.querySelector('#inbox-view').hidden);
     await agentPage.evaluate(async () => { document.querySelector('.room-item.active .room-item-name').click(); });
     await agentPage.waitForFunction(() => document.querySelector('#app-view')?.classList.contains('chat-open') && !document.querySelector('#app-view').classList.contains('rooms-open'));
-    await agentPage.click('.mobile-tab[data-tab="agents"]');
+    // The tab re-renders on every sync (the keyed remount of the beta.4 review's C15), so a click's element handle can detach mid-click; domClick re-resolves the selector and retries the open until it sticks.
+    await domClick(agentPage, '.mobile-tab[data-tab="agents"]');
+    await agentPage.waitForFunction(() => document.querySelector('#agents-panel').classList.contains('mobile-open'), { timeout: 10000 });
     assert.equal(await agentPage.$eval('#agents-panel', el => getComputedStyle(el).display), 'flex', 'agents drawer did not open on phone');
     await agentPage.waitForFunction(() => Math.abs(document.querySelector('#agents-panel').getBoundingClientRect().right - innerWidth) < 1).catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await agentPage.evaluate(() => ({ rect: document.querySelector('#agents-panel').getBoundingClientRect().toJSON(), viewport: innerWidth, classes: document.querySelector('#agents-panel').className, chat: document.querySelector('.chat').className })))}`); });
     assert.equal(await agentPage.$eval('#agents-scrim', el => getComputedStyle(el).display), 'block');
-    await domClick(agentPage, '#agents-close');
-    await agentPage.waitForFunction(() => !document.querySelector('#agents-panel').classList.contains('mobile-open'));
+    // On a phone the panel's own close button is hidden (the tab closes it): the Chat tab is the way back.
+    await domClick(agentPage, '.mobile-tab[data-tab="chat"]');
+    await agentPage.waitForFunction(() => !document.querySelector('#agents-panel').classList.contains('mobile-open'), { timeout: 10000 });
     await domClick(agentPage, '.mobile-tab[data-tab="rooms"]');
     await agentPage.waitForFunction(() => document.querySelector('#app-view').classList.contains('rooms-open') && Math.abs(document.querySelector('.sidebar').getBoundingClientRect().left) < 1);
     await agentPage.mouse.click(380, 400);

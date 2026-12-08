@@ -2167,6 +2167,11 @@
   background: var(--accent);
 }
 
+/* A scope above 90% of its cap reads as a warning: amber fill, not the ordinary accent. */
+.memory-usage-bar[data-level="near"] span {
+  background: var(--orange);
+}
+
 .memory-list {
   display: flex;
   flex-direction: column;

@@ -3,7 +3,7 @@ import { moveHost } from '../mount-host.js';
 import { previewText } from '../../preview.js';
 import { formDialog } from '../../dialogs.js';
 import { roomSilenced, mutedNow } from '../../room-notify.js';
-import { countedActive, leafView, roomStatus, roomType, tracksStatus, treeOf } from './model.js';
+import { countedActive, leafView, roomStatus, roomType, tracksStatus, treeOf, unreadDisplay } from './model.js';
 import { loadPreviewAll } from './store.js';
 import { ProjectStatus } from './project-status.js';
 
@@ -135,7 +135,7 @@ function Row({ view, store, ctx, preview, onToggle }) {
     ${status ? html`<span class=${`room-state room-status room-status-${status.key}`} role="img" title=${status.title} aria-label=${`${status.label}: ${status.title}`}>${status.label}</span>` : room.lifecycle === 'closing' && html`<span class="room-state">Closing…</span>`}
     ${!hasProjectStatus && attentionBadge}
     ${view.mention && html`<span class="room-item-mention" role="img" title="You were mentioned" aria-label="You were mentioned"></span>`}
-    ${unread > 0 && html`<span class="room-item-unread" role="img" title=${`${unread} unread ${unread === 1 ? 'message' : 'messages'}`} aria-label=${`${unread} unread messages`}>${String(unread)}</span>`}
+    ${unread > 0 && html`<span class="room-item-unread" role="img" title=${`${unread} unread ${unread === 1 ? 'message' : 'messages'}`} aria-label=${`${unread} unread messages`}>${unreadDisplay(unread)}</span>`}
     </div>${hasProjectStatus && html`<div class="project-status-line"><${ProjectStatus} counts=${statusCounts} id=${`project-status-${room.id}`} projectName=${projectName} folded=${view.folded} onOpen=${target => { if (!statusCounts.needs && !statusCounts.waiting) { select(); return; } if (view.folded) store.toggleCollapsed(room.id); if (target) store.onSelect(store.rooms.get(target.id) || target); }} /><span class="project-badge-group">${healthBadge}${memberBadge}${attentionBadge}</span></div>`}${preview && html`<div class="room-item-preview">${previewText(room.last_message_body) || (room.user_message_count > 0 ? html`<span class="room-item-attachment" role="img" title="Attachment" aria-label="Attachment"><span class="icon-mask icon-mask-paperclip" aria-hidden="true"></span>Attachment</span>` : room.message_count > 0 ? 'Only system messages' : 'No messages yet')}</div>`}</div>
     ${room.lifecycle === 'closed' && !archivedProject && html`<${GlyphButton} name="reopen" label=${`Reopen ${room.title}`} className="row-btn reopen-room" disabled=${reopening} onClick=${reopen} />`}</div>`;
   return row;

@@ -117,7 +117,11 @@ async function main() {
     assert.equal(stopped.hints, 0, 'disabled reasons live in tooltips instead of loose paragraphs');
     assert.equal(stopped.actionRows, 1, 'profile actions stay in one row');
     assert.equal(paused.pause[1], 'Pause is unavailable: it is already paused');
-    assert.equal(await page.$eval('#agents-humans .human-card.is-you', node => getComputedStyle(node).boxShadow.includes('inset')), true, 'the owner card has a clear inset border');
+    // A stopped agent's dot is grey, not red (the beta.4 review's Q7); the phone shows the harness name beside its glyph.
+    assert.equal(await page.$eval('[data-agent-id=a2] .agent-dot', node => node.dataset.dot), 'stopped', 'the stopped card carries the grey dot, not the red one');
+    assert.notEqual(await page.$eval('[data-agent-id=a2] .agent-dot', node => getComputedStyle(node).backgroundColor), 'rgb(248, 81, 73)', 'the stopped dot is not the red');
+    assert.deepEqual(await page.$eval('[data-agent-id=a2] .agent-harness-label', node => [node.textContent, getComputedStyle(node).display]), ['codex', 'none'], 'the harness name hides at a desktop width');
+    assert.deepEqual(await page.$eval('#agents-humans .human-card.is-you', node => [getComputedStyle(node).boxShadow.includes('inset'), node.querySelector('.human-you')?.textContent]), [false, '(you)'], 'your own card says "(you)" instead of a ring that reads as focus (the beta.4 review Q8)');
     await page.evaluate(() => { document.documentElement.dataset.theme = 'high-contrast-light'; });
     assert.equal(await page.$eval('[data-agent-id=a2] .agent-act-pause', node => getComputedStyle(node).borderStyle), 'dashed', 'disabled agent actions remain distinct in high contrast');
     await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
@@ -421,7 +425,9 @@ async function main() {
     assert.equal(await page.evaluate(() => document.querySelector('#agents-panel').classList.contains('profile-open')), true);
     await page.$eval('#agents-toggle', node => node.click()); // opens the drawer
     await settle(page);
-    assert.deepEqual(await page.evaluate(() => [document.querySelector('#agents-panel').classList.contains('mobile-open'), document.querySelector('#agents-panel').classList.contains('profile-open'), document.querySelector('#agents-panel header h2').textContent]), [true, false, 'Members'], 'the Agents tab shows the members, not a profile left open');
+    assert.deepEqual(await page.evaluate(() => [document.querySelector('#agents-panel').classList.contains('mobile-open'), document.querySelector('#agents-panel').classList.contains('profile-open'), document.querySelector('#agents-panel header h2').textContent, getComputedStyle(document.querySelector('#agents-close')).display]), [true, false, 'Agents', 'none'], 'the Agents tab shows the members, titled like the tab, with no close button of its own');
+    // On a phone the harness name shows beside its glyph (the beta.4 review's Q7).
+    assert.deepEqual(await page.$eval('[data-agent-id=a1] .agent-harness-label', node => [node.textContent, getComputedStyle(node).display]), ['codex', 'block'], 'the harness name is small text on a phone (a flex item blockifies inline)');
     // A tap on a member in the drawer opens its profile, which has the back arrow, and the drawer stays open.
     await page.$eval('[data-agent-id=a2] .agent-expand', node => node.click()); await settle(page);
     assert.deepEqual(await page.evaluate(() => [document.querySelector('#agents-panel').classList.contains('mobile-open'), document.querySelector('#agents-panel').classList.contains('profile-open'), getComputedStyle(document.querySelector('#agent-profile-close')).display !== 'none']), [true, true, true]);
@@ -1166,8 +1172,8 @@ async function main() {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
       const want = await colours();
       const states = Object.fromEntries(await Promise.all(['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8'].map(async id => [id, await read(id)])));
-      assert.deepEqual(['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8'].map(id => states[id].kind), ['warm', 'cold', 'working', 'unknown', 'offline', 'unknown', 'na', 'cold'], `${theme}: what each card's dot says`);
-      assert.deepEqual(['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8'].map(id => states[id].background), [want.green, want.green, want.green, want.orange, want.red, want.orange, want.muted, want.green], `${theme}: online, unknown, offline and warm n/a colours follow the theme`);
+      assert.deepEqual(['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8'].map(id => states[id].kind), ['warm', 'cold', 'working', 'unknown', 'stopped', 'unknown', 'na', 'cold'], `${theme}: what each card's dot says`);
+      assert.deepEqual(['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8'].map(id => states[id].background), [want.green, want.green, want.green, want.orange, want.muted, want.orange, want.muted, want.green], `${theme}: online, unknown, offline, stopped and warm n/a colours follow the theme (a stopped agent is grey, the beta.4 review Q7)`);
       assert.deepEqual(['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8'].map(id => states[id].ring), [true, false, false, false, false, false, false, false], `${theme}: only a warm dot has the ring`);
       assert.equal(states.f1.animation, 'presence-pulse', `${theme}: and it pulses`);
       assert.deepEqual(['f2', 'f3', 'f4', 'f5'].map(id => states[id].animation), Array(4).fill('none'), `${theme}: nothing else moves`);
@@ -1183,7 +1189,7 @@ async function main() {
     assert.equal(await page.$eval('[data-agent-id=f7] .agent-activity', node => node.textContent), '', 'secondary process detail does not compete with the primary status');
     assert.match((await read('f3')).tooltip, /^Online \u00b7 working/);
     assert.match((await read('f4')).tooltip, /^State unknown/, 'an unknown warm state says so');
-    assert.match((await read('f5')).tooltip, /^Offline/);
+    assert.match((await read('f5')).tooltip, /^Stopped/, 'a stopped agent says so, not Offline (the beta.4 review Q7)');
     assert.equal((await read('f6')).tooltip, 'Paused; no new work is accepted.', 'a paused agent is orange and says it is paused');
     // Reduced motion: the ring stays, nothing moves.
     await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);

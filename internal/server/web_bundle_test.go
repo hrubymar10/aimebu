@@ -413,13 +413,16 @@ func TestAcceptsGzip(t *testing.T) {
 // all-scripts ceiling goes to 1,218,000.
 const entryCeiling = 611_500
 
-const allScriptsCeiling = 1_218_000
+const allScriptsCeiling = 1_219_000
 // The settings search result's truncation-aware tooltip adds 30 bytes to the
 // all-scripts measure (history).
 // Standing approval controls use a lazy chat action chunk (1,193,571 total
 // script bytes with a 602,423-byte entry on its own parent; history).
 // The settings page's full-backup controls add their own bytes to the stack
 // measure (history; the final stack commit re-measures both ceilings).
+// The beta.4 shell/chat/panels UX fixes measure 607,128 entry bytes and 1,218,409
+// across scripts on their own parent (history; the final stack commit
+// re-measures both ceilings).
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

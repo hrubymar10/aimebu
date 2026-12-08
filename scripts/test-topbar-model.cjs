@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'topbar', 'model.js'), 'utf8');
 const context = vm.createContext({});
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { nextIndex, MOVE_KEYS, visibleIndexes, TUCK_ORDER, planTuck };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { nextIndex, MOVE_KEYS, visibleIndexes, TUCK_ORDER, PHONE_TUCK, planTuck };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -24,7 +24,8 @@ assert.deepEqual(plain(m.visibleIndexes([{ hidden: false }, { hidden: true }, { 
 assert.deepEqual(plain(m.visibleIndexes([])), []);
 
 // planTuck: what the phone bar gives up, in order, so that the rest fits
-assert.deepEqual(plain(m.TUCK_ORDER), [3, 0, 2, 1], 'Sign out, System events, Memory, then Health');
+assert.deepEqual(plain(m.TUCK_ORDER), [3, 0, 2, 1, 4], 'Sign out, System events, Memory, Health, then Usages');
+assert.deepEqual(plain(m.PHONE_TUCK), [1, 2, 4, 3], 'a phone gives up Health, Memory, Usages and Sign out (the beta.4 review Q11)');
 const bar = widths => widths.map((width, at) => ({ item: at - 1, width })); // the first control (Rooms) is never tucked; then System events, Health, Memory, Sign out
 const plan = (available, entries) => plain(m.planTuck({ available, gap: 2, moreWidth: 40, entries }));
 const five = bar([40, 40, 40, 40, 40]);

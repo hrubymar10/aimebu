@@ -60,6 +60,9 @@ type InboxEntry struct {
 	// many rooms (see recoveryWithdrawCounts). They are counted when the item is read; the Abandon withdraws what is queued when it commits.
 	WithdrawNotes int `json:"withdraw_notes,omitempty"`
 	WithdrawRooms int `json:"withdraw_rooms,omitempty"`
+	// RequesterName is who asked, named for a person: an agent's slug or a user's login; empty when the server itself raised the item (an
+	// approval of a system kind, a usage alert the checker added without a row).
+	RequesterName string `json:"requester_name,omitempty"`
 }
 
 type inboxAsk struct {
@@ -151,7 +154,9 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
 			NULLIF((SELECT json_extract(r.result_json,'$.error') FROM turn child JOIN receipt r ON r.turn_id=child.id
 				WHERE child.parent_turn_id=i.turn_id AND child.mode='correction' ORDER BY r.answer_rev DESC LIMIT 1),''),
 			'') ELSE '' END,i.kind,
-		COALESCE(i.options_json,''),COALESCE(msg.body,''),i.state,i.rev,i.created_at,
+		COALESCE(i.options_json,''),COALESCE(msg.body,''),
+		CASE i.requester_kind WHEN 'agent' THEN COALESCE((SELECT a.slug FROM agent a WHERE a.id=i.requester_id),'') WHEN 'user' THEN COALESCE((SELECT u.login FROM user u WHERE u.id=i.requester_id),'') ELSE '' END,
+		i.state,i.rev,i.created_at,
 		COALESCE(member.role,''),CASE WHEN r.project_id=`+agentDMProjectSQL+` THEN 'agent_chat' ELSE r.kind END,
 		EXISTS(SELECT 1 FROM boundary_pending b WHERE b.inbox_id=i.id),
 		COALESCE((SELECT b.machine_id FROM boundary_pending b WHERE b.inbox_id=i.id),''),
@@ -175,7 +180,7 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
 		var item InboxEntry
 		var options, fallback, report, memberRole, roomKind string
 		if err := rows.Scan(&item.ID, &item.ProjectID, &item.RoomID, &item.RoomLifecycle, &item.MessageID, &item.AgentID, &item.TurnID,
-			&item.TurnExec, &item.TurnOutcome, &item.Evidence, &item.ResultText, &item.DefiniteFailure, &item.StartFailure, &report, &item.HeldReason, &item.DeliveryError, &item.Kind, &options, &fallback, &item.State, &item.Rev, &item.CreatedAt, &memberRole, &roomKind,
+			&item.TurnExec, &item.TurnOutcome, &item.Evidence, &item.ResultText, &item.DefiniteFailure, &item.StartFailure, &report, &item.HeldReason, &item.DeliveryError, &item.Kind, &options, &fallback, &item.RequesterName, &item.State, &item.Rev, &item.CreatedAt, &memberRole, &roomKind,
 			&item.BoundaryPending, &item.BoundaryMachine, &item.BoundaryPath, &item.BoundaryRequester, &item.NoteID, &item.Seen, &item.InboxHidden); err != nil {
 			return nil, err
 		}

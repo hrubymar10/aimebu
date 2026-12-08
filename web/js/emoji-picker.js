@@ -3,6 +3,7 @@ import { emojiPickerAnchor } from './emoji-picker-lazy.js';
 import { CATEGORIES, SKIN_TONES, WORK_EMOJI, entryOf, loadEmoji, matchedAlias, saveTone, savedTone, searchEmoji, withTone } from './emoji-data.js';
 import { activeBlock, columnsFor, layoutRows, neighbour, placement, rowAt, rowOfCell, visibleRange } from './emoji-grid-model.js';
 import { useAlive } from './hooks/use-alive.js';
+import { IconButton } from './components/icon-button.js';
 import { Fragment, createPortal, html, render, useLayoutEffect, useMemo, useRef, useState } from './ui.js';
 // The Slack-style emoji picker: category tabs, a search box that is focused on open, a grid, a footer that previews the
 // hovered emoji and a skin-tone selector. It is anchored to the control that opened it (a bottom sheet on a phone), and `onPick(glyph, entry)` runs after
@@ -29,10 +30,10 @@ function groupsOf(db) {
 }
 
 // The tabs of the two sections before the categories carry an SVG icon (the categories' are emoji): a clock for the person's own most used, a
-// check mark for the fixed set of work emoji.
+// briefcase for the fixed set of work emoji (a check mark read as "done", the beta.4 review's C23).
 const SECTION_TABS = [
   { key: 'frequent', label: 'Frequently used', paths: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M12 7v5l3 2' }]] },
-  { key: 'work', label: 'Getting work done', paths: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M8 12.5l3 3 5-6' }]] },
+  { key: 'work', label: 'Getting work done', paths: [['rect', { x: 3.5, y: 7.5, width: 17, height: 12, rx: 2 }], ['path', { d: 'M9 7.5V6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1.5' }], ['path', { d: 'M3.5 12.5h17' }]] },
 ];
 const SectionIcon = ({ paths }) => html`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   ${paths.map(([tag, attrs]) => html`<${tag} ...${attrs} />`)}</svg>`;
@@ -85,6 +86,10 @@ function EmojiPicker({ anchor, onPick, close, target }) {
   const [db, setDb] = useState(null), [frequent, setFrequent] = useState([]), [failed, setFailed] = useState(false);
   const [text, setText] = useState(''), [tone, setTone] = useState(savedTone);
   const [scrollTop, setScrollTop] = useState(0), [pinned, setPinned] = useState(-1), [focused, setFocused] = useState(0), [hovered, setHovered] = useState(null);
+  // The phone sheet's swipe-down (the beta.4 review's C21): the offset while the grip is dragged, 0 at rest. The moves are coalesced to a
+  // frame, the same way the grid's scroll redraws are.
+  const [drag, setDrag] = useState(0);
+  const dragStart = useRef(null), dragValue = useRef(0), dragFrame = useRef(0);
   const [tick, setTick] = useState(0), [place, setPlace] = useState(null);
   const query = text.trim();
 
@@ -128,7 +133,7 @@ function EmojiPicker({ anchor, onPick, close, target }) {
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', escape);
     window.addEventListener('resize', resize);
-    return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape); window.removeEventListener('resize', resize); cancelAnimationFrame(frame.current); };
+    return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape); window.removeEventListener('resize', resize); cancelAnimationFrame(frame.current); cancelAnimationFrame(dragFrame.current); };
   }, []);
   // The person's most used emoji come from the server; without them (an error, a server without the list) the picker simply has no such section.
   useLayoutEffect(() => {
@@ -180,6 +185,23 @@ function EmojiPicker({ anchor, onPick, close, target }) {
   };
   const pick = entry => { if (!entry) return; const glyph = withTone(entry, tone); close(true); onPick?.(glyph, entry); };
   const chooseTone = key => { setTone(key); saveTone(key); };
+  // The sheet head's swipe-down: the sheet follows the pointer below its rest, and a drag past a quarter of the sheet closes it; anything
+  // shorter springs back. A swipe up, or a drag that never moved, is nothing.
+  const gripDown = event => { dragStart.current = event.clientY; event.currentTarget.setPointerCapture?.(event.pointerId); };
+  const gripMove = event => {
+    if (dragStart.current === null) return;
+    dragValue.current = Math.max(0, event.clientY - dragStart.current);
+    if (!dragFrame.current) dragFrame.current = requestAnimationFrame(() => { dragFrame.current = 0; setDrag(dragValue.current); });
+  };
+  const gripUp = () => {
+    if (dragStart.current === null) return;
+    dragStart.current = null;
+    cancelAnimationFrame(dragFrame.current); dragFrame.current = 0;
+    const dragged = dragValue.current; dragValue.current = 0;
+    const height = rootRef.current?.offsetHeight || 400;
+    if (dragged > height / 4) { setDrag(0); close(); return; }
+    setDrag(0);
+  };
   const keydown = event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return; }
     if (event.key === 'Tab') {
@@ -214,11 +236,15 @@ function EmojiPicker({ anchor, onPick, close, target }) {
   const alias = preview ? (query ? matchedAlias(preview, query) : preview.aliases[0]) : '';
   const active = activeBlock(laid.blocks, scrollTop, query);
   const status = failed || !db || empty ? message : query ? `${entries.length} emoji found` : '';
-  const style = { '--cols': String(sizes.cols), ...(place ? { top: `${place.top}px`, left: `${place.left}px` } : {}) };
+  const style = { '--cols': String(sizes.cols), ...(place ? { top: `${place.top}px`, left: `${place.left}px` } : {}), ...(drag ? { transform: `translateY(${drag}px)` } : { transition: 'transform .18s ease' }) };
 
   return createPortal(html`<${Fragment}>
     <div class="emoji-picker-scrim" ref=${scrimRef} onClick=${() => close()}></div>
     <div class="emoji-picker" role="dialog" aria-label="Emoji picker" ref=${rootRef} style=${style} onKeyDown=${keydown}>
+      <div class="emoji-sheet-head">
+        <span class="emoji-sheet-grip" aria-hidden="true" onPointerDown=${gripDown} onPointerMove=${gripMove} onPointerUp=${gripUp} onPointerCancel=${gripUp}></span>
+        <${IconButton} name="close" label="Close emoji picker" className="emoji-sheet-close" onClick=${() => close()} />
+      </div>
       <input class="emoji-search" type="search" placeholder="Search emoji" aria-label="Search emoji" autocomplete="off" spellcheck=${false} ref=${searchRef}
         value=${text} onInput=${event => reset(event.currentTarget.value)} />
       <div class="emoji-tabs" role="group" aria-label="Emoji categories">
@@ -235,9 +261,8 @@ function EmojiPicker({ anchor, onPick, close, target }) {
       <div class="emoji-footer">
         <div class="emoji-preview"><span class="emoji-preview-glyph" aria-hidden="true">${preview ? withTone(preview, tone) : ''}</span>
           <span class="emoji-preview-text"><strong class=${`emoji-preview-name${preview ? '' : ' emoji-preview-idle'}`}>${preview ? preview.name : 'Pick an emoji'}</strong><span class="emoji-preview-code">${alias ? `:${alias}:` : ''}</span></span></div>
-        <div class="emoji-tones" role="group" aria-label="Skin tone">
-          ${SKIN_TONES.map(item => html`<button class="row-btn emoji-tone" type="button" title=${`${item.label} skin tone`} aria-label=${`${item.label} skin tone`} aria-pressed=${String(item.key === tone)} key=${item.key} onClick=${() => chooseTone(item.key)}>${item.swatch}</button>`)}
-        </div>
+        ${preview?.skin_tones && html`<div class="emoji-tones" role="group" aria-label="Skin tone"><span class="emoji-tones-label">Skin tone</span>
+          ${SKIN_TONES.map(item => html`<button class="row-btn emoji-tone" type="button" title=${`${item.label} skin tone`} aria-label=${`${item.label} skin tone`} aria-pressed=${String(item.key === tone)} key=${item.key} onClick=${() => chooseTone(item.key)}>${item.swatch}</button>`)}</div>`}
       </div>
     </div>
   </${Fragment}>`, target);

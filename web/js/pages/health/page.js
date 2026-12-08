@@ -11,13 +11,13 @@ const LIMIT_POLL_MS = 30000;
 // The adapter is the one writer of everything outside the popover: the count, the toggle's title, label, has-issues and aria-expanded,
 // and the popover's hidden. onItem(row, flag) answers true when a flag opened its Inbox item; otherwise the agent's room opens.
 export class Health {
-  constructor(sidebar, agents, onRoom, onItem, disk = null) {
+  constructor(sidebar, agents, onRoom, onItem, disk = null, binaryState = null) {
     this.disk = disk; this.sidebar = sidebar; this.agents = agents; this.onRoom = onRoom; this.onItem = onItem;
     this.toggle = document.querySelector('#health-toggle');
     this.count = document.querySelector('#health-count');
     this.popover = document.querySelector('#health-popover');
     this.limitGuard = new HttpLimitGuardSource();
-    this.store = new HealthStore({ sidebar, agents, limitGuard: this.limitGuard });
+    this.store = new HealthStore({ sidebar, agents, limitGuard: this.limitGuard, binaryState });
     this.toggle.setAttribute('aria-haspopup', 'dialog'); this.toggle.setAttribute('aria-expanded', 'false');
     this.popover.setAttribute('role', 'dialog'); this.popover.setAttribute('aria-label', 'Health');
     this.page = mountPreactPage(this.popover, () => html`<${HealthPopover} store=${this.store} disk=${this.disk} onEntry=${(row, flag) => this.open(row, flag)} />`);

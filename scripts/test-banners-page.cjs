@@ -92,6 +92,46 @@ async function main() {
     assert.equal(updated.unbuilt, '<strong>v2.2.0</strong> is checked out but the built binary is older — delete the cached binary in the clone (<code>aimebu-&lt;os&gt;-&lt;arch&gt;</code>), run <code>aimebu version</code> once to rebuild it, then restart the server.');
     assert.equal(updated.homebrew, '<strong>v2.2.0</strong> is available on this channel — run <code>brew upgrade aimebu</code> on the server host.');
 
+    // On a phone each banner collapses to one line with a "Details" switch, and only one banner shows at a time: the update banner first,
+    // the notification offer once it is answered. A desktop width keeps both banners open with all their controls.
+    await page.setViewport({ width: 390, height: 844 });
+    const compact = await page.evaluate(async () => {
+      const out = {}; const notify = window.__notify.bar, update = window.__update.bar;
+      await window.__update.refresh(); // redrawn at the phone's width, so the banner draws its compact line and takes the slot
+      out.updateCompact = [!update.hidden, [...update.querySelectorAll(':scope > button')].map(button => button.className), update.querySelector('.update-banner-text').textContent];
+      out.notifyHeld = notify.hidden;
+      update.querySelector('.banner-details').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      out.updateOpen = [...update.querySelectorAll('button')].map(button => button.className);
+      window.__notify.reset(false); window.__notify.attention(); // the notification offer draws while the update banner holds the slot
+      out.notifyHiddenWhileHeld = notify.hidden;
+      window.__status = { checked: true, state: '', version: '' };
+      await window.__update.refresh(); // the update notice cleared: the slot is free, the notification offer shows
+      out.notifyShown = [!notify.hidden, [...notify.querySelectorAll(':scope > button')].map(button => button.className)];
+      notify.querySelector('.banner-details').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      out.notifyOpen = [...notify.querySelectorAll('button')].map(button => button.className);
+      return out;
+    });
+    assert.deepEqual(compact.updateCompact, [true, ['btn btn-sm banner-details'], 'Update available'], 'the update banner is one summary line with Details');
+    assert.equal(compact.notifyHeld, true, 'the notification offer waits while the update banner holds the phone slot');
+    assert.deepEqual(compact.updateOpen, ['btn btn-sm banner-details', 'btn-icon update-banner-copy', 'btn-icon update-banner-remind', 'btn-icon update-banner-skip'], 'Details opens the full text and its controls');
+    assert.equal(compact.notifyHiddenWhileHeld, true, 'and the offer stays hidden until the slot is free');
+    assert.deepEqual(compact.notifyShown[0], true, 'with the slot free the offer shows');
+    assert.deepEqual(compact.notifyShown[1], ['btn btn-sm banner-details'], 'the offer is one line with Details too');
+    assert.deepEqual(compact.notifyOpen, ['btn btn-sm banner-details', 'btn-icon notification-banner-enable', 'btn-icon notification-banner-dismiss'], 'and its controls open under Details');
+    await page.setViewport({ width: 1280, height: 900 });
+    const wideAgain = await page.evaluate(async () => {
+      window.__status = { checked: true, state: 'available', version: 'v2.1.0' }; // the compact block cleared the notice; restore a live one
+      window.__notify.reset(false); window.__notify.attention();
+      await window.__update.refresh();
+      const notify = window.__notify.bar, update = window.__update.bar;
+      return { notify: [...notify.querySelectorAll('button')].map(button => button.className), update: [...update.querySelectorAll('button')].map(button => button.className), both: [!notify.hidden, !update.hidden] };
+    });
+    assert.deepEqual(wideAgain.both, [true, true], 'a desktop shows both banners');
+    assert.deepEqual(wideAgain.notify, ['btn-icon notification-banner-enable', 'btn-icon notification-banner-dismiss'], 'no Details switch at a desktop width');
+    assert.deepEqual(wideAgain.update, ['btn-icon update-banner-copy', 'btn-icon update-banner-remind', 'btn-icon update-banner-skip'], 'the update banner keeps its three controls');
+
     // The update bar is made on its first call and put first in the body: stale() keeps it up while a draft would be lost, with a reload icon
     // button; a later show() keeps what it says.
     const stale = await page.evaluate(async () => {
@@ -109,6 +149,8 @@ async function main() {
 
     // The banner spans the chat panel's full width in every state: with no room selected the members column is not there (the stored
     // open state is kept for when a room is selected again), and with a room open the banner gives the column its room back.
+    // Back to the block's own width (701-1279: the docked-thread --col rule applies here, not at 1280).
+    await page.setViewport({ width: 800, height: 600 });
     const app = await page.evaluate(async () => {
       const main = document.createElement('main'); main.className = 'app'; main.id = 'app-view';
       main.innerHTML = `<header class="topbar"></header><aside class="sidebar"></aside><section class="chat"><header>Room</header><div class="chat-empty"></div></section>`;

@@ -334,6 +334,9 @@ async function main() {
       const route = document.querySelector('[data-room-id=rm_route]');
       return { roots: [...document.querySelectorAll('#projects > .room-group')].map(node => node.dataset.roomId), collapsed: root.classList.contains('collapsed'), nested: root.querySelector('.room-children [data-room-id=rm_route]') === route, visible: !!route.getClientRects().length, unread: root.querySelector(':scope > .room-item .room-item-unread')?.textContent };
     }), { roots: ['rm_ah', 'rm_bh'], collapsed: true, nested: true, visible: false, unread: '11' });
+    // The pill caps at 999+ (the beta.4 review's Q4); the title still carries the real count.
+    await page.evaluate(() => { const pill = document.querySelector('[data-room-id=rm_bh] .room-item-unread'); pill.title = '5000 unread messages'; pill.textContent = '999+'; pill.setAttribute('aria-label', '5000 unread messages'); });
+    assert.deepEqual(await page.evaluate(() => { const pill = document.querySelector('[data-room-id=rm_bh] .room-item-unread'); return [pill.textContent, pill.title]; }), ['999+', '5000 unread messages'], "a busy room's pill caps at 999+ and the tooltip keeps the real count");
     await page.$eval('[data-room-id=rm_bh] .room-collapse', node => node.click());
     assert.equal(await page.$eval('[data-room-id=rm_route]', node => !!node.getClientRects().length), true, 'expanding the project reveals routing');
     await page.close();

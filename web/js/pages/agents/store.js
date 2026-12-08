@@ -20,6 +20,8 @@ export class AgentsStore {
     this.now = signal(Date.now());
     this.roomInfo = signal({ kind: '', lifecycle: 'open' });
     this.available = signal(source.available !== false);
+    // Whether the members panel is open as the phone's Agents tab: the panel's title follows it (a tab is not "Members").
+    this.mobileOpen = signal(false);
     this.remoteEnabled = signal(true); // whether the server force-enables remote machines; the card warns about an agent on a disabled one
     this.room = null; this.cardsRoomID = null; this.generation = 0; this.profileLoadedAt = 0; this.outputToken = 0; this.listTicket = 0; this.humansTicket = 0; this.profileTicket = 0; this.remoteFor = '';
     this.alive = true;

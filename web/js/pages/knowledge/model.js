@@ -37,6 +37,8 @@ export const VIEW_LABELS = { project: 'Project facts', user_profile: 'User profi
 export const VIEW_OPTIONS = [['all', 'All visible memory'], ['project', 'Project facts'], ['user_profile', 'User profile'], ['agent_shared_notes', 'Shared notes']];
 export const usageCount = row => `${row.used}/${row.cap} · ${row.count} ${row.count === 1 ? 'record' : 'records'}`;
 export const usageShare = row => `${row.cap ? Math.min(100, Math.round(row.used / row.cap * 100)) : 0}%`;
+// A scope near its cap reads as a warning, not as ordinary fill: the bar turns amber above 90%.
+export const usageLevel = row => (row.cap && row.used / row.cap > 0.9 ? 'near' : 'ok');
 
 // The notice v1 shows when memory is off, for the project in view.
 export const offNotice = projectName => `Memory is off for ${projectName}: agents do not get its project facts, and saved records stay available.`;

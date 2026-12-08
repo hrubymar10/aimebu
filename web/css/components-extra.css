@@ -140,6 +140,11 @@ label > :is(.settings-text-input, .settings-select) { display: block; margin-top
 .topbar-left .brand-toggle:disabled { opacity: 1; background: transparent; border-color: transparent; color: inherit; cursor: default; }
 .app > .topbar nav .btn-icon { position: relative; display: inline-grid; place-items: center; flex: 0 0 30px; width: 30px; min-width: 30px; height: 30px; min-height: 30px; padding: 0; border: 1px solid var(--border); background: transparent; }
 .app > .topbar nav .btn-icon:hover:not(:disabled), .app > .topbar nav .btn-icon:focus-visible { border-color: var(--text-primary); background: var(--bg-tertiary); color: var(--text-primary); }
+/* A top-bar toggle whose panel is open reads as pressed: the accent edge and tint. The state is the attribute the adapters already keep
+   (aria-pressed on the Inbox, aria-expanded on the Health, bell, ⋯ and rooms toggles); Settings and Memory own no attribute, so their
+   open dialogs carry the state (:has, the same mechanism the chat column uses). */
+.app > .topbar nav .btn-icon:is([aria-pressed="true"], [aria-expanded="true"]),
+body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[open]) #knowledge-toggle { border-color: var(--accent); background: var(--accent-dim); color: var(--accent); }
 .topbar nav .icon-mask { width: 17px; height: 17px; }
 .topbar nav .badge { position: absolute; top: 0; right: 0; min-width: 15px; height: 15px; margin: 0; padding: 0 3px; border-radius: var(--radius-lg); font-size: 9px; line-height: 15px; text-align: center; pointer-events: none; }
 .topbar nav .badge[hidden] { display: none; }
@@ -358,6 +363,9 @@ label > :is(.settings-text-input, .settings-select) { display: block; margin-top
 .agent-state-paused, .agent-state-attention { color: var(--orange); border-color: rgba(210, 153, 34, 0.42); background: rgba(210, 153, 34, 0.12); }
 [data-theme="high-contrast-dark"] .agent-state-badge { background: var(--bg-primary); border-color: currentColor; }
 .agent-online-dot.dead { background: var(--red); }
+/* A phone card shows the harness name in small text beside its glyph (the beta.4 review's Q7: the glyphs read as noise on a phone); elsewhere it is the tooltip's job. */
+.agent-harness-label { display: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: var(--font-xs); }
+@media (max-width: 700px) { .agent-harness-label { display: inline; } }
 /* v1 centres the hover buttons on the card; a collapsed card can have a second line (health, switch status, recovery), so the row is their box. An open card keeps the
    card as its box (the buttons sit at its top). */
 .agent-card:not(.expanded) .agent-id { position: relative; }
@@ -860,6 +868,8 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 .agent-dot[data-dot="na"] { background: var(--text-muted); }
 .agent-dot[data-dot="unknown"] { background: var(--orange); }
 .agent-dot[data-dot="offline"] { background: var(--red); }
+/* A deliberately stopped agent is grey, not red: red says failed (the beta.4 review's Q7). */
+.agent-dot[data-dot="stopped"] { background: var(--text-muted); }
 .agent-dot[data-dot="warm"] { color: var(--green-text); border: 1.5px solid var(--bg-secondary); box-shadow: 0 0 0 1px currentColor; animation: presence-pulse 1.6s ease-in-out infinite; }
 @keyframes presence-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { .agent-dot[data-dot="warm"] { animation: none; } }
@@ -882,7 +892,9 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 .agent-card.expanded .agent-actions { flex-wrap: nowrap; gap: var(--space-1); overflow-x: auto; padding-bottom: var(--space-2); }
 .agent-card.expanded .agent-actions .agent-act { flex: 0 0 26px; width: 26px; min-width: 26px; height: 30px; padding: 0; }
 .agent-card.expanded .agent-actions .agent-remove { margin-left: auto; }
-.human-card.is-you { box-shadow: inset 0 0 0 1px var(--accent); }
+/* Your own card is named, not ringed (the beta.4 review's Q8): a small "(you)" beside the login, no inset ring that reads as focus. */
+.human-card.is-you { box-shadow: none; }
+.human-you { flex: none; color: var(--text-secondary); font-weight: 600; }
 [data-theme="high-contrast-light"] .agent-context-track { box-sizing: border-box; height: 8px; border: 1px solid var(--text-primary); background: var(--bg-primary); }
 [data-theme="high-contrast-light"] .agent-context-fill { background: var(--accent); }
 :is(.agent-card .agent-actions, .agent-card .agent-card-actions, .scope-control-actions) button:disabled, .room-item .project-move:disabled { opacity: .42; color: var(--text-muted); background: var(--bg-primary); border-style: dashed; cursor: not-allowed; }

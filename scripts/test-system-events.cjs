@@ -33,7 +33,8 @@ const alert = (payload, extra = {}) => ({ kind: 'credential_alert', payload_json
 
 // The label and the payload's own kind + detail are shown.
 let view = describe(alert({ kind: 'reauth_required', detail: 'claude/main: the provider rejected the refresh token' }));
-assert.equal(view.text, 'Credential alert: reauth required');
+assert.equal(view.text, 'Credential alert');
+assert.equal(view.subject, 'reauth required');
 assert.equal(view.where, 'claude/main', 'the row names whose login it is');
 assert.equal(view.details, 'the provider rejected the refresh token');
 
@@ -47,11 +48,10 @@ assert.equal(update({}).text, 'Update notice cleared');
 
 // The reply loop guard reads as a sentence.
 assert.equal(describe({ kind: 'loop_guard', payload_json: '{"hops":"4"}' }).text, 'Agents stopped answering each other');
-assert.equal(describe({ kind: 'machine_scope_updated', payload_json: '{"actor_id":"usr_owner"}', names: { usr_owner: 'Owner' } }).text,
-  'Machine scope changed by Owner');
+assert.deepEqual([describe({ kind: 'machine_scope_updated', payload_json: '{"actor_id":"usr_owner"}', names: { usr_owner: 'Owner' } }).text, describe({ kind: 'machine_scope_updated', payload_json: '{"actor_id":"usr_owner"}', names: { usr_owner: 'Owner' } }).subject], ['Machine scope changed', 'Owner']);
 
 // A kind with no detail, and a detail with no kind, still read sensibly.
-assert.equal(describe(alert({ kind: 'login_imported' })).text, 'Credential alert: login imported');
+assert.deepEqual([describe(alert({ kind: 'login_imported' })).text, describe(alert({ kind: 'login_imported' })).subject], ['Credential alert', 'login imported']);
 assert.equal(describe(alert({ detail: 'only detail' })).details, 'only detail');
 assert.equal(describe(alert({})).details, '');
 
@@ -105,10 +105,10 @@ assert.equal(describe(quota('limit_guard_clear', { tool: 'codex', profile: 'b', 
 // and — when the server recorded them — when the poller first saw the
 // rejection and the tail of the rejected credential's hash.
 view = describe(quota('usage_login_rejected', { tool: 'codex', profile: 'work', hint: 'Run codex login.' }));
-assert.equal(view.text, 'Usage login rejected: codex work');
+assert.deepEqual([view.text, view.subject], ['Usage login rejected', 'codex work']);
 assert.equal(view.details, 'Run codex login.');
-assert.equal(describe(quota('usage_login_rejected', {})).text, 'Usage login rejected', 'a payload without its pieces still renders');
-assert.equal(describe(quota('usage_login_rejected', { tool: 'claude', profile: 'main', hint: 'Run claude /login.' })).text, 'Usage login rejected: claude main');
+assert.deepEqual([describe(quota('usage_login_rejected', {})).text, describe(quota('usage_login_rejected', {})).subject], ['Usage login rejected', ''], 'a payload without its pieces still renders');
+assert.equal(describe(quota('usage_login_rejected', { tool: 'claude', profile: 'main', hint: 'Run claude /login.' })).subject, 'claude main');
 const rejectedAt = describe(quota('usage_login_rejected', { tool: 'codex', profile: 'work', hint: 'Run codex login.', first_seen: '2026-11-24T17:32:00Z', token_tail: 'dead42' }));
 assert.ok(rejectedAt.details.startsWith('Run codex login. First rejected at '), `the event says when the rejection was first seen: ${rejectedAt.details}`);
 assert.ok(rejectedAt.details.endsWith('(token hash tail dead42).'), `the event names the credential by its hash tail: ${rejectedAt.details}`);
@@ -123,32 +123,32 @@ assert.equal(describe(named('turn_process_exit', { exit_code: 0 }, { agt_1: 'han
 assert.equal(describe(named('agent_created', {}, undefined, { agent_id: 'agt_1' }), { agentName: () => 'hana' }).where, 'hana', 'no server name: the open room\'s card');
 assert.equal(describe(named('agent_created', {}, {}, { agent_id: 'agt_1' })).where, 'agt_1', 'no name at all: the id');
 // The people of an account event.
-assert.equal(describe(named('user_invite_redeemed', { invite_id: 'inv_1', user_id: 'usr_1' }, { usr_1: 'wren' })).text, 'Invite redeemed by wren');
-assert.equal(describe(named('user_invite_redeemed', { invite_id: 'inv_1', user_id: 'usr_1' }, {})).text, 'Invite redeemed', 'an account nobody can name: the plain label');
-assert.deepEqual([describe(named('user_invite_created', { invite_id: 'inv_1', kind: 'join', by: 'usr_2' }, { usr_2: 'owner' })).text, describe(named('user_invite_created', { invite_id: 'inv_1', kind: 'join', by: 'usr_2' }, { usr_2: 'owner' })).details], ['Invite created by owner', 'join link']);
-assert.equal(describe(named('user_invite_created', { invite_id: 'inv_0', kind: 'join' }, {})).text, 'Invite created', 'an invite from before the payload said who made it');
-assert.equal(describe(named('user_created', { user_id: 'usr_1' }, { usr_1: 'wren' })).text, 'User created: wren');
-assert.equal(describe(named('user_deactivated', { user_id: 'usr_1' }, { usr_1: 'wren' })).text, 'User deactivated: wren');
-assert.equal(describe(named('user_admin_changed', { user_id: 'usr_1', admin: 'true', by: 'usr_2' }, { usr_1: 'wren', usr_2: 'owner' })).text, 'Admin changed: wren is now an admin, by owner');
-assert.equal(describe(named('user_admin_changed', { user_id: 'usr_1', admin: 'false' }, { usr_1: 'wren' })).text, 'Admin changed: wren is no longer an admin');
+assert.deepEqual([describe(named('user_invite_redeemed', { invite_id: 'inv_1', user_id: 'usr_1' }, { usr_1: 'wren' })).text, describe(named('user_invite_redeemed', { invite_id: 'inv_1', user_id: 'usr_1' }, { usr_1: 'wren' })).subject], ['Invite redeemed', 'wren']);
+assert.equal(describe(named('user_invite_redeemed', { invite_id: 'inv_1', user_id: 'usr_1' }, {})).subject, '', 'an account nobody can name: the plain label');
+assert.deepEqual([describe(named('user_invite_created', { invite_id: 'inv_1', kind: 'join', by: 'usr_2' }, { usr_2: 'owner' })).subject, describe(named('user_invite_created', { invite_id: 'inv_1', kind: 'join', by: 'usr_2' }, { usr_2: 'owner' })).details], ['owner', 'join link']);
+assert.equal(describe(named('user_invite_created', { invite_id: 'inv_0', kind: 'join' }, {})).subject, '', 'an invite from before the payload said who made it');
+assert.deepEqual([describe(named('user_created', { user_id: 'usr_1' }, { usr_1: 'wren' })).text, describe(named('user_created', { user_id: 'usr_1' }, { usr_1: 'wren' })).subject], ['User created', 'wren']);
+assert.equal(describe(named('user_deactivated', { user_id: 'usr_1' }, { usr_1: 'wren' })).subject, 'wren');
+assert.deepEqual([describe(named('user_admin_changed', { user_id: 'usr_1', admin: 'true', by: 'usr_2' }, { usr_1: 'wren', usr_2: 'owner' })).subject, describe(named('user_admin_changed', { user_id: 'usr_1', admin: 'true', by: 'usr_2' }, { usr_1: 'wren', usr_2: 'owner' })).where], ['wren', 'now an admin, by owner']);
+assert.deepEqual([describe(named('user_admin_changed', { user_id: 'usr_1', admin: 'false' }, { usr_1: 'wren' })).subject, describe(named('user_admin_changed', { user_id: 'usr_1', admin: 'false' }, { usr_1: 'wren' })).where], ['wren', 'no longer an admin']);
 // A name is text, never markup.
-assert.equal(describe(named('user_created', { user_id: 'usr_1' }, { usr_1: '<b>x</b>' })).text, 'User created: <b>x</b>');
+assert.equal(describe(named('user_created', { user_id: 'usr_1' }, { usr_1: '<b>x</b>' })).subject, '<b>x</b>');
 
 // Who started, stopped or paused an agent reads as one row: "owen@test: started by wren". The system or the limit guard is named when it was not a person.
 const control = (payload, names = { agt_1: 'owen@test', usr_1: 'wren' }, extra = {}) => ({ kind: 'agent_control_requested', agent_id: 'agt_1', payload_json: JSON.stringify(payload), names, ...extra });
-assert.equal(describe(control({ desired: 'active', actor_kind: 'user', actor_id: 'usr_1' })).text, 'owen@test: started by wren');
-assert.equal(describe(control({ desired: 'stopped', actor_kind: 'user', actor_id: 'usr_1' })).text, 'owen@test: stopped by wren');
-assert.equal(describe(control({ desired: 'not_accepting', actor_kind: 'user', actor_id: 'usr_1' })).text, 'owen@test: paused by wren');
-assert.equal(describe(control({ desired: 'stopped', actor_kind: 'user', actor_id: 'usr_9' })).text, 'owen@test: stopped by someone', 'a person nobody can name');
-assert.equal(describe(control({ desired: 'stopped', actor_kind: 'system', actor_id: 'x' })).text, 'owen@test: stopped by the system');
-assert.equal(describe(control({ desired: 'active', actor_kind: 'system', reason: 'provider_limit_retry' })).text, 'owen@test: started by the limit guard');
-assert.equal(describe(control({ desired: 'stopped', actor_kind: 'user', actor_id: 'usr_1' }, undefined, { room_id: 'r1' }), { roomTitle: () => 'general' }).where, 'general', 'the agent is in the title, the room is where');
+assert.deepEqual([describe(control({ desired: 'active', actor_kind: 'user', actor_id: 'usr_1' })).text, describe(control({ desired: 'active', actor_kind: 'user', actor_id: 'usr_1' })).subject, describe(control({ desired: 'active', actor_kind: 'user', actor_id: 'usr_1' })).where], ['Agent control requested', 'owen@test', 'started by wren']);
+assert.equal(describe(control({ desired: 'stopped', actor_kind: 'user', actor_id: 'usr_1' })).where, 'stopped by wren');
+assert.equal(describe(control({ desired: 'not_accepting', actor_kind: 'user', actor_id: 'usr_1' })).where, 'paused by wren');
+assert.equal(describe(control({ desired: 'stopped', actor_kind: 'user', actor_id: 'usr_9' })).where, 'stopped by someone', 'a person nobody can name');
+assert.equal(describe(control({ desired: 'stopped', actor_kind: 'system', actor_id: 'x' })).where, 'stopped by the system');
+assert.equal(describe(control({ desired: 'active', actor_kind: 'system', reason: 'provider_limit_retry' })).where, 'started by the limit guard');
+assert.equal(describe(control({ desired: 'stopped', actor_kind: 'user', actor_id: 'usr_1' }, undefined, { room_id: 'r1' }), { roomTitle: () => 'general' }).where, 'general · stopped by wren', 'the room leads the where line, the action follows');
 
 // (What the bell shows is decided by the server, which marks each event `notable`; the store's tests hold that list.)
-assert.equal(describe(control({ desired: 'active', actor: 'usr_1' }, undefined)).text, 'owen@test: started by wren', 'a recovery decision names its actor `actor`, not `actor_id`');
-assert.equal(describe({ kind: 'agent_context_cleared', agent_id: 'agt_1', names: { agt_1: 'owen@test', usr_1: 'wren' }, payload_json: '{"actor_id":"usr_1"}' }).text, 'Context cleared · owen@test');
+assert.equal(describe(control({ desired: 'active', actor: 'usr_1' }, undefined)).where, 'started by wren', 'a recovery decision names its actor `actor`, not `actor_id`');
+assert.deepEqual([describe({ kind: 'agent_context_cleared', agent_id: 'agt_1', names: { agt_1: 'owen@test', usr_1: 'wren' }, payload_json: '{"actor_id":"usr_1"}' }).text, describe({ kind: 'agent_context_cleared', agent_id: 'agt_1', names: { agt_1: 'owen@test', usr_1: 'wren' }, payload_json: '{"actor_id":"usr_1"}' }).subject], ['Context cleared', 'owen@test']);
 assert.equal(describe({ kind: 'agent_context_cleared', agent_id: 'agt_1', names: { agt_1: 'owen@test', usr_1: 'wren' }, payload_json: '{"actor_id":"usr_1"}' }).details, 'requested by wren');
-assert.equal(describe({ kind: 'agent_context_compacted', agent_id: 'agt_1', names: { agt_1: 'owen@test' }, payload_json: '{"pre_tokens":"180k","post_tokens":"40k"}' }).text, 'Context compacted · owen@test');
+assert.deepEqual([describe({ kind: 'agent_context_compacted', agent_id: 'agt_1', names: { agt_1: 'owen@test' }, payload_json: '{"pre_tokens":"180k","post_tokens":"40k"}' }).text, describe({ kind: 'agent_context_compacted', agent_id: 'agt_1', names: { agt_1: 'owen@test' }, payload_json: '{"pre_tokens":"180k","post_tokens":"40k"}' }).subject], ['Context compacted', 'owen@test']);
 
 // Every other kind keeps its own label.
 assert.equal(describe({ kind: 'agent_stopped', payload_json: '{}' }).text, 'Agent stopped');

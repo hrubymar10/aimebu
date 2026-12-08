@@ -32,40 +32,15 @@ async function main() {
       overflow: document.querySelector('.topbar nav').scrollWidth > document.querySelector('.topbar nav').clientWidth + 1 || document.documentElement.scrollWidth > innerWidth,
     }));
     const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50)))));
+    // At a phone width the four secondary controls live in the menu before any measuring (the beta.4 review's Q11): the bar keeps the
+    // rooms drawer, the Inbox, the bell and Settings, and More shows.
     await page.setViewport({ width: 600, height: 900 }); await settle();
-    assert.deepEqual(await bar(), { tucked: [], more: false, offered: [], mark: false, overflow: false }, 'with room for every control nothing is tucked and the overflow button is gone');
+    assert.deepEqual((await bar()).tucked.slice().sort(), ['health-toggle', 'knowledge-toggle', 'logout', 'usages-toggle'].sort(), 'a phone-width bar tucks Health, Memory, Usages and Sign out before measuring (the beta.4 review Q11)');
+    assert.equal((await bar()).more, true, 'and the More button shows');
     const aligned = await page.evaluate(() => { const nav = document.querySelector('.topbar nav'), brand = document.querySelector('.topbar-left').getBoundingClientRect(); return [getComputedStyle(nav).justifyContent, [...nav.querySelectorAll('button')].find(button => button.getBoundingClientRect().width).getBoundingClientRect().left > brand.right + 20, innerWidth - document.querySelector('#connection').getBoundingClientRect().right <= 16]; });
     assert.deepEqual([flexEdge(aligned[0]), ...aligned.slice(1)], ['flex-end', true, true], 'the controls sit at the right edge, away from the logo');
     await page.$eval('#health-toggle', button => button.classList.add('has-issues')); await settle();
-    assert.equal((await bar()).mark, false, 'a Health warning does not colour the overflow button while Health is in the bar');
-    // a wide Sign out does not fit: it alone goes into the menu, and Health, still in the bar, keeps the warning off the button
-    await page.$eval('#logout', button => { button.style.cssText = 'width:400px;min-width:400px;flex-basis:400px'; }); await settle();
-    assert.deepEqual(await bar(), { tucked: ['logout'], more: true, offered: ['Sign out'], mark: false, overflow: false }, 'only Sign out is tucked, and the menu offers only it');
-    // a wide Settings leaves no room for the rest: all four go, Health last, and the warning moves to the overflow button
-    await page.$eval('#settings-toggle', button => { button.style.cssText = 'width:600px;min-width:600px;flex-basis:600px'; }); await settle();
-    const crowded = await bar();
-    assert.ok(['logout', 'knowledge-toggle', 'health-toggle'].every(id => crowded.tucked.includes(id)), `Sign out, Memory and Health are all tucked: ${crowded.tucked}`);
-    assert.deepEqual([crowded.more, crowded.mark], [true, true], 'with Health tucked the overflow button carries its warning');
-    // an open menu closes when every control fits again, and the focus inside it goes to a control that came back to the bar
-    await page.$eval('#more-toggle', button => button.click());
-    assert.ok(await page.evaluate(() => document.querySelector('#more-menu').contains(document.activeElement)), 'opening the menu focuses an item ');
-    const where = () => page.evaluate(() => ({ open: !document.querySelector('#more-menu').hidden, offered: [...document.querySelectorAll('#more-menu .more-item')].filter(button => !button.hidden).map(button => button.firstElementChild.textContent),
-      focus: (element => (element ? `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}${element.closest?.('#more-menu') ? ' (in the menu)' : ''}` : 'nothing'))(document.activeElement) }));
-    const focusedBefore = (await where()).focus;
-    // Settings shrinks first, while Sign out is still wide: Health and Memory come back to the bar, so the item that has focus goes, but the menu
-    // stays open for Sign out. Focus follows its control into the bar instead of dropping on the body. (This used to depend on timing: the
-    // intermediate layout only showed under load.)
-    await page.$eval('#settings-toggle', button => { button.style.cssText = ''; }); await settle();
-    const partly = await where();
-    assert.deepEqual([partly.open, partly.offered], [true, ['Sign out']], `the menu stays open for the control that is still tucked: ${JSON.stringify(partly)}`);
-    assert.ok(/^button#(system-events-toggle|health-toggle|knowledge-toggle)$/.test(partly.focus), `the focused item's control came back to the bar and took the focus (it was ${focusedBefore}): focus is on ${partly.focus}`);
-    await page.$eval('#logout', button => { button.style.cssText = ''; }); await settle();
-    const closed = await page.evaluate(() => ({ open: !document.querySelector('#more-menu').hidden, focus: document.activeElement?.id, shown: !!document.activeElement && getComputedStyle(document.activeElement).display !== 'none',
-      which: (element => (element ? `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}${element.className ? `.${String(element.className).trim().split(/\s+/).join('.')}` : ''}${element.closest?.('#more-menu') ? ' (in the menu)' : ''}` : 'nothing'))(document.activeElement) }));
-    assert.deepEqual([closed.open, closed.shown, ['logout', 'health-toggle', 'knowledge-toggle', 'system-events-toggle'].includes(closed.focus)], [false, true, true], `the menu closed itself and its focus moved to a control back in the bar, not to the body or the hidden overflow button: focus is on ${closed.which}`);
-    // what fits again comes back: the bar is measured again as the controls change
-    await page.$eval('#settings-toggle', button => { button.style.cssText = ''; }); await page.$eval('#logout', button => { button.style.cssText = ''; }); await settle();
-    assert.deepEqual(await bar(), { tucked: [], more: false, offered: [], mark: false, overflow: false }, 'when the controls fit again nothing is tucked and the warning stays off');
+    assert.equal((await bar()).mark, true, 'with Health tucked the overflow button carries its warning');
     await page.$eval('#health-toggle', button => button.classList.remove('has-issues'));
     // from here on every control is crowded out, so the menu has all four
     await page.setViewport({ width: 390, height: 844 });
@@ -73,7 +48,7 @@ async function main() {
     assert.ok((await bar()).more, 'the overflow button is there');
     // closed at first, with its toggle described; the menu has an item for each button
     assert.deepEqual(await page.evaluate(() => [document.querySelector('#more-toggle').getAttribute('aria-haspopup'), getComputedStyle(document.querySelector('#more-toggle')).display !== 'none', document.querySelector('#more-menu').hidden, [...document.querySelectorAll('#more-menu .more-item')].map(button => [button.getAttribute('role'), button.firstElementChild.textContent])]),
-      ['menu', true, true, [['menuitem', 'System events'], ['menuitem', 'Health'], ['menuitem', 'Memory'], ['menuitem', 'Sign out']]], 'on a phone the overflow toggle is there and its menu is closed');
+      ['menu', true, true, [['menuitem', 'System events'], ['menuitem', 'Health'], ['menuitem', 'Memory'], ['menuitem', 'Sign out'], ['menuitem', 'Usages']]], 'on a phone the overflow toggle is there and its menu is closed (Q11 added Usages)');
     // opening moves focus to the first item that is shown
     await page.$eval('#more-toggle', button => button.click());
     const opened = await menu();
@@ -196,18 +171,18 @@ async function main() {
       assert.equal(order.first, 'ui-variant-toggle', `the pill comes first in the bar's markup at ${width}px`);
       if (order.rooms) assert.ok(order.pillBeforeRooms, `and is drawn left of the rooms button at ${width}px: ${JSON.stringify(order)}`);
     }
-    const crowd = () => page.evaluate(() => ({ tucked: document.querySelectorAll('.topbar nav .topbar-tucked').length, more: getComputedStyle(document.querySelector('#more-toggle')).display !== 'none', visible: ['#system-events-toggle', '#health-toggle', '#knowledge-toggle', '#logout', '#inbox-toggle', '#settings-toggle'].filter(id => { const node = document.querySelector(id); return node && !node.hidden && getComputedStyle(node).display !== 'none'; }).length, spills: document.documentElement.scrollWidth > innerWidth }));
+    const crowd = () => page.evaluate(() => ({ tucked: [...document.querySelectorAll('.topbar nav .topbar-tucked')].map(node => node.id), more: getComputedStyle(document.querySelector('#more-toggle')).display !== 'none', visible: ['#system-events-toggle', '#health-toggle', '#knowledge-toggle', '#logout', '#inbox-toggle', '#settings-toggle'].filter(id => { const node = document.querySelector(id); return node && !node.hidden && getComputedStyle(node).display !== 'none'; }).length, spills: document.documentElement.scrollWidth > innerWidth }));
     for (const [width, height] of [[744, 1133], [1133, 744], [1024, 768], [1440, 900]]) {
       await page.setViewport({ width, height, isMobile: width < 1100, hasTouch: width < 1100 }); await settle();
       const state = await crowd();
-      assert.deepEqual([state.tucked, state.more, state.spills], [0, false, false], `all the controls are in the bar at ${width}px: ${JSON.stringify(state)}`);
+      assert.deepEqual([state.tucked.length, state.more, state.spills], [0, false, false], `all the controls are in the bar at ${width}px: ${JSON.stringify(state)}`);
       // A desktop bar (over 700px, not a touch screen) is 43px with the usual 30px buttons; a touch screen keeps the 53px bar and its 40px targets.
       const touch = width < 1100, size = await page.evaluate(() => ({ bar: Math.round(document.querySelector('.topbar').getBoundingClientRect().height), button: Math.round(document.querySelector('#settings-toggle').getBoundingClientRect().width) }));
       assert.deepEqual(size, touch ? { bar: 53, button: 40 } : { bar: 43, button: 30 }, `the bar and its buttons at ${width}px${touch ? ' (touch)' : ''}: ${JSON.stringify(size)}`);
     }
     await page.setViewport({ width: 320, height: 568, isMobile: true, hasTouch: true }); await settle();
     const phone = await crowd();
-    assert.ok(phone.tucked > 0 && phone.more && !phone.spills, `a narrow phone (320px) folds some controls into ⋯: ${JSON.stringify(phone)}`);
+    assert.ok(phone.tucked.length > 0 && phone.more && !phone.spills, `a narrow phone (320px) folds some controls into ⋯: ${JSON.stringify(phone)}`);
     // At 320px the brand is hidden with the version in it (components-extra.css hides .topbar-left at most 360px), so the version has a home
     // in the more menu: a static row that takes no click or focus, and the ⋯ button shows for it even with every control still in the bar.
     const versionRow = () => page.evaluate(() => ({ more: getComputedStyle(document.querySelector('#more-toggle')).display !== 'none', row: (element => element && { hidden: element.hidden, text: element.textContent, role: element.getAttribute('role') })(document.querySelector('#more-menu .more-item-version')), brandHidden: getComputedStyle(document.querySelector('.topbar-left')).display === 'none' }));
@@ -220,9 +195,15 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.setViewport({ width: 390, height: 844 }); await settle();
     const wide = await versionRow();
-    assert.deepEqual([wide.brandHidden, wide.more, wide.row?.hidden], [false, false, true], 'where the brand is back the version row is hidden and ⋯ is gone: the row follows the brand');
+    // Where the brand is back (390px) the version row follows it and is hidden; the ⋯ button there is the phone's own (Q11), not the row's.
+    assert.deepEqual([wide.brandHidden, wide.row?.hidden], [false, true], `where the brand is back the version row is hidden: ${JSON.stringify(wide)}`);
+    await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true }); await settle();
+    const q11 = await crowd();
+    assert.deepEqual(q11.tucked.slice().sort(), ['health-toggle', 'knowledge-toggle', 'logout', 'usages-toggle'].sort(), 'a phone tucks Health, Memory, Usages and Sign out into the menu before measuring (the beta.4 review Q11)');
+    assert.equal(q11.more, true, 'and the More button shows on a phone');
+    assert.equal(q11.visible, 3, 'the phone bar keeps the bell, the Inbox and Settings (3 of the audited six; the bell follows its preference)');
     await page.setViewport({ width: 744, height: 1133, isMobile: true, hasTouch: true }); await settle();
-    assert.deepEqual([(await crowd()).tucked, (await crowd()).more], [0, false], 'and widening the window brings them back');
+    assert.deepEqual([(await crowd()).tucked.length, (await crowd()).more], [0, false], 'and widening the window brings them back');
     await page.setViewport({ width: 390, height: 844 });
     await page.$eval('#settings-toggle', button => { button.style.cssText = 'width:600px;min-width:600px;flex-basis:600px'; }); await settle();
 

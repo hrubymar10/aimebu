@@ -49,34 +49,37 @@ export function describeEvent(event, names = {}) {
   const where = [agent, room].filter(Boolean).join(' · ');
   const person = id => (id && event.names?.[id]) || '';
   if (event.kind.startsWith('user_')) {
-    // The people of an account event, named (the payload holds ids): "Invite redeemed by wren", "Admin changed: wren is now an admin, by owner".
+    // The people of an account event, named (the payload holds ids): "Invite redeemed · wren", "Admin changed · wren · now an admin, by owner".
+    // One Event · subject · detail shape: the label, then who it happened to, then the rest.
     const subject = person(payload.user_id), by = person(payload.by);
-    const text = {
-      user_invite_redeemed: subject && `${parts[0]} by ${subject}`,
-      user_invite_created: by && `${parts[0]} by ${by}`,
-      user_created: subject && `${parts[0]}: ${subject}`,
-      user_deactivated: subject && `${parts[0]}: ${subject}`,
-      user_admin_changed: subject && `${parts[0]}: ${subject} is ${payload.admin === 'true' ? 'now an admin' : 'no longer an admin'}${by ? `, by ${by}` : ''}`,
-    }[event.kind] || parts[0];
+    const subjectView = {
+      user_invite_redeemed: subject,
+      user_invite_created: by,
+      user_created: subject,
+      user_deactivated: subject,
+      user_admin_changed: subject,
+    }[event.kind] || '';
     const kind = event.kind === 'user_invite_created' && payload.kind ? `${String(payload.kind).replaceAll('_', ' ')} link` : '';
-    return { text, where, details: kind };
+    const adminState = event.kind === 'user_admin_changed' ? `${payload.admin === 'true' ? 'now an admin' : 'no longer an admin'}${by ? `, by ${by}` : ''}` : '';
+    return { text: parts[0], subject: subjectView, where: adminState, details: kind };
   }
   if (event.kind === 'agent_control_requested') {
-    // One row for a start, stop or pause: "owen@test: started by wren". (The control being applied is the same fact and is not shown; the server decides what is notable.)
+    // One row for a start, stop or pause, in the one Event · subject · detail shape: "Agent control requested · owen@test · stopped by wren".
+    // (The control being applied is the same fact and is not shown; the server decides what is notable.)
     const what = { active: 'started', stopped: 'stopped', not_accepting: 'paused' }[payload.desired] || 'changed';
     const by = payload.actor_kind === 'user' || (!payload.actor_kind && payload.actor) ? person(payload.actor_id || payload.actor) || 'someone' : payload.reason === 'provider_limit_retry' ? 'the limit guard' : 'the system';
-    return { text: `${agent || 'An agent'}: ${what} by ${by}`, where: room || '', details: payload.reason ? `reason: ${String(payload.reason).replaceAll('_', ' ')}` : '' };
+    return { text: parts[0], subject: agent || '', where: [room, `${what} by ${by}`].filter(Boolean).join(' · '), details: payload.reason ? `reason: ${String(payload.reason).replaceAll('_', ' ')}` : '' };
   }
   if (event.kind === 'agent_context_cleared') {
     const by = person(payload.actor_id);
-    return { text: `Context cleared · ${agent || 'An agent'}`, where: room || '', details: by ? `requested by ${by}` : '' };
+    return { text: parts[0], subject: agent || '', where: room || '', details: by ? `requested by ${by}` : '' };
   }
   if (event.kind === 'machine_scope_updated') {
     const by = person(payload.actor_id);
-    return { text: by ? `Machine scope changed by ${by}` : parts[0], where, details: '' };
+    return { text: parts[0], subject: by, where, details: '' };
   }
   if (event.kind === 'agent_context_compacted') {
-    return { text: `Context compacted · ${agent || 'An agent'}`, where: room || '', details: payload.pre_tokens && payload.post_tokens ? `${payload.pre_tokens} → ${payload.post_tokens} tokens` : '' };
+    return { text: parts[0], subject: agent || '', where: room || '', details: payload.pre_tokens && payload.post_tokens ? `${payload.pre_tokens} → ${payload.post_tokens} tokens` : '' };
   }
   if (event.kind === 'credential_alert') {
     // The payload is {kind, detail}: `kind` names the alert (login imported, refresh
@@ -87,7 +90,7 @@ export function describeEvent(event, names = {}) {
     const what = String(payload.kind ?? '').replaceAll('_', ' ');
     const detail = String(payload.detail ?? '');
     const split = detail.indexOf(': '), subject = split > 0 && split <= 40 ? detail.slice(0, split) : '';
-    return { text: what ? `${parts[0]}: ${what}` : parts[0], where: where || subject, details: subject ? detail.slice(split + 2) : detail };
+    return { text: parts[0], subject: what, where: where || subject, details: subject ? detail.slice(split + 2) : detail };
   }
   if (event.kind === 'usage_login_rejected') {
     // {tool, profile, hint, first_seen?, token_tail?}: the tool whose usage
@@ -103,7 +106,7 @@ export function describeEvent(event, names = {}) {
       if (payload.token_tail) details += ` (token hash tail ${payload.token_tail})`;
       details += '.';
     }
-    return { text: who ? `${parts[0]}: ${who}` : parts[0], where, details };
+    return { text: parts[0], subject: who, where, details };
   }
   if (event.kind === 'full_backup') {
     // {ok, name, size, warnings, error}: the owner's "Create full backup now" ended. Rendered with textContent by the caller.
@@ -196,7 +199,7 @@ function SystemEventsView({ owner }) {
   const groups = [];
   for (const event of owner.events) {
     const view = describeEvent(event, owner.names), last = groups.at(-1);
-    if (last && last.view.text === view.text && last.view.where === view.where && last.view.details === view.details && last.event.kind === event.kind) last.count++;
+    if (last && last.view.text === view.text && last.view.subject === view.subject && last.view.where === view.where && last.view.details === view.details && last.event.kind === event.kind) last.count++;
     else groups.push({ event, view, count: 1 });
   }
   return html`<button id="system-events-toggle" class="btn-icon" type="button" title="System events" aria-label="System events" aria-haspopup="dialog" hidden=${!chatPreferenceState.value.showSystemEvents} aria-expanded=${String(owner.opened)}><span class="icon-mask icon-mask-bell" aria-hidden="true"></span><span id="system-events-count" class="badge" hidden=${!owner.unread}>${owner.unread}</span></button>${createPortal(html`<div id="system-events-popover" class="system-events-popover popover-panel popover-panel-sheet" role="dialog" aria-label="System events" tabIndex="-1" hidden=${!owner.opened || !chatPreferenceState.value.showSystemEvents}>
@@ -210,7 +213,7 @@ function EventRow({ event, view, count }) {
   const expandable = !!view.details;
   const toggle = () => setExpanded(value => !value);
   return html`<div class=${`system-event-row${expandable ? ' system-event-expandable' : ''}`} data-kind=${event.kind} role=${expandable ? 'button' : undefined} tabIndex=${expandable ? 0 : undefined} aria-expanded=${expandable ? String(expanded) : undefined} onClick=${expandable ? toggle : undefined} onKeyDown=${expandable ? key => { if (key.target === key.currentTarget && (key.key === 'Enter' || key.key === ' ')) { key.preventDefault(); toggle(); } } : undefined}>
-    <div class="system-event-line"><div class="system-event-main"><span class="system-event-text">${view.text}</span>${count > 1 && html`<span class="system-event-count" title=${`${count} identical events in a row; the newest is shown`}>×${count}</span>`}${view.where && html`<span class="system-event-where">${view.where}</span>`}</div><time class="system-event-time" dateTime=${event.created_at} data-time-tip=${absoluteTime(event.created_at)}>${relativeTime(event.created_at)}</time></div>
+    <div class="system-event-line"><div class="system-event-main"><span class="system-event-text">${view.text}</span>${view.subject && html`<span class="system-event-subject">${view.subject}</span>`}${count > 1 && html`<span class="system-event-count" title=${`${count} identical events in a row; the newest is shown`}>×${count}</span>`}${view.where && html`<span class="system-event-where">${view.where}</span>`}</div><time class="system-event-time" dateTime=${event.created_at} data-time-tip=${absoluteTime(event.created_at)}>${relativeTime(event.created_at)}</time></div>
     ${expandable && html`<div class="system-event-details" hidden=${!expanded}>${view.details}</div>`}
   </div>`;
 }

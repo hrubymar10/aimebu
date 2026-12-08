@@ -15,7 +15,7 @@ const root = path.join(__dirname, '..', 'web');
 const INBOX = fs.existsSync(path.join(root, 'js', 'pages', 'inbox', 'page.js')) ? '/js/pages/inbox/page.js' : '/js/inbox.js';
 const importMap = /<script type="importmap">.*?<\/script>/s.exec(fs.readFileSync(path.join(root, 'index.html'), 'utf8'))[0];
 const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/components-extra.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head>
-<body><main id="app-view" class="app"><header class="topbar"><button id="inbox-toggle" class="btn-icon" type="button" title="Inbox" aria-label="Inbox"><span id="inbox-count" class="badge" hidden>0</span></button></header>
+<body><main id="app-view" class="app"><header class="topbar"><nav class="topbar-right"><button id="inbox-toggle" class="btn-icon" type="button" title="Inbox" aria-label="Inbox"><span id="inbox-count" class="badge" hidden>0</span></button></nav></header>
 <aside class="sidebar"></aside><section class="chat"></section>
 <section id="inbox-view" class="inbox-view" hidden><header><div><h1>Inbox</h1><p>Questions, approvals, and agent recovery</p></div></header><div id="inbox-list" class="inbox-list"></div><p id="inbox-error" class="error" role="alert"></p></section></main></body></html>`;
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
@@ -100,9 +100,13 @@ async function main() {
       const page = await mount({ list: [] });
       await page.evaluate(() => window.__first);
       assert.deepEqual(await page.evaluate(() => [document.querySelector('.inbox-empty').textContent, document.querySelector('#inbox-count').hidden, document.querySelector('#inbox-count').textContent, document.querySelector('#inbox-toggle').title, document.querySelector('#inbox-toggle').getAttribute('aria-label'), document.title, window.__onItems]),
-        ['All caught up', true, '0', 'Inbox', 'Inbox', 'aimebu', [[]]]);
+        ['All caught up. When an agent needs you, its question, approval or recovery item lands here.', true, '0', 'Inbox', 'Inbox', 'aimebu', [[]]]);
+      const idle = await page.evaluate(() => { const s = getComputedStyle(document.querySelector('#inbox-toggle')); return [s.borderTopColor, s.backgroundColor]; });
       await page.evaluate(() => window.__inbox.show());
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-view').hidden, document.querySelector('.chat').hidden, document.querySelector('#app-view').classList.contains('inbox-open'), document.querySelector('#inbox-toggle').getAttribute('aria-pressed')]), [false, true, true, 'true'], 'the Inbox button is the marked one while the Inbox is open');
+      // The pressed look rides a transition (v1's .btn-icon transitions everything over 0.15s); read it after it has settled.
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
+      assert.notDeepEqual(await page.evaluate(() => { const s = getComputedStyle(document.querySelector('#inbox-toggle')); return [s.borderTopColor, s.backgroundColor]; }), idle, 'the open Inbox reads as pressed on the top-bar button (the accent edge and tint)');
       await page.evaluate(() => window.__inbox.hide());
       assert.equal(await page.evaluate(() => document.querySelector('#inbox-toggle').getAttribute('aria-pressed')), 'false', 'and not once it is closed');
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-view').hidden, document.querySelector('.chat').hidden, document.querySelector('.sidebar').hidden, document.querySelector('#app-view').classList.contains('inbox-open')]), [true, false, false, false]);
@@ -206,31 +210,41 @@ async function main() {
     {
       const page = await mount();
       await waitList(page);
-      assert.deepEqual(await page.$$eval('.inbox-group', groups => groups.map(group => [group.querySelector('h2').textContent, group.querySelectorAll('.inbox-card').length])), [['Alpha / Fix login', 12], ['Usages', 1], ['Beta / Docs', 1]]);
+      assert.deepEqual(await page.$$eval('.inbox-group', groups => groups.map(group => group.querySelectorAll('.inbox-card').length)), [12, 1, 1]);
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-count').textContent, document.querySelector('#inbox-count').hidden, document.querySelector('#inbox-toggle').title, document.title]), ['14', false, 'Inbox, 14 waiting', '(14) aimebu']);
       const cards = await summary(page);
       const by = id => cards.find(card => card.id === id);
-      assert.deepEqual([by('q1').kind, by('q1').buttons, by('q1').extra[5]], ['Question', ['View in room', 'Option A', 'Option B', 'Send answer', 'Dismiss'], true]);
-      assert.deepEqual([by('ap1').kind, by('ap1').buttons, by('ap1').extra[6]], ['Approval', ['View in room', 'Approve', 'Revise', 'Dismiss'], true]);
-      assert.deepEqual([by('ro1').buttons, by('ro1').extra[4]], [['View in room'], true]);
-      assert.deepEqual([by('rec1').kind, by('rec1').buttons, by('rec1').evidence, by('rec1').extra.slice(0, 3)], ['Recovery', ['View in room', 'Resume', 'Retry', 'Abandon', 'Abandon and stop'], ['Work may have partially completed.'],
+      assert.deepEqual([by('q1').kind, by('q1').buttons, by('q1').extra[5]], ['Question', ['Open in room', 'Option A', 'Option B', 'Send answer', 'Dismiss'], true]);
+      assert.deepEqual([by('ap1').kind, by('ap1').buttons, by('ap1').extra[6]], ['Approval', ['Open in room', 'Approve', 'Revise', 'Dismiss'], true]);
+      assert.deepEqual([by('ro1').buttons, by('ro1').extra[4]], [['Open in room'], true]);
+      assert.deepEqual([by('rec1').kind, by('rec1').buttons, by('rec1').evidence, by('rec1').extra.slice(0, 3)], ['Recovery', ['Open in room', 'Resume', 'Retry', 'Abandon', 'Abandon and stop'], ['Work may have partially completed.'],
         ['Resume may repeat an action if the diagnostic missed an effect. Retry repeats the task.', 'Details', 'status: clean\nchecked: Yes\nfiles: 3']]); // the diagnostic report is the first labelled text under Details
-      assert.deepEqual([by('rec2').buttons, by('rec2').extra[0]], [['View in room', 'Override', 'Abandon', 'Abandon and stop'], 'The old process may still be running. Override can overlap it and repeat an action.']);
-      assert.deepEqual([by('rec4').buttons, by('del2').buttons], [['View in room', 'Restart', 'Abandon', 'Abandon and stop'], ['View in room', 'Retry', 'Abandon', 'Abandon and stop']], 'a broken session offers a fresh session, a held answer offers a retry');
-      assert.deepEqual([by('rec3').buttons, by('rec3').evidence], [['View in room'], ['No diagnostic report is available yet.', 'A project owner or operator must decide this recovery item.']]);
-      assert.deepEqual([by('del1').kind, by('del1').kindClass, by('del1').buttons, by('del1').evidence, by('del1').extra[3]], ['Delivery failed', 'inbox-kind-error', ['View in room', 'Dismiss'], ['The room was archived before this reply could be posted.', 'Hello there'], 'In archived room']);
+      assert.deepEqual([by('rec2').buttons, by('rec2').extra[0]], [['Open in room', 'Override', 'Abandon', 'Abandon and stop'], 'The old process may still be running. Override can overlap it and repeat an action.']);
+      assert.deepEqual([by('rec4').buttons, by('del2').buttons], [['Open in room', 'Restart', 'Abandon', 'Abandon and stop'], ['Open in room', 'Retry', 'Abandon', 'Abandon and stop']], 'a broken session offers a fresh session, a held answer offers a retry');
+      assert.deepEqual([by('rec3').buttons, by('rec3').evidence], [['Open in room'], ['No diagnostic report is available yet.', 'A project owner or operator must decide this recovery item.']]);
+      assert.deepEqual([by('del1').kind, by('del1').kindClass, by('del1').buttons, by('del1').evidence, by('del1').extra[3]], ['Delivery failed', 'inbox-kind-error', ['Open in room', 'Dismiss'], ['The room was archived before this reply could be posted.', 'Hello there'], 'In archived room']);
       assert.deepEqual([by('bnd1').buttons, by('bnd1').evidence], [['Approve', 'Deny'], ['Requested by lead · Machine Remote · Folder /work']]);
       assert.deepEqual([by('bnd2').buttons, by('bnd2').evidence], [[], ['Requested by lead · Machine Remote · Folder /work', 'The project owner must decide this request.']]);
       assert.deepEqual([by('ua1').kind, by('ua1').buttons], ['Usage alert', ['Open Usages', 'Dismiss usage alert']]);
       assert.deepEqual(await page.$eval('[data-inbox-id=ua1]', card => [...card.querySelectorAll('button')].map(b => b.textContent.trim()).filter(Boolean)), ['Open Usages', 'Dismiss'], 'Dismiss is a word, and the chart is marked as the state now, the headline being the one sent with the alert');
-      assert.deepEqual([by('ul1').kind, by('ul1').buttons], ['Usage notice', ['View in room', 'Retry now', 'Abandon']]);
-      assert.deepEqual([by('q2').buttons], [['View in room', 'Fine', 'Dismiss']]);
+      assert.deepEqual([by('ul1').kind, by('ul1').buttons], ['Usage notice', ['Open in room', 'Retry now', 'Abandon']]);
+      assert.deepEqual([by('q2').buttons], [['Open in room', 'Fine', 'Dismiss']]);
       assert.deepEqual(await page.evaluate(() => window.__onItems.length), 1);
       await page.close();
       const guest = await mount({ owner: false, usages: false });
       await waitList(guest);
       assert.deepEqual((await summary(guest)).find(card => card.id === 'ua1').buttons, ['Dismiss usage alert'], 'only the owner is offered the Usages page');
       await guest.close();
+    }
+    // The card's header names the room once, who asked, and when; Dismiss sits at the end of the answer row.
+    {
+      const page = await mount({ list: [{ ...base, id: 'meta1', kind: 'question', question: 'Choose?', options: ['A'], requester_name: 'wren', created_at: new Date(Date.now() - 180000).toISOString() }, { ...base, id: 'meta2', kind: 'recovery', turn_id: 't', question: 'Needs recovery', evidence: 'x' }] });
+      await waitList(page);
+      await page.evaluate(() => window.__inbox.show());
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.inbox-card-meta')].map(p => p.textContent)), ['Fix login · wren · 3m ago', 'Fix login'], 'the header names the room, who asked and when; an item the server raised names nobody');
+      assert.notEqual(await page.$eval('[data-inbox-id=meta1] .inbox-card-meta time', el => el.getAttribute('data-time-tip')), '', 'the age carries the absolute time as a tooltip');
+      assert.equal(await page.$eval('[data-inbox-id=meta1] .inbox-actions', row => { const dismiss = row.querySelector('.inbox-dismiss'); const answers = row.querySelector('.inbox-answer-column'); return !!dismiss && !!answers && dismiss.getBoundingClientRect().left > answers.getBoundingClientRect().left; }), true, 'Dismiss closes the row the answer controls open');
+      await page.close();
     }
     // A seen request remains answerable until Dismiss closes it without an answer.
     {
@@ -297,8 +311,8 @@ async function main() {
       await page.evaluate(() => { document.querySelector('[data-inbox-id=q1] .inbox-answer textarea').value = 'half an answer'; window.__marked = [...document.querySelectorAll('.inbox-card')]; window.__marked.forEach(card => { card.__marked = true; }); });
       await page.evaluate(() => { window.__items = window.__items.filter(item => item.id !== 'q2').map(item => (item.id === 'rec1' ? { ...item, rev: 2 } : item)); window.__items.push({ project_id: 'p1', room_id: 'r1', id: 'new1', kind: 'question', question: 'Brand new', options: ['Ok'], rev: 1, state: 'open', can_decide: true }); return window.__inbox.refresh(); });
       assert.deepEqual(await page.evaluate(() => ({ kept: ['q1', 'ap1', 'ro1'].every(id => document.querySelector(`[data-inbox-id=${id}]`).__marked), typed: document.querySelector('[data-inbox-id=q1] .inbox-answer textarea').value, replaced: !document.querySelector('[data-inbox-id=rec1]').__marked,
-        gone: !document.querySelector('[data-inbox-id=q2]'), groups: [...document.querySelectorAll('.inbox-group h2')].map(h => h.textContent), arrived: window.__arrived, count: document.querySelector('#inbox-count').textContent })),
-        { kept: true, typed: 'half an answer', replaced: true, gone: true, groups: ['Alpha / Fix login', 'Usages'], arrived: [['new1']], count: '14' });
+        gone: !document.querySelector('[data-inbox-id=q2]'), groups: [...document.querySelectorAll('.inbox-group')].map(g => g.querySelectorAll('.inbox-card').length), arrived: window.__arrived, count: document.querySelector('#inbox-count').textContent })),
+        { kept: true, typed: 'half an answer', replaced: true, gone: true, groups: [13, 1], arrived: [['new1']], count: '14' });
       await page.close();
     }
     // The resolved event from an agent withdrawal removes its open ask without a page reload.
@@ -310,7 +324,7 @@ async function main() {
         for (const listener of window.__listeners) listener({ kind: 'inbox_item_resolved', payload: { inbox_item_id: 'withdrawn-ask' } });
       });
       await page.waitForFunction(() => !document.querySelector('[data-inbox-id="withdrawn-ask"]'));
-      assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-count').hidden, document.querySelector('.inbox-empty')?.textContent]), [true, 'All caught up']);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-count').hidden, document.querySelector('.inbox-empty')?.textContent]), [true, 'All caught up. When an agent needs you, its question, approval or recovery item lands here.']);
       await page.close();
     }
     // A usage reset notice is never an Inbox card nor counted: a notice already there on the first read stays quiet, a new one is shown once
@@ -351,18 +365,18 @@ async function main() {
     {
       const page = await mount({ held: ['answer'] });
       await waitList(page);
-      await page.$eval('[data-inbox-id=q2] .inbox-choices button, [data-inbox-id=q2] .btn', el => el.click());
+      await page.$eval('[data-inbox-id=q2] .inbox-choices button', el => el.click());
       await page.waitForFunction(() => window.__waiting.answer?.length === 1);
       assert.deepEqual(await page.evaluate(() => [document.querySelector('[data-inbox-id=q2]').dataset.pending, [...document.querySelectorAll('[data-inbox-id=q2] button')].every(b => b.disabled), window.__calls.find(call => call[0] === 'answer').slice(0, 3)]), ['true', true, ['answer', 'q2', 'Fine']]);
       assert.equal(await page.evaluate(() => typeof window.__calls.find(call => call[0] === 'answer')[3]), 'string');
-      await page.$eval('[data-inbox-id=q2] .btn:not([disabled])', el => el.click()).catch(() => {});
+      await page.$eval('[data-inbox-id=q2] .inbox-choices button:not([disabled])', el => el.click()).catch(() => {});
       assert.equal((await calls(page, 'answer')).length, 1, 'a card that is waiting is not answered twice');
       await page.evaluate(() => { window.__fail.answer = 'The server said no'; window.__release('answer'); });
       await page.waitForFunction(() => document.querySelector('#inbox-error').textContent === 'The server said no');
       assert.deepEqual(await page.evaluate(() => [document.querySelector('[data-inbox-id=q2]').dataset.pending ?? null, [...document.querySelectorAll('[data-inbox-id=q2] button')].filter(b => !b.classList.contains('inbox-raw-toggle') && !b.classList.contains('inbox-jump')).every(b => !b.disabled)]), [null, true]);
       const firstKey = await page.evaluate(() => window.__calls.find(call => call[0] === 'answer')[3]);
       await page.evaluate(() => { window.__fail.answer = ''; });
-      await page.$eval('[data-inbox-id=q2] .btn', el => el.click());
+      await page.$eval('[data-inbox-id=q2] .inbox-choices button', el => el.click());
       await page.waitForFunction(() => window.__calls.filter(call => call[0] === 'answer').length === 2);
       assert.equal(await page.evaluate(() => window.__calls.filter(call => call[0] === 'answer')[1][3]), firstKey, 'the same answer retried keeps its key');
       await page.evaluate(() => window.__release('answer'));
@@ -510,7 +524,7 @@ async function main() {
       await read.close();
       const answering = await mount({ held: ['answer'] });
       await waitList(answering);
-      await answering.$eval('[data-inbox-id=q2] .btn', el => el.click());
+      await answering.$eval('[data-inbox-id=q2] .inbox-choices button', el => el.click());
       await answering.waitForFunction(() => window.__waiting.answer?.length === 1);
       await answering.evaluate(() => { window.__inbox.destroy(); window.__release('answer'); });
       await settle(answering);
@@ -529,7 +543,7 @@ async function main() {
     }
     // A write begun before the list is reset (sign-out) does not bring the Inbox back when it finishes, and a bulk dismissal stops where it was.
     {
-      for (const [name, id, press] of [['answer', 'q2', '[data-inbox-id=q2] .btn'], ['decision', 'rec1', '[data-inbox-id=rec1] .inbox-decisions .btn'], ['dismiss', 'del1', '[data-inbox-id=del1] .btn-icon:not(.inbox-raw-toggle):not(.inbox-jump)']]) {
+      for (const [name, id, press] of [['answer', 'q2', '[data-inbox-id=q2] .inbox-choices button'], ['decision', 'rec1', '[data-inbox-id=rec1] .inbox-decisions .btn'], ['dismiss', 'del1', '[data-inbox-id=del1] .btn-icon:not(.inbox-raw-toggle):not(.inbox-jump)']]) {
         const page = await mount({ held: [name] });
         await waitList(page);
         await page.$eval(press, el => el.click());
@@ -558,7 +572,7 @@ async function main() {
       await page.$eval('[data-inbox-id=q1] .inbox-answer textarea', el => { el.value = 'my draft'; el.__node = true; });
       await page.evaluate(() => { window.__items = window.__items.map(item => ({ ...item, rev: 2 })); return window.__inbox.refresh(); });
       assert.deepEqual(await page.$eval('[data-inbox-id=q1] .inbox-answer textarea', el => [el.__node === true, el.value, document.querySelector('[data-inbox-id=q1]').dataset.rev]), [true, 'my draft', '2'], 'the draft and its node survive the revision');
-      await page.$eval('[data-inbox-id=q2] .btn', el => el.click());
+      await page.$eval('[data-inbox-id=q2] .inbox-choices button', el => el.click());
       await page.$eval('[data-inbox-id=ap1] .proposed-answer-btn', el => el.click());
       await page.$eval('[data-inbox-id=q1] .inbox-answer', el => el.requestSubmit());
       await page.waitForFunction(() => window.__calls.filter(call => call[0] === 'answer').length === 3);

@@ -15,7 +15,8 @@ function SearchResult({ result, onResult }) {
 // the category's own header below carries the name, so the title stays for screen readers.
 export function SettingsHeader({ store, onClose, onBack }) {
   const { categoryById } = store.registry, category = store.view.value === 'list' ? null : categoryById(store.category.value), id = store.prefix;
-  return html`<${IconButton} id=${`${id}-back`} className="settings-back-btn" name="left" label="Back to the categories" onClick=${onBack} /><h2 id=${`${id}-title`} class="settings-section-title">${category ? category.title : store.title.value}</h2><${IconButton} id=${`${id}-close`} className="settings-close-btn" name="close" label=${`Close ${store.title.value.toLowerCase()}`} onClick=${onClose} />`;
+  const name = `${store.subject.value ? `${store.subject.value} · ` : ''}${category ? category.title : store.title.value}`;
+  return html`<${IconButton} id=${`${id}-back`} className="settings-back-btn" name="left" label="Back to the categories" onClick=${onBack} /><h2 id=${`${id}-title`} class="settings-section-title">${name}</h2><${IconButton} id=${`${id}-close`} className="settings-close-btn" name="close" label=${`Close ${store.title.value.toLowerCase()}`} onClick=${onClose} />`;
 }
 
 // The left column: the sections with their categories. A category's id keeps the old tab ids where a page had one (settings-usages-tab, ...).
@@ -25,7 +26,7 @@ export function SettingsNav({ store, onNavigate, onClose, onResult }) {
   const selected = store.category.value, wide = store.view.value, query = store.query.value;
   const pending = store.users.value === 'pending';
   const searching = tokens(query).length > 0;
-  const head = html`<div class="settings-nav-head"><div class="settings-nav-title" aria-hidden="true">${store.title.value}</div><${IconButton} id=${`${id}-nav-close`} className="settings-nav-close" name="close" label=${`Close ${store.title.value.toLowerCase()}`} onClick=${onClose} /></div>
+  const head = html`<div class="settings-nav-head"><div class="settings-nav-title" aria-hidden="true">${store.subject.value ? `${store.subject.value} · ${store.title.value}` : store.title.value}</div><${IconButton} id=${`${id}-nav-close`} className="settings-nav-close" name="close" label=${`Close ${store.title.value.toLowerCase()}`} onClick=${onClose} /></div>
     <div class="settings-search"><${Icon} name="search" size=${15} /><input id=${`${id}-search`} type="search" class="settings-search-input" placeholder="Search" aria-label=${`Search ${store.title.value.toLowerCase()}`} autocomplete="off" spellcheck="false" value=${query}
       onInput=${event => { store.query.value = event.currentTarget.value; }}
       onKeyDown=${event => { if (event.key === 'Escape' && query) { event.preventDefault(); event.stopPropagation(); store.query.value = ''; } else if (event.key === 'Enter') { const first = search(query)[0]; if (first) onResult(first); } }} /></div>`;

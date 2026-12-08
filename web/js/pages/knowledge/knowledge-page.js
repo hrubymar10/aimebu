@@ -2,7 +2,7 @@ import { html, useState, useLayoutEffect, useRef, useMemo } from '../../ui.js';
 import { IconButton } from '../../components/icon-button.js';
 import { absoluteTime } from '../../time.js';
 import { Markdown } from '../../markdown-leaf.js';
-import { GLOBAL_SCOPES, VIEW_LABELS, VIEW_OPTIONS, awaitsApproval, emptyText, offNotice, recordKey, recordMeta, recordScope, usageCount, usageRows, usageShare } from './model.js';
+import { GLOBAL_SCOPES, VIEW_LABELS, VIEW_OPTIONS, awaitsApproval, emptyText, offNotice, recordKey, recordMeta, recordScope, usageCount, usageLevel, usageRows, usageShare } from './model.js';
 import { reviewDiff, splitReviewDiff } from './review-model.js';
 
 // One record, as v1 draws it: a card that leads with the scope's badge and the key, then the grey line (version, author, date), the text, and Save, Delete.
@@ -78,10 +78,10 @@ export function KnowledgePage({ store, onClose, onOpenSource }) {
         <button type="button" class="btn btn-sm" id="knowledge-refresh" onClick=${() => store.load()}>Refresh</button>
       </div>
       <label id="knowledge-enabled-label" class="memory-enabled-row" hidden=${!project}><input id="knowledge-enabled" type="checkbox" checked=${!!data?.enabled} disabled=${!data?.can_edit || store.saving.value} onChange=${event => store.changeEnabled(event.currentTarget.checked)} /> Enable memory for ${projectName}</label>
-      <div class="memory-clean-row knowledge-clear" hidden=${!clearable.length}><button type="button" class="btn btn-sm btn-danger" id="knowledge-clean" disabled=${!clearable.length || store.cleaning.value} onClick=${() => store.clean()}>${all ? 'Clear all' : 'Clear filtered'}</button></div>
       <div class="memory-usage-list knowledge-usage" aria-label="Memory usage by scope" hidden=${!records.length}>${usage.map(row => html`<div class="memory-usage-row knowledge-usage-row"><div class="memory-usage-meta"><span>${VIEW_LABELS[row.scope]}</span><code>${row.key}</code><span>${usageCount(row)}</span></div>
-        <div class="memory-usage-bar" role="progressbar" aria-label=${`${VIEW_LABELS[row.scope]} memory used`} aria-valuemin="0" aria-valuemax=${String(row.cap)} aria-valuenow=${String(row.used)}><span style=${`width:${usageShare(row)}`}></span></div></div>`)}</div>
+        <div class="memory-usage-bar" data-level=${usageLevel(row)} role="progressbar" aria-label=${`${VIEW_LABELS[row.scope]} memory used`} aria-valuemin="0" aria-valuemax=${String(row.cap)} aria-valuenow=${String(row.used)}><span style=${`width:${usageShare(row)}`}></span></div></div>`)}</div>
       <div id="knowledge-records" class="memory-list knowledge-records">${message ? html`<div id="knowledge-status" class="empty-state">${message}</div>` : !records.length ? html`<div class="empty-state">${emptyText(mode)}</div>` : ''}${records.map(item => html`<${Record} key=${`${store.seq.value}:${item.id}`} store=${store} item=${item} mode=${mode} names=${names} />`)}</div>
+      <div class="memory-clean-row knowledge-clear" hidden=${!clearable.length}><button type="button" class="btn btn-sm btn-danger" id="knowledge-clean" disabled=${!clearable.length || store.cleaning.value} onClick=${() => store.clean()}>${all ? 'Clear all' : 'Clear filtered'}</button></div>
       <form id="knowledge-add" class="memory-add-form" hidden=${store.blocked.value || (data ? !writable : false)} onSubmit=${async event => { event.preventDefault(); const form = event.currentTarget; if (await store.add(form.elements.body.value)) form.elements.body.value = ''; }}>
         <div class="memory-add-row" hidden=${!profiles}><input id="knowledge-scope-key" name="scope_key" class="settings-text-input memory-scope-key-input" type="text" aria-label="User ID" placeholder="User ID (the current user by default)" autocomplete="off" spellcheck="false" value=${store.scopeKey.value} onInput=${event => { store.scopeKey.value = event.currentTarget.value; }} /></div>
         <textarea class="memory-textarea" name="body" rows="3" maxlength="2000" required placeholder="Add a durable memory record..." aria-label="New record"></textarea>

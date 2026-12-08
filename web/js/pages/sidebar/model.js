@@ -112,6 +112,10 @@ export function roomUnread(room, activeID) {
   return Math.max(0, room.unread_count || 0);
 }
 
+// What the pill shows: the count, capped at 999+ so a busy room's badge cannot keep growing across the row (the beta.4 review's Q4).
+// The row's title and accessible name still say the real count.
+export const unreadDisplay = count => (count > 999 ? '999+' : String(count));
+
 // Whether a child room holds a message that names the person or replies to them (`unread_addressed`): its row shows a small mention dot, since a child
 // shows no count. A home row and a direct message have their own bubble and need no dot; the open room and an archived room count as read.
 export function roomMentioned(room, activeID) {

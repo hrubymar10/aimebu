@@ -14,7 +14,7 @@ function page() {
   const timers = new Map(); let nextTimer = 1;
   const context = { Date, console, timers, copyCalls: [] };
   vm.createContext(context);
-  vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { updateBannerWanted, updateBannerText, UpdateBannerModel };', context);
+  vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { updateBannerWanted, updateBannerText, updateBannerSummary, UpdateBannerModel };', context);
   const setTimer = (fn, ms) => { timers.set(nextTimer, { fn, ms }); return nextTimer++; }, clearTimer = id => { timers.delete(id); };
   return { context, api: context.api, setTimer, clearTimer };
 }
@@ -133,5 +133,8 @@ const installed = { checked: true, state: 'installed', version: 'v2.1.0' };
   assert.equal(t.context.timers.size, 1);
   t.banner.stop();
   assert.equal(t.context.timers.size, 0, 'stop() clears the wake-up');
+
+  // The phone's one-line summary for each state (the beta.4 review's C16): short, no version, no command.
+  assert.deepEqual(['available', 'installed', 'unbuilt', undefined].map(state => page().api.updateBannerSummary({ state })), ['Update available', 'Restart the server to pick up the installed update', 'The built binary is older than the checkout', 'aimebu update']);
   console.log('update banner test passed');
 })().catch(error => { console.error(error); process.exit(1); });

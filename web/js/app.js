@@ -25,6 +25,7 @@ import { LazyKnowledge, LazyHandbook, LazyHealth, LazyOnboarding, prefetchWhenId
 import { onChunkFailure, endLazySession, reportChunkFailure } from './lazy.js';
 import { Signin } from './pages/signin/page.js';
 import { SystemEvents } from './system-events.js';
+import { signal } from './ui.js';
 import { retention } from './retention.js';
 import { agentIsolation } from './agent-isolation.js';
 import { loadPreferences } from './preferences.js';
@@ -188,10 +189,13 @@ const notifications = new InboxNotifications(item => {
   inbox.show();
   requestAnimationFrame(() => document.querySelector(`[data-inbox-id="${CSS.escape(item.id)}"]`)?.scrollIntoView({ block: 'center' }));
 }, (room, messageID) => { void selectByPerson(sidebar.rooms.get(room.id) || room, messageID); });
+// What the server's own update check concluded, as the update banner's adapter reports it: the Health popover counts it as the server's
+// warning, so its verdict never says "all fine" while the banner is up.
+const serverBinaryState = signal('');
 // The bar that offers browser notifications the first time something needs the person's attention; dismissing it is the account's choice.
 const notificationBanner = new NotificationBanner({ notifications, saveDismissed: () => request('/api/me/preferences', { method: 'PUT', body: { preferences: { [BANNER_DISMISSED_PREFERENCE]: '1' } } }) });
 // The bar that reports the server's own update check to the admins: what the channel's newest release is, or that a restart would pick an applied update up. It sits after the notification banner, so that one keeps its place right under the room header.
-const updateBanner = new UpdateBanner({ getStatus: () => request('/api/update-status'), ack: kind => request(`/api/update-status/${kind}`, { method: 'POST' }), anchor: notificationBanner.bar });
+const updateBanner = new UpdateBanner({ getStatus: () => request('/api/update-status'), ack: kind => request(`/api/update-status/${kind}`, { method: 'POST' }), anchor: notificationBanner.bar, onState: state => { serverBinaryState.value = state; } });
 notifications.onAttention = () => notificationBanner.attention();
 notifications.onPermission = () => notificationBanner.sync();
 notifications.onToast = message => showToast(message);
@@ -253,7 +257,7 @@ const health = new LazyHealth(async () => { const [{ Health }, { DiskUsage }] = 
   agents.setMobileOpen(false); setRoomsOpen(false); inbox.show();
   requestAnimationFrame(() => document.querySelector(`[data-inbox-id="${CSS.escape(item.id)}"]`)?.scrollIntoView({ block: 'center' }));
   return true;
-}, new DiskUsage()); });
+}, new DiskUsage(), serverBinaryState); });
 const systemEvents = new SystemEvents({ agentName: id => agents.cards.get(id)?.name, roomTitle: id => sidebar.rooms.get(id)?.title });
 const messageDebug = new MessageDebug();
 chat.setDebugInspector(message => messageDebug.open(message));
@@ -328,7 +332,12 @@ function refreshEmptyState() {
   const none = !chat.room;
   appView.classList.toggle('no-room', none);
   if (!none) return;
-  emptyState.set(sidebar.projects.size === 0);
+  // The button is for reaching a room list that is not already on screen: on a phone the list is what a no-room start shows
+  // (the chat slides over it only once a room opens), on a desktop it is the collapsed column.
+  const roomsVisible = matchMedia('(max-width: 700px)').matches
+    ? !appView.classList.contains('chat-open') || appView.classList.contains('rooms-open')
+    : !appView.classList.contains('rooms-collapsed');
+  emptyState.set(sidebar.projects.size === 0, roomsVisible);
 }
 chat.onEmptyChange = refreshEmptyState;
 async function createFirstProject({ name, folder }) {
@@ -435,6 +444,7 @@ function setRoomsOpen(open) {
   document.querySelector('#rooms-toggle').setAttribute('aria-expanded', String(open));
   document.querySelector('#back').setAttribute('aria-expanded', String(open));
   if (open) agents.setMobileOpen(false);
+  refreshEmptyState(); // the empty card's button follows the list it would open
 }
 // The room the address names, or '' when it names none (or is not a valid escape sequence).
 const TURN_STATE_EVENTS = new Set(['turn_dispatch_requested', 'turn_dispatch_cancelled', 'turn_never_started', 'turn_process_exit', 'turn_finished', 'turn_lost']);
@@ -801,6 +811,7 @@ function setRoomsCollapsed(collapsed, remember = true) {
   document.querySelector('#edge-rooms').setAttribute('aria-expanded', String(!collapsed));
   if (remember) localStorage.setItem('aimebu_left_collapsed', String(collapsed));
   if (!collapsed && TABLET.matches) document.dispatchEvent(new CustomEvent('side-panel-open', { detail: 'rooms' }));
+  refreshEmptyState(); // the empty card's button follows the list it would open
 }
 document.addEventListener('side-panel-open', event => { if (event.detail === 'agents' && TABLET.matches) setRoomsCollapsed(true, false); });
 // With no choice of its own, a narrow window (701-900px) starts with the rooms column collapsed, and that default is not stored; whoever expands

@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'knowledge', 'model.js'), 'utf8');
 const context = vm.createContext({ TextEncoder, encodeURIComponent, Map });
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { awaitsApproval, scopePath, recordScope, editable, projectLabelText, usageRows, usageCount, usageShare, offNotice, emptyText, recordMeta, recordKey, authorLabel, eventTouches };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { awaitsApproval, scopePath, recordScope, editable, projectLabelText, usageRows, usageCount, usageShare, usageLevel, offNotice, emptyText, recordMeta, recordKey, authorLabel, eventTouches };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -21,6 +21,7 @@ const rows = plain(m.usageRows(records, 'all', 'Alpha'));
 assert.deepEqual(rows, [{ scope: 'project', key: 'Alpha', used: 5, count: 2, cap: 100 }, { scope: 'user_profile', key: 'owner', used: 3, count: 1, cap: 50 }, { scope: 'agent_shared_notes', key: '', used: 1, count: 1, cap: 20 }]);
 assert.deepEqual(rows.map(m.usageCount), ['5/100 · 2 records', '3/50 · 1 record', '1/20 · 1 record']);
 assert.deepEqual([m.usageShare({ used: 5, cap: 100 }), m.usageShare({ used: 500, cap: 100 }), m.usageShare({ used: 5, cap: 0 })], ['5%', '100%', '0%']);
+assert.deepEqual([m.usageLevel({ used: 5, cap: 100 }), m.usageLevel({ used: 90, cap: 100 }), m.usageLevel({ used: 91, cap: 100 }), m.usageLevel({ used: 5, cap: 0 })], ['ok', 'ok', 'near', 'ok'], 'a scope above 90% of its cap is near full');
 assert.equal(m.offNotice('Alpha'), 'Memory is off for Alpha: agents do not get its project facts, and saved records stay available.');
 assert.deepEqual(['all', 'project', 'task', 'user_profile'].map(m.emptyText), ['No visible memory saved.', 'No project facts saved.', 'No notes saved for this task.', 'No global memory saved.']);
 const item = { scope: 'user_profile', scope_id: 'u1', scope_label: 'owner', rev: 3, author_kind: 'user', author_id: 'usr_a', active: false };

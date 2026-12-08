@@ -235,6 +235,8 @@ export class RoomPanel {
     this.notifySettings.render();
     const home = room.kind === 'home';
     this.shell.store.title.value = home ? 'Project settings' : 'Room settings';
+    // The header names the room it is about: "general · Room settings". The project's own settings keep their plain name.
+    this.shell.store.subject.value = home ? '' : room.title;
     this.shell.store.first = home ? 'details' : 'general';
     this.infoDialog.setAttribute('aria-label', home ? 'Project settings' : 'Room settings');
     this.infoDialog.classList.toggle('room-info-home', home);

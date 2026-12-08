@@ -9,8 +9,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'sidebar', 'model.js'), 'utf8');
 const context = { Date, Number, Math, JSON, Object, Array, String };
 vm.createContext(context);
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { matchesRoom, treeOf, leafView, activityOrder, roomUnread, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu, runningTitle };', context);
-const { matchesRoom, treeOf, leafView, activityOrder, roomUnread, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu, runningTitle } = context.api;
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { matchesRoom, treeOf, leafView, activityOrder, roomUnread, unreadDisplay, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu, runningTitle };', context);
+const { matchesRoom, treeOf, leafView, activityOrder, roomUnread, unreadDisplay, roomMentioned, roomType, roomStatus, tracksStatus, projectStatusCounts, memoProjectStatusCounts, AGENT_CHAT_PROJECT, countedActive, rowMenu, runningTitle } = context.api;
 
 // A general room by default: it counts every unread message, which is what the nesting and folding checks below are about. Task and research rooms
 // (told by their status, counting only what addresses the person) are checked further down.
@@ -205,6 +205,8 @@ assert.equal(runningTitle({ cmd: 'x', started_at: '' }, now), 'x');
 
 // The unread badge: only a project's home room and a direct message carry one (their own count); every other room shows none.
 const unreadOf = (extra, active = '') => roomUnread({ id: 'r', kind: 'task', lifecycle: 'open', unread_count: 9, unread_addressed: 2, ...extra }, active);
+// The pill caps at 999+ (the beta.4 review's Q4); the row's title still says the real count.
+assert.deepEqual([unreadDisplay(0), unreadDisplay(1), unreadDisplay(999), unreadDisplay(1000), unreadDisplay(8446)], ['0', '1', '999', '999+', '999+']);
 assert.equal(unreadOf({}), 0, 'a task room shows no count, addressed or not');
 assert.equal(unreadOf({ purpose: 'research' }), 0);
 assert.equal(unreadOf({ purpose: 'general' }), 0, 'a general room shows no count');

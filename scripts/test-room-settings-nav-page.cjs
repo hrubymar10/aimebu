@@ -160,7 +160,7 @@ async function main() {
     // A task room has the room's categories only, and the room's own lifecycle.
     await openRoom(task.id);
     await click('#room-info');
-    assert.deepEqual([(await state()).title, (await state()).category, (await state()).hash], ['Room settings', 'general', room_(task.id)]);
+    assert.deepEqual([(await state()).title, (await state()).category, (await state()).hash], ['A task · Room settings', 'general', room_(task.id)], 'the header names the room it is about');
     assert.deepEqual(await tabs(), ['general', 'members', 'notifications', 'agents', 'memory', 'workspace', 'leave']);
     assert.equal(await shown('#room-usage-project'), false, 'a task room has no project usage to link');
     await click('#room-info-leave-tab');

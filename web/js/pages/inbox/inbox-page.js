@@ -1,5 +1,6 @@
 import { html, useRef, useState } from '../../ui.js';
 import { rights } from '../../api.js';
+import { relativeTime, absoluteTime } from '../../time.js';
 import { IconButton } from '../../components/icon-button.js';
 import { AnswerControls } from '../../components/answer-controls.js';
 import { Markdown } from '../../markdown-leaf.js';
@@ -7,7 +8,7 @@ import { WindowRow } from '../usages/usages-view.js';
 import { staleAge } from '../../usage-alerts.js';
 import { confirmDialog } from '../../dialogs.js';
 import { lazyComponent } from '../../lazy.js';
-import { KIND_LABELS, POOL_CHOICES, abandonConfirm, boundaryText, bulkLabel, cardKey, decisionOptions, evidenceText, groupItems, groupTitle, humanize, poolGroups, questionParts, readablePreview, recoveryView, resolvedItems, retryWarning } from './model.js';
+import { KIND_LABELS, POOL_CHOICES, abandonConfirm, boundaryText, bulkLabel, cardKey, decisionOptions, evidenceText, groupItems, humanize, poolGroups, questionParts, readablePreview, recoveryView, resolvedItems, retryWarning } from './model.js';
 
 const MemoryApprovalControls = lazyComponent(() => import('./memory-approval-controls.js').then(module => module.MemoryApprovalControls), 'memory-approval-controls');
 
@@ -55,8 +56,11 @@ function Card({ item, store, rooms, onJump, openUsages }) {
     store.decide(item, choice);
   };
   const button = (label, onClick, classes = 'btn', extra = {}) => html`<button type="button" class=${classes} disabled=${pending} onClick=${onClick} ...${extra}>${label}</button>`;
-  const head = html`<small class=${kind === 'delivery_failed' && 'inbox-kind-error'}>${KIND_LABELS[kind] || kind}</small>
-    ${(kind === 'recovery' || kind === 'delivery_failed') && closed && html`<small class="inbox-archived">${item.room_lifecycle === 'closing' ? 'Room is being archived' : 'In archived room'}</small>`}
+  // The card's header names the room once (the group eyebrow used to repeat the project for a room named after it), who asked, and when.
+  const roomTitle = rooms.get(item.room_id)?.title || 'Room';
+  const meta = html`<p class="inbox-card-meta">${roomTitle}${item.requester_name ? ` · ${item.requester_name}` : ''}${item.created_at ? html` · <time dateTime=${item.created_at} data-time-tip=${absoluteTime(item.created_at)}>${relativeTime(item.created_at)}</time>` : ''}</p>`;
+  const head = html`<div class="inbox-card-top">${meta}<small class=${kind === 'delivery_failed' && 'inbox-kind-error'}>${KIND_LABELS[kind] || kind}</small>
+    ${(kind === 'recovery' || kind === 'delivery_failed') && closed && html`<small class="inbox-archived">${item.room_lifecycle === 'closing' ? 'Room is being archived' : 'In archived room'}</small>`}</div>
     <${Raw} item=${item} pending=${pending} /><h3>${question.title}</h3>${question.body && html`<${QuestionBody} source=${question.body} />`}`;
   const wrap = body => html`<article class=${`inbox-card${store.flashID.value === item.id ? ' message-flash' : ''}`} data-inbox-id=${item.id} data-rev=${item.rev} data-question=${item.question || ''} data-room-lifecycle=${item.room_lifecycle || ''} data-pending=${pending || undefined}>${head}${body}</article>`;
   if (kind === 'usage_alert') {
@@ -69,7 +73,8 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   if (item.boundary_pending) {
     return wrap(html`<p class="inbox-evidence">${boundaryText(item)}</p>${item.can_decide ? html`<div class="inbox-decisions">${[['Approve', 'approve'], ['Deny', 'deny']].map(([label, choice]) => button(label, () => store.decide(item, choice)))}</div>` : html`<p class="inbox-evidence">The project owner must decide this request.</p>`}`);
   }
-  const jump = rooms.has(item.room_id) && html`<${IconButton} name="external-link" label="View in room" className="inbox-jump" disabled=${pending} onClick=${() => onJump(item)} />`;
+  // The way into the room is a labelled button, not a lone icon.
+  const jump = rooms.has(item.room_id) && html`<button type="button" class="btn inbox-jump" disabled=${pending} title="Open the room this item came from" onClick=${() => onJump(item)}>Open in room</button>`;
   const evidence = kind === 'delivery_failed' && html`<p class="inbox-evidence">${evidenceText(item)}</p>
     ${item.candidate_preview && html`<p class="inbox-evidence inbox-preview">${readablePreview(item.candidate_preview)}</p>`}`;
   if (kind === 'recovery') {
@@ -92,15 +97,15 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   if (kind === 'delivery_failed' && item.recovery_phase === 'answer_held' && item.can_decide) return wrap(html`${jump}${evidence}<div class="inbox-decisions">${decisionOptions(item).map(([label, choice]) => button(label, () => decide(choice), choice.startsWith('abandon') ? 'btn btn-danger' : 'btn', { 'data-choice': choice }))}</div>`);
   if (kind === 'delivery_failed') return wrap(html`${jump}${evidence}${item.can_decide && html`<${IconButton} name="close" label="Dismiss" disabled=${pending} onClick=${() => store.dismiss(item)} />`}`);
   if (item.can_decide === false) return wrap(html`${jump}Read only`);
-  if (item.proposed_answers?.length || item.open_questions?.length) return wrap(html`${jump}<${AnswerIsland} item=${item} store=${store} pending=${pending} />${button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}`);
-  return wrap(html`${jump}<div class="inbox-choices">${(item.options || []).map(option => button(humanize(option), () => store.answer(item, option)))}</div>${item.free_text && html`<${Freeform} item=${item} store=${store} pending=${pending} />`}${(kind === 'question' || kind === 'approval') && button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}`);
+  if (item.proposed_answers?.length || item.open_questions?.length) return wrap(html`${jump}<div class="inbox-actions"><${AnswerIsland} item=${item} store=${store} pending=${pending} />${button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
+  return wrap(html`${jump}<div class="inbox-actions"><div class="inbox-answer-column"><div class="inbox-choices">${(item.options || []).map(option => button(humanize(option), () => store.answer(item, option)))}</div>${item.free_text && html`<${Freeform} item=${item} store=${store} pending=${pending} />`}</div>${(kind === 'question' || kind === 'approval') && button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
 }
 
 export function InboxPage({ store, onJump }) {
   const openUsages = store.openUsages.value, items = store.items.value, resolved = resolvedItems(items).length;
   return html`<header><div><h1>Inbox</h1><p>Questions, approvals, and agent recovery</p></div>
     <button type="button" class="btn-icon inbox-dismiss-resolved" hidden=${!resolved} disabled=${store.bulkBusy.value} aria-label=${bulkLabel(resolved)} title=${`${bulkLabel(resolved)}: the delivery failures of archived rooms`} onClick=${() => store.dismissResolved()}><span class="icon-mask icon-mask-archive" aria-hidden="true"></span><span class="inbox-dismiss-count">${String(resolved)}</span></button></header>
-    <div id="inbox-list" class="inbox-list">${items && (items.length ? groupItems(items).map(group => html`<section class="inbox-group" key=${group.key}><h2>${groupTitle(group.items[0], store.projects, store.rooms)}</h2>
-      ${group.items.map(item => html`<${Card} key=${cardKey(item)} item=${item} store=${store} rooms=${store.rooms} onJump=${onJump} openUsages=${openUsages} />`)}</section>`) : html`<p class="inbox-empty">All caught up</p>`)}</div>
+    <div id="inbox-list" class="inbox-list">${items && (items.length ? groupItems(items).map(group => html`<section class="inbox-group" key=${group.key}>
+      ${group.items.map(item => html`<${Card} key=${cardKey(item)} item=${item} store=${store} rooms=${store.rooms} onJump=${onJump} openUsages=${openUsages} />`)}</section>`) : html`<div class="inbox-empty"><span class="icon-mask icon-mask-inbox" aria-hidden="true"></span><p>All caught up. When an agent needs you, its question, approval or recovery item lands here.</p></div>`)}</div>
     <p id="inbox-error" class="error" role="alert">${store.error.value}</p>`;
 }

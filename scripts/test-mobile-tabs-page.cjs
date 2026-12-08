@@ -90,8 +90,18 @@ async function main() {
     assert.deepEqual(await active(page), ['rooms'], 'the rooms drawer wins over the agents panel');
     await set(page, '#app-view', 'rooms-open', false); await settle(page);
     assert.deepEqual(await active(page), ['agents']);
+    await set(page, '#agents-panel', 'mobile-open', false); await settle(page);
+    assert.deepEqual(await active(page), ['chat']);
     await set(page, '#app-view', 'inbox-open', true); await settle(page);
     assert.deepEqual([await active(page), (await marks(page)).map(tab => tab[3])], [[], [null, null, null]]);
+    // The Inbox really open (its view shown), then the stale render Safari kept (the beta.4 review's C15): the Agents tab still
+    // highlighted and marked although no tab owns the Inbox screen.
+    await page.$eval('#inbox-view', view => { view.hidden = false; }); await settle(page);
+    await page.evaluate(() => { const tab = document.querySelector('.mobile-tab[data-tab=agents]'); tab.classList.add('active'); tab.setAttribute('aria-current', 'page'); });
+    // Closing the Inbox alone (the view hides; the app's class write may land in another task) clears the stale mark: the tabs redraw
+    // whole, so a browser's stale highlight cannot survive a render. Chat becomes the real current tab; the Agents tab must end clean.
+    await page.$eval('#inbox-view', view => { view.hidden = true; }); await settle(page);
+    assert.deepEqual(await marks(page), [['rooms', 'Rooms', 'row-btn mobile-tab', null], ['chat', 'Chat', 'row-btn mobile-tab', null], ['agents', 'Agents', 'row-btn mobile-tab', null]], 'the stale highlight clears on the Inbox view closing alone: the app still owns no tab (the class write lands apart from the view), and the Agents mark is gone');
     await set(page, '#app-view', 'inbox-open', false); await set(page, '#agents-panel', 'mobile-open', false); await settle(page);
     assert.deepEqual(await active(page), ['chat']);
     await page.close();

@@ -199,6 +199,22 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .inbox-diagnostic pre { max-height: 240px; overflow: auto; padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-primary); color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbox-pending, .inbox-card .inbox-retry-warning { color: var(--orange); }
 .inbox-jump { color: var(--accent); }
+.inbox-card .inbox-jump { flex: 0 0 auto; align-self: flex-start; min-height: 26px; padding: 2px 9px; font-size: var(--font-sm); }
+/* The card's header: the room, who asked and when on one line; the kind label keeps its place at the right. */
+.inbox-card-top { display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
+.inbox-card-top small { flex: 0 0 auto; }
+.inbox-card-meta { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--font-sm); }
+.inbox-card-meta time { white-space: nowrap; }
+/* Dismiss sits at the end of the same row the answer controls close with. */
+.inbox-actions { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; margin-top: var(--space-2); }
+.inbox-actions .inbox-answer-host, .inbox-actions .inbox-answer-column { flex: 1 1 auto; min-width: 0; }
+.inbox-actions .inbox-dismiss { flex: 0 0 auto; }
+/* The empty Inbox: an icon and one line about what lands here. */
+.inbox-empty { display: grid; justify-items: center; gap: var(--space-4); margin: 18vh auto 0; max-width: 42ch; padding: 0 var(--space-7); text-align: center; }
+.inbox-empty .icon-mask { width: 34px; height: 34px; color: var(--text-muted); opacity: .75; }
+.inbox-empty p { margin: 0; }
+/* A long code line in a question wraps instead of scrolling sideways; the copy button stays. */
+.inbox-question-body .md-codeblock pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbox-answer textarea { background: var(--bg-primary); border-color: var(--border); color: var(--text-primary); }
 #spawn-dialog input, #spawn-dialog select { background: var(--bg-primary); border-color: var(--border); color: var(--text-primary); }
 #role-editor { max-width: 660px; }
@@ -374,6 +390,8 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
   .agents-panel.mobile-open { transform: translateX(0); visibility: visible; pointer-events: auto; }
   .chat.agents-open #agents-scrim { display: block; position: absolute; z-index: 3; inset: 0; width: 100%; padding: 0; border: 0; border-radius: 0; background: var(--scrim-soft); }
   #agents-close { display: inline-flex; margin-left: auto; padding: var(--space-1) 7px; font-size: 20px; }
+  /* The panel shown as the phone's Agents tab is closed by the tab, not by a ✕ of its own. */
+  .agents-panel.mobile-open #agents-close { display: none; }
   .agents-panel header { gap: var(--space-4); }
   .chat > .messages, .chat > .send-bar, .chat > .notification-banner, .chat > .update-banner { margin-right: 0; }
   .messages { padding: var(--space-6) var(--space-5); }
@@ -389,6 +407,9 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 #boot-retry { margin: var(--space-5) auto; }
 @media (min-width: 701px) {
   .chat header #agents-toggle { display: none; } /* the edge toggle replaces it on desktop; phones keep the drawer button */
+  /* With no room selected the header holds only panel toggles (the room heading and controls are hidden): an empty strip above the banners.
+     The top bar's rooms toggle opens the list, so the strip goes. */
+  .app.no-room .chat > header { display: none; }
   .app.rooms-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
   .app.rooms-collapsed .sidebar { display: none; }
   #agents-close { display: inline-flex; padding: var(--space-1) 7px; font-size: 17px; }
@@ -1126,7 +1147,7 @@ html:not([data-debug-inspector="on"]) button.inbox-raw-toggle, html:not([data-de
 .emoji-row { position: absolute; left: 0; right: 0; display: flex; height: var(--emoji-cell); }
 .emoji-cell { flex: 0 0 calc(100% / var(--cols, 9)); min-width: 0; height: var(--emoji-cell); padding: 0; border-radius: var(--radius); font-size: 20px; line-height: 1; }
 .emoji-empty { margin: 24px var(--space-4); color: var(--text-secondary); text-align: center; font-size: var(--font-md); }
-.emoji-footer { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 48px; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); background: var(--bg-tertiary); }
+.emoji-footer { flex: 0 0 auto; position: relative; display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 48px; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); background: var(--bg-tertiary); }
 .emoji-preview { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
 .emoji-preview-glyph { flex: 0 0 auto; width: 28px; font-size: 24px; line-height: 1; text-align: center; }
 .emoji-preview-text { display: flex; flex-direction: column; min-width: 0; }
@@ -1136,12 +1157,22 @@ html:not([data-debug-inspector="on"]) button.inbox-raw-toggle, html:not([data-de
 /* One border on the search field: its own, in the accent colour (2px with the shadow) while focused, not that and the page's outline ring beside it. */
 .emoji-search:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); } /* the border thickens; no second ring outside it */
 [data-theme="high-contrast-dark"] .emoji-search:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
-.emoji-tones { flex: 0 0 auto; display: flex; gap: 1px; }
+/* The skin-tone selector floats above the footer and shows only while the previewed emoji can take a tone (the beta.4 review's C22): in the
+   flow it read as part of the picker, and a row appearing under a tap would move the cells before the click landed. The wrapper passes
+   pointers through, so a tap that lands beside a swatch still reaches the cell under it. */
+.emoji-tones { position: absolute; bottom: calc(100% + 6px); left: var(--space-4); right: var(--space-4); z-index: 1; display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-secondary); box-shadow: 0 8px 24px var(--overlay-shadow); pointer-events: none; }
+.emoji-tones-label { flex: 1 1 auto; min-width: 0; color: var(--text-secondary); font-size: var(--font-sm); font-weight: 600; }
+.emoji-tones .emoji-tone { pointer-events: auto; }
 .emoji-tone { width: 24px; height: 24px; padding: 0; font-size: var(--font-lg); line-height: 1; border-radius: var(--radius); }
 .emoji-tone[aria-pressed="true"] { border-color: var(--accent); background: var(--bg-hover); }
+/* The phone sheet's own head (the beta.4 review's C21): a grab handle that drags the sheet down, and a close button. */
+.emoji-sheet-head { display: none; }
 @media (max-width: 700px) {
   .emoji-picker-scrim { display: block; position: fixed; inset: 0; z-index: 59; background: var(--scrim); }
   .emoji-picker { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: min(70dvh, 480px); border-width: 1px 0 0; border-radius: 14px 14px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .emoji-sheet-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) var(--space-4) 0; }
+  .emoji-sheet-grip { flex: 0 0 auto; box-sizing: content-box; width: 48px; height: 5px; padding: 8px 0; border: 0; border-radius: 3px; background: var(--text-muted); background-clip: content-box; cursor: grab; touch-action: none; }
+  .emoji-sheet-close { flex: 0 0 auto; }
 }
 @media (max-width: 700px), (pointer: coarse) {
   .emoji-picker { --emoji-cell: 40px; }
@@ -1149,8 +1180,6 @@ html:not([data-debug-inspector="on"]) button.inbox-raw-toggle, html:not([data-de
   .emoji-tab { flex: 1 0 40px; min-height: 40px; }
   .emoji-tone { width: 40px; height: 40px; }
   .emoji-search { min-height: 40px; font-size: 16px; }
-  .emoji-footer { flex-wrap: wrap; }
-  .emoji-tones { flex: 1 1 100%; justify-content: space-between; }
 }
 
 /* Composer formatting. With formatting on, the toolbar is its own row above the composer's input row (attach, emoji, input, send),
@@ -1286,7 +1315,11 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 .notification-banner-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .notification-banner .btn-icon { flex: 0 0 auto; }
 /* A slim strip on a phone: the same two controls (still 36px targets), less padding around them and the bell glyph left out of the row's height. */
-@media (max-width: 700px) { .notification-banner { padding: var(--space-1) var(--space-5); gap: var(--space-4); } .notification-banner button.btn-icon { width: 36px; height: 36px; min-height: 36px; flex-basis: 36px; } }
+@media (max-width: 700px) { .notification-banner { padding: var(--space-1) var(--space-5); gap: var(--space-4); } .notification-banner button.btn-icon { width: 36px; height: 36px; min-height: 36px; flex-basis: 36px; } .notification-banner .notification-banner-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
+/* A phone banner is one line: the summary text truncates, and "Details" opens the full text and its controls on a row below. */
+.banner-details { flex: 0 0 auto; min-height: 30px; }
+.banner-details-body { display: flex; align-items: center; gap: var(--space-4); flex: 1 1 100%; min-width: 0; }
+.banner-details-body .update-banner-text { flex: 1 1 auto; }
 /* The quiet bar that reports the server's update check to the admins, under the room header: the same shape as the notification banner, with Copy, Remind and Skip. */
 .update-banner { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-2) var(--space-7); background: var(--bg-secondary); border-bottom: 1px solid var(--border); color: var(--text-secondary); font-size: var(--font-md); }
 .update-banner[hidden] { display: none; }
@@ -1294,7 +1327,7 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 .update-banner-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .update-banner-text code { font-size: var(--font-sm); }
 .update-banner .btn-icon { flex: 0 0 auto; }
-@media (max-width: 700px) { .update-banner { padding: var(--space-1) var(--space-5); gap: var(--space-4); } .update-banner button.btn-icon { width: 36px; height: 36px; min-height: 36px; flex-basis: 36px; } }
+@media (max-width: 700px) { .update-banner { padding: var(--space-1) var(--space-5); gap: var(--space-4); } .update-banner button.btn-icon { width: 36px; height: 36px; min-height: 36px; flex-basis: 36px; } .update-banner .update-banner-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; } }
 .composer-notice-host { display: contents; }
 .composer-notice { display: flex; align-items: center; gap: var(--space-4); margin-top: var(--space-3); }
 .composer-notice[hidden] { display: none; }

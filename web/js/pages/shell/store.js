@@ -10,6 +10,8 @@ const NO_TARGET = { section: '', category: '', sub: '' };
 export class ShellStore {
   constructor({ users = signal('shown'), registry = GLOBAL_REGISTRY, hidden, settingHidden, first = 'appearance', title = 'Settings', prefix = 'settings' } = {}) {
     this.registry = registry; this.first = first; this.title = signal(title); this.prefix = prefix;
+    // What the dialog is about, when it is one room's settings: the room's name, shown as "general · Room settings" in the header and the nav.
+    this.subject = signal('');
     this.hiddenFn = hidden || (category => tabHidden(categoryRights(category), this.rights()));
     this.settingHiddenFn = settingHidden || (() => false);
     // Where the person is: route is what the address says ('' for a level not chosen), category the one shown (a wide screen shows one even when the address names none),

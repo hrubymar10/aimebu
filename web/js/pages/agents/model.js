@@ -69,8 +69,9 @@ export function stateOf(agent) {
 // ones it does not (paused, attention).
 export const stateBadge = kind => ({ idle: 'idle', working: 'thinking', error: 'error', stopped: 'stopped' })[kind] || kind;
 // The colour class of the dot before the name (v1's .agent-online-dot): green while it is up, amber when it waits or is paused or needs a decision, red
-// (v2's own `dead`) when it is stopped, lost or offline, muted for anything else.
-export const stateDot = kind => ({ idle: 'active', working: 'active', paused: 'stale', attention: 'stale', error: 'dead', stopped: 'dead', offline: 'dead' })[kind] || 'offline';
+// (v2's own `dead`) when it is lost or offline, `stopped` (grey: an agent someone stopped deliberately is not a failure, the beta.4 review's Q7)
+// for a stopped agent, muted for anything else.
+export const stateDot = kind => ({ idle: 'active', working: 'active', paused: 'stale', attention: 'stale', error: 'dead', stopped: 'stopped', offline: 'dead' })[kind] || 'offline';
 
 // What a card says about warm mode, for an idle agent: "Warm · sleeps in N min" while its process is being kept up for the next message, "Sleeping"
 // when warm mode is on for it and there is no live process (the next message starts it, a little slower). Nothing when warm mode does not apply.
@@ -95,6 +96,8 @@ export function warmOf(agent, now = Date.now()) {
 export function dotOf(agent, state, now = Date.now()) {
   const detail = state.title ? `\n${state.title}` : '';
   const dot = stateDot(state.kind);
+  // A stopped agent is not a failure: grey, with the state's own words (the beta.4 review's Q7); red stays for lost or offline.
+  if (dot === 'stopped') return { kind: 'stopped', title: state.title || state.name };
   if (dot === 'dead') return { kind: 'offline', title: `Offline${detail}` };
   // Paused or waiting for a decision is a known state, with its own words, and the dot is orange all the same; only a kind this does not know is "State unknown".
   if (dot === 'stale') return { kind: 'unknown', title: state.title || state.name };

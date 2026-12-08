@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'inbox', 'model.js'), 'utf8');
 const context = vm.createContext({ JSON, Array, Object, Map, String, Number });
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { humanize, questionParts, readablePreview, readableReport, deliveryEvidence, resolvedItems, bulkLabel, countView, groupItems, groupTitle, cardKey, decisionOptions, retryWarning, evidenceText, boundaryText, recoveryResult, evidenceSummary, recoveryView, abandonConfirm };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { humanize, questionParts, readablePreview, readableReport, deliveryEvidence, resolvedItems, bulkLabel, countView, groupItems, cardKey, decisionOptions, retryWarning, evidenceText, boundaryText, recoveryResult, evidenceSummary, recoveryView, abandonConfirm };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -53,9 +53,8 @@ assert.deepEqual(plain(m.resolvedItems([item({ kind: 'delivery_failed', can_deci
 assert.deepEqual(plain(m.resolvedItems(undefined)), []);
 assert.equal(m.bulkLabel(3), 'Dismiss all resolved (3)');
 assert.deepEqual([plain(m.countView(0)), plain(m.countView(4))], [{ text: '0', hidden: true, name: 'Inbox', title: 'aimebu' }, { text: '4', hidden: false, name: 'Inbox, 4 waiting', title: '(4) aimebu' }]);
+const names = { projects: new Map([["p", { name: "Alpha" }]]), rooms: new Map([["r", { title: "Login" }]]) };
 assert.deepEqual(plain(m.groupItems([item({ id: 'a' }), item({ id: 'b', room_id: 'r2' }), item({ id: 'c' })])).map(group => [group.key, group.items.map(entry => entry.id)]), [['p/r', ['a', 'c']], ['p/r2', ['b']]]);
-const names = { projects: new Map([['p', { name: 'Alpha' }]]), rooms: new Map([['r', { title: 'Login' }]]) };
-assert.deepEqual([m.groupTitle(item(), names.projects, names.rooms), m.groupTitle(item({ project_id: 'x', room_id: 'y' }), names.projects, names.rooms), m.groupTitle(item({ kind: 'usage_alert' }), names.projects, names.rooms)], ['Alpha / Login', 'Project / Room', 'Usages']);
 assert.deepEqual([m.cardKey(item()), m.cardKey(item({ kind: 'recovery', rev: 2, room_lifecycle: 'closed' })), m.cardKey(item({ kind: 'usage_alert', question: 'Q' }))], ['i', 'i|2|closed', 'i|Q']);
 assert.deepEqual([plain(m.decisionOptions(item({ kind: 'recovery', turn_id: 't' }))).map(o => o[0]), plain(m.decisionOptions(item({ kind: 'recovery' }))).map(o => o[0]), plain(m.decisionOptions(item({ kind: 'recovery', recovery_phase: 'quiescence_wait', turn_id: 't' }))).map(o => o[0]), plain(m.decisionOptions(item({ kind: 'usage_limit', options: ['Continue: now', 'Stop'] })))],
   [['Resume', 'Retry', 'Abandon', 'Abandon and stop'], ['Continue', 'Abandon', 'Abandon and stop'], ['Override', 'Abandon', 'Abandon and stop'], [['Continue: now', 'continue'], ['Stop', 'abandon']]]);

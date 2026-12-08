@@ -14,7 +14,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 // The class of the state badge and of the dot before the name: v1's where v1 has the state, v2's own for the rest (amber when paused or waiting for a
 // decision, red when dead).
 assert.deepEqual(['idle', 'working', 'paused', 'attention', 'error', 'stopped'].map(m.stateBadge), ['idle', 'thinking', 'paused', 'attention', 'error', 'stopped']);
-assert.deepEqual(['idle', 'working', 'paused', 'attention', 'error', 'stopped', 'offline', 'unknown'].map(m.stateDot), ['active', 'active', 'stale', 'stale', 'dead', 'dead', 'dead', 'offline']);
+assert.deepEqual(['idle', 'working', 'paused', 'attention', 'error', 'stopped', 'offline', 'unknown'].map(m.stateDot), ['active', 'active', 'stale', 'stale', 'dead', 'stopped', 'dead', 'offline'], 'a stopped agent is grey, not red (the beta.4 review Q7)');
 
 // A refresh keeps the record it holds for an unchanged agent, and the whole map when nothing changed or moved.
 const a = { id: 'a', name: 'ada', health_flags: [] }, b = { id: 'b', name: 'bert' };
@@ -238,8 +238,8 @@ assert.equal(keepLine({ interval_minutes: 50, pings_per_stretch: 28, last_ok: tr
   assert.match(dot({ ...idle, warm: { state: 'unknown' } }).title, /^State unknown/);
   assert.equal(dot({ desired: 'active', observed: 'in_turn', tool: 'claude' }).kind, 'working', 'a working agent is online');
   assert.deepEqual(dot({ desired: 'active', observed: 'in_turn', tool: 'claude', warm: { state: 'working' } }), { kind: 'warm', title: 'Online \u00b7 warm \u00b7 working\nWorking on a turn.' }, 'a live warm process remains warm during its turn');
-  assert.deepEqual([dot({ desired: 'stopped', observed: 'stopped' }).kind, dot({ desired: 'active', observed: 'lost' }).kind], ['offline', 'offline']);
-  assert.match(dot({ desired: 'stopped', observed: 'stopped' }).title, /^Offline/);
+  assert.deepEqual([dot({ desired: 'stopped', observed: 'stopped' }).kind, dot({ desired: 'active', observed: 'lost' }).kind], ['stopped', 'offline'], 'stopped is grey; lost stays red (the beta.4 review Q7)');
+  assert.match(dot({ desired: 'stopped', observed: 'stopped' }).title, /^Stopped/);
   assert.deepEqual([dot({ desired: 'not_accepting', observed: 'idle' }).kind, dot({ desired: 'active', observed: 'idle', boundary_pending: true }).kind], ['unknown', 'unknown'], 'paused or waiting for a decision: orange');
   assert.deepEqual([dot({ desired: 'not_accepting', observed: 'idle' }).title, dot({ desired: 'active', observed: 'idle', boundary_pending: true }).title], ['Paused; no new work is accepted.', 'Waiting for project owner approval in Inbox.'], 'a paused or waiting agent says so, in its own words');
   assert.equal(m.warmOf({ observed: 'idle', warm: { state: 'unknown' } }, nowMs), null, 'and says neither warm nor sleeping');

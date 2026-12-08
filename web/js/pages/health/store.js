@@ -5,13 +5,16 @@ import { heldTools } from '../../limit-guard-format.js';
 // The limit guard is read on its own slow rhythm, not on every rebuild of the agent list: usage moves without any agent event.
 // It is the owner's: once the server says this person is not the owner, it is not asked again for that sign-in.
 export class HealthStore {
-  constructor({ sidebar, agents, limitGuard }) {
+  constructor({ sidebar, agents, limitGuard, binaryState }) {
     this.sidebar = sidebar;
     this.agents = agents;
     this.limitGuard = limitGuard;
     this.rows = signal(null);
     this.supervisorRestartPending = signal(false);
     this.supervisorUpgradeRequired = signal(false);
+    // What the server's own update check concluded (the state the update banner shows): a binary warning counts here too, so the popover and
+    // the badge never say "all fine" while the banner is up. The signal is the app's, written by the banner's adapter.
+    this.binaryState = binaryState || signal('');
     this.guard = signal(null);
     this.guardUser = null;
     this.guardGone = false;
@@ -20,7 +23,7 @@ export class HealthStore {
     this.alive = true;
   }
 
-  badge() { return (this.rows.value?.length || 0) + heldTools(this.guard.value) + (this.supervisorRestartPending.value || this.supervisorUpgradeRequired.value ? 1 : 0); }
+  badge() { return (this.rows.value?.length || 0) + heldTools(this.guard.value) + (this.supervisorRestartPending.value || this.supervisorUpgradeRequired.value ? 1 : 0) + (this.binaryState.value ? 1 : 0); }
 
   async refresh() {
     if (!this.alive) return;

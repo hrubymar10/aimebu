@@ -59,15 +59,16 @@ async function main() {
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
   const answerAll = (extra = {}) => ({ 'GET /api/health': { agents }, 'GET /api/limit-guard': guard(), 'GET /api/disk': disk(), ...extra });
-  const mount = async ({ auto = answerAll(), owner = true, refresh = true, cards = {}, pollMs = null } = {}) => {
+  const mount = async ({ auto = answerAll(), owner = true, refresh = true, cards = {}, pollMs = null, binary = '' } = {}) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
-    await page.evaluate(async ({ owner, refresh, cards, module, disk, pollMs }) => {
+    await page.evaluate(async ({ owner, refresh, cards, module, disk, pollMs, binary }) => {
       if (pollMs) window.__healthLimitPollMs = pollMs;
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner, admin: owner });
+      window.__binary = (await import('/js/ui.js')).signal(binary);
       const { Health } = await import(module);
       const { DiskUsage } = await import(disk);
       const rooms = new Map([['r1', { id: 'r1', title: 'One' }], ['r2', { id: 'r2', title: 'Two' }]]);
@@ -75,9 +76,9 @@ async function main() {
       window.__agents = { cards: new Map(Object.entries(cards)), room: null };
       window.__calls = [];
       window.__item = true;
-      window.__health = new Health(window.__sidebar, window.__agents, (room, agent) => window.__calls.push(['room', room?.id, agent]), async (row, flag) => { window.__calls.push(['item', row.id, flag.code]); if (window.__hold) await window.__hold; return window.__item; }, new DiskUsage());
+      window.__health = new Health(window.__sidebar, window.__agents, (room, agent) => window.__calls.push(['room', room?.id, agent]), async (row, flag) => { window.__calls.push(['item', row.id, flag.code]); if (window.__hold) await window.__hold; return window.__item; }, new DiskUsage(), window.__binary);
       if (refresh) window.__refreshed = window.__health.refresh();
-    }, { owner, refresh, cards, module: HEALTH, disk: DISK, pollMs });
+    }, { owner, refresh, cards, module: HEALTH, disk: DISK, pollMs, binary });
     return page;
   };
   const items = page => page.$$eval('#health-popover .health-item', nodes => nodes.map(node => [node.dataset.healthAgent, node.dataset.code, node.querySelector('.health-item-title').textContent, node.querySelector('.health-item-hint').textContent]));
@@ -123,7 +124,7 @@ async function main() {
       await page.evaluate(() => window.__refreshed);
       assert.deepEqual(await badge(page), ['0', true, 'All agents healthy', 'Health', false, 'false', 'dialog']);
       assert.deepEqual(await page.evaluate(() => { const p = document.querySelector('#health-popover'); return [p.getAttribute('role'), p.getAttribute('aria-label'), p.hidden, [...p.querySelectorAll('.health-limit')].map(n => n.dataset.tool + ':' + n.dataset.state)]; }), ['dialog', 'Health', true, []]);
-      assert.equal(await page.$eval('#health-popover > p.health-ok', el => el.textContent), 'No agent needs attention');
+      assert.equal(await page.$eval('#health-popover > p.health-ok', el => el.textContent), 'Agents: all fine', 'the verdict names the agents, and the server when it has warnings');
       await open(page);
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#health-toggle').getAttribute('aria-expanded'), document.activeElement.id]), ['true', 'health-popover']);
       await page.keyboard.press('Escape');
@@ -169,7 +170,7 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => window.__sidebar.health), ['a1', 'a2']);
       assert.deepEqual(await page.$$eval('#health-popover .health-limit', nodes => nodes.map(node => [node.dataset.tool, node.dataset.state, node.querySelector('.health-limit-text').textContent, node.querySelector('.health-limit-fill').style.width, [...node.querySelectorAll('.health-limit-tick')].map(t => t.style.left)])),
         [['claude', 'limit', 'Claude (local) is at 96% of its weekly window: new turns are held, running ones finish.', '96%', ['95%']]], 'Health lists only the tools the guard is holding: the ok tool stays in Settings -> Usages');
-      assert.deepEqual(await page.$$eval('#health-popover > *', nodes => nodes.map(node => node.className || node.tagName.toLowerCase())), ['health-title', 'health-disk', 'health-limits', 'row-btn health-item', 'row-btn health-item', 'row-btn health-item']);
+      assert.deepEqual(await page.$$eval('#health-popover > *', nodes => nodes.map(node => node.className || node.tagName.toLowerCase())), ['health-title', 'health-ok', 'health-disk', 'health-limits', 'row-btn health-item', 'row-btn health-item', 'row-btn health-item'], 'the verdict line stands even with agents flagged: it counts both halves');
       await page.close();
     }
     // An entry closes the list and goes to its Inbox item; one without an item (or a flag the Inbox does not hold) opens the agent's room.
@@ -319,12 +320,26 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => [document.querySelector('.health-disk-plan .error').textContent, document.querySelector('#cleanup-attachment-days').value, window.__requests.filter(request => request.method === 'PUT').length]), ['Enter a number of days from 0 to 3650.', '90', 3]);
       await page.close();
     }
+    // A server-side warning the update banner already shows (the update check's state) is the popover's too: the verdict counts it,
+    // the warning is listed, and the badge carries it while the banner is up.
+    {
+      const page = await mount({ auto: answerAll({ 'GET /api/health': { agents: [{ id: 'a3', name: 'fine', room_ids: ['r1'], flags: [] }] }, 'GET /api/limit-guard': guard('ok'), 'GET /api/disk': { status: 403, body: { message: 'no' } } }), binary: 'installed' });
+      await page.evaluate(() => window.__refreshed);
+      assert.deepEqual(await badge(page), ['1', false, '1 need attention', 'Health, 1 need attention', true, 'false', 'dialog'], 'the binary warning counts on the badge');
+      await open(page);
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#health-popover .health-warning')].map(p => p.textContent)), ['Restart the server to pick up the installed update'], 'the binary warning is listed with the server warnings');
+      assert.equal(await page.$eval('#health-popover > p.health-ok', el => el.textContent), 'Agents: all fine · Server: 1 warning', 'the verdict never says all fine while a server warning is up');
+      await page.evaluate(() => { window.__binary.value = ''; });
+      await page.waitForFunction(() => document.querySelector('#health-popover > p.health-ok').textContent === 'Agents: all fine', { timeout: 5000 });
+      assert.equal((await badge(page))[0], '0', 'a cleared state counts no more');
+      await page.close();
+    }
     // The disk section does not depend on the agent read: when that fails the popover holds its one line, with the disk section above it.
     {
       const page = await mount({ auto: answerAll({ 'GET /api/health': { status: 500, body: { message: 'down' } } }) });
       await open(page);
       await settle(page);
-      assert.deepEqual(await page.evaluate(() => [!!document.querySelector('#health-disk'), [...document.querySelectorAll('#health-popover > *')].map(node => node.tagName.toLowerCase() + (node.className ? `.${node.className}` : '')), document.querySelector('#health-popover').textContent.includes('No agent needs attention')]), [true, ['header.health-title', 'p.health-ok', 'section.health-disk', 'div.health-limits'], true]);
+      assert.deepEqual(await page.evaluate(() => [!!document.querySelector('#health-disk'), [...document.querySelectorAll('#health-popover > *')].map(node => node.tagName.toLowerCase() + (node.className ? `.${node.className}` : '')), document.querySelector('#health-popover').textContent.includes('Agents: all fine')]), [true, ['header.health-title', 'p.health-ok', 'section.health-disk', 'div.health-limits'], true]);
       await page.close();
     }
     // A panel destroyed while a read or a write is held sends nothing more and draws nothing.
