@@ -378,6 +378,9 @@ func TestAcceptsGzip(t *testing.T) {
 // The person-agent DM Reply in control and the project settings' commit guard
 // field together measure 608,347 entry bytes and 1,212,789 bytes across scripts;
 // the raw ceilings round to the next 500.
+// The standing-approval confirmation (the Make standing button on the message
+// header and its wake rule) measures 609,252 entry bytes and 1,213,694 bytes
+// across scripts; both ceilings go to the next 500 above.
 // The New project dialog's create-folder offer (the offer button in the entry's
 // new-project form and the retry field in app.js) measures 608,799 entry bytes
 // and 1,213,241 bytes across scripts; both ceilings go to the next 500 above.
@@ -411,6 +414,8 @@ const entryCeiling = 611_500
 const allScriptsCeiling = 1_218_000
 // The settings search result's truncation-aware tooltip adds 30 bytes to the
 // all-scripts measure (history).
+// Standing approval controls use a lazy chat action chunk (1,193,571 total
+// script bytes with a 602,423-byte entry on its own parent; history).
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

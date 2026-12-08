@@ -48,8 +48,14 @@ function OutcomeBadge({ message }) {
   return badge && html`<span class=${badge.className} data-outcome=${badge.outcome} title=${badge.title}><span aria-hidden="true">${badge.glyph}</span> ${badge.label}</span>`;
 }
 
+// The author's "Make standing" button on the message itself, beside the message menu's item: shown only while the message view says it carries a
+// well-formed approve-model marker (`approval_marker`, the server's parser) and is neither standing nor revoked; the standing badge replaces it once the grant is saved.
+const standingButton = (host, message, view) => /\bself\b/.test(view.articleClass || '') && message.approval_marker
+  && message.approval_scope !== 'standing' && !message.approval_revoked_at
+  && html`<button type="button" class="standing-grant" title="Make this approval standing" onClick=${() => import('./approval-action.js').then(({ changeApproval }) => changeApproval(host, message, false))}><span class="icon-mask icon-mask-key" aria-hidden="true"></span>Make standing</button>`;
+
 // The header line of a message, in the list and in the thread panel alike: sender, (bell), #number, bug, time.
-export function MessageMeta({ message, view, kind }) {
+export function MessageMeta({ message, view, kind, host }) {
   const author = view.author;
   return html`<div class="chat-msg-header"><span class="chat-msg-from">
     ${message.author_kind !== 'system' && html`<${Presence} identity=${author.identity} />`}
@@ -59,6 +65,7 @@ export function MessageMeta({ message, view, kind }) {
   ${message.needs_attention && html`<span class="chat-msg-attention-icon" role="img" title="Needs human attention" aria-label="Needs human attention"><span class="icon-mask icon-mask-bell" aria-hidden="true"></span></span>`}
   <${OutcomeBadge} message=${message} />
   ${message.approval_scope === 'standing' && html`<span class="handoff-outcome" title=${message.approval_revoked_at ? 'This standing approval was revoked' : 'This approval remains valid until revoked'}>${message.approval_revoked_at ? 'Approval revoked' : 'Standing approval'}</span>`}
+  ${standingButton(host, message, view)}
   <button type="button" class=${`row-btn quiet-glyph chat-msg-id${view.copy === 'copied' ? ' copied' : ''}`} title=${view.copy === 'failed' ? 'Copy failed' : 'Click to copy'}>${`#${message.no}`}</button>
   ${usageButton(view, message, kind)}
   ${view.canDebug && html`<button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>`}
@@ -113,7 +120,7 @@ export function AnswerSlot({ message, view, host, listed = '' }) {
 export function ThreadEntry({ message, view, host, tree }) {
   return html`<${Row} kind="thread" message=${message} view=${view} host=${host}>${() => html`<article class=${[view.articleClass, 'thread-entry', view.needsAttention ? 'needs-attention' : '', openActionsID.value === `thread:${message.id}` ? 'actions-open' : '', view.flash ? 'message-flash' : ''].filter(Boolean).join(' ')} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} data-tree=${String(tree.shown)} style=${`--tree-levels:${tree.shown}`}>
     <${TreeGutter} tree=${tree} host=${host} message=${message} />
-    <${MessageMeta} message=${message} view=${view} kind="thread" /><div class="chat-msg-bubble">${view.quote && html`<${Quote} quote=${view.quote} />`}<${Body} message=${message} view=${view} host=${host} /><${ReferencedMessages} message=${message} /><${Plan} message=${message} /><${Actions} message=${message} host=${host} label=${view.threadLabel} /><${Pills} pills=${view.pills} /></div><${AnswerSlot} message=${message} view=${view} host=${host} listed="" />
+    <${MessageMeta} message=${message} view=${view} kind="thread" host=${host} /><div class="chat-msg-bubble">${view.quote && html`<${Quote} quote=${view.quote} />`}<${Body} message=${message} view=${view} host=${host} /><${ReferencedMessages} message=${message} /><${Plan} message=${message} /><${Actions} message=${message} host=${host} label=${view.threadLabel} /><${Pills} pills=${view.pills} /></div><${AnswerSlot} message=${message} view=${view} host=${host} listed="" />
   </article>`}<//>`;
 }
 
@@ -239,7 +246,7 @@ export function MessageRow({ message, view, host }) {
   const classes = [view.articleClass, view.needsAttention ? 'needs-attention' : '', view.expired ? 'chat-msg-expired' : '', view.boundary ? 'expiry-boundary' : '', openActionsID.value === `main:${message.id}` ? 'actions-open' : '', view.flash ? 'message-flash' : ''].filter(Boolean).join(' ');
   return html`<${Row} kind="main" message=${message} view=${view} host=${host}>${() => message.author_kind === 'system' ? html`<${SystemRow} message=${message} view=${view} host=${host} classes=${classes} register=${register} />` : html`<${Fragment}><article class=${classes} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} ref=${register}>
     ${view.boundary && html`<span class="expiry-label">Older AI chatter won't reach agents automatically</span>`}
-    <${MessageMeta} message=${message} view=${view} kind="main" />
+    <${MessageMeta} message=${message} view=${view} kind="main" host=${host} />
     <div class=${`chat-msg-bubble${view.flash ? ' message-flash' : ''}`}>${view.quote && html`<${Quote} quote=${view.quote} />`}<${Body} message=${message} view=${view} host=${host} /><${ReferencedMessages} message=${message} /><${Plan} message=${message} /><${Actions} message=${message} host=${host} label=${view.threadLabel} /><${Pills} pills=${view.pills} />${!view.chip.hidden && html`<button type="button" class="row-btn thread-chip" title="Open the replies" aria-label=${view.chip.label}>${view.chip.text}</button>`}</div>
     <${AnswerSlot} message=${message} view=${view} host=${host} listed=${/\bself\b/.test(view.articleClass || '') ? ' answer-row answer-row-self' : ' answer-row'} />
     <${Receipts} receipts=${view.receipts} />

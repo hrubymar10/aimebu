@@ -755,6 +755,11 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 .handoff-outcome-partial { color: var(--text-primary); border-color: var(--orange); border-style: dashed; }
 .handoff-outcome-failed { color: #fff; border-color: var(--red-bg); background: var(--red-bg); font-weight: 700; }
 
+/* The "Make standing" button on the message's own header line (pages/chat/standing-button.js): the author's shortcut beside the message menu's
+   item, shaped like the badge that replaces it once the grant is saved, drawn from tokens only so every theme renders it the same way. */
+.standing-grant { display: inline-flex; align-items: center; gap: 3px; margin-left: var(--space-3); padding: 0 var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-pill); font-family: inherit; font-size: var(--font-sm); font-weight: 600; line-height: 16px; color: var(--text-secondary); vertical-align: middle; white-space: nowrap; background: none; cursor: pointer; }
+.standing-grant:hover { color: var(--text-primary); border-color: var(--text-secondary); }
+
 /* The memory viewer's switch for a project's memory: a plain line under the filter row, in v1's field text. */
 .memory-enabled-row { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-5); color: var(--text-secondary); font-size: 0.78rem; }
 .memory-enabled-row[hidden] { display: none; }

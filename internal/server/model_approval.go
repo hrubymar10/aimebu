@@ -159,6 +159,19 @@ func approvalMarkerStanding(body string) string {
 	return ""
 }
 
+// hasModelApprovalMarker says whether any line of the body is a well-formed
+// approve-model marker line, by the same parser the spawn gate reads. The
+// message view exposes it as a boolean, so the web shows the standing button
+// without re-parsing the body.
+func hasModelApprovalMarker(body string) bool {
+	for _, line := range strings.Split(body, "\n") {
+		if _, marker, problem := parseModelApprovalLine(stripLeadingMentions(line)); marker && problem == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // approvalRuleText gives the caller a line to quote to the person; standing
 // adds that value to the marker when it is not empty.
 func approvalRuleText(req agentSpawnRequest, standing string) string {

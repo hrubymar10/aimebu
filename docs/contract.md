@@ -250,7 +250,10 @@ Projects, rooms, people
   it already let start running. The same actions are available through
   `POST /api/messages/{id}/standing-approval` (the author only) and
   `POST /api/messages/{id}/revoke-approval` (the author or a project owner); both ask the room write access the reactions routes ask, so a
-  person the project dropped or demoted to viewer is refused with 403, the author included. A
+  person the project dropped or demoted to viewer is refused with 403, the author included. A successful grant or revoke also posts one
+  system message in the approval message's room, in the same transaction — `<login> made #N a standing approval`, or
+  `<login> revoked the standing approval on #N` — which wakes the live agents that message mentions or replies to, or the room's lead
+  when it names neither; a repeated grant changes nothing and posts nothing. A
   choice that is in
   the pool is always allowed, with or without `approved_by`; a role with no
   configured pool has nothing to be outside of and keeps the existing

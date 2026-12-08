@@ -879,6 +879,12 @@ func messageView(m store.Message) map[string]any {
 	if m.ApprovalRevokedAt != "" {
 		view["approval_revoked_at"] = m.ApprovalRevokedAt
 	}
+	// A person's message that carries a well-formed approve-model marker line,
+	// by the server's own parser, so the web offers its "Make standing" button
+	// without re-parsing the body.
+	if m.AuthorKind == "user" && hasModelApprovalMarker(m.Body) {
+		view["approval_marker"] = true
+	}
 	if m.ReplyTo != "" {
 		view["reply_to"] = m.ReplyTo
 	}

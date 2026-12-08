@@ -3508,6 +3508,26 @@ async function main() {
     await page.close();
   }
 
+  // The message itself offers its author the same grant as a labelled button on its header line, only while the marker message is neither
+  // standing nor revoked; the badge takes the button's place once the grant is saved, and nobody else's marker message grows one.
+  {
+    const page = await mount({ rooms: { rm_a: 1 } });
+    await page.evaluate(() => {
+      const first = window.__data.rooms.rm_a.messages[0];
+      first.author_id = 'usr_me'; first.approval_marker = true; first.body = 'approve-model tool=fake variant=test model=test';
+      const twin = { ...first, id: 'rm_a_m2', seq: 2, no: 2, author_id: 'usr_ann', body: 'ann approves too' };
+      const plain = { ...first, id: 'rm_a_m3', seq: 3, no: 3, approval_marker: false, body: 'plain words' };
+      window.__data.rooms.rm_a.messages.push(twin, plain);
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.standing-grant')].map(node => node.closest('[data-message-id]')?.dataset.messageId)), ['rm_a_m1'], 'the button shows for the author of a marker message alone');
+    await page.click('[data-message-id=rm_a_m1] .standing-grant');
+    await page.waitForFunction(() => document.querySelector('[data-message-id=rm_a_m1] .chat-msg-header')?.textContent.includes('Standing approval'));
+    assert.equal(await count(page, 'POST', 'messages/rm_a_m1/standing-approval'), 1);
+    assert.equal(await page.evaluate(() => document.querySelectorAll('.standing-grant').length), 0, 'the badge replaces the button once the grant is saved');
+    await page.close();
+  }
+
   // A phone (390 wide, touch): a tap on a message, the viewer's own or someone else's, opens its actions at the message's top-right corner,
   // over its top edge like the desktop's, without making the row taller; the desktop keeps its hover place.
   {
