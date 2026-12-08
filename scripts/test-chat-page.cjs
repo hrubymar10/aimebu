@@ -3415,7 +3415,8 @@ async function main() {
     });
     await openRoom(page, 'rm_a'); await opened(page); await settle(page); await calls(page);
     const menu = () => page.evaluate(() => { const node = document.querySelector('.context-menu[role=menu]'); return node ? { label: node.getAttribute('aria-label'), items: [...node.querySelectorAll('[role=menuitem]')].map(item => item.textContent.trim()), focused: document.activeElement?.closest('.context-menu') ? document.activeElement.textContent.trim() : null } : null; });
-    const pick = label => page.evaluate(label => [...document.querySelectorAll('.context-menu [role=menuitem]')].find(item => item.textContent.trim().startsWith(label)).click(), label);
+    // The menu renders after the right click: wait for the item before clicking it, whatever the load.
+    const pick = async label => { await page.waitForFunction(label => [...document.querySelectorAll('.context-menu [role=menuitem]')].some(item => item.textContent.trim().startsWith(label)), {}, label); return page.evaluate(label => [...document.querySelectorAll('.context-menu [role=menuitem]')].find(item => item.textContent.trim().startsWith(label)).click(), label); };
     await hover(page, '[data-message-id=rm_a_m3] .chat-msg-body');
     await page.click('[data-message-id=rm_a_m3] .chat-msg-body', { button: 'right' });
     let shown = await menu();
@@ -3495,7 +3496,8 @@ async function main() {
     const page = await mount({ rooms: { rm_a: 1 } });
     await page.evaluate(() => { window.__data.rooms.rm_a.messages[0].author_id = 'usr_me'; });
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
-    const item = label => page.evaluate(label => [...document.querySelectorAll('.context-menu [role=menuitem]')].find(node => node.textContent.trim() === label)?.click(), label);
+    // The menu renders after the right click: wait for the item before clicking it (a click on a menu that is not there yet would do nothing and the wait that follows would time out).
+    const item = async label => { await page.waitForFunction(label => [...document.querySelectorAll('.context-menu [role=menuitem]')].some(node => node.textContent.trim() === label), {}, label); return page.evaluate(label => [...document.querySelectorAll('.context-menu [role=menuitem]')].find(node => node.textContent.trim() === label)?.click(), label); };
     const open = () => page.click('[data-message-id=rm_a_m1] .chat-msg-body', { button: 'right' });
     await open(); await item('Make standing approval');
     await page.waitForFunction(() => document.querySelector('[data-message-id=rm_a_m1] .chat-msg-header')?.textContent.includes('Standing approval'));
@@ -3503,7 +3505,7 @@ async function main() {
     await open(); await item('Revoke standing approval');
     await page.waitForFunction(() => document.querySelector('[data-message-id=rm_a_m1] .chat-msg-header')?.textContent.includes('Approval revoked'));
     assert.equal(await count(page, 'POST', 'messages/rm_a_m1/revoke-approval'), 1);
-    await open();
+    await open(); await page.waitForFunction(() => document.querySelector('.context-menu [role=menuitem]')); // the menu is drawn before its items are read
     assert.equal(await page.evaluate(() => [...document.querySelectorAll('.context-menu [role=menuitem]')].some(node => /standing approval/i.test(node.textContent))), false);
     await page.close();
   }
@@ -3555,7 +3557,9 @@ async function main() {
       assert.equal(before.visible, false, `${id}: the bar is not shown before a tap`);
       await page.evaluate(id => document.querySelector(`#messages [data-message-id=${id}]`).scrollIntoView({ block: 'center' }), id);
       const point = await page.evaluate(id => { const box = document.querySelector(`#messages [data-message-id=${id}] .chat-msg-body`).getBoundingClientRect(); return { x: box.left + 20, y: box.top + box.height / 2 }; }, id);
-      await page.touchscreen.tap(point.x, point.y); await settle(page);
+      // The bar opens with a transition: wait for it to be open and shown instead of a fixed pause, then measure.
+      await page.touchscreen.tap(point.x, point.y);
+      await page.waitForFunction(id => { const row = document.querySelector(`#messages [data-message-id=${id}]`), bar = row.querySelector('.message-actions'), cs = getComputedStyle(bar); return row.classList.contains('actions-open') && Number(cs.opacity) > 0.9 && cs.display !== 'none' && cs.pointerEvents !== 'none'; }, {}, id);
       const after = await geometry(id);
       assert.deepEqual(after, { ...after, open: true, visible: true, position: 'absolute', topRight: true, height: before.height }, `${id}: a tap opens the bar at the top-right corner, over the message, without changing its height`);
       await page.keyboard.press('Escape'); await settle(page);
