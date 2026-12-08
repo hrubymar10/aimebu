@@ -1315,6 +1315,7 @@ refresh on `ready`, so historical inbox items do not trigger a chime or
 browser notification, and the open room is brought up to date where it is
 rather than opened again.
 `message_created` carries `message_id`, `author_kind`, `author_id` and `targets` (the ids of the members the message addresses, an empty list when none), so a client can decide whether the message is worth a sound or a notification, by the room's `notify` level and `muted_until`, without fetching it.
+`message_updated` carries `message_id` when an idle-worker system notice is updated in place. The message keeps its id, number and sequence; the room message read returns its new `body` and `edited_at`, and clients refresh the existing line without a new-message notification.
 If that refresh fails, reconnect replays from the last processed `seq`
 until a snapshot succeeds. After a disconnect it resumes from the last
 processed `seq`.

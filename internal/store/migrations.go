@@ -2477,7 +2477,7 @@ CREATE INDEX IF NOT EXISTS command_job_machine_journal ON command_job(machine_id
 -- A system note can carry a short human summary beside its agent-facing body, and one server-relative path that may go beside
 -- the summary as a link (the web shows the summary to people and keeps the body behind a disclosure). The columns are added
 -- by ensureMessageSummaryColumns, so a replayed migration skips the ALTERs when a database already has them.
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {178, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2881,6 +2881,44 @@ func ensureMessageSummaryColumns(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+func ensureMessageEditedAtColumn(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('message') WHERE name='edited_at'`).Scan(&present); err != nil {
+		return err
+	}
+	if present != 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE message ADD COLUMN edited_at TEXT`)
+	return err
+}
+
+func allowRepeatedNotesForMessage(ctx context.Context, tx *sql.Tx) error {
+	var schema string
+	if err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name='note'`).Scan(&schema); err != nil {
+		return err
+	}
+	if !strings.Contains(schema, "UNIQUE (agent_id, message_id)") {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `CREATE TABLE note_rebuilt (
+		id TEXT PRIMARY KEY,
+		agent_id TEXT NOT NULL REFERENCES agent(id),
+		message_id TEXT NOT NULL REFERENCES message(id),
+		room_id TEXT NOT NULL REFERENCES room(id),
+		state TEXT NOT NULL CHECK (state IN ('queued','dispatched','in_turn','done','aborted','dropped','unknown')),
+		wake_reason TEXT NOT NULL,
+		created_at TEXT NOT NULL
+	);
+	INSERT INTO note_rebuilt SELECT id,agent_id,message_id,room_id,state,wake_reason,created_at FROM note;
+	DROP TABLE note;
+	ALTER TABLE note_rebuilt RENAME TO note;
+	CREATE INDEX note_agent_message ON note(agent_id,message_id);
+	CREATE UNIQUE INDEX note_agent_message_non_idle ON note(agent_id,message_id) WHERE wake_reason<>'`+workerIdleWakeReason+`';
+	CREATE INDEX note_queued ON note(agent_id) WHERE state='queued';`)
+	return err
+}
+
 // Replaying an older migration on a current database must leave proposals intact.
 // Only a newly added review column needs its one-time backfill.
 func ensureGlobalMemoryReviewColumns(ctx context.Context, tx *sql.Tx) error {
@@ -2938,7 +2976,7 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if limit > 0 && m.version > limit {
 			break
 		}
-		if m.version == 103 || m.version == 117 || m.version == 123 || m.version == 137 || m.version == 143 || m.version == 167 {
+		if m.version == 103 || m.version == 117 || m.version == 123 || m.version == 137 || m.version == 143 || m.version == 167 || m.version == 178 {
 			if err := migrateWithForeignKeysOff(ctx, db, m); err != nil {
 				return fmt.Errorf("migration %d: %w", m.version, err)
 			}
@@ -3210,6 +3248,14 @@ func migrateWithForeignKeysOff(ctx context.Context, db *sql.DB, m migration) (re
 	}
 	if m.version == 167 {
 		if err := removeReportChats(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if m.version == 178 {
+		if err := ensureMessageEditedAtColumn(ctx, tx); err != nil {
+			return err
+		}
+		if err := allowRepeatedNotesForMessage(ctx, tx); err != nil {
 			return err
 		}
 	}

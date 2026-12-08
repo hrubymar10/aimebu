@@ -429,6 +429,22 @@ async function main() {
   }
 
   // Back to latest reloads the room's newest page; messages that arrive while a window is shown are counted on the button instead of drawn.
+  // An idle notice keeps its row and number when a later stretch edits its body.
+  {
+    const page = await mount();
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => {
+      const notice = window.__data.rooms.rm_a.messages.at(-1);
+      notice.author_kind = 'system'; notice.author_id = 'system';
+      notice.body = 'worker idle since 10:30Z'; notice.edited_at = '2026-01-11T10:00:00Z';
+      return window.__chat.syncInPlace();
+    });
+    await settle(page);
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-message-id=rm_a_m130]').length), 1);
+    assert.match(await page.$eval('[data-message-id=rm_a_m130]', node => node.textContent), /idle since 10:30Z/);
+    await page.close();
+  }
+
   {
     const page = await mount();
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);

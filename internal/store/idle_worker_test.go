@@ -2,11 +2,78 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestIdleNoticeMigrationMatchesFreshSchema(t *testing.T) {
+	ctx := context.Background()
+	old := databaseAtVersion(t, filepath.Join(t.TempDir(), "old.sqlite"), 177)
+	defer old.Close()
+	if err := migrateUpTo(ctx, old, 0); err != nil {
+		t.Fatal(err)
+	}
+	fresh := databaseAtVersion(t, filepath.Join(t.TempDir(), "fresh.sqlite"), 0)
+	defer fresh.Close()
+	schema := func(db *sql.DB) []string {
+		t.Helper()
+		rows, err := db.Query(`SELECT type||':'||name||':'||sql FROM sqlite_master WHERE tbl_name='note' AND sql IS NOT NULL ORDER BY type,name`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var result []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			result = append(result, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if got, want := schema(old), schema(fresh); !slices.Equal(got, want) {
+		t.Fatalf("migrated note schema differs from fresh: got %q; want %q", got, want)
+	}
+}
+
+func TestIdleNoticeMigrationReplayKeepsOrdinaryNotesUnique(t *testing.T) {
+	s, _, room, _, lead := wakeFixture(t)
+	message, err := s.InsertMessage(context.Background(), Message{RoomID: room.ID, AuthorKind: "system", AuthorID: "system", Body: "notice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertNote(context.Background(), Note{AgentID: lead.ID, MessageID: message.ID, RoomID: room.ID, WakeReason: "mention"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_version WHERE version=178`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateUpTo(context.Background(), s.db, 0); err != nil {
+		t.Fatalf("replay migration: %v", err)
+	}
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE agent_id=? AND message_id=?`, lead.ID, message.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("ordinary notes after replay = %d, want 1", count)
+	}
+	if _, err := s.InsertNote(context.Background(), Note{AgentID: lead.ID, MessageID: message.ID, RoomID: room.ID, WakeReason: "mention"}); err == nil {
+		t.Fatal("ordinary duplicate note was accepted")
+	} else if errors.Is(err, ErrScopeMismatch) {
+		t.Fatalf("ordinary duplicate failed for scope rather than uniqueness: %v", err)
+	}
+}
 
 // idleNow is the sweep's pinned clock: 2026-12-03 10:55:00 UTC.
 var idleNow = time.Date(2026, 12, 3, 10, 55, 0, 0, time.UTC)
@@ -98,7 +165,7 @@ func TestIdleWorkerKeepsQuietBeforeTheInterval(t *testing.T) {
 	expectNoIdleNotice(t, s, one)
 }
 
-// One notice per idle stretch: an immediate second sweep repeats nothing, and a new turn starts a new stretch that notices again.
+// Repeated sweeps do not wake twice, while a later stretch reuses the line until the worker writes again.
 func TestIdleWorkerNoticedOncePerStretch(t *testing.T) {
 	t.Parallel()
 	s, _, room, one, lead := wakeFixture(t)
@@ -110,6 +177,10 @@ func TestIdleWorkerNoticedOncePerStretch(t *testing.T) {
 	}
 	if got := idleNoticeCount(t, s, one.ID); got != 1 {
 		t.Fatalf("idle notices after a repeat sweep = %d, want 1", got)
+	}
+	var firstMessage string
+	if err := s.db.QueryRow(`SELECT json_extract(payload_json,'$.message_id') FROM event WHERE kind='worker_idle_notice' AND agent_id=? ORDER BY seq DESC LIMIT 1`, one.ID).Scan(&firstMessage); err != nil {
+		t.Fatal(err)
 	}
 	// A new turn (the worker was addressed again and answered without a handoff) starts a new stretch.
 	second := settleIdleTurn(t, s, one, "ses_one", room.ID, 25)
@@ -125,6 +196,36 @@ func TestIdleWorkerNoticedOncePerStretch(t *testing.T) {
 	}
 	if stretch != second.ID {
 		t.Fatalf("second stretch anchored to %q, want the new turn %q", stretch, second.ID)
+	}
+	var messages, notes int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE author_kind='system' AND body LIKE ?`, "worker @"+one.ID+" managed by %").Scan(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM note WHERE wake_reason='worker_idle' AND message_id=?`, firstMessage).Scan(&notes); err != nil {
+		t.Fatal(err)
+	}
+	if messages != 1 || notes != 2 {
+		t.Fatalf("two stretches: %d messages, %d wakes; want 1, 2", messages, notes)
+	}
+	var updatedBody, editedAt string
+	if err := s.db.QueryRow(`SELECT body,COALESCE(edited_at,'') FROM message WHERE id=?`, firstMessage).Scan(&updatedBody, &editedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(updatedBody, "idle since 10:30Z") || editedAt == "" {
+		t.Fatalf("updated line = %q, edited at %q", updatedBody, editedAt)
+	}
+	if _, err := s.InsertMessage(context.Background(), Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "working again"}); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 24)
+	if err := s.SweepIdleWorkers(context.Background(), idleNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE author_kind='system' AND body LIKE ?`, "worker @"+one.ID+" managed by %").Scan(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if messages != 2 {
+		t.Fatalf("messages after worker output = %d, want 2", messages)
 	}
 }
 

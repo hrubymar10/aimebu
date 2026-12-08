@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+const workerIdleWakeReason = "worker_idle"
+
 // SweepIdleWorkers notices idle workers structurally, so no dispatcher needs a scheduled check. A watched agent — one spawned by
 // another agent that is neither a lead nor a flow coordinator — whose latest settled normal turn ended with no handoff, with no
 // command job of its own queued or running, no open ask to a person, no queued note for it, and that has then stayed idle for the
@@ -181,15 +183,49 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	if lastNo.Valid {
 		body += fmt.Sprintf(", last message #%d", lastNo.Int64)
 	}
-	message, err := tx.InsertMessage(Message{RoomID: room, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{}})
-	if err != nil {
+	// Reuse the last line only while the worker has written nothing after it in that room. A later worker message puts the old line
+	// above the new output; a fresh line makes the next notice visible in its proper place.
+	var messageID, oldRoom string
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT json_extract(payload_json,'$.message_id'),room_id FROM event
+		WHERE agent_id=? AND kind='worker_idle_notice' ORDER BY seq DESC LIMIT 1`, agentID).Scan(&messageID, &oldRoom)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if _, err := tx.InsertNote(Note{AgentID: managerID, MessageID: message.ID, RoomID: room, WakeReason: "worker_idle"}); err != nil {
+	if err == nil && oldRoom == room {
+		var workerPosted bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM message worker JOIN message notice ON notice.id=?
+			WHERE worker.room_id=? AND worker.author_kind='agent' AND worker.author_id=? AND worker.seq>notice.seq)`,
+			messageID, room, agentID).Scan(&workerPosted); err != nil {
+			return err
+		}
+		if !workerPosted {
+			if _, err := tx.Exec(`UPDATE message SET body=?,edited_at=? WHERE id=? AND room_id=? AND author_kind='system'`,
+				body, timestamp(), messageID, room); err != nil {
+				return err
+			}
+			if _, err := tx.AppendEvent(Event{Kind: "message_updated", ProjectID: projectID, RoomID: room,
+				PayloadJSON: payloadJSON(map[string]string{"message_id": messageID})}); err != nil {
+				return err
+			}
+		}
+		if workerPosted {
+			messageID = ""
+		}
+	} else {
+		messageID = ""
+	}
+	if messageID == "" {
+		message, err := tx.InsertMessage(Message{RoomID: room, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{}})
+		if err != nil {
+			return err
+		}
+		messageID = message.ID
+	}
+	if _, err := tx.InsertNote(Note{AgentID: managerID, MessageID: messageID, RoomID: room, WakeReason: workerIdleWakeReason}); err != nil {
 		return err
 	}
 	_, err = tx.AppendEvent(Event{Kind: "worker_idle_notice", ProjectID: projectID, RoomID: room, AgentID: agentID, TurnID: turnID,
-		PayloadJSON: payloadJSON(map[string]string{"turn_id": turnID, "since": endedAt, "manager_id": managerID, "message_id": message.ID})})
+		PayloadJSON: payloadJSON(map[string]string{"turn_id": turnID, "since": endedAt, "manager_id": managerID, "message_id": messageID})})
 	return err
 }
 

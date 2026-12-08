@@ -5,9 +5,8 @@ import { retention } from '../../retention.js';
 import { answerEligible, liveArrival, liveRoute, messageSnippet, overCap, threadCount, trimCap } from './model.js';
 import { captureError } from '../../telemetry.js';
 
-// Message bodies are immutable. A later read can have better display names or
-// answer state than an earlier response; an edit timestamp also orders copies
-// from servers that support edits.
+// A later read can have better display names or answer state; an edit timestamp
+// orders the system notice copies when a later idle stretch updates one.
 function newerMessageCopy(current, incoming) {
   const currentEdit = current.edited_at || current.updated_at || '';
   const incomingEdit = incoming.edited_at || incoming.updated_at || '';

@@ -675,6 +675,9 @@ async function signedIn(session) {
           if (event.kind === 'message_created') await chat.fetchMessage(payload.message_id);
         }
       }
+      else if (event.kind === 'message_updated' && chat.room?.id === event.room_id) {
+        await chat.syncInPlace();
+      }
       // A task room's status says whether an agent is working in it, so a turn starting or ending redraws that project's rooms — and so does a long command starting or ending, which counts as work too.
       else if ((TURN_STATE_EVENTS.has(event.kind) || event.kind === 'command_started' || event.kind === 'command_finished') && event.project_id && (!event.room_id || sidebar.rooms.get(event.room_id)?.kind === 'task')) sidebar.scheduleRefresh(event.project_id);
       else if (event.kind === 'reaction_changed' && chat.nodes.has(payload.message_id)) await chat.refreshReactions(payload.message_id);

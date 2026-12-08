@@ -594,6 +594,7 @@ type Message struct {
 	AppendixPagesJSON    string       `json:"-"`
 	SourceOutID          string       `json:"source_out_id,omitempty"`
 	CreatedAt            string       `json:"created_at"`
+	EditedAt             string       `json:"edited_at,omitempty"`
 	ApprovalScope        string       `json:"approval_scope,omitempty"`
 	ApprovalRevokedAt    string       `json:"approval_revoked_at,omitempty"`
 	Handoff              bool         `json:"-"`
@@ -833,7 +834,7 @@ const messageSelect = `SELECT id, seq, no, room_id, author_kind, author_id,
 	COALESCE((SELECT project_id FROM agent WHERE agent.id=message.author_id AND message.author_kind='agent' AND agent.revoked_at IS NOT NULL),''),
 	COALESCE(visual_plan_json,''), COALESCE(appendix_pages_json,''),
 	needs_attention, COALESCE(proposed_answers_json,''), COALESCE(open_questions_json,''), COALESCE(outcome,''),
-	approval_scope, COALESCE(approval_revoked_at,''), COALESCE(summary,''), COALESCE(summary_link,'')
+	approval_scope, COALESCE(approval_revoked_at,''), COALESCE(summary,''), COALESCE(summary_link,''), COALESCE(edited_at,'')
 	FROM message `
 
 func (s *Store) listMessages(ctx context.Context, clause string, args ...any) ([]Message, error) {
@@ -855,7 +856,7 @@ func (s *Store) listMessages(ctx context.Context, clause string, args ...any) ([
 			&message.CreatedAt, &message.AuthorHarness, &message.AuthorModel, &message.SwitchHandoffJSON, &message.AuthorName, &message.AuthorProjectID,
 			&message.VisualPlanJSON, &message.AppendixPagesJSON, &message.NeedsAttention,
 			&message.ProposedAnswersJSON, &message.OpenQuestionsJSON, &message.Outcome,
-			&message.ApprovalScope, &message.ApprovalRevokedAt, &message.Summary, &message.SummaryLink); err != nil {
+			&message.ApprovalScope, &message.ApprovalRevokedAt, &message.Summary, &message.SummaryLink, &message.EditedAt); err != nil {
 			return nil, err
 		}
 		message.ReplyTo, message.ThreadRoot = replyTo.String, threadRoot.String
