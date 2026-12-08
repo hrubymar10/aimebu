@@ -45,7 +45,7 @@ func TestAgentSwitchWaitsForTurnAndHandsOffRoomLocalContext(t *testing.T) {
 	var requested AgentCard
 	if err := s.Tx(ctx, func(tx *Tx) error {
 		var err error
-		requested, err = tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", 0)
+		requested, err = tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", nil, 0)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestAgentSwitchMovesMachineCheckoutAfterDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		_, err := tx.BeginAgentSwitchTo(agent.ID, "usr_remote", room.ID, "fake", "test", "test", "fake", "mch_remote", "/remote/wake", 0)
+		_, err := tx.BeginAgentSwitchTo(agent.ID, "usr_remote", room.ID, "fake", "test", "test", "fake", nil, "mch_remote", "/remote/wake", 0)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestAgentSwitchEligibility(t *testing.T) {
 	}
 	request := func(rev int64) error {
 		return s.Tx(ctx, func(tx *Tx) error {
-			_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", rev)
+			_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", nil, rev)
 			return err
 		})
 	}
@@ -299,7 +299,7 @@ func TestFailedSwitchStopReactivateAndSameTargetRetry(t *testing.T) {
 			s, _, room, agent := switchReviewFixture(t)
 			ctx := context.Background()
 			if err := s.Tx(ctx, func(tx *Tx) error {
-				_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", 0)
+				_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", nil, 0)
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -323,7 +323,7 @@ func TestFailedSwitchStopReactivateAndSameTargetRetry(t *testing.T) {
 			}
 			if recovery == "same_target" {
 				if err := s.Tx(ctx, func(tx *Tx) error {
-					_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", failed.DesiredRev)
+					_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", nil, failed.DesiredRev)
 					return err
 				}); err != nil {
 					t.Fatalf("same target retry: %v", err)
@@ -387,7 +387,7 @@ func TestFailedSwitchFromRoomCloseCanReactivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", 0)
+		_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", nil, 0)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -431,7 +431,7 @@ func TestPausedSwitchStaysPausedAndHandoffIsValidUTF8(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", 1)
+		_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", nil, 1)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -480,7 +480,7 @@ func TestPausedSwitchSpawnFailureRestoresPause(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", 1)
+		_, err := tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", nil, 1)
 		return err
 	}); err != nil {
 		t.Fatal(err)

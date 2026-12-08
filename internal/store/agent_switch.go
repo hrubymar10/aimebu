@@ -85,15 +85,19 @@ func (s *Store) agentSwitch(ctx context.Context, id string) (*AgentSwitch, error
 // an already authorised decision (a pool respawn) may call it; the person's switch route never does.
 func (tx *Tx) TrustSwitchActor() { tx.switchTrusted = true }
 
-func (tx *Tx) BeginAgentSwitch(id, actorID, roomID, tool, variant, model, provider string, rev int64) (AgentCard, error) {
-	return tx.BeginAgentSwitchTo(id, actorID, roomID, tool, variant, model, provider, "", "", rev)
+func (tx *Tx) BeginAgentSwitch(id, actorID, roomID, tool, variant, model, provider string, effort *string, rev int64) (AgentCard, error) {
+	return tx.BeginAgentSwitchTo(id, actorID, roomID, tool, variant, model, provider, effort, "", "", rev)
 }
 
-func (tx *Tx) BeginAgentSwitchTo(id, actorID, roomID, tool, variant, model, provider, machineID, checkoutPath string, rev int64) (AgentCard, error) {
-	return tx.BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, model, provider, machineID, checkoutPath, "", rev)
+func (tx *Tx) BeginAgentSwitchTo(id, actorID, roomID, tool, variant, model, provider string, effort *string, machineID, checkoutPath string, rev int64) (AgentCard, error) {
+	return tx.BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, model, provider, effort, machineID, checkoutPath, "", rev)
 }
 
-func (tx *Tx) BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, model, provider, machineID, checkoutPath, launcherID string, rev int64) (AgentCard, error) {
+// effort is the reasoning-effort preference the switch writes beside the new
+// harness and model: nil keeps the stored preference, an empty string clears
+// it, a level is stored as it is (the server's route has checked it against
+// the switch's target tool; the vocabulary is checked here too).
+func (tx *Tx) BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, model, provider string, effort *string, machineID, checkoutPath, launcherID string, rev int64) (AgentCard, error) {
 	var projectID, desired, currentTool, currentVariant, currentModel string
 	var currentMachine string
 	var oldRev int64
@@ -172,6 +176,17 @@ func (tx *Tx) BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, mod
 	// have queued it on, and brings the project's pool card back in line (the agent may have been its last affected one).
 	if _, err := tx.Exec(`UPDATE agent SET pool_origin='explicit',pool_kept_sig=NULL WHERE id=? AND pool_origin IN ('pool','unknown')`, id); err != nil {
 		return AgentCard{}, err
+	}
+	if effort != nil {
+		value := *effort
+		if value != "" {
+			if err := ValidateEffort(&value); err != nil {
+				return AgentCard{}, err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE agent SET effort_preference=? WHERE id=?`, nullableString(value), id); err != nil {
+			return AgentCard{}, err
+		}
 	}
 	if _, err := tx.Exec(`DELETE FROM pool_respawn WHERE agent_id=?`, id); err != nil {
 		return AgentCard{}, err

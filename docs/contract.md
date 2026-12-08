@@ -1829,7 +1829,21 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   role, room memberships, and queued notes survive, and the generation rises
   by one. A pre-existing `not_accepting` state is restored after spawn.
   A failed switch can retry the same target. The switch cannot start from a
-  stopped or recovery-blocked agent or a closing/closed room.
+  stopped or recovery-blocked agent or a closing/closed room. An optional
+  `effort` on the switch request writes the agent's reasoning-effort
+  preference in the switch transaction: an empty value clears it back to the
+  harness default, and a level is stored only when the target harness's
+  static level list supports it (the same check spawn makes; otherwise 400
+  `invalid_effort`); an absent field keeps the stored preference, subject to
+  the existing rule that a preference the new harness cannot pass is cleared.
+- **Set effort preference** (owner/operator): `PUT /api/agents/{id}/effort`
+  with `{effort}` sets (`"high"`) or clears (`""`) the agent's
+  `effort_preference` without a switch or a turn. The value is checked the
+  way spawn checks it: the shared vocabulary first, then the agent's current
+  harness's static level list; anything else is 400 `invalid_effort` naming
+  the supported levels, and a harness without effort control refuses every
+  level. The answer is the fresh agent card; the next turn snapshots the
+  preference as every turn does, and nothing else about the agent changes.
 
 ### 3.5 room
 lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.

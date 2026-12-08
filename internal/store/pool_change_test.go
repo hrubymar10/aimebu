@@ -457,7 +457,7 @@ func TestPoolRespawnDropsAnAgentSwitchedAwayFromThePool(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.s.Tx(ctx, func(tx *Tx) error {
-		_, err := tx.BeginAgentSwitch(f.worker.ID, "usr_owner", f.room.ID, "claude", "native", "haiku", "anthropic", card.DesiredRev)
+		_, err := tx.BeginAgentSwitch(f.worker.ID, "usr_owner", f.room.ID, "claude", "native", "haiku", "anthropic", nil, card.DesiredRev)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -590,7 +590,7 @@ func TestPoolChangeWithdrawsWhenTheLastAffectedAgentLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.s.Tx(ctx, func(tx *Tx) error {
-		_, err := tx.BeginAgentSwitch(f.worker.ID, "usr_owner", f.room.ID, "claude", "native", "haiku", "anthropic", card.DesiredRev)
+		_, err := tx.BeginAgentSwitch(f.worker.ID, "usr_owner", f.room.ID, "claude", "native", "haiku", "anthropic", nil, card.DesiredRev)
 		return err
 	}); err != nil {
 		t.Fatal(err)

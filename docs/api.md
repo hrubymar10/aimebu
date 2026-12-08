@@ -11,7 +11,14 @@ An explicit `effort: ""` is the clear: the agent gets no preference at all, so
 a pool entry's effort does not stand in for it — an omitted field leaves the
 pool default to apply. Accepted values are `off`, `minimal`, `low`, `medium`,
 `high`, `xhigh`, `max`, and `ultra`; invalid values return 400
-`invalid_effort` on spawn or 400 `invalid_spawn_defaults` on a pool write.
+`invalid_effort` on spawn or 400 `invalid_spawn_defaults` on a pool write. A
+person also writes the preference directly: `PUT /api/agents/{id}/effort`
+takes `{effort}` — a level sets it, an empty string clears it — checked like
+spawn (the vocabulary, then the agent's current harness's static level list;
+400 `invalid_effort` otherwise) and answered with the fresh agent card. The
+switch request carries optional `effort` beside `model`: an empty value
+clears, a level is checked against the switch's target harness, and an
+absent field keeps the stored preference.
 
 The spawn catalog's models include `effort_levels` (an empty list means no
 advertised effort control). The current catalog uses a conservative static
@@ -67,17 +74,19 @@ one) and
 only the selected model's `effort_levels`; a model with none shows a disabled
 "No effort control". Changing the model keeps the level when the new model also
 offers it and otherwise falls back to the harness default; the spawn dialog also
-preselects the effort of the role's next pool choice. An agent's preference has
-no write endpoint yet, so the Switch dialog does not offer the select, and the
-profile shows the preference read-only (the row is "Effort preference"). The
+preselects the effort of the role's next pool choice. The Switch dialog has the
+same select under its model, preselected with the agent's `effort_preference`
+when the target model offers it, and its value is sent with every switch (the
+harness default as an empty `effort` clears the preference; the write endpoint
+above covers changing the preference without a switch). The profile shows the
+preference read-only (the row is "Effort preference"). The
 collapsed card carries no effort line in any state; effort shows in the expanded
 card's profile rows and in the model tooltip (the harness icon's title reads
 "<model> · <harness> · effort: <words>", for example "claude-opus-5-5 · Claude
 Code · effort: high (explicit)" or "… · effort: harness default"). When a
 card's `latest_usage` carries an `effort_source`, the tooltip and the profile's
 "Latest effort" row show that turn's snapshot (for example "High (chosen at
-launch)"); the current card does not carry it yet, so the tooltip falls back to
-the preference. The message usage popover
+launch)"), which every card now carries. The message usage popover
 shows an "Effort" row from the turn snapshot. `unknown` is shown as "unknown"
 and never as a level. The wording says a level is what the supervisor selected
 and passed to the harness, not proof of what the provider honored; a recorded
@@ -325,10 +334,12 @@ and reconnects the event stream from its last seen `seq`.
 | DELETE | `/api/agents/{agent}/worktree` | `{force?,confirm?}` | removes an existing agent-specific worktree (project operator): `{state:"removed"}`, or `{state:"preserved",reason}` when it cannot prove the worktree clean: uncommitted or unmerged work, a changed submodule, a submodule folder that is not empty, a submodule checked out earlier (`modules/` in the worktree's git dir), a `.git` anywhere below the top level, a path it cannot read (`could not read <path>`), more than 200,000 entries to check (`too many files to check`), or a check the request's deadline interrupts (`check interrupted`), while an unpopulated submodule's empty folder does not count; only `force` with `confirm: "REMOVE <name>"` removes it anyway (400 `confirmation_required` otherwise); 409 `worktree_in_use` while its agent runs (a start of the agent waits for a removal under way, and a removal that finds the agent started refuses); worktree preparation errors use 409 `worktree_failed`, an unavailable supervisor uses 503 `machine_unavailable`, and an internal store failure uses 500 `internal_error`; the branch is kept, and the agent goes back to its room's checkout (its ready worktree, else the project folder) |
 | GET/PUT | `/api/projects/{project}/usage-limit` | PUT: `{cost_mode?,daily_cost_cap?,turn_mode?,daily_turn_cap?,rev}`; a mode is `inherit`, `custom` (needs its value) or `none`; without modes a value means custom and null means none | the project's daily limits (all its rooms together), the caps in force, `inherited_cost_cap`/`inherited_turn_cap` (the global default), measured totals, and effective state |
 
+| PUT | `/api/agents/{id}/effort` | `{effort}` | the fresh agent card; a level sets the agent's `effort_preference`, an empty string clears it back to the harness default, a missing field is 400 `invalid_request`; the level is checked the way spawn checks one (the vocabulary, then the agent's current harness's static level list, 400 `invalid_effort` naming the supported levels); who may do it is decided first, as with the other agent controls (project owner or operator, 403 otherwise). No turn is started and no machine is notified: the next turn snapshots the preference as every turn does |
+
 | POST | `/api/agents/{id}/control` | `{desired,rev,start_fresh?}` | updated agent card; `desired:"active"` on a stopped agent resumes its last known native session, while `start_fresh:true` explicitly starts a new one with recent room history (`start_fresh` is valid only with active); a person's successful resume posts a room line and a one-minute-coalesced note to the lead and flow dispatcher; who may do it is decided first (project owner or operator), so a person who may not, and an id that is no agent, both get the same 403 before anything is loaded or sent to a machine. While remote machines are disabled in v2.0, a paired remote supervisor is disconnected at its hello (the server answers `remote_machines_disabled` and closes the connection), so its agents do not run and stop or pause do not reach them until the server's environment sets `AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1`; `desired:"active"` on an agent of a non-host machine is refused with 409 `remote_machines_disabled`, and a pause on such an agent cannot be undone while the mode is off. A `desired:"stopped"` end is deliberate: the agent's queued notes are dropped as undelivered (one `notes_dropped` event per room, reason `agent stopped`; the messages stay in their rooms), a running turn the stop's cancel then ends is recorded as cancelled with no recovery item, Inbox card or lead note, and open recovery and delivery_failed items settle as `agent stopped` |
 | POST | `/api/agents/{id}/clear-context` | `{rev}` | owner/operator only, for an active agent; queues a fresh harness session without interrupting the current turn. New dispatch waits for the old turn to settle, then advances generation and retires any warm process. The prior session stays in history. Returns the agent card; stale revision is 409 |
 | DELETE | `/api/agents/{id}` | `{}` | removes a **stopped** agent for good (project owner or operator; 409 `agent_not_stopped` unless it is `desired:stopped` and `observed:stopped`, 409 `project_archived` in an archived project, 404 for an agent that is gone or already removed): its worktree of its own, if it has one, is removed first by the rules of `DELETE /api/agents/{agent}/worktree` without `force`: a clean worktree is removed (an unpopulated submodule's empty folder does not count), and anything the removal cannot prove clean (see that endpoint) refuses the removal (409 `worktree_preserved`, with the reason: the agent keeps its name until the person has removed or merged the worktree on purpose, so that a new agent of that name never finds this work in its folder); 409 `worktree_in_use`, or the worktree error, also leaves the agent as it was. The branch it made is kept, set aside as `aimebu/<room>-<slug>-removed-<n>` so that a worktree made later under the freed name starts from the room's base; then in one transaction the agent leaves every room (its queued notes are dropped; a chat between agents left with fewer than two agents is closed), its open Inbox items are withdrawn, and it is revoked, which stops its key and frees its role's slot, its name (the row keeps a tombstone in `slug` and the name it had in `removed_slug`). Schedules aimed at the agent are paused, each with a notice in its room. Answers `{agent_id,slug,worktree}` (`worktree` is `{name,path,branch,state,reason,kept_branch}`, `kept_branch` being the set-aside branch name when there was one, or `{}` when the agent had no worktree). Its messages, turns and history stay: a message carries `author_name` (the name the agent had) and `author_project_id`, and a reply's `reply_preview` the same, so a client writes `<slug>@<project> (removed)`. Events `room_member_left` per room and `agent_revoked` (with `slug` and `removed_by`) |
-| POST | `/api/agents/{id}/switch` | `{room_id,tool,variant,launcher_id?,model,machine_id?,rev}` and `Idempotency-Key` | 202 agent card with durable handoff progress; `launcher_id` takes precedence over `variant`; omitted machine keeps the current one; 200 on keyed replay. The current turn finishes first, then one handoff turn runs with a 3-minute deadline and a 15-minute overall cap. Fallback uses selected-room history and is marked `handoff_source:"automatic"`. A person-requested switch posts a room line and a coalesced note to the lead and flow dispatcher with old and new harness, variant, provider, and model |
+| POST | `/api/agents/{id}/switch` | `{room_id,tool,variant,launcher_id?,model,machine_id?,effort?,rev}` and `Idempotency-Key` | 202 agent card with durable handoff progress; `launcher_id` takes precedence over `variant`; omitted machine keeps the current one; an `effort` beside `model` writes the agent's reasoning-effort preference in the switch transaction (empty clears it, a level is checked against the target harness with 400 `invalid_effort`, an absent field keeps the stored preference); 200 on keyed replay. The current turn finishes first, then one handoff turn runs with a 3-minute deadline and a 15-minute overall cap. Fallback uses selected-room history and is marked `handoff_source:"automatic"`. A person-requested switch posts a room line and a coalesced note to the lead and flow dispatcher with old and new harness, variant, provider, and model |
 | POST | `/api/agents/{id}/switch/preview` | same JSON as Switch; no idempotency key | read-only `{handoff_status,history_window:40,handbook_included,can_cancel,can_retry,can_continue,target}` for the selected room and target; validates project control permission, room membership, adapter, machine, and model |
 | GET | `/api/agents/{id}/switch` | — | `{switch,desired_rev}` progress for an owner/operator. Agent-card `switch` includes `handoff_status`, `handoff_source`, `handoff` payload, handoff and overall deadlines, and `can_cancel`, `can_retry`, `can_continue` action flags; after a successful switch it reports `state:"started"` |
 | POST | `/api/agents/{id}/switch/{cancel|retry-handoff|continue}` | `{rev}` and `Idempotency-Key` | 200 agent card; cancel before successor start restores the old agent, continue chooses an automatic summary, retry-handoff starts another attempt when the previous turn is quiescent; stale revision returns 409 |
@@ -829,6 +840,11 @@ Listed room agent cards also include optional `latest_usage` with nullable
 `context_used`, `context_window`,
 `compaction_threshold`, `compaction_threshold_source`, and
 `cost_so_far`, and `cost_estimated` when any of that cost used the price list.
+It also carries the effort snapshot of the turn the record belongs to:
+`effort_requested`, `effort_effective`, `effort_source`, and optional
+`effort_provider_value`, as the dispatch recorded them while that turn was
+pending (`effort_source` is always present; turns from before the effort
+wiring record `unknown`).
 Context values come from the latest reported usage in the agent's current
 generation; cost is the sum of recorded turn costs for the agent.
 `compaction_threshold` is what the memory bar divides the context in use by:

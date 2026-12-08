@@ -218,7 +218,7 @@ func TestOutsideCheckoutSwitchWaitsForOwner(t *testing.T) {
 	var card AgentCard
 	if err := s.Tx(ctx, func(tx *Tx) error {
 		var err error
-		card, err = tx.BeginAgentSwitch(agent.ID, "usr_boundary_switch", room.ID, "claude", "native", "haiku", "anthropic", 0)
+		card, err = tx.BeginAgentSwitch(agent.ID, "usr_boundary_switch", room.ID, "claude", "native", "haiku", "anthropic", nil, 0)
 		return err
 	}); err != nil {
 		t.Fatal(err)

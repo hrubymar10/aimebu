@@ -582,7 +582,7 @@ async function main() {
     await previewSwitch(page);
     assert.match(await page.$eval('.switch-preview', node => node.textContent), /last 40 room messages/i);
     const previewRequest = await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/agents/a1/switch/preview'));
-    assert.deepEqual(await body(page, previewRequest), { room_id: 'r1', tool: 'codex', variant: 'native', launcher_id: 'l1', model: 'gpt-6-mini', machine_id: 'm1', rev: 7 });
+    assert.deepEqual(await body(page, previewRequest), { room_id: 'r1', tool: 'codex', variant: 'native', launcher_id: 'l1', model: 'gpt-6-mini', effort: '', machine_id: 'm1', rev: 7 });
     await page.evaluate(() => { const el = document.querySelector('#switch-form').elements.model; el.value = 'gpt-6-sol'; el.dispatchEvent(new Event('change')); });
     assert.equal(await page.$('.switch-preview'), null, 'changing the target retires its preview');
     await page.evaluate(() => { const el = document.querySelector('#switch-form').elements.model; el.value = 'gpt-6-mini'; el.dispatchEvent(new Event('change')); });
@@ -590,7 +590,7 @@ async function main() {
     await page.$eval('#switch-form button[type=submit]', node => node.click());
     const refused = await waitRequest(page, 'POST', '/api/agents/a1/switch');
     assert.deepEqual([(await sw()).submit, (await sw()).cancel], [true, true], 'the buttons are off while it is sent');
-    assert.deepEqual(await body(page, refused), { room_id: 'r1', tool: 'codex', variant: 'native', launcher_id: 'l1', model: 'gpt-6-mini', machine_id: 'm1', rev: 7 });
+    assert.deepEqual(await body(page, refused), { room_id: 'r1', tool: 'codex', variant: 'native', launcher_id: 'l1', model: 'gpt-6-mini', effort: '', machine_id: 'm1', rev: 7 });
     await answer(page, refused, 409, { message: 'The agent is busy and cannot be switched', error: 'busy' }); await settle(page);
     assert.deepEqual([(await sw()).error, (await sw()).open, (await sw()).submit, (await sw()).cancel], ['The agent is busy and cannot be switched', true, false, false]);
     await page.$eval('#switch-form button[type=submit]', node => node.click());
@@ -604,6 +604,43 @@ async function main() {
     assert.equal((await sw()).open, false, 'a change of room closes the dialog');
     await answer(page, held, 200, catalog); await settle(page);
     assert.deepEqual([(await sw()).tool, (await sw()).submit], ['', true], 'the late catalog fills nothing');
+    await page.close();
+  }
+
+  // The Switch dialog's Reasoning effort select: preselected with the agent's preference, offering the selected model's levels,
+  // kept while the next model offers the level and otherwise falling back to the harness default; the pick is sent with the switch.
+  {
+    const levels = { tools: [
+      { tool: 'codex', variant: 'native', label: 'Codex', launcher_id: 'l1', available: true, models: [{ id: 'gpt-6-sol', label: 'GPT-6 Sol', default: true, effort_levels: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gpt-6-mini', label: 'GPT-6 Mini', effort_levels: ['low', 'medium'] }, { id: 'gpt-6-plain', label: 'GPT-6 Plain', effort_levels: [] }] }] };
+    const page = await mount({ withCard: true, auto: stable({ 'GET /api/spawn-catalog?machine_id=m1': levels, 'GET /api/rooms/r1/agents': [agent('a1', 'ada', { effort_preference: 'xhigh', desired_rev: 7 })] }) });
+    await page.waitForSelector('[data-agent-id=a1]');
+    const effort = () => page.evaluate(() => { const select = document.querySelector('#switch-form [name=effort]'), label = document.querySelector('#switch-form label[for=switch-effort]');
+      return { label: label?.textContent, options: [...select.options].map(option => [option.value, option.textContent]), value: select.value, disabled: select.disabled, note: document.querySelector('#switch-effort-note').textContent }; });
+    const pick = (field, value) => page.evaluate((field, value) => { const el = document.querySelector('#switch-form').elements[field]; el.value = value; el.dispatchEvent(new Event('change')); }, field, value);
+    await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
+    await page.$eval('[data-agent-id=a1] .agent-switch', node => node.click());
+    await page.waitForFunction(() => document.querySelector('#switch-form').elements.tool.options.length);
+    await settle(page);
+    const first = await effort();
+    assert.deepEqual([first.label, first.value, first.disabled], ['Reasoning effort', 'xhigh', false], 'the select is preselected with the agent\'s preference');
+    assert.deepEqual(first.options, [['', 'Harness default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high']]);
+    // A model with no effort control: one disabled option, and the preference is not carried over.
+    await pick('model', 'gpt-6-plain');
+    const plain = await effort();
+    assert.deepEqual([plain.options, plain.disabled, plain.value], [[['', 'No effort control']], true, '']);
+    // A model that offers fewer levels drops the preference it lacks to the harness default.
+    await pick('model', 'gpt-6-mini');
+    assert.equal((await effort()).value, '', 'a level the target model does not offer falls back to the harness default');
+    await pick('effort', 'medium');
+    assert.equal((await effort()).value, 'medium');
+    // A level the next model also offers is kept, and the pick travels with the switch request.
+    await pick('model', 'gpt-6-sol');
+    assert.equal((await effort()).value, 'medium', 'a level the next model also offers is kept');
+    await pick('model', 'gpt-6-mini');
+    assert.equal((await effort()).value, 'medium', 'the kept level survives a second model change that offers it');
+    await previewSwitch(page);
+    const previewRequest = await page.evaluate(() => window.__requests.findIndex(request => request.path === '/api/agents/a1/switch/preview'));
+    assert.deepEqual(await body(page, previewRequest), { room_id: 'r1', tool: 'codex', variant: 'native', launcher_id: 'l1', model: 'gpt-6-mini', effort: 'medium', machine_id: 'm1', rev: 7 });
     await page.close();
   }
 

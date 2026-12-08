@@ -31,12 +31,20 @@ type AgentUsage struct {
 	CompactionThresholdSource string `json:"compaction_threshold_source,omitempty"`
 	// compactionConfigured is the threshold the latest usage record carries, before the fallbacks are applied.
 	compactionConfigured *int64
+	// The effort snapshot of the turn the record belongs to, as the dispatch recorded it while the turn was pending (effort.go). The
+	// source is never empty: turns from before the effort wiring record `unknown`. A non-null level is what the supervisor asked the
+	// harness for, never proof of what the provider used.
+	EffortRequested     *string `json:"effort_requested,omitempty"`
+	EffortEffective     *string `json:"effort_effective,omitempty"`
+	EffortSource        string  `json:"effort_source"`
+	EffortProviderValue *string `json:"effort_provider_value,omitempty"`
 }
 
 // latestUsageSQL reads the newest record (by timestamp, the later insert on a tie) of the agent's current process generation. A partial record
 // (a turn that ended with no report) carries no context, so it is skipped: the card shows the last complete report. The generation comes from a subquery, not a join, so the
 // agent+time index also gives the order and no sort is needed (the agent's history can be long).
-const latestUsageSQL = `SELECT u.tokens_in,u.tokens_out,u.tokens_cache_read,u.tokens_cache_write,u.context_used,u.context_window,u.compaction_threshold
+const latestUsageSQL = `SELECT u.tokens_in,u.tokens_out,u.tokens_cache_read,u.tokens_cache_write,u.context_used,u.context_window,u.compaction_threshold,
+	t.effort_requested,t.effort_effective,t.effort_source,t.effort_provider_value
 	FROM usage_record u JOIN turn t ON t.id=u.turn_id
 	WHERE u.agent_id=? AND u.partial=0 AND t.generation=(SELECT generation FROM agent WHERE id=?) ORDER BY u.created_at DESC,u.rowid DESC LIMIT 1`
 
@@ -94,8 +102,10 @@ func (s *Store) AgentUsage(ctx context.Context, agentID string) (*AgentUsage, er
 		return nil, err
 	}
 	var input, output, read, write, used, window, configured sql.NullInt64
+	var effortRequested, effortEffective, effortProvider sql.NullString
+	var effortSource sql.NullString
 	err := s.db.QueryRowContext(ctx, latestUsageSQL, agentID, agentID).
-		Scan(&input, &output, &read, &write, &used, &window, &configured)
+		Scan(&input, &output, &read, &write, &used, &window, &configured, &effortRequested, &effortEffective, &effortSource, &effortProvider)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, err
 	}
@@ -120,6 +130,18 @@ func (s *Store) AgentUsage(ctx context.Context, agentID string) (*AgentUsage, er
 	}
 	if configured.Valid {
 		usage.compactionConfigured = &configured.Int64
+	}
+	if effortRequested.Valid {
+		usage.EffortRequested = &effortRequested.String
+	}
+	if effortEffective.Valid {
+		usage.EffortEffective = &effortEffective.String
+	}
+	if effortSource.Valid {
+		usage.EffortSource = effortSource.String
+	}
+	if effortProvider.Valid {
+		usage.EffortProviderValue = &effortProvider.String
 	}
 	if err != sql.ErrNoRows {
 		// The card's memory bar divides by the first threshold that names one: the harness's configuration, the agent's last

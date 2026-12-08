@@ -1752,15 +1752,62 @@ func (s *Server) agentControl(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, card)
 }
 
+// PUT /api/agents/{id}/effort: set or clear the agent's reasoning-effort
+// preference without a switch or a turn. Same authorization as the other
+// agent controls; the level is checked the way spawn checks one, against the
+// agent's current harness. The next turn snapshots the preference as every
+// turn does; nothing else about the agent changes.
+func (s *Server) agentEffortSet(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	// Who may write the preference is decided before the body is even read: a person who may not, and an id that is no agent,
+	// get the same 403 even with a malformed body, as the cross-project route sweep expects.
+	if err := s.Store.AuthorizeAgentControl(r.Context(), id, userID(r)); err != nil {
+		fail(w, err)
+		return
+	}
+	var req struct {
+		Effort *string `json:"effort"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Effort == nil {
+		apiError(w, 400, "invalid_request", "effort required (a level, or an empty string to clear)")
+		return
+	}
+	if *req.Effort != "" {
+		if err := store.ValidateEffort(req.Effort); err != nil {
+			apiError(w, 400, "invalid_effort", err.Error())
+			return
+		}
+		card, err := s.Store.AgentCardByID(r.Context(), id)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if card.Tool != "fake" && !adapter.EffortSupported(card.Tool, *req.Effort) {
+			apiError(w, 400, "invalid_effort", adapter.EffortRefusal(card.Tool, *req.Effort).Error())
+			return
+		}
+	}
+	card, err := s.Store.SetAgentEffortPreference(r.Context(), id, req.Effort)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, card)
+}
+
 func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		RoomID     string `json:"room_id"`
-		Tool       string `json:"tool"`
-		Variant    string `json:"variant"`
-		LauncherID string `json:"launcher_id,omitempty"`
-		Model      string `json:"model"`
-		MachineID  string `json:"machine_id,omitempty"`
-		Rev        int64  `json:"rev"`
+		RoomID     string  `json:"room_id"`
+		Tool       string  `json:"tool"`
+		Variant    string  `json:"variant"`
+		LauncherID string  `json:"launcher_id,omitempty"`
+		Model      string  `json:"model"`
+		MachineID  string  `json:"machine_id,omitempty"`
+		Effort     *string `json:"effort,omitempty"`
+		Rev        int64   `json:"rev"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -1784,7 +1831,13 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	digestBytes := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%d", id, req.RoomID, req.Tool, req.Variant, req.LauncherID, req.Model, req.MachineID, req.Rev)))
+	// An omitted effort and an explicit clear mean different things (keep the preference vs clear it), so the digest separates
+	// them: absent is its own marker, not the empty string.
+	effortDigest := "\x00absent"
+	if req.Effort != nil {
+		effortDigest = "\x00clear=" + *req.Effort
+	}
+	digestBytes := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%d", id, req.RoomID, req.Tool, req.Variant, req.LauncherID, req.Model, req.MachineID, effortDigest, req.Rev)))
 	requestKey := store.RequestKey{ActorKind: "user", ActorID: userID(r), Kind: "switch", Key: key, Digest: hex.EncodeToString(digestBytes[:])}
 	if _, found, err := s.Store.RequestResult(r.Context(), requestKey); err != nil {
 		spawnError(w, err)
@@ -1866,6 +1919,19 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Model = model
 	}
+	// The effort preference the switch writes is checked against the switch's
+	// target tool, the way spawn checks the level it would launch with; an
+	// empty value (the clear) needs no level check.
+	if req.Effort != nil && *req.Effort != "" {
+		if err := store.ValidateEffort(req.Effort); err != nil {
+			apiError(w, 400, "invalid_effort", err.Error())
+			return
+		}
+		if req.Tool != "fake" && !adapter.EffortSupported(req.Tool, *req.Effort) {
+			apiError(w, 400, "invalid_effort", adapter.EffortRefusal(req.Tool, *req.Effort).Error())
+			return
+		}
+	}
 	path := ""
 	if targetID != current.MachineID {
 		homeID, homeErr := s.Store.AgentHomeRoomID(r.Context(), id)
@@ -1938,7 +2004,7 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Value(serverSwitchKey{}) != nil {
 			tx.TrustSwitchActor()
 		}
-		card, err := tx.BeginAgentSwitchWithContinuity(id, userID(r), req.RoomID, req.Tool, req.Variant, req.Model, provider, targetID, path, launcherID, req.Rev)
+		card, err := tx.BeginAgentSwitchWithContinuity(id, userID(r), req.RoomID, req.Tool, req.Variant, req.Model, provider, req.Effort, targetID, path, launcherID, req.Rev)
 		if err != nil {
 			return "", err
 		}

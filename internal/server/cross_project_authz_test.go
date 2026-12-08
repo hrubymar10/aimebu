@@ -471,6 +471,7 @@ func (w *crossWorld) bodyFor(pattern string) any {
 		"POST /api/agent/inbox/{item}/withdraw":                      {"reason": "answered elsewhere"},
 		"PUT /api/agent/memory/{id}":                                 {"body": "x", "rev": 1},
 		"POST /api/agents/{id}/control":                              {"desired": "stopped"},
+		"PUT /api/agents/{id}/effort":                                {"effort": "high"},
 		"POST /api/agents/{id}/switch":                               {"room_id": p2["room"], "tool": "claude", "variant": "native", "model": "x", "rev": 1},
 		"POST /api/agents/{id}/switch/preview":                       {"room_id": p2["room"], "tool": "claude", "variant": "native", "model": "x"},
 		"POST /api/global-memory/{scope}":                            {"scope_key": "global", "body": "x"},

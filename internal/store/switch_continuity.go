@@ -37,7 +37,7 @@ func formatSwitchHandoffBody(body SwitchHandoffBody) string {
 
 // BeginAgentSwitchWithContinuity retains the outgoing session until its one
 // handoff turn settles or the fallback path is chosen.
-func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant, model, provider, machineID, checkoutPath, launcherID string, rev int64) (AgentCard, error) {
+func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant, model, provider string, effort *string, machineID, checkoutPath, launcherID string, rev int64) (AgentCard, error) {
 	var prior string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT desired FROM agent WHERE id=?`, id).Scan(&prior); err != nil {
 		return AgentCard{}, err
@@ -46,7 +46,7 @@ func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant,
 	if _, err := tx.Exec(`DELETE FROM switch_handoff WHERE agent_id=?`, id); err != nil {
 		return AgentCard{}, err
 	}
-	if _, err := tx.BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, model, provider, machineID, checkoutPath, launcherID, rev); err != nil {
+	if _, err := tx.BeginAgentSwitchToLauncher(id, actorID, roomID, tool, variant, model, provider, effort, machineID, checkoutPath, launcherID, rev); err != nil {
 		return AgentCard{}, err
 	}
 	now := time.Now().UTC()

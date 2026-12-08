@@ -156,7 +156,7 @@ export class HttpAgentSource {
     if (!current) throw new Error('Agent not found');
     const card = await request(`/api/agents/${id}/switch`, {
       method: 'POST', headers: { 'Idempotency-Key': uuid() },
-      body: { room_id: params.room_id, tool: params.tool, variant: params.variant, ...(params.launcher_id ? { launcher_id: params.launcher_id } : {}), model: params.model, machine_id: params.machine_id, rev: current.desired_rev },
+      body: { room_id: params.room_id, tool: params.tool, variant: params.variant, ...(params.launcher_id ? { launcher_id: params.launcher_id } : {}), model: params.model, effort: params.effort || '', machine_id: params.machine_id, rev: current.desired_rev },
     });
     this.agents.set(card.id, card); await this.changed(); return this.normalize(card);
   }

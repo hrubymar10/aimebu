@@ -370,3 +370,69 @@ func TestMeasuredTokenCountReadsBack(t *testing.T) {
 		}
 	}
 }
+
+// The card's latest usage carries the effort snapshot of the turn the record belongs to, as the dispatch recorded it while
+// the turn was pending: the level the supervisor asked for, the source, and the provider value it passed on. A turn from
+// before the effort wiring records unknown and no level.
+func TestAgentUsageCarriesTheTurnEffortSnapshot(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	high := "high"
+	// The dispatch records the turn with the agent's preference as effort_requested, then the selection while it is pending;
+	// seedExecution records the turn itself, so the test writes the same two columns the dispatch writes.
+	if _, err := s.db.Exec(`UPDATE turn SET effort_requested='high' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTurnEffortSelection(ctx, f.turn.ID, &high, "launch_explicit", &high); err != nil {
+		t.Fatal(err)
+	}
+	frame, _ := json.Marshal(map[string]any{"type": "usage", "usage": map[string]any{"context_used": 500, "context_window": 1000}})
+	if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, "usage-effort", "usage", "", frame); err != nil {
+		t.Fatal(err)
+	}
+	usage, err := s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage == nil {
+		t.Fatalf("usage=%+v err=%v", usage, err)
+	}
+	if usage.EffortRequested == nil || *usage.EffortRequested != "high" || usage.EffortEffective == nil || *usage.EffortEffective != "high" ||
+		usage.EffortSource != "launch_explicit" || usage.EffortProviderValue == nil || *usage.EffortProviderValue != "high" {
+		t.Fatalf("the latest turn's effort snapshot: %+v", usage)
+	}
+	// The next turn has no selection: its snapshot is unknown and carries no level, and it is the one the card shows.
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.RecordTurn(ctx, Turn{AgentID: f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: f.room.ID, Attempt: 2, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, _ = json.Marshal(map[string]any{"type": "usage", "usage": map[string]any{"context_used": 600, "context_window": 1000}})
+	if err := s.RecordTurnEvent(ctx, second.ID, f.agent.ID, "usage-effort-2", "usage", "", frame); err != nil {
+		t.Fatal(err)
+	}
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage == nil {
+		t.Fatalf("usage=%+v err=%v", usage, err)
+	}
+	if usage.EffortRequested != nil || usage.EffortEffective != nil || usage.EffortProviderValue != nil || usage.EffortSource != "unknown" {
+		t.Fatalf("an unwired turn records unknown: %+v", usage)
+	}
+	// The room's agent list carries the same snapshot as the single-agent read.
+	if err := s.AddMember(ctx, f.room.ID, "agent", f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	states, err := s.AgentRoomStates(ctx, f.room.ID, "someone", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range states.Agents {
+		if state.Card.ID != f.agent.ID {
+			continue
+		}
+		if state.Usage == nil || state.Usage.EffortSource != "unknown" || state.Usage.EffortRequested != nil {
+			t.Fatalf("the room list carries the effort snapshot like the single read: %+v", state.Usage)
+		}
+	}
+}

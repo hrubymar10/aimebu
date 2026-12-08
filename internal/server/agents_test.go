@@ -341,7 +341,7 @@ func TestPausedSwitchSendsControlAfterSpawnConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
-		_, err := tx.BeginAgentSwitch(card.ID, owner.ID, f.room.ID, "fake", "test", "other", "fake", 1)
+		_, err := tx.BeginAgentSwitch(card.ID, owner.ID, f.room.ID, "fake", "test", "other", "fake", nil, 1)
 		return err
 	}); err != nil {
 		t.Fatal(err)

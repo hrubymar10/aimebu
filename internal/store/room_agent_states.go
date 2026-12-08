@@ -48,6 +48,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 			FROM turn t JOIN turn_note tn ON tn.turn_id=t.id JOIN note n ON n.id=tn.note_id JOIN message wm ON wm.id=n.message_id
 			WHERE t.agent_id=a.id AND t.exec IN ('pending','running') ORDER BY t.rowid DESC, n.created_at ASC, n.rowid ASC LIMIT 1),'') ELSE '' END,
 		u.rowid IS NOT NULL,u.tokens_in,u.tokens_out,u.context_used,u.context_window,u.compaction_threshold,
+		teffort.effort_requested,teffort.effort_effective,teffort.effort_source,teffort.effort_provider_value,
 		COALESCE((SELECT json_extract(e.payload_json,'$.pre_tokens') FROM agent a2 JOIN event e ON e.agent_id=a2.id AND e.kind='agent_context_compacted'
 			WHERE a2.project_id=a.project_id AND json_extract(e.payload_json,'$.tool')=a.tool AND json_extract(e.payload_json,'$.model')=a.model ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1),''),
 		(SELECT SUM(cost_est) FROM usage_record WHERE agent_id=a.id),
@@ -71,6 +72,8 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		LEFT JOIN switch_handoff sh ON sh.agent_id=a.id
 		LEFT JOIN usage_record u ON u.rowid=(SELECT u2.rowid FROM usage_record u2 JOIN turn ut ON ut.id=u2.turn_id
 			WHERE u2.agent_id=a.id AND u2.partial=0 AND ut.generation=a.generation ORDER BY u2.created_at DESC,u2.rowid DESC LIMIT 1)
+		LEFT JOIN turn teffort ON teffort.id=(SELECT u3.turn_id FROM usage_record u3 JOIN turn ut3 ON ut3.id=u3.turn_id
+			WHERE u3.agent_id=a.id AND u3.partial=0 AND ut3.generation=a.generation ORDER BY u3.created_at DESC,u3.rowid DESC LIMIT 1)
 		LEFT JOIN turn rt ON rt.id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1)
 		LEFT JOIN provider_limit pl ON pl.agent_id=a.id AND pl.tool=a.tool
 		WHERE m.room_id=? ORDER BY a.created_at,a.id`, userID, userID, userID, userID, roomID)
@@ -88,6 +91,7 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		var sw AgentSwitch
 		var handoffStatus, handoffSource, handoffBody, handoffDeadline, overallDeadline string
 		var input, output, used, window, configured sql.NullInt64
+		var effortRequested, effortEffective, effortSource, effortProvider sql.NullString
 		var learnedRaw sql.NullString
 		var cost sql.NullFloat64
 		var estimated bool
@@ -96,7 +100,7 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.EffortPreference,
 			&hasSwitch, &sw.State, &sw.Tool, &sw.Variant, &sw.Model, &sw.MachineID, &sw.Error,
 			&hasHandoff, &handoffStatus, &handoffSource, &handoffBody, &handoffDeadline, &overallDeadline, &turnOpen, &c.WokenBy,
-			&hasUsage, &input, &output, &used, &window, &configured, &learnedRaw, &cost, &estimated,
+			&hasUsage, &input, &output, &used, &window, &configured, &effortRequested, &effortEffective, &effortSource, &effortProvider, &learnedRaw, &cost, &estimated,
 			&hasRunning, &started, &lastEvent, &hasLimit, &reset, &detected, &held, &recovery,
 			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &st.ViewerRole, &c.FinishedUnseen); err != nil {
 			return RoomAgentStates{}, err
@@ -137,6 +141,18 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 			if cost.Valid {
 				usage.CostSoFar = &cost.Float64
 				usage.CostEstimated = estimated
+			}
+			if effortRequested.Valid {
+				usage.EffortRequested = &effortRequested.String
+			}
+			if effortEffective.Valid {
+				usage.EffortEffective = &effortEffective.String
+			}
+			if effortSource.Valid {
+				usage.EffortSource = effortSource.String
+			}
+			if effortProvider.Valid {
+				usage.EffortProviderValue = &effortProvider.String
 			}
 			if hasUsage {
 				if configured.Valid {
