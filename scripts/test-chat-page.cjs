@@ -824,6 +824,33 @@ async function main() {
     await page.close();
   }
 
+  // A system note that carries a server-written human `summary` shows people that (the stop notice's with its link as a real anchor);
+  // the agent-facing body stays whole behind the disclosure, and a link that is not a server-relative path renders as no link.
+  {
+    const page = await mount();
+    const rows = [
+      ['rm_a_sum_held', 'Your final answer was held in message out_01JX8P2Q; use dm_agent to contact the absent agent or retry with force:true.', 'Held: mentioned an agent outside this room', null],
+      ['rm_a_sum_stop', 'ian stopped gus (agent agt_gus). Its last turn was turn_01JQ in room rm_b. [Worker output](/api/rooms/rm_a/agents/agt_gus/output).', 'ian stopped gus', '/api/rooms/rm_a/agents/agt_gus/output'],
+      ['rm_a_sum_link_bad_scheme', 'ian stopped gus (agent agt_gus). Its last turn was turn_01JQ in room rm_b. [Worker output](/api/rooms/rm_a/agents/agt_gus/output).', 'ian stopped gus', '//evil.example/x'],
+      ['rm_a_sum_link_bad_url', 'ian stopped gus (agent agt_gus). Its last turn was turn_01JQ in room rm_b. [Worker output](/api/rooms/rm_a/agents/agt_gus/output).', 'ian stopped gus', 'https://evil.example/x']];
+    await page.evaluate(items => {
+      for (const [index, [id, body, summary, link]] of items.entries()) window.__data.rooms.rm_a.messages.push({ id, seq: 131 + index, no: 131 + index, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body, summary, summary_link: link, created_at: '2026-01-10T12:01:00Z' });
+    }, rows);
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    assert.deepEqual(await page.evaluate(ids => ids.map(id => {
+      const row = document.querySelector(`[data-message-id=${id}]`), dialog = row.querySelector('dialog'), preview = row.querySelector('.system-notice-preview'), anchor = preview.querySelector('a');
+      return [preview.textContent, getComputedStyle(dialog).display, dialog.open, row.querySelector('.system-popup-link')?.textContent, anchor?.getAttribute('href') || null, anchor?.textContent || null];
+    }), rows.map(([id]) => id)), rows.map(([, , summary, link]) => [link && link.startsWith('/') && !link.startsWith('//') ? `${summary} Worker output` : summary, 'none', false, 'Show more', link && link.startsWith('/') && !link.startsWith('//') ? link : null, link && link.startsWith('/') && !link.startsWith('//') ? 'Worker output' : null]),
+      'a summary shows with its server-relative link only, the body collapsed; a foreign link renders no anchor');
+    assert.deepEqual(await page.evaluate(id => {
+      const row = document.querySelector(`[data-message-id=${id}]`);
+      row.querySelector('.system-popup-link').click();
+      const dialog = row.querySelector('dialog');
+      return [dialog.open, dialog.querySelector('.system-message-dialog-body').textContent];
+    }, 'rm_a_sum_held'), [true, 'Your final answer was held in message out_01JX8P2Q; use dm_agent to contact the absent agent or retry with force:true.'], 'the opened disclosure shows the note body unchanged');
+    await page.close();
+  }
+
   // A canonical send response is visible immediately; a later read may improve an earlier copy, but an older copy cannot undo it.
   {
     const page = await mount();

@@ -2473,6 +2473,10 @@ CREATE TABLE IF NOT EXISTS provider_limit_notice (
 -- Additive full indexes put both at the journal's own rows.
 CREATE INDEX IF NOT EXISTS turn_journal ON turn(journal_id);
 CREATE INDEX IF NOT EXISTS command_job_machine_journal ON command_job(machine_id,journal_id);
+`}, {177, `
+-- A system note can carry a short human summary beside its agent-facing body, and one server-relative path that may go beside
+-- the summary as a link (the web shows the summary to people and keeps the body behind a disclosure). The columns are added
+-- by ensureMessageSummaryColumns, so a replayed migration skips the ALTERs when a database already has them.
 `}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
@@ -2858,6 +2862,25 @@ func ensureMessageApprovalColumns(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+func ensureMessageSummaryColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, column := range []struct{ name, definition string }{
+		{"summary", "TEXT"},
+		{"summary_link", "TEXT"},
+	} {
+		var present int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('message') WHERE name=?`, column.name).Scan(&present); err != nil {
+			return err
+		}
+		if present > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE message ADD COLUMN `+column.name+` `+column.definition); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Replaying an older migration on a current database must leave proposals intact.
 // Only a newly added review column needs its one-time backfill.
 func ensureGlobalMemoryReviewColumns(ctx context.Context, tx *sql.Tx) error {
@@ -2970,6 +2993,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 165 {
 			err = ensureMessageApprovalColumns(ctx, tx)
+		}
+		if err == nil && m.version == 177 {
+			err = ensureMessageSummaryColumns(ctx, tx)
 		}
 		if err == nil && m.version == 169 {
 			err = ensureGlobalMemoryReviewColumns(ctx, tx)

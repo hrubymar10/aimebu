@@ -992,6 +992,7 @@ func (tx *Tx) invalidReplyNote(turn answerTurn, input AnswerInput, detail string
 		body = strings.TrimSuffix(body, ";") + "."
 	}
 	body += " " + detail + ". Your previous answer is in your session; send your final answer again as exactly one JSON object with a messages array."
+	summary := "Held: the reply could not be sent"
 	var tool, variant, launcherID, machineID, harnesses string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.tool,a.variant,COALESCE(a.launcher_id,''),COALESCE(a.machine_id,''),COALESCE(m.harnesses_json,'[]')
 		FROM agent a LEFT JOIN machine m ON m.id=a.machine_id WHERE a.id=?`, turn.agentID).Scan(&tool, &variant, &launcherID, &machineID, &harnesses); err != nil {
@@ -1013,7 +1014,7 @@ func (tx *Tx) invalidReplyNote(turn answerTurn, input AnswerInput, detail string
 			body += " Use this exact answer schema: <json-schema>" + string(answer.ResponseSchema) + "</json-schema>."
 		}
 	}
-	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{turn.agentID}})
+	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: body, Summary: summary, OnlyTargets: []string{turn.agentID}})
 	return err == nil, err
 }
 
@@ -1072,12 +1073,14 @@ func (tx *Tx) missedMentionNote(turn answerTurn, input AnswerInput, detail strin
 		return err
 	}
 	body := "Your final answer was held in message " + outboxID + "; use dm_agent to contact the absent agent or retry with force:true."
+	summary := "Held: mentioned an agent outside this room"
 	if strings.Contains(detail, unresolvedMentionMarker) {
 		// An unresolved mention is fixed by editing the answer, not by force or dm_agent: repeat the rejection, which names the tokens and the room's valid mentions.
 		detail = strings.TrimPrefix(detail, fmt.Sprintf("message %d: ", index))
 		body = "Your final answer was held in message " + outboxID + "; " + detail + ". Send the answer again with mentions that resolve."
+		summary = "Held: mentioned an address that does not exist here"
 	}
-	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{turn.agentID}})
+	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: body, Summary: summary, OnlyTargets: []string{turn.agentID}})
 	return err
 }
 
@@ -1117,7 +1120,7 @@ func (tx *Tx) partialHeldNote(turn answerTurn, receipt AnswerReceipt) (bool, err
 	b.WriteString("the other messages were delivered and must not be sent again. Not delivered:")
 	writeHeldMessages(&b, receipt.HeldMessages, false)
 	writeErrorHint(&b, receipt.HeldMessages)
-	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), OnlyTargets: []string{turn.agentID}})
+	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), Summary: "Held: part of the reply was not sent", OnlyTargets: []string{turn.agentID}})
 	return err == nil, err
 }
 
@@ -1274,6 +1277,6 @@ func (tx *Tx) undeliverableAgentNote(turn answerTurn, input AnswerInput, dropped
 	b.WriteString("a message to another agent was not delivered, and no person was asked about it. Send it again to that agent with the `dm_agent` tool. Not delivered:")
 	writeHeldMessages(&b, held, true)
 	writeErrorHint(&b, held)
-	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), OnlyTargets: []string{turn.agentID}})
+	_, err := tx.InsertMessage(Message{RoomID: turn.roomID, AuthorKind: "system", AuthorID: "system", Body: b.String(), Summary: "Held: a message to another agent was not delivered", OnlyTargets: []string{turn.agentID}})
 	return err == nil, err
 }

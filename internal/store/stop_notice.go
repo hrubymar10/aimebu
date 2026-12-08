@@ -86,6 +86,7 @@ func (tx *Tx) noteLeadOfStop(workerID, actorKind, actorID string) error {
 		}
 	}
 	message, err := tx.InsertMessage(Message{RoomID: leadRoom, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{},
+		Summary: fmt.Sprintf("%s stopped %s", actor, slug), SummaryLink: fmt.Sprintf("/api/rooms/%s/agents/%s/output", leadRoom, workerID),
 		Body: fmt.Sprintf("%s stopped %s (agent %s). Its last turn was %s in room %s. [Worker output](/api/rooms/%s/agents/%s/output).", actor, slug, workerID, turnID, roomID, leadRoom, workerID)})
 	if err != nil {
 		return err
@@ -129,6 +130,7 @@ func (tx *Tx) noteLeadOfStop(workerID, actorKind, actorID string) error {
 		return nil
 	}
 	copy, err := tx.InsertMessage(Message{RoomID: dispatcherRoom, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{},
+		Summary: fmt.Sprintf("%s stopped %s", actor, slug), SummaryLink: fmt.Sprintf("/api/rooms/%s/agents/%s/output", dispatcherRoom, workerID),
 		Body: fmt.Sprintf("%s stopped %s (agent %s). Its last turn was %s in room %s. [Worker output](/api/rooms/%s/agents/%s/output).", actor, slug, workerID, turnID, roomID, dispatcherRoom, workerID)})
 	if err != nil {
 		return err

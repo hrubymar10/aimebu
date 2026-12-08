@@ -395,7 +395,10 @@ func TestAcceptsGzip(t *testing.T) {
 // effort select in switch-form, the agent-source switch body, and the spawn
 // page's switch-effort test) measure 609,526 entry bytes and 1,213,968 across
 // scripts on master's tree; rebased on top of the cleanup, the combined tree
-// measures 610,511 entry bytes and 1,215,017 across scripts, and both ceilings
+// measures 610,511 entry bytes and 1,215,017 across scripts. The system-note
+// summary for people (the stop notices' line with its server-relative link and
+// the held-answer notes' lines, migration 177) brings that tree to 610,770
+// entry bytes and 1,215,276 across scripts, and both ceilings
 // round the measure up to 500.
 // The Spawn dialog's header and footer, the labelled room and schedule buttons
 // and the time zone list, on top of the effort work, measure 611,336 entry bytes

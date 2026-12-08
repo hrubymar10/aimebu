@@ -496,7 +496,7 @@ Content
   needs_attention, proposed_answers_json?, open_questions_json?,
   source_out_id? UNIQUE, created_at, visual_plan_json?,
   appendix_pages_json?, author_harness, author_model,
-  switch_handoff_json?, no) — `no` is the
+  switch_handoff_json?, summary?, summary_link?, no) — `no` is the
   message number (the "#N" people read and write), assigned by a trigger from
   `message_no_counter` (migration 71); historical v1
   messages use these native columns. New agent messages snapshot their tool
@@ -505,8 +505,17 @@ Content
   and has not had a later default-model settlement; older uncertain messages
   leave both fields empty. A switch handoff system
   message carries `switch_handoff_json` with the agent slug, old and new tool
-  and model, and a `written` or `automatic` source. They never create inbox items or
-  delivery notes.
+  and model, and a `written` or `automatic` source. A system message can
+  also carry `summary` and, with it, `summary_link`: an optional short human
+  summary of the note for people and the one server-generated path relative to
+  this server (starting with `/`) that may go beside it as a link. The body
+  keeps the agent-facing text unchanged — the server writes `summary` beside
+  it, never instead of it, and no writer input sets either field. A client
+  that shows system notes to people renders `summary` when present, with
+  `summary_link` as a real link beside it only when it starts with `/` and not
+  `//`, and keeps the full body behind a disclosure; without a `summary` a row
+  renders as before. Older rows leave both fields empty and render as they
+  always did. They never create inbox items or delivery notes.
 - **attachment**(id, project_id, room_id?, message_id?, sha256, mime, size,
   path, filename, width, height, created_by, created_at) — file bytes under the server config root,
   room fixed at upload, message bound atomically on send; width and height are

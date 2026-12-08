@@ -619,6 +619,11 @@ type Message struct {
 	// by RoomRefsForUser on the user-facing read paths; a stored body keeps the ids, and an agent-facing read carries the
 	// same table (agents and people included) from mentionEntities.
 	Entities []protocol.Entity `json:"entities,omitempty"`
+	// Summary is a system note's short human line for people: the web shows it instead of the protocol body (which stays whole behind
+	// a disclosure) and renders SummaryLink, when set, as the one link beside it. Only server note writers set them; the body keeps
+	// the agent-facing text. Empty on every other message.
+	Summary     string `json:"-"`
+	SummaryLink string `json:"-"`
 	// Outcome is what a task-result handoff reports: done, partial or failed. Empty on every other message and on a handoff written
 	// before outcomes existed (or by an agent whose supervisor predates them), which a client shows without one.
 	Outcome string `json:"outcome,omitempty"`
@@ -693,14 +698,15 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 		(id, seq, room_id, author_kind, author_id, body, reply_to,
 		 thread_root, targets_json, ask_json, source_out_id, created_at,
 		 visual_plan_json, appendix_pages_json, needs_attention, proposed_answers_json, open_questions_json,
-		 author_harness, author_model, switch_handoff_json, outcome, approval_scope)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 author_harness, author_model, switch_handoff_json, outcome, approval_scope, summary, summary_link)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		message.ID, message.Seq, message.RoomID, message.AuthorKind, message.AuthorID,
 		message.Body, nullable(message.ReplyTo), nullable(message.ThreadRoot),
 		message.TargetsJSON, nullable(message.AskJSON), nullable(message.SourceOutID),
 		message.CreatedAt, nullable(message.VisualPlanJSON), nullable(message.AppendixPagesJSON),
 		message.NeedsAttention, nullable(message.ProposedAnswersJSON), nullable(message.OpenQuestionsJSON),
-		message.AuthorHarness, message.AuthorModel, nullable(message.SwitchHandoffJSON), nullable(message.Outcome), message.ApprovalScope)
+		message.AuthorHarness, message.AuthorModel, nullable(message.SwitchHandoffJSON), nullable(message.Outcome), message.ApprovalScope,
+		nullable(message.Summary), nullable(message.SummaryLink))
 	if err != nil {
 		return Message{}, err
 	}
@@ -827,7 +833,7 @@ const messageSelect = `SELECT id, seq, no, room_id, author_kind, author_id,
 	COALESCE((SELECT project_id FROM agent WHERE agent.id=message.author_id AND message.author_kind='agent' AND agent.revoked_at IS NOT NULL),''),
 	COALESCE(visual_plan_json,''), COALESCE(appendix_pages_json,''),
 	needs_attention, COALESCE(proposed_answers_json,''), COALESCE(open_questions_json,''), COALESCE(outcome,''),
-	approval_scope, COALESCE(approval_revoked_at,'')
+	approval_scope, COALESCE(approval_revoked_at,''), COALESCE(summary,''), COALESCE(summary_link,'')
 	FROM message `
 
 func (s *Store) listMessages(ctx context.Context, clause string, args ...any) ([]Message, error) {
@@ -849,7 +855,7 @@ func (s *Store) listMessages(ctx context.Context, clause string, args ...any) ([
 			&message.CreatedAt, &message.AuthorHarness, &message.AuthorModel, &message.SwitchHandoffJSON, &message.AuthorName, &message.AuthorProjectID,
 			&message.VisualPlanJSON, &message.AppendixPagesJSON, &message.NeedsAttention,
 			&message.ProposedAnswersJSON, &message.OpenQuestionsJSON, &message.Outcome,
-			&message.ApprovalScope, &message.ApprovalRevokedAt); err != nil {
+			&message.ApprovalScope, &message.ApprovalRevokedAt, &message.Summary, &message.SummaryLink); err != nil {
 			return nil, err
 		}
 		message.ReplyTo, message.ThreadRoot = replyTo.String, threadRoot.String

@@ -922,6 +922,12 @@ func messageView(m store.Message) map[string]any {
 	if m.SwitchHandoffJSON != "" {
 		view["switch_handoff"] = json.RawMessage(m.SwitchHandoffJSON)
 	}
+	if m.Summary != "" {
+		view["summary"] = m.Summary
+		if m.SummaryLink != "" {
+			view["summary_link"] = m.SummaryLink
+		}
+	}
 	if m.Outcome != "" {
 		view["outcome"] = m.Outcome
 	}

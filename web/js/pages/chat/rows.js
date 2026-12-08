@@ -220,10 +220,16 @@ function SystemRow({ message, view, host, classes, register }) {
     </article>`;
   }
   const content = legacyHandoff ? { ...message, body: message.body.replace(/^@agt_[^\s]+\s+/, '') } : message;
-  const long = String(content.body || '').length > 160 || String(content.body || '').includes('\n');
-  const preview = String(content.body || '').trim().split('\n', 1)[0];
+  // A system note that carries a server-written human summary shows people that, with its one server-relative link when the path is
+  // one (it starts with "/" and not "//": a client never renders another scheme as a link); the agent-facing body stays whole behind
+  // the disclosure. Rows without a summary render as before. The link is a real anchor; the summary text itself is plain.
+  const summary = typeof message.summary === 'string' && message.summary ? message.summary : null;
+  const link = summary && typeof message.summary_link === 'string' && message.summary_link.startsWith('/') && !message.summary_link.startsWith('//') ? message.summary_link : null;
+  const long = !!summary || String(content.body || '').length > 160 || String(content.body || '').includes('\n');
+  const preview = summary || String(content.body || '').trim().split('\n', 1)[0];
+  const title = summary ? 'System note' : 'System message';
   return html`<article class=${classes} data-message-id=${message.id} data-seq=${String(message.seq)} data-no=${String(message.no)} ref=${register}>
-    <div class="chat-msg-system-row">${long ? html`<${SystemMessagePopup} message=${content} view=${view} host=${host} title="System message" preview=${preview} link=${true} />` : html`<${NoticeBody} message=${content} view=${view} host=${host} />`}${view.expired && html`<${ExpiredMark} />`}<${Stamp} createdAt=${message.created_at} />${view.canDebug && html`<button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>`}</div>
+    <div class="chat-msg-system-row">${long ? html`<${SystemMessagePopup} message=${content} view=${view} host=${host} title=${title} preview=${summary ? html`${preview}${link && html` <a href=${link}>Worker output</a>`}` : preview} link=${true} />` : html`<${NoticeBody} message=${content} view=${view} host=${host} />`}${view.expired && html`<${ExpiredMark} />`}<${Stamp} createdAt=${message.created_at} />${view.canDebug && html`<button type="button" class="row-btn quiet-glyph chat-msg-debug-toggle" title="Open debug inspector" aria-label="Open debug inspector"><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>`}</div>
     <${Plan} message=${message} />${view.receipts?.length ? html`<${Receipts} receipts=${view.receipts} />` : null}
   </article>`;
 }
