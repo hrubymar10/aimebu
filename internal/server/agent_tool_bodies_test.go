@@ -33,6 +33,7 @@ var toolBodyRoutes = map[string]toolBodyRoute{
 	"POST /api/agent/rooms/{room}/attachments/from-path": {"agentAttachmentFromPath", func() any { return new(agentAttachmentPathRequest) }},
 	"POST /api/agent/recoveries/{item}/decision":         {"agentToolResolveRecovery", func() any { return new(agentResolveRecoveryRequest) }},
 	"POST /api/agent/inbox/{item}/withdraw":              {"agentToolWithdrawAsk", func() any { return new(agentWithdrawAskRequest) }},
+	"POST /api/agent/inbox/withdraw":                     {"agentToolWithdrawAskByNo", func() any { return new(agentWithdrawBody) }},
 	"POST /api/agent/rooms/{room}/schedules":             {"agentToolSchedules", func() any { return new(scheduleRequest) }},
 	"POST /api/agent/commands":                           {"agentToolCommandRun", func() any { return new(commandRunRequest) }},
 	"POST /api/agent/rooms":                              {"agentToolCreateRoom", func() any { return new(agentCreateRoomRequest) }},
@@ -67,6 +68,7 @@ var toolArgOverrides = map[string]any{
 // other property.
 var toolArgVariants = map[string][][]string{
 	"handbook_update": {{"patch"}, {"content"}}, // exactly one of content or patch: each variant leaves one out
+	"withdraw_ask":    {{"item_id"}, {"no"}},    // exactly one of item_id and no: each variant leaves one out
 }
 
 // capturedToolRequest is one request a tool sent, with the route pattern it matched.

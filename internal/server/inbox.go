@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -141,12 +142,43 @@ type agentWithdrawAskRequest struct {
 	Reason string `json:"reason"`
 }
 
+// agentWithdrawBody is the body of POST /api/agent/inbox/withdraw: the card
+// message's number (the item-id form is the {item} route) plus the reason.
+type agentWithdrawBody struct {
+	No     int64  `json:"no"`
+	Reason string `json:"reason"`
+}
+
 func (s *Server) agentToolWithdrawAsk(w http.ResponseWriter, r *http.Request) {
 	var req agentWithdrawAskRequest
 	if !readJSON(w, r, &req) {
 		return
 	}
-	err := s.Store.WithdrawAgentAsk(r.Context(), r.PathValue("item"), agentToolCaller(r).ID, req.Reason)
+	s.withdrawAsk(w, r.Context(), r.PathValue("item"), 0, req.Reason, agentToolCaller(r).ID)
+}
+
+// POST /api/agent/inbox/withdraw: the same withdrawal addressed by the card
+// message's number instead of the inbox item id, so an agent can close its own
+// card from the message number it sees in its room and snapshot.
+func (s *Server) agentToolWithdrawAskByNo(w http.ResponseWriter, r *http.Request) {
+	var req agentWithdrawBody
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.No < 1 {
+		apiError(w, 400, "invalid_request", "no must be a positive message number")
+		return
+	}
+	s.withdrawAsk(w, r.Context(), "", req.No, req.Reason, agentToolCaller(r).ID)
+}
+
+func (s *Server) withdrawAsk(w http.ResponseWriter, ctx context.Context, itemID string, no int64, reason, agentID string) {
+	var err error
+	if itemID != "" {
+		err = s.Store.WithdrawAgentAsk(ctx, itemID, agentID, reason)
+	} else {
+		err = s.Store.WithdrawAgentAskByNo(ctx, no, agentID, reason)
+	}
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
@@ -154,8 +186,10 @@ func (s *Server) agentToolWithdrawAsk(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "not_found", "ask does not exist")
 	case errors.Is(err, store.ErrInvalidAskReason):
 		apiError(w, 400, "invalid_request", err.Error())
+	case errors.Is(err, store.ErrAmbiguousNo):
+		apiError(w, 400, "ambiguous_no", "message number matches more than one open item")
 	case errors.Is(err, store.ErrForbidden):
-		apiError(w, 403, "forbidden", "only the author agent may withdraw its own explicit ask")
+		apiError(w, 403, "forbidden", "only the author agent may withdraw its own ask or attention card")
 	case errors.Is(err, store.ErrAlreadyResolved):
 		apiError(w, 409, "already_resolved", "ask is already answered or resolved")
 	case errors.Is(err, store.ErrAlreadySuperseded):

@@ -154,6 +154,11 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			}
 			contextData := map[string]any{"role_body": roleBody, "rooms": contextRooms,
 				"control_changes": map[string]any{"desired": "active", "desired_rev": desiredRev}}
+			if openAsks, err := tx.openAskItems(agentID); err != nil {
+				return err
+			} else if len(openAsks) > 0 {
+				contextData["open_asks"] = openAsks
+			}
 			var handoffRequest string
 			if handoffTurn {
 				handoffRequest = "This is the dedicated switch handoff turn. Return exactly one message in this room. Its body must be a JSON object with string fields current_task, status, work_state (branches, SHAs, files), next_steps, open_questions, and cautions. Do not send ordinary room updates or perform new work; describe verified state for your successor."
@@ -586,6 +591,11 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		contextData := map[string]any{"role_body": roleContext, "rooms": contextRooms,
 			"control_changes": map[string]any{"desired": "active", "desired_rev": desiredRev}, "knowledge": knowledgeContext,
 			"team_roster": roster, "you_are": self}
+		if openAsks, err := tx.openAskItems(agentID); err != nil {
+			return err
+		} else if len(openAsks) > 0 {
+			contextData["open_asks"] = openAsks
+		}
 		// After an observed compaction the next turn gets a fresh block.
 		// This also repairs a failed Claude hook without a second wake.
 		var compacted bool

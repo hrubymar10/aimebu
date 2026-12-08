@@ -183,14 +183,15 @@ var catalog = []tool{
 	{"message_get", "Read a message by its number (the #N people write), from any room of your own project, or a message a person cited to you. A lead can also read a message of another project that this project's lead cited in your shared chat. Anything else, or a number that does not exist, is reported as not available.", map[string]any{"type": "object", "properties": map[string]any{
 		"no": map[string]string{"type": "integer", "description": "The message number, without the #"},
 	}, "required": []string{"no"}}},
-	{"withdraw_ask", "Withdraw your own open ask (an explicit Inbox question or approval) after it was answered elsewhere. Give the inbox item_id and a short reason; the room gets a notice. Another agent's ask or an answered/closed ask is refused.", map[string]any{"type": "object", "properties": map[string]any{
+	{"withdraw_ask", "Withdraw your own open ask (an explicit Inbox question or approval) or your own open attention card (needs_attention, no ask object) after it became moot. Give the inbox item_id or the card message's no, and a short reason; the room gets a notice. Another agent's card, an ambiguous number, or an already settled card is refused.", map[string]any{"type": "object", "properties": map[string]any{
 		"item_id": map[string]string{"type": "string", "description": "Inbox item ID of your own open ask"},
+		"no":      map[string]string{"type": "integer", "description": "Message number of your own open ask or attention card, the #N the room shows"},
 		"reason":  map[string]string{"type": "string", "description": "Why this ask is resolved, 1–500 characters"},
-	}, "required": []string{"item_id", "reason"}}},
+	}, "required": []string{"reason"}}},
 	{"react", "Add or remove a single-emoji reaction on an existing message.", map[string]any{"type": "object", "properties": map[string]any{
 		"message_id": map[string]string{"type": "string"}, "emoji": map[string]string{"type": "string"}, "remove": map[string]string{"type": "boolean"},
 	}, "required": []string{"message_id", "emoji"}}},
-	{"reorientation", "Read a fresh compact context snapshot: identity, valid rooms, lead handbook priorities, recent home and routing messages, open commands and unanswered asks.", empty},
+	{"reorientation", "Read a fresh compact context snapshot: identity, valid rooms, lead handbook priorities, recent home and routing messages, open commands and the open asks and attention cards waiting on a person.", empty},
 }
 
 // AnswerToolQuery is the endpoint query that offers submit_answer to one connection.
@@ -335,6 +336,13 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		var value string
 		_ = json.Unmarshal(args[field], &value)
 		return value
+	}
+	getNumber := func(field string) string {
+		var value json.Number
+		if json.Unmarshal(args[field], &value) != nil {
+			return ""
+		}
+		return value.String()
 	}
 	getBool := func(field string) bool { var value bool; _ = json.Unmarshal(args[field], &value); return value }
 	switch name {
@@ -629,13 +637,36 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		}
 		path = "/api/agent/message-numbers/" + strconv.FormatInt(no, 10)
 	case "withdraw_ask":
-		itemID, reason := getString("item_id"), strings.TrimSpace(getString("reason"))
-		if !strings.HasPrefix(itemID, "inb_") || len(itemID) > 100 || reason == "" || utf8.RuneCountInString(reason) > 500 {
-			return toolResult("item_id and a reason of 1–500 characters are required", true)
+		reason := strings.TrimSpace(getString("reason"))
+		if reason == "" || utf8.RuneCountInString(reason) > 500 {
+			return toolResult("a reason of 1–500 characters is required", true)
 		}
-		method, path = http.MethodPost, "/api/agent/inbox/"+url.PathEscape(itemID)+"/withdraw"
-		requestKey = "withdraw_ask:" + itemID
+		itemID := getString("item_id")
+		// The schema declares no as an integer, but an agent may pass the room's "#N" form as a string; message_get takes both the same way.
+		noText := getNumber("no")
+		if noText == "" {
+			noText = strings.TrimPrefix(strings.TrimSpace(getString("no")), "#")
+		}
+		noText = strings.TrimPrefix(strings.TrimSpace(noText), "#")
+		if itemID != "" && noText != "" || itemID == "" && noText == "" {
+			return toolResult("give exactly one of item_id and no", true)
+		}
 		body = map[string]string{"reason": reason}
+		if itemID != "" {
+			if !strings.HasPrefix(itemID, "inb_") || len(itemID) > 100 {
+				return toolResult("invalid item_id", true)
+			}
+			method, path = http.MethodPost, "/api/agent/inbox/"+url.PathEscape(itemID)+"/withdraw"
+			requestKey = "withdraw_ask:" + itemID
+		} else {
+			no, err := strconv.ParseInt(noText, 10, 64)
+			if err != nil || no < 1 {
+				return toolResult("no must be a positive message number", true)
+			}
+			method, path = http.MethodPost, "/api/agent/inbox/withdraw"
+			requestKey = "withdraw_ask:no:" + strconv.Itoa(int(no))
+			body = map[string]any{"reason": reason, "no": no}
+		}
 	case "attachment_get":
 		id := getString("attachment_id")
 		if !strings.HasPrefix(id, "att_") || len(id) > 100 {

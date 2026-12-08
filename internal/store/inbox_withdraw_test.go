@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -69,6 +72,106 @@ func TestAgentCannotWithdrawAnsweredAsk(t *testing.T) {
 	}
 	if err := s.WithdrawAgentAsk(context.Background(), item.ID, f.agent.ID, "answered elsewhere"); err != ErrAlreadyResolved {
 		t.Fatalf("answered: %v", err)
+	}
+}
+
+// attentionCardFor gives the fixture agent an open attention card (needs_attention, proposed answers, no ask object) in the fixture room,
+// written through the real answer path, and returns its inbox item.
+func attentionCardFor(t *testing.T, s *Store, f executionFixture) InboxEntry {
+	t.Helper()
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"Card question","needs_attention":true,"proposed_answers":["yes","no"]}]}`, f.room.ID)
+	receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw)
+	if err != nil || receipt.Result != "committed" {
+		t.Fatalf("card receipt=%+v err=%v", receipt, err)
+	}
+	items, err := s.InboxForUser(context.Background(), "usr_answers")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("open card=%+v err=%v", items, err)
+	}
+	return items[0]
+}
+
+func TestAgentWithdrawsOwnAttentionCardByNo(t *testing.T) {
+	s, f := answerFixture(t, false)
+	item := attentionCardFor(t, s, f)
+	ctx := context.Background()
+	var no int64
+	if err := s.db.QueryRow(`SELECT m.no FROM inbox_item i JOIN message m ON m.id=i.message_id WHERE i.id=?`, item.ID).Scan(&no); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := s.CreateAgent(ctx, Agent{Slug: "peer", ProjectID: f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash", CreatedBy: "usr_answers"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The author may withdraw by message number; another agent's number is unreachable (not found among its own items).
+	if err := s.WithdrawAgentAskByNo(ctx, no, peer.ID, "not mine"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("peer by no: %v", err)
+	}
+	if err := s.WithdrawAgentAskByNo(ctx, no, f.agent.ID, "moot, decided elsewhere"); err != nil {
+		t.Fatalf("by no: %v", err)
+	}
+	state, _, by := inboxState(t, s, item.ID)
+	if state != "withdrawn" || by != f.agent.ID {
+		t.Fatalf("state=%q by=%q", state, by)
+	}
+	if _, _, err := s.AnswerInbox(ctx, item.ID, "usr_answers", "answer-after-withdraw", "yes", int(item.Rev)+1); err != ErrAlreadyWithdrawn {
+		t.Fatalf("answer after card withdrawal: %v", err)
+	}
+	if err := s.WithdrawAgentAskByNo(ctx, no, f.agent.ID, "again"); err == nil {
+		t.Fatal("second withdraw by no succeeded")
+	}
+}
+
+func TestAgentWithdrawsAttentionCardByItemID(t *testing.T) {
+	s, f := answerFixture(t, false)
+	item := attentionCardFor(t, s, f)
+	ctx := context.Background()
+	if err := s.WithdrawAgentAsk(ctx, item.ID, f.agent.ID, "moot, decided elsewhere"); err != nil {
+		t.Fatalf("card by item id: %v", err)
+	}
+	state, _, _ := inboxState(t, s, item.ID)
+	if state != "withdrawn" {
+		t.Fatalf("state=%q", state)
+	}
+}
+
+func TestAgentCannotWithdrawSettledCardByNo(t *testing.T) {
+	s, f := answerFixture(t, false)
+	item := attentionCardFor(t, s, f)
+	ctx := context.Background()
+	if _, _, err := s.AnswerInbox(ctx, item.ID, "usr_answers", "answered", "yes", int(item.Rev)); err != nil {
+		t.Fatal(err)
+	}
+	var no int64
+	if err := s.db.QueryRow(`SELECT m.no FROM inbox_item i JOIN message m ON m.id=i.message_id WHERE i.id=?`, item.ID).Scan(&no); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithdrawAgentAskByNo(ctx, no, f.agent.ID, "late"); err == nil {
+		t.Fatal("settled card withdrawn by no")
+	}
+	if err := s.WithdrawAgentAsk(ctx, item.ID, f.agent.ID, "late"); err != ErrAlreadyResolved {
+		t.Fatalf("settled card by item id: %v", err)
+	}
+}
+
+func TestWithdrawByNoUnknownAndInvalid(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	if err := s.WithdrawAgentAskByNo(ctx, 424242, f.agent.ID, "no such card"); err == nil || !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unknown no: %v", err)
+	}
+	item := attentionCardFor(t, s, f)
+	for _, reason := range []string{"", "  ", strings.Repeat("x", 501)} {
+		if err := s.WithdrawAgentAskByNo(ctx, 1, f.agent.ID, reason); err != ErrInvalidAskReason {
+			t.Fatalf("reason %q: %v", reason, err)
+		}
+	}
+	var no int64
+	if err := s.db.QueryRow(`SELECT m.no FROM inbox_item i JOIN message m ON m.id=i.message_id WHERE i.id=?`, item.ID).Scan(&no); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithdrawAgentAskByNo(ctx, 0, f.agent.ID, "zero"); err == nil {
+		t.Fatal("no=0 withdrew something")
 	}
 }
 

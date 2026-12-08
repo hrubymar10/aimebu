@@ -832,11 +832,16 @@ On Claude SessionStart with source compact, a session-scoped hook calls the
 agent's authenticated reorientation tool. It returns current identity, open
 room IDs and titles; for a lead, handbook Current state and Open backlog; up
 to ten recent messages each from joined home and routing rooms; open command
-jobs; and unanswered asks. The server records quoted room content as a turn
-read before returning it. The compaction prompt tells agents to retain IDs
+jobs; and the agent's open questions and approvals — explicit asks and
+attention cards alike — each with its card message's number, room and age.
+The server records quoted room content as a turn read before returning it.
+The compaction prompt tells agents to retain IDs
 verbatim and enumerate pending sends and owed replies. For a harness without
 a compaction hook, the agent receives the same block at the start of its next
-turn after a compaction is observed. The hook is registered per session and
+turn after a compaction is observed. Every agent's turn context carries the
+same list (`open_asks`, present only when non-empty, at most ten, newest
+first), so a stale card it can withdraw with `withdraw_ask` is never hidden
+from it. The hook is registered per session and
 never written to the harness's own configuration home.
 - **agent_switch**(agent_id UNIQUE, room_id, tool, variant, launcher_id?, model,
   provider, machine_id?, checkout_path?, state[draining|starting|failed],
@@ -2054,13 +2059,20 @@ compare-and-set on (state, rev) — an answer to an open item matches
   except a card with structured choices in an open room whose agent exists: its
   choices wait for an answer, which is only a reply, so it answers like a
   superseded ask and `GET /api/inbox` keeps listing it for the chat.
-  The author agent may call `withdraw_ask{item_id,reason}` on its own explicit
-  open question or approval after it was resolved elsewhere. The reason is
-  required, trimmed, and at most 500 characters. The agent route
-  `POST /api/agent/inbox/{item}/withdraw` changes `open → withdrawn`, records
-  the author and reason, emits `inbox_item_resolved`, and writes a system notice
-  in the room in one transaction. Other authors and non-ask cards get 403;
-  answered, withdrawn or superseded asks get 409 with their state named.
+  The author agent may call `withdraw_ask{item_id|no,reason}` on its own
+  open question or approval: an explicit ask, or its own attention card (a
+  needs_attention card with no ask object). `no` is the card message's
+  number; it is resolved only among the caller's own open question/approval
+  items, and a number matching two of them is refused with `ambiguous_no`
+  (which cannot normally occur: message numbers are unique per server and a
+  card message has one item, so the refusal is only a defensive check). The
+  reason is required, trimmed, and at most 500 characters. The agent routes
+  `POST /api/agent/inbox/{item}/withdraw` (by item id) and
+  `POST /api/agent/inbox/withdraw` (by message number) change
+  `open → withdrawn`, record the author and reason,
+  emit `inbox_item_resolved`, and write a system notice in the room in one
+  transaction. Another author's card gets 403; an answered, withdrawn or
+  superseded card gets 409 with its state named.
   An author withdraw (`withdraw_ask`) is final: it does not use the
   structured-choices exception, so the item leaves the Inbox listing and the
   chat's answer controls close with the reason shown.

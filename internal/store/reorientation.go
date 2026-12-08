@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/goccy/go-json"
 )
@@ -122,13 +123,14 @@ func (tx *Tx) reorientation(agentID string) (string, []string, error) {
 		return "", nil, err
 	}
 	b.WriteString("Unanswered asks to people:\n")
-	asks, err := tx.tx.QueryContext(ctx, `SELECT i.id,i.room_id,COALESCE(m.body,''),COALESCE(i.options_json,'') FROM inbox_item i LEFT JOIN message m ON m.id=i.message_id WHERE i.requester_kind='agent' AND i.requester_id=? AND i.kind IN ('question','approval') AND i.state='open' ORDER BY i.created_at DESC LIMIT 10`, agentID)
+	asks, err := tx.tx.QueryContext(ctx, `SELECT COALESCE(m.no,0),i.room_id,COALESCE(m.body,''),COALESCE(i.options_json,''),i.created_at FROM inbox_item i LEFT JOIN message m ON m.id=i.message_id WHERE i.requester_kind='agent' AND i.requester_id=? AND i.kind IN ('question','approval') AND i.state='open' ORDER BY i.created_at DESC LIMIT 10`, agentID)
 	if err != nil {
 		return "", nil, err
 	}
 	for asks.Next() {
-		var id, room, body, options string
-		if err = asks.Scan(&id, &room, &body, &options); err != nil {
+		var no int64
+		var room, body, options, created string
+		if err = asks.Scan(&no, &room, &body, &options, &created); err != nil {
 			break
 		}
 		readRooms = append(readRooms, room)
@@ -138,7 +140,7 @@ func (tx *Tx) reorientation(agentID string) (string, []string, error) {
 		if json.Unmarshal([]byte(options), &question) == nil && question.Text != "" {
 			body = question.Text
 		}
-		fmt.Fprintf(&b, "- %s in %s: %s\n", id, room, excerptRunes(strings.Join(strings.Fields(body), " "), 120))
+		fmt.Fprintf(&b, "- #%d in %s, open %s: %s\n", no, room, openAge(created), excerptRunes(strings.Join(strings.Fields(body), " "), 120))
 	}
 	if err == nil {
 		err = asks.Err()
@@ -151,4 +153,64 @@ func (tx *Tx) reorientation(agentID string) (string, []string, error) {
 	b.WriteString(excerptRunes(history.String(), max(0, 9500-b.Len()-len(reminder))))
 	b.WriteString(reminder)
 	return b.String(), slices.Compact(slices.Sorted(slices.Values(readRooms))), nil
+}
+
+// openAge says how long an open item has been waiting, for the ask lines and
+// the turn-context list: minutes under an hour, hours under a day, else days.
+func openAge(created string) string {
+	start, err := time.Parse(timestampLayout, created)
+	if err != nil {
+		return "?"
+	}
+	d := time.Now().UTC().Sub(start)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}
+
+// openAskItems lists the agent's open questions and approvals — explicit asks
+// and attention cards alike — for the turn context. Each carries the card
+// message's number (what withdraw_ask takes), the room, the kind, the age and
+// a short excerpt; at most ten, newest first.
+func (tx *Tx) openAskItems(agentID string) ([]map[string]any, error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT COALESCE(m.no,0),i.room_id,i.kind,COALESCE(m.ask_json,''),COALESCE(m.body,''),COALESCE(i.options_json,''),i.created_at
+		FROM inbox_item i LEFT JOIN message m ON m.id=i.message_id
+		WHERE i.requester_kind='agent' AND i.requester_id=? AND i.kind IN ('question','approval') AND i.state='open'
+		ORDER BY i.created_at DESC LIMIT 10`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []map[string]any
+	for rows.Next() {
+		var no int64
+		var room, kind, askJSON, body, options, created string
+		if err := rows.Scan(&no, &room, &kind, &askJSON, &body, &options, &created); err != nil {
+			return nil, err
+		}
+		var question struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal([]byte(options), &question) == nil && question.Text != "" {
+			body = question.Text
+		}
+		shape := "explicit ask"
+		if askJSON == "" {
+			shape = "attention card"
+			if kind == "approval" {
+				shape = "approval card"
+			}
+		}
+		items = append(items, map[string]any{"no": no, "room": room, "kind": shape, "age": openAge(created),
+			"text": excerptRunes(strings.Join(strings.Fields(body), " "), 120)})
+	}
+	return items, rows.Err()
 }

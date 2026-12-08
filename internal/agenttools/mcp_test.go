@@ -59,6 +59,39 @@ func TestWithdrawAskBridge(t *testing.T) {
 	}
 }
 
+func TestWithdrawAskBridgeByNo(t *testing.T) {
+	var wantReason string
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/agent/inbox/withdraw" || r.Header.Get("Idempotency-Key") != "withdraw_ask:no:71537" {
+			t.Errorf("request=%s %s key=%q", r.Method, r.URL.Path, r.Header.Get("Idempotency-Key"))
+		}
+		var body struct {
+			Reason string `json:"reason"`
+			No     int64  `json:"no"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Reason != wantReason || body.No != 71537 {
+			t.Errorf("body=%+v want reason=%q err=%v", body, wantReason, err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer httpServer.Close()
+	process := func(args string) []byte {
+		response, _ := (Server{URL: httpServer.URL, Key: "aak_test"}).Process(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"withdraw_ask","arguments":`+args+`}}`))
+		return response
+	}
+	wantReason = "moot"
+	if bytes.Contains(process(`{"no":71537,"reason":"moot"}`), []byte(`"isError":true`)) {
+		t.Fatal("numeric no rejected")
+	}
+	if !bytes.Contains(process(`{"reason":"no target"}`), []byte(`"isError":true`)) {
+		t.Fatal("neither target accepted")
+	}
+	wantReason = "hash prefix"
+	if bytes.Contains(process(`{"no":"#71537","reason":"hash prefix"}`), []byte(`"isError":true`)) {
+		t.Fatal("hash-prefixed string no rejected")
+	}
+}
+
 func TestAttachmentGetBoundsInlineContent(t *testing.T) {
 	for _, tc := range []struct {
 		name, contentType string

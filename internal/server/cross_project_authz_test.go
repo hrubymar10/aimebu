@@ -88,7 +88,8 @@ func init() {
 		"GET /api/agent/agents", "POST /api/agent/agents", "GET /api/agent/commands", "POST /api/agent/commands", "POST /api/agent/dms",
 		"GET /api/agent/handbook", "PUT /api/agent/handbook", "POST /api/agent/human-dms", "POST /api/agent/commit-guard", "GET /api/agent/macros", "POST /api/agent/mcp",
 		"GET /api/agent/memory", "POST /api/agent/memory", "GET /api/agent/recall", "GET /api/agent/recoveries", "GET /api/agent/reorientation", "GET /api/agent/rooms",
-		"POST /api/agent/rooms", "GET /api/agent/usage-left")
+		"POST /api/agent/rooms", "GET /api/agent/usage-left",
+		"POST /api/agent/inbox/withdraw")
 }
 
 // routePatterns reads the server's route registrations: the first argument of every mux.Handle and mux.HandleFunc call in the package's
@@ -464,11 +465,13 @@ var crossProjectStatusExceptions = map[string]struct {
 // refuse fields they do not know, and each asks for different ones. A route not listed takes an empty object.
 func (w *crossWorld) bodyFor(pattern string) any {
 	p2 := w.p2
+	noNumber, _ := strconv.Atoi(p2["no"])
 	table := map[string]map[string]any{
 		"POST /api/agent/rooms/{room}/agents":                        {"agent_id": p2["agent"]},
 		"POST /api/agent/agents/{id}/role":                           {"role_key": "worker", "rev": 1},
 		"POST /api/agent/recoveries/{item}/decision":                 {"choice": "abandon"},
 		"POST /api/agent/inbox/{item}/withdraw":                      {"reason": "answered elsewhere"},
+		"POST /api/agent/inbox/withdraw":                             {"no": noNumber, "reason": "answered elsewhere"},
 		"PUT /api/agent/memory/{id}":                                 {"body": "x", "rev": 1},
 		"POST /api/agents/{id}/control":                              {"desired": "stopped"},
 		"PUT /api/agents/{id}/effort":                                {"effort": "high"},

@@ -358,3 +358,61 @@ func TestDispatchContextCapsLargeRoomRoster(t *testing.T) {
 		t.Fatalf("idle worker missing from roster: %v", data.TeamRoster)
 	}
 }
+
+func TestDispatchContextListsOpenAsksAndCards(t *testing.T) {
+	s, _, room, one, _ := wakeFixture(t)
+	ctx := context.Background()
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "owner", Body: "@one handle this"}); err != nil {
+		t.Fatal(err)
+	}
+	// An explicit ask and an attention card of the agent's own; a card message carries a number, so give the asks one too.
+	askMsg, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "Which region?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardMsg, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "Pick a color", NeedsAttention: true, ProposedAnswersJSON: `["red","blue"]`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options, _ := json.Marshal(map[string]any{"text": "Which region?"})
+	cardOptions, _ := json.Marshal(map[string]any{"text": "Pick a color", "attention": true})
+	for _, seed := range []struct{ id, messageID, kind, options string }{
+		{"inb_ctxask", askMsg.ID, "question", string(options)},
+		{"inb_ctxcard", cardMsg.ID, "question", string(cardOptions)},
+	} {
+		if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,message_id,agent_id,requester_kind,requester_id,kind,options_json,created_at)
+			VALUES (?,?,?,?,?,'agent',?,?,?,?)`, seed.id, one.ProjectID, room.ID, seed.messageID, one.ID, one.ID, seed.kind, seed.options, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delivery, ready, err := s.PrepareDispatch(ctx, one.ID, "")
+	if err != nil || !ready {
+		t.Fatalf("prepare ready=%t err=%v", ready, err)
+	}
+	defer s.CancelPreparedDispatch(ctx, delivery.TurnID)
+	var data struct {
+		OpenAsks []struct {
+			No   int64  `json:"no"`
+			Room string `json:"room"`
+			Kind string `json:"kind"`
+			Age  string `json:"age"`
+			Text string `json:"text"`
+		} `json:"open_asks"`
+	}
+	if err := json.Unmarshal(delivery.Context, &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.OpenAsks) != 2 {
+		t.Fatalf("open_asks=%+v", data.OpenAsks)
+	}
+	// Newest first: the card precedes the ask.
+	if data.OpenAsks[0].No != cardMsg.No || data.OpenAsks[0].Text != "Pick a color" || data.OpenAsks[0].Room != room.ID || data.OpenAsks[0].Kind != "attention card" {
+		t.Fatalf("card entry=%+v", data.OpenAsks[0])
+	}
+	if data.OpenAsks[1].No != askMsg.No || data.OpenAsks[1].Text != "Which region?" || data.OpenAsks[1].Kind != "attention card" {
+		t.Fatalf("ask entry=%+v", data.OpenAsks[1])
+	}
+	if data.OpenAsks[0].Age == "" || data.OpenAsks[0].Kind == "" {
+		t.Fatalf("age/kind missing: %+v", data.OpenAsks[0])
+	}
+}
