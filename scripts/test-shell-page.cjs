@@ -247,7 +247,7 @@ async function main() {
       await page.close();
     }
     // High-contrast rest states: the search box is its own field by its border alone (no focus-like ring at rest), the hc-light muted text is
-    // near-black with no extra opacity, and the hc-dark destructive button ships variant A (red on black, red border) with B behind data-danger-variant.
+    // near-black with no extra opacity, and the hc-dark destructive button is white text on black with the bright red border (the owner's pick).
     {
       const page = await mount();
       const theme = async name => { await page.evaluate(name => { document.documentElement.dataset.theme = name; }, name); await settle(page); };
@@ -265,13 +265,9 @@ async function main() {
       await theme('high-contrast-dark');
       let state = await probe('<input class="settings-search-input"><button class="btn btn-danger">Delete</button>');
       assert.equal(state.search.outline.split(' ')[1], 'none', 'the hc-dark search box has no ring at rest');
-      assert.match(state.danger.color, /255, 0, 0/, 'hc-dark destructive ships variant A: red text');
+      assert.equal(state.danger.color, 'rgb(255, 255, 255)', 'hc-dark destructive is white text');
       assert.match(state.danger.background, /0, 0, 0/, 'on black');
       assert.match(state.danger.border, /255, 0, 0/, 'with a bright red border');
-      await page.evaluate(() => { document.documentElement.dataset.dangerVariant = 'b'; });
-      state = await probe('<input class="settings-search-input"><button class="btn btn-danger">Delete</button>');
-      assert.equal(state.danger.color, 'rgb(255, 255, 255)', 'variant B flips the text to white');
-      await page.evaluate(() => { delete document.documentElement.dataset.dangerVariant; });
       await theme('high-contrast-light');
       state = await probe('<span class="system-event-time">3m</span>');
       assert.deepEqual([state.eventTime.color, state.eventTime.opacity], ['rgb(51, 51, 51)', '1'], 'hc-light secondary text is near-black with no extra opacity');

@@ -552,15 +552,11 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 [data-theme^="high-contrast"] button.btn-danger { background: rgba(220, 38, 38, 0.15); color: #ef4444; border-color: rgba(220, 38, 38, 0.35); }
 [data-theme^="high-contrast"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { background: rgba(220, 38, 38, 0.25); color: var(--red); border-color: var(--red); }
 [data-theme^="high-contrast"] button.btn-danger:disabled { opacity: 1; background: rgba(220, 38, 38, 0.15); color: #ef4444; border-color: rgba(220, 38, 38, 0.35); }
-/* TEMPORARY N13 A/B (removed once the owner picks): hc-dark destructive buttons. Variant A ships: red text on black with a bright red border.
-   Variant B (white text on black, same red border) waits behind html[data-danger-variant="b"] — a data attribute on the root, no setting, no JS;
-   the loser and this whole block go before the pin is accepted. */
-[data-theme="high-contrast-dark"] button.btn-danger { background: var(--bg-primary); color: var(--red); border-color: var(--red); }
-[data-theme="high-contrast-dark"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { background: var(--bg-hover); color: var(--red); border-color: var(--red); }
+/* The owner picked variant B (2026-12-08): hc-dark destructive is white text on black with the bright red border — B's text, A's border — at rest,
+   on hover/focus and off; the A/B block and its data-danger-variant switch are gone. */
+[data-theme="high-contrast-dark"] button.btn-danger { background: var(--bg-primary); color: var(--text-primary); border-color: var(--red); }
+[data-theme="high-contrast-dark"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { background: var(--bg-hover); color: var(--text-primary); border-color: var(--red); }
 [data-theme="high-contrast-dark"] button.btn-danger:disabled { opacity: 1; background: var(--bg-primary); color: var(--text-muted); border-color: var(--text-muted); }
-[data-theme="high-contrast-dark"][data-danger-variant="b"] button.btn-danger,
-[data-theme="high-contrast-dark"][data-danger-variant="b"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { color: var(--text-primary); }
-[data-theme="high-contrast-dark"][data-danger-variant="b"] button.btn-danger:disabled { color: var(--text-muted); }
 /* The active usages profile is edged in its "Active" pill's green. High contrast's --green is a dark fill colour that vanishes as a 1px line on
    black, which left the inactive card (cyan edge) looking the highlighted one. */
 [data-theme="high-contrast-dark"] .topbar nav .badge, [data-theme="high-contrast-dark"] .badge, [data-theme="high-contrast-dark"] .room-item-unread { background: var(--accent); color: #000000; }
