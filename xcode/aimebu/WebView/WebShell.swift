@@ -62,6 +62,7 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         let controller = WKUserContentController()
         controller.add(self, name: "notify")
         controller.add(self, name: "sound")
+        controller.add(self, name: "badge")
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = controller
         configuration.websiteDataStore = .default()
@@ -83,6 +84,7 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
     func tearDown(_ webView: WKWebView) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "notify")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "sound")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "badge")
         if model.webView === webView { model.webView = nil }
     }
 
@@ -96,6 +98,9 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         loadedURL = base
         loadedToken = model.reloadToken
         Task { @MainActor in self.model.loadState = .loading } // not inside the view update that called this
+        #if os(macOS)
+        NSApp.dockTile.badgeLabel = nil // the page of the previous server may have left a count; the new page sets its own once it has one
+        #endif
         webView.load(URLRequest(url: ServerURL.nativeURL(base, platform: NativePlatform.current)))
     }
 
@@ -106,8 +111,18 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
         switch message.name {
         case "notify": NotificationCoordinator.shared.show(NotificationPayload(dictionary: body))
         case "sound": sound.play(soundID: body["sound_id"] as? String, volume: (body["volume"] as? NSNumber)?.doubleValue)
+        case "badge": setBadge(count: body["count"])
         default: break
         }
+    }
+
+    /// The page's open-Inbox count on the Dock icon. WKScriptMessageHandler delivers on the main thread (the coordinator is @MainActor),
+    /// where `NSApp.dockTile` lives; a null count (a signed-out page) and 0 clear it. Off macOS the page posts nothing to clear on sign-out
+    /// anyway, and there is no Dock.
+    private func setBadge(count: Any?) {
+        #if os(macOS)
+        NSApp.dockTile.badgeLabel = DockBadge.label(for: (count as? NSNumber)?.intValue)
+        #endif
     }
 
     // MARK: Navigation

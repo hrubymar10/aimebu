@@ -565,6 +565,24 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => window.__calls.filter(call => call[0] === 'answer').map(call => [call[1], call[2], call[4]])), [['q2', 'Fine', 2], ['ap1', 'Approve', 2], ['q1', 'my draft', 2]]);
       await page.close();
     }
+    // The badge follows the count wherever the person is: with the Inbox view closed, a refresh still updates the app badge (the effect
+    // lives in the app-wide adapter, made at start-up, not in the view).
+    {
+      const page = await mount({ list: items() });
+      await page.evaluate(() => window.__first);
+      await page.evaluate(() => {
+        window.__badge = [];
+        Object.defineProperty(navigator, 'setAppBadge', { value: n => { window.__badge.push(['set', n]); return Promise.resolve(); }, configurable: true });
+        Object.defineProperty(navigator, 'clearAppBadge', { value: () => { window.__badge.push(['clear']); return Promise.resolve(); }, configurable: true });
+      });
+      await page.evaluate(() => window.__inbox.hide());
+      const extra = { ...base, id: 'new1', kind: 'question', question: 'Asked elsewhere', options: ['A'], rev: 1 };
+      await page.evaluate(item => { window.__items = [...window.__items, item]; for (const listener of window.__listeners) listener(); }, extra);
+      await settle(page);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-view').hidden, window.__badge.at(-1)]),
+        [true, ['set', items().length + 1]], 'a refresh with the Inbox closed still badges the app icon');
+      await page.close();
+    }
     assert.deepEqual(errors, [], 'no page errors');
     console.log('inbox page tests passed');
   } finally {

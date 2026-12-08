@@ -2,7 +2,8 @@
 
 `xcode/aimebu.xcodeproj` is a small native shell around the web UI: one SwiftUI multi-platform target (iPhone, iPad, native macOS; not
 Catalyst), bundle ID `cz.hrubymar10.aimebu`, iOS 17+ and macOS 14+. It shows the server's own page in a `WKWebView`, adds local
-notifications and the notification sound, and pins the server's TLS certificate. It has no sign-in of its own and stores no password. It
+notifications and the notification sound, pins the server's TLS certificate, and badges its Dock icon with the number of open Inbox items
+(macOS only). It has no sign-in of its own and stores no password. It
 uses system frameworks only, and needs no paid developer account: notifications are local, there is no APNs.
 
 ## Building in Xcode
@@ -190,8 +191,9 @@ The app loads `https://host/?native=ios|ipados|macos`. In that mode (`web/js/nat
 | --- | --- | --- |
 | `notify` | `{title, body, room, msg_id?, tag?}` | shows a local notification, in the foreground too; tapping it opens its room and jumps to the message when present |
 | `sound` | `{sound_id, volume}` | plays the bundled sound (`builtin:chime/ding/beep/knock`; an upload plays the chime) |
+| `badge` | `{count}` | shows the number of open Inbox items on the Dock icon (macOS only); 0 clears it, and the shell clears it too whenever it loads a server anew |
 
-A missing handler does nothing and raises no JavaScript error. The page's browser-notification bar and permission button never appear in the app. The app calls `window.aimebuNativeOpenSettings()` (it opens Settings only with a signed-in session) and
+A missing handler does nothing and raises no JavaScript error. The badge count is the app-wide Inbox adapter's job (`web/js/pages/inbox/page.js`), so it updates wherever the person is, not only while the Inbox is open; a sign-out resets the adapter, which posts 0 and clears. WKWebView has no Badging API, so the page uses the `badge` handler in the app and the browser Badging API everywhere else (`web/js/app-badge.js`). The page's browser-notification bar and permission button never appear in the app. The app calls `window.aimebuNativeOpenSettings()` (it opens Settings only with a signed-in session) and
 `window.aimebuNativeCloseModal()` (it closes the dialog on top) for its menu items, `Cmd+,` being the page's own shortcut, and `window.aimebuNativeOpenRoom(roomID, messageID)` after a notification tap.
 The room request waits for the workspace to load on a cold start. Without `?native=` the page behaves exactly as in a browser.
 On iOS and iPadOS the web view extends to the screen edges; native mode adds `viewport-fit=cover` and applies the system insets to the
