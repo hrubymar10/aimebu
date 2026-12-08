@@ -184,6 +184,7 @@ type Server struct {
 	doctorKey              string         // set by EnableDoctorKey; empty keeps GET /api/doctor closed
 	doctorIntegrityRunning atomic.Bool
 	backupActive           atomic.Bool
+	fullBackup             fullBackupState
 	backupSnapshot         func(context.Context, string) error       // tests can pause snapshot creation
 	backupStream           func(io.Writer, io.Reader) (int64, error) // tests can interrupt a response stream
 	machineMu              sync.Mutex
@@ -477,6 +478,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/doctor/closed-rooms", s.doctorClosedRooms)
 	mux.HandleFunc("GET /api/doctor/self-test", s.doctorSelfTest)
 	mux.HandleFunc("GET /api/backup/database", s.backupDatabase)
+	mux.Handle("GET /api/backups", s.Auth.RequireUser(http.HandlerFunc(s.fullBackupList)))
+	mux.Handle("POST /api/backups", s.Auth.RequireUser(http.HandlerFunc(s.fullBackupStart)))
 	mux.HandleFunc("POST /api/local-supervisor/restart", s.restartLocalSupervisorDoctor)
 	mux.Handle("GET /api/inbox", s.Auth.RequireUser(http.HandlerFunc(s.inbox)))
 	mux.Handle("GET /api/agent/rooms", s.requireAgentTool(http.HandlerFunc(s.agentToolRooms)))

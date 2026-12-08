@@ -1202,7 +1202,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 #settings-general[data-cat="chat"] > .settings-subsection:not(#chat-preferences),
 #settings-general[data-cat="storage"] > .settings-subsection:not(#message-retention, #prompt-cache),
 #settings-general[data-cat="isolation"] > .settings-subsection:not(#agent-isolation),
-#settings-general[data-cat="backup"] > .settings-subsection:not(#settings-backup) { display: none; }
+#settings-general[data-cat="backup"] > .settings-subsection:not(#settings-backup, #full-backups) { display: none; }
 /* The category head (icon, name, subcategory rows) is part of what scrolls: the dialog body scrolls as a whole and only its top bar stays, so the rows never sit pinned over the settings they lead to. */
 :is(#settings-dialog, #room-info-dialog) .settings-body { overflow-y: auto; }
 :is(#settings-dialog, #room-info-dialog) .settings-body-header { position: sticky; top: 0; z-index: 2; background: var(--bg-primary); }

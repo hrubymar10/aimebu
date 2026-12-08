@@ -384,6 +384,8 @@ func TestAcceptsGzip(t *testing.T) {
 // The New project dialog's create-folder offer (the offer button in the entry's
 // new-project form and the retry field in app.js) measures 608,799 entry bytes
 // and 1,213,241 bytes across scripts; both ceilings go to the next 500 above.
+// The owner's Full backups section of Settings -> Backup & restore (its own module in the General page chunk, with its system-event label)
+// measures 607,829 entry bytes and 1,217,211 bytes across scripts; the all-scripts ceiling goes to the next 500 above, the entry ceiling stands.
 // The gzip ceiling and its tolerance are gone: the beta.3 CI run (https://github.com/hrubymar10/aimebu/actions/runs/47693883395) measured the same bundle bytes
 // (605,260 entry, 1,209,702 across scripts) as a development machine but 402,512 gzipped under go.mod's go 1.26.1 against 399,302 under go1.27.3, over the
 // 398,500 ceiling and its 1% tolerance (402,485). compress/flate's output changes with the Go release, so a gzip ceiling would fail again at every toolchain
@@ -416,6 +418,8 @@ const allScriptsCeiling = 1_218_000
 // all-scripts measure (history).
 // Standing approval controls use a lazy chat action chunk (1,193,571 total
 // script bytes with a 602,423-byte entry on its own parent; history).
+// The settings page's full-backup controls add their own bytes to the stack
+// measure (history; the final stack commit re-measures both ceilings).
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

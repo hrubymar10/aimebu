@@ -58,3 +58,12 @@ func (s *Store) RecordUpdateStatusEvent(ctx context.Context, state, version stri
 		return err
 	})
 }
+
+// RecordFullBackupEvent stores a full_backup system event, the result of the owner's "Create full backup now". It has no project, so
+// only the owner's feed shows it. The payload names the archive and what it holds, never its contents.
+func (s *Store) RecordFullBackupEvent(ctx context.Context, fields map[string]string) error {
+	return s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.AppendEvent(Event{Kind: "full_backup", PayloadJSON: payloadJSON(fields)})
+		return err
+	})
+}

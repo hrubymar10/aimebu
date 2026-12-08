@@ -1456,6 +1456,10 @@ button > .icon-mask { pointer-events: none; }
 .backup-plan { display: grid; gap: var(--space-4); margin: var(--space-6) 0; padding: var(--space-6); border: 1px solid var(--border); border-radius: var(--radius-lg); }
 .backup-sections { display: grid; gap: var(--space-3); }
 .backup-section { display: flex; gap: var(--space-4); align-items: center; font-size: var(--font-lg); }
+.backup-archives { list-style: none; margin: 0 0 var(--space-6); padding: 0; display: grid; gap: var(--space-3); }
+.backup-archive { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; justify-content: space-between; }
+.backup-archive-name { font-family: var(--font-mono, monospace); overflow-wrap: anywhere; }
+.backup-command { overflow-wrap: anywhere; user-select: all; }
 .backup-issue { margin: 0 0 0 26px; font-size: var(--font-md); color: var(--text-secondary); overflow-wrap: anywhere; }
 
 /* A sender with no live record: its name opens a read-only profile. */

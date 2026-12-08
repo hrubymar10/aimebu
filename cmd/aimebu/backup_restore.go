@@ -23,27 +23,14 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
-	"github.com/hrubymar10/aimebu/v2/internal/agentlog"
+	"github.com/hrubymar10/aimebu/v2/internal/backup"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/supervisor"
 )
 
-type archiveFile struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
-}
+type archiveFile = backup.File
 
-type archiveManifest struct {
-	Version                 string        `json:"version"`
-	CreatedAt               string        `json:"created_at"`
-	SchemaVersion           int           `json:"schema_version"`
-	SourceRoot              string        `json:"source_root,omitempty"`
-	Files                   []archiveFile `json:"files"`
-	MissingAttachments      []string      `json:"missing_attachments,omitempty"`
-	SkippedJournals         []string      `json:"skipped_journals,omitempty"`
-	SkippedConversationLogs []string      `json:"skipped_conversation_logs,omitempty"`
-}
+type archiveManifest = backup.Manifest
 
 func backupCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return backupCommandWithOptions(ctx, args, stdout, stderr, backupOptions{})
@@ -87,12 +74,7 @@ func backupCommandWithOptions(ctx context.Context, args []string, stdout, stderr
 		return 1
 	}
 	if *out == "" {
-		name := strings.Fields(resolveVersion())
-		v := "v2"
-		if len(name) > 1 {
-			v = name[1]
-		}
-		*out = filepath.Join(root, "backups", "aimebu-"+v+"-"+time.Now().UTC().Format("20060102T150405.000000000Z")+".tar.gz")
+		*out = filepath.Join(root, "backups", backup.Name(resolveVersion(), time.Now()))
 	}
 	var manifest archiveManifest
 	opts.includeV1Backup = *includeV1
@@ -103,17 +85,7 @@ func backupCommandWithOptions(ctx context.Context, args []string, stdout, stderr
 	}
 	fmt.Fprintf(stdout, "Backup saved to %s (mode 0600). It contains secrets, including keys.\n", *out)
 	if keepSet {
-		var reasons []string
-		if len(manifest.MissingAttachments) > 0 {
-			reasons = append(reasons, "missing attachments")
-		}
-		if len(manifest.SkippedJournals) > 0 {
-			reasons = append(reasons, "skipped journals")
-		}
-		if len(manifest.SkippedConversationLogs) > 0 {
-			reasons = append(reasons, "skipped conversation logs")
-		}
-		if len(reasons) > 0 {
+		if reasons := manifest.Incomplete(); len(reasons) > 0 {
 			fmt.Fprintf(stdout, "--keep not applied: the backup is incomplete (%s).\n", strings.Join(reasons, ", "))
 		} else if err := pruneBackups(root, *out, *keep, stdout); err != nil {
 			fmt.Fprintln(stderr, "backup: --keep:", err)
@@ -121,23 +93,6 @@ func backupCommandWithOptions(ctx context.Context, args []string, stdout, stderr
 		}
 	}
 	return 0
-}
-
-// rotatedLogPattern matches a log and its rotated backups: logfile.Names writes name, name.1, name.2, ... with no compression.
-var rotatedLogPattern = regexp.MustCompile(`\.log(\.[0-9]+)?$`)
-
-func isLogFileName(base string) bool { return rotatedLogPattern.MatchString(base) }
-
-// isAgentConversationLog reports whether name (slash-separated, relative to the data root) is an agent's current conversation log,
-// supervisor/agent-logs/<agent dir>/conversation.log. That one file is data, read by the agent output view, so it is archived;
-// agentlog.Store keeps it at exactly this depth (agentDir, internal/agentlog/agentlog.go:139).
-func isAgentConversationLog(name string) bool {
-	rest, ok := strings.CutPrefix(name, "supervisor/agent-logs/")
-	if !ok {
-		return false
-	}
-	dir, file, ok := strings.Cut(rest, "/")
-	return ok && dir != "" && file == agentlog.ConversationFileName
 }
 
 var backupStampPattern = regexp.MustCompile(`-(\d{8}T\d{6}(?:\.\d{9})?Z)\.tar\.gz$`)
@@ -241,302 +196,52 @@ func makeBackupWithSnapshotHook(ctx context.Context, config serverConfig, root, 
 	return makeBackupOptions(ctx, config, root, output, stdout, afterSnapshot, backupOptions{})
 }
 
+// makeBackupOptions writes the archive with internal/backup. The snapshot is the CLI's: over the doctor-key channel when the
+// server runs, from the stopped database under the server writer lock otherwise.
 func makeBackupOptions(ctx context.Context, config serverConfig, root, output string, stdout io.Writer, afterSnapshot func(), opts backupOptions) (err error) {
-	if info, statErr := os.Lstat(filepath.Join(root, v1BackupName)); statErr == nil && info.IsDir() {
-		if opts.includeV1Backup {
-			fmt.Fprintf(stdout, "%s (the v1 rollback copy) is included in this backup; run without --include-v1-backup to exclude it.\n", v1BackupName)
-		} else {
-			fmt.Fprintf(stdout, "%s (the v1 rollback copy) is excluded from this backup; add --include-v1-backup to include it.\n", v1BackupName)
-		}
-	}
-	if err = os.MkdirAll(filepath.Dir(output), 0700); err != nil {
-		return err
-	}
-	output, err = filepath.Abs(output)
-	if err != nil {
-		return err
-	}
-	if _, err = os.Lstat(output); err == nil {
-		return fmt.Errorf("output already exists: %s", output)
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	// Reserve the destination before walking, so it cannot be included in itself.
-	file, err := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	complete := false
-	defer func() {
-		file.Close()
-		if !complete {
-			os.Remove(output)
-		}
-	}()
-	backupDir := filepath.Join(root, "backups")
-	if err := os.MkdirAll(backupDir, 0700); err != nil {
-		return err
-	}
-	backupInfo, err := os.Lstat(backupDir)
-	if err != nil {
-		return err
-	}
-	if !backupInfo.IsDir() || backupInfo.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("unsafe backup directory %s", backupDir)
-	}
-	if err := os.Chmod(backupDir, 0700); err != nil {
-		return err
-	}
-	scratch, err := os.MkdirTemp(backupDir, ".tmp-backup-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(scratch)
-	snapshot := filepath.Join(scratch, "aimebu.sqlite")
-	dbPath := filepath.Join(root, "server", "aimebu.sqlite")
-	var lock *os.File
-	serverUp, err := serverRunning(root)
-	if err != nil {
-		return err
-	}
-	if !serverUp {
-		lock, err = pruneLock(filepath.Join(root, "server", ".writer.lock"), "server")
-		if err != nil { // The server may have started between the probe and lock.
-			lockErr := err
-			serverUp, err = serverRunning(root)
+	params := backup.Params{
+		Root:    root,
+		Version: resolveVersion(),
+		Prepare: func(ctx context.Context, snapshot string) (func(), error) {
+			dbPath := filepath.Join(root, "server", "aimebu.sqlite")
+			var lock *os.File
+			serverUp, err := serverRunning(root)
 			if err != nil {
-				return err
+				return nil, err
 			}
+			release := func() {}
 			if !serverUp {
-				return fmt.Errorf("server lock: %w", lockErr)
+				lock, err = pruneLock(filepath.Join(root, "server", ".writer.lock"), "server")
+				if err != nil { // The server may have started between the probe and lock.
+					lockErr := err
+					serverUp, err = serverRunning(root)
+					if err != nil {
+						return nil, err
+					}
+					if !serverUp {
+						return nil, fmt.Errorf("server lock: %w", lockErr)
+					}
+				} else {
+					release = func() { unlockServerDirectory(lock) }
+				}
 			}
-		} else {
-			defer unlockServerDirectory(lock)
-		}
-	}
-	if _, statErr := os.Stat(dbPath); statErr == nil || serverUp {
-		if serverUp {
-			if err = fetchServerSnapshot(ctx, config, snapshot); err != nil {
-				return err
+			if _, statErr := os.Stat(dbPath); statErr == nil || serverUp {
+				if serverUp {
+					if err = fetchServerSnapshot(ctx, config, snapshot); err != nil {
+						return release, err
+					}
+				} else if err = snapshotStoppedDatabase(ctx, lock, dbPath, snapshot); err != nil {
+					return release, err
+				}
+			} else if !os.IsNotExist(statErr) {
+				return release, statErr
 			}
-		} else if err = snapshotStoppedDatabase(ctx, lock, dbPath, snapshot); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(statErr) {
-		return statErr
+			return release, nil
+		},
+		LockJournal:   func(lockPath string) (*os.File, error) { return pruneLock(lockPath, "supervisor") },
+		AfterSnapshot: afterSnapshot,
 	}
-	if afterSnapshot != nil {
-		afterSnapshot()
-	}
-	manifest := archiveManifest{Version: resolveVersion(), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), SourceRoot: root, Files: []archiveFile{}}
-	attachmentPaths := map[string]string{}
-	if _, statErr := os.Stat(snapshot); statErr == nil {
-		manifest.SchemaVersion, err = snapshotSchema(ctx, snapshot)
-		if err != nil {
-			return err
-		}
-		attachmentPaths, err = store.SnapshotAttachments(ctx, snapshot, root)
-		if err != nil {
-			return err
-		}
-	}
-	// Hold the free journal locks while copying. A live journal is skipped: its
-	// owner alone may open it, and copying its WAL files would be inconsistent.
-	journalLocks := []*os.File{}
-	defer func() {
-		for _, held := range journalLocks {
-			unlockServerDirectory(held)
-		}
-	}()
-	skipped := map[string]bool{}
-	for _, journal := range supervisor.InstanceJournals(filepath.Join(root, "supervisor")) {
-		l, lockErr := pruneLock(journal+".lock", "supervisor")
-		if lockErr != nil {
-			if held, _, _, probeErr := supervisor.JournalLockInfo(journal); probeErr == nil && held {
-				rel, _ := filepath.Rel(root, journal)
-				skipped[filepath.ToSlash(rel)] = true
-				manifest.SkippedJournals = append(manifest.SkippedJournals, filepath.ToSlash(rel))
-				continue
-			}
-			return lockErr
-		}
-		journalLocks = append(journalLocks, l)
-	}
-	gzipWriter := gzip.NewWriter(file)
-	tarWriter := tar.NewWriter(gzipWriter)
-	defer func() {
-		if !complete {
-			tarWriter.Close()
-			gzipWriter.Close()
-		}
-	}()
-	write := func(name, source string, mode int64) error {
-		f, openErr := os.Open(source)
-		if openErr != nil {
-			return openErr
-		}
-		defer f.Close()
-		info, statErr := f.Stat()
-		if statErr != nil {
-			return statErr
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("unsafe source file %s", source)
-		}
-		header := &tar.Header{Name: name, Mode: mode, Size: info.Size(), Typeflag: tar.TypeReg, ModTime: info.ModTime()}
-		if writeErr := tarWriter.WriteHeader(header); writeErr != nil {
-			return writeErr
-		}
-		hash := sha256.New()
-		if _, copyErr := io.CopyN(io.MultiWriter(tarWriter, hash), f, info.Size()); copyErr != nil {
-			return copyErr
-		}
-		manifest.Files = append(manifest.Files, archiveFile{Path: name, SHA256: hex.EncodeToString(hash.Sum(nil)), Size: info.Size()})
-		return nil
-	}
-	if _, statErr := os.Stat(snapshot); statErr == nil {
-		if err = write("server/aimebu.sqlite", snapshot, 0600); err != nil {
-			return err
-		}
-	}
-	err = filepath.WalkDir(root, func(p string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, relErr := filepath.Rel(root, p)
-		if relErr != nil {
-			return relErr
-		}
-		if rel == "." {
-			return nil
-		}
-		name := filepath.ToSlash(rel)
-		base := entry.Name()
-		if entry.IsDir() {
-			if base == "backups" || base == "tmp" || base == "temp" {
-				return filepath.SkipDir
-			}
-			if name == "server/attachments" {
-				return filepath.SkipDir
-			}
-			if name == v1BackupName && !opts.includeV1Backup {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if name == "server/aimebu.sqlite" || name == "server/aimebu.sqlite-wal" || name == "server/aimebu.sqlite-shm" || name == "server/doctor.key" || name == "server/aimebu.pid" || strings.HasSuffix(base, ".lock") || (isLogFileName(base) && !isAgentConversationLog(name)) || strings.HasSuffix(base, ".tmp") || strings.HasPrefix(base, ".backup-snapshot-") {
-			return nil
-		}
-		for journal := range skipped {
-			if name == journal || name == journal+"-wal" || name == journal+"-shm" || name == journal+"-journal" {
-				return nil
-			}
-		}
-		if name == filepath.ToSlash(strings.TrimPrefix(output, root+string(filepath.Separator))) && strings.HasPrefix(output, root+string(filepath.Separator)) {
-			return nil
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symlink in data root: %s", name)
-		}
-		if opts.beforeEntryInfo != nil {
-			opts.beforeEntryInfo(name)
-		}
-		info, infoErr := entry.Info()
-		if infoErr != nil {
-			if os.IsNotExist(infoErr) && isAgentConversationLog(name) {
-				manifest.SkippedConversationLogs = append(manifest.SkippedConversationLogs, name)
-				return nil
-			}
-			return infoErr
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("non-regular file in data root: %s", name)
-		}
-		if writeErr := write(name, p, int64(info.Mode().Perm())); writeErr != nil {
-			if os.IsNotExist(writeErr) && isAgentConversationLog(name) {
-				manifest.SkippedConversationLogs = append(manifest.SkippedConversationLogs, name)
-				return nil
-			}
-			return writeErr
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	attachmentIDs := make([]string, 0, len(attachmentPaths))
-	for id := range attachmentPaths {
-		attachmentIDs = append(attachmentIDs, id)
-	}
-	sort.Strings(attachmentIDs)
-	writtenAttachments := map[string]bool{}
-	for _, id := range attachmentIDs {
-		attachmentPath := attachmentPaths[id]
-		rel, relErr := filepath.Rel(root, attachmentPath)
-		if relErr != nil || !filepath.IsAbs(attachmentPath) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(filepath.ToSlash(rel), "server/attachments/") {
-			return fmt.Errorf("attachment %s has path outside the backup attachments folder: %s", id, attachmentPath)
-		}
-		info, statErr := os.Lstat(attachmentPath)
-		if os.IsNotExist(statErr) {
-			manifest.MissingAttachments = append(manifest.MissingAttachments, id)
-			continue
-		}
-		if statErr != nil {
-			return statErr
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("unsafe attachment file %s", attachmentPath)
-		}
-		if writtenAttachments[rel] {
-			continue
-		}
-		if err := write(filepath.ToSlash(rel), attachmentPath, int64(info.Mode().Perm())); err != nil {
-			if os.IsNotExist(err) {
-				manifest.MissingAttachments = append(manifest.MissingAttachments, id)
-				continue
-			}
-			return err
-		}
-		writtenAttachments[rel] = true
-	}
-	sort.Slice(manifest.Files, func(i, j int) bool { return manifest.Files[i].Path < manifest.Files[j].Path })
-	encoded, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return err
-	}
-	encoded = append(encoded, '\n')
-	if err = tarWriter.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0600, Size: int64(len(encoded)), Typeflag: tar.TypeReg}); err != nil {
-		return err
-	}
-	if _, err = tarWriter.Write(encoded); err != nil {
-		return err
-	}
-	if err = tarWriter.Close(); err != nil {
-		return err
-	}
-	if err = gzipWriter.Close(); err != nil {
-		return err
-	}
-	if err = file.Sync(); err != nil {
-		return err
-	}
-	if err = file.Close(); err != nil {
-		return err
-	}
-	complete = true
-	if opts.manifest != nil {
-		*opts.manifest = manifest
-	}
-	if len(manifest.SkippedJournals) > 0 {
-		fmt.Fprintf(stdout, "Skipped %d running supervisor journal(s); their owner must snapshot them.\n", len(manifest.SkippedJournals))
-	}
-	if len(manifest.MissingAttachments) > 0 {
-		fmt.Fprintf(stdout, "Warning: %d attachment(s) missing from the snapshot: %s.\n", len(manifest.MissingAttachments), strings.Join(manifest.MissingAttachments, ", "))
-	}
-	if len(manifest.SkippedConversationLogs) > 0 {
-		fmt.Fprintf(stdout, "Warning: %d conversation log(s) disappeared during backup: %s; backup is incomplete.\n", len(manifest.SkippedConversationLogs), strings.Join(manifest.SkippedConversationLogs, ", "))
-	}
-	return nil
+	return backup.Make(ctx, params, output, stdout, backup.Options{IncludeV1Backup: opts.includeV1Backup, BeforeEntryInfo: opts.beforeEntryInfo, Manifest: opts.manifest})
 }
 
 // snapshotStoppedDatabase snapshots the live database of a stopped server. lock is the server's startup writer lock, which the caller took

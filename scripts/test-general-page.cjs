@@ -217,9 +217,9 @@ async function main() {
     {
       const page = await mount();
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general > div')].map(div => `${div.id}:${div.querySelector('h3').textContent}`)),
-        ['settings-appearance:Appearance', 'chat-preferences:Chat', 'message-retention:Messages', 'agent-isolation:Agents', 'prompt-cache:Prompt cache', 'settings-backup:Settings backup']);
+        ['settings-appearance:Appearance', 'chat-preferences:Chat', 'message-retention:Messages', 'agent-isolation:Agents', 'prompt-cache:Prompt cache', 'settings-backup:Settings backup', 'full-backups:Full backups']);
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general .settings-row')].filter(row => !row.hidden).map(row => (row.querySelector('input, select, button')).id)),
-        ['theme-select', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file']);
+        ['theme-select', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create']);
       await page.close();
     }
     // The chat switches show what this person has and change the page at once: the bell and the debug button follow them.
@@ -338,6 +338,25 @@ async function main() {
       await page.evaluate(index => window.__answer(index, 200, { reviewer_agents_enabled: false, can_edit: true }), put);
       await page.waitForFunction(() => !document.querySelector('#agent-reviewer-enabled').checked && !document.querySelector('#agent-reviewer-enabled').disabled);
       await page.close();
+    }
+    // Full backups: the owner sees all three parts, an admin the note only, and no archive is offered for download.
+    {
+      const listing = { running: false, dir: '/data/backups', archives: [
+        { name: 'aimebu-v2.1.0-20261201T100000.000000000Z.tar.gz', path: '/data/backups/aimebu-v2.1.0-20261201T100000.000000000Z.tar.gz', size: 2048, created_at: '2026-12-01T10:00:00Z', version: 'v2.1.0', restore_command: 'aimebu restore /data/backups/aimebu-v2.1.0-20261201T100000.000000000Z.tar.gz' }] };
+      const owner = await mount({}, { auto: { 'GET /api/backups': listing } });
+      await owner.waitForFunction(() => document.querySelectorAll('#full-backup-archives .backup-archive').length === 1);
+      assert.deepEqual(await owner.evaluate(() => [!!document.querySelector('#full-backup-create'), document.querySelectorAll('#full-backup-restore code').length, document.querySelector('#full-backup-restore code').textContent, document.querySelector('#full-backup-restore-intro a').href.endsWith('docs/backup.md'), !!document.querySelector('#full-backup-owner-note'), !!document.querySelector('#full-backups a[download]')]),
+        [true, 1, listing.archives[0].restore_command, true, false, false]);
+      await owner.$eval('#full-backup-create', el => el.click());
+      await owner.waitForFunction(() => window.__requests.some(request => request.method === 'POST' && request.path === '/api/backups'));
+      await owner.close();
+      const admin = await mount({}, { rights: { owner: false, admin: true } });
+      assert.deepEqual(await admin.evaluate(() => [!document.querySelector('#full-backups').hidden, document.querySelector('#full-backup-owner-note').textContent, document.querySelectorAll('#full-backups button, #full-backups code, #full-backup-create').length, window.__requests.some(request => request.path === '/api/backups')]),
+        [true, "Full backups are the owner's.", 0, false]);
+      await admin.close();
+      const member = await mount({}, { rights: { owner: false, admin: false } });
+      assert.equal(await member.$eval('#full-backups', el => el.hidden), true);
+      await member.close();
     }
     // Settings backup: who sees it, export, and the two-step import with the order of answers chosen.
     {

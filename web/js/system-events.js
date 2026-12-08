@@ -30,7 +30,7 @@ const labels = {
   scope_control_requested: 'Scope control requested', notes_dropped: 'Queued notes dropped',
   machine_created: 'Machine added', machine_approved: 'Machine approved', machine_revoked: 'Machine revoked', machine_key_rotated: 'Machine key rotated', machine_pairing_created: 'Machine pairing created', machine_scope_updated: 'Machine scope changed', supervisor_instance_gone: 'Supervisor instance written off',
   user_created: 'User created', user_deactivated: 'User deactivated', user_admin_changed: 'Admin changed', user_invite_created: 'Invite created', user_invite_redeemed: 'Invite redeemed',
-  credential_alert: 'Credential alert', update_status: 'Update status',
+  credential_alert: 'Credential alert', update_status: 'Update status', full_backup: 'Full backup',
   quota_switch: 'Automatic account switch', quota_switch_dry_run: 'Automatic account switch due, not made: dry run is on', quota_dry_run_removed: 'Automatic account switching has no dry run any more: it now switches for real', quota_hold: 'Automatic account switch held', quota_switch_failed: 'Automatic account switch failed',
   switch_overwritten: 'A running session wrote the old login back after a switch: the new login was installed again', quota_reset_seen: 'Weekly window reset seen', quota_switcher_tripped: 'Automatic switching tripped',
   limit_guard_soft: 'Usage limit near: new turns held', limit_guard_hard: 'Usage limit reached', limit_guard_clear: 'Usage back under the limit: new turns resume', limit_guard_reached: 'Account limit reached',
@@ -104,6 +104,12 @@ export function describeEvent(event, names = {}) {
       details += '.';
     }
     return { text: who ? `${parts[0]}: ${who}` : parts[0], where, details };
+  }
+  if (event.kind === 'full_backup') {
+    // {ok, name, size, warnings, error}: the owner's "Create full backup now" ended. Rendered with textContent by the caller.
+    const done = payload.ok === 'true';
+    const warned = Number(payload.warnings) > 0 ? `${payload.warnings} warning${payload.warnings === '1' ? '' : 's'}` : '';
+    return { text: done ? 'Full backup made' : 'Full backup failed', where, details: done ? [payload.name, warned].filter(Boolean).join(' · ') : String(payload.error || '') };
   }
   if (event.kind === 'update_status') {
     // {state, version}: what the server's own update check found. An empty state means a later check found nothing and the notice cleared. Rendered with textContent by the caller.

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/backup"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 	"github.com/hrubymar10/aimebu/v2/internal/supervisor"
 	_ "modernc.org/sqlite"
@@ -31,7 +32,7 @@ var legacyDialTimeout = net.DialTimeout
 // Tests narrow this address list to loopback; production probes every local interface.
 var legacyInterfaceAddrs = net.InterfaceAddrs
 
-const v1BackupName = ".old-v1-bkp"
+const v1BackupName = backup.V1BackupName
 
 // v1DatabaseOpener opens a database the probe has no lock on (a pure v1 root, where no v2 server has ever run); v1LockedDatabaseOpener
 // opens one the probe holds server/.writer.lock for. Under that lock nothing writes the file, and the probe reads only a schema

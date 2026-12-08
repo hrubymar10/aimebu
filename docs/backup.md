@@ -97,3 +97,29 @@ deletes the original.
 Only regular archive files with safe relative paths are accepted. Symlinks,
 duplicate paths, mismatched checksums and missing manifest entries are
 refused before the current data root is moved.
+
+## Full backup from the settings page
+
+Settings → Backup & restore has a **Full backups** section for the owner;
+an admin sees only the line "Full backups are the owner's", and no controls.
+It is the same backup as `aimebu backup`, made by aimebu-server:
+
+- **Create full backup now** writes `<data root>/backups/aimebu-<version>-<UTC
+  timestamp>.tar.gz` (mode `0600`) with the same manifest and the same
+  warnings for an incomplete backup (missing attachments, skipped journals,
+  conversation logs that disappeared). The page shows that a backup is running
+  and then the path, the size and the warnings. One backup runs at a time; a
+  second start is refused with `409`. The server takes the database snapshot
+  through its own store (no HTTP call to itself), and the archive is written in
+  the background, so no request and no store transaction waits for it. The
+  result is recorded as a `full_backup` system event, which only the owner
+  sees. The UI never applies `--keep`: it deletes nothing; prune with
+  `aimebu backup --keep N`.
+- The **archive list** shows the `aimebu-*.tar.gz` regular files of
+  `<data root>/backups/` with date, size and the version from the file name.
+  There is no download: the archive holds the server keys and the provider
+  OAuth copies. A client never names a file or a path; the names come from the
+  server's own listing of that folder.
+- The **Restore** part shows `aimebu restore <absolute path>` for each
+  archive, ready to copy. Restore stays a command on the host: stop the server
+  first (see above).
