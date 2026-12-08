@@ -10,6 +10,8 @@
 #      start), so SoundPlayer prepares and starts the playback on its own serial queue; its own player.play() is the one allowed site.
 #   5. The About menu item passes the full release name (UpdateChecker.currentVersion) as .applicationVersion, because the bundle's
 #      CFBundleShortVersionString carries only the numeric core (scripts/app-build.sh).
+#   6. The read-only absolute-path entitlement lists exactly <root>/Caskroom/aimebu-app/ for each HomebrewCask.roots entry, each with a
+#      trailing slash: Apple treats an entry without one as a single file, so the sandbox would deny the cask directory.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -48,6 +50,14 @@ hits="$(printf '%s\n' "$plays" | grep -v '^xcode/Shared/SoundPlayer.swift:' || [
 about="$(swift_grep 'orderFrontStandardAboutPanel\(options:[^)]*\.applicationVersion' xcode/aimebu)"
 [ -n "$about" ] || report "the About menu item must call orderFrontStandardAboutPanel(options: [.applicationVersion: ...]) with the full release name:" "(no such call under xcode/aimebu)"
 grep -q 'UpdateChecker.currentVersion' xcode/aimebu/aimebuApp.swift || report "the About panel must take its version from UpdateChecker.currentVersion:" "xcode/aimebu/aimebuApp.swift"
+
+ent=xcode/aimebu/Aimebu.entitlements
+key=com.apple.security.temporary-exception.files.absolute-path.read-only
+roots="$(sed -n 's/.*static let roots = \[\(.*\)\].*/\1/p' xcode/Shared/HomebrewCask.swift | tr -d '" ' | tr ',' '\n')"
+want="$(printf '%s\n' "$roots" | sed '/^$/d;s|$|/Caskroom/aimebu-app/|')"
+have="$(awk -v k="$key" 'index($0,k){f=1;next} f&&/<array>/{a=1;next} a&&/<\/array>/{exit} a{gsub(/^[ \t]*<string>|<\/string>[ \t]*$/,"");print}' "$ent")"
+[ -n "$want" ] || report "no HomebrewCask.roots found in xcode/Shared/HomebrewCask.swift:" "(parse failed)"
+[ "$(printf '%s\n' "$have" | sort)" = "$(printf '%s\n' "$want" | sort)" ] || report "$ent must list exactly these cask directories (each ends with /):" "want: $(echo $want) / have: $(echo $have)"
 
 [ "$fail" = 0 ] || exit 1
 echo "test-app-source: ok"

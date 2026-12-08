@@ -71,8 +71,11 @@ When a `Caskroom/aimebu-app/<version>` directory for the version that is running
 (`scripts/app-tap.sh` strips it) while the app reports the tag as is, so the version is normalised: one leading
 `v` is dropped. A stale cask directory from an older install does not count: the check is the running version's
 own directory, so a separate (DMG) install is not redirected to brew, and a version with `+` build metadata
-(an untagged checkout) or a plain-Xcode build (`dev`) never matches. Its sandbox entitlement allows read-only
-access to exactly those two cask paths; the app does not run the command.
+(an untagged checkout) or a plain-Xcode build (`dev`) never matches. Its sandbox entitlement
+(`xcode/aimebu/Aimebu.entitlements`) allows read-only access to exactly those two cask directories, each written with a
+trailing `/` (`/opt/homebrew/Caskroom/aimebu-app/`, `/usr/local/Caskroom/aimebu-app/`): Apple reads an absolute-path
+entry without one as a single file, so the version directory would be denied. `scripts/test-app-source.sh` checks that the
+entitlement lists exactly the `HomebrewCask.roots` cask directories with the slash. The app does not run the command.
 The pure decision is `xcode/Shared/UpdateCheck.swift` (tests: `xcode/aimebuTests/UpdateCheckTests.swift`); the alert and the request
 are `xcode/aimebu/Native/UpdateChecker.swift`. aimebu-app-ios has no update check.
 
