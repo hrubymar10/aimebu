@@ -153,6 +153,9 @@ async function main() {
         described: document.querySelector('#project-cost-mode').getAttribute('aria-describedby'), summary: document.querySelector('.usage-limit-summary').textContent.replace(/^.+?\(UTC\)/, 'DAY (UTC)'),
         rows: [...document.querySelectorAll('.usage-popover-rows dt')].length > 0, groups: [...document.querySelectorAll('.usage-summary-groups li')].map(li => li.textContent.split(' ')[0]) })),
         { cost: ['inherit', 'Inherit (default: $5.00)', true], turn: ['custom', '50', false, 'Inherit (default: no limit)'], described: 'project-cost-mode-desc', summary: 'DAY (UTC), all rooms: 2 turns / 50 cap; $0.50 reported cost / no cap. Dispatch: active.', rows: true, groups: ['leader'] });
+      await page.setViewport({ width: 390, height: 844 });
+      assert.equal(await page.$eval('.usage-summary-groups li', li => getComputedStyle(li).flexDirection), 'column', 'on a phone a usage group stacks its name above its figures');
+      await page.setViewport({ width: 1280, height: 800 });
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.project-role-default')].map(card => [card.querySelector('h4').textContent, card.querySelector('select').value, card.querySelector('select').options[0].textContent, !!card.querySelector(':scope > div[hidden]'), card.querySelectorAll('.spawn-default-row').length])),
         [['Worker', 'inherit', 'Inherit global (2 agents)', true, 0], ['Leader', 'custom', 'Inherit global (0 agents)', false, 1]]);
       assert.deepEqual(await page.evaluate(() => ({ session: [document.querySelector('#project-session-import').hidden, document.querySelector('#project-session-import-open').disabled, document.querySelector('#project-session-import-open').title],

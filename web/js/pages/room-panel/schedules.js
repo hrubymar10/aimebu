@@ -45,6 +45,8 @@ export function zonedLabel(iso, zone) {
   } catch { return new Date(iso).toLocaleString(); }
 }
 
+// Every IANA zone the browser knows, offered as a searchable list on the Time zone field (typing narrows it; the server still checks the name).
+const ZONES = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 // The room's schedules: what is held for the room being shown and the calls that change it. Every call carries the generation of the panel (it moves on a reset)
@@ -160,7 +162,8 @@ export function RoomSchedules({ store }) {
       <label>Note<textarea name="body" maxlength="2000" required></textarea></label>
       <label>Target<select name="target" required><option value="lead">Current room leader</option>${store.targets.value.map(agent => html`<option key=${agent.id} value=${agent.id}>${agent.slug} (${agent.role_key})</option>`)}</select></label>
       <label>Repeat<select name="kind" value=${kind} onChange=${event => { store.setKind(event.currentTarget.form, event.currentTarget.value); }}><option value="once">Once</option><option value="interval">Interval</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="cron">Cron</option></select></label>
-      <label>Time zone<input name="timezone" required placeholder="Europe/Prague" defaultValue=${zone()} onInput=${event => { const form = event.currentTarget.form; if (store.kind.peek() === 'cron') store.previewCron(form.elements.cron.value, event.currentTarget.value); }} /></label>
+      <label>Time zone<input name="timezone" required list="schedule-timezones" autocomplete="off" spellcheck="false" placeholder="Europe/Prague" defaultValue=${zone()} onInput=${event => { const form = event.currentTarget.form; if (store.kind.peek() === 'cron') store.previewCron(form.elements.cron.value, event.currentTarget.value); }} /></label>
+      <datalist id="schedule-timezones">${ZONES.map(name => html`<option key=${name} value=${name}></option>`)}</datalist>
       <label class="schedule-once" hidden=${kind !== 'once'}>At<input name="at" type="datetime-local" /></label>
       <label class="schedule-interval" hidden=${kind !== 'interval'}>Every minutes<input name="minutes" type="number" min="5" step="1" defaultValue="60" /></label>
       <label class="schedule-civil" hidden=${!['daily', 'weekly'].includes(kind)}>Local time<input name="local_time" type="time" /></label>
@@ -168,7 +171,7 @@ export function RoomSchedules({ store }) {
       <label class="schedule-cron" hidden=${kind !== 'cron'}>Cron expression<input name="cron" list="schedule-cron-presets" placeholder="0 8,12,16,20 * * *" autocomplete="off" spellcheck="false" aria-describedby="schedule-cron-preview" onInput=${event => store.previewCron(event.currentTarget.value, event.currentTarget.form.elements.timezone.value)} />
         <datalist id="schedule-cron-presets">${CRON_PRESETS.map(([value, label]) => html`<option key=${value} value=${value}>${label}</option>`)}</datalist></label>
       <${CronPreview} cron=${store.cron.value} hidden=${kind !== 'cron'} />
-      <${IconButton} type="submit" name="check" label="Create schedule" className="schedule-submit" disabled=${store.closed} />
+      <button type="submit" class="btn btn-primary schedule-submit" disabled=${store.closed}>Add schedule</button>
     </form>
     <p class="schedule-error error" role="alert">${error}</p></div>`;
 }

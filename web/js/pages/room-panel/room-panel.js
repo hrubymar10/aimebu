@@ -38,7 +38,7 @@ export function RoomFacts({ store }) {
 }
 
 export function ViewActions({ store }) {
-  return html`<button id="room-hide" class="btn-icon room-hide-btn" type="button" title="Hide this room from your list. It stays for everyone else." aria-label="Hide room" disabled=${store.busy.value.hide} onClick=${() => store.hide()}><span class="icon-mask icon-mask-eye-off" aria-hidden="true"></span></button>`;
+  return html`<button id="room-hide" class="btn-icon room-hide-btn" type="button" title="Shown in your list. Hide this room from your list; it stays for everyone else." aria-label="Hide room" data-state="shown" disabled=${store.busy.value.hide} onClick=${() => store.hide()}><span class="icon-mask icon-mask-eye-off" aria-hidden="true"></span></button>`;
 }
 
 export function RoomActions({ store }) {
@@ -55,7 +55,7 @@ export function RoomActions({ store }) {
 }
 
 function RoomActionRow({ id, glyph, label, desc, danger, hidden, disabled, onClick }) {
-  return html`<div class="settings-row" hidden=${hidden}><div class="settings-row-info"><label class="settings-label" for=${id}>${label}</label><span class="settings-desc" id=${`${id}-desc`}>${desc}</span></div><div class="settings-control"><${IconButton} id=${id} name=${glyph} label=${label} danger=${danger} disabled=${disabled} aria-describedby=${`${id}-desc`} onClick=${onClick} /></div></div>`;
+  return html`<div class="settings-row" hidden=${hidden}><div class="settings-row-info"><label class="settings-label" for=${id}>${label}</label><span class="settings-desc" id=${`${id}-desc`}>${desc}</span></div><div class="settings-control"><button type="button" id=${id} class=${`btn-icon room-action-btn${danger ? ' btn-danger' : ''}`} title=${label} aria-label=${label} disabled=${disabled} aria-describedby=${`${id}-desc`} onClick=${onClick}><span class=${`icon-mask icon-mask-${glyph}`} aria-hidden="true"></span><span class="room-action-text">${label}</span></button></div></div>`;
 }
 
 export const InfoError = ({ store }) => store.infoError.value;

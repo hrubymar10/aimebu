@@ -222,6 +222,7 @@ async function main() {
       assert.deepEqual([by('bnd1').buttons, by('bnd1').evidence], [['Approve', 'Deny'], ['Requested by lead · Machine Remote · Folder /work']]);
       assert.deepEqual([by('bnd2').buttons, by('bnd2').evidence], [[], ['Requested by lead · Machine Remote · Folder /work', 'The project owner must decide this request.']]);
       assert.deepEqual([by('ua1').kind, by('ua1').buttons], ['Usage alert', ['Open Usages', 'Dismiss usage alert']]);
+      assert.deepEqual(await page.$eval('[data-inbox-id=ua1]', card => [...card.querySelectorAll('button')].map(b => b.textContent.trim()).filter(Boolean)), ['Open Usages', 'Dismiss'], 'Dismiss is a word, and the chart is marked as the state now, the headline being the one sent with the alert');
       assert.deepEqual([by('ul1').kind, by('ul1').buttons], ['Usage notice', ['View in room', 'Retry now', 'Abandon']]);
       assert.deepEqual([by('q2').buttons], [['View in room', 'Fine', 'Dismiss']]);
       assert.deepEqual(await page.evaluate(() => window.__onItems.length), 1);
@@ -270,6 +271,7 @@ async function main() {
         return window.__inbox.refresh({ notify: false });
       });
       await page.waitForSelector('[data-inbox-id=uc1] .inbox-usage-chart .usages-progress');
+      assert.match(await page.$eval('[data-inbox-id=uc1] .inbox-usage-now', node => node.textContent), /^Now/, 'the chart is marked as the state now; the headline is the one sent with the alert');
       assert.deepEqual(await page.$eval('[data-inbox-id=uc1] .inbox-usage-chart', node => [node.querySelector('.usages-window-meta strong').textContent, /Runs out in/.test(node.querySelector('.usages-pace-text')?.textContent || '')]), ['60% left', true]);
       assert.deepEqual(await page.$$eval('[data-inbox-id="uc1"] .inbox-usage-chart, [data-inbox-id="uc4"] .inbox-usage-chart, [data-inbox-id="uc5"] .inbox-usage-chart', nodes => nodes.map(node => {
         const fill = getComputedStyle(node.querySelector('.usages-progress span')).backgroundColor;

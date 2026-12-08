@@ -374,8 +374,17 @@ label > :is(.settings-text-input, .settings-select) { display: block; margin-top
 .chat-msg-from-name { font-weight: inherit; }
 
 /* The Spawn dialog's "Continue a session" entry sits in the title row, as a ⋯ button that opens a menu (see spawn-dialog.js). */
-.spawn-title-row { display: flex; align-items: center; gap: var(--space-4); margin: 0 0 var(--space-4); }
-.spawn-title-row h2 { flex: 1 1 auto; min-width: 0; margin: 0; }
+.spawn-title-row { display: flex; align-items: center; gap: var(--space-4); flex: none; padding: var(--space-6) 24px var(--space-5); border-bottom: 1px solid var(--border); }
+.spawn-title-row h2 { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 20px; line-height: 1.2; }
+/* The dialog is a header, a scrolling body and a footer that stay in view: its height is capped at the viewport, and on a phone it fills the screen. */
+#spawn-dialog { padding: 0; max-height: calc(100dvh - 32px); overflow: hidden; }
+#spawn-dialog[open] { display: flex; flex-direction: column; }
+#spawn-dialog #spawn-form { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+#spawn-dialog .spawn-advanced[hidden] { display: none; }
+.spawn-advanced-title { margin: var(--space-6) 0 0; font-size: var(--font-md); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); }
+.spawn-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 24px; }
+.spawn-footer { flex: none; padding: var(--space-5) 24px; border-top: 1px solid var(--border); background: var(--bg-secondary); }
+@media (max-width: 700px) { #spawn-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; } }
 .spawn-continue-menu { position: relative; flex: none; }
 .spawn-continue-list { position: absolute; top: 100%; right: 0; z-index: 30; min-width: 190px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-secondary); box-shadow: var(--shadow-md); }
 .spawn-continue-list[hidden] { display: none; }
@@ -1305,5 +1314,10 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .account-session .settings-desc { grid-column: 1; }
 .account-session .btn { grid-column: 2; grid-row: 1 / span 2; }
 .account-session-current { font-weight: 600; font-size: 0.85em; margin-left: 6px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border); }
+
+/* Room settings' Archive, Leave and Delete buttons name their action on a phone, where the row's label is far from the icon (the label is in the button on a desktop too, hidden: the row beside it says it). */
+.room-action-text { display: none; }
+@media (max-width: 700px) { .room-action-btn { width: auto; gap: var(--space-3); padding-inline: var(--space-5); } .room-action-btn .room-action-text { display: inline; } }
+.inbox-usage-now { display: block; margin: var(--space-4) 0 var(--space-2); color: var(--text-muted); }
 
 }

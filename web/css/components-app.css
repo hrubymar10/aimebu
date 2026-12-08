@@ -1002,6 +1002,7 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
 .usage-summary-status { margin: var(--space-2) 0; color: var(--text-secondary); font-size: var(--font-md); }
 .usage-summary-groups { margin: 0; padding: 0; list-style: none; font-size: 12.5px; }
 .usage-summary-groups li { display: flex; justify-content: space-between; gap: var(--space-6); padding: var(--space-1) 0; }
+@media (max-width: 700px) { .usage-summary-groups li { flex-direction: column; gap: var(--space-1); } .usage-summary-group-figures { text-align: left; } } /* a role key and its figures stack on a phone instead of wrapping the key */
 .usage-summary-group-figures { color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; }
 .chat-msg-debug-toggle { align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 1px solid transparent; background: transparent; color: var(--text-muted); }
 .chat-msg-debug-toggle:hover, .chat-msg-debug-toggle:focus-visible { color: var(--text-primary); border-color: var(--border-hover); }
@@ -1466,6 +1467,8 @@ dialog:focus, dialog:focus-visible { outline: none; }
 .settings-inline-control { display: flex; align-items: center; gap: var(--space-4); width: 100%; }
 .settings-inline-control > input { flex: 1 1 auto; min-width: 0; }
 .settings-inline-control > button { flex: none; }
+/* The Message expiry unit select keeps its width on a phone (the amount shrinks instead): the unit was squeezed to "h..." while Save stayed beside the input. */
+@media (max-width: 700px) { .settings-inline-control #message-expiry-unit { flex: none; width: 7.5em; min-width: 7.5em; } .settings-inline-control #message-expiry-amount { flex: 1 1 3em; } }
 /* An empty status or error line takes no room, so the sections below it are spaced evenly. */
 :is(#settings-dialog, #onboarding-harnesses) .settings-section :is(.settings-intro, .error):empty { display: none; }
 /* A room name takes the space first: the project pill shrinks away before the name is cut. */

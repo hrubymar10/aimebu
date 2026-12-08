@@ -100,6 +100,8 @@ async function main() {
     let v = await view(page);
     assert.deepEqual([v.hidden, v.list, v.rows, v.submit], [false, 'No schedules', 0, false]);
     assert.deepEqual(v.targets, [['lead', 'Current room leader'], ['a1', 'ada (worker)']]);
+    assert.deepEqual(await page.$eval('#room-schedules [name=timezone]', el => [el.getAttribute('list'), document.querySelectorAll(`#${el.getAttribute('list')} option`).length > 50, [...document.querySelectorAll(`#${el.getAttribute('list')} option`)].some(o => o.value === 'Europe/Prague')]), ['schedule-timezones', true, true], 'the Time zone field offers a searchable list of zones');
+    assert.equal(await page.$eval('#room-schedules button[type=submit]', node => node.textContent.trim()), 'Add schedule', 'the form submits with a labelled button, not a lone icon');
     assert.equal(v.zone.length > 0, true, 'the time zone starts as the browser\'s');
     assert.deepEqual(v.fields, { once: 1, interval: 0, civil: 0, weekly: 0 });
     for (const [kind, want] of [['interval', { once: 0, interval: 1, civil: 0, weekly: 0 }], ['daily', { once: 0, interval: 0, civil: 1, weekly: 0 }], ['weekly', { once: 0, interval: 0, civil: 1, weekly: 1 }], ['once', { once: 1, interval: 0, civil: 0, weekly: 0 }]]) {
@@ -173,7 +175,7 @@ async function main() {
     await page.select('#room-schedules [name=kind]', 'cron'); await settle(page);
     let cv = await cronView();
     assert.equal(cv.input, '0 8 * * *', 'daily 08:00 becomes its expression');
-    assert.equal(cv.textButtons, 0, 'no text buttons in the form');
+    assert.equal(cv.textButtons, 1, 'the only text button in the form is Add schedule');
     assert.ok(cv.presets >= 3, 'the input suggests presets');
     const first = await waitRequest(page, 'GET', previewPath('0 8 * * *', 'Europe/Prague'));
     await answer(page, first, 200, { cron: '0 8 * * *', description: 'at 08:00, every day', next: ['2026-11-20T07:00:00Z', '2026-11-21T07:00:00Z', '2026-11-22T07:00:00Z', '2026-11-23T07:00:00Z', '2026-11-24T07:00:00Z'] }); await settle(page);

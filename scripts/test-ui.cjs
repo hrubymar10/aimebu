@@ -2891,7 +2891,7 @@ async function main() {
     assert.ok((await usageAlertPage.$eval('[data-inbox-id="mock_usage_alert"] h3', el => el.textContent)).includes('19.0% remaining'), 'the alert states the remaining quota inline');
     await usageAlertPage.evaluate(() => { window.__mockInbox.items[0].question = 'Codex · renamed · session: 19.0% remaining; resets 22 Oct 2026 12:00 UTC.'; window.__mockInbox.notify(); });
     await usageAlertPage.waitForFunction(() => document.querySelector('[data-inbox-id="mock_usage_alert"] h3')?.textContent.includes('renamed'));
-    assert.equal(await usageAlertPage.$eval('[data-inbox-id="mock_usage_alert"] .btn-icon[aria-label="Dismiss usage alert"]', el => el.title), 'Dismiss usage alert');
+    assert.equal(await usageAlertPage.$eval('[data-inbox-id="mock_usage_alert"] button[aria-label="Dismiss usage alert"]', el => el.title), 'Dismiss usage alert');
     await domClick(usageAlertPage, '[data-inbox-id="mock_usage_alert"] .btn-primary');
     // "Open Usages" opens the Usages side panel (the top-bar toggle's view), not Settings, and leaves the Inbox for the chat that holds it.
     await usageAlertPage.waitForFunction(() => !document.querySelector('#usages-popover').hidden && document.querySelector('#usages-toggle').getAttribute('aria-expanded') === 'true' && document.querySelector('#inbox-view').hidden);
@@ -2901,7 +2901,7 @@ async function main() {
     await gotoPage(dismissedUsagePage, `${origin}/?mock_usage_alert=1`);
     await appReady(dismissedUsagePage);
     await domClick(dismissedUsagePage, '#inbox-toggle');
-    await domClick(dismissedUsagePage, '[data-inbox-id="mock_usage_alert"] .btn-icon[aria-label="Dismiss usage alert"]');
+    await domClick(dismissedUsagePage, '[data-inbox-id="mock_usage_alert"] button[aria-label="Dismiss usage alert"]');
     await dismissedUsagePage.waitForFunction(() => !document.querySelector('[data-inbox-id="mock_usage_alert"]'));
     await dismissedUsagePage.close();
     await heldPage.close();
@@ -6857,10 +6857,10 @@ async function main() {
     await domClick(first, '#room-info');
     await first.waitForSelector('#room-info-dialog[open]');
     await domClick(first, '#room-info-leave-tab');
-    assert.deepEqual(await first.$eval('#room-lifecycle', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask-archive'), el.textContent]), ['Archive room', 'Archive room', true, ''], 'Archive is an archive icon with a tooltip');
-    assert.deepEqual(await first.$eval('#room-remove', el => [el.getAttribute('aria-label'), !!el.querySelector('.icon-mask-trash'), el.textContent]), ['Delete room', true, ''], 'Delete room is a trash icon with an accessible name');
+    assert.deepEqual(await first.$eval('#room-lifecycle', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask-archive'), el.textContent]), ['Archive room', 'Archive room', true, 'Archive room'], 'Archive is an archive icon with a tooltip');
+    assert.deepEqual(await first.$eval('#room-remove', el => [el.getAttribute('aria-label'), !!el.querySelector('.icon-mask-trash'), el.textContent]), ['Delete room', true, 'Delete room'], 'Delete room is a trash icon with an accessible name');
     assert.deepEqual(await first.$eval('#room-remove', el => [el.hidden, el.disabled, el.classList.contains('btn-danger')]), [false, false, true], 'Delete is available for an open task room');
-    assert.deepEqual(await first.$$eval('#room-lifecycle, #room-remove', nodes => nodes.map(el => [el.title, el.getAttribute('aria-label'), el.textContent.trim()])), [['Archive room', 'Archive room', ''], ['Delete room', 'Delete room', '']], 'Room actions are icons with tooltips and accessible names');
+    assert.deepEqual(await first.$$eval('#room-lifecycle, #room-remove', nodes => nodes.map(el => [el.title, el.getAttribute('aria-label'), el.textContent.trim()])), [['Archive room', 'Archive room', 'Archive room'], ['Delete room', 'Delete room', 'Delete room']], 'Room actions are icons with tooltips and accessible names (their text shows on a phone)');
     await domClick(first, '#room-info-close');
     const archiveConfirmations = [];
     await answerDialogs(first, text => { archiveConfirmations.push(text); return { accept: true }; });
@@ -6896,7 +6896,7 @@ async function main() {
     assert.equal(await first.$eval('#room-members', el => el.textContent.includes('Archived')), true, 'slash command did not reopen a closed room');
     await domClick(first, '#room-info');
     await first.waitForSelector('#room-info-dialog[open]');
-    assert.deepEqual(await first.$eval('#room-lifecycle', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask-reopen'), el.textContent]), ['Reopen room', 'Reopen room', true, ''], 'Reopen is a reopen icon with a tooltip');
+    assert.deepEqual(await first.$eval('#room-lifecycle', el => [el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask-reopen'), el.textContent]), ['Reopen room', 'Reopen room', true, 'Reopen room'], 'Reopen is a reopen icon with a tooltip');
     await domClick(first, '#room-info-leave-tab');
     // The parent has an archived child, so it cannot be removed yet.
     assert.equal(await first.$eval('#room-remove', el => el.disabled), false, 'an archived room can be removed');
@@ -7641,7 +7641,7 @@ async function main() {
     await domClick(first, '#room-info');
     assert.equal(await first.$('#room-pin'), null, 'room settings have no Pin room button');
     assert.equal(await first.$$eval(`[data-room-id="${roomID}"] > .room-item .room-pin, [data-room-id="${roomID}"] > .room-item .room-hide, [data-room-id="${roomID}"] > .room-item .room-pinned`, nodes => nodes.length), 0, 'the rows carry no pin or hide buttons and no star');
-    assert.deepEqual(await first.$eval('#room-hide', el => [el.textContent.trim(), el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask-eye-off'), el.classList.contains('btn-icon')]), ['', 'Hide room', 'Hide this room from your list. It stays for everyone else.', true, true], 'Hide room is an icon with a tooltip and an accessible name');
+    assert.deepEqual(await first.$eval('#room-hide', el => [el.textContent.trim(), el.getAttribute('aria-label'), el.title, !!el.querySelector('.icon-mask-eye-off'), el.classList.contains('btn-icon')]), ['', 'Hide room', 'Shown in your list. Hide this room from your list; it stays for everyone else.', true, true], 'Hide room is an icon with a tooltip and an accessible name');
     await domClick(first, '#room-hide');
     await first.waitForFunction(id => !document.querySelector(`[data-room-id="${id}"]`) && !!document.querySelector('.hidden-rooms') && !document.querySelector('#room-info-dialog').open, {}, roomID);
     await first.click('.hidden-rooms summary');

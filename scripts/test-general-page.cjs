@@ -248,6 +248,9 @@ async function main() {
       // The window is stored in seconds but shown as an amount and a unit: 21600 is "6 hours".
       const shown = target => target.evaluate(() => [document.querySelector('#message-expiry-amount').value, document.querySelector('#message-expiry-unit').value]);
       await page.waitForFunction(() => document.querySelector('#message-expiry-amount').value === '6' && document.querySelector('#message-expiry-unit').value === 'hours');
+      await page.setViewport({ width: 390, height: 844 });
+      assert.ok(await page.$eval('#message-expiry-unit', node => node.getBoundingClientRect().width >= 80), 'on a phone the expiry unit select keeps room for its word');
+      await page.setViewport({ width: 1280, height: 800 });
       assert.deepEqual(await page.$$eval('#message-expiry-unit option', options => options.map(option => option.value)), ['seconds', 'minutes', 'hours', 'days']);
       const type = (amount, unit = 'seconds') => page.evaluate((amount, unit) => { const select = document.querySelector('#message-expiry-unit'), el = document.querySelector('#message-expiry-amount'); select.value = unit; select.dispatchEvent(new Event('change', { bubbles: true })); el.value = amount; el.dispatchEvent(new Event('input', { bubbles: true })); }, amount, unit);
       await type('5');

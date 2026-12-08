@@ -43,7 +43,7 @@ function UsageChart({ item, store }) {
   if (!window) return null;
   const refreshSec = usage?.settings?.refresh_interval_sec;
   const stale = !!staleAge(profile.last_refresh_at, refreshSec);
-  return html`<div class=${`inbox-usage-chart usages-b${stale ? ' is-stale' : ''}`} data-provider=${item.provider}><${WindowRow} window=${window} usedDisplay=${usage?.settings?.percent_display === 'used'} fetchedAt=${profile.last_refresh_at} stale=${stale} /></div>`;
+  return html`<div class=${`inbox-usage-chart usages-b${stale ? ' is-stale' : ''}`} data-provider=${item.provider}><small class="inbox-usage-now">Now (the headline above is from when the alert was sent)</small><${WindowRow} window=${window} usedDisplay=${usage?.settings?.percent_display === 'used'} fetchedAt=${profile.last_refresh_at} stale=${stale} /></div>`;
 }
 
 function Card({ item, store, rooms, onJump, openUsages }) {
@@ -60,7 +60,7 @@ function Card({ item, store, rooms, onJump, openUsages }) {
     <${Raw} item=${item} pending=${pending} /><h3>${question.title}</h3>${question.body && html`<${QuestionBody} source=${question.body} />`}`;
   const wrap = body => html`<article class=${`inbox-card${store.flashID.value === item.id ? ' message-flash' : ''}`} data-inbox-id=${item.id} data-rev=${item.rev} data-question=${item.question || ''} data-room-lifecycle=${item.room_lifecycle || ''} data-pending=${pending || undefined}>${head}${body}</article>`;
   if (kind === 'usage_alert') {
-    return wrap(html`${item.window && html`<${UsageChart} item=${item} store=${store} />`}${rights.owner && openUsages && button('Open Usages', () => openUsages(item), 'btn btn-primary')}<${IconButton} name="close" label="Dismiss usage alert" disabled=${pending} onClick=${() => store.dismiss(item)} />`);
+    return wrap(html`${item.window && html`<${UsageChart} item=${item} store=${store} />`}${rights.owner && openUsages && button('Open Usages', () => openUsages(item), 'btn btn-primary')}${button('Dismiss', () => store.dismiss(item), 'btn', { 'aria-label': 'Dismiss usage alert', title: 'Dismiss usage alert' })}`);
   }
   // A global memory proposal opens the review pane before approval; rejection is available directly from the card.
   if (item.note_id) {

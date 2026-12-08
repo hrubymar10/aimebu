@@ -259,6 +259,9 @@ async function main() {
     await click('#room-info');
     assert.deepEqual([(await state()).hash, (await state()).view], [room_(home.id), 'list'], 'on a phone the dialog opens on the list');
     assert.equal(await shown('#room-info-content'), false, 'and the categories fill the screen, not their content');
+    await click('#room-info-danger-tab');
+    assert.deepEqual(await page.$eval('#room-remove', node => [getComputedStyle(node.querySelector('.room-action-text')).display !== 'none', node.querySelector('.room-action-text').textContent]), [true, 'Delete room'], 'on a phone Delete room names its action in the button');
+    await click('#room-info-back');
     await click('#room-info-members-tab');
     assert.deepEqual([(await state()).hash, (await state()).view, (await state()).title], [room_(home.id) + '/members', 'section', 'Members']);
     await click('#room-info-back');

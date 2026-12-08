@@ -102,6 +102,33 @@ async function main() {
   const select = (page, name, value) => page.evaluate((name, value) => { const el = document.querySelector('#spawn-form').elements[name]; el.value = value; el.dispatchEvent(new Event('change')); }, name, value);
   const previewSwitch = async page => { await page.$eval('#switch-form button[type=submit]', node => node.click()); await page.waitForSelector('#switch-form .switch-preview'); };
 
+  // The dialog has a header (a title larger than the field labels, a Close button of its own), a scrolling body and a footer that stays in view;
+  // the height is capped at the viewport, and on a phone it fills the screen. The icon-only buttons carry a label and a tooltip.
+  {
+    const page = await mount();
+    await open(page); await ready(page);
+    for (const [width, height] of [[1280, 500], [390, 640]]) {
+      await page.setViewport({ width, height });
+      await settle(page);
+      const shape = await page.evaluate(() => {
+        const box = selector => document.querySelector(selector).getBoundingClientRect(), dialog = box('#spawn-dialog'), footer = box('#spawn-form .spawn-footer'), body = document.querySelector('#spawn-form .spawn-body');
+        const close = document.querySelector('#spawn-close'), size = el => parseFloat(getComputedStyle(el).fontSize);
+        return { bottom: Math.round(dialog.bottom), footerBottom: Math.round(footer.bottom), height: Math.round(dialog.height), width: Math.round(dialog.width), scrolls: body.scrollHeight > body.clientHeight, overflow: getComputedStyle(body).overflowY,
+          titleBigger: size(document.querySelector('#spawn-form h2')) > size(document.querySelector('#spawn-form label')), close: [close.getAttribute('aria-label'), close.title, !!close.querySelector('.icon-mask-close')],
+          dice: [document.querySelector('#spawn-name-dice').getAttribute('aria-label'), document.querySelector('#spawn-name-dice').title], actions: [...document.querySelectorAll('#spawn-form .spawn-footer button')].map(b => b.textContent) };
+      });
+      assert.equal(shape.titleBigger, true, `the title is larger than the field labels at ${width}`);
+      assert.deepEqual([shape.close, shape.dice, shape.actions, shape.overflow], [['Close', 'Close', true], ['Another name', 'Another name'], ['Cancel', 'Spawn'], 'auto'], `header, labels and footer at ${width}`);
+      assert.ok(shape.footerBottom <= shape.bottom && shape.height <= height, `the footer stays inside a dialog no taller than the window at ${width}: ${JSON.stringify(shape)}`);
+      if (width === 390) assert.deepEqual([shape.width, shape.height], [390, 640], 'full screen on a phone');
+      else assert.equal(shape.scrolls, true, 'the body scrolls when the window is short');
+    }
+    assert.deepEqual(await page.$$eval('#spawn-form [name]', nodes => nodes.map(node => node.name).filter(name => ['name', 'role', 'tool', 'model', 'effort', 'worktree'].includes(name))), ['name', 'role', 'tool', 'model', 'effort', 'worktree'], 'Name, Role, Tool, Model, then the advanced worktree option');
+    await page.$eval('#spawn-close', node => node.click());
+    await page.waitForFunction(() => !document.querySelector('#spawn-dialog').open);
+    await page.close();
+  }
+
   // Two catalog entries with the same friendly name must remain distinct in the rendered picker.
   {
     const unsorted = { tools: [{ tool: 'pi', variant: 'docker', label: 'Pi (Docker)', launcher_id: 'l3', available: true,
