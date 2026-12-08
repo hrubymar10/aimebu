@@ -99,6 +99,8 @@ function surfaceAudit(MIN) {
   const vw = innerWidth, vh = innerHeight;
   const box = element => element.getBoundingClientRect();
   const name = element => `${element.tagName.toLowerCase()}${element.id ? '#' + element.id : ''}${typeof element.className === 'string' && element.className ? '.' + element.className.trim().split(/\s+/)[0] : ''}${element.textContent.trim() ? ` "${element.textContent.trim().slice(0, 14)}"` : ''}`;
+  // The audit stands for a room that is open: the start page's no-room state (set by the shell once nothing is selected, and hides the message list and the composer) is lifted.
+  document.querySelector('#app-view').classList.remove('no-room');
   document.querySelector('#app-view').classList.add('chat-open');
   const small = (scope, label) => {
     for (const element of scope.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea, summary')) {
@@ -185,19 +187,25 @@ async function menuAudit(page, vw) {
     }
     if (width === 440) {
       for (const pill of document.querySelectorAll('.ui-variant-toggle')) pill.hidden = true; // (the testing pills are not part of the bar being audited)
-      await until(() => getComputedStyle(toggle).display === 'none'); // the bar measures itself again without them
+      // A phone (at most 700px) gives up Health, Memory, Usages and Sign out before measuring (the beta.4 review's Q11), so the menu button shows at 440px
+      // with those four in it and the bar keeps the rest.
+      const PHONE_FOUR = ['health-toggle', 'knowledge-toggle', 'logout', 'usages-toggle'];
+      const phoneFour = () => PHONE_FOUR.filter(id => { const button = document.getElementById(id); return button && !button.hidden; });
+      await until(() => getComputedStyle(toggle).display !== 'none' && phoneFour().every(id => document.getElementById(id).classList.contains('topbar-tucked'))); // the bar measures itself again without them
       const nav = document.querySelector('.topbar nav');
       const brand = document.querySelector('.topbar-left').getBoundingClientRect();
       const buttons = [...nav.querySelectorAll('button')].filter(button => !button.hidden && !button.classList.contains('ui-variant-toggle') && button.getBoundingClientRect().width);
-      if (getComputedStyle(toggle).display !== 'none') findings.push('menu: overflow shows with room for every button at 440px');
+      const phoneTucked = [...nav.querySelectorAll('.topbar-tucked')].map(button => button.id).sort();
+      if (getComputedStyle(toggle).display === 'none' || phoneTucked.join() !== phoneFour().sort().join()) findings.push(`menu: a phone does not tuck Health, Memory, Usages and Sign out at 440px (tucked: ${phoneTucked.join() || 'none'})`);
       const connection = document.querySelector('#connection').getBoundingClientRect();
-      if (buttons.length !== 7 || buttons[0].getBoundingClientRect().left < brand.right + 20 || !['flex-end', 'end', 'flow-end'].includes(getComputedStyle(nav).justifyContent) /* Chromium 158 reads flex-end as flow-end */ || width - connection.right > 16) findings.push(`menu: controls are missing or not right-aligned at 440px (${buttons.length} buttons, first at ${Math.round(buttons[0].getBoundingClientRect().left)} vs brand ${Math.round(brand.right)}, ${getComputedStyle(nav).justifyContent}, ${Math.round(width - connection.right)} from the edge)`);
+      if (buttons.length !== 7 - phoneFour().length + 1 || buttons[0].getBoundingClientRect().left < brand.right + 20 || !['flex-end', 'end', 'flow-end'].includes(getComputedStyle(nav).justifyContent) /* Chromium 158 reads flex-end as flow-end */ || width - connection.right > 16) findings.push(`menu: controls are missing or not right-aligned at 440px (${buttons.length} buttons, first at ${Math.round(buttons[0].getBoundingClientRect().left)} vs brand ${Math.round(brand.right)}, ${getComputedStyle(nav).justifyContent}, ${Math.round(width - connection.right)} from the edge)`);
       document.querySelector('#health-toggle').classList.add('has-issues');
       const logout = document.querySelector('#logout');
       logout.style.flexBasis = logout.style.width = logout.style.minWidth = '112px';
-      await until(() => [...nav.querySelectorAll('.topbar-tucked')].map(button => button.id).join() === 'logout' && !toggle.classList.contains('has-issues'));
-      const tucked = [...nav.querySelectorAll('.topbar-tucked')].map(button => button.id);
-      if (tucked.join() !== 'logout' || toggle.classList.contains('has-issues')) findings.push('menu: visible Health incorrectly colors More when only Sign out is tucked');
+      // Health is one of the four a phone tucks, so its warning is on the menu button.
+      await until(() => toggle.classList.contains('has-issues'));
+      const tucked = [...nav.querySelectorAll('.topbar-tucked')].map(button => button.id).sort();
+      if (tucked.join() !== phoneFour().sort().join() || !toggle.classList.contains('has-issues')) findings.push('menu: Health is tucked on a phone, so its warning must show on the menu button');
       return findings;
     }
     const tucked = [...document.querySelectorAll('.topbar nav .topbar-tucked')].filter(button => !button.hidden);
@@ -207,9 +215,10 @@ async function menuAudit(page, vw) {
       if (nav.scrollWidth > nav.clientWidth + 1 || visible.some(element => { const rect = element.getBoundingClientRect(); return rect.left < -1 || rect.right > width + 1; })) findings.push(`menu: top bar overflows at ${width}px`);
     }
     if (width <= 360) {
-      const order = ['logout', 'system-events-toggle', 'knowledge-toggle', 'health-toggle'];
+      // The phone's tuck order (web/js/pages/topbar/model.js PHONE_TUCK): Health, Memory, Usages and Sign out; System events is never tucked on a phone.
+      const order = ['health-toggle', 'knowledge-toggle', 'usages-toggle', 'logout'];
       const ids = tucked.map(button => button.id);
-      if (ids.some(id => !order.slice(0, ids.length).includes(id))) findings.push(`menu: tuck priority is wrong at ${width}px`);
+      if (ids.some(id => !order.includes(id))) findings.push(`menu: tuck priority is wrong at ${width}px`);
     }
     const shown = getComputedStyle(toggle).display !== 'none';
     if (width <= 360 && (!shown || !tucked.length)) findings.push(`menu: overflow controls are not tucked at ${width}px`);
@@ -223,7 +232,7 @@ async function menuAudit(page, vw) {
     const expected = width > 700 ? 4 : tucked.length;
     if (visible.length !== expected) findings.push(`menu: shows ${visible.length} items for ${expected} overflow controls`);
     if (width <= 700) {
-      const labels = { 'system-events-toggle': 'System events', 'health-toggle': 'Health', 'knowledge-toggle': 'Memory', logout: 'Sign out' };
+      const labels = { 'system-events-toggle': 'System events', 'health-toggle': 'Health', 'knowledge-toggle': 'Memory', logout: 'Sign out', 'usages-toggle': 'Usages' };
       const wanted = tucked.map(button => labels[button.id]).sort();
       const offered = visible.map(item => item.textContent.replace(/\d+$/, '')).sort();
       if (wanted.join() !== offered.join()) findings.push(`menu: items do not match tucked controls at ${width}px`);
@@ -245,9 +254,14 @@ async function menuAudit(page, vw) {
       if (panel.hidden) findings.push('menu: System events does nothing');
       else document.querySelector('#system-events-toggle').click();
     }
-    document.querySelector('#health-toggle').classList.add('has-issues');
+    // On a phone the first menu item is Health (System events is never tucked there), so the click above opened the Health popover, whose own state then
+    // owns the button's has-issues class: close it before the audit sets the class itself.
+    const healthPopover = document.querySelector('#health-popover');
+    if (healthPopover && !healthPopover.hidden) { document.querySelector('#health-toggle').click(); await until(() => healthPopover.hidden); }
     const healthInMenu = width > 700 || tucked.some(button => button.id === 'health-toggle');
-    await until(() => toggle.classList.contains('has-issues') === healthInMenu);
+    // The Health adapter owns the button's has-issues class (web/js/pages/health/page.js:27) and rewrites it on its own updates, so the audit sets it again until the
+    // menu button has followed.
+    await until(() => { document.querySelector('#health-toggle').classList.add('has-issues'); return toggle.classList.contains('has-issues') === healthInMenu; });
     if (toggle.classList.contains('has-issues') !== healthInMenu) findings.push('menu: the health warning does not match Health visibility');
     return findings;
   }, vw);
