@@ -399,10 +399,13 @@ func TestAcceptsGzip(t *testing.T) {
 // round the measure up to 500.
 // The Spawn dialog's header and footer, the labelled room and schedule buttons
 // and the time zone list, on top of the effort work, measure 611,336 entry bytes
-// and 1,215,842 across scripts on the combined tree.
+// and 1,215,842 across scripts on the combined tree. The searchable model
+// combobox (model-picker.js and its styles, replacing the filter box and select)
+// leaves the entry at 611,336 and takes all scripts to 1,217,961, so the
+// all-scripts ceiling goes to 1,218,000.
 const entryCeiling = 611_500
 
-const allScriptsCeiling = 1_216_000
+const allScriptsCeiling = 1_218_000
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

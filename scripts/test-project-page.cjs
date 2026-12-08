@@ -219,8 +219,8 @@ async function main() {
       assert.match(await page.$eval('#team-flow-modal .team-wizard-kept', node => node.textContent), /ada · Box · Claude · Opus \(current\)/);
       assert.equal(await page.$('#team-flow-modal .team-setup-name'), null, 'a kept agent keeps its name');
       await page.$eval('#team-flow-modal .team-wizard-kept .btn', node => node.click());
-      await page.waitForSelector('#team-setup-leader-agt_l-model');
-      assert.equal(await page.$eval('#team-setup-leader-agt_l-model', node => getComputedStyle(node).height), '40px', 'the wizard keeps its full-size controls outside room settings');
+      await page.waitForSelector('#team-setup-leader-agt_l-model-combobox');
+      assert.equal(await page.$eval('#team-setup-leader-agt_l-model-combobox', node => getComputedStyle(node).height), '40px', 'the wizard keeps its full-size controls outside room settings');
       await page.select('#team-setup-leader-agt_l-model', 'm2');
       assert.match(await page.$eval('#team-flow-modal .team-wizard-kept p', node => node.textContent), /will switch/);
       await next('Dispatcher');
@@ -727,8 +727,8 @@ async function main() {
       const next = async expected => { await page.$eval('#team-flow-home .btn-primary', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, {}, expected); };
       await next('Leader');
       assert.equal(await page.$eval('#team-flow-home [aria-label="Leader tool"]', node => node.closest('fieldset').querySelector('select[name=model]').value), 'fast', 'the leader falls back to the harness default');
-      assert.deepEqual(await page.$$eval('#team-flow-home .team-setup-target select', nodes => { const rects = nodes.map(node => node.getBoundingClientRect()); return [new Set(rects.map(rect => Math.round(rect.top))).size, new Set(rects.map(rect => Math.round(rect.height))).size, Math.round(rects[0].height)]; }), [1, 1, 40], 'Machine, Tool and Model selects share one row and the 40px control height');
-      assert.equal(await page.$eval('#team-flow-home .model-picker input[type=search]', node => node.getBoundingClientRect().top >= document.querySelector('#team-flow-home .model-picker select').getBoundingClientRect().bottom), true, 'the model filter sits under the Model select');
+      assert.deepEqual(await page.$$eval('#team-flow-home .team-setup-target select:not(.model-combobox-native), #team-flow-home .team-setup-target .model-combobox-field > input', nodes => { const rects = nodes.map(node => node.getBoundingClientRect()); return [new Set(rects.map(rect => Math.round(rect.top))).size, new Set(rects.map(rect => Math.round(rect.height))).size, Math.round(rects[0].height)]; }), [1, 1, 40], 'Machine, Tool and Model selects share one row and the 40px control height');
+      assert.equal(await page.$eval('#team-flow-home .model-picker [role=combobox]', node => node.getAttribute('aria-expanded') === 'false' && node.value.length > 0), true, 'the Model combobox is closed and shows the chosen model');
       // The Name field is Spawn's: a free name is prefilled when the step opens, the dice asks for another, and typing wins over both.
       await page.waitForFunction(() => document.querySelector('#team-setup-leader-name')?.value === 'ada');
       await page.$eval('#team-setup-leader-name-dice', node => node.click());

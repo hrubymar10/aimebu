@@ -953,18 +953,16 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 .team-setup-legacy label { display: flex; align-items: center; gap: var(--space-4); }
 .team-setup-legacy p { margin: 0; }
 .team-setup-target label, .team-setup-settings label { display: grid; gap: 5px; }
-.team-setup-target select, .team-setup-target input, .team-setup-settings input { min-width: 0; width: 100%; }
+.team-setup-target select:not(.model-combobox-native), .team-setup-target input, .team-setup-settings input { min-width: 0; width: 100%; }
 /* One row: Machine, Tool and Model share a label row and a 40px control row, as in the Spawn dialog; the model filter is a quieter third row under Model. */
 .team-setup-target { row-gap: var(--space-2); }
 .team-setup-target > label, .team-setup-target .model-picker { display: grid; grid-row: span 2; grid-template-rows: subgrid; gap: var(--space-2); margin: 0; min-width: 0; }
-.team-setup-target .model-picker { grid-row: span 4; }
+.team-setup-target .model-picker { grid-row: span 3; }
 .team-setup-target > label > :is(select, input) { grid-row: 2; }
 .team-setup-target .model-picker > label { grid-row: 1; }
-.team-setup-target .model-picker > select { grid-row: 2; }
-.team-setup-target .model-picker > input[type=search] { grid-row: 3; }
-.team-setup-target .model-picker > .model-picker-count { grid-row: 4; }
-.team-setup-target :is(select, input) { box-sizing: border-box; height: 40px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-primary); color: var(--text-primary); font: inherit; }
-.team-setup-target .model-picker > input[type=search] { height: 32px; font-size: var(--font-md); }
+.team-setup-target .model-picker > .model-combobox-field { grid-row: 2; }
+.team-setup-target .model-picker > .model-picker-count { grid-row: 3; }
+.team-setup-target :is(select, input):not(.model-combobox-native) { box-sizing: border-box; height: 40px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-primary); color: var(--text-primary); font: inherit; }
 .team-setup-name { grid-column: 1 / -1; display: grid; gap: var(--space-2); margin-bottom: var(--space-2); }
 .team-setup-name-row { display: flex; gap: var(--space-3); align-items: stretch; }
 .team-setup-name-row input { flex: 1 1 auto; min-width: 0; margin: 0; }
@@ -1148,14 +1146,9 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 /* The Continue-a-session list can be long: its Close stays in view at the bottom of the dialog instead of at the end of the list. */
 #cc-sessions-dialog .cc-sessions-actions { position: sticky; bottom: -20px; margin: 0 -20px -20px; padding: var(--space-5) var(--space-8) var(--space-8); background: var(--bg-primary); border-top: 1px solid var(--border); }
 
-/* Spawn: "This team flow allows ..." is a helper line, not a warning (amber stays for the reasons a tool cannot be used). The model's filter and its list are drawn as one control: the field
-   sits on top of the list with no gap, sharing its frame. */
+/* Spawn: "This team flow allows ..." is a helper line, not a warning (amber stays for the reasons a tool cannot be used). The model combobox is one field with its list below it. */
 :root:root #spawn-flow-hint:not(:empty) { color: var(--text-muted); }
-:is(#spawn-form, #switch-form) .model-picker { gap: 0; }
-:is(#spawn-form, #switch-form) .model-picker > label { margin-bottom: var(--space-2); }
-:is(#spawn-form, #switch-form) .model-picker > input[type="search"] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-:is(#spawn-form, #switch-form) .model-picker > select { margin-top: -1px; border-top-left-radius: 0; border-top-right-radius: 0; }
-:is(#spawn-form, #switch-form) .model-picker > .model-picker-count { margin-top: var(--space-2); }
+:is(#spawn-form, #switch-form) .model-picker { gap: var(--space-2); }
 
 /* New project: its title is a real dialog title (it was set small, like an eyebrow). The footer order, Cancel then Create, is Spawn's. */
 :root:root #project-dialog h2 { font-size: 1.15rem; }
