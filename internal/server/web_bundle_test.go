@@ -409,6 +409,8 @@ func TestAcceptsGzip(t *testing.T) {
 const entryCeiling = 611_500
 
 const allScriptsCeiling = 1_218_000
+// The settings search result's truncation-aware tooltip adds 30 bytes to the
+// all-scripts measure (history).
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

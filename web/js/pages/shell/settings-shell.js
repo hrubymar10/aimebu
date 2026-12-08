@@ -1,7 +1,15 @@
-import { html } from '../../ui.js';
+import { html, useRef, useState } from '../../ui.js';
 import { IconButton } from '../../components/icon-button.js';
 import { Icon } from './icons.js';
 import { searchSettings, tokens } from './search.js';
+
+function SearchResult({ result, onResult }) {
+  const path = useRef(null), [clipped, setClipped] = useState(false);
+  const measure = () => setClipped(path.current?.scrollWidth > path.current?.clientWidth);
+  return html`<button type="button" role="listitem" class="settings-result" title=${clipped ? result.path : undefined}
+    onMouseEnter=${measure} onMouseLeave=${() => setClipped(false)} onFocus=${measure} onClick=${() => onResult(result)}>
+    <${Icon} name=${result.category.icon} size=${16} /><span class="settings-result-text"><span class="settings-result-name">${result.title}</span><span class="settings-result-path" ref=${path}>${result.path}</span></span></button>`;
+}
 
 // The top bar: the back arrow is for a phone, where a category is a screen of its own (CSS hides it elsewhere), and the title is centred there. On a wide screen
 // the category's own header below carries the name, so the title stays for screen readers.
@@ -25,8 +33,7 @@ export function SettingsNav({ store, onNavigate, onClose, onResult }) {
     const results = search(query);
     return html`${head}<div class="settings-results" id=${`${id}-results`} role="list" aria-label="Search results">${results.length === 0
       ? html`<p class="settings-results-empty" id=${`${id}-results-empty`} role="status">No settings match “${query.trim()}”.</p>`
-      : results.map(result => html`<button type="button" role="listitem" class="settings-result" key=${`${result.category.id}/${result.setting?.anchor || result.setting?.template || ''}`} title=${result.path} onClick=${() => onResult(result)}>
-        <${Icon} name=${result.category.icon} size=${16} /><span class="settings-result-text"><span class="settings-result-name">${result.title}</span><span class="settings-result-path">${result.path}</span></span></button>`)}</div>`;
+      : results.map(result => html`<${SearchResult} result=${result} onResult=${onResult} key=${`${result.category.id}/${result.setting?.anchor || result.setting?.template || ''}`} />`)}</div>`;
   }
   return html`${head}${store.sections().map(section => html`<div class="settings-nav-section" key=${section.id} role="group" aria-labelledby=${`${id}-${section.id}-title`}>
     <div id=${`${id}-${section.id}-title`} class="settings-nav-title settings-nav-group-title">${section.title}</div>

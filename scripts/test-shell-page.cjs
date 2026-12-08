@@ -200,6 +200,17 @@ async function main() {
       const type = async text => { await page.$eval('#settings-search', (input, text) => { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); }, text); await settle(page); };
       await type('mentions');
       assert.deepEqual(await results(), [['Mentions', 'Agents \u203a Prompts \u203a Mentions']], 'a setting of a category nobody opened, with its path');
+      for (const theme of ['dark', 'light', 'high-contrast-dark', 'high-contrast-light', 'blue-dark', 'blue-light', 'green-dark', 'green-light', 'red-dark', 'red-light']) {
+        const layout = await page.evaluate(theme => {
+          document.documentElement.dataset.theme = theme;
+          const row = document.querySelector('.settings-result'), path = row.querySelector('.settings-result-path');
+          return { row: row.getBoundingClientRect().toJSON(), path: path.getBoundingClientRect().toJSON(),
+            lineHeight: getComputedStyle(path).lineHeight, pathWidth: path.scrollWidth, visibleWidth: path.clientWidth };
+        }, theme);
+        assert.ok(layout.path.bottom <= layout.row.bottom, `${theme}: the personal/server breadcrumb fits its row`);
+        assert.ok(layout.path.height <= parseFloat(layout.lineHeight) + 1, `${theme}: the breadcrumb stays on one line`);
+      }
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
       assert.equal(await page.$('.settings-nav-section'), null, 'the sections give way to the results');
       await type('qqqzzz');
       assert.equal(await page.$eval('#settings-results-empty', el => el.textContent), 'No settings match \u201cqqqzzz\u201d.');

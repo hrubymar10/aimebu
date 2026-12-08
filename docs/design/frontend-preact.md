@@ -232,6 +232,8 @@ questions that really are A/B, and `ACTIVE` is empty while none runs.
   adapter has the interface the shell and the onboarding already used (`tab`, `section`, `open()`, `wanted`, `onReady`,
   `hasUnsavedChanges()`) and renders the page inside `section` through `mountPreactPage` (`pages/mount-page.js`: the error
   boundary, the open token, the callbacks of an unmounted tree ignored).
+- Both Settings searches use the shell's result row: its title may wrap and its row grows with it, while the breadcrumb stays
+  on one line with an ellipsis. A native breadcrumb tooltip appears on hover or focus only when that line is truncated.
 - The same page can be embedded elsewhere: the onboarding's Harnesses step is `new HarnessSettings(null, { embedded: true, host })`.
   Its element ids carry the `onboarding-` prefix (`IdPrefix` context), so they never repeat Settings' own, and the detect panel
   has no Add or Close button there: the step's Continue adds what is ticked (`tickedCount()`, `addTicked()`).

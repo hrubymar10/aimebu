@@ -183,8 +183,47 @@ async function main() {
       await type('');
       await click('#room-info-close');
       await openRoom(home.id); await click('#room-info');
+      await page.$eval('#room-info-search', input => { input.value = 'revi'; input.dispatchEvent(new Event('input', { bubbles: true })); }); await settle();
+      for (const width of [1280, 390]) {
+        await page.setViewport({ width, height: 900 });
+        for (const theme of ['dark', 'light', 'high-contrast-dark', 'high-contrast-light', 'blue-dark', 'blue-light', 'green-dark', 'green-light', 'red-dark', 'red-light']) {
+          const searchLayout = await page.evaluate(theme => {
+            document.documentElement.dataset.theme = theme;
+            return [...document.querySelectorAll('#room-info-results .settings-result')].map(row => {
+              const path = row.querySelector('.settings-result-path');
+              return { row: row.getBoundingClientRect().toJSON(), path: path.getBoundingClientRect().toJSON(),
+                pathWidth: path.scrollWidth, visibleWidth: path.clientWidth, lineHeight: getComputedStyle(path).lineHeight, title: row.title };
+            });
+          }, theme);
+          assert.ok(searchLayout.length >= 2, `${theme}, ${width}: project search has adjacent results for revi`);
+          for (let index = 0; index < searchLayout.length; index += 1) {
+            const result = searchLayout[index];
+            assert.ok(result.path.bottom <= result.row.bottom, `${theme}, ${width}: breadcrumb fits inside its row: ${JSON.stringify(result)}`);
+            assert.ok(result.path.height <= parseFloat(result.lineHeight) + 1, `${theme}, ${width}: breadcrumb stays on one line`);
+            if (index + 1 < searchLayout.length) assert.ok(result.row.bottom <= searchLayout[index + 1].row.top, `${theme}, ${width}: result rows do not overlap`);
+          }
+        }
+      }
+      await page.setViewport({ width: 1280, height: 900 });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+      const resultCount = await page.$$eval('#room-info-results .settings-result', rows => rows.length);
+      for (let index = 0; index < resultCount; index += 1) {
+        await page.hover(`#room-info-results .settings-result:nth-child(${index + 1})`); await settle();
+        const tooltip = await page.$eval(`#room-info-results .settings-result:nth-child(${index + 1})`, row => {
+          const path = row.querySelector('.settings-result-path');
+          return { actual: row.title, expected: path.scrollWidth > path.clientWidth ? path.textContent : '' };
+        });
+        assert.equal(tooltip.actual, tooltip.expected, 'a native breadcrumb tooltip appears only while its text is truncated');
+      }
       await page.$eval('#room-info-search', input => { input.value = 'recoveries'; input.dispatchEvent(new Event('input', { bubbles: true })); }); await settle();
       assert.ok((await page.$$eval('.settings-result-path', rows => rows.map(row => row.textContent))).includes('Project › Recovery & worktrees › Send worker recoveries to the project lead'));
+      await page.hover('#room-info-results .settings-result'); await settle();
+      const longBreadcrumb = await page.$eval('#room-info-results .settings-result', row => {
+        const path = row.querySelector('.settings-result-path');
+        return { clipped: path.scrollWidth > path.clientWidth, title: row.title, path: path.textContent };
+      });
+      assert.ok(longBreadcrumb.clipped, 'the long breadcrumb is truncated');
+      assert.equal(longBreadcrumb.title, longBreadcrumb.path, 'the truncated breadcrumb has a native tooltip');
       await page.$eval('.settings-result', el => el.click()); await settle();
       assert.equal((await state()).hash, `${project_}/recovery`);
       assert.equal(await shown('#worker-recovery-to-lead'), true);

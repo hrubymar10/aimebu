@@ -1230,13 +1230,13 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .settings-search-input { width: 100%; box-sizing: border-box; height: 34px; padding: 0 var(--space-5) 0 32px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: 0.85rem; }
 .settings-search-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .settings-results { display: flex; flex-direction: column; gap: var(--space-1); }
-.settings-result { display: flex; align-items: flex-start; gap: var(--space-5); width: 100%; padding: var(--space-4) var(--space-5); border: 0; border-radius: var(--radius); background: none; color: var(--text-secondary); font: inherit; text-align: left; cursor: pointer; }
+:is(#settings-dialog, #room-info-dialog) button.settings-result { display: flex; flex: 0 0 auto; align-items: flex-start; gap: var(--space-5); box-sizing: border-box; width: 100%; height: auto; padding: var(--space-4) var(--space-5); border: 0; border-radius: var(--radius); background: none; color: var(--text-secondary); font: inherit; text-align: left; cursor: pointer; }
 .settings-result:hover { background: var(--bg-hover); color: var(--text-primary); }
 .settings-result:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .settings-result > .settings-icon { margin-top: var(--space-1); }
-.settings-result-text { display: flex; flex-direction: column; min-width: 0; }
+.settings-result-text { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; }
 .settings-result-name { font-size: 0.85rem; color: var(--text-primary); overflow-wrap: anywhere; }
-.settings-result-path { font-size: 0.72rem; color: var(--text-muted); overflow-wrap: anywhere; }
+.settings-result-path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.72rem; color: var(--text-muted); }
 .settings-results-empty { margin: var(--space-4) var(--space-3); font-size: 0.82rem; color: var(--text-muted); }
 :root:root[data-theme^="high-contrast"] :is(.settings-search-input, .settings-result:hover) { border-color: var(--text-primary); outline: 1px solid var(--accent); }
 @media (max-width: 700px), (pointer: coarse) { .settings-search-input { height: 40px; } .settings-result { min-height: 48px; } }
