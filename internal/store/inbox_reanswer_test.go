@@ -22,6 +22,55 @@ func structuredCard(t *testing.T, s *Store, f executionFixture) (Message, string
 	return Message{ID: messageID}, id, rev
 }
 
+func TestThreadReplyLeavesStructuredCardAnswerable(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, answer string
+	}{
+		{"proposed answers", `"proposed_answers":["A","B"]`, "B"},
+		{"open questions", `"open_questions":[{"question":"Route?","options":["North","South"]}]`, "Q1) a) North"},
+		{"plain attention", `"needs_attention":true`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := answerFixture(t, false)
+			ctx := context.Background()
+			raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"Choose",%s}]}`, f.room.ID, tc.fields)
+			if receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, raw); err != nil || receipt.Result != "committed" {
+				t.Fatalf("card receipt=%+v err=%v", receipt, err)
+			}
+			items, err := s.InboxForUser(ctx, "usr_answers")
+			if err != nil || len(items) != 1 {
+				t.Fatalf("open card=%+v err=%v", items, err)
+			}
+			item := items[0]
+			if _, err := s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "user", AuthorID: "usr_answers", Body: "Can you clarify?", ReplyTo: item.MessageID}); err != nil {
+				t.Fatal(err)
+			}
+			want := "open"
+			if tc.answer == "" {
+				want = "superseded"
+			}
+			if state, _, _ := inboxState(t, s, item.ID); state != want {
+				t.Fatalf("after ordinary thread reply state=%q, want %q", state, want)
+			}
+			if err := s.SettleOrphanedInbox(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if state, _, _ := inboxState(t, s, item.ID); state != want {
+				t.Fatalf("after inbox sweep state=%q, want %q", state, want)
+			}
+			if tc.answer == "" {
+				return
+			}
+			if _, _, err := s.AnswerInbox(ctx, item.ID, "usr_answers", "picked", tc.answer, int(item.Rev)); err != nil {
+				t.Fatalf("answer through controls: %v", err)
+			}
+			if state, _, _ := inboxState(t, s, item.ID); state != "resolved" {
+				t.Fatalf("after control answer state=%q, want resolved", state)
+			}
+		})
+	}
+}
+
 // A card with structured choices keeps them until answered however it left the Inbox: a dismissed (withdrawn) one is still listed for the chat and an
 // answer resolves it, as for a superseded one. The Inbox itself (the open items) does not list it.
 func TestWithdrawnStructuredCardStaysAnswerable(t *testing.T) {

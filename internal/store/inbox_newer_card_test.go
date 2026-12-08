@@ -98,8 +98,7 @@ func TestNewerCardFromTheSameAgentSupersedesItsOlderCard(t *testing.T) {
 	}
 }
 
-// A card with structured answers waits for its answer: a person's plain message in the room (the room rule, which settles a lone plain
-// attention card) or a reply in another thread leaves it open; a reply in its own thread settles it.
+// A card with structured answers waits for its answer through its controls, even after a person's room message or thread reply.
 func TestStructuredCardIsNotSettledByAnUnrelatedReply(t *testing.T) {
 	s, f := answerFixture(t, false)
 	ctx := context.Background()
@@ -124,16 +123,19 @@ func TestStructuredCardIsNotSettledByAnUnrelatedReply(t *testing.T) {
 	if _, err := s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "user", AuthorID: "usr_answers", Body: "a", ReplyTo: item.MessageID}); err != nil {
 		t.Fatal(err)
 	}
-	if state, _, by := inboxState(t, s, item.ID); state != "superseded" || by != "usr_answers" {
+	if state, _, by := inboxState(t, s, item.ID); state != "open" || by != "" {
 		t.Fatalf("a reply in its thread: state=%q by=%q", state, by)
 	}
-	if reason := supersededReason(t, s, item.ID); reason != "answered in thread" {
-		t.Fatalf("reason=%q", reason)
+	if err := s.SettleOrphanedInbox(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _ := inboxState(t, s, item.ID); state != "open" {
+		t.Fatalf("sweep settled the structured card: state=%q", state)
 	}
 }
 
-// A person's reply anywhere in the card's thread settles it, also when it replies to a later message of that thread rather than the card.
-func TestReplyAnywhereInTheCardsThreadSettlesIt(t *testing.T) {
+// A person's deeper thread reply does not answer a structured card either.
+func TestReplyAnywhereInTheCardsThreadLeavesStructuredCardOpen(t *testing.T) {
 	s, f := answerFixture(t, false)
 	ctx := context.Background()
 	item := attentionQuestion(t, s, f)
@@ -143,13 +145,13 @@ func TestReplyAnywhereInTheCardsThreadSettlesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The asking agent's own reply settles it already (it answers its card); reopen it to test the person's reply deeper in the thread.
-	if _, err := s.db.Exec(`UPDATE inbox_item SET state='open' WHERE id=?`, item.ID); err != nil {
+	if _, err := s.db.Exec(`UPDATE inbox_item SET state='open',resolved_by=NULL WHERE id=?`, item.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "user", AuthorID: "usr_answers", Body: "ok", ReplyTo: follow.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if state, _, by := inboxState(t, s, item.ID); state != "superseded" || by != "usr_answers" {
+	if state, _, by := inboxState(t, s, item.ID); state != "open" || by != "" {
 		t.Fatalf("state=%q by=%q", state, by)
 	}
 }

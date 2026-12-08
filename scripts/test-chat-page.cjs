@@ -1082,6 +1082,48 @@ async function main() {
     await other.close();
   }
 
+  // An explicit ask's options live in message.ask. A clarifying thread reply leaves them available; an Inbox pick keeps them visible on the answered card and on a fresh page.
+  {
+    const page = await mount();
+    const seed = () => {
+      const message = window.__data.rooms.rm_a.messages[118];
+      Object.assign(message, { author_kind: 'agent', author_id: 'agt_zed', body: 'Which one?', ask: { kind: 'question', text: 'Which?', options: ['alpha', 'beta'] } });
+    };
+    await page.evaluate(seed);
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => {
+      window.__chat.agents = new Map([['agt_zed', { slug: 'zed' }]]);
+      window.__picked = [];
+      window.__chat.setInbox({ answer: async (item, value) => { window.__picked.push([item.id, value]); return true; } });
+      window.__chat.updateAnswerControls([{ id: 'inb_explicit', rev: 0, kind: 'question', message_id: 'rm_a_m119', options: ['alpha', 'beta'], can_decide: true }]);
+    });
+    await page.waitForSelector('#messages [data-message-id=rm_a_m119] .proposed-answer-btn');
+    await typeDraft(page, 'Can you clarify?');
+    await page.evaluate(() => window.__chat.setReply(window.__chat.messages.get('rm_a_m119')));
+    await submit(page); await page.evaluate(() => window.__sending); await settle(page);
+    assert.deepEqual(await page.$eval('#messages [data-message-id=rm_a_m119]', row => [...row.querySelectorAll('.proposed-answer-btn')].map(button => [button.textContent, button.disabled])), [['alpha', false], ['beta', false]]);
+    await page.$$eval('#messages [data-message-id=rm_a_m119] .proposed-answer-btn', buttons => buttons[1].click());
+    await page.waitForFunction(() => window.__picked.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.__picked), [['inb_explicit', '@zed beta']]);
+    await page.evaluate(() => {
+      const message = window.__data.rooms.rm_a.messages[118];
+      Object.assign(message, { answer_state: 'resolved', answer_body: '@zed beta', answer_author_name: 'me', answer_message_no: 4242 });
+      window.__chat.updateAnswerControls([]);
+    });
+    await page.waitForSelector('#messages [data-message-id=rm_a_m119] .answer-choice-row');
+    const choices = page => page.$eval('#messages [data-message-id=rm_a_m119] .answer-choice-row', row => [...row.querySelectorAll('.answer-choice-pill')].map(button => [button.textContent.trim(), button.disabled, button.classList.contains('chosen')]));
+    assert.deepEqual(await choices(page), [['alpha', true, false], ['beta', true, true]]);
+    assert.equal(await page.$eval('#messages [data-message-id=rm_a_m119] .answer-choice-reply', link => link.getAttribute('href')), '#4242');
+    await page.close();
+    const reloaded = await mount();
+    await reloaded.evaluate(() => {
+      Object.assign(window.__data.rooms.rm_a.messages[118], { author_kind: 'agent', author_id: 'agt_zed', body: 'Which one?', ask: { kind: 'question', text: 'Which?', options: ['alpha', 'beta'] }, answer_state: 'resolved', answer_body: '@zed beta', answer_author_name: 'me', answer_message_no: 4242 });
+    });
+    await openRoom(reloaded, 'rm_a'); await opened(reloaded); await settle(reloaded);
+    assert.deepEqual(await choices(reloaded), [['alpha', true, false], ['beta', true, true]]);
+    await reloaded.close();
+  }
+
   // Answered styles render in the room for both card kinds. Open cards remain interactive for every style.
   {
     const page = await mount();
@@ -1163,13 +1205,13 @@ async function main() {
     const page = await mount();
     await page.evaluate(() => {
       const messages = window.__data.rooms.rm_a.messages;
-      messages[119] = { ...messages[119], author_kind: 'agent', author_id: 'agt_zed', body: 'Which one?', ask_json: '{"kind":"question","text":"Which?","options":["A","B"]}', answer_state: 'withdrawn', answer_withdraw_reason: 'answered by a peer in #42' };
+      messages[119] = { ...messages[119], author_kind: 'agent', author_id: 'agt_zed', body: 'Which one?', ask: { kind: 'question', text: 'Which?', options: ['A', 'B'] }, answer_state: 'withdrawn', answer_withdraw_reason: 'answered by a peer in #42' };
     });
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
     assert.deepEqual(await page.evaluate(() => {
       const row = document.querySelector('#messages [data-message-id=rm_a_m120]');
       return [row.querySelectorAll('.answer-controls button').length, row.querySelector('.answer-history-status')?.textContent];
-    }), [0, 'No longer pending: answered by a peer in #42']);
+    }), [2, 'No longer pending: answered by a peer in #42']);
     await page.close();
   }
 

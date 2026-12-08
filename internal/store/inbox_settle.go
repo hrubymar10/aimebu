@@ -66,7 +66,7 @@ func (s *Store) SettleOrphanedInbox(ctx context.Context) error {
 		answered, err := tx.settleCandidates(`SELECT i.id,'answered in thread' FROM inbox_item i JOIN message ask ON ask.id=i.message_id
 			WHERE i.state='open' AND i.kind IN ('question','approval') AND i.requester_kind='agent' AND ask.ask_json IS NULL
 			AND EXISTS(SELECT 1 FROM message m WHERE m.room_id=i.room_id AND m.seq>ask.seq AND (
-				m.author_kind='user' AND (m.reply_to=ask.id OR m.thread_root=COALESCE(NULLIF(ask.thread_root,''),ask.id))
+				m.author_kind='user' AND NOT `+structuredAnswersSQL+` AND (m.reply_to=ask.id OR m.thread_root=COALESCE(NULLIF(ask.thread_root,''),ask.id))
 				OR m.author_kind='agent' AND m.author_id=i.requester_id AND m.reply_to=ask.id))
 			ORDER BY i.id LIMIT ?`, settleItemLimit)
 		if err != nil {

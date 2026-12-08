@@ -81,6 +81,7 @@ assert.equal(api.answersThroughInbox({ kind: 'question', proposed_answers: ['alp
 assert.equal(api.answersThroughInbox({ kind: 'question', proposed_answers: ['alpha'], free_text: true }, '@zed', '@zed edited', true), true, 'an edited control draft still answers');
 
 assert.deepEqual([[{ kind: 'question' }, null, false], [null, { proposed_answers: ['a'] }, true], [null, { open_questions: [{ question: 'q' }] }, false], [null, { proposed_answers: [] }, true], [null, null, false], [{ kind: 'note' }, {}, true]].map(([item, message, answered]) => api.answerArea(item, message, answered)), ['controls', 'history', 'history', 'done', 'none', 'done']);
+assert.equal(api.answerArea(null, { ask: { kind: 'question', options: ['A', 'B'] }, answer_state: 'resolved' }, true), 'history');
 
 const m = (seq, body, extra = {}) => ({ seq, body, author_kind: 'user', author_id: 'me', ...extra });
 assert.deepEqual(plain(api.recallCandidates([m(5, 'c'), m(1, 'a'), m(2, 'a'), m(3, 'b'), m(4, 'x', { author_id: 'other' }), m(6, 'r', { thread_root: 'root' }), m(7, 'sys', { author_kind: 'agent' }), m(8, 'a')], 'me')), ['a', 'b', 'c', 'r', 'a']);

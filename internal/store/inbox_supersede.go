@@ -60,7 +60,7 @@ func (tx *Tx) supersedeAsks(message Message) error {
 		AND i.requester_kind='agent' AND ask.seq<:seq
 		AND (ask.ask_json IS NOT NULL AND :author_kind='agent' AND i.requester_id=:author_id
 			OR ask.ask_json IS NULL AND (
-				:author_kind='user' AND (`+inThreadSQL+` OR :reply_to='' AND NOT `+structuredAnswersSQL+` AND `+onlyOpenAttentionSQL+`)
+				:author_kind='user' AND NOT `+structuredAnswersSQL+` AND (`+inThreadSQL+` OR :reply_to='' AND `+onlyOpenAttentionSQL+`)
 				OR :author_kind='agent' AND i.requester_id=:author_id AND (:new_card=1 OR :reply_to<>'' AND :reply_to=ask.id)))
 		ORDER BY i.id`,
 		sql.Named("reply_to", message.ReplyTo), sql.Named("thread_root", message.ThreadRoot),

@@ -1205,9 +1205,11 @@ Inbox, usage, events, settings
   same room; system messages, other agents' messages and messages in other
   rooms do not supersede it. Any open question or approval attention card (a
   card without an ask object) also becomes `superseded` when the same agent
-  raises a newer card in the same room, or when a person replies anywhere in
-  that card's thread; a card with proposed answers or open questions is not
-  settled by a person's unrelated message. Supersession and
+  raises a newer card in the same room or when that agent replies to the card.
+  A person's reply in the card's thread supersedes it only if the card offers
+  no proposed answers or open questions. A card with proposed answers or open
+  questions remains answerable until a person answers it through its controls
+  or the Inbox answer route. Supersession and
   the new message commit in one transaction. A superseded item only leaves the
   Inbox listing and the unseen count: it is not closed, its chat answer
   controls stay active, and an inbox answer still resolves it
