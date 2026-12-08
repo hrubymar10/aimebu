@@ -773,10 +773,19 @@ An exited turn with an uncertain outcome starts a diagnostic only when its
 admitted capability snapshot verifies read-only mode. The diagnostic report
 stays private to the recovery item. A lost turn goes straight to recovery routing
 because its previous process may still be running. If the harness never
-launched, the supervisor reports a definite start failure. Recovery shows the
-start error and offers Retry or Abandon without a diagnostic or a warning that
-work may have run. A missing tools access error tells the owner to start the
-agent again before retrying.
+launched, the supervisor reports a definite start failure — but not at once
+when the launcher failed with a transient state of the machine: a start whose
+error says the Docker daemon is down, or whose launcher printed `Docker is not
+running` or `Harness is not started`, is started again with a back-off (2 s
+doubling up to 30 s) for up to a minute from the first such failure, since a
+person brings the container back in a few minutes and no restart policy brings
+it up on its own. Only a start before the harness launched is retried; a turn
+that started is never started again. A stop of the agent, or of the supervisor,
+ends the wait at once, and the turn is reported as the stop's cancel. After the
+window the last error is reported as the definite start failure, and recovery
+shows it and offers Retry or Abandon without a diagnostic or a warning that
+work may have run, as before. A missing tools access error tells the owner to
+start the agent again before retrying.
 A turn the agent's own deliberate stop ends is not a failure: when a person,
 the lead or the dispatcher stops the agent (or closes its room, which stops its
 agents) and the stop kills the running turn (the supervisor reports the exit as
@@ -1358,8 +1367,9 @@ processes are never on one session.
   60 seconds from the first such failure. The start that finds a container runs the turn as usual; when
   the minute is over the last failure is reported as it always was. A stop of the agent during the wait
   wins (the turn ends as the stop's cancel, exit 130), and a turn the server asked to be interrupted is
-  not started again. Any other launcher failure (`Docker is not running`, `Harness is not started`, a
-  folder that is not mounted) fails at once, as before.
+  not started again. Any other end of a turn that started (`Docker is not running`, `Harness is not started`, a
+  folder that is not mounted) fails at once, as before; a start that fails with one of the transient states before
+  the harness launched is retried instead, under the start-failure paragraph above.
 - An idle process is ended gracefully first (its input is closed and it gets a few seconds to go;
   with a Docker launcher that lets the wrapper clean its session up properly, which is also the
   roughly one second the wrapper's cleanup costs a one-process turn), and killed if it does not;

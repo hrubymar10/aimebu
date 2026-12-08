@@ -1,0 +1,120 @@
+package supervisor
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log"
+	"regexp"
+	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+)
+
+// A harness launcher that fails a turn's start with a transient state — the host's Docker daemon is not running
+// (markDockerDownStart classifies it), or the launcher's own message says its harness container is not started —
+// describes the machine, not the turn: a person brings the container back (it stays down until it is rebuilt, and
+// no restart policy brings it up on its own), which takes a few minutes. Such a start is therefore retried with a
+// back-off for a bounded window before the failure counts, and only while nothing has launched: a start that
+// succeeded and whose process then ended this way is a turn that started, and it is never started again
+// (container_retry.go).
+var (
+	// startRetryLimit is how long a start waits, from its first transient failure, before the failure counts.
+	startRetryLimit = time.Minute
+	// startRetryEvery is the pause before the first new start; it doubles up to startRetryMax, which keeps about
+	// five tries inside the window.
+	startRetryEvery = 2 * time.Second
+	// startRetryMax caps the doubling of the back-off.
+	startRetryMax = 30 * time.Second
+	// startRetryTick is how often a wait asks whether the agent was stopped, so a stop ends the wait at once
+	// whatever is left of the pause.
+	startRetryTick = 250 * time.Millisecond
+)
+
+// startRetryText matches what a launcher prints while its transient environment is not ready yet. Matching here,
+// at the detection, is what makes the retry; a report call must never match message text.
+var startRetryText = regexp.MustCompile(`(?i)(docker is not running|harness is not started)`)
+
+// startFailureTransient says a failed start's error is one of the transient launcher states: the Docker daemon
+// down (the error markDockerDownStart wraps, which exists only for a containerized delivery), or the launcher's
+// own transient message in the error's text.
+func startFailureTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, adapter.ErrDockerUnavailable) {
+		return true
+	}
+	return startRetryText.MatchString(err.Error())
+}
+
+// startTurnRetried starts a turn for a delivery, and retries a start whose launcher failed with a transient state
+// (startFailureTransient) until startRetryLimit has passed since the first such failure; the last error is the one
+// the definite start failure reports. The turn's admission slot (handleDeliver) stays held the whole time: the
+// agent is busy starting, and reportStartFailure frees the slot the way it always has (client.go, the delete
+// guarded by the turn id) once the last failure is journaled. A stop of the agent, or of the supervisor, ends the
+// wait at once with errStoppedWhileWaiting, which reports the stop's cancel (reportStoppedBeforeStart); a
+// connection that ended during the wait returns the last start error, which settles the turn the way any failed
+// start is settled.
+func (c *Client) startTurnRetried(ctx context.Context, delivery protocol.Delivery, spec adapter.TurnSpec, sink io.Writer, cred credentials) (adapter.Turn, error) {
+	turn, err := c.startTurn(ctx, spec, sink, cred)
+	if err == nil || errors.Is(err, errStoppedWhileWaiting) || !startFailureTransient(c.markDockerDownStart(delivery, err)) {
+		return turn, err
+	}
+	until := time.Now().Add(startRetryLimit)
+	log.Printf("agent %s turn %s: the harness start failed with a transient state (%s); the start is retried for up to %v",
+		delivery.AgentID, delivery.TurnID, adapter.SanitizeStderr(err.Error()), startRetryLimit)
+	pause := startRetryEvery
+	for {
+		if !time.Now().Before(until) {
+			return nil, err
+		}
+		stopped, gone := c.startRetryWait(ctx, delivery.AgentID, pause)
+		if stopped {
+			return nil, errStoppedWhileWaiting
+		}
+		if gone {
+			return nil, err
+		}
+		if c.pendingTurnInterrupt(delivery.AgentID, delivery.TurnID) != nil {
+			return nil, err // asked to be cut while it waited: nothing is started for it, and the failure stands
+		}
+		turn, err = c.startTurn(ctx, spec, sink, cred)
+		if err == nil || errors.Is(err, errStoppedWhileWaiting) {
+			return turn, err
+		}
+		err = c.markDockerDownStart(delivery, err)
+		if !startFailureTransient(err) {
+			return nil, err // the retry found a different, definite failure: it counts at once
+		}
+		if pause *= 2; pause > startRetryMax {
+			pause = startRetryMax
+		}
+	}
+}
+
+// startRetryWait waits out the pause before the next start of a retried start. stopped says the agent was stopped,
+// or the supervisor is stopping, while it waited — the wait ends at once, whatever was left of the pause; gone says
+// the delivery's connection ended during it, which ends the wait with the failure it already has.
+func (c *Client) startRetryWait(ctx context.Context, agentID string, wait time.Duration) (stopped, gone bool) {
+	if c.stoppedWhileWaiting(agentID) {
+		return true, false
+	}
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(startRetryTick)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false, true
+		case <-deadline.C:
+			return false, false
+		case <-tick.C:
+			if c.stoppedWhileWaiting(agentID) {
+				return true, false
+			}
+		}
+	}
+}

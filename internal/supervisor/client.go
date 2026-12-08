@@ -1477,7 +1477,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		closeConversation(err)
 		return c.reportStartFailure(ctx, conn, delivery, err)
 	}
-	turn, err := c.startTurn(ctx, spec, sinkWriter, cred)
+	turn, err := c.startTurnRetried(ctx, delivery, spec, sinkWriter, cred)
 	if err != nil {
 		if sink != nil {
 			_ = sink.Close()
@@ -1569,7 +1569,9 @@ func (c *Client) reportStartFailure(ctx context.Context, conn *websocket.Conn, d
 // SanitizeStderr carries), where it used to be only the original failure. Anything the check cannot say (the
 // daemon answered, it could not be asked) leaves the error as it is, and the failure is reported as before.
 func (c *Client) markDockerDownStart(delivery protocol.Delivery, startErr error) error {
-	if startErr == nil || !c.deliveryContainerized(delivery) {
+	// Already classified (the start's retry classified it while it was deciding whether to try again, start_retry.go):
+	// wrapping again would only repeat the reason, and the probe below would ask the daemon a second time for nothing.
+	if startErr == nil || errors.Is(startErr, adapter.ErrDockerUnavailable) || !c.deliveryContainerized(delivery) {
 		return startErr
 	}
 	down, err := dockerDaemonDownWithin(dockerDaemonProbeLimit)
