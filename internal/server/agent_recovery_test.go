@@ -125,6 +125,64 @@ func TestInboxDecisionAcceptsRestart(t *testing.T) {
 	}
 }
 
+// After the sweep hands an open recovery to the people's Inbox, any active manager of the project that still calls resolve_recovery reads
+// where the item went and when (409 handed_to_people), whether or not it was the manager the item was assigned to; an open item still within
+// its deadline names the manager it waits for (403), and "project lead required" stays for callers without the role.
+func TestAgentRecoveryToolTellsAManagerWhereAHumanRoutedItemStands(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	assigned, assignedKey := f.createToolAgentNamed(t, "role_leader_default", "sweptassignee")
+	_, otherKey := f.createToolAgentNamed(t, "role_leader_default", "sweptother")
+	worker, workerKey := f.createToolAgentNamed(t, "role_worker_default", "sweptworker")
+	handedID, dueID := "inb_recovery_handed", "inb_recovery_due"
+	handedAt := "2026-01-02T03:04:05.000000000Z"
+	err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		// The sweep cleared lead_due_at and recorded the lead_escalation handoff; recovery_lead_id stays on the item.
+		if _, err := tx.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,recovery_lead_id,created_at) VALUES (?,?,?,?,'agent',?,'recovery',?,?)`,
+			handedID, f.project.ID, f.room.ID, worker.ID, worker.ID, assigned.ID, "2026-01-01T00:00:00.000000000Z"); err != nil {
+			return err
+		}
+		if _, err := tx.AppendEvent(store.Event{ProjectID: f.project.ID, RoomID: f.room.ID, AgentID: worker.ID, Kind: "inbox_item_created",
+			PayloadJSON: `{"inbox_item_id":"` + handedID + `","kind":"recovery","reason":"lead_escalation"}`}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE event SET created_at=? WHERE kind='inbox_item_created' AND json_extract(payload_json,'$.inbox_item_id')=? AND json_extract(payload_json,'$.reason')='lead_escalation'`, handedAt, handedID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO inbox_item(id,project_id,room_id,agent_id,requester_kind,requester_id,kind,lead_due_at,recovery_lead_id,created_at) VALUES (?,?,?,?,'agent',?,'recovery','2099-01-01T00:00:00.000000000Z',?,?)`,
+			dueID, f.project.ID, f.room.ID, worker.ID, worker.ID, assigned.ID, "2026-01-01T00:00:00.000000000Z")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{assignedKey, otherKey} {
+		resp := f.toolPost(t, "/api/agent/recoveries/"+handedID+"/decision", key, "handed-"+key, map[string]string{"choice": "retry"})
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 409 || !strings.Contains(string(body), `"handed_to_people"`) ||
+			!strings.Contains(string(body), handedAt) {
+			t.Fatalf("manager on a handed item: status=%d body=%s", resp.StatusCode, body)
+		}
+	}
+	resp := f.toolPost(t, "/api/agent/recoveries/"+dueID+"/decision", otherKey, "due-other", map[string]string{"choice": "retry"})
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 403 || !strings.Contains(string(body), "the recovery is assigned to "+assigned.ID) {
+		t.Fatalf("another manager within the deadline: status=%d body=%s", resp.StatusCode, body)
+	}
+	resp = f.toolPost(t, "/api/agent/recoveries/"+dueID+"/decision", assignedKey, "due-assigned", map[string]string{"choice": "abandon"})
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Fatalf("the assigned manager still decides it: status=%d", resp.StatusCode)
+	}
+	resp = f.toolPost(t, "/api/agent/recoveries/"+handedID+"/decision", workerKey, "handed-worker", map[string]string{"choice": "retry"})
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("an agent without the role: status=%d", resp.StatusCode)
+	}
+}
+
 // A lead deciding a recovery someone resolved while the item was with people reads the resolution, not a bare "project lead required".
 func TestAgentRecoveryToolOnAResolvedItemSaysWhoResolvedIt(t *testing.T) {
 	f := newFixture(t)

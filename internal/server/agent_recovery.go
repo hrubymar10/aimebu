@@ -79,7 +79,19 @@ func (s *Server) agentToolResolveRecovery(w http.ResponseWriter, r *http.Request
 	}
 	decision, reused, err := s.Store.DecideRecoveryAsAgent(r.Context(), itemID, caller.ID, key, req.Choice, req.Note, rev)
 	if err != nil {
+		var handed *store.HandedToPeopleError
+		var assigned *store.AssignedToManagerError
 		switch {
+		case errors.As(err, &handed):
+			// The sweep handed the open item to the people's Inbox: a manager that still tries to decide it reads where it went, not a bare
+			// refusal that sends it hunting for a permission it does not lack.
+			message := "the recovery was handed to the people's Inbox; a person decides it there"
+			if handed.At != "" {
+				message = "the recovery was handed to the people's Inbox at " + handed.At + "; a person decides it there"
+			}
+			apiError(w, 409, "handed_to_people", message)
+		case errors.As(err, &assigned):
+			apiError(w, 403, "forbidden", "the recovery is assigned to "+assigned.ManagerID)
 		case errors.Is(err, store.ErrForbidden):
 			apiError(w, 403, "forbidden", "project lead required")
 		case errors.Is(err, store.ErrConflict):

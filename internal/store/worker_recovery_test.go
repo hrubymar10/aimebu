@@ -223,6 +223,85 @@ func TestWorkerRecoveryWithLeadOutsideRoomAndNoHomeRoomGoesToHuman(t *testing.T)
 	}
 }
 
+// After the sweep hands an open recovery to the people, any active manager of the project — the one it was assigned to or not — that calls
+// the decision reads where the item went and when, instead of a bare "project lead required" that sends it hunting for a permission it does
+// not lack. A caller without the role still gets the plain refusal.
+func TestSweptRecoveryTellsAManagerItWentToThePeople(t *testing.T) {
+	s, f, owner, lead := workerRecoveryFixture(t)
+	other, err := s.CreateAgent(context.Background(), Agent{Slug: "othermanager", ProjectID: f.project.ID, RoleID: "role_leader_default", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: f.agent.MachineID, CheckoutID: f.agent.CheckoutID, KeyHash: "other-manager-key", CreatedBy: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerRole, err := s.CreateAgent(context.Background(), Agent{Slug: "plainworker", ProjectID: f.project.ID, RoleID: "role_test", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: f.agent.MachineID, CheckoutID: f.agent.CheckoutID, KeyHash: "plain-worker-key", CreatedBy: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 137, false, false); err != nil {
+		t.Fatal(err)
+	}
+	recoveries, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID)
+	if err != nil || len(recoveries) != 1 {
+		t.Fatalf("lead items=%+v err=%v", recoveries, err)
+	}
+	item := recoveries[0]
+	// The deadline passes and the sweep hands the item to the people's Inbox.
+	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at='2026-01-01T00:00:00.000000000Z' WHERE id=?`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepWorkerRecoveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var handedAt string
+	if err := s.db.QueryRow(`SELECT e.created_at FROM event e WHERE e.kind='inbox_item_created' AND json_extract(e.payload_json,'$.inbox_item_id')=? AND json_extract(e.payload_json,'$.reason')='lead_escalation' ORDER BY e.seq DESC LIMIT 1`, item.ID).Scan(&handedAt); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := s.RecoveryItemRevision(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, manager := range []string{lead.ID, other.ID} {
+		_, _, err := s.DecideRecoveryAsAgent(ctx, item.ID, manager, "manager-"+manager, "retry", "", rev)
+		var handed *HandedToPeopleError
+		if !errors.As(err, &handed) {
+			t.Fatalf("manager %s on an item held by people: %v", manager, err)
+		}
+		if handed.At != handedAt {
+			t.Fatalf("manager %s: handoff time %q, want the lead_escalation event's %q", manager, handed.At, handedAt)
+		}
+	}
+	if _, _, err := s.DecideRecoveryAsAgent(ctx, item.ID, workerRole.ID, "worker-no-role", "retry", "", rev); err != ErrForbidden {
+		t.Fatalf("an agent without the role on an item held by people: %v", err)
+	}
+}
+
+// An open item still within its lead deadline waits for the manager it is assigned to: another manager's refusal names that manager, so the
+// caller knows whom to ask, instead of a bare "project lead required".
+func TestRecoveryWithinItsDeadlineNamesTheManagerItIsAssignedTo(t *testing.T) {
+	s, f, owner, lead := workerRecoveryFixture(t)
+	other, err := s.CreateAgent(context.Background(), Agent{Slug: "deadlinemanager", ProjectID: f.project.ID, RoleID: "role_leader_default", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: f.agent.MachineID, CheckoutID: f.agent.CheckoutID, KeyHash: "deadline-manager-key", CreatedBy: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 137, false, false); err != nil {
+		t.Fatal(err)
+	}
+	recoveries, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID)
+	if err != nil || len(recoveries) != 1 {
+		t.Fatalf("lead items=%+v err=%v", recoveries, err)
+	}
+	item := recoveries[0]
+	_, _, err = s.DecideRecoveryAsAgent(ctx, item.ID, other.ID, "other-within-deadline", "retry", "", item.Rev)
+	var assigned *AssignedToManagerError
+	if !errors.As(err, &assigned) || assigned.ManagerID != lead.ID {
+		t.Fatalf("another manager within the deadline: %v", err)
+	}
+	if _, _, err := s.DecideRecoveryAsAgent(ctx, item.ID, lead.ID, "assigned-within-deadline", "resume", "", item.Rev); err != nil {
+		t.Fatalf("the assigned manager still decides it: %v", err)
+	}
+}
+
 // A lead retrying a decision on an item the sweep gave to people and someone then resolved reads who resolved it and how, not a bare
 // refusal that sounds like it lacks the lead role.
 func TestLateLeadDecisionOnAResolvedRecoverySaysWhoResolvedIt(t *testing.T) {
@@ -236,11 +315,12 @@ func TestLateLeadDecisionOnAResolvedRecoverySaysWhoResolvedIt(t *testing.T) {
 		t.Fatalf("lead items=%+v err=%v", recoveries, err)
 	}
 	item := recoveries[0]
-	// The sweep hands the item to people: while it is open, the lead's decision is still refused.
+	// The sweep hands the item to people: while it is open, the lead's decision says where the item went.
 	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at=NULL WHERE id=?`, item.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.DecideRecoveryAsAgent(ctx, item.ID, lead.ID, "lead-late", "retry", "", item.Rev); err != ErrForbidden {
+	var handed *HandedToPeopleError
+	if _, _, err := s.DecideRecoveryAsAgent(ctx, item.ID, lead.ID, "lead-late", "retry", "", item.Rev); !errors.As(err, &handed) {
 		t.Fatalf("an open item held by people: %v", err)
 	}
 	if _, _, err := s.DecideRecovery(ctx, item.ID, owner, "person-retry", "retry", int(item.Rev)); err != nil {

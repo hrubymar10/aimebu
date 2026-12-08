@@ -55,6 +55,26 @@ func (e *AlreadySettledError) Unwrap() error {
 	return ErrAlreadyResolved
 }
 
+// HandedToPeopleError says an open recovery no longer waits for a manager: the sweep handed it to the people's Inbox at At, and a person
+// decides it there. Every active manager of the project gets it, because the item and its handoff are the project's own information.
+type HandedToPeopleError struct {
+	At string // when the handoff happened, from the lead_escalation inbox_item_created event
+}
+
+func (e *HandedToPeopleError) Error() string {
+	return "handed to people at " + e.At
+}
+
+// AssignedToManagerError says an open recovery still within its lead deadline waits for the manager it is assigned to, so a different
+// manager knows whom to ask instead of reading a bare refusal that sounds like it lacks the role.
+type AssignedToManagerError struct {
+	ManagerID string // the agent the item waits for
+}
+
+func (e *AssignedToManagerError) Error() string {
+	return "recovery is assigned to " + e.ManagerID
+}
+
 func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, actorID, key, choice, note string, rev int) (RecoveryDecision, bool, error) {
 	digestInput := itemID + "\x00" + choice + "\x00" + strconv.Itoa(rev)
 	if actorKind == "agent" {
@@ -95,15 +115,35 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 				return "", ErrForbidden
 			}
 			// Only the lead the item was assigned to learns how it ended (a late retry after the sweep handed it to people); any other lead
-			// gets the refusal it always got, so settled items leak no resolver or choice across leads.
-			if kind != "recovery" && kind != "delivery_failed" || !leadID.Valid || leadID.String != actorID {
+			// gets the refusal it always got, so settled items leak no resolver or choice across leads. The handoff itself is the project's
+			// own information: on an open item, every active manager reads where it stands, assigned or not.
+			if kind != "recovery" && kind != "delivery_failed" {
 				return "", ErrForbidden
+			}
+			if !leadID.Valid || leadID.String != actorID {
+				if state != "open" {
+					return "", ErrForbidden
+				}
+				if !leadDue.Valid {
+					// The sweep handed the open item to the people's Inbox; a manager reads where it went instead of hunting for a
+					// permission it does not lack.
+					at, err := tx.handoffTime(itemID)
+					if err != nil {
+						return "", err
+					}
+					return "", &HandedToPeopleError{At: at}
+				}
+				return "", &AssignedToManagerError{ManagerID: leadID.String}
 			}
 			if state == "resolved" || state == "withdrawn" {
 				return "", tx.settledRecoveryError(itemID, agentID, state)
 			}
 			if !leadDue.Valid {
-				return "", ErrForbidden
+				at, err := tx.handoffTime(itemID)
+				if err != nil {
+					return "", err
+				}
+				return "", &HandedToPeopleError{At: at}
 			}
 		} else if !role.Valid || role.String != "owner" && role.String != "operator" || leadDue.Valid {
 			return "", ErrForbidden
@@ -358,6 +398,17 @@ func (tx *Tx) decideQuiescenceWait(originID, projectID, roomID, agentID, actorID
 
 // ErrChoiceNotOffered is a recovery decision that is not among the options the item was stored with.
 var ErrChoiceNotOffered = errors.New("choice_not_offered")
+
+// handoffTime reads when the sweep handed a recovery to the people's Inbox, from its lead_escalation inbox_item_created event. An item with
+// no recorded handoff (nothing should clear lead_due_at without one) still reports the refusal, with an empty time.
+func (tx *Tx) handoffTime(itemID string) (string, error) {
+	var at string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT created_at FROM event WHERE kind='inbox_item_created' AND json_extract(payload_json,'$.inbox_item_id')=? AND json_extract(payload_json,'$.reason')='lead_escalation' ORDER BY seq DESC LIMIT 1`, itemID).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return at, err
+}
 
 // settledRecoveryError reads who settled an item and how, for the error a late lead decision gets (see AlreadySettledError). An item with no
 // recorded resolver (nothing should settle one without) still says it is over.
