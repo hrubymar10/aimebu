@@ -331,6 +331,26 @@ Projects, rooms, people
   chain reaches reviewer with 409 `reviewer_agents_disabled`; running
   reviewers continue. Leader and dispatcher delivery text and flow-change
   notices omit reviewer staffing instructions.
+  An agent's spawn (`POST /api/agent/agents`, the `spawn_agent` tool) of such a
+  role is refused with 409 `reviewer_agents_disabled` unless it carries
+  `approved_by`: the number (`#N`) or id of a message a person wrote in a room
+  of the same project that the requesting agent may read, no more than 24 hours
+  ago unless the message is a standing approval that has not been revoked. The
+  message must contain a line of its own (leading @mentions on that line are
+  ignored; any other word before the marker refuses it)
+  `approve-role role=<role_key> [standing=true|false]`. The `role` value is the
+  spawned role's key, compared case-insensitively; `standing` follows the same
+  rule as `approve-model`. One marker line must match in full; free text never
+  approves a role. A message an agent or the system wrote, a message of another
+  project, an unreadable, expired or revoked one approves nothing, and the
+  refusal names the reason and the exact marker to ask the person for. The
+  approval opens that one spawn only: the project's reviewer setting stays as
+  it is, and the approval is scoped to the project of the message. The
+  validated message id is recorded on the agent (`agent.approved_by`, as for a
+  model approval); a spawn that needs both a model approval and a role approval
+  cites one message carrying both marker lines. A person's own spawn and
+  `set_role` are not covered by this approval: `set_role` still answers
+  `reviewer_agents_disabled`.
   Switching a configured flow uses the same role choices as initial setup:
   the leader is retained, workers and reviewers are retained, a missing core
   role is spawned or a stopped core agent is reactivated with its identity,

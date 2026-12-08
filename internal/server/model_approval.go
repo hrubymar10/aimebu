@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
 // The model-approval gate (A10-2): an agent-initiated spawn may not pick a
@@ -58,43 +61,62 @@ func (s *Server) spawnChoiceInPool(ctx context.Context, projectID, roleKey strin
 	return false, nil
 }
 
-// validatedApprovalMessage resolves an approved_by reference and returns the
-// message id when it names a message a person wrote in a room of this
-// project. Anything else is refused with the reason named.
-func (s *Server) validatedApprovalMessage(ctx context.Context, projectID, agentID, ref string, req agentSpawnRequest, outOfPool bool) (string, error) {
+// approvedPersonMessage resolves an approved_by reference and returns the message when a person wrote it in a room of this project;
+// readable says whether the requesting agent may read its room. Anything else is refused with the reason named.
+func (s *Server) approvedPersonMessage(ctx context.Context, projectID, agentID, ref string) (string, store.Message, bool, error) {
 	id, err := s.Store.ResolveMessageRef(ctx, ref)
 	if err != nil {
-		return "", err
+		return "", store.Message{}, false, err
 	}
 	message, messageProject, readable, err := s.Store.SpawnApprovalMessage(ctx, id, agentID, projectID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("approved_by names no message in this project")
+		return "", store.Message{}, false, fmt.Errorf("approved_by names no message in this project")
 	}
 	if err != nil {
-		return "", err
+		return "", store.Message{}, false, err
 	}
 	if message.AuthorKind != "user" {
-		return "", fmt.Errorf("approved_by is not a message written by a person")
+		return "", store.Message{}, false, fmt.Errorf("approved_by is not a message written by a person")
 	}
 	if messageProject != projectID {
-		return "", fmt.Errorf("approved_by is a message of another project")
+		return "", store.Message{}, false, fmt.Errorf("approved_by is a message of another project")
 	}
-	if !outOfPool {
-		return id, nil
-	}
+	return id, message, readable, nil
+}
+
+// approvalWindowProblem is the refusal for an approval message that is unreadable to the agent, revoked, dated oddly or past its 24 hours
+// (a standing approval has no window); empty when the message may approve.
+func approvalWindowProblem(message store.Message, readable bool) error {
 	if !readable {
-		return "", fmt.Errorf("approved_by is in a room the requesting agent cannot read")
+		return fmt.Errorf("approved_by is in a room the requesting agent cannot read")
 	}
 	if message.ApprovalRevokedAt != "" {
-		return "", fmt.Errorf("approved_by standing approval was revoked; ask a person for a new approval message")
+		return fmt.Errorf("approved_by standing approval was revoked; ask a person for a new approval message")
 	}
 	created, err := time.Parse(time.RFC3339Nano, message.CreatedAt)
 	now := time.Now().UTC()
 	if err != nil || created.After(now) {
-		return "", fmt.Errorf("approved_by has an invalid or future date; ask a person for a new approval message")
+		return fmt.Errorf("approved_by has an invalid or future date; ask a person for a new approval message")
 	}
 	if message.ApprovalScope != "standing" && created.Before(now.Add(-24*time.Hour)) {
-		return "", fmt.Errorf("approved_by expired after 24 hours; ask a person for a new approval message and use its number as approved_by; the message's author can also use “Make standing approval” on it so it does not expire")
+		return fmt.Errorf("approved_by expired after 24 hours; ask a person for a new approval message and use its number as approved_by; the message's author can also use “Make standing approval” on it so it does not expire")
+	}
+	return nil
+}
+
+// validatedApprovalMessage resolves an approved_by reference and returns the
+// message id when it names a message a person wrote in a room of this
+// project. Anything else is refused with the reason named.
+func (s *Server) validatedApprovalMessage(ctx context.Context, projectID, agentID, ref string, req agentSpawnRequest, outOfPool bool) (string, error) {
+	id, message, readable, err := s.approvedPersonMessage(ctx, projectID, agentID, ref)
+	if err != nil {
+		return "", err
+	}
+	if !outOfPool {
+		return id, nil
+	}
+	if err := approvalWindowProblem(message, readable); err != nil {
+		return "", err
 	}
 	if req.Model == "" {
 		return "", fmt.Errorf("approved_by requires an explicit requested model")
@@ -199,7 +221,11 @@ func stripLeadingMentions(line string) string {
 }
 
 func parseModelApprovalLine(line string) (map[string]string, bool, string) {
-	const prefix = "approve-model"
+	return parseApprovalLine(line, "approve-model", "tool", "variant", "model", "standing")
+}
+
+// parseApprovalLine reads one marker line: the prefix word, then key=value fields (values may be quoted), the keys limited to those given.
+func parseApprovalLine(line, prefix string, keys ...string) (map[string]string, bool, string) {
 	if len(line) < len(prefix) || !strings.EqualFold(line[:len(prefix)], prefix) {
 		return nil, false, ""
 	}
@@ -214,7 +240,7 @@ func parseModelApprovalLine(line string) (map[string]string, bool, string) {
 			return nil, true, "must use key=value fields"
 		}
 		key := strings.ToLower(rest[:eq])
-		if key != "tool" && key != "variant" && key != "model" && key != "standing" {
+		if !slices.Contains(keys, key) {
 			return nil, true, "has an unknown key " + key
 		}
 		if _, exists := fields[key]; exists {

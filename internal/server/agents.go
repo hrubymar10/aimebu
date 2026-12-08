@@ -65,6 +65,8 @@ type spawnRequest struct {
 	// askedModel is the model as the caller wrote it, when a route resolved it to a slug before spawnAgentRequest (the agent tool does). The
 	// idempotency digest is taken over it, so a keyed retry matches whether or not the name still resolves.
 	askedModel string
+	// roleApproved is set by the agent tool's spawn route once a person's approve-role message has opened a role the project disabled.
+	roleApproved bool
 }
 
 const (
@@ -996,7 +998,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	if disabled, err := s.Store.ReviewerSpawnDisabled(r.Context(), room.ProjectID, req.RoleKey); err != nil {
 		fail(w, err)
 		return
-	} else if disabled {
+	} else if disabled && !req.roleApproved {
 		spawnErrorFor(w, store.ErrReviewerAgentsDisabled, actorKind)
 		return
 	}
@@ -1304,6 +1306,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 			input := store.SpawnInput{RoomID: room.ID, ActorKind: actorKind, ActorID: actorID, MachineID: machine.id, Path: where, RoleKey: req.RoleKey, Tool: req.Tool, Variant: req.Variant, LauncherID: launcherID, Model: req.Model, Provider: req.Provider, Reason: req.Reason, KeyHash: keyHash, Effort: req.Effort}
 			if actorKind == "agent" {
 				input.ApprovedBy = req.ApprovedBy
+				input.RoleApproved = req.roleApproved
 			}
 			input.Slug = slug
 			input.PoolOrigin = store.PoolOriginExplicit

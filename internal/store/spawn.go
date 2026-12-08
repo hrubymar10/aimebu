@@ -193,6 +193,8 @@ type SpawnInput struct {
 	// ApprovedBy is the message of a person that approved this exact harness and model choice outside the role's default pool. Only an
 	// agent-initiated spawn carries one (the route validates it); a person's own spawn needs no approval and records none.
 	ApprovedBy string
+	// RoleApproved says a person's approve-role message opened a role the project has disabled (reviewer agents off); the route validated it.
+	RoleApproved bool
 	// PoolOrigin says where the harness and model came from when the caller knows: PoolOriginPool for a pick from the role's default pool,
 	// PoolOriginExplicit for a person's own choice. Empty reads it from the pool in force (a choice it lists is "pool").
 	PoolOrigin string
@@ -287,7 +289,7 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	}
 	if disabled, err := tx.reviewerSpawnDisabled(projectID, in.RoleKey); err != nil {
 		return AgentCard{}, err
-	} else if disabled {
+	} else if disabled && !in.RoleApproved {
 		return AgentCard{}, ErrReviewerAgentsDisabled
 	}
 	var flowKey string

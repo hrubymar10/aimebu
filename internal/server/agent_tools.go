@@ -386,6 +386,32 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The role-approval gate: a role the project has disabled (reviewer agents off) needs a person's approve-role message as approved_by. It
+	// comes before the machine and the pool are resolved, as the plain refusal does; a keyed replay is answered from the stored result.
+	roleApproved := false
+	if !keyKnown && req.RoleKey != "" {
+		disabled, err := s.Store.ReviewerSpawnDisabled(r.Context(), room.ProjectID, req.RoleKey)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if disabled {
+			if req.ApprovedBy == "" {
+				apiError(w, http.StatusConflict, "reviewer_agents_disabled", roleApprovalDisabledText(req.RoleKey))
+				return
+			}
+			if _, err := s.validatedRoleApproval(r.Context(), room.ProjectID, caller.ID, req.ApprovedBy, req.RoleKey); err != nil {
+				standing := ""
+				var refusal *approvalRefusal
+				if errors.As(err, &refusal) {
+					standing = refusal.standing
+				}
+				apiError(w, http.StatusConflict, "reviewer_agents_disabled", err.Error()+": "+roleApprovalRuleText(req.RoleKey, standing))
+				return
+			}
+			roleApproved = true
+		}
+	}
 	// A machine given by name becomes its id here, before the model is resolved on it; a keyed replay is answered from the stored result.
 	if !keyKnown && !s.resolveSpawnMachine(w, r.Context(), room.ProjectID, &req.MachineID) {
 		return
@@ -468,7 +494,7 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.spawnAgentRequest(w, r, room, spawnRequest{RoleKey: req.RoleKey, Tool: req.Tool,
-		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: approvedBy, Effort: req.Effort, askedModel: askedModel}, "agent", caller.ID)
+		Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model, Provider: req.Provider, MachineID: req.MachineID, Worktree: req.Worktree, BaseRef: req.BaseRef, Reason: req.Reason, ApprovedBy: approvedBy, Effort: req.Effort, askedModel: askedModel, roleApproved: roleApproved}, "agent", caller.ID)
 }
 
 func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {
