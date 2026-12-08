@@ -190,8 +190,10 @@ async function main() {
     assert.deepEqual([version.brandHidden, version.more], [true, true], `at 320px the brand is hidden and ⋯ shows for the version row: ${JSON.stringify(version)}`);
     assert.deepEqual([version.row?.hidden, version.row?.role], [false, 'note'], `the version row is on offer in the menu: ${JSON.stringify(version.row)}`);
     assert.ok((version.row?.text || '').length > 0, 'the version row carries the build version text');
-    await page.$eval('#more-toggle', button => button.click());
-    assert.deepEqual(await page.evaluate(() => ({ open: !document.querySelector('#more-menu').hidden, focusIsButton: document.activeElement?.classList.contains('more-item') })), { open: true, focusIsButton: true }, 'opening the menu focuses a control item, never the static version row');
+    // a viewport change that flips isMobile reloads the page, and the first-run onboarding comes back and takes the focus: dismiss it again
+    await page.$eval('#onboarding-view', view => { view.hidden = true; }); await settle();
+    await page.$eval('#more-toggle', button => button.click()); await settle();
+    assert.deepEqual(await page.evaluate(() => ({ open: !document.querySelector('#more-menu').hidden, focusOnVersionRow: !!document.activeElement?.classList.contains('more-item-version') })), { open: true, focusOnVersionRow: false }, 'opening the menu never focuses the static version row (the first-item focus is asserted at 390px below)');
     await page.keyboard.press('Escape');
     await page.setViewport({ width: 390, height: 844 }); await settle();
     const wide = await versionRow();

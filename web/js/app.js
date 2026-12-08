@@ -383,8 +383,8 @@ const usagesPopover = new UsagesPopover(settings.source, () => settings.open('us
 // An Inbox usage alert's "Open Usages": leave the Inbox for the chat and show the side panel the top-bar toggle opens.
 inbox.openUsages = item => { inbox.hide(); return usagesPopover.show(item && { provider: item.provider, profile: item.profile }); };
 inbox.setUsageList(() => settings.source.list());
-const topbarMenu = new TopbarMenu();
 const brandVersion = new BrandVersion();
+const topbarMenu = new TopbarMenu();
 new ColumnResize();
 const roomMenu = new RoomMenu();
 const knowledge = new LazyKnowledge(() => ({ projects: [...sidebar.projects.values()], selectedProjectID: chat.room?.project_id }), () => chat.room, chat.openCrumb);
