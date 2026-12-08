@@ -631,6 +631,12 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 .human-card.is-you { border-color: var(--accent-border); }
 .human-card .agent-id-text { flex: 1 1 auto; }
 .human-role { color: var(--text-muted); font-size: var(--font-xs); flex: 0 0 auto; }
+/* A person gets the agent card's single-row height regardless of its optional DM button or owner outline. */
+.human-card:not(.expanded) .agent-id { min-height: 28px; margin-bottom: 0; }
+/* Hover layouts overlay the agent's quick actions; its title row can share that same centered card height. */
+@media (hover: hover) {
+  .agent-card-compact:not(.expanded):not(.human-card) .agent-id { min-height: 28px; margin-bottom: 0; }
+}
 .agents-humans:empty { display: none; }
 .agents-humans { padding: var(--space-3) var(--space-4) 0; }
 .agents-humans .agent-card { margin-bottom: var(--space-3); }

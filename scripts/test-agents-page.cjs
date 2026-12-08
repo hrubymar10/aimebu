@@ -131,6 +131,27 @@ async function main() {
     await page.close();
   }
 
+  // A collapsed agent and both people occupy one aligned row in every theme. Headless Chromium reports hover: none, where agent
+  // actions deliberately take a second line; the two person cards still share a height and their names stay centered.
+  {
+    const page = await mount();
+    await show(page, 'r1', [agent('a1', 'ada')]);
+    for (const theme of ['dark', 'light', 'high-contrast-dark', 'high-contrast-light']) {
+      await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+      const { boxes, hover } = await page.evaluate(() => ({ hover: matchMedia('(hover: hover)').matches,
+        boxes: [...document.querySelectorAll('#agents-list .agent-card, #agents-humans .human-card')].map(node => {
+        const card = node.getBoundingClientRect(), name = node.querySelector('.agent-name').getBoundingClientRect();
+        return { height: card.height, offset: (name.top + name.bottom - card.top - card.bottom) / 2 };
+      }) }));
+      assert.equal(boxes.length, 3, `${theme}: one agent and two person cards`);
+      const aligned = hover ? boxes : boxes.slice(0, 2);
+      assert.ok(Math.max(...aligned.map(box => box.height)) - Math.min(...aligned.map(box => box.height)) <= 1,
+        `${theme}: member cards have equal heights: ${JSON.stringify(boxes)}`);
+      assert.ok(aligned.every(box => Math.abs(box.offset) <= 2), `${theme}: names are vertically centered: ${JSON.stringify(boxes)}`);
+    }
+    await page.close();
+  }
+
   // The memory bar is out of the size the harness compacts at, not the model's window, and its tooltip says which threshold it is.
   // The bar row draws on an expanded card only (components-app.css: .agent-card .agent-context { display: none }), so the card is opened first.
   {

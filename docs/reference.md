@@ -1159,6 +1159,8 @@ stream. Open `/?mock_agents=1` to preview cards and controls
 without spawning. Run `make test-ui` against an isolated scratch server; it
 requires Chromium or Chrome (set `CHROMIUM_PATH` if needed) and globally
 available `puppeteer-core`.
+Collapsed member cards use one centered title row for agents and people; the
+person's role and optional private-message control do not alter its height.
 On a stopped agent's card, **Start** continues its last native session when
 available. **Start fresh** begins a new session with recent conversation from
 the agent's rooms.
