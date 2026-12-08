@@ -75,6 +75,31 @@ func TestAgentCannotWithdrawAnsweredAsk(t *testing.T) {
 	}
 }
 
+func TestAgentCannotWithdrawBoundaryApprovalAsAsk(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	var itemID string
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		itemID, err = tx.createBoundaryPending(f.project.ID, f.room.ID, f.agent.ID,
+			f.agent.MachineID, "/remote/project", "spawn", "agent", f.agent.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithdrawAgentAsk(ctx, itemID, f.agent.ID, "no longer needed"); err != ErrForbidden {
+		t.Fatalf("boundary approval withdrawal: %v", err)
+	}
+	var itemState, boundaryState string
+	if err := s.db.QueryRow(`SELECT i.state,b.state FROM inbox_item i JOIN boundary_pending b ON b.inbox_id=i.id
+		WHERE i.id=?`, itemID).Scan(&itemState, &boundaryState); err != nil {
+		t.Fatal(err)
+	}
+	if itemState != "open" || boundaryState != "open" {
+		t.Fatalf("boundary approval states: inbox=%q boundary=%q", itemState, boundaryState)
+	}
+}
+
 // attentionCardFor gives the fixture agent an open attention card (needs_attention, proposed answers, no ask object) in the fixture room,
 // written through the real answer path, and returns its inbox item.
 func attentionCardFor(t *testing.T, s *Store, f executionFixture) InboxEntry {

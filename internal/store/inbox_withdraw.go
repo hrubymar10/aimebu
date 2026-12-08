@@ -61,16 +61,17 @@ func (s *Store) WithdrawAgentAskByNo(ctx context.Context, no int64, agentID, rea
 
 func (tx *Tx) withdrawAgentAsk(ctx context.Context, itemID, agentID, reason string) error {
 	var projectID, roomID, requesterKind, requesterID, kind, state string
+	var messageID sql.NullString
 	var rev int
-	err := tx.tx.QueryRowContext(ctx, `SELECT i.project_id,i.room_id,i.requester_kind,i.requester_id,i.kind,i.state,i.rev
+	err := tx.tx.QueryRowContext(ctx, `SELECT i.project_id,i.room_id,i.requester_kind,i.requester_id,i.kind,i.state,i.rev,i.message_id
 		FROM inbox_item i WHERE i.id=?`, itemID).
-		Scan(&projectID, &roomID, &requesterKind, &requesterID, &kind, &state, &rev)
+		Scan(&projectID, &roomID, &requesterKind, &requesterID, &kind, &state, &rev, &messageID)
 	if err != nil {
 		return err
 	}
 	// Check authorship before the state so another agent cannot inspect the ask's lifecycle. A card without an ask object (an attention
 	// card) belongs to its author as much as an explicit ask does.
-	if requesterKind != "agent" || requesterID != agentID || kind != "question" && kind != "approval" {
+	if requesterKind != "agent" || requesterID != agentID || kind != "question" && kind != "approval" || !messageID.Valid {
 		return ErrForbidden
 	}
 	if state == "resolved" {
