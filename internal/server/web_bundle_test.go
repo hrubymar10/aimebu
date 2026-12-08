@@ -398,38 +398,14 @@ func TestAcceptsGzip(t *testing.T) {
 // 398,500 ceiling and its 1% tolerance (402,485). compress/flate's output changes with the Go release, so a gzip ceiling would fail again at every toolchain
 // update; the raw-byte ceilings below do not depend on the toolchain (esbuild is pinned) and carry the growth check alone.
 
-// The review-leftovers cleanup (the effort clear in the spawn model and store,
-// the wizard's effort_levels, the version row in the more menu, the project
-// status pill's native title) measured 609,784 entry bytes and 1,214,290 across
-// scripts on its own. The reasoning-effort write path and the Switch dialog's
-// effort select (the PUT route's handler, the switch's effort field and digest
-// slot, the store's SetAgentEffortPreference and switch-effort parameter, the
-// effort select in switch-form, the agent-source switch body, and the spawn
-// page's switch-effort test) measure 609,526 entry bytes and 1,213,968 across
-// scripts on master's tree; rebased on top of the cleanup, the combined tree
-// measures 610,511 entry bytes and 1,215,017 across scripts. The system-note
-// summary for people (the stop notices' line with its server-relative link and
-// the held-answer notes' lines, migration 177) brings that tree to 610,770
-// entry bytes and 1,215,276 across scripts, and both ceilings
-// round the measure up to 500.
-// The Spawn dialog's header and footer, the labelled room and schedule buttons
-// and the time zone list, on top of the effort work, measure 611,336 entry bytes
-// and 1,215,842 across scripts on the combined tree. The searchable model
-// combobox (model-picker.js and its styles, replacing the filter box and select)
-// leaves the entry at 611,336 and takes all scripts to 1,217,961, so the
-// all-scripts ceiling goes to 1,218,000.
-const entryCeiling = 611_500
+// The beta.5 stack (the effort write path and the Spawn dialog work, the model
+// combobox, the system-note summaries, the shell, chat and panel UX fixes, the
+// settings pages and their drill-down, the full-backup controls, the standing
+// approval button and the withdraw card, among others) measures 610,747 entry
+// bytes and 1,233,444 across scripts; each ceiling rounds the measure up to 500.
+const entryCeiling = 611_000
 
-const allScriptsCeiling = 1_219_000
-// The settings search result's truncation-aware tooltip adds 30 bytes to the
-// all-scripts measure (history).
-// Standing approval controls use a lazy chat action chunk (1,193,571 total
-// script bytes with a 602,423-byte entry on its own parent; history).
-// The settings page's full-backup controls add their own bytes to the stack
-// measure (history; the final stack commit re-measures both ceilings).
-// The beta.4 shell/chat/panels UX fixes measure 607,128 entry bytes and 1,218,409
-// across scripts on their own parent (history; the final stack commit
-// re-measures both ceilings).
+const allScriptsCeiling = 1_233_500
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
