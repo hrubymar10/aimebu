@@ -3,8 +3,9 @@
 The server owns what aimebu leaves on disk: it makes a Git worktree for each
 task room, prunes what nothing points at, removes old attachment files, and
 shows where the space goes in **Health**. In 2.0 the cleanup only removes safe
-things: **it never deletes a message or a room, and it never removes a
-worktree** (see below). Its record of what it removed is called the *cleanup
+things: **it never deletes a message or a room, and its own routine never
+removes a worktree** (the close-time sweep does that; see below). Its record
+of what it removed is called the *cleanup
 log*; it is not part of any conversation.
 
 ## Worktrees
@@ -53,14 +54,27 @@ of more than 200,000 entries, which it does not walk to the end (`too many
 files to check`). A running agent's worktree cannot be
 removed (`worktree_in_use`). After removal, that agent uses its room's checkout.
 
-**Worktrees are never removed automatically.** Health lists each one with its
+**The daily cleanup never removes a worktree.** The server removes one on its
+own once, outside this routine: when a task room's closure finishes, a sweep
+runs the same removal the manual one does (plain `git worktree remove` without
+`force`, with every keep rule of [the supervisor](supervisor.md)) on a closed
+room's worktree when no agent checkout uses it and the room branch is merged
+into its base — every commit the branch has that the base lacks has a
+patch-equivalent commit in the base (`git cherry` prints no `+` line), so a
+cherry-picked or re-created pin counts and a squash of several commits does
+not. What the removal cannot prove clean, or cannot decide (a machine away, a
+supervisor too old for worktree operations), stays for a later pass, recorded
+as `preserved` with its reason or left `ready`. Only the worktree goes; the
+branch is kept, so reopening a room restores its worktree, and branch pruning
+stays with `aimebu prune-branches`.
+
+Health lists each worktree with its
 size and state (*in use*, *uncommitted work*, *merged*, *room closed,
 unmerged*, *idle*, *ready*) so you can see what is worth removing, and removing
 one is your action: archive the room, then remove its worktree from the room's
 settings (`DELETE /api/rooms/{room}/worktree`; a clean, merged one is removed,
 and removing uncommitted or unmerged content needs `force` and a typed
-confirmation). The branch is kept, so reopening a room restores its worktree.
-Automatic removal of merged worktrees is planned after 2.0.0.
+confirmation).
 
 ## What the cleanup removes
 

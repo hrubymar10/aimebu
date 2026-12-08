@@ -357,6 +357,53 @@ func displayPath(rel string) string {
 	return rel
 }
 
+// defaultBranch names the branch the merged check falls back to when the recorded base ref is a commit rather than a branch: an old SHA can
+// never contain the room's later commits, so the check asks the base the project actually advances on. The remote's default branch when the
+// repository has one, else the branch the project folder (the main checkout) has checked out; "" when neither answers (no remote, and the
+// project folder is detached too), which keeps the worktree.
+func defaultBranch(ctx context.Context, root string) string {
+	if ref, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		return strings.TrimPrefix(ref, "origin/")
+	}
+	ref, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return ref
+}
+
+// resolveRemovalBase names what the merged check compares the room branch with, resolved when the removal runs. A recorded branch name keeps
+// meaning that branch's current tip at removal time (the base the room was cut from may have advanced since; its newer commits do not
+// unmerge the room's work). A recorded commit — a raw SHA, or HEAD recorded while the project folder was detached — can never contain the
+// room's later commits, so the check uses the project's default branch instead. "" means no base could be named and the worktree stays.
+func resolveRemovalBase(ctx context.Context, root, baseRef string) string {
+	if baseRef == "" {
+		return ""
+	}
+	if _, err := git(ctx, root, "show-ref", "--verify", "--quiet", "refs/heads/"+baseRef); err == nil {
+		return baseRef
+	}
+	return defaultBranch(ctx, root)
+}
+
+// branchMerged says whether every commit the room branch has that the base lacks has a patch-equivalent commit in the base: `git cherry`
+// prints a `+` line for a commit whose patch the base does not carry and `-` for one it does, so a pin cherry-picked into the base, or one
+// re-created there with a different message or committer, counts as landed although no SHA on the branch is an ancestor of the base. A
+// squash of several commits combines their diffs into one commit whose patch-id matches none of them, so it does not count. A strict
+// ancestor is the trivial case: cherry lists nothing at all. It runs no filter and reads no config.
+func branchMerged(ctx context.Context, root, base, branch string) (bool, error) {
+	output, err := git(ctx, root, "cherry", base, branch)
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(output, "\n") {
+		if strings.HasPrefix(line, "+") {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func dirtyCount(ctx context.Context, root string, ignored bool) (int, error) {
 	args := []string{"status", "--porcelain=v1", "-z", "--untracked-files=all"}
 	if ignored {
@@ -504,11 +551,16 @@ func Remove(ctx context.Context, root, roomID, baseRef string, force bool) (Resu
 				result.State, result.Reason = "preserved", nested
 				return result, nil
 			}
-			if baseRef == "" || baseRef == "HEAD" {
+			base := resolveRemovalBase(ctx, root, baseRef)
+			if base == "" {
 				result.State, result.Reason = "preserved", "base branch is unknown"
 				return result, nil
 			}
-			if _, err := git(ctx, root, "merge-base", "--is-ancestor", "--", branch, baseRef); err != nil {
+			merged, err := branchMerged(ctx, root, base, branch)
+			if err != nil {
+				return Result{}, err
+			}
+			if !merged {
 				result.State, result.Reason = "preserved", "room branch has unmerged commits"
 				return result, nil
 			}
@@ -600,9 +652,8 @@ func Inspect(ctx context.Context, root, roomID, baseRef string) (Result, error) 
 	if result.DirtyFiles, err = dirtyCount(ctx, path, true); err != nil {
 		return Result{}, err
 	}
-	if baseRef != "" && baseRef != "HEAD" {
-		_, mergeErr := git(ctx, root, "merge-base", "--is-ancestor", "--", branch, baseRef)
-		result.Merged = mergeErr == nil
+	if base := resolveRemovalBase(ctx, root, baseRef); base != "" {
+		result.Merged, _ = branchMerged(ctx, root, base, branch)
 	}
 	latest := time.Time{}
 	if stamp, err := git(ctx, path, "log", "-1", "--format=%ct", "HEAD"); err == nil {

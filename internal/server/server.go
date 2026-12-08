@@ -93,7 +93,10 @@ type Server struct {
 	switchCheckAfter func(time.Duration) <-chan time.Time
 	// codexWatch is the Codex overwrite check of the last Codex switch (see codex_overwrite.go); nil when none is running.
 	codexWatch atomic.Pointer[codexWatch]
-	refresher  *usages.TargetRefresher
+	// worktreeSweepState is the close sweep's cursor and once-per-run error memory (room_worktree.go), made on first use.
+	worktreeSweepOnce  sync.Once
+	worktreeSweepState *worktreeSweepState
+	refresher          *usages.TargetRefresher
 	// reactiveBusy marks the profiles whose reactive refresh is running (single-flight).
 	reactiveMu   sync.Mutex
 	reactiveBusy map[string]bool

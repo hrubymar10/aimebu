@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
+	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
 
@@ -406,6 +408,105 @@ func (s *Server) refreshMissingWorktree(ctx context.Context, room store.Room, ma
 		return fresh
 	}
 	return item
+}
+
+// closedWorktreeSweepLimit is how many closed rooms' worktrees one pass offers a removal to, so a batch of closures spreads its git work
+// over passes instead of costing it all at once.
+const closedWorktreeSweepLimit = 4
+
+// worktreeSweepState is the close sweep's memory between passes: the cursor keeps the rotation fair (a room that stays ready on purpose is
+// not offered again before every other candidate has had its turn), and reportedErrors keeps a failing room's telemetry to one report per
+// server run, so a removal error that never heals does not call Sentry once a minute for ever.
+type worktreeSweepState struct {
+	mu             sync.Mutex
+	afterRoomID    string
+	reportedErrors map[string]bool
+}
+
+func (s *Server) worktreeSweep() *worktreeSweepState {
+	s.worktreeSweepOnce.Do(func() { s.worktreeSweepState = &worktreeSweepState{reportedErrors: map[string]bool{}} })
+	return s.worktreeSweepState
+}
+
+// sweepRoomError reports one room's removal error at most once per server run, with the error text in the key so a room whose failure
+// changes its cause can be reported again; the log line stays every time, so the host log still shows a repeating failure.
+func (state *worktreeSweepState) sweepRoomError(ctx context.Context, roomID string, err error) {
+	log.Printf("closed-room worktree sweep %s: %v", roomID, err)
+	text := err.Error()
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.reportedErrors == nil {
+		state.reportedErrors = map[string]bool{}
+	}
+	key := roomID + "\x00" + text
+	if state.reportedErrors[key] {
+		return
+	}
+	state.reportedErrors[key] = true
+	telemetry.ReportError(ctx, "dispatcher", fmt.Errorf("closed-room worktree sweep %s: %w", roomID, err))
+}
+
+// removeMergedClosedRoomWorktrees removes the worktrees of closed rooms that the ordinary removal accepts: no agent checkout uses the
+// worktree, and the removal can prove it clean and the room branch merged into its base (patch-equivalent commits count; the decision and
+// its keep rules are the removal's own, internal/worktree). It is the same non-force removal the manual DELETE /api/rooms/{room}/worktree
+// route runs, driven by the dispatcher's pass once a room's closure has finished. Each pass starts after the room id the previous pass
+// ended on and wraps around, so a room that stays ready on purpose (in use, machine away or revoked, an old supervisor, a removal error)
+// never starves the later ones. A machine that cannot be asked and anything the removal would keep are left for a later pass — or for the
+// owner's hand, as before.
+func (s *Server) removeMergedClosedRoomWorktrees(ctx context.Context) {
+	s.removeMergedClosedRoomWorktreesN(ctx, closedWorktreeSweepLimit)
+}
+
+// removeMergedClosedRoomWorktreesN is removeMergedClosedRoomWorktrees with the per-pass limit named: the rotation test drives it with a
+// limit of 2, the dispatcher's pass with the real one.
+func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int) {
+	state := s.worktreeSweep()
+	state.mu.Lock()
+	after := state.afterRoomID
+	state.mu.Unlock()
+	items, err := s.Store.ClosedRoomWorktrees(ctx, after, limit)
+	if err != nil {
+		log.Printf("closed-room worktree sweep: %v", err)
+		telemetry.ReportError(ctx, "dispatcher", fmt.Errorf("closed-room worktree sweep: %w", err))
+		return
+	}
+	// The cursor advances to the last room this pass offered, whatever became of it, so the next pass starts behind it. A pass that
+	// came back with fewer candidates than the limit after the cursor had moved has wrapped through the whole candidate set (the store
+	// back-fills the page from the start), so the rotation is complete: the cursor resets to the start, and a room whose id sits below
+	// the old cursor but became removable later — closed after a younger room, machine back online, agent stopped — is offered again.
+	state.mu.Lock()
+	if len(items) == 0 || len(items) < limit && after != "" {
+		state.afterRoomID = ""
+	} else if len(items) > 0 {
+		state.afterRoomID = items[len(items)-1].RoomID
+	}
+	state.mu.Unlock()
+	for _, item := range items {
+		if item.InUse {
+			continue // a stopped agent whose stop has not been observed yet, or another checkout at the path: the next rotation asks again
+		}
+		machine, err := s.Store.MachineByID(ctx, item.MachineID)
+		if err != nil || machine.RevokedAt.Valid {
+			continue
+		}
+		root, err := s.selectedMachinePath(ctx, item.ProjectID, machine)
+		if err != nil {
+			continue
+		}
+		result, err := s.machineWorktree(ctx, machine, root, item.RoomID, item.BaseRef, "remove", false)
+		if err != nil {
+			// An old supervisor keeps its worktree ready without being asked again with a frame; a machine that is merely away is
+			// equally unremarkable. Anything else is logged here and reported to telemetry once per server run, not once a minute.
+			if !errors.Is(err, errWorktreeUnsupported) && !errors.Is(err, ErrMachineUnavailable) && !errors.Is(err, ErrSlowMachine) {
+				state.sweepRoomError(ctx, item.RoomID, err)
+			}
+			continue
+		}
+		// A preserved answer records its reason and posts the room's usual preserved notice; a removed one frees the directory.
+		if err := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, result.Path, item.BaseRef, item.BaseCommit, result.State, result.Reason, item.DirtyBase); err != nil {
+			state.sweepRoomError(ctx, item.RoomID, err)
+		}
+	}
 }
 
 func worktreeError(w http.ResponseWriter, err error) {

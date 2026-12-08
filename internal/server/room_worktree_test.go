@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -185,6 +186,16 @@ func gitTest(t *testing.T, root string, args ...string) {
 	}
 }
 
+// gitRevParse is gitTest for a command whose output the test needs.
+func gitRevParse(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	output, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, output)
+	}
+	return strings.TrimSpace(string(output))
+}
+
 func TestRoomWorktreeAPICloseAndReopen(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -246,8 +257,8 @@ func TestRoomWorktreeAPICloseAndReopen(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("active checkout removal status=%d", resp.StatusCode)
 	}
-	// Nothing removes a worktree on its own, not even a closed room's merged one: the cleanup leaves it, and an active checkout
-	// cannot be removed by hand either.
+	// The cleanup removes no worktree of its own, not even a closed room's merged one (the close sweep is the dispatcher's, not the
+	// cleanup's), and an active checkout cannot be removed by hand either.
 	f.cleanup(false)
 	if _, err := os.Stat(item.Path); err != nil {
 		t.Fatalf("a worktree was removed automatically: %v", err)
@@ -416,5 +427,476 @@ func TestSpawnBaseRefAgainstTheRoomsWorktree(t *testing.T) {
 		if recorder.Code != 409 || !strings.Contains(recorder.Body.String(), test.fail) {
 			t.Fatalf("ref %q: %d %s", test.ref, recorder.Code, recorder.Body)
 		}
+	}
+}
+
+// seedGitProject turns the fixture's project folder into a Git repository with one commit, as the room worktree tests need.
+func seedGitProject(t *testing.T, root string) {
+	t.Helper()
+	gitTest(t, root, "init", "-q")
+	gitTest(t, root, "config", "user.name", "Test")
+	gitTest(t, root, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("base\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", "tracked.txt")
+	gitTest(t, root, "commit", "-qm", "base")
+}
+
+// closeForSweep closes the fixture's room and advances the closure, so the room is closed the way a real close ends.
+func closeForSweep(t *testing.T, f *fixture) {
+	t.Helper()
+	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/close", map[string]any{"lifecycle_rev": 0}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("close=%d", resp.StatusCode)
+	}
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance=%v %+v", err, failures)
+	}
+}
+
+// When a task room's closure finishes, the sweep removes its worktree the way the manual removal does, when the room branch is merged into
+// its base (patch-equivalent commits count) and nothing uses the checkout. The branch itself stays, so reopening still restores the worktree.
+func TestCloseSweepRemovesMergedCleanWorktree(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	path := "/api/rooms/" + f.room.ID + "/worktree"
+	resp := f.request(http.MethodPost, path, map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	// Work lands on the room branch, and the same patch lands on the base as a cherry-pick (a pin): different SHA, same patch-id.
+	if err := os.WriteFile(filepath.Join(item.Path, "done.txt"), []byte("work\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, item.Path, "add", "done.txt")
+	gitTest(t, item.Path, "commit", "-qm", "room work")
+	pin := gitRevParse(t, item.Path, "rev-parse", "HEAD")
+	gitTest(t, root, "cherry-pick", pin)
+	closeForSweep(t, f)
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("merged clean worktree survived the sweep: %v", err)
+	}
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "removed" {
+		t.Fatalf("recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+	gitTest(t, root, "rev-parse", "--verify", item.Branch)
+}
+
+// What the removal keeps, the sweep keeps: a dirty worktree is preserved with its reason and the room notice, and a checkout an agent still
+// holds is left for a later pass. An open room's worktree is never a candidate.
+func TestCloseSweepPreservesWhatTheRemovalKeeps(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/worktree", map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	// An unmerged commit, not a patch-equivalent one: the removal keeps the worktree.
+	if err := os.WriteFile(filepath.Join(item.Path, "wip.txt"), []byte("unmerged\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, item.Path, "add", "wip.txt")
+	gitTest(t, item.Path, "commit", "-qm", "unmerged work")
+	closeForSweep(t, f)
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("unmerged worktree was removed: %v", err)
+	}
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "preserved" || recorded.Reason != "room branch has unmerged commits" {
+		t.Fatalf("unmerged=%+v found=%v err=%v", recorded, found, err)
+	}
+	messages, err := f.db.ListMessagesAfter(t.Context(), f.room.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices := 0
+	for _, message := range messages {
+		if message.AuthorKind == "system" && strings.HasPrefix(message.Body, "Room worktree was preserved") {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Fatalf("preserved notice count=%d", notices)
+	}
+	// A dirty worktree of another closed room is preserved too, with its count.
+	other, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Dirty room", CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.RequestRoomWorktree(t.Context(), other.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.RecordRoomWorktree(t.Context(), other.ID, f.machineID, item.Path, "master", "base", "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	resp2 := f.request(http.MethodPost, "/api/rooms/"+other.ID+"/close", map[string]any{"lifecycle_rev": 0}, true)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusAccepted {
+		t.Fatalf("close=%d", resp2.StatusCode)
+	}
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance=%v %+v", err, failures)
+	}
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("dirty worktree was removed: %v", err)
+	}
+	// A closed room whose worktree an active agent checkout still holds is left for a later pass.
+	inUse, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Busy room", CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.RequestRoomWorktree(t.Context(), inUse.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.RecordRoomWorktree(t.Context(), inUse.ID, f.machineID, item.Path, "master", "base", "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_sweep_in_use',?,?,?)`, f.project.ID, f.machineID, item.Path); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at)
+			VALUES ('agt_sweep_in_use','sweepguard',?,(SELECT id FROM role WHERE role_key='worker'),'fake','test','test','fake',?,'chk_sweep_in_use','key','owner','now')`, f.project.ID, f.machineID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp3 := f.request(http.MethodPost, "/api/rooms/"+inUse.ID+"/close", map[string]any{"lifecycle_rev": 0}, true)
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusAccepted {
+		t.Fatalf("close=%d", resp3.StatusCode)
+	}
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance=%v %+v", err, failures)
+	}
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	busyItem, found, err := f.db.RoomWorktree(t.Context(), inUse.ID, f.machineID)
+	if err != nil || !found || busyItem.State != "ready" {
+		t.Fatalf("in use=%+v found=%v err=%v", busyItem, found, err)
+	}
+	// An open room with a ready worktree is not a candidate at all.
+	open, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Open room", CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.RequestRoomWorktree(t.Context(), open.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.RecordRoomWorktree(t.Context(), open.ID, f.machineID, item.Path, "master", "base", "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	openItem, found, err := f.db.RoomWorktree(t.Context(), open.ID, f.machineID)
+	if err != nil || !found || openItem.State != "ready" {
+		t.Fatalf("open room swept: %+v found=%v err=%v", openItem, found, err)
+	}
+}
+
+// A machine whose supervisor predates worktree operations keeps its worktrees ready: the sweep asks nothing and sends no frame, and a later
+// pass asks again once the machine is updated.
+func TestCloseSweepLeavesAnOldSupervisorsWorktreeReady(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	var remote store.Machine
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		remote, err = tx.CreateMachine(store.Machine{Name: "remote-sweep", KeyHash: "remote-key", Approved: true})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,?,'/remote/project')`, f.project.ID, remote.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	machine := &machineConn{id: remote.ID, sendQueue: make(chan protocol.Frame, 1), done: make(chan struct{})}
+	f.srv.machineMu.Lock()
+	f.srv.machines[machine.id] = machine
+	f.srv.machineMu.Unlock()
+	if _, err := f.db.RequestRoomWorktree(t.Context(), f.room.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.RecordRoomWorktree(t.Context(), f.room.ID, remote.ID, "/remote/project/.aimebu/worktrees/"+f.room.ID, "main", "base", "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	closeForSweep(t, f)
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, remote.ID)
+	if err != nil || !found || recorded.State != "ready" {
+		t.Fatalf("old supervisor=%+v found=%v err=%v", recorded, found, err)
+	}
+	if len(machine.sendQueue) != 0 {
+		t.Fatal("old supervisor received a worktree frame")
+	}
+}
+
+// makeClosedRoomWithWorktree records a ready worktree for a new closed room on the fixture's host machine and returns the room id.
+func makeClosedRoomWithWorktree(t *testing.T, f *fixture, title, path, baseRef string) string {
+	t.Helper()
+	room, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: title, CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.RequestRoomWorktree(t.Context(), room.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.RecordRoomWorktree(t.Context(), room.ID, f.machineID, path, baseRef, "base", "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.request(http.MethodPost, "/api/rooms/"+room.ID+"/close", map[string]any{"lifecycle_rev": 0}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("close %s: %d", room.ID, resp.StatusCode)
+	}
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance=%v %+v", err, failures)
+	}
+	return room.ID
+}
+
+// stateOf returns the recorded state of a room's worktree on the fixture's host machine.
+func stateOf(t *testing.T, f *fixture, roomID string) (string, bool) {
+	t.Helper()
+	item, found, err := f.db.RoomWorktree(t.Context(), roomID, f.machineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item.State, found
+}
+
+// The sweep rotates: closed rooms whose worktree stays ready on purpose (here an old supervisor, which answers no frame) do not
+// starve the later ones — within two passes the fifth room is removed, which an always-from-the-start LIMIT is not.
+func TestCloseSweepRotatesPastStuckRooms(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	// An old remote supervisor: its removal answers errWorktreeUnsupported, so its rooms stay ready for ever.
+	var remote store.Machine
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		remote, err = tx.CreateMachine(store.Machine{Name: "remote-rotate", KeyHash: "remote-key", Approved: true})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,?,'/remote/project')`, f.project.ID, remote.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	machine := &machineConn{id: remote.ID, sendQueue: make(chan protocol.Frame, 1), done: make(chan struct{})}
+	f.srv.machineMu.Lock()
+	f.srv.machines[machine.id] = machine
+	f.srv.machineMu.Unlock()
+	for i := 0; i < 4; i++ {
+		id := makeClosedRoomWithWorktree(t, f, fmt.Sprintf("Stuck %d", i), "/remote/project/.aimebu/worktrees/room_stuck"+fmt.Sprint(i), "main")
+		if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+			_, err := tx.Exec(`UPDATE room_worktree_instance SET machine_id=? WHERE room_id=?`, remote.ID, id)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A removable merged worktree on the host: request the worktree before the room closes (a request needs an open room).
+	mergedRoom, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Fifth", CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.RequestRoomWorktree(t.Context(), mergedRoom.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.request(http.MethodPost, "/api/rooms/"+mergedRoom.ID+"/close", map[string]any{"lifecycle_rev": 0}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("close fifth: %d", resp.StatusCode)
+	}
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance=%v %+v", err, failures)
+	}
+	mergedRoomID := mergedRoom.ID
+	// A real merged worktree under the project folder for this room.
+	host, err := f.db.HostMachine(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := worktree.Ensure(t.Context(), root, mergedRoomID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(result.Path, "done.txt"), []byte("work\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, result.Path, "add", "done.txt")
+	gitTest(t, result.Path, "commit", "-qm", "room work")
+	gitTest(t, root, "cherry-pick", gitRevParse(t, result.Path, "rev-parse", "HEAD"))
+	if err := f.db.RecordRoomWorktree(t.Context(), mergedRoomID, host.ID, result.Path, result.BaseRef, result.BaseCommit, "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := stateOf(t, f, mergedRoomID); state != "ready" {
+		t.Fatalf("setup: fifth room state=%s", state)
+	}
+	// Two passes: the first meets the four stuck rooms, the second starts behind them and reaches the fifth.
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if state, _ := stateOf(t, f, mergedRoomID); state != "ready" {
+		t.Fatalf("fifth room removed on the first pass: %s", state)
+	}
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if state, _ := stateOf(t, f, mergedRoomID); state != "removed" {
+		t.Fatalf("fifth room state after the second pass: %s", state)
+	}
+	if _, err := os.Stat(result.Path); !os.IsNotExist(err) {
+		t.Fatalf("fifth room's worktree survived: %v", err)
+	}
+}
+
+// A failing room is reported to telemetry once per server run, not once a minute: the sweep state keys the report by room id and error
+// text, while the log line keeps repeating.
+func TestCloseSweepReportsAFailingRoomOnce(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	roomID := makeClosedRoomWithWorktree(t, f, "Failing", filepath.Join(root, ".aimebu", "worktrees", "nowhere"), "main")
+	state := f.srv.worktreeSweep()
+	for i := 0; i < 3; i++ {
+		state.sweepRoomError(t.Context(), roomID, fmt.Errorf("boom"))
+	}
+	if len(state.reportedErrors) != 1 {
+		t.Fatalf("reported errors=%v", state.reportedErrors)
+	}
+	if !state.reportedErrors[roomID+"\x00boom"] {
+		t.Fatalf("first error not marked reported: %v", state.reportedErrors)
+	}
+	// A different error text is a different cause and is reported again, once.
+	state.sweepRoomError(t.Context(), roomID, fmt.Errorf("changed cause"))
+	if len(state.reportedErrors) != 2 || !state.reportedErrors[roomID+"\x00changed cause"] {
+		t.Fatalf("changed cause not reported or more than two reports: %v", state.reportedErrors)
+	}
+}
+
+// The rotation restarts from the beginning once it has gone past the last candidate: three closed rooms A<B<C, A and B stuck on an old
+// supervisor and the sweep limit 2, so the cursor ends past C; then A becomes removable (its machine is fine, its worktree merged and
+// clean), and within two more passes A is removed. On a cursor that never resets A is never offered again.
+func TestCloseSweepRestartsAfterAFullRotation(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	var remote store.Machine
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		remote, err = tx.CreateMachine(store.Machine{Name: "remote-wrap", KeyHash: "remote-key", Approved: true})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,?,'/remote/project')`, f.project.ID, remote.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	machine := &machineConn{id: remote.ID, sendQueue: make(chan protocol.Frame, 1), done: make(chan struct{})}
+	f.srv.machineMu.Lock()
+	f.srv.machines[machine.id] = machine
+	f.srv.machineMu.Unlock()
+	// Two stuck rooms on the old supervisor (no frame is sent, nothing is asked again).
+	stuckA := makeClosedRoomWithWorktree(t, f, "Wrap A", "/remote/project/.aimebu/worktrees/wrap_a", "main")
+	stuckB := makeClosedRoomWithWorktree(t, f, "Wrap B", "/remote/project/.aimebu/worktrees/wrap_b", "main")
+	for _, id := range []string{stuckA, stuckB} {
+		if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+			_, err := tx.Exec(`UPDATE room_worktree_instance SET machine_id=? WHERE room_id=?`, remote.ID, id)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Room C: a real merged host worktree, created last so its id sorts after A and B.
+	host, err := f.db.HostMachine(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomC, err := f.db.CreateRoom(t.Context(), store.Room{ProjectID: f.project.ID, Kind: "task", Title: "Wrap C", CreatedBy: f.ownerUserID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.RequestRoomWorktree(t.Context(), roomC.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.request(http.MethodPost, "/api/rooms/"+roomC.ID+"/close", map[string]any{"lifecycle_rev": 0}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("close C: %d", resp.StatusCode)
+	}
+	if _, failures, err := f.db.AdvanceRoomClosures(t.Context(), 0); err != nil || len(failures) != 0 {
+		t.Fatalf("advance=%v %+v", err, failures)
+	}
+	result, err := worktree.Ensure(t.Context(), root, roomC.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(result.Path, "done.txt"), []byte("work\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, result.Path, "add", "done.txt")
+	gitTest(t, result.Path, "commit", "-qm", "room work")
+	gitTest(t, root, "cherry-pick", gitRevParse(t, result.Path, "rev-parse", "HEAD"))
+	if err := f.db.RecordRoomWorktree(t.Context(), roomC.ID, host.ID, result.Path, result.BaseRef, result.BaseCommit, "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	// Pass 1 (limit 2): A and B stuck; pass 2: B and C — C removed, the cursor sits past C.
+	f.srv.removeMergedClosedRoomWorktreesN(t.Context(), 2)
+	if state, _ := stateOf(t, f, roomC.ID); state != "ready" {
+		t.Fatalf("C removed on pass 1: %s", state)
+	}
+	f.srv.removeMergedClosedRoomWorktreesN(t.Context(), 2)
+	if state, _ := stateOf(t, f, roomC.ID); state != "removed" {
+		t.Fatalf("C state after pass 2: %s", state)
+	}
+	if _, err := os.Stat(result.Path); !os.IsNotExist(err) {
+		t.Fatalf("C's worktree survived: %v", err)
+	}
+	// A becomes removable: a merged clean host worktree under its recorded id.
+	resultA, err := worktree.Ensure(t.Context(), root, stuckA, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(resultA.Path, "other.txt"), []byte("work\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, resultA.Path, "add", "other.txt")
+	gitTest(t, resultA.Path, "commit", "-qm", "room work")
+	gitTest(t, root, "cherry-pick", gitRevParse(t, resultA.Path, "rev-parse", "HEAD"))
+	if err := f.db.RecordRoomWorktree(t.Context(), stuckA, host.ID, resultA.Path, resultA.BaseRef, resultA.BaseCommit, "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	// Two more passes: the first is short after wrapping (only A is left) and resets the cursor; the second offers A again and removes it.
+	f.srv.removeMergedClosedRoomWorktreesN(t.Context(), 2)
+	f.srv.removeMergedClosedRoomWorktreesN(t.Context(), 2)
+	if state, _ := stateOf(t, f, stuckA); state != "removed" {
+		t.Fatalf("A state after two more passes: %s", state)
+	}
+	if _, err := os.Stat(resultA.Path); !os.IsNotExist(err) {
+		t.Fatalf("A's worktree survived: %v", err)
 	}
 }

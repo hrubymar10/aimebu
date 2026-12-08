@@ -29,6 +29,7 @@ type Dispatcher struct {
 	forkHeld               map[string]*machineConn // agents whose copy-of-a-session turn waits for a supervisor that can fork, and the connection told so
 	lastProviderLimitSweep time.Time
 	lastIdleWorkerSweep    time.Time
+	lastWorktreeSweep      time.Time
 	cleanupMu              sync.Mutex
 	cleanupRunning         bool
 	lastCleanup            time.Time
@@ -65,7 +66,7 @@ func dispatchBackoff(failures int) time.Duration {
 }
 
 func NewDispatcher(server *Server) *Dispatcher {
-	d := &Dispatcher{Server: server, lastRoom: make(map[string]string), inFlight: make(map[string]specialFlight), failures: make(map[string]dispatchFailure), forkHeld: make(map[string]*machineConn), dockerHeld: make(map[string]bool), dockerUnchecked: make(map[string]bool), wake: make(chan struct{}, 1)}
+	d := &Dispatcher{Server: server, lastRoom: make(map[string]string), inFlight: make(map[string]specialFlight), failures: make(map[string]dispatchFailure), forkHeld: make(map[string]*machineConn), dockerHeld: make(map[string]bool), dockerUnchecked: make(map[string]bool), wake: make(chan struct{}, 1), lastWorktreeSweep: time.Now()}
 	// Every committed change that can create dispatch work wakes the next pass
 	// at once; the store drops extra wakes and the fallback tick covers the
 	// rest (a schedule falling due, a sweep's effect, a lost signal).
@@ -147,6 +148,12 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 		telemetry.ReportError(ctx, "dispatcher", fmt.Errorf("room close: %w", failure.Err))
 	}
 	d.Server.sendRoomControls(ctx, controls)
+	// The close sweep removes a closed room's merged, clean worktree at most once a minute, a few rooms at a time, so a batch of closures
+	// spreads its git work over passes. A restart waits out the first minute too: the worktrees have waited this long already.
+	if time.Since(d.lastWorktreeSweep) >= time.Minute {
+		d.lastWorktreeSweep = time.Now()
+		d.Server.removeMergedClosedRoomWorktrees(ctx)
+	}
 	d.scheduleCleanup(ctx)
 	// A team-flow change or the agents it left interrupted is the only step
 	// here with its own state machine; with none under way the store's cached
@@ -415,7 +422,8 @@ func (d *Dispatcher) sendMigrationControls(ctx context.Context, cards []store.Ag
 	}
 }
 
-// scheduleCleanup runs the daily cleanup when it is due. It never removes worktrees: that is a manual action in 2.0.
+// scheduleCleanup runs the daily cleanup when it is due. It never removes worktrees: the close sweep does that, and the cleanup only
+// lists them in Health.
 func (d *Dispatcher) scheduleCleanup(ctx context.Context) {
 	d.cleanupMu.Lock()
 	if d.cleanupRunning || time.Since(d.lastCleanup) < 30*time.Second {

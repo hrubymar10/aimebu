@@ -1907,19 +1907,34 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   The room and its history disappear for everyone; its attachments, Inbox items,
   notes, usage and room-scoped references follow the task-room removal path.
   A new chat between the same peers starts with an empty history.
-- Closing a room never removes its worktree, and neither does anything else
-  automatically (the daily cleanup, [cleanup](cleanup.md), only lists it in
-  Health with its state; automatic removal of merged worktrees is planned
-  after 2.0.0). The owner may request worktree removal from a live room; the
-  request starts its normal archive and proceeds when closure finishes
-  immediately. A clean worktree
-  whose branch is merged into its recorded base ref is removed and its branch
-  remains. Dirty, ignored (except aimebu's own `.aimebu/` adapter files), or
-  unmerged content is preserved with a room notice. Transient failures retain
-  ready state. Reading a room's worktree checks that its path still exists:
-  a `ready` or `preserved` worktree whose directory is gone (removed outside
-  the API) is recorded as `removed`, with a `room_worktree_updated` event,
-  once; the room list does not check.
+- When a task room's closure finishes, the server removes its worktree the
+  way the manual removal and `aimebu prune-branches` do: plain `git worktree
+  remove` without `--force`, with every keep rule of [supervisor](supervisor.md)
+  ("Worktree removal": dirty or ignored files, changed or populated
+  submodules, embedded repositories, unreadable paths, too many files). The
+  dispatcher's sweep runs it after the close, at most once a minute and a few
+  rooms at a time. It removes only when no active agent checkout uses the
+  worktree and the room branch is merged into its base: every commit on the
+  branch that the base lacks has a patch-equivalent commit in the base (`git
+  cherry` prints no `+` line; a cherry-picked or re-created commit counts, a
+  squash of several commits does not). The base is resolved when the removal
+  runs: a recorded branch name means that branch's current tip; a recorded
+  commit (a raw SHA, or HEAD recorded while the project folder was detached)
+  means the project's default branch — the remote's default branch when the
+  repository has one, else the branch the project folder has checked out.
+  Anything the removal would keep is recorded as `preserved` with the reason
+  and the room notice, like a manual removal; a machine that cannot be asked,
+  or one whose supervisor predates `supports_worktree`, keeps the worktree
+  `ready` for a later pass. Only the worktree is removed: the branch stays (so
+  reopening restores the worktree), branch pruning stays with `aimebu
+  prune-branches`, and `held/*` is never touched. The owner may request
+  worktree removal from a live room; the request starts its normal archive and
+  proceeds when closure finishes immediately. Dirty, ignored (except aimebu's
+  own `.aimebu/` adapter files), or unmerged content is preserved with a room
+  notice. Transient failures retain ready state. Reading a room's worktree
+  checks that its path still exists: a `ready` or `preserved` worktree whose
+  directory is gone (removed outside the API) is recorded as `removed`, with a
+  `room_worktree_updated` event, once; the room list does not check.
   Reopen restores the worktree from its retained branch. A user may
   explicitly remove preserved content from an archived room with a separate
   destructive confirmation, provided no active agent uses that checkout.

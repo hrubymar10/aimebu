@@ -563,6 +563,8 @@ host that room's worktree agents.
 The server first sends a `validate` action to check the Git root before it
 persists the room opt-in. The supervisor returns typed Git error codes so the
 API can explain invalid roots and path conflicts.
+### Worktree removal
+
 Every Git command the supervisor runs on the host in a checkout an agent can
 write to (the worktree operations, the work-tree description of a limit kill,
 the Docker adapter's lookup of the repository's shared directory) goes through
@@ -610,6 +612,25 @@ worktree the host creates gets LFS pointer files instead of their content,
 the git-lfs `post-checkout` hook is skipped with the other hooks, and a file
 such a driver cleans counts as modified once its timestamp changes. A global
 `git lfs install` is unaffected.
+Behind the cleanliness checks stands one merged rule, shared by the manual
+removal and the close sweep below (and, for branch deletion, by `aimebu
+prune-branches`'s patch-id judgement, whose worktree step judges only
+cleanliness): the room branch is merged when every commit on
+it that the base lacks has a patch-equivalent commit in the base (`git
+cherry <base> <branch>` prints no `+` line, patch-id based, no filter runs),
+so a pin cherry-picked into the base, or one re-created there with a
+different message or committer, counts as landed, while a squash of several
+commits does not. The base is resolved when the removal runs: a recorded
+branch name means that branch's current tip at that moment; a recorded
+commit (a raw SHA, or HEAD recorded while the project folder was detached)
+means the project's default branch — the remote's default branch when the
+repository has one, else the branch the project folder has checked out. When
+a task room's closure finishes, the dispatcher's sweep runs this same
+removal on the room's worktree, at most once a minute and a few rooms at a
+time; a worktree an agent checkout still uses, a machine that cannot be
+asked or one too old for `worktree_op`, and anything the removal would keep
+stay for a later pass or for the owner's hand, and the branch itself is
+never touched (`held/*` included).
 The server resends an unconfirmed active spawn after reconnect and
 periodically while the machine remains connected, at most 16 per pass; a
 retry with the same HTTP idempotency key also resends it. Stopped agents are

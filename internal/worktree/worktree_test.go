@@ -697,3 +697,137 @@ func TestEnsureSaysWhichGitStepFailed(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+// A room worktree whose commits landed in the base as cherry-picks (pins are
+// cherry-picked, and a re-signed master re-creates every commit) is merged:
+// the check is patch equivalence, not ancestry.
+func TestRemoveCountsAPatchEquivalentCommitAsMerged(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_eq", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("room\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "add", "tracked.txt")
+	gitIn(t, item.Path, "commit", "-qm", "room work")
+	pin := gitIn(t, item.Path, "rev-parse", "HEAD")
+	gitIn(t, root, "cherry-pick", pin)
+	// A different message leaves the same patch, so the SHA differs and the patch-id does not.
+	gitIn(t, root, "commit", "-q", "--amend", "-m", "landed differently")
+	removed, err := Remove(ctx, root, "room_eq", item.BaseRef, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("patch-equivalent=%+v err=%v", removed, err)
+	}
+}
+
+// Only some of the branch's commits landed: the worktree stays, as unmerged
+// work does.
+func TestRemovePreservesAPartiallyLandedBranch(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_partial", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, content := range []string{"first\n", "second\n"} {
+		if err := os.WriteFile(filepath.Join(item.Path, fmt.Sprintf("file%d.txt", i)), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, item.Path, "add", ".")
+		gitIn(t, item.Path, "commit", "-qm", fmt.Sprintf("room %d", i))
+	}
+	first := gitIn(t, item.Path, "rev-parse", "HEAD~")
+	gitIn(t, root, "cherry-pick", first)
+	kept, err := Remove(ctx, root, "room_partial", item.BaseRef, false)
+	if err != nil || kept.State != "preserved" || kept.Reason != "room branch has unmerged commits" {
+		t.Fatalf("partially landed=%+v err=%v", kept, err)
+	}
+}
+
+// A squash of several room commits is one commit whose patch matches none of
+// them: the branch is not merged and the worktree stays.
+func TestRemovePreservesASquashedBranch(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_squash", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, content := range []string{"one\n", "two\n"} {
+		if err := os.WriteFile(filepath.Join(item.Path, fmt.Sprintf("file%d.txt", i)), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, item.Path, "add", ".")
+		gitIn(t, item.Path, "commit", "-qm", fmt.Sprintf("room %d", i))
+	}
+	gitIn(t, root, "merge", "--squash", item.Branch)
+	gitIn(t, root, "commit", "-qm", "squashed the room")
+	kept, err := Remove(ctx, root, "room_squash", item.BaseRef, false)
+	if err != nil || kept.State != "preserved" || kept.Reason != "room branch has unmerged commits" {
+		t.Fatalf("squashed=%+v err=%v", kept, err)
+	}
+}
+
+// A recorded base ref that is a commit, not a branch (a raw SHA, or HEAD
+// while the project folder was detached), can never contain the room's later
+// commits, so the check uses the project's default branch.
+func TestRemoveUsesTheDefaultBranchForARecordedCommit(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	baseSHA := gitIn(t, root, "rev-parse", "HEAD")
+	item, err := Ensure(ctx, root, "room_sha", baseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("room\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "add", "tracked.txt")
+	gitIn(t, item.Path, "commit", "-qm", "room work")
+	// The same patch landed on the default branch (master): removed.
+	gitIn(t, root, "cherry-pick", gitIn(t, item.Path, "rev-parse", "HEAD"))
+	removed, err := Remove(ctx, root, "room_sha", baseSHA, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("sha base merged=%+v err=%v", removed, err)
+	}
+	// A second room whose patch never landed: preserved against the default branch.
+	other, err := Ensure(ctx, root, "room_sha_kept", baseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other.Path, "other.txt"), []byte("kept\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, other.Path, "add", "other.txt")
+	gitIn(t, other.Path, "commit", "-qm", "never landed")
+	kept, err := Remove(ctx, root, "room_sha_kept", baseSHA, false)
+	if err != nil || kept.State != "preserved" || kept.Reason != "room branch has unmerged commits" {
+		t.Fatalf("sha base unmerged=%+v err=%v", kept, err)
+	}
+}
+
+// A recorded branch name is resolved when the removal runs, not when the
+// worktree was made: commits the base gained since do not unmerge the room.
+func TestRemoveResolvesTheBaseBranchAtRemovalTime(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_late", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("room\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "add", "tracked.txt")
+	gitIn(t, item.Path, "commit", "-qm", "room work")
+	gitIn(t, root, "cherry-pick", gitIn(t, item.Path, "rev-parse", "HEAD"))
+	// The base advanced after the pin landed.
+	gitIn(t, root, "commit", "-q", "--allow-empty", "-m", "later base work")
+	removed, err := Remove(ctx, root, "room_late", item.BaseRef, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("moved base=%+v err=%v", removed, err)
+	}
+}

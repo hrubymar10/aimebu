@@ -44,7 +44,10 @@ its own (`aimebu/<room-id>-<name>`) so it never works in the worker's, and its
 git environment refuses ref moves in any other checkout ([adapter](adapter.md)). The worktree starts from committed HEAD of
 the selected base ref; if the base has uncommitted changes, the room and API
 show their count because those changes are not copied. Archiving removes a
-clean, merged worktree and keeps its branch. Dirty or unmerged worktrees stay
+clean, merged worktree and keeps its branch — the server runs that removal
+itself when a task room's closure finishes (patch-equivalent commits count as
+merged; see [cleanup](cleanup.md)) — and the owner can ask for it from Room
+settings. Dirty or unmerged worktrees stay
 on disk with a room notice and require explicit removal in Room settings.
 Pending or failed opt-ins can be canceled while the room is open, and failed
 creation can be retried. Removal waits while any active agent uses the
@@ -275,7 +278,7 @@ settings do not affect this command.
 skip the prompt. `aimebu prune -a` also clears all server and supervisor data.
 Both modes require the server and supervisor to be stopped, and both preserve
 `switcher/` and `usages/` under `AIMEBU_CONFIG_DIR`. See
-[pruning](prune.md) for the exact paths and retention effects. The server also cleans up after itself, safely (old attachment files after 90 days by default, orphaned uploads, a bloated database; never a message, a room or a worktree) and shows disk usage in Health: see [cleanup](cleanup.md).
+[pruning](prune.md) for the exact paths and retention effects. The server also cleans up after itself, safely (old attachment files after 90 days by default, orphaned uploads, a bloated database; never a message, a room or a worktree — a closed task room's merged worktree is the close sweep's, not the cleanup's) and shows disk usage in Health: see [cleanup](cleanup.md).
 `aimebu prune-branches` removes the worktrees of closed rooms that have no
 uncommitted changes, and their branches (`aimebu/room_*`) when every commit is on
 master by SHA or `git patch-id` (pins are cherry-picked). It never touches a

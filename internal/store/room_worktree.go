@@ -35,6 +35,68 @@ func (s *Store) RoomWorktreeInUse(ctx context.Context, machineID, path string) (
 	return count > 0, err
 }
 
+// ClosedRoomWorktrees lists the worktrees of closed task rooms that still stand ready on some machine, ordered by room id from strictly
+// after afterID (the room id itself excluded, "" starting at the first), wrapping back to the start once the tail is spent. The cursor
+// keeps the close sweep fair: rows that stay `ready` on purpose (an agent whose stop is still being observed, a machine away or revoked,
+// a supervisor without supports_worktree, a removal error) would otherwise be offered again on every pass and, once the limit is full of
+// such rooms, starve every later closed room for ever. Every row's keep-or-remove decision is still the removal's own
+// (internal/worktree). limit bounds one pass.
+func (s *Store) ClosedRoomWorktrees(ctx context.Context, afterID string, limit int) ([]RoomWorktreeInstance, error) {
+	const columns = `SELECT i.room_id,r.title,r.lifecycle,r.project_id,p.name,i.machine_id,i.canonical_path,w.base_ref,i.base_commit,i.dirty_base_count,
+		EXISTS(SELECT 1 FROM agent a JOIN checkout c ON c.id=a.checkout_id WHERE a.machine_id=i.machine_id AND c.canonical_path=i.canonical_path
+			AND a.revoked_at IS NULL AND (a.desired!='stopped' OR a.observed!='stopped')),'','',''
+		FROM room_worktree_instance i JOIN room r ON r.id=i.room_id JOIN project p ON p.id=r.project_id
+		JOIN room_worktree w ON w.room_id=i.room_id WHERE `
+	items, err := queryClosedRoomWorktrees(ctx, s, columns+`r.kind='task' AND r.lifecycle='closed' AND i.state='ready' AND i.canonical_path!='' AND i.room_id>? ORDER BY i.room_id LIMIT ?`, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) >= limit {
+		return items, nil
+	}
+	// The tail after the cursor is spent: wrap around to the start, taking the rooms the cursor sits past (room_id<=cursor, the cursor
+	// itself excluded, since the first page already offered or skipped it). Without this second half the rotation would end once the
+	// cursor has passed the last candidate and a room that became removable later — closed after a younger room, machine back online,
+	// agent stopped — would never be offered again; room ids sort by creation, closing order does not.
+	wrapped, err := queryClosedRoomWorktrees(ctx, s, columns+`r.kind='task' AND r.lifecycle='closed' AND i.state='ready' AND i.canonical_path!='' AND i.room_id<=? ORDER BY i.room_id LIMIT ?`, afterID, limit-len(items))
+	if err != nil {
+		return items, err
+	}
+	// A room already offered this pass is not offered twice: the wrap's <= takes the cursor's own id, so the cursor room itself is
+	// excluded, and the guard keeps the pass's promise whatever the ids do.
+	seen := map[string]bool{}
+	for _, item := range items {
+		seen[item.RoomID] = true
+	}
+	for _, item := range wrapped {
+		if !seen[item.RoomID] {
+			items = append(items, item)
+		}
+	}
+	return items, nil
+}
+
+// queryClosedRoomWorktrees runs one page of the ClosedRoomWorktrees query: the shared column list, the bound and the limit.
+func queryClosedRoomWorktrees(ctx context.Context, s *Store, query, afterID string, limit int) ([]RoomWorktreeInstance, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, query, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoomWorktreeInstance
+	for rows.Next() {
+		var item RoomWorktreeInstance
+		if err := rows.Scan(&item.RoomID, &item.RoomTitle, &item.Lifecycle, &item.ProjectID, &item.ProjectName, &item.MachineID, &item.Path, &item.BaseRef, &item.BaseCommit, &item.DirtyBase, &item.InUse, &item.AgentSlug, &item.Name, &item.AgentID); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // CancelRoomWorktree clears a pending or failed opt-in while the room is open.
 func (s *Store) CancelRoomWorktree(ctx context.Context, roomID string) error {
 	return s.Tx(ctx, func(tx *Tx) error {

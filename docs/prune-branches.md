@@ -28,7 +28,8 @@ on stderr and exits non-zero.
 
 - **Worktrees** under `<repo>/.aimebu/worktrees/<room id>` of closed rooms, with `git worktree remove` and no `--force`. A
   worktree with uncommitted changes is listed as `Skip dirty worktree`; a directory that is not a git worktree of its own is
-  listed as `Skip non-worktree directory`. Neither is touched.
+  listed as `Skip non-worktree directory`. Neither is touched. This command judges only cleanliness here; the merged rule below
+  is the close-time sweep's, and the branch step keeps every branch with a commit that is not on master.
 - **Room branches** `aimebu/<room id>` of closed rooms, when every commit that is not on master by SHA has the same
   `git patch-id` as a commit on master (pins are cherry-picked, so the SHAs differ). The patch-ids of master are computed once per
   run, and only when a branch needs them.
@@ -61,3 +62,15 @@ Skip branch (checked out, or commits not all on master): aimebu/room_01M9...
 ```
 
 With `--apply` each action prints `Removed worktree:` or `Deleted branch:`, and a failure prints to stderr and the run goes on.
+
+## Close-time removal
+
+When a task room's closure finishes, the server runs this same worktree removal itself: the dispatcher's sweep, a few rooms at a
+time, with the same keep rules (see [supervisor](supervisor.md), "Worktree removal"). It adds two gates this command does not
+apply to worktrees: no agent checkout may still use the worktree, and the room branch must be merged into its base — every
+commit on the branch that the base lacks has a patch-equivalent commit in the base (`git cherry` prints no `+` line; a
+cherry-picked or re-created pin counts, a squash of several commits does not). The base is resolved when the removal runs: a
+recorded branch name means that branch's current tip; a recorded commit (a raw SHA, or HEAD recorded while the project folder
+was detached) means the project's default branch. What the removal would keep, or cannot decide (a machine away or too old for
+worktree operations), stays for a later pass. Only the worktree goes; the branch is never touched (`held/*` included), so
+branch pruning remains this command's job and reopening a room still restores its worktree.
