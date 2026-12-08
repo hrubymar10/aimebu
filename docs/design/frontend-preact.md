@@ -175,7 +175,7 @@ The allowlist, exactly as the test pins it (file: tier-1 + tier-2 counts, and th
 | `pages/room-panel/page.js` | 1 | 30 | Step 6: chat (room panel): “writes the header's elements from an effect” (:565) |
 | `pages/setup/page.js` | 0 | 2 | Step 7: the shell (first-run setup): “write only that view's” (:595) |
 | `pages/setup/welcome.js` | 0 | 1 | Step 7: the shell (first-run setup): “welcome's store and component” (:595) |
-| `pages/shell/page.js` | 1 | 6 | Step 2: the other Settings sections (settings shell): “header and nav are now Preact” (:468) |
+| `pages/shell/page.js` | 1 | 7 | Step 2: the other Settings sections (settings shell): “header and nav are now Preact” (:468) |
 | `pages/shell/highlight.js` | 0 | 2 | Step 2: the other Settings sections (settings shell): “header and nav are now Preact” (:468) |
 | `pages/signin/page.js` | 0 | 1 | Step 7: the shell (sign-in): “the dialog's open state” (:594) |
 | `pages/sidebar/page.js` | 0 | 17 | Step 5: sidebar and navigation: “adapter that keeps the `Sidebar` API” (:528) |
@@ -457,6 +457,13 @@ Done so far: Prompts (`web/js/pages/prompts/`), Macros (`web/js/pages/macros/`),
   a held-request page test; there is no registry, experiment or A/B step. The shell's interface to each section (`tab`,
   `section`, `open()`) was unchanged until the shell itself moved, last: its header and nav are now Preact, the pages no longer make
   their own tabs, and `settings.js` keeps the open flow, the keyboard shortcuts and the rights it hands to the shell.
+- A category with sub-sections (Account, Accounts & usage, Storage & performance, and the room settings' Agents, Limits & usage,
+  Memory & notes and Workspace) drills down like iOS Settings instead of jumping to anchors on its page: the category shows the
+  rows that belong to no group, then one navigation row per group, and each group is a page of its own (`data-group` on the page's
+  blocks, the shell's `[data-sub]` rules take the rest out). Every level has its own address (`settings/<section>/<category>[/<sub>]`
+  in the global dialog; the room's and project's under `#room/<id>/settings/…` and `#project/<id>/settings/…`), so reload, deep
+  links and the browser's back and forward walk the levels. On a wide screen the left column becomes the category's list of
+  groups with a row back to the category; on a phone the dialog is a push stack, the top-bar arrow stepping one level up.
 - The checkpoint after Prompts (review with the owner before the rest) is superseded: the owner's 2026-10-27 decision is to
   replace unit by unit, with a reviewer per commit.
 - Acceptance: the section's existing `test-ui` checks pass against the Preact page, none weakened.

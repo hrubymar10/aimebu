@@ -258,6 +258,7 @@ async function main() {
         const out = {};
         const search = host.querySelector('.settings-search-input'); if (search) out.search = read(search);
         const danger = host.querySelector('.btn-danger'); if (danger) out.danger = read(danger);
+        const subs = host.querySelector('.settings-subs'); if (subs) out.subs = read(subs);
         const time = document.createElement('span'); time.className = 'system-event-time'; host.append(time);
         out.eventTime = { color: getComputedStyle(time).color, opacity: getComputedStyle(time).opacity };
         host.remove(); return out;
@@ -271,6 +272,9 @@ async function main() {
       await theme('high-contrast-light');
       state = await probe('<span class="system-event-time">3m</span>');
       assert.deepEqual([state.eventTime.color, state.eventTime.opacity], ['rgb(51, 51, 51)', '1'], 'hc-light secondary text is near-black with no extra opacity');
+      // The drill-down rows read as the other cards: their border is the theme's card border (navy in hc-light), not the text colour (N15).
+      state = await probe('<div class="settings-subs"><button type="button" class="settings-sub-row"><span>Sub</span></button></div>');
+      assert.match(state.subs.border, /rgb\(15, 74, 133\)/, 'hc-light: the drill-down card border is navy (the cards\' border), not black');
       await theme('dark');
       await page.close();
     }

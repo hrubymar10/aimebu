@@ -32,8 +32,11 @@ export class SettingsAddress {
     this.trail[this.depth] = path; this.path = path;
     history.pushState({ [this.marker]: this.depth }, '', `${location.pathname}${location.search}#${path}`);
   }
-  // The arrow on a phone: one level up. When the entry behind is the list it is a step back in the history; otherwise the list is a new entry.
+  // The arrow on a phone: one level up — a sub to its category, a category to the list. From a sub the level above is a new entry; from a category,
+  // when the entry behind is the list it is a step back in the history, otherwise the list is a new entry.
   back() {
+    const here = this.host.parse(this.path);
+    if (here && here.sub) { this.navigate(this.host.upPath(here)); return; }
     const before = this.depth > 0 && this.trail[this.depth - 1] && this.host.parse(this.trail[this.depth - 1]);
     if (before && !before.category) history.back();
     else this.navigate(this.host.listPath());

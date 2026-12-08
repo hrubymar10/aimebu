@@ -85,12 +85,12 @@ export class RoomPanel {
     this.shell = new SettingsShell(this.infoDialog, {}, {
       store: { registry, hidden, settingHidden, first: 'general', title: 'Room settings', prefix: 'room-info' }, onCategory: category => this.applyBlocks(category),
       onSelect: path => this.address.navigate(this.pathOf(this.shell.store.resolve(path))), onClose: () => void this.requestClose(), onResult: result => this.openResult(result),
-      onBack: () => this.address.back(),
+      onBack: () => this.address.back(), onSubBack: () => this.address.navigate(this.pathOf({ section: this.shell.store.route.value.section, category: this.shell.store.category.value, sub: '' })),
     });
     this.address = new SettingsAddress({
       dialog: this.infoDialog, parse: hash => this.parseHash(hash), pathOf: target => this.pathOf(target), resolve: path => this.shell.store.resolve(this.parseHash(path) || empty),
       show: target => this.showTarget(target), open: (path, options) => this.show(this.parseHash(path) || empty, options),
-      listPath: () => this.pathOf({ section: this.shell.store.route.value.section, category: '', sub: '' }), requestClose: () => this.requestClose(),
+      listPath: () => this.pathOf({ section: this.shell.store.route.value.section, category: '', sub: '' }), upPath: target => this.pathOf({ section: this.shell.store.route.value.section, category: target?.category || '', sub: '' }), requestClose: () => this.requestClose(),
       currentRoom: () => this.chat.room?.id || '', ready: () => true,
     }, 'aimebuRoomSettings');
     // The header's status ("Archived") is a component in a host that takes no box of its own, beside the member count; the crumbs are a
@@ -123,11 +123,14 @@ export class RoomPanel {
     return () => observer.disconnect();
   }
 
-  // The category shows its blocks (CSS selectors of the registry) and the rest of the dialog's blocks are off.
-  applyBlocks(category = this.shell.store.registry.categoryById(this.shell.store.category.value)) {
-    if (!category) return;
+  // The category shows its blocks (CSS selectors of the registry) and the rest of the dialog's blocks are off; in a sub only the sub's block shows.
+  // `store` is the shell's own (the first draw runs before this.shell exists).
+  applyBlocks(category, store = this.shell?.store) {
+    if (!category || !store) return;
+    const sub = store.active.value && (category.subs || []).find(item => item.id === store.active.value);
+    const shown = sub ? [sub.group || sub.selector] : category.blocks;
     const all = new Set(ROOM_REGISTRY.categories.flatMap(item => item.blocks));
-    for (const selector of all) for (const node of this.infoDialog.querySelectorAll(selector)) node.classList.toggle('shell-off', !category.blocks.includes(selector));
+    for (const selector of all) for (const node of this.infoDialog.querySelectorAll(selector)) node.classList.toggle('shell-off', !shown.includes(selector));
     this.projectSection.classList.toggle('shell-off', category.section !== 'project');
   }
 
@@ -153,14 +156,13 @@ export class RoomPanel {
   showTarget(target) {
     target = this.shell.store.apply(target);
     const category = ROOM_REGISTRY.categoryById(this.shell.store.category.value);
-    const sub = target.sub && (category.subs || []).find(item => item.id === target.sub);
-    if (sub) void reveal(this.infoDialog, sub);
   }
 
-  // A search result: its category opens (a new entry, as a click in the navigation) and the setting is brought into view and marked.
+  // A search result: its sub page opens when the setting has one (a new entry, as a click in the navigation) and the setting is brought into view and marked.
   async openResult(result) {
     this.shell.store.query.value = '';
-    const path = this.pathOf(this.shell.store.target(result.category.id));
+    const sub = result.setting && (ROOM_REGISTRY.categoryById(result.category.id).subs || []).find(item => item.anchor === result.setting.anchor || (result.setting.selector && item.selector === result.setting.selector));
+    const path = this.pathOf(this.shell.store.resolve(this.parseHash(this.pathOf({ section: result.category.section, category: result.category.id, sub: sub?.id || '' })) || this.empty));
     if (path === this.address.path) this.showTarget(this.shell.store.resolve(this.parseHash(path) || this.empty)); else this.address.navigate(path);
     const row = result.setting ? await reveal(this.infoDialog, result.setting) : null;
     if (!row) await reveal(this.infoDialog, { anchor: '', selector: '.settings-cat-head' });

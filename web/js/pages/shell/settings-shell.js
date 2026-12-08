@@ -20,10 +20,11 @@ export function SettingsHeader({ store, onClose, onBack }) {
 }
 
 // The left column: the sections with their categories. A category's id keeps the old tab ids where a page had one (settings-usages-tab, ...).
-export function SettingsNav({ store, onNavigate, onClose, onResult }) {
-  const id = store.prefix, { categoryPath } = store.registry;
+// In a category's sub the column shows that category's groups instead, the shown one marked, under a row back to the category.
+export function SettingsNav({ store, onNavigate, onClose, onResult, onBack }) {
+  const id = store.prefix, { categoryById, categoryPath } = store.registry;
   const search = text => searchSettings(text, { registry: store.registry, visible: category => !!store.visible(category), visibleSetting: setting => !store.settingHidden(setting) });
-  const selected = store.category.value, wide = store.view.value, query = store.query.value;
+  const selected = store.category.value, active = store.active.value, wide = store.view.value, query = store.query.value;
   const pending = store.users.value === 'pending';
   const searching = tokens(query).length > 0;
   const head = html`<div class="settings-nav-head"><div class="settings-nav-title" aria-hidden="true">${store.subject.value ? `${store.subject.value} · ${store.title.value}` : store.title.value}</div><${IconButton} id=${`${id}-nav-close`} className="settings-nav-close" name="close" label=${`Close ${store.title.value.toLowerCase()}`} onClick=${onClose} /></div>
@@ -36,6 +37,16 @@ export function SettingsNav({ store, onNavigate, onClose, onResult }) {
       ? html`<p class="settings-results-empty" id=${`${id}-results-empty`} role="status">No settings match “${query.trim()}”.</p>`
       : results.map(result => html`<${SearchResult} result=${result} onResult=${onResult} key=${`${result.category.id}/${result.setting?.anchor || result.setting?.template || ''}`} />`)}</div>`;
   }
+  const category = wide !== 'list' && active && categoryById(selected);
+  const subs = category ? (category.subs || []).filter(sub => (category.settings || []).every(setting => !store.settingHidden(setting))
+    && !(category.subs || []).some(item => item.id === sub.id && store.settingHidden({ ...sub, category: category.id }))) : null;
+  if (category && subs) {
+    return html`${head}<button type="button" id=${`${id}-nav-back`} class="settings-nav-back" onClick=${onBack}><${Icon} name="left" size=${15} /><span>${category.title}</span></button>
+      <div class="settings-nav-section" role="group" aria-labelledby=${`${id}-subs-title`}>
+      <div id=${`${id}-subs-title`} class="settings-nav-title settings-nav-group-title" aria-hidden="true">${store.title.value}</div>
+      ${subs.map(sub => html`<button id=${`${id}-${category.id}-${sub.id}-tab`} type="button" key=${sub.id} class=${`settings-nav-item${active === sub.id ? ' active' : ''}`} title=${sub.title}
+        aria-current=${active === sub.id ? 'page' : undefined} onClick=${() => onNavigate(categoryPath(category, sub.id))}><span class="settings-nav-label">${sub.title}</span></button>`)}</div>`;
+  }
   return html`${head}${store.sections().map(section => html`<div class="settings-nav-section" key=${section.id} role="group" aria-labelledby=${`${id}-${section.id}-title`}>
     <div id=${`${id}-${section.id}-title`} class="settings-nav-title settings-nav-group-title">${section.title}</div>
     ${store.categories(section.id).map(category => {
@@ -45,12 +56,18 @@ export function SettingsNav({ store, onNavigate, onClose, onResult }) {
     })}</div>`)}`;
 }
 
-// The head of the right column: the category's icon, name and one line about it, then its subcategories as rows (each a jump inside the category).
+// The head of the right column: the category's icon, name and one line about it, then its subcategories as rows (each opens the group's own page).
+// In a sub the head carries a ‹ Back row to the category, and the rows the group does not own are taken out of the page's tree.
 export function CategoryHead({ store, onNavigate }) {
   const { categoryById, categoryPath, sectionOf, settings } = store.registry, category = categoryById(store.category.value);
+  const active = store.active.value, sub = active && (category.subs || []).find(item => item.id === active);
   const subs = (category.subs || []).filter(sub => {
     const setting = settings.find(item => item.category === category.id && (sub.anchor ? item.anchor === sub.anchor : item.selector === sub.selector));
     return !setting || !store.settingHidden(setting);
   });
+  if (sub) {
+    return html`<div class="settings-cat-head"><button type="button" class="settings-sub-back" onClick=${() => onNavigate(categoryPath(category))}><${Icon} name="left" size=${15} /><span>Back</span></button>
+      <div class="settings-cat-text"><div class="settings-cat-name">${sub.title}</div><p class="settings-cat-path" aria-hidden="true">${sectionOf(category.section).title} › ${category.title}</p></div></div>`;
+  }
   return html`<div class="settings-cat-head"><div class="settings-cat-icon"><${Icon} name=${category.icon} size=${26} /></div><div class="settings-cat-text"><div class="settings-cat-name">${category.title}</div><p class="settings-cat-desc">${category.description}</p><p class="settings-cat-path" aria-hidden="true">${sectionOf(category.section).title}</p></div></div>${subs.length > 0 && html`<div class="settings-subs" role="list">${subs.map(sub => html`<button type="button" role="listitem" class="settings-sub-row" key=${sub.id} title=${sub.title} onClick=${() => onNavigate(categoryPath(category, sub.id))}><span>${sub.title}</span><${Icon} name="chevron" size=${14} /></button>`)}</div>`}`;
 }

@@ -76,7 +76,7 @@ async function main() {
     await click('#room-info-agents-tab');
     await click('.settings-sub-row:last-child');
     assert.equal((await state()).hash, room_(home.id) + '/agents/schedules');
-    assert.equal(await page.$eval('#room-schedules', el => el.classList.contains('settings-flash') || !!el.closest('.settings-flash')), true, 'the subcategory scrolls to its group and marks it');
+    assert.equal(await page.$eval('#room-schedules', el => el.getClientRects().length > 0), true, 'the subcategory opens its own page holding its block');
     // Back walks the levels in reverse; Forward walks them again.
     await back();
     assert.deepEqual([(await state()).hash, (await state()).category], [room_(home.id) + '/agents', 'agents']);
@@ -174,9 +174,9 @@ async function main() {
       await click('#room-info');
       const type = async text => { await page.$eval('#room-info-search', (input, text) => { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); }, text); await settle(); };
       await type('schedule');
-      assert.deepEqual(await page.$$eval('.settings-result-path', rows => rows.map(row => row.textContent)), ['Room › Agents › Schedules', 'Room › Agents']);
+      assert.deepEqual(await page.$$eval('.settings-result-path', rows => rows.map(row => row.textContent)), ['Room \u203a Agents \u203a Schedules', 'Room \u203a Agents']);
       await page.$eval('.settings-result', el => el.click()); await settle();
-      assert.equal((await state()).hash, room_(task.id) + '/agents');
+      assert.equal((await state()).hash, room_(task.id) + '/agents/schedules', 'a hit inside a sub opens the sub page');
       assert.equal(await page.$eval('#room-schedules', el => !!el.closest('.settings-flash') || el.classList.contains('settings-flash')), true, 'the opened setting is marked for a moment');
       assert.equal(await page.$eval('#room-info-search', el => el.value), '', 'the box is empty again');
       await type('recoveries');

@@ -31,7 +31,28 @@ for (const category of CATEGORIES) {
   assert.ok(category.title && category.icon && category.description, `${category.id}: title, icon and description`);
   assert.doesNotThrow(() => tabHidden(api.categoryRights(category), { owner: false, admin: false, usagesHidden: false, users: 'shown' }), `${category.id}: its rights key is one tabHidden knows`);
   for (const block of category.blocks || []) assert.ok(allSource.includes(`id="${block}"`), `${category.id}: block ${block} is drawn by a page`);
-  for (const sub of category.subs || []) assert.ok(SETTINGS.some(setting => setting.category === category.id && setting.anchor === sub.anchor), `${category.id}: sub ${sub.id} points at one of its settings`);
+  for (const sub of category.subs || []) {
+    assert.ok(sub.title && sub.id, `${category.id}: sub ${sub.id} has an id and a title`);
+    assert.ok(SETTINGS.some(setting => setting.category === category.id && setting.anchor === sub.anchor), `${category.id}: sub ${sub.id} points at one of its settings`);
+  }
+  const ids = (category.subs || []).map(sub => sub.id);
+  if (ids.length && (category.blocks || category.page !== 'general')) assert.ok(category.page !== 'general' || category.blocks, `${category.id}: a category with subs on the shared General page names the blocks the sub pages take turns showing`);
+}
+// The sub pages: a category with subs draws a page per sub, holding the settings of the sub's group (`group` names the group caption
+// the page's heading or block already carries); the settings of every other group (or of no group) stay on the category's own page.
+// Each sub's anchor is a setting of the category, and the group names are the page's own.
+for (const category of CATEGORIES) {
+  const subs = category.subs || [];
+  const inCategory = SETTINGS.filter(setting => setting.category === category.id);
+  if (!subs.length) continue;
+  for (const sub of subs) {
+    assert.ok(inCategory.some(setting => setting.anchor === sub.anchor), `${category.id}: sub ${sub.id}'s first row is a setting of its own`);
+    assert.ok(sub.group, `${category.id}: sub ${sub.id} names the group its page holds`);
+  }
+  const groupNames = new Set(subs.map(sub => sub.group));
+  assert.equal(groupNames.size, subs.length, `${category.id}: two subs do not share a group`);
+  const stray = inCategory.filter(setting => subs.some(sub => setting.anchor === sub.anchor) && !groupNames.has(subs.find(sub => setting.anchor === sub.anchor).group === undefined ? '' : inCategory.find(item => item.anchor === setting.anchor).group));
+  assert.equal(stray.length, 0, `${category.id}: the row a sub opens names a group its sub does not hold: ${stray.map(setting => setting.anchor).join(', ')}`);
 }
 for (const section of SECTIONS) assert.ok(CATEGORIES.some(category => category.section === section.id), `${section.id}: has a category`);
 for (const key of pageKeys) assert.ok(CATEGORIES.some(category => category.page === key), `the ${key} page has a category`);
@@ -82,6 +103,12 @@ for (const category of CATEGORIES.filter(item => item.blocks)) {
   const rule = css.split('\n').find(line => line.includes(`#settings-general[data-cat="${category.id}"]`));
   assert.ok(rule, `components-extra.css hides the other blocks of the General page for ${category.id}`);
   for (const block of category.blocks) assert.ok(rule.includes(`#${block}`), `...and keeps ${block} for ${category.id}`);
+}
+// A sub page holds only its own block: one hide rule per sub, naming its data-group.
+for (const category of CATEGORIES) for (const sub of category.subs || []) {
+  const rule = css.split('\n').find(line => line.includes(`#settings-dialog[data-sub="${sub.id}"]`));
+  assert.ok(rule, `components-extra.css hides the other blocks of the ${category.id} page for the sub ${sub.id}`);
+  assert.ok(rule.includes(`[data-group="${sub.id}"]`), `...keeping the sub ${sub.id}'s own block`);
 }
 
 // Paths.

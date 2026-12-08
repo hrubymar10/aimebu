@@ -168,7 +168,7 @@ const ALLOWED = {
   'pages/room-panel/page.js': { tier1: 1, tier2: 30, section: 'Step 6: chat (room panel)', quote: "writes the header's elements from an effect", line: 565 },
   'pages/setup/page.js': { tier1: 0, tier2: 2, section: 'Step 7: the shell (first-run setup)', quote: "write only that view's", line: 595 },
   'pages/setup/welcome.js': { tier1: 0, tier2: 1, section: 'Step 7: the shell (first-run setup)', quote: "welcome's store and component", line: 595 },
-  'pages/shell/page.js': { tier1: 1, tier2: 6, section: 'Step 2: the other Settings sections (settings shell)', quote: 'header and nav are now Preact', line: 468 },
+  'pages/shell/page.js': { tier1: 1, tier2: 7, section: 'Step 2: the other Settings sections (settings shell)', quote: 'header and nav are now Preact', line: 468 },
   'pages/shell/highlight.js': { tier1: 0, tier2: 2, section: 'Step 2: the other Settings sections (settings shell)', quote: 'header and nav are now Preact', line: 468 },
   'pages/signin/page.js': { tier1: 0, tier2: 1, section: 'Step 7: the shell (sign-in)', quote: "the dialog's open state", line: 594 },
   'pages/sidebar/page.js': { tier1: 0, tier2: 17, section: 'Step 5: sidebar and navigation', quote: 'adapter that keeps the `Sidebar` API', line: 528 },

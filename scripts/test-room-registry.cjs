@@ -34,7 +34,11 @@ for (const category of CATEGORIES) {
   assert.ok(category.title && category.icon && category.description && category.blocks.length, `${category.id}: title, icon, description, blocks`);
   assert.ok(SETTINGS.some(setting => setting.category === category.id), `${category.id}: holds a setting`);
   for (const block of category.blocks) assert.ok(block.startsWith('#') ? drawsId(block.slice(1)) : drawsClass(block.slice(1)), `${category.id}: block ${block} is drawn`);
-  for (const sub of category.subs || []) assert.ok(sub.anchor ? drawsId(sub.anchor) : drawsClass(sub.selector.slice(1)), `${category.id}: sub ${sub.id} points at something drawn`);
+  for (const sub of category.subs || []) {
+    assert.ok(sub.title && sub.id && sub.group, `${category.id}: sub ${sub.id} has an id, a title and the group its page holds`);
+    assert.ok(category.blocks.includes(sub.group), `${category.id}: sub ${sub.id}'s group is one of the category's blocks`);
+    assert.ok(sub.anchor ? drawsId(sub.anchor) : drawsClass(sub.selector.slice(1)), `${category.id}: sub ${sub.id} points at something drawn`);
+  }
 }
 const iconNames = [...read('js/pages/shell/icons.js').matchAll(/^  ([a-z]+): '/gm)].map(found => found[1]);
 for (const category of CATEGORIES) assert.ok(iconNames.includes(category.icon), `${category.id}: the icon ${category.icon} exists`);

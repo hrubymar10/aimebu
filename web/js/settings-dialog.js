@@ -47,11 +47,11 @@ export class SettingsDialog {
     this.shell = new SettingsShell(this.dialog, {
       general: this.generalSection, usages: this.usagesSection, notifications: this.notificationsSection, roles: this.rolesSection, users: this.usersSettings.section,
       prompts: this.promptSettings.section, macros: this.macroSettings.section, telemetry: this.telemetrySettings.section, account: this.accountSettings.section, machines: this.machinesSection, harnesses: this.harnessSettings.section,
-    }, { users: this.usersSettings.store.tab, onSelect: path => this.navigate(path), onClose: () => this.requestClose(), onBack: () => this.back(), onResult: result => this.openResult(result) });
+    }, { users: this.usersSettings.store.tab, onSelect: path => this.navigate(path), onClose: () => this.requestClose(), onBack: () => this.back(), onSubBack: () => this.navigate(this.pathOf({ section: this.shell.store.route.value.section, category: this.shell.store.category.value, sub: '' })), onResult: result => this.openResult(result) });
     // The address: each level has its own (#settings/<section>/<category>[/<sub>]), so Back, Forward and a copied link work (see shell/address.js).
     this.address = new SettingsAddress({
       dialog: this.dialog, parse: parsePath, pathOf: target => this.pathOf(target), resolve: path => this.shell.store.resolve(path), show: target => this.show(target),
-      open: (path, options) => this.open(path, options), listPath: () => this.pathOf({ section: this.shell.store.route.value.section, category: '', sub: '' }),
+      open: (path, options) => this.open(path, options), listPath: () => this.pathOf({ section: this.shell.store.route.value.section, category: '', sub: '' }), upPath: target => this.pathOf({ section: this.shell.store.route.value.section, category: target?.category || '', sub: '' }),
       requestClose: () => this.requestClose(), currentRoom: () => this.owner.currentRoom?.() || '', ready: () => !!this.userID,
     });
     // Each section's page is drawn when the section is selected and taken out of the page when the dialog closes (a page holding unsaved edits keeps
@@ -152,7 +152,7 @@ export class SettingsDialog {
   }
   // What a level looks like in the address.
   pathOf(target) { return target.category ? categoryPath(categoryById(target.category), target.sub) : target.section ? `settings/${target.section}` : 'settings'; }
-  // Shows a level: the shell follows, and the category's page is drawn and told it was opened. A sub-category scrolls to its place.
+  // Shows a level: the shell follows, and the category's page is drawn and told it was opened. A sub shows its group's rows and brings the anchor into view.
   show(target) {
     target = this.shell.store.apply(target);
     const category = categoryById(this.shell.store.category.value), section = category.page;
@@ -167,14 +167,13 @@ export class SettingsDialog {
     if (section === 'prompts') this.promptSettings.open();
     if (section === 'telemetry') this.telemetrySettings.open();
     if (section === 'account') this.accountSettings.open();
-    const sub = target.sub && (category.subs || []).find(item => item.id === target.sub);
-    if (sub) void reveal(this.dialog, { anchor: sub.anchor });
   }
-  // A search result: its category opens (a new entry, as a click in the navigation) and the setting is brought into view and marked; one that never draws
-  // (a page that failed to load) marks the category's head instead.
+  // A search result: its sub page opens when the setting has one (a new entry, as a click in the navigation) and the setting is brought into view and marked;
+  // one that never draws (a page that failed to load) marks the category's head instead.
   async openResult(result) {
     this.shell.store.query.value = '';
-    const path = categoryPath(result.category);
+    const sub = result.setting && (result.category.subs || []).find(item => item.anchor === result.setting.anchor || (result.setting.template && item.anchor && result.setting.template.startsWith(`${item.anchor}-`)));
+    const path = categoryPath(result.category, sub?.id);
     if (path === this.address.path) this.show(this.shell.store.resolve(path)); else this.navigate(path);
     const row = result.setting ? await reveal(this.dialog, result.setting) : null;
     if (!row) await reveal(this.dialog, { anchor: '', selector: '.settings-cat-head' });

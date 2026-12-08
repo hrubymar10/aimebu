@@ -390,6 +390,9 @@ func TestAcceptsGzip(t *testing.T) {
 // hc theme rules and their tests) measures 609,227 entry bytes and 1,214,801
 // bytes across scripts on its own parent (history; the final stack commit
 // re-measures both ceilings).
+// The settings drill-down (a category's sub-sections as pages of their own)
+// measures 610,025 entry bytes on its own parent (history; the final stack
+// commit re-measures both ceilings).
 // The gzip ceiling and its tolerance are gone: the beta.3 CI run (https://github.com/hrubymar10/aimebu/actions/runs/47693883395) measured the same bundle bytes
 // (605,260 entry, 1,209,702 across scripts) as a development machine but 402,512 gzipped under go.mod's go 1.26.1 against 399,302 under go1.27.3, over the
 // 398,500 ceiling and its 1% tolerance (402,485). compress/flate's output changes with the Go release, so a gzip ceiling would fail again at every toolchain

@@ -634,9 +634,16 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
   :is(#settings-dialog, #room-info-dialog)[data-view="list"] .settings-nav-item { min-height: 48px; font-size: 0.95rem; }
   :is(#settings-dialog, #room-info-dialog)[data-view="section"] .settings-nav { display: none; }
   :is(#settings-dialog, #room-info-dialog)[data-view="section"] .settings-back-btn { display: inline-flex; flex: none; margin-right: var(--space-4); }
+  /* In a sub on a phone the wide screen's own ‹ rows stay hidden; the top-bar arrow steps back to the category. */
+  :is(#settings-dialog, #room-info-dialog)[data-view="section"] .settings-nav-back { display: none; }
 }
 /* A select cut by its column says so with an ellipsis instead of clipping the last letter. */
 :is(#settings-dialog, #room-info-dialog) select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+/* A wide screen in a sub: the left column is the category's list of groups (its back row opens) and the top bar's arrow is not there. */
+@media (min-width: 701px) {
+  :is(#settings-dialog, #room-info-dialog)[data-view="section"][data-sub]:not([data-sub=""]) .settings-back-btn { display: none; }
+  :is(#settings-dialog, #room-info-dialog)[data-view="section"][data-sub]:not([data-sub=""]) .settings-nav-back { display: flex; }
+}
 @media (max-width: 700px) {
   /* Users: a member is one row, the name giving way to the role and the remove button. */
   #settings-dialog .user-member-row { flex-wrap: nowrap; }
@@ -1226,6 +1233,22 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .settings-sub-row:hover { background: var(--bg-hover); }
 .settings-sub-row:focus-visible, .settings-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .settings-sub-row .settings-icon { color: var(--text-muted); }
+/* The drill-down: the left column in a sub (a row back to the category, then the groups, the shown one marked), and the ‹ Back row atop the sub's page.
+   The rows share the cards' border: v1's card rule (components-v1.css) paints --border in every theme, high contrast included. */
+.settings-nav-back { display: flex; align-items: center; gap: var(--space-3); margin: 0 0 var(--space-3); padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius); background: none; color: var(--text-secondary); font: inherit; font-size: 0.9rem; font-weight: 600; text-align: left; cursor: pointer; }
+.settings-nav-back:hover { background: var(--bg-hover); color: var(--text-primary); }
+.settings-nav-back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.settings-sub-back { display: flex; align-items: center; gap: var(--space-3); margin: 0; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius); background: none; color: var(--text-secondary); font: inherit; font-size: 0.85rem; text-align: left; cursor: pointer; }
+.settings-sub-back:hover { background: var(--bg-hover); color: var(--text-primary); }
+.settings-sub-back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A category with subs shows on its own page only the rows that belong to no group; each group's page shows only its own block. */
+/* A sub page holds only its own block: the shell names the sub (data-sub) and the page's blocks carry data-group; one rule per sub. */
+#settings-dialog[data-sub="password"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="password"]),
+#settings-dialog[data-sub="sessions"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="sessions"]),
+#settings-dialog[data-sub="refresh"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="refresh"]),
+#settings-dialog[data-sub="daily-limits"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="daily-limits"]),
+#settings-dialog[data-sub="message-retention"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="message-retention"]),
+#settings-dialog[data-sub="prompt-cache"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="prompt-cache"]) { display: none; }
 @keyframes settings-flash { from { background: var(--accent-dim); box-shadow: 0 0 0 3px var(--accent); } to { background: transparent; box-shadow: 0 0 0 3px transparent; } }
 .settings-flash { border-radius: var(--radius); animation: settings-flash 1.8s ease-out; }
 @media (prefers-reduced-motion: reduce) { .settings-flash { animation: none; outline: 3px solid var(--accent); } }
@@ -1251,6 +1274,8 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
   .settings-nav-section { flex-shrink: 0; gap: 0; margin: 0 0 var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--bg-primary); }
   .settings-nav-section > .settings-nav-title { padding: var(--space-5) 14px var(--space-3); background: transparent; }
   :is(#settings-dialog, #room-info-dialog)[data-view="list"] .settings-nav-section .settings-nav-item { border-radius: 0; border-top: 1px solid var(--border); }
+  :is(#settings-dialog, #room-info-dialog)[data-view="section"][data-sub]:not([data-sub=""]) .settings-back-btn { display: none; } /* the sub's way back is its own ‹ rows */
+  :is(#settings-dialog, #room-info-dialog)[data-view="section"][data-sub]:not([data-sub=""]) .settings-nav-back { display: flex; }
   :is(#settings-dialog, #room-info-dialog) .settings-nav-group-title { margin-top: 0; }
   :is(#settings-dialog, #room-info-dialog) .settings-body-header { justify-content: space-between; }
   :is(#settings-dialog, #room-info-dialog) .settings-body-header .settings-section-title { position: static; width: auto; height: auto; clip: auto; flex: 1 1 auto; text-align: center; }

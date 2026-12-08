@@ -4,7 +4,8 @@ import { createRegistry } from './registry.js';
 // the global Settings'). The names live here once: a rename is a one-line change. A category id is unique across both sections, so an address needs only the
 // category: #room/<room id>/settings/<category>[/<sub>] and #project/<project id>/settings/<category>[/<sub>].
 //
-// blocks: the elements of the dialog the category shows (CSS selectors; the dialog hides the rest). subs: groups inside a category, each a jump to an anchor.
+// blocks: the elements of the dialog the category shows (CSS selectors; the dialog hides the rest). subs: groups inside a category: on the category's page the
+// rows that belong to no group show, then one navigation row per group, and each group becomes its own page (`group` names the block the page shows).
 // A setting's `when` names a fact (see roomFacts in room-panel/model.js) that must hold for the viewer to see it; a category with no setting left is not listed.
 
 export const SECTIONS = [
@@ -16,23 +17,23 @@ export const CATEGORIES = [
   { id: 'details', section: 'project', title: 'General', icon: 'folder', blocks: ['#project-details'], description: 'The folder the project\'s agents work in (its name is the room\'s title)' },
   { id: 'project-agents', section: 'project', title: 'Agents', icon: 'bot', blocks: ['#project-scope-control', '#project-role-defaults', '#project-role-prompts', '#project-reviewers', '#project-home-room'],
     description: 'Who may run in the project, the default agents per role and the home room',
-    subs: [{ id: 'control', title: 'Control', anchor: 'project-scope-control' }, { id: 'role-defaults', title: 'Role defaults', anchor: 'project-role-defaults' },
-      { id: 'reviewers', title: 'Reviewers', anchor: 'project-reviewer-agents' }, { id: 'home-room', title: 'Home room', anchor: 'project-home-lead-only' }] },
+    subs: [{ id: 'control', title: 'Control', group: '#project-scope-control', anchor: 'project-scope-control' }, { id: 'role-defaults', title: 'Role defaults', group: '#project-role-defaults', anchor: 'project-role-defaults' },
+      { id: 'reviewers', title: 'Reviewers', group: '#project-reviewers', anchor: 'project-reviewer-agents' }, { id: 'home-room', title: 'Home room', group: '#project-home-room', anchor: 'project-home-lead-only' }] },
   { id: 'team-flow', section: 'project', title: 'Team flow', icon: 'flow', blocks: ['#project-team-flow'], description: 'The team of agents the project starts with' },
   { id: 'recovery', section: 'project', title: 'Recovery & worktrees', icon: 'refresh', blocks: ['#project-recovery'], description: 'Where recoveries go, restarting agents and separate checkouts per task' },
   { id: 'limits', section: 'project', title: 'Limits & usage', icon: 'chart', blocks: ['#project-usage-limit', '#project-usage'], description: 'Daily cost and turn caps, and what the project used',
-    subs: [{ id: 'daily-limits', title: 'Daily limits', anchor: 'project-usage-limit' }, { id: 'usage', title: 'Usage', anchor: 'project-usage' }] },
+    subs: [{ id: 'daily-limits', title: 'Daily limits', group: '#project-usage-limit', anchor: 'project-usage-limit' }, { id: 'usage', title: 'Usage', group: '#project-usage', anchor: 'project-usage' }] },
   { id: 'sessions', section: 'project', title: 'Claude Code sessions', icon: 'import', blocks: ['#project-session-import'], description: 'Bring earlier Claude Code sessions into the project' },
   { id: 'danger', section: 'project', title: 'Danger zone', icon: 'warning', blocks: ['#project-lifecycle'], description: 'Archive, reopen or delete the project' },
   { id: 'general', section: 'room', title: 'General', icon: 'info', blocks: ['#room-rename-form', '#room-info-facts', '#room-view-actions'], description: 'The room\'s title, its details and hiding it from your list' },
   { id: 'members', section: 'room', title: 'Members', icon: 'users', blocks: ['#room-member-list'], description: 'The people and agents in the room' },
   { id: 'notifications', section: 'room', title: 'Notifications', icon: 'bell', blocks: ['.room-notify-setting'], description: 'How this room speaks to you, and muting it' },
   { id: 'agents', section: 'room', title: 'Agents', icon: 'bot', blocks: ['#room-scope-control', '#room-schedules'], description: 'Pausing the room\'s agents and the notes sent to them on a schedule',
-    subs: [{ id: 'control', title: 'Control', anchor: 'room-scope-control' }, { id: 'schedules', title: 'Schedules', anchor: 'room-schedules' }] },
+    subs: [{ id: 'control', title: 'Control', group: '#room-scope-control', anchor: 'room-scope-control' }, { id: 'schedules', title: 'Schedules', group: '#room-schedules', anchor: 'room-schedules' }] },
   { id: 'memory', section: 'room', title: 'Memory & notes', icon: 'book', blocks: ['.room-memory-setting', '.room-notes'], description: 'What the room remembers, and its notes',
-    subs: [{ id: 'memory', title: 'Room memory', selector: '.room-memory-setting' }, { id: 'notes', title: 'Notes', selector: '.room-notes' }] },
+    subs: [{ id: 'memory', title: 'Room memory', group: '.room-memory-setting', selector: '.room-memory-setting' }, { id: 'notes', title: 'Notes', group: '.room-notes', selector: '.room-notes' }] },
   { id: 'workspace', section: 'room', title: 'Workspace', icon: 'git', blocks: ['.room-worktree', '#room-usage-link', '#room-usage'], description: 'The room\'s Git checkout and what it used',
-    subs: [{ id: 'worktree', title: 'Git worktree', selector: '.room-worktree' }, { id: 'usage', title: 'Usage', anchor: 'room-usage' }] },
+    subs: [{ id: 'worktree', title: 'Git worktree', group: '.room-worktree', selector: '.room-worktree' }, { id: 'usage', title: 'Usage', group: '#room-usage', anchor: 'room-usage' }] },
   { id: 'leave', section: 'room', title: 'Leave & remove', icon: 'logout', blocks: ['.room-info-actions'], description: 'Archive the room, leave the chat or delete the room' },
 ];
 

@@ -12,20 +12,21 @@ export const SECTIONS = [
 
 // page: the section element the category's content is drawn in (one of today's ten pages; see model.js TABS), rights: the TABS key whose tabHidden
 // says who sees the category (page by default), blocks: for a page shared by several categories (General), the ids of the blocks this category shows,
-// subs: groups inside the category, each a jump to an anchor.
+// subs: groups inside the category. A category with subs does not draw them on its own page: it shows the rows that belong to no group, then one
+// navigation row per group, and each group becomes its own page (`group`: the group caption the page draws, `lead`: an intro line above its rows).
 export const CATEGORIES = [
   { id: 'appearance', section: 'personal', title: 'Appearance', icon: 'palette', page: 'general', blocks: ['settings-appearance'], description: 'Theme, Winter mode and the room list preview' },
   { id: 'chat', section: 'personal', title: 'Chat', icon: 'message', page: 'general', blocks: ['chat-preferences'], description: 'System events, the debug inspector and quick reactions' },
   { id: 'notifications', section: 'personal', title: 'Notifications', icon: 'bell', page: 'notifications', description: 'Sound and browser notifications for the inbox and chat' },
   { id: 'account', section: 'personal', title: 'Account', icon: 'shield', page: 'account', description: 'Your password, and where you are signed in',
-    subs: [{ id: 'password', title: 'Password', anchor: 'account-current-password' }, { id: 'sessions', title: 'Sessions', anchor: 'account-sessions' }] },
+    subs: [{ id: 'password', title: 'Password', group: 'Password', anchor: 'account-current-password' }, { id: 'sessions', title: 'Sessions', group: 'Sessions', anchor: 'account-sessions' }] },
   { id: 'users', section: 'server', title: 'Users & invites', icon: 'users', page: 'users', description: 'Who has access to a project and the invitations' },
   { id: 'usages', section: 'server', title: 'Accounts & usage', icon: 'chart', page: 'usages', description: 'Tool accounts, usage limits and automatic switching',
-    subs: [{ id: 'refresh', title: 'Refresh and alerts', anchor: 'usage-refresh-interval' }, { id: 'daily-limits', title: 'Daily limits per project', anchor: 'default-cost-cap' }] },
+    subs: [{ id: 'refresh', title: 'Refresh and alerts', group: 'Refresh and alerts', anchor: 'usage-refresh-interval' }, { id: 'daily-limits', title: 'Daily limits per project', group: 'Daily limits per project', anchor: 'default-cost-cap' }] },
   { id: 'telemetry', section: 'server', title: 'Telemetry', icon: 'activity', page: 'telemetry', description: 'What error and performance data is sent, and where' },
   { id: 'storage', section: 'server', title: 'Storage & performance', icon: 'database', page: 'general', rights: 'general', blocks: ['message-retention', 'prompt-cache'],
     description: 'How long messages reach agents, and keeping the prompt cache warm',
-    subs: [{ id: 'message-retention', title: 'Message expiry', anchor: 'message-expiry-amount' }, { id: 'prompt-cache', title: 'Prompt cache', anchor: 'agent-keepalive-enabled' }] },
+    subs: [{ id: 'message-retention', title: 'Message expiry', group: 'Messages', anchor: 'message-expiry-amount' }, { id: 'prompt-cache', title: 'Prompt cache', group: 'Prompt cache', anchor: 'agent-keepalive-enabled' }] },
   { id: 'backup', section: 'server', title: 'Backup & restore', icon: 'archive', page: 'general', rights: 'backup', blocks: ['settings-backup', 'full-backups'], description: 'Export the instance settings and import them again, and the owner\'s full backups' },
   { id: 'roles', section: 'agents', title: 'Roles', icon: 'badge', page: 'roles', description: 'The roles an agent can hold and their instructions' },
   { id: 'prompts', section: 'agents', title: 'Prompts', icon: 'text', page: 'prompts', description: 'The wording agents get around their role instructions' },

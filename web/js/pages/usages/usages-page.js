@@ -21,9 +21,9 @@ export function UsagesPage({ page, onDirty = () => {} }) {
     <div class="usages-head"><p class="settings-intro">Provider limits and account profiles</p><${UsagesActions} store=${page.store} /></div>
     ${!owner && html`<p id="usages-readonly" class="settings-readonly" role="note">Only the owner can change Usages. You can see the limits here.</p>`}
     <p id="usages-error" class="error" role="alert">${page.store.error.value}</p>
-    ${owner && html`<div class="usage-switcher-controls" id="usages-switcher"><${SwitcherControls} store=${page.store} /></div>
+    ${owner && html`<div class="usage-switcher-controls" id="usages-switcher" data-group="refresh"><${SwitcherControls} store=${page.store} /></div>
     <${QuotaBlock} store=${page.quota} />`}
-    <${LimitDefault} store=${page.limitDefault} />
+    <${LimitDefault} store=${page.limitDefault} data-group="daily-limits" />
     <div id="usages-list"><${UsagesView} store=${page.store} /></div>
   </div>`;
 }

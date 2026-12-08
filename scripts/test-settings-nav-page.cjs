@@ -26,6 +26,7 @@ async function main() {
     await settle();
     const state = (target = page) => target.evaluate(() => ({ hash: location.hash, open: document.querySelector('#settings-dialog').open, category: document.querySelector('#settings-dialog').dataset.category, view: document.querySelector('#settings-dialog').dataset.view,
       title: document.querySelector('#settings-title')?.textContent ?? null, history: history.length }));
+    const subOf = (target = page) => target.evaluate(() => document.querySelector('#settings-dialog').dataset.sub || '');
     const click = async (selector, target = page) => { await target.$eval(selector, el => el.click()); await settle(target); };
     const back = async (target = page) => { await target.evaluate(() => history.back()); await settle(target); };
     const room = await page.evaluate(() => location.hash);
@@ -40,7 +41,7 @@ async function main() {
     assert.equal((await state()).hash, '#settings/server/storage');
     await click('.settings-sub-row:last-child');
     assert.equal((await state()).hash, '#settings/server/storage/prompt-cache');
-    assert.equal(await page.$eval('#agent-keepalive-enabled', el => !!el.closest('.settings-flash') || !!el.closest('.settings-row')?.classList.contains('settings-flash')), true, 'the subcategory scrolls to its group and marks it');
+    assert.equal(await page.$eval('#agent-keepalive-enabled', el => el.getClientRects().length > 0), true, 'the subcategory opens its own page holding its rows');
     // Back walks the levels in reverse; Forward walks them again.
     await back();
     assert.deepEqual([(await state()).hash, (await state()).category], ['#settings/server/storage', 'storage']);
@@ -142,6 +143,62 @@ async function main() {
       assert.equal((await state()).open, false);
     }
 
+    // A sub drills down like iOS Settings: the category shows its nav rows, a sub is a page of its own with its own address, the left column
+    // becomes the category's list of groups (the shown one marked, a row back to the category), and the category keeps its place on the way out.
+    {
+      await page.setViewport({ width: 1280, height: 900 });
+      await click('#settings-toggle');
+      await page.waitForFunction(() => document.querySelector('#settings-dialog').open);
+      await settle();
+      await page.waitForFunction(() => !document.querySelector('#settings-dialog .settings-nav-close')?.checkVisibility(), { timeout: 2000 }).catch(() => {});
+      console.error('DBG pre:', JSON.stringify(await page.evaluate(() => ({ hash: location.hash, view: document.querySelector('#settings-dialog').dataset.view, cat: document.querySelector('#settings-dialog').dataset.category, unwinding: !!window.__dbgUnw }))));
+      await click('#settings-storage-tab');
+      await page.waitForFunction(() => document.querySelector('#settings-dialog').dataset.category === 'storage', { timeout: 5000 });
+      await settle();
+      console.error('DBG post:', JSON.stringify(await page.evaluate(() => ({ hash: location.hash, view: document.querySelector('#settings-dialog').dataset.view, cat: document.querySelector('#settings-dialog').dataset.category }))));
+      const wide = () => page.evaluate(() => {
+        const dialog = document.querySelector('#settings-dialog');
+        return { sub: dialog.dataset.sub, backRow: !!document.querySelector('#settings-nav-back'), backLabel: document.querySelector('#settings-nav-back')?.textContent ?? null,
+          groups: dialog.dataset.sub ? [...dialog.querySelectorAll('nav .settings-nav-item')].map(node => [node.textContent, node.classList.contains('active')]) : null,
+          rows: [...dialog.querySelectorAll('.settings-cat-host .settings-sub-row')].map(node => node.textContent),
+          flash: !!document.querySelector('#settings-general .settings-flash'),
+          visibleGroups: [...dialog.querySelectorAll('#settings-general > .settings-subsection')].filter(node => getComputedStyle(node).display !== 'none').map(node => node.id) };
+      });
+      assert.deepEqual(await wide(), { sub: '', backRow: false, backLabel: null, groups: null, rows: ['Message expiry', 'Prompt cache'], flash: false, visibleGroups: ['message-retention', 'prompt-cache'] }, 'the category lists its groups as rows and keeps both of its blocks');
+      await click('.settings-sub-row:first-child');
+      assert.equal((await state()).hash, '#settings/server/storage/message-retention', 'the sub has its own address');
+      assert.deepEqual(await wide(), { sub: 'message-retention', backRow: true, backLabel: 'Storage & performance', groups: [['Message expiry', true], ['Prompt cache', false]], rows: [], flash: false, visibleGroups: ['message-retention'] }, 'the left column is the category\'s groups and the page holds only the sub\'s block');
+      await click('#settings-nav-back');
+      assert.deepEqual([(await state()).hash, (await state()).category, (await state()).view], ['#settings/server/storage', 'storage', 'section'], 'the ‹ row returns to the category, still selected');
+      assert.deepEqual(await wide(), { sub: '', backRow: false, backLabel: null, groups: null, rows: ['Message expiry', 'Prompt cache'], flash: false, visibleGroups: ['message-retention', 'prompt-cache'] });
+      // A sub by its address: reload keeps the level, browser Back walks it, Forward walks it again.
+      await click('.settings-sub-row:last-child');
+      assert.equal((await state()).hash, '#settings/server/storage/prompt-cache');
+      await page.reload();
+      await page.waitForSelector('#app-view:not([hidden])');
+      await page.waitForFunction(() => document.querySelector('#settings-dialog').open);
+      await settle();
+      assert.deepEqual([(await state()).hash, (await state()).category, await subOf()], ['#settings/server/storage/prompt-cache', 'storage', 'prompt-cache'], 'a reload on a sub URL lands on the sub');
+      assert.equal(await wide().then(w => w.visibleGroups.join()), 'prompt-cache', 'the reload shows the sub\'s block alone');
+      await back();
+      assert.deepEqual([(await state()).hash, await subOf()], ['#settings/server/storage', ''], 'browser Back leaves the sub');
+      await page.evaluate(() => history.forward()); await settle();
+      assert.deepEqual([(await state()).hash, await subOf()], ['#settings/server/storage/prompt-cache', 'prompt-cache'], 'browser Forward returns to the sub');
+      await back();
+      // A search hit inside a sub opens the sub's page with the row marked (Prompt cache's rows live in the keep-alive block).
+      await click('#settings-storage-tab');
+      const type = async text => { await page.$eval('#settings-search', (input, text) => { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); }, text); await settle(); };
+      await type('keepalive');
+      assert.deepEqual(await page.$$eval('.settings-result-path', rows => rows.map(row => row.textContent)).then(list => list.filter(path => path.includes('Storage'))), ['Server \u203a Storage & performance \u203a Keep the prompt cache warm']);
+      await page.$$eval('.settings-result', rows => rows.find(row => row.textContent.includes('Keep the prompt cache warm')).click());
+      await page.waitForSelector('#agent-keepalive-enabled'); await settle();
+      assert.deepEqual([(await state()).hash, await subOf()], ['#settings/server/storage/prompt-cache', 'prompt-cache'], 'the hit opens the sub page');
+      assert.equal(await page.$eval('#agent-keepalive-enabled', el => !!el.closest('.settings-flash') || !!el.closest('.settings-row')?.classList.contains('settings-flash')), true, 'the hit is marked on the sub page');
+      await type('');
+      await click('#settings-close');
+      await page.waitForFunction(room => location.hash === room, {}, room);
+    }
+
     // A phone: the list first, a category a level down with a back arrow and a centred title; Back and the arrow agree.
     await page.setViewport({ width: 390, height: 844 });
     await click('#settings-toggle');
@@ -153,6 +210,25 @@ async function main() {
     await click('#settings-chat-tab');
     await back();
     assert.deepEqual([(await state()).hash, (await state()).view], ['#settings', 'list'], 'Back goes up a level too');
+    await click('#settings-nav-close');
+    await page.waitForFunction(room => location.hash === room, {}, room);
+    assert.equal((await state()).open, false);
+
+    // A phone: the drill-down is a push stack — category, then the sub, each with a way back (the top bar's arrow steps one level up).
+    await page.setViewport({ width: 390, height: 844 });
+    await click('#settings-toggle');
+    await click('#settings-account-tab');
+    assert.deepEqual([(await state()).hash, (await state()).view, await subOf()], ['#settings/personal/account', 'section', '']);
+    await click('.settings-sub-row:first-child');
+    assert.deepEqual([(await state()).hash, (await state()).view, await subOf()], ['#settings/personal/account/password', 'section', 'password'], 'the sub pushes onto the stack');
+    assert.equal(await page.$eval('#account-current-password', el => el.getClientRects().length > 0), true, 'the sub page holds the password form');
+    assert.equal(await page.$eval('#account-sessions', el => el.getClientRects().length > 0), false, 'and not the sessions group');
+    await click('#settings-back');
+    assert.deepEqual([(await state()).hash, await subOf()], ['#settings/personal/account', ''], 'the arrow steps back to the category');
+    await click('.settings-sub-row:last-child');
+    await back();
+    assert.deepEqual([(await state()).hash, await subOf()], ['#settings/personal/account', ''], 'browser Back climbs the stack too');
+    await click('#settings-back');
     await click('#settings-nav-close');
     await page.waitForFunction(room => location.hash === room, {}, room);
     assert.equal((await state()).open, false);

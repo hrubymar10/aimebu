@@ -70,7 +70,7 @@ function Form({ store, state }) {
   `;
 }
 
-export function LimitDefault({ store }) {
+export function LimitDefault({ store, ...rest }) {
   const state = store.state.value;
-  return html`<section class="usage-limit-default" aria-label="Daily limits for all projects" hidden=${!state}>${state && html`<${Form} key=${JSON.stringify(state)} store=${store} state=${state} />`}</section>`;
+  return html`<section class="usage-limit-default" aria-label="Daily limits for all projects" hidden=${!state} ...${rest}>${state && html`<${Form} key=${JSON.stringify(state)} store=${store} state=${state} />`}</section>`;
 }

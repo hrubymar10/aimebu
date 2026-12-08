@@ -1,5 +1,4 @@
 import { html, useState, useRef, useLayoutEffect } from '../../ui.js';
-import { SettingsGroup } from '../../components/settings-row.js';
 import { useAlive } from '../../hooks/use-alive.js';
 import { request } from '../../api.js';
 import { passwordProblem, changedText, orderedSessions, othersCount, revokedText } from './model.js';
@@ -58,8 +57,8 @@ export function AccountPage({ openToken }) {
 
   const rows = sessions ? orderedSessions(sessions) : [];
   return html`
-    <p class="settings-intro">Change your password and see where you are signed in</p>
-    <form id="account-password-form" class="settings-group" role="group" aria-label="Password" onSubmit=${change}>
+    <p class="settings-intro" data-group="password">Change your password and see where you are signed in</p>
+    <form id="account-password-form" class="settings-group" role="group" aria-label="Password" data-group="password" onSubmit=${change}>
         <div class="settings-row">
           <div class="settings-row-info"><label class="settings-label" for="account-current-password">Current password</label><span class="settings-desc" id="account-current-password-desc">Needed to change it.</span></div>
           <div class="settings-control"><input class="settings-text-input" id="account-current-password" aria-describedby="account-current-password-desc" type="password" autocomplete="current-password" value=${current} disabled=${password.busy} onInput=${event => setCurrent(event.currentTarget.value)} /></div>
@@ -77,9 +76,9 @@ export function AccountPage({ openToken }) {
           <div class="settings-control"><button type="submit" id="account-password-save" class="btn btn-primary" disabled=${password.busy}>Change password</button></div>
         </div>
     </form>
-    <p class="settings-intro" id="account-password-status" role="status">${password.status}</p>
-    <p id="account-password-error" class="error" role="alert">${password.error}</p>
-    <${SettingsGroup} label="Sessions">
+    <p class="settings-intro" data-group="password" id="account-password-status" role="status">${password.status}</p>
+    <p id="account-password-error" class="error" role="alert" data-group="password">${password.error}</p>
+    <div class="settings-group" data-group="sessions" role="group" aria-label="Sessions">
       <div class="settings-row" id="account-sessions">
         <div class="settings-row-info"><label class="settings-label" id="account-sessions-label" for="account-revoke-others">Where you are signed in</label><span class="settings-desc" id="account-sessions-desc">A session that is signed out stops working at its next request, and a page it has open disconnects within half a minute.</span></div>
         <div class="settings-control"><button type="button" id="account-revoke-others" class="btn" aria-describedby="account-sessions-desc" disabled=${list.busy || !sessions || othersCount(sessions) === 0} onClick=${revokeOthers}>Sign out everywhere else</button></div>
@@ -91,8 +90,8 @@ export function AccountPage({ openToken }) {
           ${!session.current && html`<button type="button" class="btn btn-danger" aria-label=${`Sign out ${session.device} from ${session.ip || 'an unknown address'}`} disabled=${list.busy} onClick=${() => revoke(session)}>Sign out</button>`}
         </li>`)}
       </ul>
-    <//>
-    <p class="settings-intro" id="account-sessions-status" role="status">${list.status}</p>
-    <p id="account-sessions-error" class="error" role="alert">${list.error}</p>
+    </div>
+    <p class="settings-intro" data-group="sessions" id="account-sessions-status" role="status">${list.status}</p>
+    <p id="account-sessions-error" class="error" role="alert" data-group="sessions">${list.error}</p>
   `;
 }
