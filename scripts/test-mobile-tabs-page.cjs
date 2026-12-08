@@ -98,12 +98,15 @@ async function main() {
     // highlighted and marked although no tab owns the Inbox screen.
     await page.$eval('#inbox-view', view => { view.hidden = false; }); await settle(page);
     await page.evaluate(() => { const tab = document.querySelector('.mobile-tab[data-tab=agents]'); tab.classList.add('active'); tab.setAttribute('aria-current', 'page'); });
-    // Closing the Inbox alone (the view hides; the app's class write may land in another task) clears the stale mark: the tabs redraw
-    // whole, so a browser's stale highlight cannot survive a render. Chat becomes the real current tab; the Agents tab must end clean.
+    // Closing the Inbox alone (the view hides; the app's class write may land in another task) does not redraw the bar: no view moved,
+    // so the buttons stand and a tap on one still lands. The stale mark is cleared by the next move of the owning view, when the bar
+    // redraws whole (the key changes): Chat becomes the real current tab and the Agents mark is gone.
+    const staleBefore = await page.$eval('.mobile-tab[data-tab=agents]', tab => tab.dataset.tab);
     await page.$eval('#inbox-view', view => { view.hidden = true; }); await settle(page);
-    assert.deepEqual(await marks(page), [['rooms', 'Rooms', 'row-btn mobile-tab', null], ['chat', 'Chat', 'row-btn mobile-tab', null], ['agents', 'Agents', 'row-btn mobile-tab', null]], 'the stale highlight clears on the Inbox view closing alone: the app still owns no tab (the class write lands apart from the view), and the Agents mark is gone');
+    assert.equal(await page.$eval('.mobile-tab[data-tab=agents]', tab => tab.dataset.tab), staleBefore, 'closing the Inbox alone redraws nothing: the same Agents button stands (its stale mark waits for a view move)');
     await set(page, '#app-view', 'inbox-open', false); await set(page, '#agents-panel', 'mobile-open', false); await settle(page);
     assert.deepEqual(await active(page), ['chat']);
+    assert.deepEqual(await marks(page), [['rooms', 'Rooms', 'row-btn mobile-tab', null], ['chat', 'Chat', 'row-btn mobile-tab active', 'page'], ['agents', 'Agents', 'row-btn mobile-tab', null]], 'the view move redraws the bar whole and the stale mark is gone (C15)');
     await page.close();
   }
 
@@ -136,6 +139,20 @@ async function main() {
     await set(page, '#app-view', 'rooms-open', true); await settle(page);
     assert.equal(await page.$$eval('#mobile-tabs .mobile-tab', nodes => nodes.length), 0, 'a drawer opening redraws nothing');
     assert.equal(await page.evaluate(() => window.__tabs.store.current.value), 'chat', 'nor does it follow the page any more');
+    await page.close();
+  }
+
+  // A class mutation that does not move the view redraws nothing: the same button element keeps the tap (a keyed remount on every
+  // observed change would replace it under a tap, the way a click can lose its target mid-press).
+  {
+    const page = await mount();
+    const before = await page.evaluate(() => [...document.querySelectorAll('#mobile-tabs .mobile-tab')].map(tab => tab.dataset.tab + ':' + getComputedStyle(tab).display));
+    await set(page, '#app-view', 'some-unused-class', true); await settle(page);
+    await set(page, '#agents-panel', 'some-unused-class', true); await settle(page);
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#mobile-tabs .mobile-tab')].map(tab => tab.dataset.tab)),
+      ['rooms', 'chat', 'agents'], 'the same three buttons stand after a class mutation that changes no view');
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#mobile-tabs .mobile-tab')].map(tab => tab.dataset.tab + ':' + getComputedStyle(tab).display)), before,
+      'and they are the same elements, not a redraw batch (the class before is a marker the render would have reset)');
     await page.close();
   }
 

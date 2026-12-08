@@ -5092,9 +5092,7 @@ async function main() {
     await agentPage.waitForFunction(() => document.querySelector('#app-view').classList.contains('rooms-open') && document.querySelector('#inbox-view').hidden);
     await agentPage.evaluate(async () => { document.querySelector('.room-item.active .room-item-name').click(); });
     await agentPage.waitForFunction(() => document.querySelector('#app-view')?.classList.contains('chat-open') && !document.querySelector('#app-view').classList.contains('rooms-open'));
-    // The tab re-renders on every sync (the keyed remount of the beta.4 review's C15), so a click's element handle can detach mid-click; domClick re-resolves the selector and retries the open until it sticks.
-    await domClick(agentPage, '.mobile-tab[data-tab="agents"]');
-    await agentPage.waitForFunction(() => document.querySelector('#agents-panel').classList.contains('mobile-open'), { timeout: 10000 });
+    await agentPage.click('.mobile-tab[data-tab="agents"]');
     assert.equal(await agentPage.$eval('#agents-panel', el => getComputedStyle(el).display), 'flex', 'agents drawer did not open on phone');
     await agentPage.waitForFunction(() => Math.abs(document.querySelector('#agents-panel').getBoundingClientRect().right - innerWidth) < 1).catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await agentPage.evaluate(() => ({ rect: document.querySelector('#agents-panel').getBoundingClientRect().toJSON(), viewport: innerWidth, classes: document.querySelector('#agents-panel').className, chat: document.querySelector('.chat').className })))}`); });
     assert.equal(await agentPage.$eval('#agents-scrim', el => getComputedStyle(el).display), 'block');
