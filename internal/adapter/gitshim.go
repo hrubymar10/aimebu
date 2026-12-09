@@ -114,10 +114,14 @@ aimebu_git_shim "$@"
 const gitShimRelDir = ".aimebu/guard"
 
 // ShimGuardEnvName marks a reviewer to the shim. ShimDirEnvName carries the shim's directory to a Docker job's command line, where the
-// supervisor's exportForwardedEnv exports it as a PATH prefix (a launcher's session refuses to forward PATH itself).
+// supervisor's exportForwardedEnv exports it as a PATH prefix (a launcher's session refuses to forward PATH itself). DockerPathPrependEnv
+// is set in the launcher's own environment for a Docker turn: the session puts the directory in front of the container's PATH
+// (harness-docker's HARNESS_DOCKER_PATH_PREPEND; a launcher that does not know the variable ignores it).
 const (
 	ShimGuardEnvName = "AIMEBU_GUARD_REVIEWER"
 	ShimDirEnvName   = "AIMEBU_GUARD_SHIMDIR"
+	// DockerPathPrependEnv is harness-docker's variable name: the launcher reads it from its own environment.
+	DockerPathPrependEnv = "HARNESS_DOCKER_PATH_PREPEND"
 )
 
 func gitShimPath(checkout string) string {

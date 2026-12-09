@@ -339,6 +339,51 @@ func TestGitShimEnvShape(t *testing.T) {
 	}
 }
 
+// A Docker turn's launcher gets HARNESS_DOCKER_PATH_PREPEND in its own
+// environment, naming the shim directory, so a launcher that supports the
+// variable puts the shim in front of the container's PATH: a worker's and a
+// reviewer's launch carry it, a lead's and a native launch do not. The shim
+// is written before the launcher's environment is built: the variable names a
+// directory that exists when the environment is handed over. A launcher that
+// does not know the variable ignores it, so aimebu needs no version check.
+func TestDockerTurnLaunchCarriesTheShimPathPrepend(t *testing.T) {
+	guardGitVersions.Store("docker\x00pi-docker-test\x00", guardGit{})
+	main, worktree := filesFixture(t)
+	shimDir := filepath.Join("/box/wt", ".aimebu", "guard")
+	dockerSpec := func(role, visible string) TurnSpec {
+		spec := workerSpec(worktree, role)
+		spec.LauncherPath = "/x/pi-docker-test"
+		spec.VisibleCheckoutPath = visible
+		return spec
+	}
+	for _, role := range []string{"worker", "reviewer"} {
+		env := CheckoutGuardEnv(dockerSpec(role, "/box/wt"), []string{"A=1"}, true, "pi-docker-test")
+		joined := strings.Join(env, "\n")
+		if !strings.Contains(joined, "HARNESS_DOCKER_PATH_PREPEND="+shimDir) {
+			t.Errorf("a %s's Docker launch carries no shim path prepend: %s", role, joined)
+		}
+		if _, err := os.Stat(filepath.Join(worktree, ".aimebu", "guard", "git")); err != nil {
+			t.Errorf("the shim was not on disk when the launcher's environment was built: %v", err)
+		}
+		if strings.Contains(joined, "HARNESS_DOCKER_FORWARD_ENV=") && strings.Contains(joined, "HARNESS_DOCKER_PATH_PREPEND") {
+			// the variable belongs to the launcher's own environment; the forward list may not name it
+			for _, item := range env {
+				if v, ok := strings.CutPrefix(item, "HARNESS_DOCKER_FORWARD_ENV="); ok && strings.Contains(v, "HARNESS_DOCKER_PATH_PREPEND") {
+					t.Errorf("the shim path prepend is in the forward list: %s", item)
+				}
+			}
+		}
+	}
+	if env := CheckoutGuardEnv(dockerSpec("lead", "/box/wt"), []string{"A=1"}, true, "pi-docker-test"); strings.Contains(strings.Join(env, "\n"), "HARNESS_DOCKER_PATH_PREPEND") {
+		t.Errorf("a lead's Docker launch carries the shim path prepend: %v", env)
+	}
+	env := CheckoutGuardEnv(workerSpec(worktree, "worker"), []string{"A=1"}, false, "")
+	if strings.Contains(strings.Join(env, "\n"), "HARNESS_DOCKER_PATH_PREPEND") {
+		t.Errorf("a native launch carries the shim path prepend: %v", env)
+	}
+	_ = main
+}
+
 // The lead's fast-forward in the main checkout stays allowed: a lead gets no
 // guard environment at all, so no shim stands on its PATH.
 func TestGitShimKeepsTheLeadFFPath(t *testing.T) {

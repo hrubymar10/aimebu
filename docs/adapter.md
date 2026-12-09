@@ -1418,8 +1418,12 @@ only the main checkout: a linked worktree of the project, its own included, and 
 read. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own, like the reviewer's hook. A
 Docker `run_command` job gets the shim as a `PATH` prefix the supervisor exports at the start of the job's command line
 (`exportForwardedEnv`, internal/supervisor/commands.go, from `AIMEBU_GUARD_SHIMDIR`), because a launcher's session refuses to forward
-`PATH` itself — so a Docker turn's harness git is not yet shimmed (harness-docker would have to put a guard directory in front of the
-container's `PATH` for the session; the variable is already forwarded for it). A native agent that calls git by absolute path, unsets its
+`PATH` itself. A Docker turn's launcher is given `HARNESS_DOCKER_PATH_PREPEND=<shim directory>` in its own environment
+(`CheckoutGuardEnv`, internal/adapter/checkoutguard.go), set only for guarded agents (a lead gets none) and never named in
+`HARNESS_DOCKER_FORWARD_ENV` (whose names reach the container's harness): a harness-docker launcher that supports the variable puts it in
+front of the container's `PATH` for the session, so the turn's own git is shimmed too; a launcher that does not know the variable ignores
+it, so aimebu needs no version check. The shim is written into the checkout before the launcher's environment is built, so the directory
+exists when the session reads it. A native agent that calls git by absolute path, unsets its
 environment or drops the shim from `PATH` is past it: like the hook, this is a slip guard, not a security boundary.
 
 A reviewer gets a stricter hook and a checkout of its own. The aimebu-server gives an agent whose role is the reviewer role, or extends it

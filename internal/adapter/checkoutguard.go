@@ -238,9 +238,15 @@ func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) 
 		// first on PATH; a Docker job's command line gets the shim directory exported by the supervisor (exportForwardedEnv), because a
 		// launcher's session refuses to forward PATH (the gap that leaves a Docker turn's harness git unguarded by the shim).
 		if writeGitShim(spec.CheckoutPath) {
+			shimDir := filepath.Join(checkout, filepath.FromSlash(gitShimRelDir))
 			if docker {
-				vars = append(vars, ShimDirEnvName+"="+filepath.Join(checkout, filepath.FromSlash(gitShimRelDir)))
+				vars = append(vars, ShimDirEnvName+"="+shimDir)
 				forward = append(forward, ShimDirEnvName)
+				// A Docker turn's harness git is shimmed by the launcher itself: the session reads HARNESS_DOCKER_PATH_PREPEND from its
+				// host environment and puts the directory in front of the container's PATH (harness-docker; a launcher that does not know
+				// the variable ignores it, so no version check is needed). The variable is set in the launcher's own environment, not in
+				// HARNESS_DOCKER_FORWARD_ENV, whose names reach the container's harness.
+				env = append(env, DockerPathPrependEnv+"="+shimDir)
 			} else {
 				env = gitShimEnv(env, filepath.Join(spec.CheckoutPath, filepath.FromSlash(gitShimRelDir)))
 			}
