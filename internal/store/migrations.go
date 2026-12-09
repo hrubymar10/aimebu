@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 )
 
 type migration struct {
@@ -2477,7 +2479,7 @@ CREATE INDEX IF NOT EXISTS command_job_machine_journal ON command_job(machine_id
 -- A system note can carry a short human summary beside its agent-facing body, and one server-relative path that may go beside
 -- the summary as a link (the web shows the summary to people and keeps the body behind a disclosure). The columns are added
 -- by ensureMessageSummaryColumns, so a replayed migration skips the ALTERs when a database already has them.
-`}, {178, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {178, ``}, {179, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2821,6 +2823,25 @@ func ensureCommitGuardPatterns(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// ensureCommandEnvNames adds settings_project.command_env_names unless a database already has it, and seeds it with the Go toolchain names the
+// basic command allowlist carried before them (internal/adapter.CommandEnvNamesGo): the project setting "Environment passed to commands"
+// (internal/adapter.ParseCommandEnvNames). Seeding only when the column is added keeps a project that later emptied its list empty across a
+// replay with reset version rows.
+func ensureCommandEnvNames(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('settings_project') WHERE name='command_env_names'`).Scan(&present); err != nil {
+		return err
+	}
+	if present > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE settings_project ADD COLUMN command_env_names TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE settings_project SET command_env_names=?`, adapter.CommandEnvNamesText(adapter.CommandEnvNamesGo))
+	return err
+}
+
 // ensureWorkerIdleNoticeMinutes adds settings_project.worker_idle_notice_minutes unless a database already has it: how long a worker
 // spawned by another agent may sit idle after a turn that ended with no handoff before its manager is told once (the idle-worker
 // watchdog). 20 minutes by default; 1 to 1440, with no off switch. The same migration adds event_agent_kind, the (agent_id, kind)
@@ -3043,6 +3064,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 172 {
 			err = ensureAgentKeyBindingColumns(ctx, tx)
+		}
+		if err == nil && m.version == 179 {
+			err = ensureCommandEnvNames(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {

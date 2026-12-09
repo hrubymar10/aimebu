@@ -403,9 +403,12 @@ func TestAcceptsGzip(t *testing.T) {
 // settings pages and their drill-down, the full-backup controls, the standing
 // approval button and the withdraw card, among others) measures 610,747 entry
 // bytes and 1,233,444 across scripts; each ceiling rounds the measure up to 500.
+// The per-project command-environment setting adds its own settings sub-section
+// to the project page (web/js/pages/project/command-env.js): 610,993 entry bytes
+// and 1,235,956 across scripts; both ceilings go to the next 500 above.
 const entryCeiling = 611_000
 
-const allScriptsCeiling = 1_233_500
+const allScriptsCeiling = 1_236_000
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

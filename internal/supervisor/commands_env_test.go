@@ -45,6 +45,52 @@ func TestNativeCommandDoesNotInheritTheSupervisorsSecrets(t *testing.T) {
 	}
 }
 
+// The project's "Environment passed to commands" names (the frame's command_env_names) are added to a native command's environment on top of
+// the basic allowlist; a name that says it holds a secret is refused even though the frame carried it; a frame without the field (an older
+// supervisor's, or a project that emptied its list) passes nothing beyond the basic allowlist and the pass variable.
+func TestProjectCommandEnvNamesReachANativeCommand(t *testing.T) {
+	t.Setenv("AIMEBU_OWNER_PASSWORD", "hunter2-owner")
+	t.Setenv("MY_TOOLCHAIN_ROOT", "/opt/toolchain")
+	t.Setenv("GITHUB_TOKEN", "ghp_leaktest")
+	c, _, _ := commandTestClient(t)
+	sink := make(chan protocol.CommandExit, 1)
+	c.commandSink = func(exit protocol.CommandExit) { sink <- exit }
+	checkout := t.TempDir()
+	result := c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_project_env", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout, Cmd: "env", TimeoutSeconds: 60, CommandEnvNames: []string{"MY_TOOLCHAIN_ROOT", "GITHUB_TOKEN", "AIMEBU_OWNER_PASSWORD"}})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	waitCommandExit(t, sink)
+	data, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	if !strings.Contains(log, "MY_TOOLCHAIN_ROOT=/opt/toolchain") {
+		t.Errorf("the project's name was not passed: %q", log)
+	}
+	for _, leaked := range []string{"ghp_leaktest", "hunter2-owner"} {
+		if strings.Contains(log, leaked) {
+			t.Errorf("the command saw %q", leaked)
+		}
+	}
+	// Without the field nothing beyond the basic allowlist is added.
+	result = c.commandStart(t.Context(), protocol.CommandSpec{JobID: "cmd_project_env_none", AgentID: "agt_one", Generation: 1,
+		CheckoutPath: checkout, Cmd: "env", TimeoutSeconds: 60})
+	if result.Result != "ok" {
+		t.Fatalf("start: %+v", result)
+	}
+	waitCommandExit(t, sink)
+	data, err = os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "MY_TOOLCHAIN_ROOT=") {
+		t.Errorf("an unset project list still passed the name: %q", string(data))
+	}
+}
+
 func TestChangedQuietHoursReachTestLockCommand(t *testing.T) {
 	t.Setenv("AIMEBU_TEST_LOCK_QUIET", "")
 	t.Setenv("AIMEBU_TEST_LOCK_QUIET_TZ", "")

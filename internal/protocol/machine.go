@@ -249,6 +249,10 @@ type Frame struct {
 	// SupportsCommandReport says the supervisor sends a CommandReport every CommandReportEvery, so the server may close a running job the latest
 	// report does not list. A supervisor without it is never swept.
 	SupportsCommandReport bool `json:"supports_command_report,omitempty"`
+	// SupportsCommandEnvNames says the supervisor reads CommandSpec.CommandEnvNames and adds those names from its own environment to a native
+	// command's. The server sends the field only when the hello advertised it: an older supervisor never gets it and keeps the Go names its own
+	// build carries in the basic allowlist.
+	SupportsCommandEnvNames bool `json:"supports_command_env_names,omitempty"`
 	// SupportsHandoffOutcome says the supervisor's adapters ask for, and their response schemas carry, the outcome of a task-result handoff
 	// (done, partial or failed). The server requires an outcome on a handoff only from such a supervisor: an older one's schema has no
 	// outcome field, so its agents could never send one, and their handoffs are committed without it.
@@ -410,12 +414,17 @@ type CommandSpec struct {
 	// AgentIsLead says the calling agent's role holds cap_is_lead, the same source a turn's delivery names: the supervisor exempts such a
 	// job from the main-checkout git guard exactly as it exempts the lead's turns (a lead's release gate moves worktrees in the main
 	// checkout). A supervisor that gets no field, or an older server that sends none, guards the job (fail closed).
-	AgentIsLead    bool   `json:"agent_is_lead,omitempty"`
-	CheckoutPath   string `json:"checkout_path"`
-	Cmd            string `json:"cmd"`
-	Cwd            string `json:"cwd"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
-	LogPath        string `json:"log_path"`
+	AgentIsLead bool `json:"agent_is_lead,omitempty"`
+	// CommandEnvNames are the names of the agent's project's "Environment passed to commands" setting: the supervisor adds those variables of
+	// its own environment to a native command's, on top of the basic allowlist and the machine-wide AIMEBU_COMMAND_ENV_PASS. Sent only when the
+	// hello advertised supports_command_env_names; a Docker job ignores the field (its environment comes from the container and the forward
+	// list). A name that says it holds a secret is refused with a warning.
+	CommandEnvNames []string `json:"command_env_names,omitempty"`
+	CheckoutPath    string   `json:"checkout_path"`
+	Cmd             string   `json:"cmd"`
+	Cwd             string   `json:"cwd"`
+	TimeoutSeconds  int      `json:"timeout_seconds"`
+	LogPath         string   `json:"log_path"`
 }
 
 // CommandExit is how one command ended: the exit code when there is one, and how the end was learned.

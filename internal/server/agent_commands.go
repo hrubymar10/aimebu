@@ -111,11 +111,23 @@ func (s *Server) agentToolCommandRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, created)
 		return
 	}
+	commandEnv := func() []string {
+		// The project's "Environment passed to commands" names ride the frame only to a supervisor that said it reads them; an older one keeps
+		// the Go names its own build carries and gets no new field.
+		if !conn.supportsCommandEnvNames {
+			return nil
+		}
+		names, err := s.Store.ProjectCommandEnvNames(r.Context(), caller.ProjectID)
+		if err != nil {
+			return nil
+		}
+		return names
+	}()
 	result, err := s.machineCommand(r.Context(), agent.MachineID, protocol.Frame{V: protocol.Version,
 		Type: protocol.CommandRun, ReqID: created.ID, JobID: created.ID, AgentID: caller.ID, Generation: agent.Generation,
 		Command: &protocol.CommandSpec{JobID: created.ID, AgentID: caller.ID, Generation: agent.Generation,
 			LauncherID: agent.LauncherID, Tool: agent.Tool, Variant: agent.Variant, AgentIsLead: caller.IsLead, CheckoutPath: checkout, Cmd: created.Cmd, Cwd: created.Cwd,
-			TimeoutSeconds: created.TimeoutSeconds, LogPath: created.LogPath}}, 30*time.Second)
+			TimeoutSeconds: created.TimeoutSeconds, LogPath: created.LogPath, CommandEnvNames: commandEnv}}, 30*time.Second)
 	// The request was sent, but no answer came (a timeout, a disconnect, the caller gone): that does not prove the machine refused it, so the
 	// job stays queued. Its late start, its end, or the machine's next hello settles it, and its end still wakes the agent.
 	ctx := context.WithoutCancel(r.Context())

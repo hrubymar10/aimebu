@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/commitguard"
 )
 
@@ -25,6 +26,10 @@ type ProjectRecoverySettings struct {
 	WorkerIdleNoticeMinutes int `json:"worker_idle_notice_minutes"`
 	// CommitGuardPatterns is the project's own commit-guard list: one regular expression per line, `#` comments allowed (internal/commitguard).
 	CommitGuardPatterns string `json:"commit_guard_patterns"`
+	// CommandEnvNames is the project's "Environment passed to commands" setting: the comma-separated variable names an agent's run_command job
+	// is additionally given from the supervisor's own environment (internal/adapter.ParseCommandEnvNames; validated on save, migration 179
+	// seeded it with the Go toolchain names).
+	CommandEnvNames string `json:"command_env_names"`
 	// UsageSkipThreshold is the percent of a session or weekly usage window at or above which the role spawn pool's default
 	// pick passes a provider over (1-100, default 90); see Server.providerUsagePrelimit.
 	UsageSkipThreshold int `json:"usage_skip_threshold"`
@@ -41,6 +46,7 @@ type ProjectSettingsUpdate struct {
 	WorkerRecoveryEscalateMinutes  *int
 	WorkerIdleNoticeMinutes        *int
 	CommitGuardPatterns            *string
+	CommandEnvNames                *string
 	UsageSkipThreshold             *int
 }
 
@@ -52,6 +58,22 @@ func (s *Store) ProjectCommitGuardPatterns(ctx context.Context, projectID string
 		return "", nil
 	}
 	return text, err
+}
+
+// ProjectCommandEnvNames is the project's "Environment passed to commands" list as it reaches a command frame: the names the setting names,
+// validated when it was saved. A row that no longer parses (edited by hand) contributes nothing rather than failing every command of the
+// project: the setting only adds names, and the supervisor refuses a secret-looking one on arrival anyway.
+func (s *Store) ProjectCommandEnvNames(ctx context.Context, projectID string) ([]string, error) {
+	var text string
+	err := s.db.QueryRowContext(ctx, `SELECT command_env_names FROM settings_project WHERE project_id=?`, projectID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	names, _ := adapter.ParseCommandEnvNames(text)
+	return names, nil
 }
 
 // RoomCheckoutMode is where a task room's agents work once that has been decided: "worktree", "project_folder", or "" before the first spawn.
@@ -95,8 +117,8 @@ func (s *Store) GetProjectRecoverySettings(ctx context.Context, projectID, userI
 		return ProjectRecoverySettings{}, err
 	}
 	var settings ProjectRecoverySettings
-	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,usage_skip_threshold FROM settings_project WHERE project_id=?`, projectID).
-		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.UsageSkipThreshold)
+	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_env_names,usage_skip_threshold FROM settings_project WHERE project_id=?`, projectID).
+		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold)
 	if err == nil {
 		err = s.fillReviewerSettings(ctx, &settings)
 	}
@@ -123,6 +145,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 	}
 	if update.CommitGuardPatterns != nil {
 		if _, err := commitguard.ParseSetting(*update.CommitGuardPatterns); err != nil {
+			return ProjectRecoverySettings{}, ErrInvalidTransition
+		}
+	}
+	if update.CommandEnvNames != nil {
+		if _, err := adapter.ParseCommandEnvNames(*update.CommandEnvNames); err != nil {
 			return ProjectRecoverySettings{}, ErrInvalidTransition
 		}
 	}
@@ -181,6 +208,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				return err
 			}
 		}
+		if update.CommandEnvNames != nil {
+			if _, err := tx.Exec(`UPDATE settings_project SET command_env_names=? WHERE project_id=?`, *update.CommandEnvNames, projectID); err != nil {
+				return err
+			}
+		}
 		if update.UsageSkipThreshold != nil {
 			if _, err := tx.Exec(`UPDATE settings_project SET usage_skip_threshold=? WHERE project_id=?`, *update.UsageSkipThreshold, projectID); err != nil {
 				return err
@@ -198,15 +230,15 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				}
 			}
 		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,usage_skip_threshold FROM settings_project WHERE project_id=?`, projectID).
-			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.UsageSkipThreshold); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_env_names,usage_skip_threshold FROM settings_project WHERE project_id=?`, projectID).
+			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold); err != nil {
 			return err
 		}
 		if err := tx.fillReviewerSettings(&settings); err != nil {
 			return err
 		}
 		_, err := tx.AppendEvent(Event{Kind: "project_settings_updated", ProjectID: projectID,
-			PayloadJSON: payloadJSON(map[string]string{"auto_resume_after_clean_diagnostic": strconv.FormatBool(settings.AutoResumeAfterCleanDiagnostic), "worktree_mode": settings.WorktreeMode, "home_lead_only": strconv.FormatBool(settings.HomeLeadOnly), "max_live_agents": strconv.Itoa(settings.MaxLiveAgents), "reviewer_agents": settings.ReviewerAgents, "worker_recovery_to_lead": strconv.FormatBool(settings.WorkerRecoveryToLead), "worker_recovery_escalate_minutes": strconv.Itoa(settings.WorkerRecoveryEscalateMinutes), "worker_idle_notice_minutes": strconv.Itoa(settings.WorkerIdleNoticeMinutes), "usage_skip_threshold": strconv.Itoa(settings.UsageSkipThreshold)})})
+			PayloadJSON: payloadJSON(map[string]string{"auto_resume_after_clean_diagnostic": strconv.FormatBool(settings.AutoResumeAfterCleanDiagnostic), "worktree_mode": settings.WorktreeMode, "home_lead_only": strconv.FormatBool(settings.HomeLeadOnly), "max_live_agents": strconv.Itoa(settings.MaxLiveAgents), "reviewer_agents": settings.ReviewerAgents, "worker_recovery_to_lead": strconv.FormatBool(settings.WorkerRecoveryToLead), "worker_recovery_escalate_minutes": strconv.Itoa(settings.WorkerRecoveryEscalateMinutes), "worker_idle_notice_minutes": strconv.Itoa(settings.WorkerIdleNoticeMinutes), "command_env_names": settings.CommandEnvNames, "usage_skip_threshold": strconv.Itoa(settings.UsageSkipThreshold)})})
 		return err
 	})
 	return settings, err

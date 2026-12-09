@@ -21,7 +21,7 @@ func TestQuietEnvNativeAndDocker(t *testing.T) {
 			t.Fatalf("Docker forwarding: %q", got)
 		}
 	}
-	filtered := NativeCommandEnv([]string{"PATH=/bin", "AIMEBU_TEST_LOCK_QUIET=22:00-09:00", "AIMEBU_TEST_LOCK_QUIET_TZ=Europe/Prague"})
+	filtered := NativeCommandEnv([]string{"PATH=/bin", "AIMEBU_TEST_LOCK_QUIET=22:00-09:00", "AIMEBU_TEST_LOCK_QUIET_TZ=Europe/Prague"}, nil)
 	if len(filtered) != 3 {
 		t.Fatalf("command allowlist: %q", filtered)
 	}

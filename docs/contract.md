@@ -2339,7 +2339,7 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
   supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_launchers?, supports_providers?, supports_detect?,
-  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
+  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
   digest?}]}], command_open?[{job_id, agent_id, generation, pid, pid_start?,
@@ -2624,7 +2624,8 @@ CLI takes that same lock before opening the database to snapshot it.
   output there; `code` is `no_log` when the machine keeps none. Only the size
   crosses the wire.
 - S→M `command_run{v,req_id,job_id,agent_id,generation,launcher_id?,tool?,
-  variant?,agent_is_lead?,checkout_path,cmd,cwd,timeout_seconds,log_path}`; M→S
+  variant?,agent_is_lead?,checkout_path,cmd,cwd,timeout_seconds,log_path,
+  command_env_names?[name]}`; M→S
   `command_started{v,req_id,job_id,agent_id,generation,result[ok|error],
   message?,log_path?,visible_log_path?,visible_cwd?}`. One long command
   outside a turn, started by the agent's own toolbox (`run_command`); the room
@@ -2655,10 +2656,18 @@ CLI takes that same lock before opening the database to snapshot it.
   advertised `supports_container_commands`: an older supervisor ignores
   `tool`/`variant` and would run it on the host, so the server refuses it
   instead (`409 command_refused`, naming the update). A Docker start may be
-  answered after later frames. The command gets none of the agent's keys. `agent_is_lead` says the calling agent's role holds
+  answered after later frames. The command gets none of the agent's keys.   `agent_is_lead` says the calling agent's role holds
   `cap_is_lead` (the same source `deliver` names it from): the supervisor exempts such a job from the main-checkout git guard like a
   lead's turn (its release-gate job may move worktrees in the main checkout); a frame without it, or from an older server, stays
-  guarded.
+  guarded. `command_env_names` are the names of the agent's project's
+  "Environment passed to commands" setting (the project settings, edited by the owner or an operator only): the supervisor adds those
+  variables of its own environment to a native command's, on top of the basic allowlist and the machine-wide `AIMEBU_COMMAND_ENV_PASS`
+  (project names first, then the pass variable), and refuses a name that says it holds a secret with the same warning either list gets.
+  The server sends the field only when the hello advertised `supports_command_env_names`, and a Docker job ignores it: a container
+  command's environment comes from the container and harness-docker's forward list, not from this setting. A supervisor that never
+  advertised the flag is never sent the field and keeps the Go toolchain names (`GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOFLAGS`,
+  `GOTOOLCHAIN`, `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GONOPROXY`) its own build carries in the basic allowlist; migration 179 seeded
+  them into every project that predates the setting, and a new project starts with an empty list.
 - M→S `command_ended{v, job_id, agent_id, generation, command_exit:{exit_code?,
   timed_out?, killed?, unconfirmed?, lost?, refused?, reason?, started_at, ended_at,
   log_bytes, tail_truncated?, tail?}}`; S→M `ack{v, job_id, level=command_exit}` after the

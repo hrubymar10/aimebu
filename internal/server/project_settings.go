@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/commitguard"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
@@ -30,12 +31,13 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 		WorkerRecoveryEscalateMinutes  *int    `json:"worker_recovery_escalate_minutes"`
 		WorkerIdleNoticeMinutes        *int    `json:"worker_idle_notice_minutes"`
 		CommitGuardPatterns            *string `json:"commit_guard_patterns"`
+		CommandEnvNames                *string `json:"command_env_names"`
 		UsageSkipThreshold             *int    `json:"usage_skip_threshold"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil && req.UsageSkipThreshold == nil {
+	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil && req.CommandEnvNames == nil && req.UsageSkipThreshold == nil {
 		apiError(w, 400, "invalid_request", "a project setting is required")
 		return
 	}
@@ -71,11 +73,17 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	if req.CommandEnvNames != nil {
+		if _, err := adapter.ParseCommandEnvNames(*req.CommandEnvNames); err != nil {
+			apiError(w, 400, "invalid_request", "command_env_names: "+err.Error())
+			return
+		}
+	}
 	if req.UsageSkipThreshold != nil && (*req.UsageSkipThreshold < 1 || *req.UsageSkipThreshold > 100) {
 		apiError(w, 400, "invalid_request", "usage_skip_threshold must be between 1 and 100")
 		return
 	}
-	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns, UsageSkipThreshold: req.UsageSkipThreshold})
+	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns, CommandEnvNames: req.CommandEnvNames, UsageSkipThreshold: req.UsageSkipThreshold})
 	if err != nil {
 		fail(w, err)
 		return

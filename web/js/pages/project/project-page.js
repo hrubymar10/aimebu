@@ -11,6 +11,7 @@ import { TeamFlowSettings } from './team-flow-settings.js';
 import { lazyComponent } from '../../lazy.js';
 
 const CommitGuard = lazyComponent(() => import('./commit-guard.js').then(module => module.CommitGuard), 'commit-guard');
+const CommandEnv = lazyComponent(() => import('./command-env.js').then(module => module.CommandEnv), 'command-env');
 const LiveAgents = lazyComponent(() => import('./live-agents.js').then(module => module.LiveAgents), 'live-agents');
 
 function Toggle({ id, label, desc, risk, flag, onChange }) {
@@ -52,6 +53,7 @@ export function ProjectPage({ store }) {
     <div id="project-home-room" class="settings-subsection"><h3>Home room</h3><div class="settings-group" role="group" aria-label="Home room">
       <${Toggle} id="project-home-lead-only" label="Home room: lead only" desc="Only roles that lead can be spawned into the project's home room; other agents go to task rooms such as general. Agents already in the home room stay." flag=${flags.homeLeadOnly.value} onChange=${checked => store.saveFlag('homeLeadOnly', checked)} /></div></div>
     <${CommitGuard} store=${store} />
+    <${CommandEnv} store=${store} />
     <div id="project-recovery" class="settings-subsection"><h3>Recovery</h3><div class="settings-group" role="group" aria-label="Recovery">
       <${Toggle} id="worker-recovery-to-lead" label="Send worker recoveries to the project lead" desc="The lead gets the recovery first. If unavailable or late, the item goes to the people's Inbox." flag=${flags.workerRecoveryToLead.value} onChange=${checked => store.saveFlag('workerRecoveryToLead', checked)} />
       <div class="settings-row"><div class="settings-row-info"><label class="settings-label" for="worker-recovery-escalate-minutes">Escalate after (minutes)</label><span class="settings-desc" id="worker-recovery-escalate-minutes-desc">Send unresolved worker recoveries to the people's Inbox after this time.</span></div><div class="settings-control"><input id="worker-recovery-escalate-minutes" class="settings-text-input" type="number" min="1" max="1440" step="1" aria-describedby="worker-recovery-escalate-minutes-desc" value=${store.workerRecoveryMinutes.value.value} disabled=${store.workerRecoveryMinutes.value.disabled} onChange=${event => store.saveWorkerRecoveryMinutes(event.currentTarget.value)} /></div></div>
