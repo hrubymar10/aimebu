@@ -19,6 +19,7 @@ const fixture = `<!doctype html><html><head><meta charset="utf-8"><meta name="vi
 <div class="md-codeblock"><button type="button" class="md-copy-btn"><span class="icon-mask icon-mask-copy"></span></button><pre><code>x</code></pre></div></div>
 <div id="settings-dialog" style="width:300px"><button class="btn" id="plain-btn">Save</button><select id="plain-select"><option>a</option></select><input id="plain-input" type="number"></div>
 <button class="row-btn thread-chip" id="chip">1 reply</button>
+<button class="mobile-tab" id="touch-tab">Chat</button>
 <div class="room-item" id="row"><span class="room-project" id="proj-plain">P</span><span class="room-project room-project-needed" id="proj-needed">P</span><button class="row-btn add-room" id="add"></button></div>
 <div class="composer-field" id="field"><button class="btn-icon composer-aa" id="aa"></button></div>
 </body></html>`;
@@ -40,6 +41,19 @@ async function main() {
     await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
     await gotoPage(page, `${origin}/fixture.html`);
     assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the page is a touch page');
+    assert.equal(await page.evaluate(() => {
+      const missed = [];
+      const walk = (rules, hover) => { for (const rule of rules) {
+        const guarded = hover || (rule.conditionText || '').includes('(hover: hover)');
+        if (rule.selectorText?.includes(':hover') && !guarded) missed.push(rule.selectorText);
+        if (rule.cssRules) walk(rule.cssRules, guarded);
+      } };
+      for (const sheet of document.styleSheets) walk(sheet.cssRules, false);
+      return missed.length;
+    }), 0, 'every hover selector is structurally guarded by the hover media query');
+    const tabBefore = await page.$eval('#touch-tab', node => getComputedStyle(node).color);
+    await page.tap('#touch-tab');
+    assert.equal(await page.$eval('#touch-tab', node => getComputedStyle(node).color), tabBefore, 'a tapped tab does not retain hover paint on touch');
     const measure = await page.evaluate(() => {
       const box = selector => document.querySelector(selector).getBoundingClientRect();
       const wrap = document.querySelector('.md-table-wrap');

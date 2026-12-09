@@ -1,5 +1,5 @@
 import { html, signal } from '../../ui.js';
-import { savePreference } from '../../preferences.js';
+import { PREFERENCE_KEYS, savePreference } from '../../preferences.js';
 import { retention } from '../../retention.js';
 import { agentIsolation } from '../../agent-isolation.js';
 import { chatPreferences } from '../../chat-preferences.js';
@@ -19,6 +19,7 @@ export class GeneralSettings {
     this.theme = signal(document.documentElement.dataset.theme || 'dark');
     this.preview = signal(false);
     this.winter = signal(false);
+    this.longCodeLines = signal('scroll');
     this.chat = signal({ systemEvents: true, debugInspector: false });
     this.rights = signal({ owner: false, admin: false });
     this.page = mountPreactPage(section, ({ onDirty }) => html`<${GeneralPage} store=${this} onDirty=${onDirty} />`);
@@ -35,17 +36,20 @@ export class GeneralSettings {
   // Reads what this person chose in this browser and applies the theme.
   setUser(userID) {
     this.userID = userID;
-    let theme = 'dark', preview = false, winter = false;
+    let theme = 'dark', preview = false, winter = false, codeLines = 'scroll';
     try {
       theme = localStorage.getItem(themeKey(userID)) || theme;
       preview = localStorage.getItem(previewKey(userID)) === '1';
       winter = localStorage.getItem(winterKey(userID)) === '1';
+      codeLines = localStorage.getItem(PREFERENCE_KEYS.long_code_lines(userID)) || codeLines;
       localStorage.setItem('aimebu2.ui.last-user', userID);
     } catch { /* storage is off: the defaults stand */ }
     theme = knownTheme(theme);
     this.theme.value = theme;
     this.preview.value = preview;
     this.winter.value = winter;
+    this.longCodeLines.value = codeLines === 'wrap' ? 'wrap' : 'scroll';
+    setRootState('longCodeLines', this.longCodeLines.value === 'wrap' ? 'wrap' : null);
     setWinterMode(winter);
     this.apply(theme);
     this.readChat();
@@ -65,6 +69,14 @@ export class GeneralSettings {
     this.apply(theme);
     try { if (this.userID) localStorage.setItem(themeKey(this.userID), theme); } catch { /* the server copy is what counts */ }
     savePreference('theme', theme);
+  }
+
+  chooseLongCodeLines(value) {
+    if (value !== 'scroll' && value !== 'wrap') return;
+    this.longCodeLines.value = value;
+    setRootState('longCodeLines', value === 'wrap' ? 'wrap' : null);
+    try { if (this.userID) localStorage.setItem(PREFERENCE_KEYS.long_code_lines(this.userID), value); } catch { /* server copy still applies */ }
+    savePreference('long_code_lines', value);
   }
 
   choosePreview(checked) {

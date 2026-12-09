@@ -1,8 +1,8 @@
 /* components, v1's rules: the stylesheet v2 took over from v1 (top bar, settings, buttons, sidebars, chat, markdown, ...). Lowest of the component sub-layers. */
-@layer components.v1 {
+@layer components.v1 {@media (hover: hover) {
 [data-theme="high-contrast-dark"] .btn-primary:hover {
   color: #000;
-}
+}}
 
 /* High-contrast dark: room-item selection/hover/attention. */
 
@@ -10,11 +10,12 @@
   outline: 1px solid transparent;
   outline-offset: -1px;
 }
+@media (hover: hover) {
 
 [data-theme="high-contrast-dark"] .room-item:hover {
   background: transparent;
   outline: 1px dotted var(--accent);
-}
+}}
 
 [data-theme="high-contrast-dark"] .room-item.active {
   background: transparent;
@@ -33,12 +34,13 @@
   outline: 1px solid transparent;
   outline-offset: -1px;
 }
+@media (hover: hover) {
 
 [data-theme="high-contrast-dark"] .settings-nav-item:hover {
   background: transparent;
   color: var(--text-primary);
   outline: 1px dotted var(--accent);
-}
+}}
 
 [data-theme="high-contrast-dark"] .settings-nav-item.active {
   background: transparent;
@@ -65,10 +67,11 @@
   background: var(--border);
   border-radius: var(--radius-xs);
 }
+@media (hover: hover) {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--border-hover);
-}
+}}
 
 /* ── Top Bar ──────────────────────────────────────────────────── */
 
@@ -166,12 +169,13 @@
   cursor: pointer;
   transition: all var(--transition);
 }
+@media (hover: hover) {
 
 .btn-icon:hover {
   border-color: var(--border-hover);
   color: var(--text-primary);
   background: var(--bg-tertiary);
-}
+}}
 
 /* ── Settings modal ──────────────────────────────────────────── */
 
@@ -242,11 +246,12 @@
   cursor: pointer;
   transition: background var(--transition), color var(--transition);
 }
+@media (hover: hover) {
 
 .settings-nav-item:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
+}}
 
 .settings-nav-item.active {
   background: var(--accent-dim);
@@ -289,11 +294,12 @@
   transition: background var(--transition), color var(--transition);
   line-height: 1;
 }
+@media (hover: hover) {
 
 .settings-close-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
+}}
 
 .settings-section {
   display: none;
@@ -493,11 +499,12 @@
   border-color: var(--green);
   color: #fff;
 }
+@media (hover: hover) {
 
 .btn-primary:hover {
   background: var(--green-hover);
   border-color: var(--green-hover);
-}
+}}
 
 .btn-primary:active {
   background: var(--green);
@@ -513,12 +520,13 @@
   border-color: var(--border);
   color: var(--text-secondary);
 }
+@media (hover: hover) {
 
 .btn-danger:hover {
   background: var(--red-dim);
   border-color: var(--red);
   color: var(--red);
-}
+}}
 
 .section-title {
   flex: 1;
@@ -547,10 +555,11 @@
   transition: background var(--transition);
   margin-bottom: var(--space-1);
 }
+@media (hover: hover) {
 
 .room-item:hover {
   background: var(--bg-hover);
-}
+}}
 
 .room-item.active {
   background: var(--accent-dim);
@@ -789,10 +798,11 @@
   padding: var(--space-4) var(--space-6);
   transition: border-color var(--transition);
 }
+@media (hover: hover) {
 
 .chat-msg-bubble:hover {
   border-color: var(--border-hover);
-}
+}}
 
 .chat-msg-body {
   font-family: var(--font-mono);
@@ -1137,12 +1147,20 @@
   transition: opacity var(--transition), color var(--transition), border-color var(--transition), background var(--transition);
 }
 
-.chat-msg-body .md-copy-btn:hover,
+.chat-msg-body .md-copy-btn:not(*),
 .chat-msg-body .md-copy-btn:focus-visible,
 .chat-msg-body .md-copy-btn:active {
   border-color: var(--orange);
   background: var(--bg-tertiary);
 }
+@media (hover: hover) {
+
+.chat-msg-body .md-copy-btn:hover,
+.chat-msg-body .md-copy-btn:focus-visible,
+.chat-msg-body .md-copy-btn:active {
+  border-color: var(--orange);
+  background: var(--bg-tertiary);
+}}
 
 .chat-msg-body .md-copy-btn:disabled {
   cursor: default;
@@ -1160,10 +1178,16 @@
     opacity: 0;
   }
 
-  .chat-msg-body .md-codeblock:hover .md-copy-btn,
+  .chat-msg-body .md-codeblock:not(*) .md-copy-btn,
   .chat-msg-body .md-codeblock:focus-within .md-copy-btn {
     opacity: 1;
   }
+@media (hover: hover) {
+
+  .chat-msg-body .md-codeblock:hover .md-copy-btn,
+  .chat-msg-body .md-codeblock:focus-within .md-copy-btn {
+    opacity: 1;
+  }}
 }
 
 .chat-msg.self {
@@ -1184,10 +1208,11 @@
   background: var(--bg-tertiary);
   border-color: var(--green);
 }
+@media (hover: hover) {
 
 .chat-msg.self .chat-msg-bubble:hover {
   border-color: var(--green-text);
-}
+}}
 
 .proposed-answers {
   display: flex;
@@ -1314,12 +1339,20 @@
   cursor: pointer;
 }
 
-.reply-pending-clear:hover,
+.reply-pending-clear:not(*),
 .reply-pending-clear:focus-visible {
   border-color: var(--accent);
   color: var(--accent);
   outline: none;
 }
+@media (hover: hover) {
+
+.reply-pending-clear:hover,
+.reply-pending-clear:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
+}}
 
 .attachment-pending-item {
   display: grid;
@@ -1373,12 +1406,20 @@
   cursor: pointer;
 }
 
-.attachment-remove-btn:hover,
+.attachment-remove-btn:not(*),
 .attachment-remove-btn:focus-visible {
   border-color: var(--red);
   color: var(--red);
   outline: none;
 }
+@media (hover: hover) {
+
+.attachment-remove-btn:hover,
+.attachment-remove-btn:focus-visible {
+  border-color: var(--red);
+  color: var(--red);
+  outline: none;
+}}
 
 .system-room-notice {
   text-align: center;
@@ -1456,10 +1497,11 @@
   margin-bottom: var(--space-3);
   transition: border-color var(--transition);
 }
+@media (hover: hover) {
 
 .agent-card:hover {
   border-color: var(--border-hover);
-}
+}}
 
 .agent-card-compact .agent-id {
   width: 100%;
@@ -1619,11 +1661,20 @@
 
 /* Keyboard focus alone (a real Tab) shows them; a focus that came back to the row from a dialog (the profile's ← returns
    focus to the row's expand button) is a mouse visitor, not a keyboard one, and must not hold them open. */
-.agent-card:hover .agent-card-actions,
+.agent-card:not(*) .agent-card-actions,
 .agent-card:has(:focus-visible) .agent-card-actions {
   opacity: 1;
   pointer-events: auto;
 }
+@media (hover: hover) {
+
+/* Keyboard focus alone (a real Tab) shows them; a focus that came back to the row from a dialog (the profile's ← returns
+   focus to the row's expand button) is a mouse visitor, not a keyboard one, and must not hold them open. */
+.agent-card:hover .agent-card-actions,
+.agent-card:has(:focus-visible) .agent-card-actions {
+  opacity: 1;
+  pointer-events: auto;
+}}
 
 .agent-card-actions .agent-action-btn {
   padding: var(--space-1) var(--space-3);
@@ -1643,22 +1694,25 @@
   transition: background var(--transition), color var(--transition), border-color var(--transition);
   white-space: nowrap;
 }
+@media (hover: hover) {
 
 .agent-action-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
   border-color: var(--border-hover);
-}
+}}
+@media (hover: hover) {
 
 .agent-deregister-btn:hover {
   color: var(--red);
   border-color: var(--red);
-}
+}}
+@media (hover: hover) {
 
 .agent-leave-btn:hover {
   color: var(--orange);
   border-color: var(--orange);
-}
+}}
 
 @media (hover: none) {
 
@@ -1738,11 +1792,12 @@
   transition: color var(--transition), border-color var(--transition);
   white-space: nowrap;
 }
+@media (hover: hover) {
 
 .btn-md-toggle:hover {
   color: var(--text-primary);
   border-color: var(--border-hover);
-}
+}}
 
 .md-toggle-icon {
   display: none;
@@ -1819,10 +1874,11 @@
   color: var(--accent);
   text-decoration: none;
 }
+@media (hover: hover) {
 
 .chat-msg-body.md-rendered a:hover {
   text-decoration: underline;
-}
+}}
 
 .chat-msg-body.md-rendered strong {
   font-weight: 700;
@@ -1845,11 +1901,12 @@
   transition: color var(--transition), background var(--transition);
   user-select: none;
 }
+@media (hover: hover) {
 
 .chat-msg-id:hover {
   color: var(--text-secondary);
   background: var(--bg-tertiary);
-}
+}}
 
 .icon-mask {
   width: 14px;
@@ -1888,10 +1945,11 @@
   font-size: 0.9em;
   cursor: pointer;
 }
+@media (hover: hover) {
 
 .msg-ref:hover {
   text-decoration: underline;
-}
+}}
 
 .reply-reference {
   display: block;
@@ -1907,11 +1965,18 @@
   white-space: nowrap;
 }
 
-.reply-reference:hover,
+.reply-reference:not(*),
 .reply-reference:focus-visible {
   border-left-color: var(--accent);
   outline: none;
 }
+@media (hover: hover) {
+
+.reply-reference:hover,
+.reply-reference:focus-visible {
+  border-left-color: var(--accent);
+  outline: none;
+}}
 
 /* ── Message highlight flash ─────────────────────────────────── */
 
@@ -2550,11 +2615,12 @@
   font-size: 1rem;
   line-height: 1;
 }
+@media (hover: hover) {
 
 .role-emoji-choice:hover {
   border-color: var(--accent);
   background: var(--bg-tertiary);
-}
+}}
 
 .role-resolved-preview {
   font-size: 0.72rem;
@@ -2601,11 +2667,12 @@
   border-radius: var(--radius-lg);
   transition: background var(--transition), border-color var(--transition);
 }
+@media (hover: hover) {
 
 .room-settings-member:hover {
   background: var(--bg-hover);
   border-color: var(--border);
-}
+}}
 
 .room-settings-member-info {
   display: flex;
@@ -2688,10 +2755,11 @@
     max-width: none;
   }
 }
+@media (hover: hover) {
 
 .btn-danger:hover {
   background: rgba(220, 38, 38, 0.25);
-}
+}}
 
 /* ── Autocomplete popup ─────────────────────────────────────────── */
 
@@ -2766,12 +2834,13 @@
 .usages-provider-tile-inactive > span:last-child {
   min-width: 0;
 }
+@media (hover: hover) {
 
 .usages-provider-tile-inactive:hover {
   border-color: var(--border-hover);
   color: var(--text-primary);
   background: var(--bg-secondary);
-}
+}}
 
 .usages-provider-tile-inactive strong,
 .usages-provider-tile-inactive em {

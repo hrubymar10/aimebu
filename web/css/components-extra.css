@@ -60,7 +60,9 @@ button.chat-msg-id { border: 0; background: none; font-weight: 400; } /* v1's id
    lights the border and the text up. The variants (.btn-primary, .btn-danger) keep their own colours. Written with :where(), so that
    any other rule of v2's (a transparent switch, a link-looking button) still wins over it, while v1's layer does not. */
 :where(:is(.btn, .btn-icon):not(.btn-primary, .btn-danger)) { background: var(--bg-tertiary); }
-:where(:is(.btn, .btn-icon):not(.btn-primary, .btn-danger):is(:hover:not(:disabled), :focus-visible)) { background: var(--bg-tertiary); border-color: var(--text-primary); color: var(--text-primary); }
+:where(:is(.btn, .btn-icon):not(.btn-primary, .btn-danger):is(:not(*):not(:disabled), :focus-visible)) { background: var(--bg-tertiary); border-color: var(--text-primary); color: var(--text-primary); }
+@media (hover: hover) {
+:where(:is(.btn, .btn-icon):not(.btn-primary, .btn-danger):is(:hover:not(:disabled), :focus-visible)) { background: var(--bg-tertiary); border-color: var(--text-primary); color: var(--text-primary); }}
 
 /* v1 transitions every property of .btn and .btn-icon (`all`), so a width or margin set by a media query or a script slides in over 150ms and anything that
    measures the button right after sees the old size (the room-menu and top-bar placement do). Only the colours move here, as in v2's base. */
@@ -110,9 +112,10 @@ label > :is(.settings-text-input, .settings-select) { display: block; margin-top
 :where(dialog:not(.settings-modal, .image-lightbox, .message-debug-dialog)) { padding: var(--space-8); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-primary); color: var(--text-primary); box-shadow: var(--shadow-xl); }
 :where(dialog:not(.settings-modal, .image-lightbox, .message-debug-dialog))::backdrop { background: rgba(0, 0, 0, 0.56); }
 :where(dialog:not(.settings-modal, .image-lightbox, .message-debug-dialog)) :where(h2) { margin: 0 0 var(--space-6); color: var(--text-primary); font: 700 0.98rem var(--font-sans); }
+@media (hover: hover) {
 
 /* A project whose rooms have not arrived yet (see the room list's streamed load): its name in its place, not a control. */
-.project-placeholder .room-item, .project-placeholder .room-item:hover { background: none; cursor: default; pointer-events: none; }
+.project-placeholder .room-item, .project-placeholder .room-item:hover { background: none; cursor: default; pointer-events: none; }}
 .project-placeholder .room-item-name { opacity: .6; }
 
 /* ── Top bar ──
@@ -136,10 +139,14 @@ label > :is(.settings-text-input, .settings-select) { display: block; margin-top
 /* The brand is one button (web/js/pages/topbar/brand.js): at the widths where the version always shows it is disabled and reads as the plain brand
    (v1's .topbar-left look: mark, wordmark and version in a row, nothing drawn around them); on a phone it is the version toggle. */
 .topbar-left .brand-toggle { display: inline-flex; align-items: center; gap: var(--space-5); width: auto; height: auto; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; }
-.topbar-left .brand-toggle:is(:hover, :focus-visible):not(:disabled) { background: transparent; border: 0; color: inherit; filter: none; }
+.topbar-left .brand-toggle:is(:not(*), :focus-visible):not(:disabled) { background: transparent; border: 0; color: inherit; filter: none; }
+@media (hover: hover) {
+.topbar-left .brand-toggle:is(:hover, :focus-visible):not(:disabled) { background: transparent; border: 0; color: inherit; filter: none; }}
 .topbar-left .brand-toggle:disabled { opacity: 1; background: transparent; border-color: transparent; color: inherit; cursor: default; }
 .app > .topbar nav .btn-icon { position: relative; display: inline-grid; place-items: center; flex: 0 0 30px; width: 30px; min-width: 30px; height: 30px; min-height: 30px; padding: 0; border: 1px solid var(--border); background: transparent; }
-.app > .topbar nav .btn-icon:hover:not(:disabled), .app > .topbar nav .btn-icon:focus-visible { border-color: var(--text-primary); background: var(--bg-tertiary); color: var(--text-primary); }
+.app > .topbar nav .btn-icon:not(*):not(:disabled), .app > .topbar nav .btn-icon:focus-visible { border-color: var(--text-primary); background: var(--bg-tertiary); color: var(--text-primary); }
+@media (hover: hover) {
+.app > .topbar nav .btn-icon:hover:not(:disabled), .app > .topbar nav .btn-icon:focus-visible { border-color: var(--text-primary); background: var(--bg-tertiary); color: var(--text-primary); }}
 /* A top-bar toggle whose panel is open reads as pressed: the accent edge and tint. The state is the attribute the adapters already keep
    (aria-pressed on the Inbox, aria-expanded on the Health, bell, ⋯ and rooms toggles); Settings and Memory own no attribute, so their
    open dialogs carry the state (:has, the same mechanism the chat column uses). */
@@ -242,7 +249,9 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 .room-item-mention { flex-shrink: 0; width: 9px; height: 9px; margin-left: var(--space-2); border-radius: var(--radius-round); background: var(--accent); box-shadow: 0 0 0 1px var(--bg-primary); }
 .project-status-wrap { display: inline-flex; flex: none; min-width: 0; }
 .room-item .project-status { display: inline-flex; align-items: center; justify-content: center; min-height: 20px; padding: 1px var(--space-2); border: 1px solid var(--border); border-radius: 10px; background: var(--bg-primary); color: var(--text-secondary); font: inherit; font-size: var(--font-xs); line-height: 1; cursor: pointer; }
-.room-item .project-status:is(:hover, :focus-visible) { border-color: var(--accent); outline-color: var(--accent); }
+.room-item .project-status:is(:not(*), :focus-visible) { border-color: var(--accent); outline-color: var(--accent); }
+@media (hover: hover) {
+.room-item .project-status:is(:hover, :focus-visible) { border-color: var(--accent); outline-color: var(--accent); }}
 .project-status-a { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .room-item .project-status-a.project-status-needs { color: var(--orange); font-weight: 700; }
 :is([data-theme="light"], [data-theme$="-light"]) .room-item .project-status-a.project-status-needs { color: color-mix(in srgb, var(--orange) 75%, #000); }
@@ -253,7 +262,8 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 [data-theme^="high-contrast"] .room-item .project-status { border-color: var(--text-primary); color: var(--text-primary); }
 [data-theme^="high-contrast"] .project-status-mark { color: var(--text-primary); }
 @media (prefers-reduced-motion: reduce) { .project-status, .project-status-mark { animation: none; transition: none; } }
-.room-item .room-item-name:hover { background: transparent; border-color: transparent; }
+@media (hover: hover) {
+.room-item .room-item-name:hover { background: transparent; border-color: transparent; }}
 .room-item.archived .room-item-name, .room-item.closing .room-item-name, .agent-chat-offer .room-item-name { color: var(--text-muted); }
 /* A room's kind is an icon (a CSS mask in the current colour) with a tooltip; a task or research room trades its counts for a small bordered status word.
    Status never relies on colour alone: the word is the signal, the colour only echoes it. */
@@ -290,16 +300,23 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 .room-item .room-item-actions-slot:not(:has(button:not([hidden]))) { display: none; } /* a row with no controls has no slot */
 .room-item .room-item-actions { position: absolute; top: 50%; right: 6px; z-index: 1; display: flex; align-items: center; gap: var(--space-1); padding-left: var(--space-4); transform: translateY(-50%); background: var(--bg-tertiary); border-radius: var(--radius); opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
 .room-item .room-item-actions::before { content: ""; position: absolute; top: 0; bottom: 0; left: -14px; width: 14px; background: linear-gradient(to right, transparent, var(--bg-tertiary)); pointer-events: none; }
-.room-item:hover .room-item-actions, .room-item:focus-within .room-item-actions, .room-item .room-item-actions:has(.project-menu.is-open) { opacity: 1; pointer-events: auto; }
+.room-item:not(*) .room-item-actions, .room-item:focus-within .room-item-actions, .room-item .room-item-actions:has(.project-menu.is-open) { opacity: 1; pointer-events: auto; }
+@media (hover: hover) {
+.room-item:hover .room-item-actions, .room-item:focus-within .room-item-actions, .room-item .room-item-actions:has(.project-menu.is-open) { opacity: 1; pointer-events: auto; }}
 .room-item:has(.room-collapse) .room-item-top { position: relative; }
 .room-item:has(.room-collapse) .room-item-actions-slot { position: static; }
 .room-item:has(.room-collapse) .room-item-actions { top: 9px; right: 0; transform: translateY(-50%); /* the centre of the name line (18px), not the top of the row */ background: var(--room-actions-bg, var(--bg-secondary)); }
 .room-item:has(.room-collapse) .room-item-actions::before { background: linear-gradient(to right, transparent, var(--room-actions-bg, var(--bg-secondary))); }
-.room-item:hover { --room-actions-bg: var(--bg-hover); }
+@media (hover: hover) {
+.room-item:hover { --room-actions-bg: var(--bg-hover); }}
 .room-item.active { --room-actions-bg: color-mix(in srgb, var(--accent) 10%, var(--bg-secondary)); }
-.room-item.active:hover { --room-actions-bg: color-mix(in srgb, var(--accent) 10%, var(--bg-secondary)); }
-.room-item:has(.room-collapse):is(.active, :hover) { background: var(--room-actions-bg); }
-.room-item:has(.room-collapse):is(:hover, :focus-within) .room-name-line { max-width: calc(100% - 62px); }
+@media (hover: hover) {
+.room-item.active:hover { --room-actions-bg: color-mix(in srgb, var(--accent) 10%, var(--bg-secondary)); }}
+@media (hover: hover) {
+.room-item:has(.room-collapse):is(.active, :hover) { background: var(--room-actions-bg); }}
+.room-item:has(.room-collapse):is(:not(*), :focus-within) .room-name-line { max-width: calc(100% - 62px); }
+@media (hover: hover) {
+.room-item:has(.room-collapse):is(:hover, :focus-within) .room-name-line { max-width: calc(100% - 62px); }}
 /* A status tooltip is placed against the viewport by its component when shown. */
 .project-status-wrap { position: relative; }
 .project-status-tooltip { position: fixed; z-index: 1000; max-width: min(250px, calc(100vw - 12px)); padding: 5px 7px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-primary); color: var(--text-primary); font-size: var(--font-sm); white-space: normal; box-shadow: var(--shadow-sm); pointer-events: none; }
@@ -309,7 +326,8 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
    0d6c7dba tied to the 18px name line) and its backing on project rows, so on touch the + was drawn above or beside the name wherever the line box put
    it, and the actions kept a box behind them (A14-13). */
 @media (hover: none) and (pointer: coarse) { .room-item .room-item-actions-slot, .room-item:has(.room-collapse) .room-item-actions-slot { width: auto; margin-right: 0; } .room-item .room-item-actions, .room-item:has(.room-collapse) .room-item-actions { position: static; top: auto; right: auto; transform: none; padding-left: 0; background: none; opacity: 1; pointer-events: auto; transition: none; } .room-item .room-item-actions::before, .room-item:has(.room-collapse) .room-item-actions::before { display: none; } }
-@media (hover: none) and (pointer: coarse) { .room-item:has(.room-collapse):is(:hover, :focus-within) .room-name-line { max-width: none; } }
+@media (hover: none) and (pointer: coarse) { .room-item:has(.room-collapse):is(:not(*), :focus-within) .room-name-line { max-width: none; }
+@media (hover: hover) { .room-item:has(.room-collapse):is(:hover, :focus-within) .room-name-line { max-width: none; }} }
 
 
 /* Markdown in a message. v1 styles a body that carries .md-rendered (headings 1-3, inline code, <pre>, lists, quotes, links, tables, the copy button and
@@ -334,10 +352,13 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 .chat-msg-body .mention-group { opacity: .85; }
 /* A room reference is a link to the room when the reader may see it; the private and unknown forms are plain text. */
 .chat-msg-body .room-ref { color: var(--accent); text-decoration: none; font-family: var(--font-mono); font-size: 0.9em; cursor: pointer; }
-.chat-msg-body .room-ref:hover { text-decoration: underline; text-underline-offset: 3px; }
+@media (hover: hover) {
+.chat-msg-body .room-ref:hover { text-decoration: underline; text-underline-offset: 3px; }}
 .chat-msg-body .room-ref-plain { opacity: .75; }
 .chat-msg-body .mention[role=button] { cursor: pointer; }
-.chat-msg-body .mention[role=button]:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
+.chat-msg-body .mention[role=button]:is(:not(*), :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
+@media (hover: hover) {
+.chat-msg-body .mention[role=button]:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }}
 .chat-msg-body .mention[role=button]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* Touch screens: the copy button gets its own row above the code instead of sitting on it, and is a touch target. */
 @media (hover: none) and (pointer: coarse) {
@@ -351,7 +372,8 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 :is(.visual-plan-block-body, .answer-description, .inbox-question-body) .md-codeblock pre code { display: block; background: none; padding: 0; white-space: pre; }
 :is(.visual-plan-block-body, .answer-description, .inbox-question-body) .md-copy-btn { position: absolute; top: 5px; right: 5px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-tertiary); color: var(--text-primary); cursor: pointer; }
 :is(.visual-plan-block-body, .answer-description, .inbox-question-body) .md-copy-btn .icon-mask { width: 14px; height: 14px; }
-@media (hover: hover) { :is(.visual-plan-block-body, .answer-description, .inbox-question-body) .md-copy-btn { opacity: 0; } :is(.visual-plan-block-body, .answer-description, .inbox-question-body) .md-codeblock:is(:hover, :focus-within) .md-copy-btn { opacity: 1; } }
+@media (hover: hover) { :is(.visual-plan-block-body, .answer-description, .inbox-question-body) .md-copy-btn { opacity: 0; } :is(.visual-plan-block-body, .answer-description, .inbox-question-body) .md-codeblock:is(:not(*), :focus-within) .md-copy-btn { opacity: 1; }
+@media (hover: hover) { :is(.visual-plan-block-body, .answer-description, .inbox-question-body) .md-codeblock:is(:hover, :focus-within) .md-copy-btn { opacity: 1; }} }
 @media (hover: none) and (pointer: coarse) {
   :is(.visual-plan-block-body, .answer-description, .inbox-question-body) .md-codeblock { display: flex; flex-direction: column; }
   :is(.visual-plan-block-body, .answer-description, .inbox-question-body) .md-codeblock .md-copy-btn { position: static; align-self: flex-end; order: -1; width: 40px; height: 40px; margin: 0 0 var(--space-2); opacity: 1; }
@@ -504,7 +526,8 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 .notification-sound-choice { display: flex; align-items: center; gap: var(--space-4); }
 #notification-sound-upload { max-width: 100%; color: var(--text-secondary); font-size: var(--font-md); }
 #notification-sound-upload::file-selector-button { margin-right: var(--space-5); padding: var(--space-3) var(--space-6); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-secondary); color: var(--text-primary); font: inherit; cursor: pointer; }
-#notification-sound-upload::file-selector-button:hover { background: var(--bg-tertiary); border-color: var(--text-primary); }
+@media (hover: hover) {
+#notification-sound-upload::file-selector-button:hover { background: var(--bg-tertiary); border-color: var(--text-primary); }}
 #notification-sound-upload:disabled::file-selector-button { opacity: .5; cursor: default; }
 
 /* Macros: the example in an empty field is dimmer than a value, so it cannot be mistaken for one. */
@@ -540,22 +563,34 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
    - Composer: attach, emoji, the format buttons and "Aa" are all v1's attach button (cyan edge, --bg-tertiary fill); a pressed format button takes the
      look of a reaction you made in v1 (accent edge and tint). */
 [data-theme^="high-contrast"] button.btn-primary:not(:disabled) { background: var(--green); color: var(--button-text); border-color: var(--green); }
-[data-theme^="high-contrast"] button.btn-primary:is(:hover, :focus-visible):not(:disabled) { background: var(--green-hover); border-color: var(--green-hover); }
-[data-theme="high-contrast-dark"] button.btn-primary:is(:hover, :focus-visible):not(:disabled) { color: #000000; }
+[data-theme^="high-contrast"] button.btn-primary:is(:not(*), :focus-visible):not(:disabled) { background: var(--green-hover); border-color: var(--green-hover); }
+@media (hover: hover) {
+[data-theme^="high-contrast"] button.btn-primary:is(:hover, :focus-visible):not(:disabled) { background: var(--green-hover); border-color: var(--green-hover); }}
+[data-theme="high-contrast-dark"] button.btn-primary:is(:not(*), :focus-visible):not(:disabled) { color: #000000; }
+@media (hover: hover) {
+[data-theme="high-contrast-dark"] button.btn-primary:is(:hover, :focus-visible):not(:disabled) { color: #000000; }}
 [data-theme^="high-contrast"] button.btn-primary:disabled { opacity: .5; background: var(--green); color: var(--button-text); border-color: var(--green); }
 [data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .brand-toggle) { background: #efefef; color: #000000; border-color: var(--border); }
-[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .brand-toggle):is(:hover, :focus-visible):not(:disabled) { background: #efefef; color: #000000; border-color: var(--border); }
+[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .brand-toggle):is(:not(*), :focus-visible):not(:disabled) { background: #efefef; color: #000000; border-color: var(--border); }
+@media (hover: hover) {
+[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .brand-toggle):is(:hover, :focus-visible):not(:disabled) { background: #efefef; color: #000000; border-color: var(--border); }}
 [data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .brand-toggle):disabled { opacity: 1; background: rgba(239, 239, 239, 0.3); color: rgba(16, 16, 16, 0.3); border-color: var(--border); }
 [data-theme^="high-contrast"] button.btn-icon { background: transparent; }
-[data-theme^="high-contrast"] button.btn-icon:is(:hover, :focus-visible):not(:disabled) { background: var(--bg-tertiary); border-color: var(--text-primary); color: var(--text-primary); }
+[data-theme^="high-contrast"] button.btn-icon:is(:not(*), :focus-visible):not(:disabled) { background: var(--bg-tertiary); border-color: var(--text-primary); color: var(--text-primary); }
+@media (hover: hover) {
+[data-theme^="high-contrast"] button.btn-icon:is(:hover, :focus-visible):not(:disabled) { background: var(--bg-tertiary); border-color: var(--text-primary); color: var(--text-primary); }}
 [data-theme^="high-contrast"] button.btn-icon:disabled { opacity: 1; background: transparent; color: var(--text-primary); border-color: var(--border); }
 [data-theme^="high-contrast"] button.btn-danger { background: rgba(220, 38, 38, 0.15); color: #ef4444; border-color: rgba(220, 38, 38, 0.35); }
-[data-theme^="high-contrast"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { background: rgba(220, 38, 38, 0.25); color: var(--red); border-color: var(--red); }
+[data-theme^="high-contrast"] button.btn-danger:is(:not(*), :focus-visible):not(:disabled) { background: rgba(220, 38, 38, 0.25); color: var(--red); border-color: var(--red); }
+@media (hover: hover) {
+[data-theme^="high-contrast"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { background: rgba(220, 38, 38, 0.25); color: var(--red); border-color: var(--red); }}
 [data-theme^="high-contrast"] button.btn-danger:disabled { opacity: 1; background: rgba(220, 38, 38, 0.15); color: #ef4444; border-color: rgba(220, 38, 38, 0.35); }
 /* The owner picked variant B (2026-12-08): hc-dark destructive is white text on black with the bright red border — B's text, A's border — at rest,
    on hover/focus and off; the A/B block and its data-danger-variant switch are gone. */
 [data-theme="high-contrast-dark"] button.btn-danger { background: var(--bg-primary); color: var(--text-primary); border-color: var(--red); }
-[data-theme="high-contrast-dark"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { background: var(--bg-hover); color: var(--text-primary); border-color: var(--red); }
+[data-theme="high-contrast-dark"] button.btn-danger:is(:not(*), :focus-visible):not(:disabled) { background: var(--bg-hover); color: var(--text-primary); border-color: var(--red); }
+@media (hover: hover) {
+[data-theme="high-contrast-dark"] button.btn-danger:is(:hover, :focus-visible):not(:disabled) { background: var(--bg-hover); color: var(--text-primary); border-color: var(--red); }}
 [data-theme="high-contrast-dark"] button.btn-danger:disabled { opacity: 1; background: var(--bg-primary); color: var(--text-muted); border-color: var(--text-muted); }
 /* The active usages profile is edged in its "Active" pill's green. High contrast's --green is a dark fill colour that vanishes as a 1px line on
    black, which left the inactive card (cyan edge) looking the highlighted one. */
@@ -598,7 +633,9 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 .usages-b-profile .switcher-tile-head { flex-wrap: wrap; row-gap: var(--space-1); }
 .usages-b-profile .switcher-tile-plan { max-width: 40%; }
 .usages-b-profile .btn-icon { width: 20px; height: 20px; min-height: 0; padding: 0; border-color: transparent; background: transparent; }
-.usages-b-profile .btn-icon:is(:hover, :focus-visible):not(:disabled) { border-color: var(--border-hover); }
+.usages-b-profile .btn-icon:is(:not(*), :focus-visible):not(:disabled) { border-color: var(--border-hover); }
+@media (hover: hover) {
+.usages-b-profile .btn-icon:is(:hover, :focus-visible):not(:disabled) { border-color: var(--border-hover); }}
 .usages-b-profile .btn-icon .icon-mask { width: 14px; height: 14px; }
 .usages-b-switch { color: var(--accent); }
 .usages-b-inactive { margin-left: 0; color: var(--text-muted); font-size: 0.68rem; text-transform: uppercase; letter-spacing: .04em; }
@@ -661,7 +698,8 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 /* While the Inbox (or another view that is not a room) is open, no room is the selected one: its highlight goes, and the view's own button in the top bar
    is the marked one (aria-pressed, set by the Inbox page). */
 #app-view.inbox-open .sidebar .room-item.active { background: transparent; outline-color: transparent; }
-#app-view.inbox-open .sidebar .room-item.active:hover { background: var(--bg-hover); }
+@media (hover: hover) {
+#app-view.inbox-open .sidebar .room-item.active:hover { background: var(--bg-hover); }}
 #app-view.inbox-open .sidebar .room-item.active .room-item-name { color: var(--text-primary); }
 :root:root .app > .topbar nav :is(#inbox-toggle[aria-pressed="true"], .btn-icon[aria-expanded="true"]) { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); } /* the open view's or popover's own button is the marked one: Inbox, System events, Health, Memory, Usages, the More menu */
 
@@ -674,19 +712,34 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 
 /* v1's panel-header toggles and the Settings close button have no fill until hovered; v2's generic button fill (the base every <button> gets) made them a shade
    lighter than the header they sit on. The room header's own icon buttons keep v1's fill (.btn-md-toggle), and the high-contrast themes their own rules above. */
-:root:not([data-theme^="high-contrast"]) :is(#rooms-fold, #edge-rooms, #edge-agents, .settings-close-btn):not(:hover, :focus-visible) { background: transparent; }
+:root:not([data-theme^="high-contrast"]) :is(#rooms-fold, #edge-rooms, #edge-agents, .settings-close-btn):not(:not(*), :focus-visible) { background: transparent; }
+@media (hover: hover) {
+
+/* v1's panel-header toggles and the Settings close button have no fill until hovered; v2's generic button fill (the base every <button> gets) made them a shade
+   lighter than the header they sit on. The room header's own icon buttons keep v1's fill (.btn-md-toggle), and the high-contrast themes their own rules above. */
+:root:not([data-theme^="high-contrast"]) :is(#rooms-fold, #edge-rooms, #edge-agents, .settings-close-btn):not(:hover, :focus-visible) { background: transparent; }}
 
 /* High contrast: the generic row-button colour made three of v1's quieter pieces white. A reply's quote is a link in v1 (the accent), a message id is its muted
    text colour, and the memory usage bar is a black track with a 1px outline and an accent fill. The emoji picker is v2's own: a cell is outlined only while it
    is hovered or focused, not all at once. */
 [data-theme^="high-contrast"] .row-btn.quote { color: var(--accent); }
 /* A reply's quote is v1's: a left bar and the accent text across the bubble's full width, with no fill of its own (the high-contrast .row-btn fill would draw a dark block that stops short of the bubble's edge). */
-:root:root .row-btn.quote, :root:root .row-btn.quote:is(:hover, :focus-visible, :active) { background: transparent; box-sizing: border-box; width: 100%; }
+:root:root .row-btn.quote, :root:root .row-btn.quote:is(:not(*), :focus-visible, :active) { background: transparent; box-sizing: border-box; width: 100%; }
+@media (hover: hover) {
+/* A reply's quote is v1's: a left bar and the accent text across the bubble's full width, with no fill of its own (the high-contrast .row-btn fill would draw a dark block that stops short of the bubble's edge). */
+:root:root .row-btn.quote, :root:root .row-btn.quote:is(:hover, :focus-visible, :active) { background: transparent; box-sizing: border-box; width: 100%; }}
 /* v1 fills the room header's icon buttons (.btn-md-toggle) with the tertiary colour in the high-contrast themes too. */
-[data-theme^="high-contrast"] .chat > header button.btn-icon:not(:hover, :focus-visible, [aria-pressed="true"]) { background: var(--bg-tertiary); }
+[data-theme^="high-contrast"] .chat > header button.btn-icon:not(:not(*), :focus-visible, [aria-pressed="true"]) { background: var(--bg-tertiary); }
+@media (hover: hover) {
+/* v1 fills the room header's icon buttons (.btn-md-toggle) with the tertiary colour in the high-contrast themes too. */
+[data-theme^="high-contrast"] .chat > header button.btn-icon:not(:hover, :focus-visible, [aria-pressed="true"]) { background: var(--bg-tertiary); }}
 [data-theme^="high-contrast"] button.chat-msg-id:not(.copied) { color: var(--text-muted); }
-[data-theme^="high-contrast"] .emoji-cell:not(:hover, :focus-visible) { border-color: transparent; background: transparent; }
-[data-theme^="high-contrast"] .emoji-cell:is(:hover, :focus-visible) { border-color: var(--accent); }
+[data-theme^="high-contrast"] .emoji-cell:not(:not(*), :focus-visible) { border-color: transparent; background: transparent; }
+@media (hover: hover) {
+[data-theme^="high-contrast"] .emoji-cell:not(:hover, :focus-visible) { border-color: transparent; background: transparent; }}
+[data-theme^="high-contrast"] .emoji-cell:is(:not(*), :focus-visible) { border-color: var(--accent); }
+@media (hover: hover) {
+[data-theme^="high-contrast"] .emoji-cell:is(:hover, :focus-visible) { border-color: var(--accent); }}
 
 /* A machine card's action icons say what they do beside the icon (a lone square glyph under a machine's name told nobody). */
 .machine-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); }
@@ -726,7 +779,9 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 /* A health entry opens what it is about (the Inbox decision, the agent): a chevron at its end says it is a link. */
 .health-item { position: relative; padding-right: 24px !important; cursor: pointer; }
 .health-item::after { content: "›"; position: absolute; right: 9px; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 16px; line-height: 1; }
-.health-item:is(:hover, :focus-visible) .health-item-title { color: var(--accent); }
+.health-item:is(:not(*), :focus-visible) .health-item-title { color: var(--accent); }
+@media (hover: hover) {
+.health-item:is(:hover, :focus-visible) .health-item-title { color: var(--accent); }}
 
 /* Harnesses: the detail pane is the narrower column of a 760px pane, so a model's name and description stack instead of sharing one line (each was cut to
    a few letters), the list's counts stay on their row's line, and the list takes a little less. */
@@ -787,7 +842,8 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 /* The "Make standing" button on the message's own header line (pages/chat/standing-button.js): the author's shortcut beside the message menu's
    item, shaped like the badge that replaces it once the grant is saved, drawn from tokens only so every theme renders it the same way. */
 .standing-grant { display: inline-flex; align-items: center; gap: 3px; margin-left: var(--space-3); padding: 0 var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-pill); font-family: inherit; font-size: var(--font-sm); font-weight: 600; line-height: 16px; color: var(--text-secondary); vertical-align: middle; white-space: nowrap; background: none; cursor: pointer; }
-.standing-grant:hover { color: var(--text-primary); border-color: var(--text-secondary); }
+@media (hover: hover) {
+.standing-grant:hover { color: var(--text-primary); border-color: var(--text-secondary); }}
 
 /* The memory viewer's switch for a project's memory: a plain line under the filter row, in v1's field text. */
 .memory-enabled-row { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-5); color: var(--text-secondary); font-size: 0.78rem; }
@@ -800,7 +856,9 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
    primary button once there is something to save. */
 :root:not([data-theme^="high-contrast"]) #knowledge-dialog button.btn:not(.btn-primary, .btn-danger, .btn-icon) { background: var(--bg-tertiary); color: var(--text-primary); border: 1px solid var(--border); }
 #knowledge-dialog button.btn:disabled:not(.btn-primary, .btn-danger, .btn-icon) { opacity: .5; }
-:root:not([data-theme^="high-contrast"]) #knowledge-dialog button.btn-danger:not(:hover, :focus-visible) { background: rgba(220, 38, 38, 0.15); border-color: rgba(220, 38, 38, 0.35); color: #ef4444; }
+:root:not([data-theme^="high-contrast"]) #knowledge-dialog button.btn-danger:not(:not(*), :focus-visible) { background: rgba(220, 38, 38, 0.15); border-color: rgba(220, 38, 38, 0.35); color: #ef4444; }
+@media (hover: hover) {
+:root:not([data-theme^="high-contrast"]) #knowledge-dialog button.btn-danger:not(:hover, :focus-visible) { background: rgba(220, 38, 38, 0.15); border-color: rgba(220, 38, 38, 0.35); color: #ef4444; }}
 #knowledge-dialog button.btn { line-height: normal; }
 #knowledge-dialog select.memory-scope-key-input { font-family: var(--font-mono); }
 [data-theme="high-contrast-dark"] #knowledge-dialog .memory-textarea { background: var(--bg-tertiary); }
@@ -828,31 +886,40 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
    58% for the question button, as v1 does). The generic button rules (the browser-light plain button of the high-contrast themes, the grey disabled one) are not what v1
    draws for them. */
 :root:root :is(button.proposed-answer-btn, button.open-questions-open):not(:disabled) { background: var(--bg-tertiary); color: var(--text-primary); border: 1px solid var(--border); }
-:root:root :is(button.proposed-answer-btn, button.open-questions-open):is(:hover, :focus-visible):not(:disabled) { background: var(--bg-tertiary); border-color: var(--accent); color: var(--text-primary); }
+:root:root :is(button.proposed-answer-btn, button.open-questions-open):is(:not(*), :focus-visible):not(:disabled) { background: var(--bg-tertiary); border-color: var(--accent); color: var(--text-primary); }
+@media (hover: hover) {
+:root:root :is(button.proposed-answer-btn, button.open-questions-open):is(:hover, :focus-visible):not(:disabled) { background: var(--bg-tertiary); border-color: var(--accent); color: var(--text-primary); }}
 /* A question that is answered keeps its choices, all off; the one that was chosen stays at full strength with the accent outline and fill. */
 :root:root button.proposed-answer-btn.chosen:disabled { opacity: 1; background: var(--accent-dim); border-color: var(--accent); color: var(--text-primary); }
 /* "Review in Inbox" on an agent card that needs a decision (v2 only): a small outlined control like the card's other buttons, in v1's palette (the orange of a decision
    waiting, the border colour for its outline, the accent on hover and focus), not the browser's plain button; the high-contrast themes fill it with the page colour. */
 :root:root .agent-card button.agent-recovery { background: transparent; color: var(--orange); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-1) var(--space-4); font-size: var(--font-sm); font-weight: 600; text-decoration: none; cursor: pointer; }
 :root:root[data-theme^="high-contrast"] .agent-card button.agent-recovery { background: var(--bg-primary); }
-:root:root .agent-card button.agent-recovery:is(:hover, :focus-visible) { background: var(--accent-dim); border-color: var(--accent); text-decoration: none; }
+:root:root .agent-card button.agent-recovery:is(:not(*), :focus-visible) { background: var(--accent-dim); border-color: var(--accent); text-decoration: none; }
+@media (hover: hover) {
+:root:root .agent-card button.agent-recovery:is(:hover, :focus-visible) { background: var(--accent-dim); border-color: var(--accent); text-decoration: none; }}
 
 /* The Workspace folder field's home button (js/folder-field.js): it sits inside the field at the left edge, outlined only while hovered or focused; the text is inset
    for it only while it shows. */
 .folder-field { position: relative; }
 .folder-field > button.folder-home-btn { position: absolute; display: inline-grid; place-items: center; width: 26px; height: 26px; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--text-muted); }
 .folder-field > button.folder-home-btn[hidden] { display: none; }
-.folder-field > button.folder-home-btn:is(:hover, :focus-visible) { border-color: var(--border); background: var(--bg-tertiary); color: var(--text-primary); }
+.folder-field > button.folder-home-btn:is(:not(*), :focus-visible) { border-color: var(--border); background: var(--bg-tertiary); color: var(--text-primary); }
+@media (hover: hover) {
+.folder-field > button.folder-home-btn:is(:hover, :focus-visible) { border-color: var(--border); background: var(--bg-tertiary); color: var(--text-primary); }}
 .folder-field > button.folder-home-btn .icon-mask { width: 16px; height: 16px; }
 .folder-field[data-home-button] > input { padding-left: 40px; }
 .folder-suggestions { position: fixed; z-index: 30; max-height: 420px; overflow-y: auto; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-primary); box-shadow: 0 8px 24px #0003; }
 .folder-suggestions[hidden] { display: none; }
 .folder-suggestions [role="option"] { padding: var(--space-3) var(--space-5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.folder-suggestions [role="option"]:is(:hover, [aria-selected="true"]) { background: var(--bg-tertiary); }
+@media (hover: hover) {
+.folder-suggestions [role="option"]:is(:hover, [aria-selected="true"]) { background: var(--bg-tertiary); }}
 /* The brand toggle is not a chip button: it reads as the plain brand on every width (components.app's brand rules above draw nothing around it), so
    the high-contrast plain-.btn field and its hover/disabled looks stay off it; its focus ring comes from the generic :focus-visible rules. */
 :root:root[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .agent-recovery, .proposed-answer-btn, .open-questions-open, .brand-toggle) { background: var(--hc-btn-field); color: var(--text-primary); border: 1px solid var(--border); }
-:root:root[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .agent-recovery, .proposed-answer-btn, .open-questions-open, .brand-toggle):is(:hover, :focus-visible):not(:disabled) { background: var(--accent-dim); border-color: var(--accent); color: var(--text-primary); }
+:root:root[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .agent-recovery, .proposed-answer-btn, .open-questions-open, .brand-toggle):is(:not(*), :focus-visible):not(:disabled) { background: var(--accent-dim); border-color: var(--accent); color: var(--text-primary); }
+@media (hover: hover) {
+:root:root[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .agent-recovery, .proposed-answer-btn, .open-questions-open, .brand-toggle):is(:hover, :focus-visible):not(:disabled) { background: var(--accent-dim); border-color: var(--accent); color: var(--text-primary); }}
 :root:root[data-theme^="high-contrast"] button.btn:not(.btn-primary, .btn-danger, .btn-icon, .btn-md-toggle, .agent-recovery, .proposed-answer-btn, .open-questions-open, .brand-toggle):disabled { background: var(--hc-btn-field); color: var(--text-primary); border: 1px solid var(--border); opacity: .5; }
 .send-form .msg-input { overflow-y: hidden; } /* the box shows a scrollbar only at its height limit (js/chat.js fitDraft sets it) */
 /* The reply chip's clear button (the room composer's and the thread panel's are the same markup and this one rule): the glyph is a block centred in the box
@@ -862,7 +929,9 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 /* The root of the conversation, once its own entry has scrolled out of the panel: one line over the top edge of the list (chat.js updateThreadPin), a click goes back to it. */
 .thread-root-pin { position: absolute; left: 0; right: 0; z-index: 2; box-sizing: border-box; display: block; width: auto; margin: 0; padding: var(--space-3) var(--space-7); border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: var(--bg-secondary); color: var(--text-secondary); font: inherit; font-size: var(--font-md); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .thread-root-pin[hidden] { display: none; }
-.thread-root-pin:hover, .thread-root-pin:focus-visible { color: var(--accent); outline: none; }
+.thread-root-pin:not(*), .thread-root-pin:focus-visible { color: var(--accent); outline: none; }
+@media (hover: hover) {
+.thread-root-pin:hover, .thread-root-pin:focus-visible { color: var(--accent); outline: none; }}
 @media (max-width: 700px) { :root { --tree-step: 11px; } }
 .thread-entry { position: relative; margin-left: 0; margin-right: 0; padding-left: calc(var(--tree-levels, 0) * var(--tree-step)); }
 .thread-entry .quote { display: none; }
@@ -927,7 +996,9 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 .team-flow-heading p, .team-flow-current { margin: 0 0 14px; color: var(--text-secondary); }
 .team-flow-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
 .team-flow-option { position: relative; min-width: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-primary); }
-.team-flow-option:hover, .team-flow-option:focus-within { border-color: var(--accent); }
+.team-flow-option:not(*), .team-flow-option:focus-within { border-color: var(--accent); }
+@media (hover: hover) {
+.team-flow-option:hover, .team-flow-option:focus-within { border-color: var(--accent); }}
 .team-flow-option.selected { border: 2px solid var(--accent); background: var(--accent-dim); }
 .team-flow-card { display: grid; grid-template-columns: minmax(0, 1fr) clamp(150px, 30%, 240px); align-items: stretch; width: 100%; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; color: var(--text-primary); text-align: left; white-space: normal; cursor: pointer; }
 .team-flow-current-badge { align-self: center; padding: var(--space-1) 7px; border: 1px solid currentColor; border-radius: var(--radius-pill); color: var(--text-primary); font-size: var(--font-sm); font-weight: 700; }
@@ -1230,16 +1301,19 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .settings-subs { display: flex; flex-direction: column; margin: var(--space-6) var(--space-8) 0; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 .settings-sub-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 44px; padding: var(--space-5) 14px; border: 0; border-bottom: 1px solid var(--border); background: var(--bg-secondary); color: var(--text-primary); font: inherit; font-size: 0.85rem; text-align: left; cursor: pointer; }
 .settings-sub-row:last-child { border-bottom: 0; }
-.settings-sub-row:hover { background: var(--bg-hover); }
+@media (hover: hover) {
+.settings-sub-row:hover { background: var(--bg-hover); }}
 .settings-sub-row:focus-visible, .settings-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .settings-sub-row .settings-icon { color: var(--text-muted); }
 /* The drill-down: the left column in a sub (a row back to the category, then the groups, the shown one marked), and the ‹ Back row atop the sub's page.
    The rows share the cards' border: v1's card rule (components-v1.css) paints --border in every theme, high contrast included. */
 .settings-nav-back { display: flex; align-items: center; gap: var(--space-3); margin: 0 0 var(--space-3); padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius); background: none; color: var(--text-secondary); font: inherit; font-size: 0.9rem; font-weight: 600; text-align: left; cursor: pointer; }
-.settings-nav-back:hover { background: var(--bg-hover); color: var(--text-primary); }
+@media (hover: hover) {
+.settings-nav-back:hover { background: var(--bg-hover); color: var(--text-primary); }}
 .settings-nav-back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .settings-sub-back { display: flex; align-items: center; gap: var(--space-3); margin: 0; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius); background: none; color: var(--text-secondary); font: inherit; font-size: 0.85rem; text-align: left; cursor: pointer; }
-.settings-sub-back:hover { background: var(--bg-hover); color: var(--text-primary); }
+@media (hover: hover) {
+.settings-sub-back:hover { background: var(--bg-hover); color: var(--text-primary); }}
 .settings-sub-back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* A category with subs shows on its own page only the rows that belong to no group; each group's page shows only its own block. */
 /* A sub page holds only its own block: the shell names the sub (data-sub) and the page's blocks carry data-group; one rule per sub. */
@@ -1294,7 +1368,8 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .settings-search-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .settings-results { display: flex; flex-direction: column; gap: var(--space-1); }
 :is(#settings-dialog, #room-info-dialog) button.settings-result { display: flex; flex: 0 0 auto; align-items: flex-start; gap: var(--space-5); box-sizing: border-box; width: 100%; height: auto; padding: var(--space-4) var(--space-5); border: 0; border-radius: var(--radius); background: none; color: var(--text-secondary); font: inherit; text-align: left; cursor: pointer; }
-.settings-result:hover { background: var(--bg-hover); color: var(--text-primary); }
+@media (hover: hover) {
+.settings-result:hover { background: var(--bg-hover); color: var(--text-primary); }}
 .settings-result:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .settings-result > .settings-icon { margin-top: var(--space-1); }
 .settings-result-text { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; }
@@ -1303,7 +1378,8 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .settings-results-empty { margin: var(--space-4) var(--space-3); font-size: 0.82rem; color: var(--text-muted); }
 /* High contrast: the search box reads as its own field by its border alone — the resting accent outline read as a focus ring — and focus keeps the focus outline. */
 :root:root[data-theme^="high-contrast"] .settings-search-input { border-color: var(--text-primary); }
-:root:root[data-theme^="high-contrast"] .settings-result:hover { border-color: var(--text-primary); }
+@media (hover: hover) {
+:root:root[data-theme^="high-contrast"] .settings-result:hover { border-color: var(--text-primary); }}
 @media (max-width: 700px), (pointer: coarse) { .settings-search-input { height: 40px; } .settings-result { min-height: 48px; } }
 
 /* The model list's search and provider filter. */
@@ -1345,7 +1421,9 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .room-item { -webkit-touch-callout: none; }
 .context-menu { position: fixed; z-index: 1000; display: grid; min-width: 210px; max-width: min(320px, calc(100vw - 16px)); overflow: auto; padding: var(--space-2); background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); font-size: var(--font-lg); }
 .context-menu-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; min-height: 30px; padding: var(--space-2) var(--space-6) var(--space-2) var(--space-4); text-align: left; white-space: nowrap; color: var(--text-primary); background: transparent; border: 0; border-radius: var(--radius); font: inherit; cursor: pointer; }
-.context-menu-item:hover:not(:disabled), .context-menu-item:focus { background: var(--bg-hover); outline: none; }
+.context-menu-item:not(*):not(:disabled), .context-menu-item:focus { background: var(--bg-hover); outline: none; }
+@media (hover: hover) {
+.context-menu-item:hover:not(:disabled), .context-menu-item:focus { background: var(--bg-hover); outline: none; }}
 .context-menu-item:disabled { opacity: .45; cursor: default; }
 .context-menu-item.danger { color: var(--red); }
 .context-menu-label { overflow: hidden; text-overflow: ellipsis; }
@@ -1357,7 +1435,9 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 @media (pointer: coarse) { .context-menu-item { min-height: 40px; } }
 [data-theme^="high-contrast"] .context-menu { border: 2px solid var(--text-primary); box-shadow: none; }
 [data-theme^="high-contrast"] .context-menu-item { background: transparent; color: var(--text-primary); }
-[data-theme^="high-contrast"] .context-menu-item:is(:hover, :focus):not(:disabled) { background: var(--bg-tertiary); outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-theme^="high-contrast"] .context-menu-item:is(:not(*), :focus):not(:disabled) { background: var(--bg-tertiary); outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: hover) {
+[data-theme^="high-contrast"] .context-menu-item:is(:hover, :focus):not(:disabled) { background: var(--bg-tertiary); outline: 2px solid var(--accent); outline-offset: -2px; }}
 [data-theme^="high-contrast"] .context-menu-item:disabled { opacity: 1; color: var(--text-muted); }
 [data-theme^="high-contrast"] .context-menu-item.danger { color: var(--red); }
 [data-theme^="high-contrast"] .context-menu-separator { background: var(--text-primary); }

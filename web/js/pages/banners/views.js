@@ -53,7 +53,7 @@ export function NotificationBannerBody({ model, doc, permissions }) {
       <${IconButton} name="bell" label="Enable browser notifications" className="notification-banner-enable" disabled=${model.enabling} onClick=${() => void model.ask()} />
       <${IconButton} name="close" label="Dismiss this and do not ask again" className="notification-banner-dismiss" onClick=${() => model.close(true)} />`;
   }
-  return html`<${Glyph} name="bell" /><span class="notification-banner-text">Get a browser notification when something needs you.</span><${Details}>
+  return html`<${Glyph} name="bell" /><span class="notification-banner-text">Turn on browser notifications</span><${Details}>
       <${IconButton} name="bell" label="Enable browser notifications" className="notification-banner-enable" disabled=${model.enabling} onClick=${() => void model.ask()} />
       <${IconButton} name="close" label="Dismiss this and do not ask again" className="notification-banner-dismiss" onClick=${() => model.close(true)} /></${Details}>`;
 }

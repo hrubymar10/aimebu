@@ -14,6 +14,7 @@ export const PREFERENCE_KEYS = {
   system_events: user => `aimebu2.ui.show-system-events.${user}`,
   debug_inspector: user => `aimebu2.ui.debug-inspector.${user}`,
   markdown_mode: user => `aimebu2.ui.markdown-mode.${user}`,
+  long_code_lines: user => `aimebu2.ui.long-code-lines.${user}`,
   composer_formatting: () => 'aimebu2.composer.formatting',
   sidebar_sort: user => `aimebu2.ui.sidebar_sort.${user}`,
   sidebar_dm_section: user => `aimebu2.ui.sidebar_dm_section.${user}`,

@@ -42,14 +42,14 @@ export function humanize(value) {
 const TITLE_MAX = 120;
 export function questionParts(value) {
   const text = humanize(value).replace(/\r\n?/g, '\n').trim();
-  const plain = line => line.replace(/^#{1,6}\s+/, '').replace(/\*\*|__/g, '').trim();
+  const heading = line => line.replace(/^#{1,6}\s+/, '').trim();
   const newline = text.indexOf('\n');
   const first = newline < 0 ? text : text.slice(0, newline).trim(), rest = newline < 0 ? '' : text.slice(newline + 1).trim();
-  if (first.length <= TITLE_MAX) return { title: plain(first), body: rest };
+  if (first.length <= TITLE_MAX) return { title: heading(first), body: rest };
   const sentence = first.slice(0, TITLE_MAX + 1).match(/^(.{20,}?[.!?:])(?=\s)/);
-  if (sentence) return { title: plain(sentence[1]), body: [first.slice(sentence[1].length).trim(), rest].filter(Boolean).join('\n') };
+  if (sentence) return { title: heading(sentence[1]), body: [first.slice(sentence[1].length).trim(), rest].filter(Boolean).join('\n') };
   const cut = first.lastIndexOf(' ', TITLE_MAX);
-  return { title: `${plain(first.slice(0, cut > 40 ? cut : TITLE_MAX))}…`, body: text };
+  return { title: `${heading(first.slice(0, cut > 40 ? cut : TITLE_MAX))}…`, body: text };
 }
 
 export function readablePreview(raw) {

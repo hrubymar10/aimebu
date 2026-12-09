@@ -248,6 +248,14 @@ export function renderMarkdown(source) {
   }
 }
 
+// The Inbox heading uses the same inline parser as a message paragraph. Keeping
+// block parsing out of the heading preserves its single-line card layout.
+export function renderInlineMarkdown(source) {
+  const fragment = document.createDocumentFragment();
+  appendInline(fragment, String(source || ''));
+  return fragment;
+}
+
 function renderBlocks(source, depth) {
   const fragment = document.createDocumentFragment();
   if (depth > MAX_BLOCK_DEPTH) { const p = document.createElement('p'); p.textContent = String(source || ''); fragment.append(p); return fragment; }

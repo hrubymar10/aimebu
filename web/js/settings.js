@@ -5,6 +5,7 @@ import { reportChunkFailure, lazySession } from './lazy.js';
 import { knownTheme, themeAttribute, themeKey } from './pages/general/model.js';
 import { setWinterMode } from './winter-mode.js';
 import { setRootState } from './root-state.js';
+import { PREFERENCE_KEYS } from './preferences.js';
 
 // The signed-in person's theme is applied at sign-in, not when General is first opened (that page is in the lazy dialog and applies it again).
 // The theme is documentElement state (the CSS keys on html[data-theme]): it goes through the one root-state helper.
@@ -69,6 +70,9 @@ export class SettingsPanel {
   setUser(userID) {
     this.userID = userID;
     applyStoredTheme(userID);
+    let codeLines = 'scroll';
+    try { codeLines = localStorage.getItem(PREFERENCE_KEYS.long_code_lines(userID)) || codeLines; } catch { /* storage is off */ }
+    setRootState('longCodeLines', codeLines === 'wrap' ? 'wrap' : null);
     let winter = false;
     try { winter = localStorage.getItem(`aimebu2.ui.winter_mode.${userID}`) === '1'; } catch { /* storage is off */ }
     setWinterMode(winter);

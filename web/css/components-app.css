@@ -12,9 +12,13 @@
 @media (max-width: 700px) { #back { display: block; } }
 /* The primary and danger buttons keep the theme's text colours: v1's .btn-primary is white on every green and its .btn-danger a fixed red. */
 button.btn-primary { background: var(--green); border-color: var(--green); color: var(--button-text); }
-button.btn-primary:hover:not(:disabled), button.btn-primary:focus-visible { background: var(--green-hover); border-color: var(--text-primary); color: var(--button-text); }
+button.btn-primary:not(*):not(:disabled), button.btn-primary:focus-visible { background: var(--green-hover); border-color: var(--text-primary); color: var(--button-text); }
+@media (hover: hover) {
+button.btn-primary:hover:not(:disabled), button.btn-primary:focus-visible { background: var(--green-hover); border-color: var(--text-primary); color: var(--button-text); }}
 button.btn-danger { background: var(--bg-primary); border-color: var(--red); color: var(--red); }
-button.btn-danger:hover:not(:disabled), button.btn-danger:focus-visible { background: var(--red); border-color: var(--red); color: var(--bg-primary); }
+button.btn-danger:not(*):not(:disabled), button.btn-danger:focus-visible { background: var(--red); border-color: var(--red); color: var(--bg-primary); }
+@media (hover: hover) {
+button.btn-danger:hover:not(:disabled), button.btn-danger:focus-visible { background: var(--red); border-color: var(--red); color: var(--bg-primary); }}
 /* Not in the layer: v1 sets `outline: none` on .btn and .msg-input and has no focus ring; a visible one is a v2 requirement (checked by the audits). */
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
@@ -197,23 +201,27 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .inbox-diagnostic summary { cursor: pointer; }
 .inbox-diagnostic pre { max-height: 240px; overflow: auto; padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-primary); color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbox-pending, .inbox-card .inbox-retry-warning { color: var(--orange); }
-.inbox-jump { color: var(--accent); }
-.inbox-card .inbox-jump { flex: 0 0 auto; align-self: flex-start; min-height: 26px; padding: 2px 9px; font-size: var(--font-sm); }
+.inbox-jump { color: var(--text-primary); text-decoration: none; }
+.inbox-card .inbox-jump { flex: 0 0 auto; min-height: 36px; padding: var(--space-2) var(--space-4); font-size: var(--font-md); }
 /* The card's header: the room, who asked and when on one line; the kind label keeps its place at the right. */
 .inbox-card-top { display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
 .inbox-card-top small { flex: 0 0 auto; }
 .inbox-card-meta { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--font-sm); }
 .inbox-card-meta time { white-space: nowrap; }
-/* Dismiss sits at the end of the same row the answer controls close with. */
-.inbox-actions { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; margin-top: var(--space-2); }
-.inbox-actions .inbox-answer-host, .inbox-actions .inbox-answer-column { flex: 1 1 auto; min-width: 0; }
-.inbox-actions .inbox-dismiss { flex: 0 0 auto; }
+/* A title's inline code keeps its literal punctuation and reads like code. */
+.inbox-card h3 code { padding: 0 3px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--bg-tertiary); font: 500 .9em var(--font-mono); }
+/* Room, answers and dismissal share one row and one button height. */
+.inbox-actions { display: flex; align-items: flex-start; justify-content: flex-start; gap: var(--space-4); flex-wrap: wrap; margin-top: var(--space-2); }
+.inbox-actions .inbox-answer-host, .inbox-actions .inbox-answer-column { flex: 0 1 auto; min-width: 0; }
+.inbox-actions :is(.inbox-jump, .inbox-choices > button, .inbox-dismiss) { min-height: 36px; }
+.inbox-actions .inbox-dismiss { flex: 0 0 auto; border-color: transparent; background: transparent; color: var(--text-primary); }
 /* The empty Inbox: an icon and one line about what lands here. */
 .inbox-empty { display: grid; justify-items: center; gap: var(--space-4); margin: 18vh auto 0; max-width: 42ch; padding: 0 var(--space-7); text-align: center; }
 .inbox-empty .icon-mask { width: 34px; height: 34px; color: var(--text-muted); opacity: .75; }
 .inbox-empty p { margin: 0; }
-/* A long code line in a question wraps instead of scrolling sideways; the copy button stays. */
-.inbox-question-body .md-codeblock pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* One account choice applies to rendered code blocks on every surface. */
+html[data-long-code-lines="wrap"] body .md-codeblock pre code { white-space: pre-wrap; overflow-wrap: anywhere; width: auto; min-width: 0; }
+html[data-long-code-lines="wrap"] .md-codeblock pre code.hl-diff { width: auto; min-width: 0; }
 .inbox-answer textarea { background: var(--bg-primary); border-color: var(--border); color: var(--text-primary); }
 #spawn-dialog input, #spawn-dialog select { background: var(--bg-primary); border-color: var(--border); color: var(--text-primary); }
 #role-editor { max-width: 660px; }
@@ -436,9 +444,11 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 :is([data-theme="high-contrast-dark"], [data-theme="high-contrast-light"]) #build-version { opacity: 1; }
 [data-theme] :is(.room-health, .health-flag) { background: var(--accent-dim); color: var(--orange); border-color: var(--border); }
 [data-theme] :is(.health-machine_offline, .health-recovery_waiting) { background: var(--red-dim); color: var(--red); }
-[data-theme="high-contrast-dark"] button.btn-primary:hover { color: var(--bg-primary); }
+@media (hover: hover) {
+[data-theme="high-contrast-dark"] button.btn-primary:hover { color: var(--bg-primary); }}
 [data-theme="high-contrast-dark"] :is(.btn, .btn-icon, .row-btn) { background: var(--bg-primary); border-color: var(--border); color: var(--text-primary); }
-[data-theme="high-contrast-dark"] :is(.btn, .btn-icon, .row-btn):hover { background: var(--bg-hover); color: var(--text-primary); }
+@media (hover: hover) {
+[data-theme="high-contrast-dark"] :is(.btn, .btn-icon, .row-btn):hover { background: var(--bg-hover); color: var(--text-primary); }}
 [data-theme="high-contrast-dark"] button:disabled { opacity: 1; background: var(--bg-primary); border-color: var(--border); color: var(--text-muted); }
 [data-theme="high-contrast-dark"] .reaction-pill[aria-pressed=true] { background: var(--accent-dim); }
 [data-theme="high-contrast-dark"] :is(button,input,textarea,select):focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
@@ -484,7 +494,9 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
   .room-heading #room-title { min-width: 7ch; }
   .room-menu:not([hidden]) { position: fixed; z-index: 30; display: grid; min-width: 220px; max-width: calc(100vw - 16px); padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-secondary); box-shadow: var(--shadow-md); }
   .room-menu-item { display: block; width: 100%; min-height: 44px; padding: 0 14px; border: 0; background: transparent; color: var(--text-primary); font-size: var(--font-xl); text-align: left; }
-  .room-menu-item:hover, .room-menu-item:focus-visible { background: var(--bg-tertiary); }
+  .room-menu-item:not(*), .room-menu-item:focus-visible { background: var(--bg-tertiary); }
+@media (hover: hover) {
+  .room-menu-item:hover, .room-menu-item:focus-visible { background: var(--bg-tertiary); }}
   .room-menu-item:disabled { opacity: .4; }
 }
 @media (max-width: 340px) { .room-heading #room-members { display: none; } }
@@ -514,10 +526,14 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 /* The answered receipt's options (.answer-choice-pill) have the shape of the buttons they replace: one rule, so they cannot drift apart. */
 .proposed-answer-btn, .answer-choice-pill { min-height: 28px; max-width: 100%; border: 1px solid var(--border); border-radius: 5px; padding: var(--space-2) 9px; font: 600 11.5px var(--font-sans); line-height: 1.2; }
 .proposed-answer-btn { background: var(--bg-tertiary); color: var(--text-primary); white-space: normal; overflow-wrap: anywhere; cursor: pointer; transition: border-color var(--duration), background var(--duration); }
-.proposed-answer-btn:hover:not(:disabled), .proposed-answer-btn:focus-visible:not(:disabled) { border-color: var(--accent); background: var(--accent-dim); }
+.proposed-answer-btn:not(*):not(:disabled), .proposed-answer-btn:focus-visible:not(:disabled) { border-color: var(--accent); background: var(--accent-dim); }
+@media (hover: hover) {
+.proposed-answer-btn:hover:not(:disabled), .proposed-answer-btn:focus-visible:not(:disabled) { border-color: var(--accent); background: var(--accent-dim); }}
 .proposed-answer-btn:disabled { cursor: default; opacity: .52; }
 .answer-controls > .open-questions-open { display: inline-flex; align-items: center; gap: var(--space-4); min-height: 30px; padding: 5px var(--space-5); border: 1px solid var(--border); border-radius: 5px; background: var(--bg-tertiary); color: var(--text-primary); font: 700 11.8px var(--font-sans); }
-.answer-controls > .open-questions-open:hover:not(:disabled), .answer-controls > .open-questions-open:focus-visible:not(:disabled) { border-color: var(--accent); background: var(--accent-dim); }
+.answer-controls > .open-questions-open:not(*):not(:disabled), .answer-controls > .open-questions-open:focus-visible:not(:disabled) { border-color: var(--accent); background: var(--accent-dim); }
+@media (hover: hover) {
+.answer-controls > .open-questions-open:hover:not(:disabled), .answer-controls > .open-questions-open:focus-visible:not(:disabled) { border-color: var(--accent); background: var(--accent-dim); }}
 .answer-error { width: 100%; color: var(--red); margin: 3px 0; }
 .answer-dialog { width: min(600px, calc(100vw - 24px)); max-height: min(85vh, 760px); overflow: auto; }
 .answer-dialog fieldset { display: grid; gap: var(--space-4); margin: 0 0 15px; border: 1px solid var(--border); border-radius: var(--radius-lg); }
@@ -594,7 +610,8 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 .reaction-pills:empty { display: none; }
 .reaction-pill { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 22px; height: 22px; min-height: 0; padding: 0 var(--space-3); border-radius: var(--radius-pill); background: var(--bg-tertiary); border: 1px solid var(--border); font: 11.5px var(--font-sans); line-height: 1; } /* v1's size: 22px tall, a 6px side padding */
 .quote { display: block; max-width: 100%; margin: 0 0 var(--space-3); padding: var(--space-1) 0 var(--space-1) var(--space-4); border: 0; border-left: 2px solid var(--border-hover); border-radius: 0; background: transparent; color: var(--accent); font: 12.6px var(--font-mono); overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-.quote:hover { border-left-color: var(--accent); }
+@media (hover: hover) {
+.quote:hover { border-left-color: var(--accent); }}
 .agent-role { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-expand { flex: 0 0 30px; width: 30px; height: 30px; margin-left: auto; padding: 0; border-color: var(--border); }
 .agent-card .agent-meta, .agent-card .agent-activity, .agent-card .agent-context { display: none; }
@@ -717,7 +734,7 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
 pre.inbox-diagnostic { overflow-x: auto; max-width: 100%; }
 .inbox-card .inbox-kind-error { color: var(--red); }
 .inbox-preview { border-left: 2px solid var(--border); padding-left: var(--space-5); }
-.inbox-card .inbox-jump { display: inline-flex; align-items: center; min-height: 32px; padding: var(--space-2) var(--space-4); }
+.inbox-card .inbox-jump { display: inline-flex; align-items: center; }
 .import-v1-dialog { width: min(900px, 96vw); max-height: calc(100dvh - 24px); }
 .import-v1-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 /* Like the other first-run screens, the import wizard is one centred dialog over a full-page backdrop in the page colour, with the app behind it
@@ -808,7 +825,8 @@ body:has(.import-v1-dialog[open]) #app-view { visibility: hidden; }
 .more-menu { right: 8px; width: min(240px, calc(100vw - 16px)); padding: var(--space-3); }
 .more-menu .more-item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); width: 100%; min-height: 40px; padding: 0 var(--space-6); text-align: left; background: transparent; border-color: transparent; }
 .more-menu .more-item[hidden] { display: none; }
-.more-menu .more-item:hover { background: var(--bg-hover); }
+@media (hover: hover) {
+.more-menu .more-item:hover { background: var(--bg-hover); }}
 .more-menu .more-item-version { display: flex; align-items: center; min-height: 40px; padding: 0 var(--space-6); color: var(--text-muted); font-size: 0.85rem; }
 .more-menu .more-item-version[hidden] { display: none; }
 
@@ -860,7 +878,9 @@ body:has(.import-v1-dialog[open]) #app-view { visibility: hidden; }
 /* The ☰ menu of a project row: the button shows like the other hover controls (and stays while the menu is open); the list hangs under it. */
 .project-menu-list { position: absolute; top: 100%; right: 0; z-index: 30; display: grid; min-width: 140px; padding: var(--space-2); background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: 0 6px 18px rgba(0, 0, 0, .25); }
 .project-menu-item { padding: var(--space-3) var(--space-5); text-align: left; white-space: nowrap; color: var(--text-primary); background: transparent; border: 0; border-radius: var(--radius); }
-.project-menu-item:hover:not(:disabled), .project-menu-item:focus-visible { background: var(--bg-hover, var(--bg-primary)); }
+.project-menu-item:not(*):not(:disabled), .project-menu-item:focus-visible { background: var(--bg-hover, var(--bg-primary)); }
+@media (hover: hover) {
+.project-menu-item:hover:not(:disabled), .project-menu-item:focus-visible { background: var(--bg-hover, var(--bg-primary)); }}
 .project-menu-item:disabled { opacity: .35; }
 /* Collapse all / expand all: the chevron points down while something is open and right once everything is folded. */
 #rooms-fold .icon-mask { transform: rotate(90deg); transition: none; }
@@ -871,7 +891,9 @@ body:has(.import-v1-dialog[open]) #app-view { visibility: hidden; }
 .sort-menu { position: absolute; top: 100%; right: 8px; z-index: 30; display: grid; min-width: 200px; padding: var(--space-2); background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
 .sort-menu[hidden] { display: none; }
 .sort-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); text-align: left; color: var(--text-primary); background: transparent; border: 0; border-radius: var(--radius); font-size: var(--font-md); }
-.sort-item:hover, .sort-item:focus-visible { background: var(--bg-hover); }
+.sort-item:not(*), .sort-item:focus-visible { background: var(--bg-hover); }
+@media (hover: hover) {
+.sort-item:hover, .sort-item:focus-visible { background: var(--bg-hover); }}
 .sort-item .icon-mask { visibility: hidden; flex: 0 0 auto; }
 .sort-item.is-selected .icon-mask { visibility: visible; }
 .sort-separator { height: 1px; margin: var(--space-2) var(--space-3); background: var(--border); }
@@ -932,7 +954,8 @@ code.profile-fact-value { font: 400 11px/1.4 var(--font-mono); background: var(-
 /* One active row, always: the selection is aria-selected (keyboard and mouse hover move it); the pointer resting on
    another row gives it no highlight of its own. */
 .quick-command { cursor: pointer; }
-.quick-command:not([aria-selected="true"]):hover { background: transparent; }
+@media (hover: hover) {
+.quick-command:not([aria-selected="true"]):hover { background: transparent; }}
 /* A later nav group (AGENTS) gets the caption above and the same 14px gap that separates settings groups. */
 #settings-dialog .settings-nav-group-title { margin-top: 14px; }
 /* Spacing in settings. The tab body is v1's .settings-section: a flex column with a 12px gap, which is the space between its blocks. Inside a
@@ -983,7 +1006,9 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
    (right-aligned) ones they cover the right end of the sender line, and accepts that. They leave the message text unobstructed. */
 .message-actions { position: absolute; top: -24px; right: 6px; z-index: 2; display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-tertiary); box-shadow: var(--shadow-sm); opacity: 0; pointer-events: none; transition: opacity .12s; }
 #messages { container-type: inline-size; }
-.chat-msg:hover .message-actions, .chat-msg:focus-within .message-actions, .message-actions:has([aria-expanded="true"]) { opacity: 1; pointer-events: auto; }
+.chat-msg:not(*) .message-actions, .chat-msg:focus-within .message-actions, .message-actions:has([aria-expanded="true"]) { opacity: 1; pointer-events: auto; }
+@media (hover: hover) {
+.chat-msg:hover .message-actions, .chat-msg:focus-within .message-actions, .message-actions:has([aria-expanded="true"]) { opacity: 1; pointer-events: auto; }}
 /* A toolbar that has not been made yet (it is made when its row is reached, see message-actions.js) is not drawn. */
 .message-actions:not([data-built]) { position: absolute !important; display: block !important; width: 1px !important; height: 1px !important; margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important; clip-path: inset(50%) !important; opacity: 0 !important; pointer-events: none !important; box-shadow: none !important; }
 /* A touch screen's larger toolbar (a phone's too) floats at the top right of the message, over its top edge, as on the desktop: it is out of
@@ -996,7 +1021,9 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
   .chat-msg.actions-open:not(.chat-msg-system) { margin-top: 34px; }
 }
 .message-actions .message-action { width: 22px; height: 22px; flex: 0 0 22px; border-radius: var(--radius); background: transparent; border-color: transparent; }
-.message-actions .message-action:hover, .message-actions .message-action:focus-visible { border-color: var(--border-hover); }
+.message-actions .message-action:not(*), .message-actions .message-action:focus-visible { border-color: var(--border-hover); }
+@media (hover: hover) {
+.message-actions .message-action:hover, .message-actions .message-action:focus-visible { border-color: var(--border-hover); }}
 /* The person's three quick reactions lead the toolbar as emoji buttons; on a phone the message's menu has them instead. */
 .message-actions .message-quick { font-size: 14px; line-height: 1; padding: 0; }
 @media (max-width: 700px), (hover: none) and (pointer: coarse) { .message-actions .message-quick { display: none; } } /* a touch screen's 40px buttons would not fit a narrow column: the message's menu has them there */
@@ -1009,7 +1036,11 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
 @media (hover: none) and (pointer: coarse) {
   /* Hover and a focus that is not a keyboard focus (the picker handed the focus back to its opener and
      the tap that closed the selection never moved it) must not hold the toolbar open: it is closed. */
-  .chat-msg:hover .message-actions, .chat-msg:focus-within .message-actions { opacity: 0; pointer-events: none; }
+  .chat-msg:not(*) .message-actions, .chat-msg:focus-within .message-actions { opacity: 0; pointer-events: none; }
+@media (hover: hover) {
+  /* Hover and a focus that is not a keyboard focus (the picker handed the focus back to its opener and
+     the tap that closed the selection never moved it) must not hold the toolbar open: it is closed. */
+  .chat-msg:hover .message-actions, .chat-msg:focus-within .message-actions { opacity: 0; pointer-events: none; }}
   .chat-msg.actions-open .message-actions, .chat-msg:has(:focus-visible) .message-actions, .message-actions:has([aria-expanded="true"]) { opacity: 1; pointer-events: auto; }
   .message-actions .message-action { width: 40px; height: 40px; flex-basis: 40px; }
 }
@@ -1024,7 +1055,9 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
 .icon-mask { display: inline-block; width: 14px; height: 14px; background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; }
 .icon-mask-bug { -webkit-mask-image: url("/icons/bug.svg"); mask-image: url("/icons/bug.svg"); }
 .chat-msg-usage-toggle { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 1px solid transparent; background: transparent; color: var(--text-muted); }
-.chat-msg-usage-toggle:hover, .chat-msg-usage-toggle:focus-visible { color: var(--text-primary); border-color: var(--border-hover); }
+.chat-msg-usage-toggle:not(*), .chat-msg-usage-toggle:focus-visible { color: var(--text-primary); border-color: var(--border-hover); }
+@media (hover: hover) {
+.chat-msg-usage-toggle:hover, .chat-msg-usage-toggle:focus-visible { color: var(--text-primary); border-color: var(--border-hover); }}
 .chat-msg-usage-toggle .icon-mask { width: 14px; height: 14px; }
 .usage-popover { position: absolute; z-index: 60; width: min(320px, calc(100vw - 16px)); padding: var(--space-5) var(--space-6); border: 1px solid var(--border-hover); border-radius: var(--radius-lg); background: var(--bg-secondary); color: var(--text-primary); box-shadow: 0 6px 20px rgb(0 0 0 / 35%); font: 12.5px/1.4 var(--font-sans); }
 .usage-popover:focus { outline: none; }
@@ -1040,7 +1073,9 @@ button.btn-icon[aria-pressed="true"] { border-color: var(--accent); color: var(-
 @media (max-width: 700px) { .usage-summary-groups li { flex-direction: column; gap: var(--space-1); } .usage-summary-group-figures { text-align: left; } } /* a role key and its figures stack on a phone instead of wrapping the key */
 .usage-summary-group-figures { color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; }
 .chat-msg-debug-toggle { align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 1px solid transparent; background: transparent; color: var(--text-muted); }
-.chat-msg-debug-toggle:hover, .chat-msg-debug-toggle:focus-visible { color: var(--text-primary); border-color: var(--border-hover); }
+.chat-msg-debug-toggle:not(*), .chat-msg-debug-toggle:focus-visible { color: var(--text-primary); border-color: var(--border-hover); }
+@media (hover: hover) {
+.chat-msg-debug-toggle:hover, .chat-msg-debug-toggle:focus-visible { color: var(--text-primary); border-color: var(--border-hover); }}
 .message-debug-position { margin-left: auto; color: var(--text-muted); font-size: var(--font-sm); }
 .message-debug-nav { padding: var(--space-1) var(--space-4); font-size: var(--font-xl); }
 
@@ -1108,7 +1143,9 @@ html:not([data-debug-inspector="on"]) button.inbox-raw-toggle, html:not([data-de
   :root { --tabbar: 44px; --sab: env(safe-area-inset-bottom, 0px); } /* --sab is the bottom safe-area inset; one name so a test can emulate a notch */
   .mobile-tabs { position: fixed; z-index: 9; left: 0; right: 0; bottom: 0; display: flex; height: calc(var(--tabbar) + var(--sab)); padding-bottom: var(--sab); background: var(--bg-secondary); border-top: 1px solid var(--border); }
   .mobile-tab { flex: 1; min-height: 40px; border: 0; border-top: 2px solid transparent; border-radius: 0; background: none; color: var(--text-secondary); font: 600 12.8px var(--font-sans); }
-  .mobile-tab:hover, .mobile-tab:focus-visible { color: var(--text-primary); background: none; }
+  .mobile-tab:not(*), .mobile-tab:focus-visible { color: var(--text-primary); background: none; }
+@media (hover: hover) {
+  .mobile-tab:hover, .mobile-tab:focus-visible { color: var(--text-primary); background: none; }}
   .mobile-tab.active { color: var(--accent); border-top-color: var(--accent); }
   .app.chat-open .sidebar { bottom: calc(var(--tabbar) + var(--sab)); } /* the rooms drawer ends above the bar */
   .sidebar, .chat, .inbox-view { height: calc(100dvh - var(--bar-h) - var(--tabbar) - var(--sab)); }
@@ -1123,7 +1160,8 @@ html:not([data-debug-inspector="on"]) button.inbox-raw-toggle, html:not([data-de
 /* The high-contrast themes restyle every .btn/.btn-icon/.row-btn as an outlined box with a [data-theme] selector of the same weight as a
    plain .quiet-glyph rule, so the rules here carry [data-theme] too and have no border at all. */
 .quiet-glyph, [data-theme] .quiet-glyph { border-width: 0; border-color: transparent; background: transparent; box-shadow: none; }
-.quiet-glyph:hover:not(:disabled), [data-theme] .quiet-glyph:hover:not(:disabled) { border-color: transparent; background: transparent; color: var(--accent); }
+@media (hover: hover) {
+.quiet-glyph:hover:not(:disabled), [data-theme] .quiet-glyph:hover:not(:disabled) { border-color: transparent; background: transparent; color: var(--accent); }}
 .quiet-glyph:focus-visible, [data-theme] .quiet-glyph:focus-visible { border-color: transparent; background: transparent; color: var(--accent); outline: 1px solid var(--accent); outline-offset: 1px; border-radius: var(--radius-xs); }
 
 /* While the thread panel is open on a desktop-width window, the message column ends where the panel begins, so a message is
@@ -1162,12 +1200,9 @@ html:not([data-debug-inspector="on"]) button.inbox-raw-toggle, html:not([data-de
 /* One border on the search field: its own, in the accent colour (2px with the shadow) while focused, not that and the page's outline ring beside it. */
 .emoji-search:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); } /* the border thickens; no second ring outside it */
 [data-theme="high-contrast-dark"] .emoji-search:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
-/* The skin-tone selector floats above the footer and shows only while the previewed emoji can take a tone (the beta.4 review's C22): in the
-   flow it read as part of the picker, and a row appearing under a tap would move the cells before the click landed. The wrapper passes
-   pointers through, so a tap that lands beside a swatch still reaches the cell under it. */
-.emoji-tones { position: absolute; bottom: calc(100% + 6px); left: var(--space-4); right: var(--space-4); z-index: 1; display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-secondary); box-shadow: 0 8px 24px var(--overlay-shadow); pointer-events: none; }
+/* The tone row takes its own space between the grid and the preview footer. */
+.emoji-tones { flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); background: var(--bg-secondary); }
 .emoji-tones-label { flex: 1 1 auto; min-width: 0; color: var(--text-secondary); font-size: var(--font-sm); font-weight: 600; }
-.emoji-tones .emoji-tone { pointer-events: auto; }
 .emoji-tone { width: 24px; height: 24px; padding: 0; font-size: var(--font-lg); line-height: 1; border-radius: var(--radius); }
 .emoji-tone[aria-pressed="true"] { border-color: var(--accent); background: var(--bg-hover); }
 /* The phone sheet's own head (the beta.4 review's C21): a grab handle that drags the sheet down, and a close button. */
@@ -1175,9 +1210,9 @@ html:not([data-debug-inspector="on"]) button.inbox-raw-toggle, html:not([data-de
 @media (max-width: 700px) {
   .emoji-picker-scrim { display: block; position: fixed; inset: 0; z-index: 59; background: var(--scrim); }
   .emoji-picker { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: min(70dvh, 480px); border-width: 1px 0 0; border-radius: 14px 14px 0 0; padding-bottom: env(safe-area-inset-bottom); }
-  .emoji-sheet-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) var(--space-4) 0; }
-  .emoji-sheet-grip { flex: 0 0 auto; box-sizing: content-box; width: 48px; height: 5px; padding: 8px 0; border: 0; border-radius: 3px; background: var(--text-muted); background-clip: content-box; cursor: grab; touch-action: none; }
-  .emoji-sheet-close { flex: 0 0 auto; }
+  .emoji-sheet-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; gap: var(--space-4); padding: var(--space-2) var(--space-4) 0; position: relative; }
+  .emoji-sheet-grip { flex: 0 0 auto; box-sizing: content-box; width: 38px; height: 5px; padding: 8px 0; border: 0; border-radius: 3px; background: var(--text-muted); background-clip: content-box; cursor: grab; touch-action: none; }
+  .emoji-sheet-close { position: absolute; right: var(--space-4); }
 }
 @media (max-width: 700px), (pointer: coarse) {
   .emoji-picker { --emoji-cell: 40px; }
@@ -1200,10 +1235,14 @@ html:not([data-debug-inspector="on"]) button.inbox-raw-toggle, html:not([data-de
 .composer-format, .composer-aa { flex: none; min-width: 26px; height: 26px; min-height: 26px; padding: 0; display: inline-grid; place-items: center; border-color: transparent; background: transparent; box-shadow: none; font: 600 12px var(--font-sans); color: var(--text-muted); }
 .composer-format { width: 25px; min-width: 25px; }
 #composer .composer-format, #composer .composer-aa, .thread-panel .composer-format, .thread-panel .composer-aa { min-height: 26px; }
-.composer-format:hover:not(:disabled), .composer-format:focus-visible, .composer-aa:hover:not(:disabled), .composer-aa:focus-visible { color: var(--text-primary); background: var(--bg-tertiary); }
+.composer-format:not(*):not(:disabled), .composer-format:focus-visible, .composer-aa:not(*):not(:disabled), .composer-aa:focus-visible { color: var(--text-primary); background: var(--bg-tertiary); }
+@media (hover: hover) {
+.composer-format:hover:not(:disabled), .composer-format:focus-visible, .composer-aa:hover:not(:disabled), .composer-aa:focus-visible { color: var(--text-primary); background: var(--bg-tertiary); }}
 .composer-format[aria-pressed="true"] { color: var(--accent); background: var(--accent-dim); }
 button.composer-aa[aria-pressed="true"] { color: var(--text-primary); border-color: transparent; background: transparent; }
-button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="true"]:focus-visible { background: var(--bg-tertiary); }
+button.composer-aa[aria-pressed="true"]:not(*), button.composer-aa[aria-pressed="true"]:focus-visible { background: var(--bg-tertiary); }
+@media (hover: hover) {
+button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="true"]:focus-visible { background: var(--bg-tertiary); }}
 .composer-glyph-italic { font-style: italic; font-family: Georgia, serif; font-weight: 500; }
 .composer-glyph-underline { text-decoration: underline; }
 .composer-glyph-strike { text-decoration: line-through; }
@@ -1240,7 +1279,9 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 .composer-toolbar > .attachment-picker-btn { flex: none; width: 26px; min-width: 26px; height: 26px; min-height: 26px; padding: 0; display: inline-grid; place-items: center; border-color: transparent; background: transparent; box-shadow: none; color: var(--text-muted); }
 :is(#composer, #thread-composer) .composer-toolbar > .attachment-picker-btn { width: 26px; height: 26px; min-height: 26px; flex: none; border-color: transparent; background: transparent; border-radius: var(--radius); }
 .composer-toolbar > .attachment-picker-btn svg { width: 15px; height: 15px; }
-.composer-toolbar > .attachment-picker-btn:hover:not(:disabled), .composer-toolbar > .attachment-picker-btn:focus-visible { color: var(--text-primary); background: var(--bg-tertiary); }
+.composer-toolbar > .attachment-picker-btn:not(*):not(:disabled), .composer-toolbar > .attachment-picker-btn:focus-visible { color: var(--text-primary); background: var(--bg-tertiary); }
+@media (hover: hover) {
+.composer-toolbar > .attachment-picker-btn:hover:not(:disabled), .composer-toolbar > .attachment-picker-btn:focus-visible { color: var(--text-primary); background: var(--bg-tertiary); }}
 .composer-field .composer-toolbar { order: 0; flex: none; padding: 3px 40px 3px var(--space-3); border-bottom: 1px solid var(--border); } /* formless composers only: with a form the toolbar sits in it */
 .composer-field .composer-link { order: 0; flex: none; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
 
@@ -1280,13 +1321,16 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 @media (min-width: 701px) and (not (pointer: coarse)) {
   :is(#composer, #thread-composer) .composer-toolbar :is(.composer-format, .composer-aa) { height: 26px; min-height: 26px; }
 }
-:is(#spawn-open, .btn-send).btn-primary:hover:not(:disabled) { background: var(--green-hover); border-color: var(--green-hover); }
+@media (hover: hover) {
+:is(#spawn-open, .btn-send).btn-primary:hover:not(:disabled) { background: var(--green-hover); border-color: var(--green-hover); }}
 :is(#spawn-open, .btn-send).btn-primary:disabled { opacity: .5; cursor: not-allowed; }
 /* The high-contrast themes restyle every .btn/.btn-icon as an outlined box on the page colour; Send stays green there, as in v1
    (dark green fill, white glyph; the bright green with a dark glyph on hover). */
 [data-theme^="high-contrast"] :is(#spawn-open, .btn-send).btn-primary { background: var(--green); border-color: var(--green); color: var(--button-text); }
-[data-theme^="high-contrast"] :is(#spawn-open, .btn-send).btn-primary:hover:not(:disabled) { background: var(--green-hover); border-color: var(--green-hover); }
-[data-theme="high-contrast-dark"] :is(#spawn-open, .btn-send).btn-primary:hover:not(:disabled) { color: var(--bg-primary); }
+@media (hover: hover) {
+[data-theme^="high-contrast"] :is(#spawn-open, .btn-send).btn-primary:hover:not(:disabled) { background: var(--green-hover); border-color: var(--green-hover); }}
+@media (hover: hover) {
+[data-theme="high-contrast-dark"] :is(#spawn-open, .btn-send).btn-primary:hover:not(:disabled) { color: var(--bg-primary); }}
 
 /* Navbar: every control is an icon button of one size (28px like the other header icon buttons, 40px on touch and narrow screens) with a tooltip and an accessible name,
    never text; the bar is v1's height (53px, 49px up to 480px wide); the Inbox and Health counts are a small pill in the button's
@@ -1354,7 +1398,9 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 .answer-history-link { display: inline-flex; align-items: center; gap: var(--space-2); max-width: 100%; color: inherit; text-decoration: none; vertical-align: middle; }
 .answer-history-link > .icon-mask { flex: none; width: 12px; height: 12px; }
 .answer-history-link > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.answer-history-link:is(:hover, :focus-visible) { color: var(--text-primary); text-decoration: underline; }
+.answer-history-link:is(:not(*), :focus-visible) { color: var(--text-primary); text-decoration: underline; }
+@media (hover: hover) {
+.answer-history-link:is(:hover, :focus-visible) { color: var(--text-primary); text-decoration: underline; }}
 .answer-history-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .answer-history-status { color: var(--text-secondary); }
 .answer-controls-resolved { color: var(--text-secondary); font: 11.5px/1.35 var(--font-sans); }
@@ -1366,7 +1412,9 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 .answer-controls-resolved button.answer-choice-pill.chosen:disabled { border-color: var(--accent); background: var(--accent); color: var(--bg-primary); }
 .answer-choice-by { padding-left: var(--space-1); white-space: nowrap; }
 .answer-choice-reply { display: inline-flex; align-items: center; color: var(--text-secondary); padding: var(--space-1); border-radius: var(--radius-xs); }
-.answer-choice-reply:hover, .answer-choice-reply:focus-visible { color: var(--accent); }
+.answer-choice-reply:not(*), .answer-choice-reply:focus-visible { color: var(--accent); }
+@media (hover: hover) {
+.answer-choice-reply:hover, .answer-choice-reply:focus-visible { color: var(--accent); }}
 [data-theme^="high-contrast"] .answer-choice-pill { border-color: var(--border-hover); }
 [data-theme^="high-contrast"] .answer-choice-pill.chosen { border-color: var(--accent); }
 [data-theme="high-contrast-dark"] .answer-controls-resolved button.answer-choice-pill.chosen:disabled { border-color: var(--accent); background: var(--accent); color: var(--bg-primary); }
@@ -1469,7 +1517,8 @@ button > .icon-mask { pointer-events: none; }
 .welcome-wait { position: absolute; left: 0; right: 0; bottom: 8%; text-align: center; color: var(--text-secondary); font-size: var(--font-lg); }
 .welcome-version { display: inline-block; }
 .welcome-continue { grid-row: 4; align-self: start; margin-top: var(--space-4); min-width: 160px; height: 44px; font-size: 15px; border: 0; background: var(--green); color: #fff; }
-.welcome-continue:hover:not(:disabled) { background: var(--green-hover, var(--green)); }
+@media (hover: hover) {
+.welcome-continue:hover:not(:disabled) { background: var(--green-hover, var(--green)); }}
 [data-theme^="high-contrast"] .welcome-continue { background: #10500e; }
 /* No border in any theme: the green fill alone, like Send (the shared button rules would draw one). */
 .welcome .welcome-continue.btn, [data-theme^="high-contrast"] .welcome .welcome-continue.btn { border-width: 0; }
@@ -1502,7 +1551,9 @@ button > .icon-mask { pointer-events: none; }
 
 /* A sender with no live record: its name opens a read-only profile. */
 .chat-msg-from-name.agent-profile-link { cursor: pointer; text-underline-offset: 3px; }
-.chat-msg-from-name.agent-profile-link:hover, .chat-msg-from-name.agent-profile-link:focus-visible { text-decoration: underline; }
+.chat-msg-from-name.agent-profile-link:not(*), .chat-msg-from-name.agent-profile-link:focus-visible { text-decoration: underline; }
+@media (hover: hover) {
+.chat-msg-from-name.agent-profile-link:hover, .chat-msg-from-name.agent-profile-link:focus-visible { text-decoration: underline; }}
 .sender-profile { max-width: min(440px, 94vw); }
 .sender-profile-header { display: flex; align-items: center; gap: var(--space-5); margin-bottom: var(--space-4); }
 .sender-profile-header h2 { margin: 0; font-size: 16px; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
@@ -1912,7 +1963,9 @@ dialog:focus, dialog:focus-visible { outline: none; }
 .room-heading .room-crumbs { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; gap: var(--space-1); overflow: hidden; color: var(--text-muted); font-size: var(--font-lg); }
 .room-heading .room-crumbs[hidden] { display: none; }
 .room-crumbs .room-crumb { flex: 0 1 auto; min-width: 0; max-width: 16ch; padding: 0 var(--space-1); overflow: hidden; border: 0; background: transparent; color: inherit; font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.room-crumbs .room-crumb:hover:not(:disabled), .room-crumbs .room-crumb:focus-visible { color: var(--text-primary); text-decoration: underline; }
+.room-crumbs .room-crumb:not(*):not(:disabled), .room-crumbs .room-crumb:focus-visible { color: var(--text-primary); text-decoration: underline; }
+@media (hover: hover) {
+.room-crumbs .room-crumb:hover:not(:disabled), .room-crumbs .room-crumb:focus-visible { color: var(--text-primary); text-decoration: underline; }}
 .room-crumbs .room-crumb:disabled { cursor: default; }
 .room-crumbs .room-crumb-sep { flex: 0 0 auto; }
 @media (max-width: 700px), (max-width: 900px) and (pointer: coarse) {
@@ -1988,7 +2041,11 @@ dialog:focus, dialog:focus-visible { outline: none; }
 html.col-grips .col-resizer::after { opacity: 1; }
 /* While hovered, focused or dragged a handle is a rounded line: a thin, fully rounded accent line down the middle of its gap, as tall as the gap, so it never covers a
    panel's border (it replaces the grip dots while it shows). */
-.col-resizer:is(:hover, :focus-visible, .dragging)::after { opacity: 1; top: 0; bottom: 0; width: 3px; height: auto; transform: translateX(-50%); border-radius: var(--radius-pill); background: var(--accent); }
+.col-resizer:is(:not(*), :focus-visible, .dragging)::after { opacity: 1; top: 0; bottom: 0; width: 3px; height: auto; transform: translateX(-50%); border-radius: var(--radius-pill); background: var(--accent); }
+@media (hover: hover) {
+/* While hovered, focused or dragged a handle is a rounded line: a thin, fully rounded accent line down the middle of its gap, as tall as the gap, so it never covers a
+   panel's border (it replaces the grip dots while it shows). */
+.col-resizer:is(:hover, :focus-visible, .dragging)::after { opacity: 1; top: 0; bottom: 0; width: 3px; height: auto; transform: translateX(-50%); border-radius: var(--radius-pill); background: var(--accent); }}
 .col-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) { .col-resizer, .col-resizer::after { transition: none; } }
 .col-resizer[hidden] { display: none; }
@@ -2041,14 +2098,18 @@ html.col-resizing, html.col-resizing * { cursor: col-resize !important; user-sel
 /* the thread column is resizable (column-resize.js sets --thread-w on the app element); its handle sits on the panel's left edge */
 .thread-panel { width: min(var(--thread-w, 420px), 100%); }
 /* The thread's handle sits on the panel's edge line, not in a gap: no grip dots at rest on it (the rounded line on hover and focus stays). */
-html.col-grips .col-resizer-thread:not(:hover, :focus-visible, .dragging)::after { opacity: 0; }
+html.col-grips .col-resizer-thread:not(:not(*), :focus-visible, .dragging)::after { opacity: 0; }
+@media (hover: hover) {
+/* The thread's handle sits on the panel's edge line, not in a gap: no grip dots at rest on it (the rounded line on hover and focus stays). */
+html.col-grips .col-resizer-thread:not(:hover, :focus-visible, .dragging)::after { opacity: 0; }}
 .col-resizer-thread { position: absolute; top: 0; bottom: 0; right: calc(var(--thread-w, 420px) - var(--gap, 6px) / 2); margin-right: 0; }
 @media (min-width: 1280px) {
   .chat:not(.agents-collapsed) .col-resizer-thread { right: calc(var(--agents-w, 260px) + var(--gap, 0px) + var(--thread-w, 420px) - var(--gap, 6px) / 2); }
 }
 /* The machines card's "Quiet hours" and "Projects & availability" open editors: they read as section headers with a chevron, not as full-width buttons. */
 .machine-section-toggle { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; margin: var(--space-4) 0 0; padding: var(--space-3) 0 0; border: 0; border-top: 1px solid var(--border); background: none; color: var(--text-secondary); font: 600 0.85rem var(--font-sans); text-align: left; cursor: pointer; }
-.machine-section-toggle:hover { color: var(--text-primary); }
+@media (hover: hover) {
+.machine-section-toggle:hover { color: var(--text-primary); }}
 .machine-section-toggle .machine-section-chevron { color: var(--text-muted); transition: transform var(--transition); }
 .machine-section-toggle[aria-expanded="true"] .machine-section-chevron { transform: rotate(90deg); }
 /* The room's agent control: a control that is off takes the standard disabled look (the dashed edge read as a kind of button, not as disabled). */

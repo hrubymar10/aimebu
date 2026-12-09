@@ -95,6 +95,30 @@ func TestWinterModePreference(t *testing.T) {
 	}
 }
 
+func TestLongCodeLinesPreference(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	cookie, csrf := registerSecondUser(t, f, "second")
+	for _, value := range []string{"scroll", "wrap"} {
+		resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"long_code_lines": value}}, true)
+		got := prefsOf(t, resp.Body, json.NewDecoder(resp.Body).Decode)
+		if resp.StatusCode != 200 || got["long_code_lines"] != value {
+			t.Fatalf("save %q: status=%d preferences=%v", value, resp.StatusCode, got)
+		}
+	}
+	other := f.requestAs(t, cookie, csrf, "GET", "/api/me/preferences", nil)
+	if got := prefsOf(t, other.Body, json.NewDecoder(other.Body).Decode); got["long_code_lines"] != "" {
+		t.Fatalf("other person's preference: %v", got)
+	}
+	for _, value := range []string{"", "sideways", "WRAP"} {
+		resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"long_code_lines": value}}, true)
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Fatalf("invalid %q: status=%d", value, resp.StatusCode)
+		}
+	}
+}
+
 func TestTheManualProjectOrderMayBeLongerThanOtherPreferences(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

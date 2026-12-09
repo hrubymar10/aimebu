@@ -246,6 +246,45 @@ async function main() {
       assert.equal(await page.$eval('[data-inbox-id=meta1] .inbox-actions', row => { const dismiss = row.querySelector('.inbox-dismiss'); const answers = row.querySelector('.inbox-answer-column'); return !!dismiss && !!answers && dismiss.getBoundingClientRect().left > answers.getBoundingClientRect().left; }), true, 'Dismiss closes the row the answer controls open');
       await page.close();
     }
+    // The title uses the body's inline Markdown rules and keeps code spans literal.
+    {
+      const page = await mount({ list: [{ ...base, id: 'markdown1', kind: 'question', question: '`__others/x/` **review**\nChoose a path', options: ['A'] }] });
+      await waitList(page);
+      await page.evaluate(() => window.__inbox.show());
+      if (process.env.AIMEBU_SHOT_DIR) await page.screenshot({ path: path.join(process.env.AIMEBU_SHOT_DIR, 'after-inbox.png') });
+      const details = await page.$eval('[data-inbox-id=markdown1]', card => {
+        const title = card.querySelector('h3'), code = title.querySelector('code'), row = card.querySelector('.inbox-actions');
+        const jump = row.querySelector('.inbox-jump'), choice = row.querySelector('.inbox-choices button'), dismiss = row.querySelector('.inbox-dismiss');
+        const boxes = [jump, choice, dismiss].map(node => node.getBoundingClientRect());
+        return { title: title.textContent, code: code?.textContent, strong: title.querySelector('strong')?.textContent,
+          boxes: boxes.map(box => ({ top: box.top, left: box.left, height: box.height })),
+          sameRow: boxes.every(box => Math.abs(box.top - boxes[0].top) < 1 && Math.abs(box.height - boxes[0].height) < 1),
+          order: boxes.every((box, index) => !index || box.left > boxes[index - 1].left),
+          jumpDecoration: getComputedStyle(jump).textDecorationLine, dismissColor: getComputedStyle(dismiss).color,
+          dismissBackground: getComputedStyle(dismiss).backgroundColor };
+      });
+      assert.deepEqual([details.title, details.code, details.strong], ['__others/x/ review', '__others/x/', 'review']);
+      assert.equal(details.sameRow && details.order, true, `Open in room, the answer, and Dismiss share one aligned row: ${JSON.stringify(details.boxes)}`);
+      assert.equal(details.jumpDecoration, 'none', 'Open in room is a button without link decoration');
+      assert.equal(details.dismissBackground, 'rgba(0, 0, 0, 0)', 'Dismiss is a ghost button');
+      await page.evaluate(() => document.documentElement.style.setProperty('--duration', '0ms'));
+      for (const theme of ['', 'light', 'high-contrast-dark', 'high-contrast-light', 'red-dark', 'red-light', 'blue-dark', 'blue-light', 'green-dark', 'green-light']) {
+        const ratio = await page.evaluate(theme => {
+          if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme;
+          const button = document.querySelector('[data-inbox-id=markdown1] .inbox-dismiss');
+          const color = getComputedStyle(button).color, background = getComputedStyle(button.closest('.inbox-card')).backgroundColor;
+          const luminance = value => {
+            const channels = value.match(/[\d.]+/g).slice(0, 3).map(Number).map(channel => channel / 255);
+            const linear = channels.map(channel => channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4);
+            return linear[0] * .2126 + linear[1] * .7152 + linear[2] * .0722;
+          };
+          const a = luminance(color), b = luminance(background);
+          return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+        }, theme);
+        assert.ok(ratio >= 4.5, `Dismiss text has 4.5:1 contrast in ${theme || 'dark'} (${ratio})`);
+      }
+      await page.close();
+    }
     // A seen request remains answerable until Dismiss closes it without an answer.
     {
       const page = await mount({ list: [{ ...base, id: 'seen1', kind: 'question', seen: true, question: 'Choose?', options: ['A'], can_decide: true }] });

@@ -118,6 +118,8 @@ async function main() {
     await page.hover('.emoji-picker .emoji-cell[data-i="9"]'); // 👍, tone-capable
     await page.waitForSelector('.emoji-tones');
     assert.equal(await page.$eval('.emoji-tones-label', node => node.textContent), 'Skin tone', 'the tone row says what it is');
+    assert.deepEqual(await page.$$eval('.emoji-tone', nodes => nodes.map(node => node.textContent)), ['👍', '👍🏻', '👍🏼', '👍🏽', '👍🏾', '👍🏿'], 'swatches use the previewed emoji in each tone');
+    assert.equal(await page.$eval('.emoji-picker', picker => { const grid = picker.querySelector('.emoji-grid').getBoundingClientRect(), tones = picker.querySelector('.emoji-tones').getBoundingClientRect(), footer = picker.querySelector('.emoji-footer').getBoundingClientRect(); return grid.bottom <= tones.top + 1 && tones.bottom <= footer.top + 1; }), true, 'tone choices occupy a row below the grid');
     await page.evaluate(() => document.querySelectorAll('.emoji-tone')[1].click());
     assert.equal(await page.evaluate(() => document.querySelectorAll('.emoji-tone')[1].getAttribute('aria-pressed')), 'true', 'the chosen tone is the pressed one');
     await page.focus('.emoji-search'); await page.keyboard.type('rocket');
@@ -138,6 +140,14 @@ async function main() {
     await page.setViewport({ width: 390, height: 844 });
     await page.waitForFunction(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
     assert.deepEqual(await page.evaluate(() => { const head = document.querySelector('.emoji-sheet-head'), grip = document.querySelector('.emoji-sheet-grip'), close = document.querySelector('.emoji-sheet-close'); return [getComputedStyle(head).display !== 'none', !!grip, close?.getAttribute('aria-label')]; }), [true, true, 'Close emoji picker'], 'the sheet carries a grab handle and a close button');
+    assert.equal(await page.$eval('.emoji-picker', picker => { const sheet = picker.getBoundingClientRect(), grip = picker.querySelector('.emoji-sheet-grip').getBoundingClientRect(); return Math.abs(grip.left + grip.width / 2 - (sheet.left + sheet.width / 2)) <= 1 && grip.width >= 36 && grip.width <= 40; }), true, 'the 38 px handle is centered');
+    if (process.env.AIMEBU_SHOT_DIR) {
+      await page.click('.emoji-tab[aria-label="Getting work done"]');
+      await page.waitForSelector('.emoji-picker .emoji-cell[data-i="9"]');
+      await page.hover('.emoji-picker .emoji-cell[data-i="9"]');
+      await page.waitForSelector('.emoji-tones');
+      await page.screenshot({ path: path.join(process.env.AIMEBU_SHOT_DIR, 'after-picker-tones.png') });
+    }
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('.emoji-picker'));
     await openPicker();

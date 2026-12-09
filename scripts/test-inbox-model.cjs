@@ -24,7 +24,8 @@ assert.equal(m.humanize('{}'), 'No readable details. Open the debug inspector fo
 assert.deepEqual(plain(m.questionParts('Deploy now?')), { title: 'Deploy now?', body: '' });
 assert.deepEqual(plain(m.questionParts('Blocker: I cannot open the page:\n- no token\n- no CLI\n\nHow do you want to proceed?')),
   { title: 'Blocker: I cannot open the page:', body: '- no token\n- no CLI\n\nHow do you want to proceed?' }, 'the first line is the heading, the list stays Markdown');
-assert.deepEqual(plain(m.questionParts('## **Pick one**\nA or B')), { title: 'Pick one', body: 'A or B' }, 'heading marks and bold markers are not shown as text');
+assert.deepEqual(plain(m.questionParts('## **Pick one**\nA or B')), { title: '**Pick one**', body: 'A or B' }, 'the heading marker is removed and inline markdown stays for the renderer');
+assert.deepEqual(plain(m.questionParts('`__others/x/`\nUse this path')), { title: '`__others/x/`', body: 'Use this path' }, 'a code span keeps its literal path');
 const long = `${'word '.repeat(12)}is the first sentence. ${'and then more text '.repeat(10)}`.trim();
 const split = plain(m.questionParts(long));
 assert.equal(split.title, `${'word '.repeat(12)}is the first sentence.`, 'a long first line breaks at its first sentence');

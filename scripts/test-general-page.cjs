@@ -14,7 +14,7 @@ try { puppeteer = require('puppeteer-core'); } catch { puppeteer = require('/usr
 
 const root = path.join(__dirname, '..', 'web');
 const importMap = /<script type="importmap">.*?<\/script>/s.exec(fs.readFileSync(path.join(root, 'index.html'), 'utf8'))[0];
-const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head>
+const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/components-extra.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head>
 <body><button id="system-events-toggle" hidden>bell</button><dialog id="settings-dialog" open><section id="settings-general" class="settings-section active"></section></dialog></body></html>`;
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const server = http.createServer((req, res) => {
@@ -79,6 +79,8 @@ async function main() {
         options: [...document.querySelectorAll('#theme-select option')].map(option => option.value).join('|'), label: document.querySelector('#theme-select').labels[0].textContent, desc: document.querySelector('#theme-select').getAttribute('aria-describedby'),
         previewLabel: document.querySelector('#sidebar-preview').labels[0].textContent, previewDesc: document.querySelector('#sidebar-preview').getAttribute('aria-describedby'), toggle: document.querySelector('#sidebar-preview').closest('.settings-row').classList.contains('settings-row-toggle') })),
         { heading: 'Appearance', group: 'Appearance', options: 'dark|light|red-dark|red-light|blue-dark|blue-light|green-dark|green-light|high-contrast-dark|high-contrast-light', label: 'Theme', desc: 'theme-select-desc', previewLabel: 'Show the last message under every room', previewDesc: 'sidebar-preview-desc', toggle: true });
+      assert.deepEqual(await page.$eval('#long-code-lines', el => [el.value, [...el.options].map(option => [option.value, option.textContent]), el.labels[0].textContent, el.getAttribute('aria-describedby')]),
+        ['scroll', [['scroll', 'Scroll sideways'], ['wrap', 'Wrap']], 'Long code lines', 'long-code-lines-desc']);
       assert.deepEqual(await view(page).then(({ theme, preview }) => ({ theme, preview })), { theme: 'dark', preview: false }, 'dark and off until someone is known');
       await page.close();
     }
@@ -107,6 +109,44 @@ async function main() {
       await settle(page);
       assert.deepEqual(await view(page).then(({ attribute, stored, puts }) => ({ attribute, stored, puts: puts.length })), { attribute: null, stored: ['dark', null], puts: 2 });
       await page.close();
+    }
+    // The room-preview switch is kept the same way and tells the room list once per change.
+    {
+      const page = await mount();
+      await page.evaluate(() => window.__general.setUser('u1'));
+      await page.select('#long-code-lines', 'wrap');
+      await settle(page);
+      assert.deepEqual(await page.evaluate(() => [document.documentElement.dataset.longCodeLines, localStorage.getItem('aimebu2.ui.long-code-lines.u1'), window.__puts]),
+        ['wrap', 'wrap', [{ preferences: { long_code_lines: 'wrap' } }]]);
+      const measure = () => page.evaluate(() => {
+        const code = document.querySelector('.inbox-question-body .md-codeblock pre');
+        return [code.scrollWidth, code.clientWidth, getComputedStyle(code.querySelector('code')).whiteSpace, !!code.closest('.md-codeblock').querySelector('.md-copy-btn')];
+      });
+      await page.evaluate(async () => {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.__copied = text; } } });
+        const host = document.createElement('div'); host.className = 'inbox-question-body'; host.style.width = '180px';
+        host.append((await import('/js/markdown.js')).renderMarkdown('```\n' + 'x'.repeat(160) + '\n```'));
+        document.body.append(host);
+      });
+      const wrapped = await measure();
+      assert.equal(wrapped[0], wrapped[1], 'wrap keeps code within the pre');
+      assert.deepEqual(wrapped.slice(2), ['pre-wrap', true], 'copy button remains with wrapped code');
+      await page.$eval('.inbox-question-body .md-copy-btn', button => button.click());
+      await page.waitForFunction(() => window.__copied === 'x'.repeat(160));
+      await page.select('#long-code-lines', 'scroll');
+      await settle(page);
+      assert.deepEqual(await page.evaluate(() => [document.documentElement.dataset.longCodeLines ?? null, localStorage.getItem('aimebu2.ui.long-code-lines.u1'), window.__puts.length]),
+        [null, 'scroll', 2]);
+      const scrolled = await measure();
+      assert.ok(scrolled[0] > scrolled[1], 'scroll mode keeps a horizontal scroll range');
+      assert.deepEqual(scrolled.slice(2), ['pre', true], 'copy button remains with scrollable code');
+      await page.evaluate(() => { window.__copied = ''; document.querySelector('.inbox-question-body .md-copy-btn').click(); });
+      await page.waitForFunction(() => window.__copied === 'x'.repeat(160));
+      await page.close();
+      const saved = await mount({ 'aimebu2.ui.long-code-lines.u1': 'wrap' });
+      await saved.evaluate(() => window.__general.setUser('u1'));
+      assert.deepEqual(await saved.evaluate(() => [document.querySelector('#long-code-lines').value, document.documentElement.dataset.longCodeLines]), ['wrap', 'wrap']);
+      await saved.close();
     }
     // The room-preview switch is kept the same way and tells the room list once per change.
     {
@@ -252,7 +292,7 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general > div')].map(div => `${div.id}:${div.querySelector('h3').textContent}`)),
         ['settings-appearance:Appearance', 'chat-preferences:Chat', 'message-retention:Messages', 'agent-isolation:Agents', 'prompt-cache:Prompt cache', 'settings-backup:Settings backup', 'full-backups:Full backups']);
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general .settings-row')].filter(row => !row.hidden).map(row => (row.querySelector('input, select, button')).id)),
-        ['theme-select', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create']);
+        ['theme-select', 'long-code-lines', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create']);
       await page.close();
     }
     // The chat switches show what this person has and change the page at once: the bell and the debug button follow them.

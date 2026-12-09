@@ -258,11 +258,11 @@ function EmojiPicker({ anchor, onPick, close, target }) {
         </div>
       </div>
       <div class="sr-only" role="status">${status}</div>
+      ${preview?.skin_tones && html`<div class="emoji-tones" role="group" aria-label="Skin tone"><span class="emoji-tones-label">Skin tone</span>
+        ${SKIN_TONES.map(item => html`<button class="row-btn emoji-tone" type="button" title=${`${item.label} skin tone`} aria-label=${`${item.label} skin tone`} aria-pressed=${String(item.key === tone)} key=${item.key} onClick=${() => chooseTone(item.key)}>${withTone(preview, item.key)}</button>`)}</div>`}
       <div class="emoji-footer">
         <div class="emoji-preview"><span class="emoji-preview-glyph" aria-hidden="true">${preview ? withTone(preview, tone) : ''}</span>
           <span class="emoji-preview-text"><strong class=${`emoji-preview-name${preview ? '' : ' emoji-preview-idle'}`}>${preview ? preview.name : 'Pick an emoji'}</strong><span class="emoji-preview-code">${alias ? `:${alias}:` : ''}</span></span></div>
-        ${preview?.skin_tones && html`<div class="emoji-tones" role="group" aria-label="Skin tone"><span class="emoji-tones-label">Skin tone</span>
-          ${SKIN_TONES.map(item => html`<button class="row-btn emoji-tone" type="button" title=${`${item.label} skin tone`} aria-label=${`${item.label} skin tone`} aria-pressed=${String(item.key === tone)} key=${item.key} onClick=${() => chooseTone(item.key)}>${item.swatch}</button>`)}</div>`}
       </div>
     </div>
   </${Fragment}>`, target);

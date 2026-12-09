@@ -3,7 +3,7 @@ import { rights } from '../../api.js';
 import { relativeTime, absoluteTime } from '../../time.js';
 import { IconButton } from '../../components/icon-button.js';
 import { AnswerControls } from '../../components/answer-controls.js';
-import { Markdown } from '../../markdown-leaf.js';
+import { InlineMarkdown, Markdown } from '../../markdown-leaf.js';
 import { WindowRow } from '../usages/usages-view.js';
 import { staleAge } from '../../usage-alerts.js';
 import { confirmDialog } from '../../dialogs.js';
@@ -61,7 +61,7 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   const meta = html`<p class="inbox-card-meta">${roomTitle}${item.requester_name ? ` · ${item.requester_name}` : ''}${item.created_at ? html` · <time dateTime=${item.created_at} data-time-tip=${absoluteTime(item.created_at)}>${relativeTime(item.created_at)}</time>` : ''}</p>`;
   const head = html`<div class="inbox-card-top">${meta}<small class=${kind === 'delivery_failed' && 'inbox-kind-error'}>${KIND_LABELS[kind] || kind}</small>
     ${(kind === 'recovery' || kind === 'delivery_failed') && closed && html`<small class="inbox-archived">${item.room_lifecycle === 'closing' ? 'Room is being archived' : 'In archived room'}</small>`}</div>
-    <${Raw} item=${item} pending=${pending} /><h3>${question.title}</h3>${question.body && html`<${QuestionBody} source=${question.body} />`}`;
+    <${Raw} item=${item} pending=${pending} /><${InlineMarkdown} source=${question.title} />${question.body && html`<${QuestionBody} source=${question.body} />`}`;
   const wrap = body => html`<article class=${`inbox-card${store.flashID.value === item.id ? ' message-flash' : ''}`} data-inbox-id=${item.id} data-rev=${item.rev} data-question=${item.question || ''} data-room-lifecycle=${item.room_lifecycle || ''} data-pending=${pending || undefined}>${head}${body}</article>`;
   if (kind === 'usage_alert') {
     return wrap(html`${item.window && html`<${UsageChart} item=${item} store=${store} />`}${rights.owner && openUsages && button('Open Usages', () => openUsages(item), 'btn btn-primary')}${button('Dismiss', () => store.dismiss(item), 'btn', { 'aria-label': 'Dismiss usage alert', title: 'Dismiss usage alert' })}`);
@@ -97,8 +97,8 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   if (kind === 'delivery_failed' && item.recovery_phase === 'answer_held' && item.can_decide) return wrap(html`${jump}${evidence}<div class="inbox-decisions">${decisionOptions(item).map(([label, choice]) => button(label, () => decide(choice), choice.startsWith('abandon') ? 'btn btn-danger' : 'btn', { 'data-choice': choice }))}</div>`);
   if (kind === 'delivery_failed') return wrap(html`${jump}${evidence}${item.can_decide && html`<${IconButton} name="close" label="Dismiss" disabled=${pending} onClick=${() => store.dismiss(item)} />`}`);
   if (item.can_decide === false) return wrap(html`${jump}Read only`);
-  if (item.proposed_answers?.length || item.open_questions?.length) return wrap(html`${jump}<div class="inbox-actions"><${AnswerIsland} item=${item} store=${store} pending=${pending} />${button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
-  return wrap(html`${jump}<div class="inbox-actions"><div class="inbox-answer-column"><div class="inbox-choices">${(item.options || []).map(option => button(humanize(option), () => store.answer(item, option)))}</div>${item.free_text && html`<${Freeform} item=${item} store=${store} pending=${pending} />`}</div>${(kind === 'question' || kind === 'approval') && button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
+  if (item.proposed_answers?.length || item.open_questions?.length) return wrap(html`<div class="inbox-actions">${jump}<${AnswerIsland} item=${item} store=${store} pending=${pending} />${button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
+  return wrap(html`<div class="inbox-actions">${jump}<div class="inbox-answer-column"><div class="inbox-choices">${(item.options || []).map(option => button(humanize(option), () => store.answer(item, option)))}</div>${item.free_text && html`<${Freeform} item=${item} store=${store} pending=${pending} />`}</div>${(kind === 'question' || kind === 'approval') && button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
 }
 
 export function InboxPage({ store, onJump }) {

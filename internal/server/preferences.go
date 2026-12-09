@@ -8,7 +8,7 @@ import (
 // userPrefNames are the personal interface preferences the server keeps per user. Layout state that belongs to one device
 // (panel widths, collapsed rooms) stays in the browser.
 var userPrefNames = map[string]bool{"theme": true, "winter_mode": true, "inbox_muted": true, "inbox_sound": true, "inbox_volume": true,
-	"system_events": true, "debug_inspector": true, "markdown_mode": true, "composer_formatting": true, "sidebar_sort": true, "sidebar_project_order": true, "sidebar_dm_section": true,
+	"system_events": true, "debug_inspector": true, "markdown_mode": true, "long_code_lines": true, "composer_formatting": true, "sidebar_sort": true, "sidebar_project_order": true, "sidebar_dm_section": true,
 	"harness_setup_skipped": true, "notification_banner_dismissed": true,
 	"notification_text": true, "sidebar_preview": true}
 
@@ -78,6 +78,10 @@ func (s *Server) preferencesPut(w http.ResponseWriter, r *http.Request) {
 		}
 		if name == "winter_mode" && value != "0" && value != "1" {
 			apiError(w, 400, "invalid_preferences", "winter_mode must be 0 or 1")
+			return
+		}
+		if name == "long_code_lines" && value != "scroll" && value != "wrap" {
+			apiError(w, 400, "invalid_preferences", "long_code_lines must be scroll or wrap")
 			return
 		}
 	}

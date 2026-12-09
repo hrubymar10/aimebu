@@ -41,6 +41,7 @@ export const CATEGORIES = [
 // hidden: a rights key (a TABS key) when a setting is shown to fewer people than its category.
 export const SETTINGS = [
   { anchor: 'theme-select', category: 'appearance', group: 'Appearance', name: 'Theme', description: 'Colour scheme for the web UI, saved to your account.', keywords: ['dark', 'light', 'colour', 'color', 'high contrast', 'mode'] },
+  { anchor: 'long-code-lines', category: 'appearance', group: 'Appearance', name: 'Long code lines', description: 'Scroll sideways or wrap long lines in code blocks.', keywords: ['code', 'wrap', 'scroll', 'markdown'] },
   { anchor: 'sidebar-preview', category: 'appearance', group: 'Appearance', name: 'Show the last message under every room', description: 'A one-line preview of the newest message under each room.', keywords: ['preview', 'room list', 'sidebar'] },
   { anchor: 'winter-mode', category: 'appearance', group: 'Appearance', name: 'Winter mode', description: 'Show falling snowflakes unless the system requests reduced motion.', keywords: ['snow', 'flakes', 'animation', 'motion'] },
   { anchor: 'pref-system-events', category: 'chat', group: 'Messages', name: 'Show system events', description: 'A bell in the top bar with a feed of joins, spawns, recoveries and quota limits.', keywords: ['bell', 'events', 'feed', 'joins'] },

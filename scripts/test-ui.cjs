@@ -1170,7 +1170,8 @@ async function main() {
     await first.evaluate(() => { window.__priorTheme = document.documentElement.dataset.theme; document.documentElement.dataset.theme = 'high-contrast-dark'; const button = document.createElement('button'); button.id = 'answer-hover-check'; button.className = 'btn proposed-answer-btn'; button.textContent = 'Proceed'; button.style.cssText = 'position:fixed;top:80px;left:80px;z-index:100'; document.body.append(button); });
     await first.hover('#answer-hover-check');
     await new Promise(resolve => setTimeout(resolve, 200));
-    assert.deepEqual(await first.$eval('#answer-hover-check', el => { const style = getComputedStyle(el); return [style.color, style.backgroundColor, style.borderTopColor]; }), ['rgb(255, 255, 255)', 'rgb(10, 10, 10)', 'rgb(243, 133, 24)'], 'answer hover keeps readable light text on the dark fill with an accent border');
+    const answerHover = await first.$eval('#answer-hover-check', el => { const style = getComputedStyle(el); return { colors: [style.color, style.backgroundColor, style.borderTopColor], hoverCapable: matchMedia('(hover: hover)').matches }; });
+    assert.deepEqual(answerHover.colors, ['rgb(255, 255, 255)', 'rgb(10, 10, 10)', answerHover.hoverCapable ? 'rgb(243, 133, 24)' : 'rgb(111, 195, 223)'], 'answer text stays readable; its accent hover border applies only on hover-capable devices');
     await first.evaluate(() => { document.querySelector('#answer-hover-check').remove(); document.documentElement.dataset.theme = window.__priorTheme; });
     // A reply is not an answer to an ordinary message, and a question's own author replying to it does not answer it; another person's reply to a
     // message that asked does, whatever order the reply and its parent were loaded in, and for the proposed answers and open questions too.
@@ -1995,6 +1996,8 @@ async function main() {
     await first.mouse.move(2, 2);
     assert.equal(await first.$eval('.chat-msg:first-child .message-actions', el => !!el.querySelector(':scope > .message-actions-wake') && el.querySelectorAll('button:not(.message-actions-wake)').length === 0 && getComputedStyle(el).width === '1px'), true, 'the message actions are not even made until the message is hovered or focused');
     await first.hover('.chat-msg:first-child');
+    await first.waitForSelector('.chat-msg:first-child .message-actions .message-action');
+    await first.focus('.chat-msg:first-child .message-actions .message-action');
     await first.waitForFunction(() => getComputedStyle(document.querySelector('.chat-msg:first-child .message-actions')).opacity === '1');
     // An own message keeps its toolbar at the top-right corner of the message, over its top edge, like everyone else's: it covers the right
     // end of the own sender line (which sits at the right), and that is accepted; the text stays clear.
@@ -2313,6 +2316,8 @@ async function main() {
           const message = `[data-narrow-check=${kind}]`;
           await first.evaluate(selector => document.querySelector(selector).scrollIntoView({ block: 'center' }), message);
           await first.hover(`${message} .chat-msg-bubble`);
+          await first.waitForSelector(`${message} .message-actions .message-action`);
+          await first.focus(`${message} .message-actions .message-action`);
           await first.waitForFunction(selector => getComputedStyle(document.querySelector(`${selector} .message-actions`)).opacity === '1', {}, message);
           const geometry = await first.evaluate(selector => {
             const box = node => node.getBoundingClientRect(), hit = (a, b) => !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
@@ -2977,7 +2982,7 @@ async function main() {
         await enabled.page.waitForSelector('.notification-banner:not([hidden])');
         // On a phone the bar is one summary line with a Details switch; the two actions open under it (the beta.4 review's C16).
         assert.deepEqual(await barState(enabled.page), { shown: true, role: 'region', label: 'Browser notifications', afterHeader: true,
-          buttons: [['', null, 'Details', false]], inside: true, targets: false, text: 'Get a browser notification when something needs you.' }, 'the bar is a labelled region; on a phone it shows Details');
+          buttons: [['', null, 'Details', false]], inside: true, targets: false, text: 'Turn on browser notifications' }, 'the bar is a labelled region; on a phone it shows Details');
         await domClick(enabled.page, '.notification-banner .banner-details');
         await enabled.page.waitForSelector('.banner-details-body .notification-banner-enable');
         assert.deepEqual(await enabled.page.evaluate(() => [...document.querySelectorAll('.banner-details-body button')].map(button => [button.title, button.getAttribute('aria-label'), button.textContent.trim(), !!button.querySelector('.icon-mask')])),
@@ -3686,7 +3691,7 @@ async function main() {
     }
     for (const audit of rowAudit) { assert.deepEqual(audit.unrowed, [], `${audit.id}: settings fields outside a settings row`); assert.deepEqual(audit.noDesc, [], `${audit.id}: settings rows without a description`); assert.deepEqual(audit.noLabel, [], `${audit.id}: settings rows whose label does not point at their control`); assert.equal(audit.grouped, true, `${audit.id}: rows must sit in a settings group`); }
     for (const id of ['settings-general', 'settings-usages', 'settings-notifications', 'settings-roles', 'settings-macros']) assert.equal(rowAudit.some(item => item.id === id && item.rows > 0), true, `${id} was not audited or has no settings rows`);
-    assert.deepEqual(rowAudit.filter(item => item.id === 'settings-general').flatMap(item => item.rowIds).sort(), ['theme-select', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create'].sort(), 'General holds the theme, Winter mode, room-preview switch, chat switches, message-expiry window, reviewer switch, docker-only and warm-agent settings, prompt-cache keep-alive settings, and settings backup and the owner\'s full backup as rows');
+    assert.deepEqual(rowAudit.filter(item => item.id === 'settings-general').flatMap(item => item.rowIds).sort(), ['theme-select', 'long-code-lines', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create'].sort(), 'General holds the theme, code lines, Winter mode, room-preview switch, chat switches, message-expiry window, reviewer switch, docker-only and warm-agent settings, prompt-cache keep-alive settings, and settings backup and the owner\'s full backup as rows');
     // One spacing system on every settings page, at desktop and phone width: each section label, card and action row ends before
     // the next one starts with a gap between them (no overlap, no touching), text inside a card keeps its padding from the card
     // edge, and row actions such as move, remove and delete are icon buttons with a tooltip and an accessible name.
@@ -4997,9 +5002,10 @@ async function main() {
     const strays = await agentPage.evaluate(() => [...document.querySelectorAll('#app-view button, .topbar button')].filter(el => el.getClientRects().length && !el.matches('.btn, .btn-icon, .row-btn')).map(el => `${el.id || el.className || el.tagName}:${el.textContent.trim().slice(0, 16)}`));
     assert.deepEqual(strays, [], `buttons outside the button system: ${strays.join(', ')}`);
     const topBefore = await agentPage.$eval('#inbox-toggle', el => { const cs = getComputedStyle(el); return { border: cs.borderTopColor, colour: cs.color }; });
+    const hoverCapable = await agentPage.evaluate(() => matchMedia('(hover: hover)').matches);
     await agentPage.hover('#inbox-toggle'); await new Promise(resolve => setTimeout(resolve, 400)); // past the colour transition
     const topAfter = await agentPage.evaluate(() => { const cs = getComputedStyle(document.querySelector('#inbox-toggle')); return { border: cs.borderTopColor, colour: cs.color, primary: getComputedStyle(document.documentElement).getPropertyValue('--text-primary').trim() }; });
-    assert.ok(topAfter.border !== topBefore.border && topAfter.border === topAfter.colour, `a top-bar hover must light the border up to the text colour: ${JSON.stringify([topBefore, topAfter])}`);
+    assert.ok(hoverCapable ? topAfter.border !== topBefore.border && topAfter.border === topAfter.colour : topAfter.border === topBefore.border && topAfter.colour === topBefore.colour, `the top-bar hover follows pointer capability: ${JSON.stringify([topBefore, topAfter, hoverCapable])}`);
     await agentPage.mouse.move(5, 5); await new Promise(resolve => setTimeout(resolve, 400)); // the Inbox button just lost its hover; let the colour transition finish
     // Room header icon buttons share one style; the workspace bar uses its own v1-sized transparent buttons.
     const iconButtons = await agentPage.evaluate(() => [...document.querySelectorAll('.sidebar header button.btn-icon, .chat header button.btn-icon, .room-controls button.btn-icon')].filter(el => el.getClientRects().length && !el.matches('.btn-primary, .btn-danger')).map(el => { const cs = getComputedStyle(el), r = el.getBoundingClientRect(), svg = el.querySelector('svg'); return { id: el.id, size: [Math.round(r.width), Math.round(r.height)], border: cs.borderTopWidth + ' ' + cs.borderTopStyle + ' ' + cs.borderTopColor, radius: cs.borderTopLeftRadius, background: cs.backgroundColor, icon: svg ? [Math.round(svg.getBoundingClientRect().width), Math.round(svg.getBoundingClientRect().height)].join('x') : 'text' }; }));
@@ -5008,7 +5014,7 @@ async function main() {
     for (const key of ['size', 'border', 'radius', 'background']) assert.equal(new Set(iconButtons.filter(item => key !== 'background' || !['rooms-fold', 'edge-rooms', 'edge-agents'].includes(item.id)).map(item => JSON.stringify(item[key]))).size, 1, `header icon buttons differ in ${key}: ${JSON.stringify(iconButtons)}`);
     const iconBefore = await agentPage.$eval('#room-info', el => ({ fill: getComputedStyle(el).backgroundColor, colour: getComputedStyle(el).color }));
     await agentPage.hover('#room-info'); await new Promise(resolve => setTimeout(resolve, 400)); // past the colour transition
-    assert.deepEqual(await agentPage.$eval('#room-info', (el, was) => { const cs = getComputedStyle(el); return { fillKept: cs.backgroundColor === was.fill, iconBrightens: cs.color !== was.colour }; }, iconBefore), { fillKept: true, iconBrightens: true }, 'hover brightens the icon and keeps the fill');
+    assert.deepEqual(await agentPage.$eval('#room-info', (el, was) => { const cs = getComputedStyle(el); return { fillKept: cs.backgroundColor === was.fill, iconBrightens: cs.color !== was.colour }; }, iconBefore), { fillKept: true, iconBrightens: hoverCapable }, 'hover brightens the icon only with a hover-capable pointer and keeps the fill');
     await agentPage.mouse.move(5, 5);
     // The members header sits on the same row as the chat header: no empty band above it.
     assert.deepEqual(await agentPage.evaluate(() => { const a = document.querySelector('.chat > header').getBoundingClientRect(), b = document.querySelector('#agents-panel > header').getBoundingClientRect(); return [Math.abs(a.top - b.top) < 1, Math.abs(a.height - b.height) < 1]; }), [true, true], 'the members header must align with the chat header');
@@ -5551,7 +5557,7 @@ async function main() {
         await client.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] });
         await first.waitForFunction((target, color) => getComputedStyle(document.querySelector(target)).color !== color, { timeout: 5000 }, selector, rest).catch(() => {});
         await new Promise(resolve => setTimeout(resolve, 300));
-        const look = await first.$eval(selector, el => { const cs = getComputedStyle(el); return { borderColor: cs.borderTopColor, background: cs.backgroundColor, outline: cs.outlineStyle, color: cs.color, hovered: el.matches(':hover') }; });
+        const look = await first.$eval(selector, el => { const cs = getComputedStyle(el); return { borderWidth: cs.borderTopWidth, background: cs.backgroundColor, outline: cs.outlineStyle, color: cs.color, hovered: el.matches(':hover') }; });
         await client.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] });
         return look;
       } finally { await client.detach().catch(() => {}); }
@@ -5572,8 +5578,8 @@ async function main() {
         assert.deepEqual(resting, { width: '0px', background: 'rgba(0, 0, 0, 0)', shadow: 'none' }, `${selector} has a border or fill at rest in ${theme || 'the default theme'}: ${JSON.stringify(resting)}`);
         const rest = await restColor(selector);
         const hovered = await quietLook(selector, rest);
-        assert.deepEqual([hovered.borderColor, hovered.background, hovered.outline], ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)', 'none'], `${selector} shows a box or outline on hover in ${theme || 'the default theme'}: ${JSON.stringify(hovered)}`);
-        assert.notEqual(hovered.color, rest, `${selector} gives no hover tint in ${theme || 'the default theme'}: ${JSON.stringify(hovered)}`);
+        assert.deepEqual([hovered.borderWidth, hovered.background, hovered.outline], ['0px', 'rgba(0, 0, 0, 0)', 'none'], `${selector} shows a box or outline on hover in ${theme || 'the default theme'}: ${JSON.stringify(hovered)}`);
+        assert.equal(hovered.color !== rest, await first.evaluate(() => matchMedia('(hover: hover)').matches), `${selector} hover tint does not follow pointer capability in ${theme || 'the default theme'}: ${JSON.stringify(hovered)}`);
       }
     }
     await first.evaluate(() => { delete document.documentElement.dataset.theme; });
@@ -9264,7 +9270,7 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
       await listPage.waitForFunction(() => [...document.querySelectorAll('#projects > .room-group > .room-item .room-item-actions')].every(node => getComputedStyle(node).opacity === '0'));
       assert.deepEqual(await listPage.$$eval('#projects > .room-group > .room-item .project-grip', grips => grips.map(grip => [grip.title.endsWith('(drag to move)'), !!grip.querySelector('.icon-mask-menu'), (() => { const overlay = getComputedStyle(grip.closest('.room-item-actions')); return `${overlay.opacity} ${overlay.pointerEvents}`; })(), grip.getAttribute('aria-haspopup')])), order0.map(() => [true, true, '0 none', 'menu']), 'each project has one hover-only ☰ button, the drag handle and the menu in one: at rest it is not seen and cannot be clicked');
       await listPage.$eval('#projects', node => { node.scrollTop = 0; }); // the list now scrolls (the divider adds height), and the sticky filter would cover a row left scrolled under it
-      await listPage.hover('#projects > .room-group > .room-item:has(.project-grip)');
+      await listPage.focus('#projects > .room-group > .room-item:has(.project-grip) .project-grip');
       await listPage.waitForFunction(() => { const overlay = getComputedStyle(document.querySelector('#projects > .room-group > .room-item:has(.project-grip) .room-item-actions')); return overlay.opacity === '1' && overlay.pointerEvents === 'auto'; }); // hovering brings the controls in (past the 120ms fade)
       await listPage.$eval('#projects > .room-group > .room-item:has(.project-grip) .project-grip', grip => grip.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
       assert.equal(await listPage.$eval('#projects > .room-group > .room-item:has(.project-grip)', row => row.draggable), true, 'pressing the handle makes the row draggable');

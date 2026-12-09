@@ -107,7 +107,9 @@ async function main() {
       out.notifyHiddenWhileHeld = notify.hidden;
       window.__status = { checked: true, state: '', version: '' };
       await window.__update.refresh(); // the update notice cleared: the slot is free, the notification offer shows
-      out.notifyShown = [!notify.hidden, [...notify.querySelectorAll(':scope > button')].map(button => button.className)];
+      const short = notify.querySelector('.notification-banner-text');
+      out.notifyShown = [!notify.hidden, [...notify.querySelectorAll(':scope > button')].map(button => button.className), short.textContent,
+        short.scrollWidth <= short.clientWidth];
       notify.querySelector('.banner-details').click();
       await new Promise(resolve => setTimeout(resolve, 0));
       out.notifyOpen = [...notify.querySelectorAll('button')].map(button => button.className);
@@ -117,8 +119,11 @@ async function main() {
     assert.equal(compact.notifyHeld, true, 'the notification offer waits while the update banner holds the phone slot');
     assert.deepEqual(compact.updateOpen, ['btn btn-sm banner-details', 'btn-icon update-banner-copy', 'btn-icon update-banner-remind', 'btn-icon update-banner-skip'], 'Details opens the full text and its controls');
     assert.equal(compact.notifyHiddenWhileHeld, true, 'and the offer stays hidden until the slot is free');
-    assert.deepEqual(compact.notifyShown[0], true, 'with the slot free the offer shows');
-    assert.deepEqual(compact.notifyShown[1], ['btn btn-sm banner-details'], 'the offer is one line with Details too');
+    assert.deepEqual(compact.notifyShown, [true, ['btn btn-sm banner-details'], 'Turn on browser notifications', true], 'the offer fits on one line at 390 px with Details');
+    if (process.env.AIMEBU_SHOT_DIR) {
+      await page.evaluate(() => window.__notify.bar.querySelector('.banner-details').click());
+      await page.screenshot({ path: path.join(process.env.AIMEBU_SHOT_DIR, 'after-banner.png') });
+    }
     assert.deepEqual(compact.notifyOpen, ['btn btn-sm banner-details', 'btn-icon notification-banner-enable', 'btn-icon notification-banner-dismiss'], 'and its controls open under Details');
     await page.setViewport({ width: 1280, height: 900 });
     const wideAgain = await page.evaluate(async () => {
