@@ -186,3 +186,26 @@ func TestExportForwardedEnvQuotesValues(t *testing.T) {
 		t.Errorf("the caller's slice was changed")
 	}
 }
+
+// The git guard's shim reaches a Docker job as a PATH prefix on the command line, quoting the directory and keeping the container's own
+// PATH behind it, so the shim finds the container's git by searching PATH with its own directory removed.
+func TestExportForwardedEnvPrefixesTheShimPath(t *testing.T) {
+	env := []string{"HARNESS_DOCKER_FORWARD_ENV=AIMEBU_GUARD_SHIMDIR", "AIMEBU_GUARD_SHIMDIR=/box/wt/.aimebu guard",
+		"HARNESS_DOCKER_RUN_COMMAND=sh -c 'command -v git'"}
+	var command string
+	for _, item := range exportForwardedEnv(env) {
+		if v, ok := strings.CutPrefix(item, "HARNESS_DOCKER_RUN_COMMAND="); ok {
+			command = v
+		}
+	}
+	if !strings.Contains(command, `export PATH='/box/wt/.aimebu guard':"$PATH"`) {
+		t.Fatalf("no quoted PATH prefix in %q", command)
+	}
+	// Without the shim directory in the forward list the command line is unchanged.
+	plain := []string{"HARNESS_DOCKER_FORWARD_ENV=AIMEBU_AGENT_KEY", "HARNESS_DOCKER_RUN_COMMAND=true"}
+	for _, item := range exportForwardedEnv(plain) {
+		if strings.Contains(item, "PATH=") {
+			t.Fatalf("PATH exported without the shim directory: %q", item)
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -216,19 +217,35 @@ func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) 
 	}
 	var settings [][2]string // git config key and value, in order
 	var vars []string        // the variables that carry what the hooks read
+	forward := []string{}
 	if !spec.AgentIsLead && RoleOf(spec) != "lead" {
 		checkout := spec.CheckoutPath
 		if spec.VisibleCheckoutPath != "" {
 			checkout = spec.VisibleCheckoutPath
 		}
+		reviewer := spec.AgentIsReviewer || IsReviewerRole(RoleOf(spec))
 		hook := checkoutGuardHook
-		if spec.AgentIsReviewer || IsReviewerRole(RoleOf(spec)) {
+		if reviewer {
 			hook = reviewerGuardHook
 		}
 		settings = append(settings, [2]string{"hook.aimebu-guard.event", "reference-transaction"}, [2]string{"hook.aimebu-guard.command", hook})
 		vars = append(vars, checkoutGuardEnvName+"="+checkout)
+		if reviewer {
+			vars = append(vars, ShimGuardEnvName+"=1")
+		}
+		// The shim is the earlier half of the guard: it refuses the tree-writing git subcommands before git runs (gitshim.go), where the
+		// reference-transaction hook above can only veto the ref move after git has already rewritten the files. A native process gets it
+		// first on PATH; a Docker job's command line gets the shim directory exported by the supervisor (exportForwardedEnv), because a
+		// launcher's session refuses to forward PATH (the gap that leaves a Docker turn's harness git unguarded by the shim).
+		if writeGitShim(spec.CheckoutPath) {
+			if docker {
+				vars = append(vars, ShimDirEnvName+"="+filepath.Join(checkout, filepath.FromSlash(gitShimRelDir)))
+				forward = append(forward, ShimDirEnvName)
+			} else {
+				env = gitShimEnv(env, filepath.Join(spec.CheckoutPath, filepath.FromSlash(gitShimRelDir)))
+			}
+		}
 	}
-	forward := []string{}
 	if url := commitGuardURL(spec, docker); url != "" {
 		settings = append(settings, commitGuardSettings()...)
 		vars = append(vars, commitGuardURLEnvName+"="+url)

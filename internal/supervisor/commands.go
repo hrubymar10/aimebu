@@ -1319,12 +1319,25 @@ func exportForwardedEnv(env []string) []string {
 		return env
 	}
 	var exports strings.Builder
+	shimDir := false
 	for _, name := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
 		value, ok := values[name]
 		if !ok || strings.HasPrefix(name, "HARNESS_DOCKER_") || !validEnvName(name) {
 			continue
 		}
+		if name == adapter.ShimDirEnvName {
+			shimDir = true
+			continue
+		}
 		exports.WriteString("export " + name + "=" + shellQuote(value) + "; ")
+	}
+	// The git guard's shim (docs/adapter.md, "Main-checkout guard") reaches a Docker job as a PATH prefix on the command line, not as an
+	// exported variable: a launcher's session refuses to forward PATH, and the value has to prefix the container's own PATH, which only
+	// the shell evaluating the command line inside the container knows.
+	if shimDir {
+		if dir, ok := values[adapter.ShimDirEnvName]; ok {
+			exports.WriteString("export PATH=" + shellQuote(dir) + ":\"$PATH\"; ")
+		}
 	}
 	out := append([]string(nil), env...)
 	out[command] = commandKey + exports.String() + strings.TrimPrefix(env[command], commandKey)

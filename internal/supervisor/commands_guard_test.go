@@ -374,7 +374,7 @@ func TestReviewerCommandCannotMoveTheWorkersWorktree(t *testing.T) {
 		return string(data)
 	}
 	inWorker := "cd " + workerTree + " && " + identity + "git commit -q --allow-empty -m x; echo rc=$?"
-	if log := run("cmd_rev_worker", "agt_rev", reviewerTree, inWorker); !strings.Contains(log, "a reviewer never moves HEAD or a branch in another checkout") || !strings.Contains(log, "rc=128") || strings.Contains(log, "rc=0") {
+	if log := run("cmd_rev_worker", "agt_rev", reviewerTree, inWorker); !strings.Contains(log, "a reviewer never changes another checkout's files or index") || !strings.Contains(log, "rc=128") || strings.Contains(log, "rc=0") {
 		t.Errorf("a reviewer's job committed in the worker's worktree: %q", log)
 	}
 	if log := run("cmd_rev_own", "agt_rev", reviewerTree, identity+"git commit -q --allow-empty -m own; echo rc=$?"); !strings.Contains(log, "rc=0") {
@@ -386,7 +386,7 @@ func TestReviewerCommandCannotMoveTheWorkersWorktree(t *testing.T) {
 	if log := run("cmd_other_worker", "agt_other", reviewerTree, inWorker); !strings.Contains(log, "rc=0") {
 		t.Errorf("a known worker is refused in a linked worktree: %q", log)
 	}
-	if log := run("cmd_swap_unknown", "agt_swap", reviewerTree, inWorker); !strings.Contains(log, "a reviewer never moves HEAD or a branch in another checkout") || !strings.Contains(log, "rc=128") {
+	if log := run("cmd_swap_unknown", "agt_swap", reviewerTree, inWorker); !strings.Contains(log, "a reviewer never changes another checkout's files or index") || !strings.Contains(log, "rc=128") {
 		t.Errorf("an agent with no delivery on this supervisor committed in the worker's worktree: %q", log)
 	}
 	c.reviewerAgents.Store("agt_gone", true)

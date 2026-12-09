@@ -1400,6 +1400,28 @@ Config hooks run in addition to the repository's `.git/hooks`
 (the owner's pre-push stays), the variables exist only in agent processes (a person's shell, in the same checkout, is not affected),
 and a Docker launcher forwards them by name.
 
+The hook fires after git has already rewritten the working files and the index of a `git checkout <commit>`: it vetoes the HEAD move, but
+the tree stays overwritten. The earlier half of the guard is a git shim (`gitShimScript`, internal/adapter/gitshim.go): a small POSIX-sh
+`git` the guard writes to `<checkout>/.aimebu/guard/git` — a path the checkout already ignores (`info/exclude` carries `.aimebu/`, and each
+worktree's `.aimebu/.gitignore` ignores everything), so it never shows in `git status` and can never be committed — and puts first on the
+agent's `PATH` (native turns and native `run_command` jobs; `gitShimEnv`). The shim resolves the invocation's working tree (global options
+`-C`, `--git-dir`, `--work-tree` parsed; `GIT_DIR`/`GIT_WORK_TREE` honored, by the real git it execs for the probe) and refuses the
+tree-writing subcommands — `checkout`, `switch`, `restore`, `reset`, `merge`, `rebase`, `revert`, `cherry-pick`, `am`, `clean`, `rm`, `mv`,
+`commit`, `add`, `stage`, `pull`, `apply`, `update-index`, `read-tree`, and every `stash` and `sparse-checkout` form but the read-only
+`list`/`show` — before git runs, when the tree is the project's main checkout and not the agent's own checkout, so the files and the index
+stay exactly what they were. It resolves the subcommand through its aliases (command-line `-c alias.x=...` and the repository's
+`alias.*` config) before classifying, and an alias that starts with `!` runs a shell, so it is refused like the subcommand it hides. An
+index named through `GIT_INDEX_FILE` is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot
+write the main checkout's index through the variable. The shim finds the real git by searching `PATH` with its own directory removed (never
+a baked-in host path: a Docker container has no `/opt/homebrew`) and fails closed with a clear message when it finds none. A worker loses
+only the main checkout: a linked worktree of the project, its own included, and every repository of its own go through, as does every
+read. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own, like the reviewer's hook. A
+Docker `run_command` job gets the shim as a `PATH` prefix the supervisor exports at the start of the job's command line
+(`exportForwardedEnv`, internal/supervisor/commands.go, from `AIMEBU_GUARD_SHIMDIR`), because a launcher's session refuses to forward
+`PATH` itself — so a Docker turn's harness git is not yet shimmed (harness-docker would have to put a guard directory in front of the
+container's `PATH` for the session; the variable is already forwarded for it). A native agent that calls git by absolute path, unsets its
+environment or drops the shim from `PATH` is past it: like the hook, this is a slip guard, not a security boundary.
+
 A reviewer gets a stricter hook and a checkout of its own. The aimebu-server gives an agent whose role is the reviewer role, or extends it
 (`Store.RoleIsReviewer`), a git worktree made for it when it is spawned into a task room (`<project>/.aimebu/worktrees/<room-id>-<name>`, branch
 `aimebu/<room-id>-<name>`, from the room's base ref: the same worktree an agent gets for a session copy), instead of the room's shared worktree, which
