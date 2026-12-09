@@ -629,7 +629,8 @@ means the project's default branch — the remote's default branch when the
 repository has one, else the branch the project folder has checked out. When
 a task room's closure finishes, the dispatcher's sweep runs this same
 removal on the room's worktree, at most once a minute and a few rooms at a
-time; a worktree an agent checkout still uses, a machine that cannot be
+time, in a goroutine of its own (one sweep at a time, so a machine that
+answers slowly never holds the dispatch pass); a worktree an agent checkout still uses, a machine that cannot be
 asked or one too old for `worktree_op`, and anything the removal would keep
 stay for a later pass or for the owner's hand, and the branch itself is
 never touched (`held/*` included).

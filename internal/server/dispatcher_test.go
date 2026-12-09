@@ -430,3 +430,60 @@ func TestQuotaReportsReachSentry(t *testing.T) {
 		t.Fatalf("levels = %v", levels)
 	}
 }
+
+// The close sweep waits on machines, so a pass starts it in a goroutine of its
+// own: a sweep that never answers does not hold Pass, and a pass that finds
+// the last sweep still running starts no second one.
+func TestPassDoesNotWaitForTheCloseSweep(t *testing.T) {
+	f := newFixture(t)
+	d := NewDispatcher(f.srv)
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	original := sweepClosedWorktrees
+	sweepClosedWorktrees = func(*Server, context.Context) {
+		started <- struct{}{}
+		<-release
+	}
+	t.Cleanup(func() { sweepClosedWorktrees = original })
+	released := false
+	releaseOnce := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	t.Cleanup(releaseOnce)
+	d.lastWorktreeSweep = time.Now().Add(-2 * time.Minute)
+	done := make(chan error, 1)
+	go func() { _, err := d.Pass(context.Background()); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Pass waited for the close sweep")
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the close sweep never started")
+	}
+	d.lastWorktreeSweep = time.Now().Add(-2 * time.Minute)
+	if _, err := d.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+		t.Fatal("a second sweep started while the first still ran")
+	case <-time.After(300 * time.Millisecond):
+	}
+	releaseOnce()
+	deadline := time.Now().Add(5 * time.Second)
+	for d.worktreeSweepRunning.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if d.worktreeSweepRunning.Load() {
+		t.Fatal("the sweep never finished")
+	}
+}

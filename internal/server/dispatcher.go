@@ -30,6 +30,7 @@ type Dispatcher struct {
 	lastProviderLimitSweep time.Time
 	lastIdleWorkerSweep    time.Time
 	lastWorktreeSweep      time.Time
+	worktreeSweepRunning   atomic.Bool
 	cleanupMu              sync.Mutex
 	cleanupRunning         bool
 	lastCleanup            time.Time
@@ -152,7 +153,7 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 	// spreads its git work over passes. A restart waits out the first minute too: the worktrees have waited this long already.
 	if time.Since(d.lastWorktreeSweep) >= time.Minute {
 		d.lastWorktreeSweep = time.Now()
-		d.Server.removeMergedClosedRoomWorktrees(ctx)
+		d.startWorktreeSweep(ctx)
 	}
 	d.scheduleCleanup(ctx)
 	// A team-flow change or the agents it left interrupted is the only step
@@ -420,6 +421,33 @@ func (d *Dispatcher) sendMigrationControls(ctx context.Context, cards []store.Ag
 			}
 		}
 	}
+}
+
+// sweepClosedWorktrees is the close sweep a pass starts; tests swap it to hold the sweep open.
+var sweepClosedWorktrees = (*Server).removeMergedClosedRoomWorktrees
+
+// startWorktreeSweep runs the close sweep in a goroutine of its own, one at a time, under the maintenance read lock like the scheduled
+// cleanup: its calls wait on machines (up to 30 seconds each, and git itself on the host machine), and a slow or silent machine must not
+// hold the dispatch pass, which owns the dispatcher's lock, for minutes. A pass that finds the last sweep still running starts none.
+func (d *Dispatcher) startWorktreeSweep(ctx context.Context) {
+	if !d.worktreeSweepRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer telemetry.Recover(ctx)
+		defer d.worktreeSweepRunning.Store(false)
+		if d.Server.maintenance.Load() {
+			return
+		}
+		d.Server.maintenanceMu.RLock()
+		defer d.Server.maintenanceMu.RUnlock()
+		if d.Server.maintenance.Load() {
+			return
+		}
+		sweepCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		sweepClosedWorktrees(d.Server, sweepCtx)
+	}()
 }
 
 // scheduleCleanup runs the daily cleanup when it is due. It never removes worktrees: the close sweep does that, and the cleanup only
