@@ -49,7 +49,10 @@ needs `outcome`: `done` (the task is complete and verified), `partial` (some
 of it is done; the body names the rest) or `failed` (the task could not be
 done; the body says why). If a required command fails and prevents completion,
 the agent hands off with `outcome:"failed"` and explains the cause in
-the body. Every adapter's prompt states this rule right after
+the body. The prompt also states when a handoff is due: `handoff:true` only
+when reporting the end of an assigned task back to whoever assigned it —
+answering a question, giving a status, asking, acknowledging or replying in
+conversation is never a handoff. Every adapter's prompt states this rule right after
 its output contract (`prompt.HandoffOutcome`, not an overridable sentence),
 and the Claude and Codex response schemas carry `outcome` as a nullable enum.
 A supervisor with these prompts reports `supports_handoff_outcome` in `hello`,

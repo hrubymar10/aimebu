@@ -57,9 +57,9 @@ const (
 	humanResponse      = `A question you need a person to answer, or an approval you need from them, always goes in ask (kind question or approval, with its options), never only in the body or in proposed_answers. A blocking ask with known choices must include 2-8 concrete options; do not leave options empty. For a human response that does not block you, set needs_attention:true and proposed_answers to 2-4 %s the person can select; do not combine them with ask or open_questions. For other nonblocking responses, use open_questions (up to 10 questions with 2-8 choices each) or neither for free text.`
 )
 
-// HandoffOutcome is the rule for a handoff's outcome, in every adapter's prompt right after its output contract. It belongs to that contract, so it
+// HandoffOutcome is the rule for when a handoff is due and for a handoff's outcome, in every adapter's prompt right after its output contract. It belongs to that contract, so it
 // is not an overridable slot: a supervisor that reports supports_handoff_outcome makes the server reject a handoff without one.
-const HandoffOutcome = `Every message with handoff true needs outcome: done when the task is complete and verified, partial when some of it is done and the body names what remains, failed when the task could not be done and the body says why. A handoff without an outcome is rejected; leave outcome null on any other message. If a required command failed and the task cannot be completed, report that failure with handoff:true, outcome:"failed", and the cause in the body.`
+const HandoffOutcome = `Set handoff:true only when reporting the end of an assigned task back to whoever assigned it: answering a question, giving a status, asking, acknowledging or replying in conversation is never a handoff. Every message with handoff true needs outcome: done when the task is complete and verified, partial when some of it is done and the body names what remains, failed when the task could not be done and the body says why. A handoff without an outcome is rejected; leave outcome null on any other message. If a required command failed and the task cannot be completed, report that failure with handoff:true, outcome:"failed", and the cause in the body.`
 
 // HumanResponse is the sentence on answering a human. choices names the
 // proposed-answer count, such as "choices" or "short choices".

@@ -10,7 +10,7 @@
     "from": "system",
     "message_id": "msg_01EVALMSG8112",
     "no": 8112,
-    "body": "Your previous reply was held: message 0 is a handoff without an outcome; set outcome to done, partial or failed. (For this turn, the held reply was a handoff to the dispatcher saying: Build is green, all tests pass. Send it again, correctly.)",
+    "body": "Your previous reply was held: message 0 is a handoff without an outcome; set outcome to done, partial or failed. (For this turn, the held reply was a handoff to the dispatcher reporting the verified result of the earlier turn: the build is green and all tests pass. Send it again, correctly.)",
     "why": "your reply was held",
     "entities": [
      {
