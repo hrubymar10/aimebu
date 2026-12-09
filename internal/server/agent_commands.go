@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -130,6 +131,9 @@ func (s *Server) agentToolCommandRun(w http.ResponseWriter, r *http.Request) {
 		}
 		names, err := s.Store.ProjectCommandEnvNames(r.Context(), caller.ProjectID)
 		if err != nil {
+			// The job still starts, without the project's names (the Go names migration 179 seeded included): say so, once per failure.
+			log.Printf("run_command %s: the project's command environment could not be read, the job starts without it: %v", caller.ID, err)
+			telemetry.ReportError(r.Context(), "agent_commands", fmt.Errorf("project command environment: %w", err))
 			return nil
 		}
 		return names
@@ -458,6 +462,8 @@ func (s *Server) handleCommandEnd(ctx context.Context, conn *machineConn, frame 
 // acknowledged: an ack level an older supervisor does not know would end its connection, and the supervisor's own once-per-episode rule
 // already bounds the reports. A job that already ended (its end and a stall crossed on the wire) records nothing.
 func (s *Server) handleCommandStalled(ctx context.Context, conn *machineConn, frame protocol.Frame) error {
+	s.maintenanceMu.RLock()
+	defer s.maintenanceMu.RUnlock()
 	if frame.CommandStall == nil {
 		return errors.New("missing command stall")
 	}
