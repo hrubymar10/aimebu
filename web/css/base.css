@@ -48,12 +48,12 @@ button, input, textarea, select { font: inherit; }
    the only variants. .row-btn is a button that is a row, tab or chip inside a list, nav or message; it is quiet until hovered and
    its place supplies the layout. Any other button falls back to the .btn look, but none should: the audits check it. */
 button:not(.row-btn) { padding: var(--space-3) 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-tertiary); color: var(--text-secondary); font-size: var(--font-md); font-weight: 500; cursor: pointer; transition: background var(--duration), border-color var(--duration), color var(--duration); }
-button:not(.row-btn):not(*):not(:disabled), button:not(.row-btn):focus-visible { color: var(--text-primary); border-color: var(--text-primary); background: var(--bg-tertiary); filter: none; }
+button:not(.row-btn):focus-visible { color: var(--text-primary); border-color: var(--text-primary); background: var(--bg-tertiary); filter: none; }
 @media (hover: hover) {
 button:not(.row-btn):hover:not(:disabled), button:not(.row-btn):focus-visible { color: var(--text-primary); border-color: var(--text-primary); background: var(--bg-tertiary); filter: none; }}
 button:disabled { opacity: .5; cursor: default; }
 .row-btn { padding: var(--space-3) 14px; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--text-secondary); font-size: var(--font-md); font-weight: 500; cursor: pointer; transition: background var(--duration), border-color var(--duration), color var(--duration); }
-.row-btn:not(*):not(:disabled), .row-btn:focus-visible { background: var(--bg-hover); border-color: var(--border-hover); color: var(--text-primary); }
+.row-btn:focus-visible { background: var(--bg-hover); border-color: var(--border-hover); color: var(--text-primary); }
 @media (hover: hover) {
 .row-btn:hover:not(:disabled), .row-btn:focus-visible { background: var(--bg-hover); border-color: var(--border-hover); color: var(--text-primary); }}
 .error { color: var(--red); }

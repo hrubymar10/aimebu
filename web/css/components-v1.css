@@ -1147,7 +1147,6 @@
   transition: opacity var(--transition), color var(--transition), border-color var(--transition), background var(--transition);
 }
 
-.chat-msg-body .md-copy-btn:not(*),
 .chat-msg-body .md-copy-btn:focus-visible,
 .chat-msg-body .md-copy-btn:active {
   border-color: var(--orange);
@@ -1178,7 +1177,6 @@
     opacity: 0;
   }
 
-  .chat-msg-body .md-codeblock:not(*) .md-copy-btn,
   .chat-msg-body .md-codeblock:focus-within .md-copy-btn {
     opacity: 1;
   }
@@ -1339,7 +1337,6 @@
   cursor: pointer;
 }
 
-.reply-pending-clear:not(*),
 .reply-pending-clear:focus-visible {
   border-color: var(--accent);
   color: var(--accent);
@@ -1406,7 +1403,6 @@
   cursor: pointer;
 }
 
-.attachment-remove-btn:not(*),
 .attachment-remove-btn:focus-visible {
   border-color: var(--red);
   color: var(--red);
@@ -1661,7 +1657,6 @@
 
 /* Keyboard focus alone (a real Tab) shows them; a focus that came back to the row from a dialog (the profile's ← returns
    focus to the row's expand button) is a mouse visitor, not a keyboard one, and must not hold them open. */
-.agent-card:not(*) .agent-card-actions,
 .agent-card:has(:focus-visible) .agent-card-actions {
   opacity: 1;
   pointer-events: auto;
@@ -1965,7 +1960,6 @@
   white-space: nowrap;
 }
 
-.reply-reference:not(*),
 .reply-reference:focus-visible {
   border-left-color: var(--accent);
   outline: none;
