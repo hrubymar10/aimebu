@@ -159,11 +159,12 @@ machine's connection state (`hello`'s `quiet_window_override` /
 `quiet_zone_override` and their values) and the Machines page shows it, but
 it does not reach the dispatch path; a machine run with such an override
 gets a context that may disagree with its lock until the override is
-removed. The prompts tell the agent what quiet hours mean
-(a fixed sentence next to the field, not an overridable slot): quiet hours
-are enforced by `scripts/test-lock.sh` and the supervisor, the agent keeps
-working, runs tests through the lock, does not pause work for the time of
-day, and exclusive whole-machine runs wait by themselves.
+removed. The prompts give every agent fixed quiet-hours guidance, even when
+the field is absent: when `context.quiet_hours` is present, it describes the
+active schedule, end time and core limit; the supervisor caps cores for
+`run_command` jobs during that window. Agents keep working, do not pause for
+the time of day, and run long commands through `run_command`. The guidance
+does not assume the agent's project has a test lock.
 The context's `role_body` and `knowledge` blocks are the same from turn to turn,
 and the harness session keeps what an earlier turn delivered in its own
 context, so a wake whose session already holds the current text carries a short

@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+func TestQuietHoursGuidanceHasNoRepositoryPath(t *testing.T) {
+	for _, path := range []string{"scripts/", ".sh"} {
+		if strings.Contains(quietHours, path) {
+			t.Errorf("quiet-hours guidance includes repository path %q", path)
+		}
+	}
+}
+
 func TestBuildOrdersSharedSentencesAroundTheDeltas(t *testing.T) {
 	t.Parallel()
 	got := Build(Deltas{Opening: "OPEN.", Role: "ROLE.", Attachments: "ATT.", Output: "OUT.", Ack: "ACK.", Closing: "CLOSE."})

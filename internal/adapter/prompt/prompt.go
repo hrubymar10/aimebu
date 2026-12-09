@@ -24,9 +24,9 @@ const (
 	// owedWork keeps a turn from ending silently while work is still running. It is not an override slot: a harness job that outlives the
 	// turn is lost work, whatever an owner's wording.
 	owedWork = `Harness background jobs (a background shell command, a Monitor or another watcher) do not wake you when they finish and die with your process when the turn ends: run a long command with the aimebu run_command tool, which wakes you with its exit code. Run any command that may wait in a queue or take longer than a few minutes (tests, builds, gates) through run_command; never wait for it inside a turn. Never end a turn with an empty messages array while you still owe work or a report; a turn that was addressed to you and ends without a message is announced in the room and wakes whoever addressed you. If only a run_command job remains and its completion will wake you, return an empty messages array; do not send a waiting update. If no one addressed you and no response or report is due, return an empty messages array.`
-	// quietHours is the machine's quiet-hours guidance, fixed text next to context.quiet_hours (the machine's current state). Not an
-	// override slot: it must read the same everywhere, because it says what the lock and the supervisor enforce regardless of wording.
-	quietHours = `Quiet hours are enforced by scripts/test-lock.sh and the supervisor. Keep working; run tests through the lock; do not pause work for the time of day; exclusive whole-machine runs wait by themselves.`
+	// quietHours explains the machine's quiet-hours state without assuming the
+	// agent's project has a test lock. It is not an override slot.
+	quietHours = `If context.quiet_hours is present, it describes the active schedule, end time, and core limit. The supervisor caps cores for run_command jobs during that window. Keep working; do not pause for the time of day; run long commands through run_command.`
 	// CompactInstructions is used in each normal prompt and as Codex's
 	// compact_prompt. It must remain self-contained when the harness replaces
 	// its earlier conversation with a summary.
