@@ -43,6 +43,12 @@ var environment = []envVar{
 		"Internal: the agent's own checkout, set by the adapter in an agent's process for the git guard that refuses",
 		"to move HEAD or a branch in a main checkout that is not its own and protects existing held/* branches (a",
 		"rename into held/* is the one gap); a person never sets it (docs/adapter.md)"}},
+	{[]string{"AIMEBU_GUARD_SHIMDIR"}, []string{
+		"Internal: the directory of the git guard's shim (<checkout>/.aimebu/guard), set by the adapter for a Docker agent;",
+		"the supervisor puts it first on the PATH of that agent's run_command jobs; a person never sets it (docs/adapter.md)"}},
+	{[]string{"AIMEBU_GUARD_REVIEWER"}, []string{
+		"Internal: set to 1 by the adapter in a reviewer's process, so the git guard's shim refuses a reviewer every",
+		"working tree of the project's repository but its own; a person never sets it (docs/adapter.md)"}},
 	{[]string{"AIMEBU_COMMIT_GUARD_PATTERNS"}, []string{
 		"Path of the owner's commit-guard pattern file on the server's machine (default: commit-guard-patterns in the config directory):",
 		"one case-insensitive regex per line; an agent's commit message or added lines that match are refused (docs/adapter.md)"}},
