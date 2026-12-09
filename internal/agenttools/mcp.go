@@ -123,13 +123,17 @@ var catalog = []tool{
 		"room_id": map[string]string{"type": "string"}, "agent_id": map[string]string{"type": "string"},
 	}, "required": []string{"room_id", "agent_id"}}},
 	{"handbook_get", "Read bounded handbook lines. Omit arguments for a section index and previews; use section, offset (1-based), limit, or grep to narrow the answer. The lead sees all sections; a leader-dispatcher flow dispatcher sees Current state and Open backlog only.", map[string]any{"type": "object", "properties": map[string]any{
-		"section": map[string]any{"type": "string", "enum": []string{"current_state", "open_backlog", "conventions", "gotchas", "timeline"}},
-		"offset":  map[string]string{"type": "integer"}, "limit": map[string]string{"type": "integer"},
-		"grep": map[string]string{"type": "string"},
+		"section": map[string]any{"type": "string", "description": "Handbook section to read: current_state, open_backlog, conventions, gotchas, or timeline", "enum": []string{"current_state", "open_backlog", "conventions", "gotchas", "timeline"}},
+		"offset":  map[string]string{"type": "integer", "description": "1-based line to start from within the section"},
+		"limit":   map[string]string{"type": "integer", "description": "Maximum number of lines to return"},
+		"grep":    map[string]string{"type": "string", "description": "Case-insensitive substring; returns matching lines with one line of context"},
 	}}},
 	{"handbook_update", "Active lead only. Replace one handbook section with content or append patch, using the current revision. Returns revision, section line counts, and budget status; read the section again to see its content.", map[string]any{"type": "object", "properties": map[string]any{
-		"section": map[string]any{"type": "string", "enum": []string{"current_state", "open_backlog", "conventions", "gotchas", "timeline"}},
-		"content": map[string]string{"type": "string"}, "patch": map[string]string{"type": "string"}, "rev": map[string]string{"type": "integer"},
+		"section":  map[string]any{"type": "string", "description": "Handbook section to edit: current_state, open_backlog, conventions, gotchas, or timeline", "enum": []string{"current_state", "open_backlog", "conventions", "gotchas", "timeline"}},
+		"content":  map[string]string{"type": "string", "description": "Full replacement text for the section; use patch to add lines instead"},
+		"patch":    map[string]string{"type": "string", "description": "raw text added to the section as is; not a diff"},
+		"position": map[string]any{"type": "string", "description": "Where a patch goes in the section: end appends it after the last line (the default), top puts it first", "enum": []string{"end", "top"}},
+		"rev":      map[string]string{"type": "integer", "description": "Revision the edit is based on; a stale one answers 409 stale_rev"},
 	}, "required": []string{"section", "rev"}}},
 	{"memory_add", "Add a curated project fact, the profile of a member of your project, or a shared agent note when project memory is enabled, or a note to a joined task room. An agent-written profile or shared note waits for the owner's approval before other agents see it.", map[string]any{"type": "object", "properties": map[string]any{
 		"scope":             map[string]any{"type": "string", "enum": []string{"project", "task", "user_profile", "agent_shared_notes"}},
@@ -555,6 +559,13 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		}
 		method, path = http.MethodPut, "/api/agent/handbook"
 		body = map[string]any{"section": section, "rev": rev}
+		if raw, ok := args["position"]; ok {
+			var position string
+			if json.Unmarshal(raw, &position) != nil || (position != "end" && position != "top") {
+				return toolResult("position must be end or top", true)
+			}
+			body.(map[string]any)["position"] = position
+		}
 		if hasContent {
 			var content string
 			if json.Unmarshal(args["content"], &content) != nil {

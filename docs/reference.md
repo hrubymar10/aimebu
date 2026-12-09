@@ -113,7 +113,11 @@ Conventions, Gotchas, and Timeline. A lead maintains it through the agent
 leader-dispatcher flow can read the first two sections. People can read the
 handbook and its revision history in the project API; they cannot edit it.
 A new lead session receives the prior handbook with an instruction to verify
-it against current evidence. Updates over about 1000 lines succeed with a
+it against current evidence. A `handbook_update` patch is raw text added to
+the section as is, not a diff: it appends by default, and `position:"top"`
+puts it first in the section (how a Timeline entry stays newest-first), while
+a patch that looks like a unified diff is refused with the fix in the message.
+Updates over about 1000 lines succeed with a
 prompt to compress older Timeline entries. Plain prune keeps handbook history;
 `prune -a` and project deletion remove it. Repository docs remain canonical.
 

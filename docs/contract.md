@@ -80,7 +80,15 @@ section names, and line numbers. Every response includes `total_lines`,
 `has_more`, and `next_offset`; the response is capped at 16 KiB on a line
 boundary and supplies continuation instructions. A dispatcher sees only
 Current state and Open backlog. `handbook_update` returns only `rev`,
-per-section `line_count`, and `over_budget`. `handbook_update` rejects content
+per-section `line_count`, and `over_budget`. `handbook_update` takes exactly
+one of `content` (replace the section) or `patch` (raw text added to the
+section as is; not a diff); with a `patch`, optional `position` is `end` (the
+default; the patch is appended after the section's last line, starting on a
+new line when the section does not end with one) or `top` (the patch text is
+put first in the section, on its own line(s)). A `patch` whose first line
+matches `@@ -N[,M] +N[,M] @@` is refused with 400 `invalid_request` telling
+the caller to send the plain lines as the patch and use `position:"top"` to
+prepend. `handbook_update` rejects content
 with a line longer than 8 KiB (400 `invalid_request`, naming the line and section);
 a stored line that still exceeds the read cap is skipped with a notice and the next offset.
 A lead turn gets one warning line when Current state is over 48 hours old or

@@ -629,3 +629,46 @@ func TestMCPResolveRecoveryDescriptionListsTheChoicesOfEachKind(t *testing.T) {
 	}
 	t.Fatal("resolve_recovery is not listed")
 }
+
+func TestHandbookUpdateForwardsPatchPosition(t *testing.T) {
+	var body []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/api/agent/handbook" {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"rev":1,"line_count":{},"over_budget":false}`))
+	}))
+	defer server.Close()
+	(Server{URL: server.URL, Key: "aak_test"}).call(t.Context(), "handbook_update", json.RawMessage(`{"section":"timeline","patch":"entry","position":"top","rev":0}`))
+	var sent struct {
+		Section  string  `json:"section"`
+		Patch    string  `json:"patch"`
+		Position *string `json:"position"`
+		Rev      int64   `json:"rev"`
+	}
+	if err := json.Unmarshal(body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Section != "timeline" || sent.Patch != "entry" || sent.Position == nil || *sent.Position != "top" || sent.Rev != 0 {
+		t.Fatalf("forwarded %+v", sent)
+	}
+	(Server{URL: server.URL, Key: "aak_test"}).call(t.Context(), "handbook_update", json.RawMessage(`{"section":"timeline","patch":"entry","rev":0}`))
+	var omitted struct {
+		Position *string `json:"position"`
+	}
+	if err := json.Unmarshal(body, &omitted); err != nil {
+		t.Fatal(err)
+	}
+	if omitted.Position != nil {
+		t.Fatalf("omitted position forwarded %q", *omitted.Position)
+	}
+	bad := (Server{URL: "http://127.0.0.1:1", Key: "aak_test"}).call(t.Context(), "handbook_update", json.RawMessage(`{"section":"timeline","patch":"entry","position":"middle","rev":0}`))
+	encoded, err := json.Marshal(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(encoded, []byte(`"isError":true`)) || !bytes.Contains(encoded, []byte("position must be end or top")) {
+		t.Fatalf("bad position: %s", encoded)
+	}
+}

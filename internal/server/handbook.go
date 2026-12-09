@@ -11,6 +11,7 @@ import (
 
 func handbookError(w http.ResponseWriter, err error) {
 	var longLine *store.HandbookLineTooLongError
+	var patchDiff store.HandbookPatchDiffError
 	switch {
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, 403, "forbidden", "handbook access denied")
@@ -18,6 +19,10 @@ func handbookError(w http.ResponseWriter, err error) {
 		apiError(w, 404, "not_found", "handbook or project not found")
 	case errors.Is(err, store.ErrHandbookSection), errors.Is(err, store.ErrHandbookEdit):
 		apiError(w, 400, "invalid_request", "provide a valid section, one of content or patch, and a nonnegative rev")
+	case errors.Is(err, store.ErrHandbookPatchPosition):
+		apiError(w, 400, "invalid_request", "position must be end or top")
+	case errors.As(err, &patchDiff):
+		apiError(w, 400, "invalid_request", err.Error())
 	case errors.As(err, &longLine):
 		apiError(w, 400, "invalid_request", longLine.Error())
 	case errors.Is(err, store.ErrProjectArchived):
@@ -94,10 +99,11 @@ func (s *Server) projectHandbookSnapshot(w http.ResponseWriter, r *http.Request)
 
 // agentHandbookUpdateRequest is the body of PUT /api/agent/handbook, the handbook_update tool.
 type agentHandbookUpdateRequest struct {
-	Section string  `json:"section"`
-	Content *string `json:"content"`
-	Patch   *string `json:"patch"`
-	Rev     *int64  `json:"rev"`
+	Section  string  `json:"section"`
+	Content  *string `json:"content"`
+	Patch    *string `json:"patch"`
+	Position *string `json:"position"`
+	Rev      *int64  `json:"rev"`
 }
 
 func (s *Server) agentHandbook(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +139,11 @@ func (s *Server) agentHandbook(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "invalid_request", "rev is required")
 		return
 	}
-	doc, err := s.Store.UpdateHandbook(r.Context(), caller.ProjectID, caller.ID, req.Section, req.Content, req.Patch, *req.Rev)
+	if req.Position != nil && *req.Position != "end" && *req.Position != "top" {
+		apiError(w, 400, "invalid_request", "position must be end or top")
+		return
+	}
+	doc, err := s.Store.UpdateHandbook(r.Context(), caller.ProjectID, caller.ID, req.Section, req.Content, req.Patch, req.Position, *req.Rev)
 	if errors.Is(err, store.ErrHandbookRevision) {
 		current, getErr := s.Store.GetHandbook(r.Context(), caller.ProjectID)
 		if getErr != nil {

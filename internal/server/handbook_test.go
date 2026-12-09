@@ -144,7 +144,7 @@ func TestHandbookReadModesAndCap(t *testing.T) {
 		t.Fatalf("grep: %+v", match)
 	}
 	large := strings.Repeat("line of substantial handbook content\n", 61000)
-	if _, err := f.db.UpdateHandbook(context.Background(), f.project.ID, lead.ID, "timeline", &large, nil, 1); err != nil {
+	if _, err := f.db.UpdateHandbook(context.Background(), f.project.ID, lead.ID, "timeline", &large, nil, nil, 1); err != nil {
 		t.Fatal(err)
 	}
 	capped := get("?section=timeline&limit=61000")
@@ -294,7 +294,7 @@ func TestHandbookCapContinuationKeepsFilters(t *testing.T) {
 	f.seed()
 	lead, key := f.createToolAgentNamed(t, "role_leader_default", "leader")
 	large := strings.Repeat("needle "+strings.Repeat("x", 400)+"\n", 100)
-	if _, err := f.db.UpdateHandbook(context.Background(), f.project.ID, lead.ID, "current_state", &large, nil, 0); err != nil {
+	if _, err := f.db.UpdateHandbook(context.Background(), f.project.ID, lead.ID, "current_state", &large, nil, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	for _, query := range []string{"?grep=needle&limit=100", "?limit=100"} {
@@ -356,5 +356,68 @@ func TestHandbookDispatcherReadScope(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != 403 {
 		t.Fatalf("dispatcher write: %d", response.StatusCode)
+	}
+}
+
+func TestHandbookPatchPositionAndDiffRefusal(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, key := f.createToolAgentNamed(t, "role_leader_default", "leader")
+	put := func(body map[string]any) (int, struct {
+		Error, Message string
+	}) {
+		t.Helper()
+		resp := handbookToolPut(t, f, key, body)
+		defer resp.Body.Close()
+		var out struct {
+			Error, Message string
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, out
+	}
+	content := func() string {
+		t.Helper()
+		doc, err := f.db.GetHandbook(t.Context(), f.project.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc.Sections["timeline"]
+	}
+	if status, _ := put(map[string]any{"section": "timeline", "patch": "older", "rev": 0}); status != 200 {
+		t.Fatalf("seed status=%d", status)
+	}
+	if status, _ := put(map[string]any{"section": "timeline", "patch": "newer", "rev": 1}); status != 200 {
+		t.Fatalf("end default status=%d", status)
+	}
+	if got := content(); got != "older\nnewer" {
+		t.Fatalf("default placement: %q", got)
+	}
+	if status, _ := put(map[string]any{"section": "timeline", "patch": "first", "position": "top", "rev": 2}); status != 200 {
+		t.Fatalf("top status=%d", status)
+	}
+	if got := content(); got != "first\nolder\nnewer" {
+		t.Fatalf("top placement: %q", got)
+	}
+	if status, _ := put(map[string]any{"section": "timeline", "patch": "newest\n", "position": "top", "rev": 3}); status != 200 {
+		t.Fatalf("top with trailing newline status=%d", status)
+	}
+	if got := content(); got != "newest\nfirst\nolder\nnewer" {
+		t.Fatalf("top placement with trailing newline: %q", got)
+	}
+	for _, patch := range []string{"@@ -1,0 +1,1 @@\n+entry", "@@ -1 +1 @@\n-entry"} {
+		status, out := put(map[string]any{"section": "timeline", "patch": patch, "position": "top", "rev": 4})
+		if status != 400 || out.Error != "invalid_request" ||
+			!strings.Contains(out.Message, "send the plain lines") || !strings.Contains(out.Message, `position:"top"`) {
+			t.Fatalf("diff refusal status=%d body=%+v", status, out)
+		}
+	}
+	if status, _ := put(map[string]any{"section": "timeline", "patch": "x", "position": "middle", "rev": 4}); status != 400 {
+		t.Fatalf("bad position status=%d", status)
+	}
+	if got := content(); !strings.HasPrefix(got, "newest\n") {
+		t.Fatalf("refused patches changed the section: %q", got)
 	}
 }

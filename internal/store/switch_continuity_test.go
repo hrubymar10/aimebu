@@ -49,7 +49,7 @@ func TestSwitchContinuityHandoffAndBootstrap(t *testing.T) {
 			ctx := context.Background()
 			if isLead {
 				state := "Prior handbook state"
-				if _, err := s.UpdateHandbook(ctx, project.ID, agent.ID, "current_state", &state, nil, 0); err != nil {
+				if _, err := s.UpdateHandbook(ctx, project.ID, agent.ID, "current_state", &state, nil, nil, 0); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -15,6 +15,19 @@ import (
 var ErrHandbookSection = errors.New("invalid_handbook_section")
 var ErrHandbookEdit = errors.New("invalid_handbook_edit")
 var ErrHandbookRevision = errors.New("handbook_revision_changed")
+var ErrHandbookPatchPosition = errors.New("invalid_handbook_patch_position")
+
+// HandbookPatchDiffError refuses a patch whose first line opens a unified diff
+// hunk: leads keep sending `@@ -a,b +c,d @@` hunks, and the store would append
+// the hunk text as handbook prose.
+type HandbookPatchDiffError struct{}
+
+func (HandbookPatchDiffError) Error() string {
+	return `patch looks like a unified diff; handbook_update patch is raw text added to the section as is, not a diff — send the plain lines as patch and use position:"top" to prepend`
+}
+
+// handbookUnifiedDiffStart matches the first line of a unified diff hunk, the shape leads send when they mean to prepend or replace.
+var handbookUnifiedDiffStart = regexp.MustCompile(`^@@ -\d+(,\d+)? \+\d+(,\d+)? @@`)
 
 const handbookLineLimit = 8 << 10
 
@@ -225,7 +238,7 @@ func (s *Store) HandbookAgentAccess(ctx context.Context, projectID, agentID stri
 	return "", ErrForbidden
 }
 
-func (s *Store) UpdateHandbook(ctx context.Context, projectID, agentID, section string, content, patch *string, rev int64) (Handbook, error) {
+func (s *Store) UpdateHandbook(ctx context.Context, projectID, agentID, section string, content, patch, position *string, rev int64) (Handbook, error) {
 	if !handbookSectionOK(section) {
 		return Handbook{}, ErrHandbookSection
 	}
@@ -234,6 +247,12 @@ func (s *Store) UpdateHandbook(ctx context.Context, projectID, agentID, section 
 	}
 	if rev < 0 {
 		return Handbook{}, ErrHandbookEdit
+	}
+	if position != nil && *position != "end" && *position != "top" {
+		return Handbook{}, ErrHandbookPatchPosition
+	}
+	if patch != nil && handbookUnifiedDiffStart.MatchString(*patch) {
+		return Handbook{}, HandbookPatchDiffError{}
 	}
 	var out Handbook
 	err := s.Tx(ctx, func(tx *Tx) error {
@@ -269,15 +288,26 @@ func (s *Store) UpdateHandbook(ctx context.Context, projectID, agentID, section 
 			sections[section] = *content
 		} else {
 			operation = "append"
-			// A patch starts on a new line: a section that does not end with a
-			// newline would otherwise glue the patch's first line onto its last
-			// line. A patch that carries its own leading newline (the usual form)
-			// keeps it, and an empty section takes the patch as it is.
-			appended := *patch
-			if appended != "" && old != "" && !strings.HasSuffix(old, "\n") && !strings.HasPrefix(appended, "\n") {
-				appended = "\n" + appended
+			if position != nil && *position == "top" {
+				// The same newline rule as an end append, mirrored: a patch that
+				// does not end with a newline is separated from the old text by
+				// one newline, so the patch stays on its own line(s).
+				prepended := *patch
+				if prepended != "" && old != "" && !strings.HasSuffix(prepended, "\n") && !strings.HasPrefix(old, "\n") {
+					prepended += "\n"
+				}
+				sections[section] = prepended + old
+			} else {
+				// A patch starts on a new line: a section that does not end with a
+				// newline would otherwise glue the patch's first line onto its last
+				// line. A patch that carries its own leading newline (the usual form)
+				// keeps it, and an empty section takes the patch as it is.
+				appended := *patch
+				if appended != "" && old != "" && !strings.HasSuffix(old, "\n") && !strings.HasPrefix(appended, "\n") {
+					appended = "\n" + appended
+				}
+				sections[section] = old + appended
 			}
-			sections[section] = old + appended
 		}
 		for i, line := range strings.Split(sections[section], "\n") {
 			if len(line) > handbookLineLimit {

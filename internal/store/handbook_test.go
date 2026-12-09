@@ -21,18 +21,18 @@ func TestHandbookRevisionHistoryAndAccess(t *testing.T) {
 		t.Fatalf("empty: %+v %v", empty, err)
 	}
 	state := "Working on handbook"
-	first, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", &state, nil, 0)
+	first, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", &state, nil, nil, 0)
 	if err != nil || first.Rev != 1 || first.UpdatedBy != lead.ID {
 		t.Fatalf("first: %+v %v", first, err)
 	}
-	if _, err := s.UpdateHandbook(ctx, project.ID, worker.ID, "timeline", &state, nil, 1); !errors.Is(err, ErrForbidden) {
+	if _, err := s.UpdateHandbook(ctx, project.ID, worker.ID, "timeline", &state, nil, nil, 1); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("worker update: %v", err)
 	}
-	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "open_backlog", &state, nil, 0); !errors.Is(err, ErrHandbookRevision) {
+	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "open_backlog", &state, nil, nil, 0); !errors.Is(err, ErrHandbookRevision) {
 		t.Fatalf("stale: %v", err)
 	}
 	patch := "\nNext step"
-	second, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", nil, &patch, 1)
+	second, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", nil, &patch, nil, 1)
 	if err != nil || second.Sections["current_state"] != state+patch {
 		t.Fatalf("append: %+v %v", second, err)
 	}
@@ -80,7 +80,7 @@ func TestLeadFirstDeliveryIncludesHandbook(t *testing.T) {
 	s, project, room, _, lead := wakeFixture(t)
 	ctx := context.Background()
 	state := "Prior leader's state"
-	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", &state, nil, 0); err != nil {
+	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", &state, nil, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`UPDATE agent SET observed='idle' WHERE id=?`, lead.ID); err != nil {
@@ -152,11 +152,11 @@ func TestHandbookPatchStartsOnANewLine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, project, _, _, lead := wakeFixture(t)
 			ctx := context.Background()
-			first, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "gotchas", &tc.old, nil, 0)
+			first, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "gotchas", &tc.old, nil, nil, 0)
 			if err != nil {
 				t.Fatalf("replace: %v", err)
 			}
-			second, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "gotchas", nil, &tc.patch, first.Rev)
+			second, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "gotchas", nil, &tc.patch, nil, first.Rev)
 			if err != nil || second.Sections["gotchas"] != tc.want {
 				t.Fatalf("append: section=%q want=%q err=%v", second.Sections["gotchas"], tc.want, err)
 			}
@@ -172,7 +172,7 @@ func TestHandbookSoftLineBudget(t *testing.T) {
 	t.Parallel()
 	s, project, _, _, lead := wakeFixture(t)
 	timeline := strings.Repeat("older entry\n", 1002)
-	doc, err := s.UpdateHandbook(context.Background(), project.ID, lead.ID, "timeline", &timeline, nil, 0)
+	doc, err := s.UpdateHandbook(context.Background(), project.ID, lead.ID, "timeline", &timeline, nil, nil, 0)
 	if err != nil || !doc.OverBudget || doc.LineCount <= 1000 || !strings.Contains(doc.Nudge, "compress") {
 		t.Fatalf("soft budget: %+v %v", doc, err)
 	}
@@ -215,11 +215,11 @@ func TestLeadTurnGetsOneHandbookWarning(t *testing.T) {
 	s, project, room, _, lead := wakeFixture(t)
 	ctx := context.Background()
 	state := "Updated 2020-01-01\nNeeds review"
-	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", &state, nil, 0); err != nil {
+	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "current_state", &state, nil, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	backlog := strings.Repeat("open\n", 61)
-	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "open_backlog", &backlog, nil, 1); err != nil {
+	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "open_backlog", &backlog, nil, nil, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`UPDATE agent SET observed='idle' WHERE id=?`, lead.ID); err != nil {
@@ -299,5 +299,56 @@ func TestFreshLeaderGetsCloseoutRule(t *testing.T) {
 	bodies := resolvedRoleBodies(t, s)
 	if bodies["leader"] != reachLeadRoleBody || !strings.Contains(bodies["leader"], "At close-out and after each release") {
 		t.Fatalf("fresh leader body lacks close-out rule")
+	}
+}
+
+func TestHandbookPatchPosition(t *testing.T) {
+	t.Parallel()
+	s, project, _, _, lead := wakeFixture(t)
+	ctx := context.Background()
+	positionEnd, positionTop := "end", "top"
+	state := "older"
+	first, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "timeline", &state, nil, nil, 0)
+	if err != nil || first.Rev != 1 {
+		t.Fatalf("seed: %+v %v", first, err)
+	}
+	patch := "newer"
+	second, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "timeline", nil, &patch, nil, 1)
+	if err != nil || second.Sections["timeline"] != "older\nnewer" {
+		t.Fatalf("omitted position must append: %+v %v", second, err)
+	}
+	end := "newest"
+	third, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "timeline", nil, &end, &positionEnd, 2)
+	if err != nil || third.Sections["timeline"] != "older\nnewer\nnewest" {
+		t.Fatalf("position end: %+v %v", third, err)
+	}
+	top := "first"
+	fourth, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "timeline", nil, &top, &positionTop, 3)
+	if err != nil || fourth.Sections["timeline"] != "first\nolder\nnewer\nnewest" {
+		t.Fatalf("position top: %+v %v", fourth, err)
+	}
+	topTrailing := "newest of all\n"
+	fifth, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "timeline", nil, &topTrailing, &positionTop, 4)
+	if err != nil || fifth.Sections["timeline"] != "newest of all\nfirst\nolder\nnewer\nnewest" {
+		t.Fatalf("position top with trailing newline: %+v %v", fifth, err)
+	}
+	snapshot, err := s.HandbookSnapshot(ctx, project.ID, 4)
+	if err != nil || snapshot.Sections["timeline"] != "first\nolder\nnewer\nnewest" {
+		t.Fatalf("snapshot kept the pre-patch section: %+v %v", snapshot, err)
+	}
+	diff := "@@ -1,0 +1,1 @@\n+entry"
+	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "timeline", nil, &diff, &positionTop, 5); !errors.As(err, new(HandbookPatchDiffError)) {
+		t.Fatalf("diff patch: %v", err)
+	}
+	if doc, err := s.GetHandbook(ctx, project.ID); err != nil || doc.Sections["timeline"] != "newest of all\nfirst\nolder\nnewer\nnewest" || doc.Rev != 5 {
+		t.Fatalf("refused diff changed the section or rev: %+v %v", doc, err)
+	}
+	middle := "middle"
+	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "timeline", nil, &middle, &middle, 5); !errors.Is(err, ErrHandbookPatchPosition) {
+		t.Fatalf("bad position: %v", err)
+	}
+	hunk := "@@ -1 +1 @@"
+	if _, err := s.UpdateHandbook(ctx, project.ID, lead.ID, "timeline", &hunk, nil, nil, 5); err != nil {
+		t.Fatalf("content replacement may hold diff text: %v", err)
 	}
 }

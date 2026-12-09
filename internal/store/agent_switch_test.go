@@ -149,7 +149,7 @@ func TestAgentSwitchWaitsForTurnAndHandsOffRoomLocalContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := "Decision retained across switch"
-	if _, err := s.UpdateHandbook(ctx, project.ID, agent.ID, "current_state", &state, nil, 0); err != nil {
+	if _, err := s.UpdateHandbook(ctx, project.ID, agent.ID, "current_state", &state, nil, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	delivery, ready, err := s.PrepareDispatch(ctx, agent.ID, "")
