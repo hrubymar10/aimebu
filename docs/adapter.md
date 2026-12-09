@@ -1402,10 +1402,10 @@ and a Docker launcher forwards them by name.
 
 The hook fires after git has already rewritten the working files and the index of a `git checkout <commit>`: it vetoes the HEAD move, but
 the tree stays overwritten. The earlier half of the guard is a git shim (`gitShimScript`, internal/adapter/gitshim.go): a small POSIX-sh
-`git` the guard writes to `<checkout>/.aimebu/guard/git` — a path the checkout already ignores (`info/exclude` carries `.aimebu/`, and each
+`git` (it starts with `#!/bin/sh`, so a caller that runs it without a shell, as Go's exec, Node and `go build` do, gets it run) the guard writes to `<checkout>/.aimebu/guard/git` — a path the checkout already ignores (`info/exclude` carries `.aimebu/`, and each
 worktree's `.aimebu/.gitignore` ignores everything), so it never shows in `git status` and can never be committed — and puts first on the
 agent's `PATH` (native turns and native `run_command` jobs; `gitShimEnv`). The shim resolves the invocation's working tree (global options
-`-C`, `--git-dir`, `--work-tree` parsed; `GIT_DIR`/`GIT_WORK_TREE` honored, by the real git it execs for the probe) and refuses the
+`-C`, `--git-dir`, `--work-tree` parsed, and every global option but `-C`, which the shim's own `cd` applies, passed on to the git it execs; `GIT_DIR`/`GIT_WORK_TREE` honored, by the real git it execs for the probe) and refuses the
 tree-writing subcommands — `checkout`, `switch`, `restore`, `reset`, `merge`, `rebase`, `revert`, `cherry-pick`, `am`, `clean`, `rm`, `mv`,
 `commit`, `add`, `stage`, `pull`, `apply`, `update-index`, `read-tree`, and every `stash` and `sparse-checkout` form but the read-only
 `list`/`show` — before git runs, when the tree is the project's main checkout and not the agent's own checkout, so the files and the index

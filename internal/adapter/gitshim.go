@@ -17,15 +17,16 @@ import (
 // The shim lives at <checkout>/.aimebu/guard/git, a path aimebu already keeps out of git (the store ignores .aimebu/ in .git/info/exclude,
 // and every worktree's .aimebu/.gitignore ignores everything), so writing it leaves `git status` clean and it can never be committed. It
 // finds the real git by searching PATH with its own directory removed — never a baked-in host path, because a Docker container has no
-// /opt/homebrew — and fails closed with a clear message when it finds none. Global options are parsed before the subcommand (`-C`,
-// `-c name=value`, `--git-dir`, `--work-tree`), the resolved working tree is compared by file identity (`test -ef`), like the hook's, and
+// /opt/homebrew — and fails closed with a clear message when it finds none. The script starts with `#!/bin/sh`, so a caller that runs it without a shell (Go's exec, Node's execFileSync, `go build`) gets it run, not ENOEXEC. Global options are parsed before the subcommand (`-C`,
+// `-c name=value`, `--git-dir`, `--work-tree`, any other `-*`: all but `-C`, which the shim's own `cd` applies one by one, are put back in front of the arguments of the git it execs), the resolved working tree is compared by file identity (`test -ef`), like the hook's, and
 // the subcommand is resolved through its aliases, from the command line and from the repository config, before it is classified; an alias
 // that starts with `!` runs a shell, so it is refused like the subcommand it hides. A worker loses only the main checkout: a linked
 // worktree of the project, its own included, and every repository of its own go through, as does every read. A reviewer, marked by
 // AIMEBU_GUARD_REVIEWER, loses every working tree of the project's repository but its own, like the reviewer's hook. An index named
 // through GIT_INDEX_FILE is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot write the
 // main checkout's index through the variable.
-const gitShimScript = `aimebu_git_shim() {
+const gitShimScript = `#!/bin/sh
+aimebu_git_shim() {
 sq() { sqv=$(printf '%s' "$1" | sed -e "s/'/'\\\\''/g"); printf "'%s'" "$sqv"; }
 self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || self_dir=
 real=
@@ -43,27 +44,24 @@ if [ -z "$real" ] || [ "$real" -ef "$0" ]; then
 fi
 pre=
 cargs=
-cdto=
 while [ $# -gt 0 ]; do
   case "$1" in
     --) pre="$pre --"; shift; break;;
-    -C) pre="$pre -C $(sq "$2")"; cdto=$2; shift 2;;
+    -C) cd -- "$2" 2>/dev/null || { echo "aimebu: refused: git -C $2 cannot be entered." >&2; exit 1; }; shift 2;;
     -c) pre="$pre -c $(sq "$2")"; cargs="$cargs -c $2"; shift 2;;
     --git-dir|--work-tree|--namespace|--super-prefix) pre="$pre $1 $(sq "$2")"; shift 2;;
     -*) pre="$pre $(sq "$1")"; shift;;
     *) break;;
   esac
 done
-if [ -n "$cdto" ]; then
-  cd -- "$cdto" 2>/dev/null || { echo "aimebu: refused: git -C $cdto cannot be entered." >&2; exit 1; }
-fi
+run() { eval "exec \"\$real\" $pre \"\$@\""; }
 envu="env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE"
-here=$("$real" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || exec "$real" "$@"
-own=$($envu "$real" -C "$AIMEBU_GUARD_CHECKOUT" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || exec "$real" "$@"
-owncd=$($envu "$real" -C "$AIMEBU_GUARD_CHECKOUT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exec "$real" "$@"
-cd=$("$real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exec "$real" "$@"
-[ "$cd" -ef "$owncd" ] || exec "$real" "$@"
-gd=$("$real" rev-parse --path-format=absolute --git-dir 2>/dev/null) || exec "$real" "$@"
+here=$("$real" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || run "$@"
+own=$($envu "$real" -C "$AIMEBU_GUARD_CHECKOUT" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || run "$@"
+owncd=$($envu "$real" -C "$AIMEBU_GUARD_CHECKOUT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || run "$@"
+cd=$("$real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || run "$@"
+[ "$cd" -ef "$owncd" ] || run "$@"
+gd=$("$real" rev-parse --path-format=absolute --git-dir 2>/dev/null) || run "$@"
 if [ -n "$GIT_INDEX_FILE" ]; then
   case "$GIT_INDEX_FILE" in
     /*) idx=$GIT_INDEX_FILE;;
@@ -74,13 +72,13 @@ fi
 if [ -n "$AIMEBU_GUARD_REVIEWER" ]; then
   refused() { echo "aimebu: refused: git $1 would change the working files or index of $here, which is not your checkout, and a reviewer never changes another checkout's files or index. Your own checkout is $own." >&2; exit 128; }
 else
-  [ "$here" -ef "$own" ] && exec "$real" "$@"
-  [ "$gd" -ef "$cd" ] || exec "$real" "$@"
+  [ "$here" -ef "$own" ] && run "$@"
+  [ "$gd" -ef "$cd" ] || run "$@"
   refused() { echo "aimebu: refused: $here is a main checkout that is not yours, and an agent never changes its working files or index with git $1. Work in your task worktree: $own" >&2; exit 128; }
 fi
-[ "$here" -ef "$own" ] && exec "$real" "$@"
+[ "$here" -ef "$own" ] && run "$@"
 cmd=$1
-[ -n "$cmd" ] || exec "$real" "$@"
+[ -n "$cmd" ] || run "$@"
 depth=0
 while [ "$depth" -lt 5 ]; do
   alias=$("$real" $cargs config --get "alias.$cmd" 2>/dev/null) || break
@@ -95,15 +93,15 @@ case "$cmd" in
   checkout|switch|restore|reset|merge|rebase|revert|cherry-pick|am|clean|rm|mv|commit|add|stage|pull|apply|update-index|read-tree) refused "$cmd";;
   stash)
     case "$2" in
-      list|show) exec "$real" "$@";;
+      list|show) run "$@";;
       *) refused "stash ${2:-push}";;
     esac;;
   sparse-checkout)
     case "$2" in
-      list) exec "$real" "$@";;
+      list) run "$@";;
       *) refused "sparse-checkout ${2:-set}";;
     esac;;
-  *) exec "$real" "$@";;
+  *) run "$@";;
 esac
 }
 aimebu_git_shim "$@"

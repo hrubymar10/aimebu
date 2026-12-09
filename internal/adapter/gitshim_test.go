@@ -398,3 +398,45 @@ func TestGitShimKeepsTheLeadFFPath(t *testing.T) {
 		t.Fatalf("the lead's fast-forward in the main checkout was refused: %s", out)
 	}
 }
+
+// shimDirect runs the shim file itself, with no shell in between, the way
+// Go's exec, Node's execFileSync and `go build` start git: a script without a
+// shebang fails there with ENOEXEC.
+func shimDirect(t *testing.T, dir string, env []string, args ...string) (string, error) {
+	t.Helper()
+	shim := ""
+	for _, item := range env {
+		if v, ok := strings.CutPrefix(item, "PATH="); ok {
+			shim = filepath.Join(strings.Split(v, string(os.PathListSeparator))[0], "git")
+		}
+	}
+	cmd := exec.Command(shim, args...)
+	cmd.Dir = dir
+	cmd.Env = append(env, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// The shim runs without a shell around it, and the global options it parsed
+// reach the git it execs: `--version`, `-c name=value`, `--git-dir` with
+// `--work-tree`, and a chain of `-C` all behave as they do with no shim.
+func TestGitShimRunsDirectlyAndKeepsGlobalOptions(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	if out, err := shimDirect(t, worktree, env, "--version"); err != nil || !strings.HasPrefix(out, "git version") {
+		t.Fatalf("git --version through the shim: %v: %s", err, out)
+	}
+	if out, err := shimDirect(t, worktree, env, "-c", "user.name=Zed", "-c", "user.email=z@z", "commit", "-q", "--allow-empty", "-m", "opts", "--author=Zed <z@z>"); err != nil {
+		t.Fatalf("git -c ... commit in the agent's own worktree through the shim: %v: %s", err, out)
+	}
+	if out, err := shimDirect(t, worktree, env, "-c", "core.abbrev=12", "log", "-1", "--format=%an %h"); err != nil || !strings.HasPrefix(out, "Zed ") || len(strings.TrimSpace(out)) != len("Zed ")+12 {
+		t.Fatalf("-c core.abbrev did not reach git: %v: %q", err, out)
+	}
+	gitDir := filepath.Join(main, ".git")
+	if out, err := shimDirect(t, os.TempDir(), env, "--git-dir", gitDir, "--work-tree", main, "rev-parse", "--is-inside-work-tree"); err != nil && !strings.Contains(out, "aimebu: refused") {
+		t.Fatalf("--git-dir/--work-tree through the shim: %v: %s", err, out)
+	}
+	if out, err := shimDirect(t, main, env, "-C", ".aimebu", "-C", "wt", "rev-parse", "--show-toplevel"); err != nil || strings.TrimSpace(out) != worktree {
+		t.Fatalf("a chain of -C through the shim: %v: %q (want %s)", err, out, worktree)
+	}
+}
