@@ -277,7 +277,7 @@ func TestNativeMCPAndDockerIsolation(t *testing.T) {
 				if !strings.Contains(string(args), "--session-dir\n"+filepath.Join(checkout, ".aimebu", "pi-sessions")) || string(envDir) != filepath.Join(checkout, ".aimebu", "pi", hex.EncodeToString(sum[:])) {
 					t.Fatalf("docker Pi config directory=%q args=%q", envDir, args)
 				}
-				if string(forward) != "PI_CODING_AGENT_DIR,AIMEBU_AGENT_KEY,GIT_CONFIG_COUNT,AIMEBU_GUARD_CHECKOUT,AIMEBU_COMMIT_GUARD_URL,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0,GIT_CONFIG_KEY_1,GIT_CONFIG_VALUE_1,GIT_CONFIG_KEY_2,GIT_CONFIG_VALUE_2,GIT_CONFIG_KEY_3,GIT_CONFIG_VALUE_3,GIT_CONFIG_KEY_4,GIT_CONFIG_VALUE_4,GIT_CONFIG_KEY_5,GIT_CONFIG_VALUE_5" {
+				if string(forward) != "PI_CODING_AGENT_DIR,AIMEBU_AGENT_KEY,GIT_CONFIG_COUNT,AIMEBU_GUARD_CHECKOUT,AIMEBU_GUARD_SHIMDIR,AIMEBU_COMMIT_GUARD_URL,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0,GIT_CONFIG_KEY_1,GIT_CONFIG_VALUE_1,GIT_CONFIG_KEY_2,GIT_CONFIG_VALUE_2,GIT_CONFIG_KEY_3,GIT_CONFIG_VALUE_3,GIT_CONFIG_KEY_4,GIT_CONFIG_VALUE_4,GIT_CONFIG_KEY_5,GIT_CONFIG_VALUE_5" {
 					t.Fatalf("the launcher is told which variables to forward: %q", forward)
 				}
 				configPath = filepath.Join(checkout, ".aimebu", "pi", hex.EncodeToString(sum[:]), "mcp.json")
