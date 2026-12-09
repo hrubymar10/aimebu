@@ -108,6 +108,12 @@ type commandJob struct {
 	// lingerKilled says the launcher was cut loose because the command had already ended by its own exit marker and the launcher kept
 	// running past commandMarkerLinger: the end is then the marker's exit code, not the kill's.
 	lingerKilled bool
+	// stall-watchdog state, guarded by mu like the kill flags: the threshold the server resolved (0 disables the watch), the output-growth
+	// signature of the last poll, when the output last grew, and whether this episode's note has gone out.
+	stallSeconds  int
+	stallSig      string
+	stallSince    time.Time
+	stallNotified bool
 }
 
 func (j *commandJob) markKilled(timedOut bool) {
@@ -354,6 +360,9 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	if strings.Contains(spec.Cwd, "\x00") {
 		return fail(errors.New("cwd contains a NUL byte"))
 	}
+	if spec.StallSeconds < 0 {
+		spec.StallSeconds = 0 // an older server sends none: it would not know what to do with a stall report
+	}
 	if spec.TimeoutSeconds < 1 {
 		spec.TimeoutSeconds = 3600
 	}
@@ -540,11 +549,15 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 	}
 	job := &commandJob{spec: spec, pid: cmd.Process.Pid, started: time.Now(), logPath: spec.LogPath, marker: marker, log: log,
 		container: docker != nil, detachable: detachable}
+	if spec.StallSeconds > 0 {
+		job.armStall(spec.StallSeconds, job.started)
+	}
 	// The start time tells this process from a later one that reuses its pid, for a supervisor that adopts the job after a restart.
 	job.pidStart = c.identityOf(job.pid)
 	already, err := c.Journal.RecordCommandStart(ctx, CommandStartRecord{JobID: spec.JobID, AgentID: spec.AgentID,
 		Generation: spec.Generation, Pid: job.pid, PidStart: job.pidStart, Cmd: spec.Cmd, LogPath: spec.LogPath,
-		StartedAt: job.started.UTC().Format(commandTimeLayout), TimeoutSeconds: spec.TimeoutSeconds, Container: job.container})
+		StartedAt: job.started.UTC().Format(commandTimeLayout), TimeoutSeconds: spec.TimeoutSeconds, Container: job.container,
+		StallSeconds: spec.StallSeconds})
 	if err != nil || already {
 		// No command runs without its journal record: kill it now rather than leave one this machine cannot account for.
 		stopUnjournaled(job, cmd)
@@ -572,6 +585,12 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		defer telemetry.Recover(ctx)
 		c.waitCommand(ctx, job, cmd)
 	}()
+	if spec.StallSeconds > 0 {
+		go func() {
+			defer telemetry.Recover(ctx)
+			c.watchCommandStall(ctx, job)
+		}()
+	}
 	result.Result = "ok"
 	result.LogPath, result.VisibleLogPath, result.VisibleCwd = spec.LogPath, visibleLog, visibleCwd
 	return result
@@ -857,6 +876,13 @@ func (c *Client) reconcileCommands(ctx context.Context) {
 		job.mu.Lock()
 		job.timer = time.AfterFunc(max(time.Until(job.started.Add(timeout)), 0), func() { c.commandKill(jobID, true) })
 		job.mu.Unlock()
+		if item.StallSeconds > 0 {
+			job.armStall(item.StallSeconds, job.started)
+			go func() {
+				defer telemetry.Recover(ctx)
+				c.watchCommandStall(ctx, job)
+			}()
+		}
 		go func() {
 			defer telemetry.Recover(ctx)
 			c.watchAdoptedCommand(ctx, job)

@@ -2173,9 +2173,11 @@ Records (all keyed by turn_id + generation):
 - `receipt{answer_rev, result}` — on terminal receipt; then the answer
   payload may be pruned.
 - `command_start{job_id, agent_id, generation, pid, pid_start, cmd, log_path,
-  started_at}` — one long command outside a turn, written after its process
+  started_at, stall_seconds}` — one long command outside a turn, written after its process
   starts and before anything else may claim it; a command with no such record
-  is not running.
+  is not running. `stall_seconds` is the job's stall-watchdog threshold, so a
+  supervisor that adopts the job after a restart keeps watching it (0 in a
+  record written before it was kept, or when the watchdog is off).
 - `command_exit{job_id, exit_code?, timed_out, killed, unconfirmed, lost,
   started_at, ended_at, log_bytes, tail_truncated, tail, exit_acked}` — how a
   command ended, replayed until the server acknowledges it (`ack` with
@@ -2651,7 +2653,11 @@ CLI takes that same lock before opening the database to snapshot it.
   command_env_names?[name]}`; M→S
   `command_started{v,req_id,job_id,agent_id,generation,result[ok|error],
   message?,log_path?,visible_log_path?,visible_cwd?}`. One long command
-  outside a turn, started by the agent's own toolbox (`run_command`); the room
+  outside a turn, started by the agent's own toolbox (`run_command`); the
+  request carries `stall_seconds` (0 to disable the job's stall watchdog,
+  otherwise at least 60, default 900 — the server bounds it with a 400
+  `invalid_request` and resolves the default, so a supervisor that gets none
+  watches nothing); the room
   the completion note goes to (the turn's room, or the `room_id` the call
   names) must be one of the agent's project or a chat whose other agent members
   all belong to that project and whose people are members of it, or the
@@ -2708,6 +2714,19 @@ CLI takes that same lock before opening the database to snapshot it.
   `reason: lost_in_swap` (with `lost` and `exit_code` -1) says a supervisor
   that adopted the command found its process gone without an exit marker: the
   job is `lost` with the error `lost_in_swap: …` and the agent is woken.
+- M→S `command_stalled{v, job_id, agent_id, generation, command_stall:{
+  job_id, agent_id, generation, stalled_seconds, tail?}}` — one report of a
+  still-running job whose output has not grown for its `stall_seconds` (see
+  `command_run` above; docs/supervisor.md, "The stall note"). It changes no job
+  state and is never acknowledged: the job's end still arrives as
+  `command_ended`, an ack level an older supervisor does not know would end its
+  connection, and the supervisor's own once-per-episode rule bounds the
+  reports. The server posts the wake note (reason `command_stalled`) for each
+  report of a job it still holds as `queued` or `running`, redacting the tail
+  again, and records nothing for a job that has already ended. A supervisor
+  sends the frame only when the `command_run` that started the job carried a
+  `stall_seconds` above 0 (an older server never does), so a server that does
+  not know the frame never receives one.
 - M→S `background_job_ended{v, agent_id, generation}` — the agent's live
   (warm) harness process answered, between turns, a query it ran on its own
   because a background job the agent had started ended (Claude Code's
@@ -3292,6 +3311,19 @@ Computed in the message-insert transaction; every decision → note or
   the hop guard counts it with nothing else and it does not change. An agent
   that is stopped or gone, or a room that is closed or left, gets no note: the
   event records `not_woken`, and the result stays in `list_commands`;
+- a running command whose output has not grown for its `stall_seconds`
+  (`command_job`, default 900, 0 disables, otherwise at least 60 — the server
+  bounds the value) → its agent, reason `command_stalled`, with the system
+  message the report writes in the room the command was started from (the job
+  and its label, that the output has not changed for N min, the last lines of
+  the log, and `cancel_command` or waiting as the owner's actions). One note
+  per stall episode: the supervisor reports a stall once and again only after
+  the output has grown and stalled again, and each report it sends posts one
+  note. The report changes no job state, and a report that crosses the job's
+  end on the wire notes nothing. An owner that is stopped or has left the room
+  hands the note to its manager (the agent that spawned it, else an active
+  project lead) in a seat that reaches them; a closed room, or a manager with
+  no seat, gets no note: the event records `not_woken`;
 - a background job's answer between turns (`background_job_ended`, §4.1) →
   its agent, reason `background_job`, with the system message "a background
   job of yours ended; check and report" in the room of the agent's last ended

@@ -84,11 +84,14 @@ var catalog = []tool{
 	}, "required": []string{"room_id", "body", "kind", "timezone", "request_key"}}},
 	{"delete_schedule", "Active lead, or the flow's coordinator (the dispatcher), in a room you belong to. Delete a schedule an agent created; a person's schedule stays theirs.", map[string]any{"type": "object", "properties": map[string]any{"room_id": map[string]string{"type": "string"}, "schedule_id": map[string]string{"type": "string"}}, "required": []string{"room_id", "schedule_id"}}},
 	{"usage_left", "Show remaining project agent slots, spawn rate capacity, and available provider quota.", empty},
-	{"run_command", "Start a long command that runs outside your turn, under the supervisor, in your own checkout: the same rights your own Bash has there, and nothing more. It keeps running while no turn runs; when it ends you are woken with a note carrying the exit code, the duration, the last lines of output and the path to the full log; after starting it, end your turn; do not poll or wait. At most two run at a time for you. Cwd stays inside your checkout. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
-		"cmd": map[string]string{"type": "string"}, "cwd": map[string]string{"type": "string"},
-		"timeout_seconds": map[string]string{"type": "integer"}, "label": map[string]string{"type": "string"},
-		"room_id":     map[string]string{"type": "string", "description": "Where the completion note goes; defaults to the room your current turn runs in"},
-		"request_key": map[string]string{"type": "string"},
+	{"run_command", "Start a long command that runs outside your turn, under the supervisor, in your own checkout: the same rights your own Bash has there, and nothing more. It keeps running while no turn runs; when it ends you are woken with a note carrying the exit code, the duration, the last lines of output and the path to the full log; after starting it, end your turn; do not poll or wait. While it runs, the supervisor watches its output: when it has not changed for stall_seconds it wakes you once with a stall note naming the job and its last lines of output — cancel it (cancel_command) or keep waiting. At most two run at a time for you. Cwd stays inside your checkout. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+		"cmd":             map[string]string{"type": "string", "description": "The command line to run"},
+		"cwd":             map[string]string{"type": "string", "description": "Working directory, relative to your checkout (default the checkout root)"},
+		"timeout_seconds": map[string]string{"type": "integer", "description": "Hard timeout in seconds (default 3600, at most 21600); the job is killed when it passes"},
+		"stall_seconds":   map[string]string{"type": "integer", "description": "Stall watchdog: one wake note when the job's output has not changed for this many seconds. 0 disables it; minimum 60; default 900 (15 min)"},
+		"label":           map[string]string{"type": "string", "description": "Short name for the job, shown in the notes and the room views"},
+		"room_id":         map[string]string{"type": "string", "description": "Where the completion note goes; defaults to the room your current turn runs in"},
+		"request_key":     map[string]string{"type": "string", "description": "Stable idempotency key for this spawn request"},
 	}, "required": []string{"cmd", "request_key"}}},
 	{"list_commands", "List the commands you started outside your turn, running and finished: state, exit code, duration and the log path.", empty},
 	{"command_log", "Read a bounded tail of the full log of one of your commands. For a running job, do not poll; end your turn. Its completion will wake you.", map[string]any{"type": "object", "properties": map[string]any{
@@ -435,8 +438,16 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		if len(args["timeout_seconds"]) > 0 && (json.Unmarshal(args["timeout_seconds"], &timeout) != nil || timeout < 1) {
 			return toolResult("timeout_seconds must be a positive integer", true)
 		}
+		var stall int64
+		hasStall := len(args["stall_seconds"]) > 0
+		if hasStall && (json.Unmarshal(args["stall_seconds"], &stall) != nil || stall < 0) {
+			return toolResult("stall_seconds must be 0 (disable the stall watchdog) or a positive number of seconds", true)
+		}
 		body = map[string]any{"cmd": getString("cmd"), "cwd": getString("cwd"), "timeout_seconds": timeout,
 			"label": getString("label"), "room_id": getString("room_id")}
+		if hasStall {
+			body.(map[string]any)["stall_seconds"] = stall
+		}
 	case "list_commands":
 		path = "/api/agent/commands"
 	case "reorientation":

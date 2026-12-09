@@ -557,27 +557,9 @@ func finishCommand(tx *Tx, id string, result CommandResult) (CommandJob, error) 
 	job.State, job.EndedAt, job.LogBytes = result.State, result.EndedAt, result.LogBytes
 	job.ExitCode, job.TailTruncated, job.Error = result.ExitCode, result.TailTruncated, result.Error
 
-	notWoken := ""
-	var roomLifecycle, desired string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.lifecycle,a.desired FROM room r JOIN agent a ON a.id=?
-		WHERE r.id=?`, job.AgentID, job.RoomID).Scan(&roomLifecycle, &desired); err != nil {
+	notWoken, err := tx.commandWakeGuard(job)
+	if err != nil {
 		return CommandJob{}, err
-	}
-	switch {
-	case desired == "stopped":
-		notWoken = "agent_stopped"
-	case roomLifecycle != "open":
-		notWoken = "room_closed"
-	default:
-		var member int
-		if err := tx.tx.QueryRowContext(tx.ctx,
-			`SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`,
-			job.RoomID, job.AgentID).Scan(&member); err != nil {
-			return CommandJob{}, err
-		}
-		if member == 0 {
-			notWoken = "not_member"
-		}
 	}
 	payload := map[string]string{"job_id": job.ID, "label": job.Label, "state": job.State}
 	if job.ExitCode != nil {
@@ -613,6 +595,151 @@ func nullableExitCode(code *int) any {
 		return nil
 	}
 	return *code
+}
+
+// commandWakeGuard says why a command's wake note would reach nobody in the room the command was started from: the agent's desired state,
+// the room's lifecycle and the agent's membership there. Empty when the note can be posted in the room.
+func (tx *Tx) commandWakeGuard(job CommandJob) (string, error) {
+	var roomLifecycle, desired string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.lifecycle,a.desired FROM room r JOIN agent a ON a.id=?
+		WHERE r.id=?`, job.AgentID, job.RoomID).Scan(&roomLifecycle, &desired); err != nil {
+		return "", err
+	}
+	switch {
+	case desired == "stopped":
+		return "agent_stopped", nil
+	case roomLifecycle != "open":
+		return "room_closed", nil
+	}
+	var member int
+	if err := tx.tx.QueryRowContext(tx.ctx,
+		`SELECT COUNT(*) FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL`,
+		job.RoomID, job.AgentID).Scan(&member); err != nil {
+		return "", err
+	}
+	if member == 0 {
+		return "not_member", nil
+	}
+	return "", nil
+}
+
+// commandStalledWakeReason wakes a command's owner (or, when it is gone, its manager) with a stall note.
+const commandStalledWakeReason = "command_stalled"
+
+// CommandStalled writes the system message and the wake note for one stall report of a running command: the owner learns that the
+// output has stopped growing. It changes no job state — the end still arrives as a command_finished note — and the once-per-episode
+// rule is the supervisor's, so each accepted report posts its note. A job that already ended gets nothing, and a note that would reach
+// nobody falls to the owner's manager (the agent that spawned it, else an active lead) when the owner is stopped or has left the room;
+// a closed room, or a manager with no seat, gets an event only.
+func (s *Store) CommandStalled(ctx context.Context, jobID string, stalledSeconds int, tail string) (CommandJob, error) {
+	var job CommandJob
+	err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		job, err = commandStalled(tx, jobID, stalledSeconds, tail)
+		return err
+	})
+	return job, err
+}
+
+func commandStalled(tx *Tx, jobID string, stalledSeconds int, tail string) (CommandJob, error) {
+	job, err := scanCommand(tx.tx.QueryRowContext(tx.ctx, `SELECT `+commandColumns+` FROM command_job WHERE id=?`, jobID))
+	if err != nil {
+		return CommandJob{}, err
+	}
+	if job.State != "queued" && job.State != "running" {
+		return job, nil // the end reached the agent already; a stall report that crossed it on the wire notes nothing
+	}
+	notWoken, err := tx.commandWakeGuard(job)
+	if err != nil {
+		return CommandJob{}, err
+	}
+	target, room, viaManager := job.AgentID, job.RoomID, false
+	switch notWoken {
+	case "agent_stopped", "not_member":
+		// The owner is gone from its seat: the manager gets the note instead, in a seat that reaches it.
+		managerID, err := tx.workerIdleManager(job.AgentID, job.ProjectID)
+		if err != nil {
+			return CommandJob{}, err
+		}
+		if managerID == "" {
+			break
+		}
+		managerRoom, err := tx.idleNoticeRoom(job.ProjectID, job.RoomID, managerID)
+		if err != nil {
+			return CommandJob{}, err
+		}
+		if managerRoom == "" {
+			break
+		}
+		target, room, viaManager, notWoken = managerID, managerRoom, true, ""
+	}
+	payload := map[string]string{"job_id": job.ID, "label": job.Label, "stalled_seconds": fmt.Sprint(stalledSeconds)}
+	if viaManager {
+		payload["manager_id"] = target
+	}
+	if notWoken != "" {
+		payload["not_woken"] = notWoken
+		if _, err := tx.AppendEvent(Event{Kind: "command_stalled", ProjectID: job.ProjectID, RoomID: job.RoomID,
+			AgentID: job.AgentID, PayloadJSON: payloadJSON(payload)}); err != nil {
+			return CommandJob{}, err
+		}
+		return job, nil
+	}
+	message, err := tx.InsertMessage(Message{RoomID: room, AuthorKind: "system", AuthorID: "system",
+		Body: commandStallNoteBody(job, stalledSeconds, tail)})
+	if err != nil {
+		return CommandJob{}, err
+	}
+	if _, err := tx.InsertNote(Note{AgentID: target, MessageID: message.ID, RoomID: room,
+		WakeReason: commandStalledWakeReason}); err != nil {
+		return CommandJob{}, err
+	}
+	payload["message_no"] = fmt.Sprint(message.No)
+	if _, err := tx.AppendEvent(Event{Kind: "command_stalled", ProjectID: job.ProjectID, RoomID: room,
+		AgentID: job.AgentID, PayloadJSON: payloadJSON(payload)}); err != nil {
+		return CommandJob{}, err
+	}
+	return job, nil
+}
+
+// commandStallNoteBody is the stall note itself: the job, how long the output has been silent, the last lines of what it printed, where
+// the whole log is, and what the owner can do about it. The tail arrives redacted; the note shows at most its last ten lines.
+func commandStallNoteBody(job CommandJob, stalledSeconds int, tail string) string {
+	minutes := stalledSeconds / 60
+	if minutes < 1 {
+		minutes = 1
+	}
+	label := job.Label
+	if label == "" {
+		label = job.Cmd
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Command %s (job %s): output has not changed for %d min; it may be stuck.\n", label, job.ID, minutes)
+	fmt.Fprintf(&b, "cmd: %s\ncwd: %s\n", job.Cmd, job.Cwd)
+	if tail = commandStallTailLines(tail); tail != "" {
+		b.WriteString("last lines of output:\n```text\n")
+		b.WriteString(tail)
+		b.WriteString("\n```\n")
+	}
+	fmt.Fprintf(&b, "full log: %s", job.LogPath)
+	if job.VisibleLogPath != "" && job.VisibleLogPath != job.LogPath {
+		fmt.Fprintf(&b, " (here: %s)", job.VisibleLogPath)
+	}
+	b.WriteString("\nYou can cancel it (cancel_command) or keep waiting: its end wakes you as usual, and a second note comes only if the output grows and stalls again.")
+	return b.String()
+}
+
+// commandStallTailLines keeps the last ten lines of a stall note's tail.
+func commandStallTailLines(tail string) string {
+	tail = strings.TrimRight(tail, "\n")
+	if tail == "" {
+		return ""
+	}
+	lines := strings.Split(tail, "\n")
+	if len(lines) > 10 {
+		lines = lines[len(lines)-10:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // commandNoteBody is the wake note itself: what ran, how it ended, the last lines of its output, where the whole log is, and the

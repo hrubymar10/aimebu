@@ -231,6 +231,11 @@ func OpenJournal(ctx context.Context, path string) (*Journal, error) {
 		db.Close()
 		return nil, err
 	}
+	// The job's stall-watchdog threshold, so a supervisor that adopts it after a restart keeps watching it.
+	if err := ensureColumn(ctx, db, "command_start", "stall_seconds", `ALTER TABLE command_start ADD COLUMN stall_seconds INTEGER NOT NULL DEFAULT 0`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := ensureColumn(ctx, db, "command_exit", "refused", `ALTER TABLE command_exit ADD COLUMN refused TEXT NOT NULL DEFAULT ''`); err != nil {
 		db.Close()
 		return nil, err
@@ -849,6 +854,9 @@ type CommandStartRecord struct {
 	TimeoutSeconds int
 	// Container says the process is a Docker launcher running the command in the agent's container.
 	Container bool
+	// StallSeconds is the job's stall-watchdog threshold, so a supervisor that adopts it after a restart keeps watching it (0 in a record
+	// written before it was kept, or when the watchdog is off).
+	StallSeconds int
 }
 
 func (j *Journal) RecordCommandStart(ctx context.Context, record CommandStartRecord) (already bool, err error) {
@@ -856,9 +864,9 @@ func (j *Journal) RecordCommandStart(ctx context.Context, record CommandStartRec
 		record.StartedAt = timestamp()
 	}
 	result, err := j.db.ExecContext(ctx, `INSERT OR IGNORE INTO command_start
-		(job_id,agent_id,generation,pid,pid_start,cmd,log_path,started_at,timeout_seconds,container) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		(job_id,agent_id,generation,pid,pid_start,cmd,log_path,started_at,timeout_seconds,container,stall_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		record.JobID, record.AgentID, record.Generation, record.Pid, record.PidStart, record.Cmd, record.LogPath, record.StartedAt,
-		record.TimeoutSeconds, record.Container)
+		record.TimeoutSeconds, record.Container, record.StallSeconds)
 	if err != nil {
 		return false, err
 	}
@@ -872,16 +880,16 @@ func (j *Journal) RecordCommandStart(ctx context.Context, record CommandStartRec
 // CommandStart reads the start record of one job (for a restart that must decide what became of it).
 func (j *Journal) CommandStart(ctx context.Context, jobID string) (CommandStartRecord, error) {
 	var record CommandStartRecord
-	err := j.db.QueryRowContext(ctx, `SELECT job_id,agent_id,generation,pid,pid_start,cmd,log_path,started_at,timeout_seconds,container
+	err := j.db.QueryRowContext(ctx, `SELECT job_id,agent_id,generation,pid,pid_start,cmd,log_path,started_at,timeout_seconds,container,stall_seconds
 		FROM command_start WHERE job_id=?`, jobID).Scan(&record.JobID, &record.AgentID, &record.Generation,
-		&record.Pid, &record.PidStart, &record.Cmd, &record.LogPath, &record.StartedAt, &record.TimeoutSeconds, &record.Container)
+		&record.Pid, &record.PidStart, &record.Cmd, &record.LogPath, &record.StartedAt, &record.TimeoutSeconds, &record.Container, &record.StallSeconds)
 	return record, err
 }
 
 // OpenCommandStarts are the start records of the jobs this journal has not seen end: what a restarted supervisor adopts.
 func (j *Journal) OpenCommandStarts(ctx context.Context) ([]CommandStartRecord, error) {
 	rows, err := j.db.QueryContext(ctx, `SELECT s.job_id,s.agent_id,s.generation,s.pid,s.pid_start,s.cmd,s.log_path,s.started_at,s.timeout_seconds,
-		s.container FROM command_start s LEFT JOIN command_exit e ON e.job_id=s.job_id WHERE e.job_id IS NULL ORDER BY s.started_at,s.job_id`)
+		s.container,s.stall_seconds FROM command_start s LEFT JOIN command_exit e ON e.job_id=s.job_id WHERE e.job_id IS NULL ORDER BY s.started_at,s.job_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -890,7 +898,7 @@ func (j *Journal) OpenCommandStarts(ctx context.Context) ([]CommandStartRecord, 
 	for rows.Next() {
 		var record CommandStartRecord
 		if err := rows.Scan(&record.JobID, &record.AgentID, &record.Generation, &record.Pid, &record.PidStart, &record.Cmd,
-			&record.LogPath, &record.StartedAt, &record.TimeoutSeconds, &record.Container); err != nil {
+			&record.LogPath, &record.StartedAt, &record.TimeoutSeconds, &record.Container, &record.StallSeconds); err != nil {
 			return nil, err
 		}
 		records = append(records, record)

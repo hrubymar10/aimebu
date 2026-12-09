@@ -407,3 +407,88 @@ func TestRecordCommandStartedRefusesAnotherInstance(t *testing.T) {
 		t.Fatalf("owner start %+v %v", started, err)
 	}
 }
+
+// A stall report wakes the agent with a note that names the job, says how long the output has been silent, shows the last lines and says
+// what the agent can do. It changes no job state, a job that already ended notes nothing, and a report whose room cannot be reached is
+// recorded, not posted.
+func TestCommandStallWakesTheAgentWithTheTail(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker := commandFixture(t)
+	ctx := context.Background()
+	job, _, err := s.CreateCommandJob(ctx, CommandJob{AgentID: worker.ID, Generation: 0, MachineID: "mch_wake",
+		ProjectID: project.ID, RoomID: room.ID, Label: "test gate", Cmd: "go test ./...", Cwd: ".",
+		CheckoutPath: "/tmp/wake", LogPath: "/tmp/wake/.aimebu/commands/x.log"},
+		RequestKey{ActorKind: "agent", ActorID: worker.ID, Kind: "command_run", Key: "k-stall", Digest: "d-stall"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalled, err := s.CommandStalled(ctx, job.ID, 905, "w01\nw02\nw03\nw04\nw05\nw06\nw07\nw08\nw09\nw10\nw11\nw12")
+	if err != nil || stalled.State != "queued" {
+		t.Fatalf("stall: %+v err=%v", stalled, err)
+	}
+	note, err := s.NoteForAgentMessage(ctx, worker.ID, lastMessageID(t, s, room.ID))
+	if err != nil {
+		t.Fatalf("nothing woke the agent: %v", err)
+	}
+	if note.WakeReason != "command_stalled" {
+		t.Fatalf("wake reason %q", note.WakeReason)
+	}
+	body := messageBody(t, s, note.MessageID)
+	for _, want := range []string{"output has not changed for 15 min", "test gate", job.ID, "go test ./...",
+		"w12", "cancel_command", "/tmp/wake/.aimebu/commands/x.log"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the stall note is missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "w01\n") || strings.Contains(body, "w02\n") {
+		t.Fatalf("the stall note kept more than the last ten lines:\n%s", body)
+	}
+	if why := noteWhy("command_stalled", nil); why == "command_stalled" {
+		t.Fatalf("the wake reason has no why: %q", why)
+	}
+	// The report changes no state: the job still ends normally and its end note follows.
+	code := 0
+	if _, err := s.FinishCommand(ctx, job.ID, CommandResult{State: "done", ExitCode: &code}); err != nil {
+		t.Fatal(err)
+	}
+	if count := noteCount(t, s, room.ID); count != 2 {
+		t.Fatalf("notes after the end: %d", count)
+	}
+	// A report that arrives after the end notes nobody a second time.
+	if _, err := s.CommandStalled(ctx, job.ID, 1000, "late"); err != nil {
+		t.Fatal(err)
+	}
+	if count := noteCount(t, s, room.ID); count != 2 {
+		t.Fatalf("a stall after the end woke the agent: %d notes", count)
+	}
+}
+
+// A stall report for a job whose room closed is recorded, not posted.
+func TestCommandStallWithoutWakeWhenTheRoomIsClosed(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker := commandFixture(t)
+	ctx := context.Background()
+	job, _, err := s.CreateCommandJob(ctx, CommandJob{AgentID: worker.ID, Generation: 0, MachineID: "mch_wake",
+		ProjectID: project.ID, RoomID: room.ID, Cmd: "make gate", CheckoutPath: "/tmp/wake"},
+		RequestKey{ActorKind: "agent", ActorID: worker.ID, Kind: "command_run", Key: "k-stall-closed", Digest: "d-stall-closed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, room.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CommandStalled(ctx, job.ID, 900, ""); err != nil {
+		t.Fatal(err)
+	}
+	if count := noteCount(t, s, room.ID); count != 0 {
+		t.Fatalf("a closed room woke the agent anyway: %d notes", count)
+	}
+	var reason string
+	if err := s.db.QueryRow(`SELECT json_extract(payload_json,'$.not_woken') FROM event WHERE kind='command_stalled' AND agent_id=?`,
+		worker.ID).Scan(&reason); err != nil || reason != "room_closed" {
+		t.Fatalf("not_woken=%q err=%v", reason, err)
+	}
+}

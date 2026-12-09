@@ -273,6 +273,8 @@ func noteWhy(reason string, parent *protocol.NoteParent) string {
 		return "a person's reply in a conversation you started"
 	case "command_finished":
 		return "your command finished"
+	case "command_stalled":
+		return "your command's output has stopped growing: check whether it is stuck"
 	case "background_job":
 		return "a background job of yours ended after your turn"
 	case "worker_stopped":

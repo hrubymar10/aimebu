@@ -554,12 +554,31 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   assert.match(qex.err, /waiting for quiet hours \(22:00-09:00\) to end/, 'the quiet wait line names the window and says why');
   assert.equal(qex.err.split('\n').filter(l => l.startsWith('waiting for the test lock')).length, 0, 'the quiet wait is not a queue wait');
   assert.equal(qex.out, '', 'the exclusive run does not start inside the window');
+
+  // The waiting lines keep coming while a run waits: the lock script prints a status line at least every 5 minutes (its default report
+  // cadence is 60 s), so a run_command job that sits in the queue — the quiet-hours wait included — keeps its log growing and is never
+  // called stalled by the supervisor's stall watchdog. This run names no AIMEBU_TEST_LOCK_REPORT, so it proves the default cadence.
+  const cadenceEnv = { ...qenv, AIMEBU_TEST_LOCK: path.join(work, 'cadence-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'cadence-queue') };
+  delete cadenceEnv.AIMEBU_TEST_LOCK_REPORT;
+  const qex2 = lockRun('sh', ['-c', `echo qex-ran2; ${until(path.join(work, 'rel-qex'))}`], { env: cadenceEnv, exclusive: true });
+  {
+    const deadline = Date.now() + 90 * 1000;
+    while (qex2.err.split('\n').filter(l => l.startsWith('waiting for quiet hours')).length < 2) {
+      if (Date.now() > deadline) {
+        assert.fail(`the default cadence did not repeat the quiet wait line within 90 s: ${qex2.err}`);
+      }
+      await sleep(200);
+    }
+  }
+  assert.ok(qex2.err.split('\n').filter(l => l.startsWith('waiting for quiet hours')).length >= 2,
+    'the quiet-hours wait reports again within the default cadence (well under 5 min)');
+
   setClock('09:01');
   fs.writeFileSync(path.join(work, 'rel-qn1'), '');
   fs.writeFileSync(path.join(work, 'rel-qn2'), '');
   await waitFor(() => qex.out.includes('qex-ran'), 'the exclusive run starts once the window is over');
   fs.writeFileSync(path.join(work, 'rel-qex'), '');
-  assert.deepEqual(await Promise.all([qn1.done, qn2.done, qex.done]), [0, 0, 0]);
+  assert.deepEqual(await Promise.all([qn1.done, qn2.done, qex.done, qex2.done]), [0, 0, 0, 0]);
   assert.equal(liveSlots(qenv.AIMEBU_TEST_QUEUE).length, 0, 'no slot tokens are left behind');
 
   // An exclusive run arriving first inside quiet hours is parked outside the

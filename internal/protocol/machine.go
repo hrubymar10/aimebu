@@ -67,6 +67,7 @@ const (
 	CommandRun          = "command_run"
 	CommandStarted      = "command_started"
 	CommandEnded        = "command_ended"
+	CommandStalled      = "command_stalled"
 	CommandCancel       = "command_cancel"
 	CommandCancelResult = "command_cancel_result"
 	// CommandReport is the supervisor's periodic list of the commands it runs (Frame.CommandOpen) and still owes an end for (Frame.CommandExits, ids
@@ -381,9 +382,11 @@ type Frame struct {
 	SupportsProviders bool `json:"supports_providers,omitempty"`
 	// Providers: see Delivery.Providers.
 	Providers []adapter.CustomProvider `json:"providers,omitempty"`
-	// Command is the long command a CommandRun frame asks for, and CommandExit the end a CommandEnded frame reports.
-	Command     *CommandSpec `json:"command,omitempty"`
-	CommandExit *CommandExit `json:"command_exit,omitempty"`
+	// Command is the long command a CommandRun frame asks for, and CommandExit the end a CommandEnded frame reports. CommandStall is one
+	// stall report of a still-running command (a CommandStalled frame): the server posts a note for it and changes no job state.
+	Command      *CommandSpec  `json:"command,omitempty"`
+	CommandExit  *CommandExit  `json:"command_exit,omitempty"`
+	CommandStall *CommandStall `json:"command_stall,omitempty"`
 	// JobID names the command a CommandCancel or CommandLogRead frame is about.
 	JobID string `json:"job_id,omitempty"`
 	// AttachmentID names the attachment an attachment_save frame asks for.
@@ -424,7 +427,11 @@ type CommandSpec struct {
 	Cmd             string   `json:"cmd"`
 	Cwd             string   `json:"cwd"`
 	TimeoutSeconds  int      `json:"timeout_seconds"`
-	LogPath         string   `json:"log_path"`
+	// StallSeconds is the stall-watchdog threshold the run_command call asked for: one note when the job's output has not grown for this
+	// long. 0 disables the watchdog; the server bounds the value (0, or at least 60) and resolves the default, so a supervisor that gets
+	// none (an older server) watches nothing.
+	StallSeconds int    `json:"stall_seconds,omitempty"`
+	LogPath      string `json:"log_path"`
 }
 
 // CommandExit is how one command ended: the exit code when there is one, and how the end was learned.
@@ -453,6 +460,25 @@ type CommandExit struct {
 	// Tail is the last lines of the job's output, redacted before it is sent: what the wake note shows.
 	Tail string `json:"tail,omitempty"`
 }
+
+// CommandStall is one report of a still-running command whose output has not grown for its stall threshold. It carries no state change:
+// the job keeps running and its end still arrives as a CommandEnded frame; the server posts one wake note per report it accepts.
+type CommandStall struct {
+	JobID      string `json:"job_id"`
+	AgentID    string `json:"agent_id"`
+	Generation int    `json:"generation"`
+	// StalledSeconds is how long the output has not grown, for the note's wording.
+	StalledSeconds int `json:"stalled_seconds"`
+	// Tail is the last lines of the job's output, redacted before it is sent: what the stall note shows.
+	Tail string `json:"tail,omitempty"`
+}
+
+// CommandStallDefault is the stall threshold a run_command call that names none gets, and CommandStallMin the smallest one it may name
+// (0 asks for no stall note at all). The server enforces both.
+const (
+	CommandStallDefault = 900
+	CommandStallMin     = 60
+)
 
 // CommandCancelNotRunning is the Result of a CommandCancelResult when the supervisor runs no such command (it ended, or this supervisor never
 // ran it). A supervisor that predates it answers "error" with a message instead, and the server then keeps the job as it is.

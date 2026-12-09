@@ -761,6 +761,20 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		if frame.Type == protocol.CommandStalled {
+			// A stall report changes no state and is never acknowledged: an ack level an older supervisor does not know would end its
+			// connection, and the report's own once-per-episode rule bounds it.
+			if err := s.handleCommandStalled(ctx, c, frame); err != nil {
+				code := "invalid_request"
+				if errors.Is(err, store.ErrForbidden) {
+					code = "forbidden"
+				} else {
+					telemetry.ReportError(ctx, "machine", fmt.Errorf("command stall failed: %w", err))
+				}
+				_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, JobID: frame.JobID, Code: code, Message: err.Error()})
+			}
+			continue
+		}
 		if frame.Type == protocol.PathResult || frame.Type == protocol.DirectoryListResult || frame.Type == protocol.SessionScanResult || frame.Type == protocol.WorktreeResult || frame.Type == protocol.AgentLogResult || frame.Type == protocol.AgentLogUsageResult || frame.Type == protocol.RetireWarmResult || frame.Type == protocol.CommandStarted || frame.Type == protocol.CommandCancelResult || frame.Type == protocol.CommandLogResult || frame.Type == protocol.TurnInterruptResult || frame.Type == protocol.AttachmentSaveResult || frame.Type == protocol.AttachmentPutResult {
 			c.harnessMu.Lock()
 			waiter := c.pathPending[frame.ReqID]

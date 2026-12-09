@@ -1699,6 +1699,33 @@ and the turn limits do not apply to it.
   with it: what ran, the exit code and duration, the tail of the output and
   the log path. A stopped agent or a closed room gets no note (the event says
   so), and the result stays in `list_commands`.
+- **The stall note.** While a job runs, the aimebu-supervisor watches when its
+  output last grew, polling the job's log every 30 seconds. When the output has
+  not grown for the job's `stall_seconds` — the `run_command` call's
+  `stall_seconds`, default 900 (15 minutes), 0 to disable the watchdog, and
+  anything else at least 60, which the server bounds with a 400
+  `invalid_request` — the server gets one `command_stalled` frame and posts a
+  note that wakes the job's owner the way a finished command does: the job and
+  its label, that the output has not changed for N min, the last lines of the
+  log, and the two actions the owner has, `cancel_command` or waiting; a second
+  note comes only after the output has grown and stalled again. Growth is read
+  from the log: its size while it is under its 10 MiB cap, and — for a log the
+  supervisor itself writes (a native job without its own log writer, and every
+  container job) — the end of its redacted tail besides, so a capped log that
+  still prints is never called stalled; a job whose log its own writer fills is
+  dropped from the watch once that log reaches the cap, because its size can no
+  longer prove silence. A report the connection could not carry is retried on
+  the next poll, still within the same episode. The note reaches the owner's
+  next turn; an owner that is stopped or has left the room hands it to its
+  manager (the agent that spawned it, else an active project lead) in a seat
+  that reaches them, and a closed room, or a manager with no seat, gets an
+  event only. A job that ends (or is swept as lost) records nothing for a
+  report that crosses it on the wire. The threshold travels in the job's
+  journal record, so a supervisor that adopts the job after a restart keeps
+  watching it, from its adoption on. A job that waits in `scripts/test-lock.sh`
+  never counts as stalled: the lock script prints a waiting status line at
+  least every 5 minutes while it waits, the quiet-hours wait included, and each
+  line grows the log.
 - **Journal and restart.** `command_start` is written once the process
   exists, `command_exit` when it ends, replayed until the server acknowledges
   it. The wrapper writes its exit code to `<log>.exit` before it exits, so a

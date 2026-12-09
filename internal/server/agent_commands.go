@@ -34,8 +34,11 @@ type commandRunRequest struct {
 	Cmd            string `json:"cmd"`
 	Cwd            string `json:"cwd"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
-	Label          string `json:"label"`
-	RoomID         string `json:"room_id"`
+	// StallSeconds names the stall-watchdog threshold; nil resolves to protocol.CommandStallDefault, 0 disables the watchdog, anything else
+	// is bounded by commandStallBounds below.
+	StallSeconds *int   `json:"stall_seconds"`
+	Label        string `json:"label"`
+	RoomID       string `json:"room_id"`
 }
 
 // agentToolCommandRun starts one long command outside the caller's turn. It runs under the supervisor in the agent's own checkout, and its
@@ -55,6 +58,14 @@ func (s *Server) agentToolCommandRun(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	stallSeconds := protocol.CommandStallDefault
+	if req.StallSeconds != nil {
+		stallSeconds = *req.StallSeconds
+		if stallSeconds < 0 || stallSeconds > 0 && stallSeconds < protocol.CommandStallMin {
+			apiError(w, 400, "invalid_request", fmt.Sprintf("stall_seconds is 0 (no stall note) or at least %d seconds", protocol.CommandStallMin))
+			return
+		}
 	}
 	if agent.Desired == "stopped" || agent.Desired == "not_accepting" && !caller.Running {
 		apiError(w, 403, "forbidden", "only an active agent or a draining turn may start commands")
@@ -127,7 +138,7 @@ func (s *Server) agentToolCommandRun(w http.ResponseWriter, r *http.Request) {
 		Type: protocol.CommandRun, ReqID: created.ID, JobID: created.ID, AgentID: caller.ID, Generation: agent.Generation,
 		Command: &protocol.CommandSpec{JobID: created.ID, AgentID: caller.ID, Generation: agent.Generation,
 			LauncherID: agent.LauncherID, Tool: agent.Tool, Variant: agent.Variant, AgentIsLead: caller.IsLead, CheckoutPath: checkout, Cmd: created.Cmd, Cwd: created.Cwd,
-			TimeoutSeconds: created.TimeoutSeconds, LogPath: created.LogPath, CommandEnvNames: commandEnv}}, 30*time.Second)
+			TimeoutSeconds: created.TimeoutSeconds, StallSeconds: stallSeconds, LogPath: created.LogPath, CommandEnvNames: commandEnv}}, 30*time.Second)
 	// The request was sent, but no answer came (a timeout, a disconnect, the caller gone): that does not prove the machine refused it, so the
 	// job stays queued. Its late start, its end, or the machine's next hello settles it, and its end still wakes the agent.
 	ctx := context.WithoutCancel(r.Context())
@@ -440,6 +451,33 @@ func (s *Server) handleCommandEnd(ctx context.Context, conn *machineConn, frame 
 		return err
 	}
 	return conn.send(protocol.Frame{V: protocol.Version, Type: protocol.Ack, JobID: exit.JobID, Level: "command_exit"})
+}
+
+// handleCommandStalled applies one stall report for a still-running job: the note that tells its owner the output has stopped growing. The
+// report changes no job state — the job keeps running and its end still arrives as a CommandEnded frame — and the frame is never
+// acknowledged: an ack level an older supervisor does not know would end its connection, and the supervisor's own once-per-episode rule
+// already bounds the reports. A job that already ended (its end and a stall crossed on the wire) records nothing.
+func (s *Server) handleCommandStalled(ctx context.Context, conn *machineConn, frame protocol.Frame) error {
+	if frame.CommandStall == nil {
+		return errors.New("missing command stall")
+	}
+	stall := *frame.CommandStall
+	if frame.AgentID != "" && frame.AgentID != stall.AgentID {
+		return store.ErrForbidden
+	}
+	job, err := s.commandOwned(ctx, conn, stall.JobID, stall.AgentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // no job left to note: the end, a sweep or the owner's stop won
+	} else if err != nil {
+		return err
+	}
+	if job.State != "queued" && job.State != "running" {
+		return nil
+	}
+	if _, err := s.Store.CommandStalled(ctx, job.ID, stall.StalledSeconds, adapter.RedactSecrets(stall.Tail)); err != nil {
+		return err
+	}
+	return nil
 }
 
 // commandInContainer says whether a command belongs in the agent's container: a docker variant, or a launcher the machine reports as

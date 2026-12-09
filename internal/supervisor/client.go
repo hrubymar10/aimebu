@@ -181,42 +181,44 @@ type Client struct {
 	// command's own (`aimebu command-log`, see CommandLogMain): set, a native command runs in a session of its own and writes its log and
 	// exit marker without this process, so it survives this supervisor's exit and its replacement adopts it. Nil (or an error), the
 	// output passes through this process as before.
-	CommandLogger     func() (string, error)
-	warmPool          *warmPool
-	warmReports       chan struct{} // a change of the warm picture, to be reported
-	warmReportMu      sync.Mutex    // build and send warm reports in sequence, including turn-end reports
-	warmEndsMu        sync.Mutex
-	warmEnds          map[string][]time.Time // when each agent's idle warm process last ended by itself, to escalate repeats within the hour
-	warmEndClock      func() time.Time       // tests set it; nil means time.Now
-	kaMu              sync.Mutex
-	ka                map[string]*keepAliveEntry               // each agent's cache keep-alive (see keepalive.go)
-	kaPause           keepAlivePause                           // what the server says to hold pings back for
-	keepAliveSink     func(protocol.KeepAliveReport)           // tests see each ping's report here
-	keepAliveScope    func(agentID, gen string, on bool) error // tests replace the server's answer to a ping's scope request (see keepAliveScopeCall)
-	kaScopeMu         sync.Mutex
-	kaStuck           map[string]chan struct{}                               // a ping that was told to end and is not confirmed gone yet, by agent (guarded by kaMu)
-	kaScopePending    map[string]chan error                                  // scope requests waiting for the server's ack, by request id (nil: confirmed, the refusal error when refused)
-	kaOwed            map[string]string                                      // agents whose ping's scope lift was not answered and is owed again, with the ping it is for (guarded by kaScopeMu)
-	kaScopeLocks      map[string]*sync.Mutex                                 // one scope transition at a time per agent, held across the frame and its ack (guarded by kaScopeMu)
-	kaUnconfirmed     atomic.Int64                                           // pings whose end was never confirmed and whose quarantine ran out (see keepAliveQuarantine)
-	kaQuarantine      time.Duration                                          // tests shorten keepAliveQuarantine here; zero is the default
-	warmSeq           atomic.Uint64                                          // the one counter that orders what the supervisor says of its running processes
-	warmLive          atomic.Int64                                           // warm processes alive (counted from the start of one until its end is confirmed)
-	warmClaim         func(ctx context.Context, seq uint64, count int) error // tests replace the server's answer to a warm claim (see claimWarm)
-	warmEnded         func(agentID, reason string)                           // tests see the real end of a kept warm process here (see noteWarmEnded)
-	processSink       func(turnID string, exit adapter.ExitInfo)             // tests see each turn's exit as it is sent to the server
-	startFailureSent  func()                                                 // tests hold a failed start's goroutine here, after its exit frame went out and before handleDeliver's cleanup (see TestStartFailureReleaseKeepsTheFollowUpsSlot)
-	commands          *commandRunner                                         // long commands this supervisor runs outside turns (see commands.go)
-	commandSink       func(protocol.CommandExit)                             // tests see each command's end as it is sent to the server
-	kaRenewEvery      time.Duration                                          // tests shorten protocol.KeepAliveScopeRenewEvery here; zero is the default
-	kaWaitTerminate   time.Duration                                          // tests shorten keepAliveWaitTerminate here; zero is the default
-	kaLiftBackoff     time.Duration                                          // the wait between a real turn's lift tries; zero is the default (see keepAliveLiftForTurn)
-	kaLiftRequeueWait time.Duration                                          // how long a start waits after its lift tries ran out, before it tries once more; zero is the default (protocol.KeepAliveScopeTTL)
-	warmNow           func() time.Time
-	warmAfter         func(time.Duration, func()) *time.Timer
-	warmStuckWait     time.Duration        // tests shorten warmStuckWaitLimit here; zero is the default
-	warmStuckPoll     time.Duration        // tests shorten warmStuckPollEvery here; zero is the default
-	backgroundEnded   func(agentID string) // tests see a harness's own background query that ended between turns here (see noteBackgroundEnded)
+	CommandLogger        func() (string, error)
+	warmPool             *warmPool
+	warmReports          chan struct{} // a change of the warm picture, to be reported
+	warmReportMu         sync.Mutex    // build and send warm reports in sequence, including turn-end reports
+	warmEndsMu           sync.Mutex
+	warmEnds             map[string][]time.Time // when each agent's idle warm process last ended by itself, to escalate repeats within the hour
+	warmEndClock         func() time.Time       // tests set it; nil means time.Now
+	kaMu                 sync.Mutex
+	ka                   map[string]*keepAliveEntry               // each agent's cache keep-alive (see keepalive.go)
+	kaPause              keepAlivePause                           // what the server says to hold pings back for
+	keepAliveSink        func(protocol.KeepAliveReport)           // tests see each ping's report here
+	keepAliveScope       func(agentID, gen string, on bool) error // tests replace the server's answer to a ping's scope request (see keepAliveScopeCall)
+	kaScopeMu            sync.Mutex
+	kaStuck              map[string]chan struct{}                               // a ping that was told to end and is not confirmed gone yet, by agent (guarded by kaMu)
+	kaScopePending       map[string]chan error                                  // scope requests waiting for the server's ack, by request id (nil: confirmed, the refusal error when refused)
+	kaOwed               map[string]string                                      // agents whose ping's scope lift was not answered and is owed again, with the ping it is for (guarded by kaScopeMu)
+	kaScopeLocks         map[string]*sync.Mutex                                 // one scope transition at a time per agent, held across the frame and its ack (guarded by kaScopeMu)
+	kaUnconfirmed        atomic.Int64                                           // pings whose end was never confirmed and whose quarantine ran out (see keepAliveQuarantine)
+	kaQuarantine         time.Duration                                          // tests shorten keepAliveQuarantine here; zero is the default
+	warmSeq              atomic.Uint64                                          // the one counter that orders what the supervisor says of its running processes
+	warmLive             atomic.Int64                                           // warm processes alive (counted from the start of one until its end is confirmed)
+	warmClaim            func(ctx context.Context, seq uint64, count int) error // tests replace the server's answer to a warm claim (see claimWarm)
+	warmEnded            func(agentID, reason string)                           // tests see the real end of a kept warm process here (see noteWarmEnded)
+	processSink          func(turnID string, exit adapter.ExitInfo)             // tests see each turn's exit as it is sent to the server
+	startFailureSent     func()                                                 // tests hold a failed start's goroutine here, after its exit frame went out and before handleDeliver's cleanup (see TestStartFailureReleaseKeepsTheFollowUpsSlot)
+	commands             *commandRunner                                         // long commands this supervisor runs outside turns (see commands.go)
+	commandSink          func(protocol.CommandExit)                             // tests see each command's end as it is sent to the server
+	stallSink            func(protocol.CommandStall)                            // tests see each command's stall report as it is sent to the server
+	CommandStallInterval time.Duration                                          // tests shorten the stall watchdog's poll here; zero is the default
+	kaRenewEvery         time.Duration                                          // tests shorten protocol.KeepAliveScopeRenewEvery here; zero is the default
+	kaWaitTerminate      time.Duration                                          // tests shorten keepAliveWaitTerminate here; zero is the default
+	kaLiftBackoff        time.Duration                                          // the wait between a real turn's lift tries; zero is the default (see keepAliveLiftForTurn)
+	kaLiftRequeueWait    time.Duration                                          // how long a start waits after its lift tries ran out, before it tries once more; zero is the default (protocol.KeepAliveScopeTTL)
+	warmNow              func() time.Time
+	warmAfter            func(time.Duration, func()) *time.Timer
+	warmStuckWait        time.Duration        // tests shorten warmStuckWaitLimit here; zero is the default
+	warmStuckPoll        time.Duration        // tests shorten warmStuckPollEvery here; zero is the default
+	backgroundEnded      func(agentID string) // tests see a harness's own background query that ended between turns here (see noteBackgroundEnded)
 }
 
 func NewClient(machineID, machineKey, serverURL string, journal *Journal, implementation adapter.Adapter) *Client {

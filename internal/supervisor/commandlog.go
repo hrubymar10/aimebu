@@ -164,6 +164,27 @@ func needsRedaction(text string) bool {
 	return false
 }
 
+// watchSignature is the growth signature the stall watchdog compares between polls: how much was written and the end of the tail. A log
+// that reached its cap stops growing in size, but its tail still moves while the job prints, so the two together tell silence from work.
+func (l *commandLog) watchSignature() (written int64, tailEnd string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.flushLine()
+	end := l.tail
+	if len(end) > 64 {
+		end = end[len(end)-64:]
+	}
+	return l.written, string(end)
+}
+
+// watchTail is the tail the stall note carries, without closing the log the way CloseTail does: the job keeps running.
+func (l *commandLog) watchTail() (tail string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.flushLine()
+	return strings.ToValidUTF8(string(l.tail), "\uFFFD")
+}
+
 // CloseTail flushes what is left of a partial line, closes the file and returns the tail the wake note shows.
 func (l *commandLog) CloseTail() (tail string, written int64, truncated bool) {
 	l.mu.Lock()
