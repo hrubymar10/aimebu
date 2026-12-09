@@ -177,3 +177,62 @@ func TestAdoptedCommandIsStallWatched(t *testing.T) {
 	}
 	endStallJob(t, c, "cmd_adopt") // the pid is signalled, reaped, and the watcher reports the job lost, and the watchdog stops with it
 }
+
+// The stall watchdog reads a job's log between polls without flushing the
+// partial line: a name that arrives at one poll and its value at the next must
+// reach the file only as the whole, redacted line.
+func TestStallWatchDoesNotFlushAPartialLine(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".aimebu", "commands"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".aimebu", "commands", "job.log")
+	log, err := openCommandLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.Write([]byte("db password: ")); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := log.watchSignature()
+	_ = log.watchTail()
+	if _, err := log.Write([]byte("hunter2hunter2\nnext line\n")); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := log.watchSignature()
+	if after <= before {
+		t.Fatalf("the signature did not move when the line completed: %d then %d", before, after)
+	}
+	_, _, _ = log.CloseTail()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "hunter2") || !strings.Contains(string(data), "[redacted]") {
+		t.Fatalf("a secret split across two writes reached the log: %q", data)
+	}
+}
+
+// The tail the stall note carries includes the pending partial line, redacted,
+// and neither the file nor the log's own tail gains anything from the poll.
+func TestStallWatchTailShowsAPartialLineRedacted(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".aimebu", "commands"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log, err := openCommandLog(filepath.Join(dir, ".aimebu", "commands", "job.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = log.Write([]byte("done\nAPI_TOKEN=abcdef123456"))
+	tail := log.watchTail()
+	if !strings.Contains(tail, "done\n") || strings.Contains(tail, "abcdef123456") {
+		t.Fatalf("the stall tail is wrong: %q", tail)
+	}
+	if got := log.watchTail(); got != tail {
+		t.Fatalf("a poll changed the tail: %q then %q", tail, got)
+	}
+	if log.written != int64(len("done\n")) {
+		t.Fatalf("the poll wrote the partial line: %d bytes", log.written)
+	}
+}
