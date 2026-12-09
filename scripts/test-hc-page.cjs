@@ -4,6 +4,8 @@
 // `AUTH_BINARY` shares a built binary.
 const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
+const { giveLinuxHeadlessAMouse } = require('./chromium-path.cjs');
+giveLinuxHeadlessAMouse(); // the hover rules sit behind (hover: hover), which headless Chromium on Linux does not report
 const { scratch, OWNER } = require('./scratch-server.cjs');
 
 async function main() {

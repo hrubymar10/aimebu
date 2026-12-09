@@ -7,6 +7,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { giveLinuxHeadlessAMouse } = require('./chromium-path.cjs');
+giveLinuxHeadlessAMouse(); // the hover rules sit behind (hover: hover), which headless Chromium on Linux does not report
 const { scratch, OWNER } = require('./scratch-server.cjs');
 
 async function main() {
