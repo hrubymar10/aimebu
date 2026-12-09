@@ -21,6 +21,7 @@ export const PREFERENCE_KEYS = {
   sidebar_project_order: user => `aimebu2.ui.sidebar_project_order.${user}`,
   notification_text: user => `aimebu2:notification-text:${user}`,
   sidebar_preview: user => `aimebu2.ui.sidebar_preview.${user}`,
+  join_agent_chats: user => `aimebu2.ui.join_agent_chats.${user}`,
 };
 // How long a value may be on the server (a word or a number, except the manual project order, which is a list of ids).
 export const PREFERENCE_LIMITS = { sidebar_project_order: 32768 };

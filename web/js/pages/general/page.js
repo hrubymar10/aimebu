@@ -20,7 +20,7 @@ export class GeneralSettings {
     this.preview = signal(false);
     this.winter = signal(false);
     this.longCodeLines = signal('scroll');
-    this.chat = signal({ systemEvents: true, debugInspector: false });
+    this.chat = signal({ systemEvents: true, debugInspector: false, joinAgentChats: false });
     this.rights = signal({ owner: false, admin: false });
     this.page = mountPreactPage(section, ({ onDirty }) => html`<${GeneralPage} store=${this} onDirty=${onDirty} />`);
   }
@@ -31,7 +31,7 @@ export class GeneralSettings {
   }
 
   // What the chat switches hold now, for the person this browser is signed in as.
-  readChat() { this.chat.value = { systemEvents: chatPreferences.showSystemEvents, debugInspector: chatPreferences.debugInspector }; }
+  readChat() { this.chat.value = { systemEvents: chatPreferences.showSystemEvents, debugInspector: chatPreferences.debugInspector, joinAgentChats: chatPreferences.joinAgentChats }; }
 
   // Reads what this person chose in this browser and applies the theme.
   setUser(userID) {

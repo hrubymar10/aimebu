@@ -16,6 +16,7 @@ export function ChatPreferences({ store }) {
     <${SettingsGroup} label="Chat">
       ${toggle('pref-system-events', 'Show system events', 'Adds a bell to the top bar with a feed of joins, spawns, recoveries, quota limits, and machine changes.', chat.systemEvents, value => { chatPreferences.showSystemEvents = value; })}
       ${toggle('pref-debug-inspector', 'Message debug inspector', 'Adds a debug button to each message that shows its raw record, who it addressed, and what happened to each agent it woke.', chat.debugInspector, value => { chatPreferences.debugInspector = value; })}
+      ${toggle('pref-join-agent-chats', 'Join agent chats automatically', 'Joins you to every chat between agents you may join, now and as new ones start, so \u201cAgent chats you can join\u201d stays empty. Turning it off keeps the chats you already joined; you can leave any of them.', chat.joinAgentChats, value => { chatPreferences.joinAgentChats = value; })}
     <//>
     <${SettingsGroup} label="Quick reactions">
       <${SettingsRow} label="Quick reactions" desc="The three emoji in the message toolbar (and in a message's menu on a phone), one click to react. Saved to your account, so they follow you to other devices." id="pref-quick-reaction-1">

@@ -12,6 +12,9 @@ export const chatPreferences = {
   get debugInspectorChosen() { try { return localStorage.getItem(this.key('debug-inspector')) !== null; } catch { return true; } },
   get debugInspector() { try { return localStorage.getItem(this.key('debug-inspector')) === '1'; } catch { return false; } },
   set debugInspector(value) { try { localStorage.setItem(this.key('debug-inspector'), value ? '1' : '0'); } catch {} savePreference('debug_inspector', value ? '1' : '0'); },
+  // Joining every chat between agents one may join is the server's doing; this browser only keeps a copy to draw the switch (off until chosen).
+  get joinAgentChats() { try { return localStorage.getItem(this.key('join_agent_chats')) === '1'; } catch { return false; } },
+  set joinAgentChats(value) { try { localStorage.setItem(this.key('join_agent_chats'), value ? '1' : '0'); } catch {} savePreference('join_agent_chats', value ? '1' : '0'); },
 };
 
 export const chatPreferenceState = signal({ showSystemEvents: true, debugInspector: false });

@@ -45,23 +45,81 @@ func (s *Store) AgentDMOffers(ctx context.Context, userID string) ([]AgentDMOffe
 // JoinAgentDM adds a person to a chat between agents they have a footing in and says so in the chat, so the agents and everyone else in it
 // know someone is reading. Joining twice changes nothing.
 func (s *Store) JoinAgentDM(ctx context.Context, userID, roomID string) error {
-	return s.Tx(ctx, func(tx *Tx) error {
-		var eligible bool
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS (SELECT 1 FROM room r WHERE r.id=? AND r.project_id=`+agentDMProjectSQL+` AND r.lifecycle='open' AND `+agentDMEligibleSQL+`)`, roomID, userID).Scan(&eligible); err != nil {
+	return s.Tx(ctx, func(tx *Tx) error { return tx.joinAgentDM(userID, roomID) })
+}
+
+// joinAgentDM is the one join: the manual Join and every automatic one (JoinAgentChatsPref) go through it, so the footing rule, the
+// membership event, the "joined the chat" line and the unread counts are the same however a person came in.
+func (tx *Tx) joinAgentDM(userID, roomID string) error {
+	var eligible bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS (SELECT 1 FROM room r WHERE r.id=? AND r.project_id=`+agentDMProjectSQL+` AND r.lifecycle='open' AND `+agentDMEligibleSQL+`)`, roomID, userID).Scan(&eligible); err != nil {
+		return err
+	}
+	if !eligible {
+		return ErrForbidden
+	}
+	var member bool
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS (SELECT 1 FROM room_member WHERE room_id=? AND member_kind='user' AND member_id=? AND left_at IS NULL)`, roomID, userID).Scan(&member); err != nil || member {
+		return err
+	}
+	if err := tx.AddMember(roomID, "user", userID); err != nil {
+		return err
+	}
+	return tx.agentChatPresence(roomID, userID, "joined")
+}
+
+// JoinAgentChatsPref is the name of the per-person preference that joins them to every chat between agents they may join, off until set to
+// "1" (user_preference, like the other personal settings).
+const JoinAgentChatsPref = "join_agent_chats"
+
+// autoJoinOffers joins a person to every chat they are offered now (AgentDMOffers' rule), when they have the preference on.
+func (tx *Tx) autoJoinOffers(userID string) error {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT r.id FROM room r WHERE r.project_id=`+agentDMProjectSQL+` AND r.lifecycle='open' AND `+agentDMEligibleSQL+`
+		AND NOT EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL)
+		AND EXISTS (SELECT 1 FROM user_preference up WHERE up.user_id=? AND up.key=? AND up.value='1') ORDER BY r.id`, userID, userID, userID, JoinAgentChatsPref)
+	if err != nil {
+		return err
+	}
+	ids, err := scanIDs(rows)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := tx.autoJoin(userID, id); err != nil {
 			return err
 		}
-		if !eligible {
-			return ErrForbidden
-		}
-		var member bool
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS (SELECT 1 FROM room_member WHERE room_id=? AND member_kind='user' AND member_id=? AND left_at IS NULL)`, roomID, userID).Scan(&member); err != nil || member {
+	}
+	return nil
+}
+
+// autoJoin is joinAgentDM for a join nobody asked for in the moment: it rides in the transaction of something else (an agent opening a chat,
+// an invite being redeemed, a preference saved), so a person who cannot join after all (ErrForbidden) is skipped and the rest goes on. Only a
+// real database error stops it; the chat or the invite never fails because of one person's preference.
+func (tx *Tx) autoJoin(userID, roomID string) error {
+	if err := tx.joinAgentDM(userID, roomID); err != nil && !errors.Is(err, ErrForbidden) {
+		return err
+	}
+	return nil
+}
+
+// autoJoinChat joins every person who has the preference on, as a chat is created or becomes joinable (reopened). The people are those who
+// chose it; whether each may join is joinAgentDM's rule alone (autoJoin skips the ones who may not), so no second copy of the footing rule
+// can disagree with it.
+func (tx *Tx) autoJoinChat(roomID string) error {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT user_id FROM user_preference WHERE key=? AND value='1' ORDER BY user_id`, JoinAgentChatsPref)
+	if err != nil {
+		return err
+	}
+	ids, err := scanIDs(rows)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := tx.autoJoin(id, roomID); err != nil {
 			return err
 		}
-		if err := tx.AddMember(roomID, "user", userID); err != nil {
-			return err
-		}
-		return tx.agentChatPresence(roomID, userID, "joined")
-	})
+	}
+	return nil
 }
 
 // LeaveAgentDM takes a person out of a chat between agents.

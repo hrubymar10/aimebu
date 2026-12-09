@@ -288,7 +288,7 @@ Every migrated page follows the same lifecycle, so the settings shell (and later
 - `make test-ui` also runs `scripts/test-general-page.cjs` (Settings → General with requests held: the sections in their order; a
   person's saved theme, code-line choice and room-preview choice shown and applied, a retired theme falling back to dark, choosing writing the
   page, the browser's storage and the account's preferences; the chat switches driving the bell and the debug button and read
-  again when General is shown; the expiry window read each time and left alone while typed in, a refused value sending nothing,
+  again when General is shown; the join-agent-chats switch off until chosen, saved to the account on each click; the expiry window read each time and left alone while typed in, a refused value sending nothing,
   one save at a time, a failed save keeping the text, a read-only view, a save answered after destroy; the backup shown to the
   owner and admins as they may use it, an export, two files chosen in a row drawing only the second's plan, Apply sending the
   ticked sections once and a stale preview dropped) and `scripts/test-winter-page.cjs` (the saved winter choice, overlay, and reduced motion), and `scripts/test-general-model.cjs` (the theme list and storage keys, in

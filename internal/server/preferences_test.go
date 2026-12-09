@@ -390,3 +390,26 @@ func TestMessageLayoutIsRetired(t *testing.T) {
 		t.Fatalf("the valid one is stored, the retired one is dropped (the stored value is not replaced): %v", got)
 	}
 }
+
+// Whether a person joins every chat between agents they may join is a personal preference kept on the server, never seen by another person.
+func TestJoinAgentChatsIsAPerAccountPreference(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	cookie, csrf := registerSecondUser(t, f, "second")
+	bad := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"join_agent_chats": "yes"}}, true)
+	defer bad.Body.Close()
+	if bad.StatusCode != 400 {
+		t.Fatalf("a value that is not 0 or 1: %d", bad.StatusCode)
+	}
+	resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"join_agent_chats": "1"}}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("store: %d", resp.StatusCode)
+	}
+	if got := prefsOf(t, resp.Body, json.NewDecoder(resp.Body).Decode); got["join_agent_chats"] != "1" {
+		t.Fatalf("stored, read back %v", got)
+	}
+	other := f.requestAs(t, cookie, csrf, "GET", "/api/me/preferences", nil)
+	if got := prefsOf(t, other.Body, json.NewDecoder(other.Body).Decode); got["join_agent_chats"] != "" {
+		t.Fatalf("the choice leaked to another person: %v", got)
+	}
+}

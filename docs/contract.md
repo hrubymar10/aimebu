@@ -1389,8 +1389,9 @@ Inbox, usage, events, settings
   the marker past it. Primary key room_id + agent_id; migration 96 creates it
   and fills it from the existing `message_not_woken` events.
 - **user_preference**(user_id, key, value, updated_at) — a person's interface
-  preferences (theme, notification sound, sidebar project order), following
-  them across devices (migration 57).
+  preferences (theme, notification sound, sidebar project order, and
+  `join_agent_chats`, which joins the person to every chat between agents they
+  may join, off by default), following them across devices (migration 57).
 - **user_quick_reaction**(user_id, slot 0..2, emoji) — a person's three quick
   reactions (the emoji in their message toolbar). No row exists until they save
   a choice; the defaults 👍 🆗 ✅ apply then. `user_id` references `user(id)`

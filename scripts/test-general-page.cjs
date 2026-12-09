@@ -292,7 +292,7 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general > div')].map(div => `${div.id}:${div.querySelector('h3').textContent}`)),
         ['settings-appearance:Appearance', 'chat-preferences:Chat', 'message-retention:Messages', 'agent-isolation:Agents', 'prompt-cache:Prompt cache', 'settings-backup:Settings backup', 'full-backups:Full backups']);
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general .settings-row')].filter(row => !row.hidden).map(row => (row.querySelector('input, select, button')).id)),
-        ['theme-select', 'long-code-lines', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create']);
+        ['theme-select', 'long-code-lines', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-join-agent-chats', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create']);
       await page.close();
     }
     // The chat switches show what this person has and change the page at once: the bell and the debug button follow them.
@@ -310,6 +310,21 @@ async function main() {
       await page.evaluate(() => { localStorage.setItem('aimebu2.ui.debug-inspector.u1', '1'); window.__general.open(); });
       await settle(page);
       assert.equal(await page.$eval('#pref-debug-inspector', el => el.checked), true, 'showing General again reads the switches');
+      await page.close();
+    }
+    // Joining agent chats automatically is off until chosen, says that turning it off leaves chats already joined, and is saved to the account.
+    {
+      const page = await mount();
+      await page.evaluate(() => window.__general.setUser('u1'));
+      await settle(page);
+      assert.deepEqual(await page.evaluate(() => ({ on: document.querySelector('#pref-join-agent-chats').checked, label: document.querySelector('#pref-join-agent-chats').labels[0].textContent,
+        desc: document.querySelector('#pref-join-agent-chats-desc').textContent })), { on: false, label: 'Join agent chats automatically', desc: 'Joins you to every chat between agents you may join, now and as new ones start, so \u201cAgent chats you can join\u201d stays empty. Turning it off keeps the chats you already joined; you can leave any of them.' });
+      await page.$eval('#pref-join-agent-chats', el => el.click());
+      await settle(page);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#pref-join-agent-chats').checked, localStorage.getItem('aimebu2.ui.join_agent_chats.u1'), window.__puts.at(-1)]), [true, '1', { preferences: { join_agent_chats: '1' } }]);
+      await page.$eval('#pref-join-agent-chats', el => el.click());
+      await settle(page);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#pref-join-agent-chats').checked, window.__puts.at(-1)]), [false, { preferences: { join_agent_chats: '0' } }]);
       await page.close();
     }
     // Message expiry: the window is read each time General is shown; what is typed is kept apart until Save; a bad value is refused before

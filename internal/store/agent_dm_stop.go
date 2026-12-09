@@ -149,7 +149,10 @@ func (tx *Tx) reopenAgentChat(roomID, reason, agentID, line string) error {
 	}
 	_, err := tx.AppendEvent(Event{Kind: "room_reopened", ProjectID: AgentDMProjectID, RoomID: roomID,
 		PayloadJSON: payloadJSON(map[string]string{"room_id": roomID, "reason": reason, "agent_id": agentID})})
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.autoJoinChat(roomID)
 }
 
 func scanIDs(rows *sql.Rows) ([]string, error) {

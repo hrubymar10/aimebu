@@ -326,6 +326,10 @@ func (s *Store) RedeemUserInvite(ctx context.Context, tokenHash, login, password
 			if _, err := tx.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,?,?)`, invite.ProjectID, userID, invite.Role); err != nil {
 				return err
 			}
+			// Belonging to this project may make chats between its agents joinable (a person who has the preference on joins them).
+			if err := tx.autoJoinOffers(userID); err != nil {
+				return err
+			}
 		} else if invite.Kind == "reset" {
 			if passwordHash == "" {
 				return ErrInvalidTransition

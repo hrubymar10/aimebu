@@ -114,6 +114,9 @@ func (tx *Tx) OpenAgentDM(agentA, agentB, createdBy string) (room Room, created 
 			return Room{}, false, err
 		}
 	}
+	if err := tx.autoJoinChat(room.ID); err != nil {
+		return Room{}, false, err
+	}
 	return room, true, nil
 }
 

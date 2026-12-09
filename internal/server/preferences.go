@@ -3,6 +3,8 @@ package server
 import (
 	"net/http"
 	"strconv"
+
+	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
 // userPrefNames are the personal interface preferences the server keeps per user. Layout state that belongs to one device
@@ -10,7 +12,7 @@ import (
 var userPrefNames = map[string]bool{"theme": true, "winter_mode": true, "inbox_muted": true, "inbox_sound": true, "inbox_volume": true,
 	"system_events": true, "debug_inspector": true, "markdown_mode": true, "long_code_lines": true, "composer_formatting": true, "sidebar_sort": true, "sidebar_project_order": true, "sidebar_dm_section": true,
 	"harness_setup_skipped": true, "notification_banner_dismissed": true,
-	"notification_text": true, "sidebar_preview": true}
+	"notification_text": true, "sidebar_preview": true, store.JoinAgentChatsPref: true}
 
 // retiredPreferences are names an older page may still send (a cached tab, the bulk upload of a sign-in). They are accepted and
 // dropped, so one stale name never makes the server refuse the other preferences sent with it. A value stored under one earlier is
@@ -74,6 +76,10 @@ func (s *Server) preferencesPut(w http.ResponseWriter, r *http.Request) {
 		}
 		if name == "sidebar_dm_section" && value != "0" && value != "1" {
 			apiError(w, 400, "invalid_preferences", "sidebar_dm_section must be 0 or 1")
+			return
+		}
+		if name == store.JoinAgentChatsPref && value != "0" && value != "1" {
+			apiError(w, 400, "invalid_preferences", store.JoinAgentChatsPref+" must be 0 or 1")
 			return
 		}
 		if name == "winter_mode" && value != "0" && value != "1" {

@@ -46,7 +46,8 @@ finally **Create your first project** (a project with its home room and a
 room selected the chat shows an empty-state card instead of the composer.
 
 Personal interface preferences (theme, notification sound, volume and mute,
-system events, debug inspector, composer formatting) are stored per user with
+system events, debug inspector, composer formatting, joining agent chats
+automatically) are stored per user with
 `GET`/`PUT /api/me/preferences`, so they follow the person across devices; the
 browser keeps only a cache to paint before sign-in. Per-device layout
 (collapsed panels and rooms) stays in the browser.

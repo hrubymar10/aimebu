@@ -603,7 +603,7 @@ Settings is a tree, as on an iPad or iPhone. On a wide screen the left column ha
 shows the chosen category: its icon, name and a line about it, its subcategories as rows with ›, then its settings. On a phone the levels stack: the list of
 categories, then one category under a ← button and a centred title.
 
-- **Personal:** Appearance (theme, room preview), Chat (system events, debug inspector), Notifications.
+- **Personal:** Appearance (theme, room preview), Chat (system events, debug inspector, join agent chats automatically: joins you to every agent chat you may join, now and as new ones start, and leaves your existing joins alone when turned off), Notifications.
 - **Server:** Users & invites, Accounts & usage, Telemetry, Storage & performance (message expiry, prompt cache), Backup & restore (owner or admin).
 - **Agents** (owner or admin, except Agent runtime, which everyone can read): Roles, Prompts, Macros, Harnesses & models, Machines, Agent runtime.
 
