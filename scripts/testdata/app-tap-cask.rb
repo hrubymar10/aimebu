@@ -13,7 +13,7 @@ cask "aimebu-app" do
     strategy :page_match
   end
 
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "aimebu.app"
 

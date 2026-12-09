@@ -67,7 +67,7 @@ it hides that tag only, the next higher one offers again). **Settings → Update
 Updates…** always checks, ignores the skip list and reports "up to date" or a failure. There is no auto-download and no update framework.
 When a `Caskroom/aimebu-app/<version>` directory for the version that is running exists under `/opt/homebrew` or
 `/usr/local` (`xcode/Shared/HomebrewCask.swift`), aimebu-app-mac instead says **Installed with Homebrew** and offers
-**Copy command** for `brew upgrade --cask aimebu-app`. The cask's directory is the tag without `v`
+**Copy command** for `brew update && brew upgrade --cask aimebu-app`. The cask's directory is the tag without `v`
 (`scripts/app-tap.sh` strips it) while the app reports the tag as is, so the version is normalised: one leading
 `v` is dropped. A stale cask directory from an older install does not count: the check is the running version's
 own directory, so a separate (DMG) install is not redirected to brew, and a version with `+` build metadata
@@ -143,7 +143,7 @@ only). It is separate from the server's [telemetry](telemetry.md) and has its ow
   push to the tap (a credential helper or `GH_TOKEN`-based `gh auth setup-git`); `AIMEBU_TAP_REMOTE=ssh://git@github.com/hrubymar10/homebrew-tap.git`
   switches both to SSH instead.
 - The cask installs the release asset `aimebu-app-mac-<tag>.zip` and is updated on every release with no manual tap edit. It declares
-  `depends_on macos: ">= :sonoma"` for the app's `MACOSX_DEPLOYMENT_TARGET = 14.0` (`xcode/aimebu.xcodeproj/project.pbxproj:429`, the
+  `depends_on macos: :sonoma` for the app's `MACOSX_DEPLOYMENT_TARGET = 14.0` (`xcode/aimebu.xcodeproj/project.pbxproj:429`, the
   aimebu target's Release configuration), and its `zap` deletes the app's sandbox container `~/Library/Containers/cz.hrubymar10.aimebu`
   plus its saved state: the app is sandboxed (`com.apple.security.app-sandbox`, `xcode/aimebu/Aimebu.entitlements:5`) and its
   `UserDefaults.standard` preferences plist lives inside that container (`xcode/aimebu/Model/AppModel.swift:30`). Its caveats tell the

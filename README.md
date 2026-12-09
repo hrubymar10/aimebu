@@ -179,7 +179,7 @@ the same upgrade and restart commands; `aimebu update` checks without running
 Homebrew for you.
 
 For aimebu-app-mac installed as a Homebrew cask, the update alert offers
-`brew upgrade --cask aimebu-app` with a **Copy command** button.
+`brew update && brew upgrade --cask aimebu-app` with a **Copy command** button.
 
 For a clone install:
 

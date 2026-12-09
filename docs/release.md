@@ -16,6 +16,8 @@ Users install it with `brew install --cask hrubymar10/tap/aimebu-app`. Unlike th
 dispatch workflow, so the push happens where `make app-release` runs — the owner's Mac — and a skipped offer leaves the cask one release
 behind until `make app-tap` runs. The clone and push go over `https://github.com/hrubymar10/homebrew-tap` by default, so the machine's
 GitHub credentials must allow a push to the tap; `AIMEBU_TAP_REMOTE=ssh://git@github.com/hrubymar10/homebrew-tap.git` switches both to SSH.
+Users upgrade aimebu-app-mac with `brew update && brew upgrade --cask aimebu-app`; the explicit update refreshes the tap before
+Homebrew checks the installed cask version.
 
 ## Homebrew releases
 

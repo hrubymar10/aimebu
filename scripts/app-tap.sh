@@ -68,7 +68,7 @@ cask "aimebu-app" do
     strategy :page_match
   end
 
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "aimebu.app"
 
@@ -203,7 +203,7 @@ render_cask "$version" "$sha" > "$cask"
 message="chore(aimebu-app): update to $tag
 
 Point the cask at the release asset aimebu-app-mac-$tag.zip.
-depends_on macos: '>= :sonoma' follows the app's MACOSX_DEPLOYMENT_TARGET
+depends_on macos: :sonoma follows the app's MACOSX_DEPLOYMENT_TARGET
 = 14.0 (xcode/aimebu.xcodeproj/project.pbxproj:429). The zap deletes the
 app's sandbox container, where its UserDefaults.standard preferences
 plist lives (xcode/aimebu/Aimebu.entitlements:5,
