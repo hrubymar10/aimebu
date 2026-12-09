@@ -40,7 +40,8 @@ func (s *Store) RoomWorktreeInUse(ctx context.Context, machineID, path string) (
 // keeps the close sweep fair: rows that stay `ready` on purpose (an agent whose stop is still being observed, a machine away or revoked,
 // a supervisor without supports_worktree, a removal error) would otherwise be offered again on every pass and, once the limit is full of
 // such rooms, starve every later closed room for ever. Every row's keep-or-remove decision is still the removal's own
-// (internal/worktree). limit bounds one pass.
+// (internal/worktree). limit bounds one pass. The cursor is a room id, not a (room, machine) pair: a room with ready instances on several
+// machines can have one of them wait a rotation longer than the others.
 func (s *Store) ClosedRoomWorktrees(ctx context.Context, afterID string, limit int) ([]RoomWorktreeInstance, error) {
 	const columns = `SELECT i.room_id,r.title,r.lifecycle,r.project_id,p.name,i.machine_id,i.canonical_path,w.base_ref,i.base_commit,i.dirty_base_count,
 		EXISTS(SELECT 1 FROM agent a JOIN checkout c ON c.id=a.checkout_id WHERE a.machine_id=i.machine_id AND c.canonical_path=i.canonical_path

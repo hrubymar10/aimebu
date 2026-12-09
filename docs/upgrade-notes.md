@@ -82,6 +82,10 @@ viewer; until then it is in no agent's context and an agent cannot edit it. Agen
 their own project, and their context carries only those members' profiles. Notes the owner or an admin writes, and imports, are active at
 once. See [the contract](contract.md) (global memory).
 
+## Native commands get the Go toolchain names from the project's setting
+
+The Go toolchain names (`GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOFLAGS`, `GOTOOLCHAIN`, `GOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GONOPROXY`) are no longer in the aimebu-supervisor's built-in list for a native `run_command` job: they come from the project's "Environment passed to commands" setting, which migration 179 seeds into every project that predates it, so nothing changes once the aimebu-server is upgraded. Upgrade the aimebu-server before the aimebu-supervisor. A new aimebu-supervisor under an older aimebu-server gets no `command_env_names` and its native jobs lose those names until the server is upgraded; list them in `AIMEBU_COMMAND_ENV_PASS` on that machine meanwhile if jobs need them. See [Supervisor](supervisor.md).
+
 ## Smaller changes
 
 - Codex warm mode is on for everyone: it uses the shared **Keep agents warm (minutes)** window like Claude Code, and the Codex warm (experimental) switch is gone. The migration deletes the stored setting, and `PUT /api/agent-isolation` accepts and ignores a `codex_warm_enabled` field so an older client keeps working. The only off switch is a window of 0; without token auto-refresh or an API key a Codex agent still runs cold (see [Supervisor](supervisor.md)).
