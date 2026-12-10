@@ -1079,6 +1079,36 @@ async function main() {
     await page.close();
   }
 
+  // An ask routed to its manager: the room card says it waits for the manager and when it escalates, and offers no answer controls
+  // (a person's click would answer 409 with_manager); once escalated the same card carries the ordinary controls again.
+  {
+    const page = await mount();
+    await page.evaluate(() => {
+      const messages = window.__data.rooms.rm_a.messages;
+      messages[118] = { ...messages[118], author_kind: 'agent', author_id: 'agt_zed', body: 'Which branch?', ask_json: '{"kind":"question","text":"Which branch?","options":["main","next"],"free_text":false}', answer_state: 'open', ask_manager: { name: 'wren', lead: true, escalates_at: '2026-01-10T18:05:00Z' } };
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    const state = () => page.evaluate(() => {
+      const row = document.querySelector('#messages [data-message-id=rm_a_m119]');
+      return { line: row.querySelector('.answer-history-status')?.textContent.trim() || '', controls: !!row.querySelector('.answer-controls'), buttons: row.querySelectorAll('.answer-controls button').length };
+    });
+    assert.deepEqual(await state(), { line: 'With wren (lead), escalates at 6:05 PM', controls: false, buttons: 0 }, 'a routed ask names its manager and deadline, with no answer controls');
+    // The sweep escalates it: the item reaches the Inbox and the card offers its controls again.
+    await page.evaluate(() => {
+      const store = window.__chat.store, escalated = { ...store.messages.get('rm_a_m119'), answer_state: 'open' };
+      delete escalated.ask_manager;
+      store.add(escalated);
+    });
+    await page.evaluate(() => {
+      window.__chat.agents = new Map([['agt_zed', { slug: 'zed' }]]);
+      window.__chat.setInbox({ answer: async () => true });
+      window.__chat.updateAnswerControls([{ id: 'inb_escalated', rev: 1, kind: 'question', message_id: 'rm_a_m119', state: 'open', options: ['main', 'next'], free_text: false, can_decide: true }]);
+    });
+    await page.waitForSelector('#messages [data-message-id=rm_a_m119] .answer-controls .proposed-answer-btn');
+    assert.deepEqual(await state(), { line: '', controls: true, buttons: 2 }, 'after escalation the ask is answerable again');
+    await page.close();
+  }
+
   // Choices stay on their message until answered, however much was said since; an answer posts as a reply to that message; once answered (by anyone, as the server
   // records it) every control is off for everybody, the chosen one is marked and the "Answered by" line stays, also after a reload (a page that opens it already answered).
   {

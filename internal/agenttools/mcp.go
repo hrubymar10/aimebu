@@ -88,6 +88,7 @@ var catalog = []tool{
 	{"submit_answer", "End this turn with the final answer envelope. A chart visual_plan block takes JSON data with kind bar, line or stacked_bar, labels, and series of names and numeric values. If the result reports an error, correct the named field and call again.", answerSchema()},
 	{"list_recoveries", "Active project lead, or an active role that can spawn agents (such as a flow's dispatcher), only. List worker recoveries awaiting your decision.", empty},
 	{"resolve_recovery", "Active project lead, or an active role that can spawn agents (such as a flow's dispatcher), only; the recovery must be assigned to you, and an item the sweep handed to the people is decided by a person there (409 handed_to_people says when). Resolve a worker recovery with resume, retry, abandon, or abandon_stop (abandon plus stopping the agent, in one step; needs the permission stop_agent needs, or nothing is applied); retries are idempotent. restart starts a fresh session; on a held answer retry asks the agent to resend. " + recoverychoice.Describe(), map[string]any{"type": "object", "properties": map[string]any{"item_id": map[string]string{"type": "string"}, "choice": map[string]any{"type": "string", "enum": recoverychoice.ToolChoices}, "note": map[string]string{"type": "string"}}, "required": []string{"item_id", "choice"}}},
+	{"answer_ask", "Active project lead, or an active role that can spawn agents (such as a flow's dispatcher), only; the ask must be the one routed to you as its manager (a worker's question or approval waits for its manager before it reaches the people's Inbox). answer_ask with a body answers it: the reply reaches the asking agent the way a person's answer does. escalate:true instead hands the open ask to the people's Inbox at once; the sweep does the same after the project's escalation interval, or at once when you are stopped or recovery-blocked, and an item the sweep already escalated is decided by a person there (409 handed_to_people says when). Retries are idempotent.", map[string]any{"type": "object", "properties": map[string]any{"item_id": map[string]string{"type": "string"}, "body": map[string]string{"type": "string"}, "escalate": map[string]string{"type": "boolean", "description": "Hand the open ask to the people's Inbox instead of answering it"}}, "required": []string{"item_id"}}},
 	{"list_rooms", "List rooms where you are an active member, including archived rooms, without message previews. An optional room_id narrows the answer to that one room, so one room's lifecycle_rev can be read without the whole list.", map[string]any{"type": "object", "properties": map[string]any{"room_id": map[string]string{"type": "string"}}}},
 	{"list_agents", "List agents in your project, including their roles and current state. An active lead also gets other_leaders: the active leads of other projects it may message with dm_agent (id, slug, project_slug, observed), limited to projects the people behind this turn have access to; write them as slug@project_slug or use the id. An active lead or dispatcher also gets machines: the machines spawn_agent may name in machine_id (id, name, host); machine_id also accepts a machine name that matches one of them.", empty},
 	{"room_history", "Read a page of messages in a project room. Private chats require current membership. Use before_no to page backward.", map[string]any{"type": "object", "properties": map[string]any{"room_id": map[string]string{"type": "string"}, "before_no": map[string]string{"type": "integer"}, "limit": map[string]string{"type": "integer"}}, "required": []string{"room_id"}}},
@@ -385,6 +386,14 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		method, path = http.MethodPost, "/api/agent/recoveries/"+url.PathEscape(itemID)+"/decision"
 		requestKey = "resolve_recovery:" + itemID + ":" + choice
 		body = map[string]any{"choice": choice, "note": getString("note")}
+	case "answer_ask":
+		itemID := getString("item_id")
+		if !strings.HasPrefix(itemID, "inb_") || len(itemID) > 100 {
+			return toolResult("invalid item_id", true)
+		}
+		method, path = http.MethodPost, "/api/agent/inbox/"+url.PathEscape(itemID)+"/answer"
+		requestKey = "answer_ask:" + itemID
+		body = map[string]any{"body": getString("body"), "escalate": getBool("escalate")}
 	case "list_rooms":
 		path = "/api/agent/rooms"
 		if roomID := getString("room_id"); roomID != "" {

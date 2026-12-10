@@ -217,7 +217,7 @@ async function main() {
         assert.equal(tooltip.actual, tooltip.expected, 'a native breadcrumb tooltip appears only while its text is truncated');
       }
       await page.$eval('#room-info-search', input => { input.value = 'recoveries'; input.dispatchEvent(new Event('input', { bubbles: true })); }); await settle();
-      assert.ok((await page.$$eval('.settings-result-path', rows => rows.map(row => row.textContent))).includes('Project › Recovery & worktrees › Send worker recoveries to the project lead'));
+      assert.ok((await page.$$eval('.settings-result-path', rows => rows.map(row => row.textContent))).includes("Project › Recovery & worktrees › Route workers' recoveries and asks to their manager first"));
       await page.hover('#room-info-results .settings-result'); await settle();
       const longBreadcrumb = await page.$eval('#room-info-results .settings-result', row => {
         const path = row.querySelector('.settings-result-path');

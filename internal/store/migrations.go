@@ -2480,7 +2480,11 @@ CREATE INDEX IF NOT EXISTS command_job_machine_journal ON command_job(machine_id
 -- A system note can carry a short human summary beside its agent-facing body, and one server-relative path that may go beside
 -- the summary as a link (the web shows the summary to people and keeps the body behind a disclosure). The columns are added
 -- by ensureMessageSummaryColumns, so a replayed migration skips the ALTERs when a database already has them.
-`}, {178, ``}, {179, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {178, ``}, {179, ``}, {180, ``}, {181, `
+-- An agent's ask routed to its manager waits on inbox_item the same way a worker recovery does (lead_due_at set, the people's
+-- Inbox hiding the row); the recovery index covers kind='recovery' rows only, so the ask sweep needs its own.
+CREATE INDEX IF NOT EXISTS inbox_ask_manager_due ON inbox_item(lead_due_at) WHERE kind IN ('question','approval') AND state='open' AND lead_due_at IS NOT NULL;
+`}, {182, roleAskManagerMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

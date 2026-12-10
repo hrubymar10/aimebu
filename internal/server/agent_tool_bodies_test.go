@@ -32,6 +32,7 @@ type toolBodyRoute struct {
 var toolBodyRoutes = map[string]toolBodyRoute{
 	"POST /api/agent/rooms/{room}/attachments/from-path": {"agentAttachmentFromPath", func() any { return new(agentAttachmentPathRequest) }},
 	"POST /api/agent/recoveries/{item}/decision":         {"agentToolResolveRecovery", func() any { return new(agentResolveRecoveryRequest) }},
+	"POST /api/agent/inbox/{item}/answer":                {"agentToolAnswerAsk", func() any { return new(agentAnswerAskRequest) }},
 	"POST /api/agent/inbox/{item}/withdraw":              {"agentToolWithdrawAsk", func() any { return new(agentWithdrawAskRequest) }},
 	"POST /api/agent/inbox/withdraw":                     {"agentToolWithdrawAskByNo", func() any { return new(agentWithdrawBody) }},
 	"POST /api/agent/rooms/{room}/schedules":             {"agentToolSchedules", func() any { return new(scheduleRequest) }},

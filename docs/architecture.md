@@ -64,7 +64,11 @@ gate (paused) at room and project level, inherited by spawned/moved agents.
   delivery state are separate fields.
 - Reply: reply_to, thread, attachment refs, `ask` (question/approval, options,
   free text) → server derives InboxItems. Multi-message answers all-or-none.
-  "Room closed" is a validation error.
+  "Room closed" is a validation error. A worker's ask with an active manager
+  (the agent that spawned it) is routed to that manager first — hidden from the
+  people's Inbox until the manager answers or escalates it, or the dispatcher
+  sweep escalates it after the configured interval — mirroring how worker
+  recoveries are routed.
 - Correction turn: formatting-only, action tools disabled.
 - Fencing: stale-generation control/state frames rejected; an old
   generation's durably journaled reply is reconciled by turn/output id —

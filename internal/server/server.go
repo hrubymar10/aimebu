@@ -507,6 +507,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/agent/recoveries/{item}/decision", s.requireAgentTool(http.HandlerFunc(s.agentToolResolveRecovery)))
 	mux.Handle("POST /api/agent/inbox/{item}/withdraw", s.requireAgentTool(http.HandlerFunc(s.agentToolWithdrawAsk)))
 	mux.Handle("POST /api/agent/inbox/withdraw", s.requireAgentTool(http.HandlerFunc(s.agentToolWithdrawAskByNo)))
+	mux.Handle("POST /api/agent/inbox/{item}/answer", s.requireAgentTool(http.HandlerFunc(s.agentToolAnswerAsk)))
 	mux.Handle("GET /api/agent/rooms/{room}/history", s.requireAgentTool(http.HandlerFunc(s.agentToolRoomHistory)))
 	mux.Handle("GET /api/agent/macros", s.requireAgentTool(http.HandlerFunc(s.agentToolMacros)))
 	mux.Handle("GET /api/agent/rooms/{room}/schedules", s.requireAgentTool(http.HandlerFunc(s.agentToolSchedules)))
@@ -933,6 +934,11 @@ func messageView(m store.Message) map[string]any {
 			}
 			view["answer_author_name"] = m.AnswerAuthorName
 		}
+	}
+	// An ask still waiting for the manager it was routed to: the room card says so instead of offering answer buttons a click
+	// would refuse (409 with_manager).
+	if m.AnswerState == "open" && m.AnswerDueAt != "" && m.AnswerManagerSlug != "" {
+		view["ask_manager"] = map[string]any{"name": m.AnswerManagerSlug, "lead": m.AnswerManagerLead, "escalates_at": m.AnswerDueAt}
 	}
 	if m.VisualPlanJSON != "" {
 		view["visual_plan"] = json.RawMessage(m.VisualPlanJSON)
@@ -2065,6 +2071,8 @@ func (s *Server) answerInbox(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 409, "already_withdrawn", "inbox item is withdrawn")
 		case errors.Is(err, store.ErrStaleInboxRev):
 			apiError(w, 409, "stale_rev", "inbox item revision changed")
+		case errors.Is(err, store.ErrAskWithManager):
+			apiError(w, 409, "with_manager", "the ask is with its manager; it reaches the Inbox when escalated")
 		case errors.Is(err, store.ErrInvalidTransition):
 			apiError(w, 409, "room_closed", "room is closed")
 		default:

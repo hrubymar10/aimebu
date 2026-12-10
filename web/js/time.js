@@ -26,6 +26,13 @@ export function stateAge(seconds) {
   return `${Math.floor(total / 86400)}d`;
 }
 
+// The clock time a moment falls at ("18:05"), for a deadline shown on a card; empty for no or an invalid time.
+export function clockTime(value) {
+  const at = value instanceof Date ? value : new Date(value);
+  if (!value || Number.isNaN(at.getTime())) return '';
+  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(at);
+}
+
 // The absolute date and time a relative time stands for, in the person's own zone and format: date and time to the second, with the zone
 // abbreviation. Empty for no or an invalid time. This is the one place that formats it; the tooltip (time-tip.js) shows what it returns.
 export function absoluteTime(value) {

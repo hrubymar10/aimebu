@@ -472,6 +472,7 @@ func (w *crossWorld) bodyFor(pattern string) any {
 		"POST /api/agent/rooms/{room}/agents":                        {"agent_id": p2["agent"]},
 		"POST /api/agent/agents/{id}/role":                           {"role_key": "worker", "rev": 1},
 		"POST /api/agent/recoveries/{item}/decision":                 {"choice": "abandon"},
+		"POST /api/agent/inbox/{item}/answer":                        {"body": "x"},
 		"POST /api/agent/inbox/{item}/withdraw":                      {"reason": "answered elsewhere"},
 		"POST /api/agent/inbox/withdraw":                             {"no": noNumber, "reason": "answered elsewhere"},
 		"PUT /api/agent/memory/{id}":                                 {"body": "x", "rev": 1},
@@ -790,6 +791,7 @@ func TestCrossProjectAgentMCPTools(t *testing.T) {
 	byTool := map[string]map[string]any{
 		"add_agent_to_room": {"room_id": w.p2["room"], "agent_id": w.p2["agent"]},
 		"resolve_recovery":  {"item_id": w.p2["item"], "choice": "abandon"},
+		"answer_ask":        {"item_id": w.p2["item"], "body": "x"},
 		"room_history":      {"room_id": w.p2["room"]},
 		"list_schedules":    {"room_id": w.p2["room"]},
 		"create_schedule":   {"room_id": w.p2["room"], "body": "x", "kind": "interval", "timezone": "UTC", "interval_seconds": 300, "target_lead": true},

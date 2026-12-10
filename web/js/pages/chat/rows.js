@@ -2,7 +2,7 @@ import { html, Component, Fragment, useCallback, useEffect, useLayoutEffect, use
 import { teamFlowSource } from '../../team-flow-source.js';
 import { EXPIRED_HOURGLASS } from '../../usage-expiry.js';
 import { clearMessageActions, drawMessageActions, messageActionsProps, messageActionsBuilt, actionsBuiltVersion } from '../../message-actions.js';
-import { stampTime } from '../../time.js';
+import { stampTime, clockTime } from '../../time.js';
 import { handoffOutcome, treeLayout } from './model.js';
 import { fillVisualPlan, hasVisualPlan, VISUAL_PLAN_ROOT } from '../../visual-plan.js';
 import { AnswerControls, AnswerHistory } from '../../components/answer-controls.js';
@@ -108,6 +108,9 @@ export function Plan({ message }) {
 // `listed` keeps the slot under the message bubble and above its seen-by strip (`self`: the viewer's own).
 export function AnswerSlot({ message, view, host, listed = '' }) {
   const answer = view.answer;
+  // An ask waiting for the manager it was routed to: a status line, no answer controls (a click would answer 409 with_manager).
+  if (answer.kind === 'routed') return html`<div key=${answer.key} class=${`answer-history${listed}`} data-answered="false" data-ask-manager=${answer.manager.name}>
+    <span class="answer-history-status">With ${answer.manager.name}${answer.manager.lead ? ' (lead)' : ''}, escalates at ${clockTime(answer.manager.escalates_at) || 'the deadline'}</span></div>`;
   if (answer.kind === 'controls') return html`<${AnswerControls} key=${answer.key} className=${listed} data-inbox-id=${answer.item.id} data-rev=${String(answer.item.rev)} item=${answer.item} submit=${value => host.answer(answer.item, value)} ...${host.answerOptions(answer.parent)} />`;
   // A resolved question draws one of the three compact receipts. A closed question still keeps its unavailable choices and status.
   if (answer.kind === 'kept') return html`<${Fragment}><${AnswerControls} key=${`${answer.key}:c`} className=${listed} item=${message.ask?.options?.length ? { ...message, options: message.ask.options } : message} answered=${answer.answered ? message.answer_body || '' : null} answerAuthor=${message.answer_author_name} answerReplyNo=${message.answer_message_no} answerAt=${message.answer_at} disabled data-kept=${answer.answered ? 'answered' : 'closed'} />

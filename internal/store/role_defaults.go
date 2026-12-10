@@ -20,7 +20,11 @@ const workerStart = "Wait for the lead's bounded assignment, and for human appro
 const priorReviewerStart = "Start code review when the implementer requests it."
 const reviewerStart = "Start code review when the lead or implementer requests it."
 
-const roleCommunication = `Your final answer delivers room messages. Put substantive decisions, evidence, blockers, and next actions in each message body. Set ask on a message to a human when a question or approval must enter the inbox; prose alone does not create an inbox item. Use handoff on a completed worker report to wake the lead. Use visual_plan for structure when it helps, and appendix_pages for long detail; neither replaces the body. Use memory_recall to check relevant history and memory_add, memory_update, or memory_remove for durable curated knowledge when enabled. Keep acknowledgements brief; use a reaction tool when the current toolbox offers one.`
+const roleCommunication = `Your final answer delivers room messages. Put substantive decisions, evidence, blockers, and next actions in each message body. Set ask on a message to a human when a question or approval must enter the inbox; prose alone does not create an inbox item. A question or approval for your manager, when you have one, is an @mention in a room you share, not an ask: an ask goes to the people's Inbox only after your manager has had its chance to answer it. Use handoff on a completed worker report to wake the lead. Use visual_plan for structure when it helps, and appendix_pages for long detail; neither replaces the body. Use memory_recall to check relevant history and memory_add, memory_update, or memory_remove for durable curated knowledge when enabled. Keep acknowledgements brief; use a reaction tool when the current toolbox offers one.`
+
+// priorRoleCommunication is the shared communication paragraph as it was before asks began routing to a worker's manager; the
+// ask-to-manager migration moves a stored built-in body that still carries exactly it onto the current one.
+const priorRoleCommunication = `Your final answer delivers room messages. Put substantive decisions, evidence, blockers, and next actions in each message body. Set ask on a message to a human when a question or approval must enter the inbox; prose alone does not create an inbox item. Use handoff on a completed worker report to wake the lead. Use visual_plan for structure when it helps, and appendix_pages for long detail; neither replaces the body. Use memory_recall to check relevant history and memory_add, memory_update, or memory_remove for durable curated knowledge when enabled. Keep acknowledgements brief; use a reaction tool when the current toolbox offers one.`
 
 // priorRoomMentionGuidance is the text through migration 174; the frozen prior role bodies (and so the migrations that match them) keep it.
 const priorRoomMentionGuidance = `A mention only reaches members of the message's room; for a worker use their task room or dm_agent. A final-answer message with a live mention of a project agent outside that room is held unless you set force:true on that message.`
@@ -367,6 +371,24 @@ func roleRoomMentionMigration() string {
 		{"role_reviewer_default", reviewerRoleBody, currentReviewerRoleBody},
 	} {
 		fmt.Fprintf(&sql, "UPDATE role SET body=%s WHERE id=%s AND project_id IS NULL AND deleted_at IS NULL AND rev=0 AND body=%s;\n", quote(item.body), quote(item.id), quote(item.old))
+	}
+	return sql.String()
+}
+
+// roleAskManagerMigration moves a stored built-in role body onto the current shared communication paragraph only when it is
+// exactly the previously shipped default (the current default with the prior paragraph in place): an owner's edit, however
+// small, stays untouched. The researcher's default has no stored body (it resolves from the code), so it needs no row here.
+func roleAskManagerMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	var sql strings.Builder
+	for _, item := range []struct{ id, current string }{
+		{"role_leader_default", reachLeadRoleBody},
+		{"role_dispatcher_default", reachDispatcherRoleBody},
+		{"role_worker_default", currentWorkerRoleBody},
+		{"role_reviewer_default", currentReviewerRoleBody},
+	} {
+		prior := strings.Replace(item.current, roleCommunication, priorRoleCommunication, 1)
+		fmt.Fprintf(&sql, "UPDATE role SET body=%s WHERE id=%s AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n", quote(item.current), quote(item.id), quote(prior))
 	}
 	return sql.String()
 }

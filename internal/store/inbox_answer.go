@@ -23,9 +23,10 @@ func (s *Store) AnswerInbox(ctx context.Context, itemID, userID, key, body strin
 	result, reused, err := s.WithRequestKey(ctx, RequestKey{ActorKind: "user", ActorID: userID, Kind: "inbox_answer", Key: key, Digest: hex.EncodeToString(digest[:])}, func(tx *Tx) (string, error) {
 		var projectID, roomID, requesterKind, requesterID, kind, state string
 		var askMessage sql.NullString
+		var leadDue sql.NullString
 		var currentRev int
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,room_id,message_id,requester_kind,requester_id,kind,state,rev FROM inbox_item WHERE id=?`, itemID).
-			Scan(&projectID, &roomID, &askMessage, &requesterKind, &requesterID, &kind, &state, &currentRev); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id,room_id,message_id,requester_kind,requester_id,kind,state,rev,lead_due_at FROM inbox_item WHERE id=?`, itemID).
+			Scan(&projectID, &roomID, &askMessage, &requesterKind, &requesterID, &kind, &state, &currentRev, &leadDue); err != nil {
 			return "", err
 		}
 		// Who is asking comes first: a person outside the item's project learns nothing of it, not that it exists, was resolved or
@@ -55,6 +56,11 @@ func (s *Store) AnswerInbox(ctx context.Context, itemID, userID, key, body strin
 		}
 		if currentRev != rev {
 			return "", ErrStaleInboxRev
+		}
+		// A routed ask waits for the manager it was handed to: the people's Inbox hides it, and a person who reaches it anyway (its room,
+		// a stale link) is told where it waits instead of answering over the manager's head.
+		if leadDue.Valid {
+			return "", ErrAskWithManager
 		}
 		if kind != "question" && kind != "approval" {
 			return "", ErrForbidden

@@ -785,6 +785,8 @@ export class Chat {
     if (answerEligible(item)) { return { kind: 'controls', item, parent: message, key: `c:${item.id}:${item.rev}` }; }
     const repliedByOther = !message.answer_state && this.store.repliedByOther(message);
     const answered = Boolean(message.answer_state === 'resolved' || this.answeredMessages.has(id) || repliedByOther);
+    // An ask still with the manager it was routed to: the card says so instead of offering controls a click would refuse.
+    if (!answered && message.ask_manager) return { kind: 'routed', manager: message.ask_manager, key: `r:${message.ask_manager.name}:${message.ask_manager.escalates_at}` };
     // The quiet "Answered" is for a message that asked for an answer (it needed attention, or its question was answered here); an ordinary message that
     // somebody replied to is not "answered".
     const doneOk = Boolean(this.answeredMessages.has(id) || (repliedByOther && message.needs_attention)), area = answerArea(item, message, doneOk);

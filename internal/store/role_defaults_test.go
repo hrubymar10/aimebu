@@ -443,8 +443,8 @@ func TestResearcherRoleMigrationIsFrozenAndKeepsOwnersRow(t *testing.T) {
 	if err := fresh.db.QueryRow(`SELECT body FROM builtin_role_body_archive WHERE role_id='role_researcher_default'`).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	// The archive holds migration 122's frozen text, which carries the mention guidance as it was then.
-	if body != strings.Replace(researcherRoleBody, roomMentionGuidance, priorRoomMentionGuidance, 1) || !strings.HasSuffix(body, priorRoomMentionGuidance) || !strings.HasSuffix(researcherRoleBody, roomMentionGuidance) || !strings.Contains(body, roleSafety) || !strings.Contains(body, roleCommunication) {
+	// The archive holds migration 122's frozen text, which carries the mention guidance and the shared communication paragraph as they were then.
+	if body != strings.Replace(strings.Replace(researcherRoleBody, roomMentionGuidance, priorRoomMentionGuidance, 1), roleCommunication, priorRoleCommunication, 1) || !strings.HasSuffix(body, priorRoomMentionGuidance) || !strings.HasSuffix(researcherRoleBody, roomMentionGuidance) || !strings.Contains(body, roleSafety) || !strings.Contains(body, priorRoleCommunication) {
 		t.Fatal("researcher body differs from the code default or lacks the shared paragraphs")
 	}
 	for _, needle := range []string{"strictly read-only", "Never commit", "paid external APIs", "credential or configuration homes", "Cite every source", "verified", "infer", "handoff"} {

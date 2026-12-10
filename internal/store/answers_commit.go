@@ -472,30 +472,54 @@ func (tx *Tx) recordNonCommittedOutbox(turn answerTurn, input AnswerInput, recei
 }
 
 func (tx *Tx) askInbox(turn answerTurn, message Message, ask *answer.Ask) error {
-	return tx.insertAnswerInbox(turn, message, ask.Kind, ask)
-}
-
-func (tx *Tx) insertAnswerInbox(turn answerTurn, message Message, kind string, payload any) error {
-	// The item belongs to the asking agent's project, whatever room it asked in: a chat between agents has no members of its own to see it.
+	itemID, err := tx.insertAnswerItem(turn, message, ask.Kind, ask, false)
+	if err != nil {
+		return err
+	}
 	var projectID string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, turn.agentID).Scan(&projectID); err != nil {
 		return err
 	}
+	handed, err := tx.handAskToManager(itemID, projectID, message.RoomID, turn.agentID, turn.id, message.ID, ask)
+	if err != nil || handed {
+		return err
+	}
+	// The ask stays with the people: the ordinary creation event raises the human card and notification.
+	_, err = tx.AppendEvent(Event{Kind: "inbox_item_created", ProjectID: projectID, RoomID: message.RoomID, AgentID: turn.agentID, TurnID: turn.id,
+		PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID, "message_id": message.ID})})
+	return err
+}
+
+func (tx *Tx) insertAnswerInbox(turn answerTurn, message Message, kind string, payload any) error {
+	_, err := tx.insertAnswerItem(turn, message, kind, payload, true)
+	return err
+}
+
+// insertAnswerItem writes the Inbox row for an agent-raised card. created says whether the ordinary inbox_item_created event rides the
+// insert: an ask that routing hands to a manager must not raise it, so its caller appends the event itself only when nobody took the item.
+func (tx *Tx) insertAnswerItem(turn answerTurn, message Message, kind string, payload any, created bool) (string, error) {
+	// The item belongs to the asking agent's project, whatever room it asked in: a chat between agents has no members of its own to see it.
+	var projectID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, turn.agentID).Scan(&projectID); err != nil {
+		return "", err
+	}
 	id, err := newID("inb")
 	if err != nil {
-		return err
+		return "", err
 	}
 	options, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := tx.Exec(`INSERT INTO inbox_item(id,project_id,room_id,message_id,turn_id,agent_id,requester_kind,requester_id,kind,options_json,created_at)
 		VALUES (?,?,?,?,?,?,'agent',?,?,?,?)`, id, projectID, message.RoomID, message.ID, turn.id, turn.agentID, turn.agentID, kind, string(options), timestamp()); err != nil {
-		return err
+		return "", err
 	}
-	_, err = tx.AppendEvent(Event{Kind: "inbox_item_created", ProjectID: projectID, RoomID: message.RoomID, AgentID: turn.agentID, TurnID: turn.id,
-		PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": id, "message_id": message.ID})})
-	return err
+	if created {
+		_, err = tx.AppendEvent(Event{Kind: "inbox_item_created", ProjectID: projectID, RoomID: message.RoomID, AgentID: turn.agentID, TurnID: turn.id,
+			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": id, "message_id": message.ID})})
+	}
+	return id, err
 }
 
 // recordReplyDefault notes in the turn's events that the server, not the agent, chose this message's reply_to.
