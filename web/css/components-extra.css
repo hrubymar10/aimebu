@@ -1266,6 +1266,10 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 
 .settings-group > .settings-facts { margin: 0; padding: var(--space-6) 14px; }
 #tls-settings .settings-group > .settings-intro { margin: 0; padding: var(--space-6) 14px; }
+/* The config page's per-table headings are h3 lines directly in a group: give them the row's padding so the audit's 8px text inset holds. */
+#settings-config .settings-group h3 { margin: 0; padding: var(--space-6) var(--space-7) var(--space-2); }
+/* The config page's groups hold a bare .settings-intro line (the save note) beside their rows: give it the row's padding too. */
+#settings-config .settings-group > .settings-intro { margin: 0; padding: var(--space-6) var(--space-7); }
 
 /* An account that is not the active one says so in words, beside the name (the active one's green edge and ACTIVE pill are not the only difference). */
 

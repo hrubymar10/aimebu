@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -40,19 +41,19 @@ func watchServing(t *testing.T) <-chan struct{} {
 }
 
 // waitServerListening waits for the server to be serving, reporting an early exit immediately, then for its first answer.
-func waitServerListening(t *testing.T, url string, ready <-chan struct{}, done <-chan int, stderr *bytes.Buffer) {
+func waitServerListening(t *testing.T, url string, ready <-chan struct{}, done <-chan int, stderr io.Writer) {
 	waitServerStatus(t, url, testHTTP, http.StatusUnauthorized, ready, done, stderr)
 }
 
-func waitServerStatus(t *testing.T, url string, client *http.Client, wantStatus int, ready <-chan struct{}, done <-chan int, stderr *bytes.Buffer) {
+func waitServerStatus(t *testing.T, url string, client *http.Client, wantStatus int, ready <-chan struct{}, done <-chan int, stderr io.Writer) {
 	t.Helper()
 	select {
 	case <-ready:
 	case code := <-done:
-		t.Fatalf("server exited before serving: code=%d stderr=%q", code, stderr.String())
+		t.Fatalf("server exited before serving: code=%d stderr=%q", code, fmt.Sprint(stderr))
 	case <-time.After(serverStartLimit):
 		dumpGoroutines("the server never started serving")
-		t.Fatalf("the server was not serving within %s (stderr %q; the goroutines are on stderr)", serverStartLimit, stderr.String())
+		t.Fatalf("the server was not serving within %s (stderr %q; the goroutines are on stderr)", serverStartLimit, fmt.Sprint(stderr))
 	}
 	// Serving has begun, so an answer is a matter of scheduling; retry a refused or timed-out first try (a handshake that waited for
 	// the scheduler under load) until the server answers or exits, within a bound meant for a hang rather than a slow machine.
@@ -68,12 +69,12 @@ func waitServerStatus(t *testing.T, url string, client *http.Client, wantStatus 
 		}
 		select {
 		case code := <-done:
-			t.Fatalf("server exited while answering its first request: code=%d stderr=%q err=%v", code, stderr.String(), err)
+			t.Fatalf("server exited while answering its first request: code=%d stderr=%q err=%v", code, fmt.Sprint(stderr), err)
 		case <-time.After(20 * time.Millisecond):
 		}
 		if time.Now().After(answerBy) {
 			dumpGoroutines("the server never answered")
-			t.Fatalf("the server was serving but did not answer within %s (last error: %v; stderr %q)", serverStartLimit, err, stderr.String())
+			t.Fatalf("the server was serving but did not answer within %s (last error: %v; stderr %q)", serverStartLimit, err, fmt.Sprint(stderr))
 		}
 	}
 }
@@ -732,7 +733,9 @@ func TestServerKeepsHTTPWhenTheHTTPSPortIsBusy(t *testing.T) {
 		t.Setenv("AIMEBU_TLS_PORT", strconv.Itoa(tlsPort))
 		t.Cleanup(func() { listener.Close() })
 	}
-	var stdout, stderr bytes.Buffer
+	// The server writes its warnings from several goroutines (the dispatcher's
+	// and the supervisor start's among them), so the buffers need the lock.
+	var stdout, stderr lockedBuffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan int, 1)
