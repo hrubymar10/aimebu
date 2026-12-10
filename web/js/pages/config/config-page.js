@@ -16,6 +16,9 @@ const TABLE_TITLES = {
 
 // "true"/"1" and "false"/"0" are the two spellings of a boolean here.
 const boolOf = value => value === '1' || value === 'true';
+// A default-sourced checkbox starts from its default; a text field shows it as the placeholder.
+const baseOf = setting => setting.value === '' && setting.kind === 'bool' ? setting.default || '' : setting.value;
+const sentence = text => /[.!?]$/.test(text) ? text : `${text}.`;
 
 export function ConfigPage({ onDirty = () => {} }) {
   const alive = useAlive();
@@ -29,7 +32,7 @@ export function ConfigPage({ onDirty = () => {} }) {
   const applyView = next => {
     setView(next);
     const initial = {};
-    for (const table of next.tables) for (const setting of table.settings) initial[setting.key] = setting.value;
+    for (const table of next.tables) for (const setting of table.settings) initial[setting.key] = baseOf(setting);
     setEdits(initial);
   };
   // Read when Settings first opens, not when the page loads: this page is mounted before sign-in, and a signed-out request would be a 401.
@@ -47,7 +50,7 @@ export function ConfigPage({ onDirty = () => {} }) {
     else if (dialog) { observer = new MutationObserver(() => { if (dialog.open) load(); }); observer.observe(dialog, { attributes: true, attributeFilter: ['open'] }); }
     return () => observer?.disconnect();
   }, []);
-  const changedKeys = view ? view.tables.flatMap(table => table.settings.filter(setting => (edits[setting.key] ?? '') !== setting.value).map(setting => setting.key)) : [];
+  const changedKeys = view ? view.tables.flatMap(table => table.settings.filter(setting => (edits[setting.key] ?? '') !== baseOf(setting)).map(setting => setting.key)) : [];
   const changedSensitive = view ? changedKeys.some(key => view.tables.some(table => table.settings.some(setting => setting.key === key && setting.sensitive))) : false;
   const dirty = changedKeys.length > 0;
   useDirty(onDirty, 'config', dirty);
@@ -76,13 +79,13 @@ export function ConfigPage({ onDirty = () => {} }) {
     const locked = setting.source === 'env';
     const readOnly = locked || !canEdit;
     const desc = locked
-      ? `Overridden by env \`${setting.env}\` = ${setting.value}; a change here has no effect. ${setting.doc}`
-      : `${setting.doc} Source: ${setting.source}${setting.restart ? '. A change needs a restart' : ''}.`;
+      ? `Overridden by env \`${setting.env}\` = ${setting.value}; a change here has no effect. ${sentence(setting.doc)}`
+      : `${sentence(setting.doc)} Source: ${setting.source}${setting.restart ? '. A change needs a restart' : ''}.`;
     const control = setting.kind === 'bool'
-      ? html`<input type="checkbox" checked=${boolOf(edit)} disabled=${readOnly} onChange=${event => editOf(setting.key, event.currentTarget.checked ? 'true' : 'false')} />`
-      : html`<input class="settings-text-input" type=${setting.secret ? 'password' : 'text'} autocomplete="off" spellcheck="false" value=${setting.secret ? (edit || '') : edit} disabled=${readOnly}
+      ? html`<input type="checkbox" checked=${boolOf(edit)} disabled=${readOnly} class=${locked ? 'config-locked' : undefined} onChange=${event => editOf(setting.key, event.currentTarget.checked ? 'true' : 'false')} />`
+      : html`<input class=${`settings-text-input${locked ? ' config-locked' : ''}`} type=${setting.secret ? 'password' : 'text'} autocomplete="off" spellcheck="false" value=${setting.secret ? (edit || '') : edit} placeholder=${setting.default || undefined} disabled=${readOnly} title=${locked ? setting.value : undefined}
           onInput=${event => editOf(setting.key, event.currentTarget.value)} onKeyDown=${event => { if (event.key === 'Enter') { event.preventDefault(); save(); } }} />`;
-    return html`<${SettingsRow} key=${setting.key} id=${`config-${setting.key.replace('.', '-')}`} label=${setting.key} desc=${desc}>${control}<//>`;
+    return html`<${SettingsRow} key=${setting.key} id=${`config-${setting.key.replace('.', '-')}`} label=${setting.key} desc=${desc} className=${locked ? 'config-row-locked' : ''}>${control}<//>`;
   };
   return html`<${SettingsGroup} label="Config file">
     ${!view && html`<p class="settings-intro">Loading…</p>`}

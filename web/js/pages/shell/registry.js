@@ -21,7 +21,7 @@ export const CATEGORIES = [
   { id: 'account', section: 'personal', title: 'Account', icon: 'shield', page: 'account', description: 'Your password, and where you are signed in',
     subs: [{ id: 'password', title: 'Password', group: 'Password', anchor: 'account-current-password' }, { id: 'sessions', title: 'Sessions', group: 'Sessions', anchor: 'account-sessions' }] },
   { id: 'users', section: 'server', title: 'Users & invites', icon: 'users', page: 'users', description: 'Who has access to a project and the invitations' },
-  { id: 'network', section: 'server', title: 'Network & HTTPS', icon: 'shield', page: 'general', rights: 'owner', blocks: ['tls-settings'], description: 'HTTPS certificate and network redirects' },
+  { id: 'network', section: 'server', title: 'Network & HTTPS', icon: 'globe-lock', page: 'general', rights: 'owner', blocks: ['tls-settings'], description: 'HTTPS certificate and network redirects' },
   { id: 'usages', section: 'server', title: 'Accounts & usage', icon: 'chart', page: 'usages', description: 'Tool accounts, usage limits and automatic switching',
     subs: [{ id: 'refresh', title: 'Refresh and alerts', group: 'Refresh and alerts', anchor: 'usage-refresh-interval' }, { id: 'daily-limits', title: 'Daily limits per project', group: 'Daily limits per project', anchor: 'default-cost-cap' }] },
   { id: 'telemetry', section: 'server', title: 'Telemetry', icon: 'activity', page: 'telemetry', description: 'What error and performance data is sent, and where' },

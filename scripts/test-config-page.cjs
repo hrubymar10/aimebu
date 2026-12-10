@@ -9,7 +9,7 @@ const { gotoPage } = require('./page-goto.cjs');
 const { scratch, OWNER } = require('./scratch-server.cjs');
 
 async function main() {
-  const server = await scratch({ env: { AIMEBU_EMBEDDED_SUPERVISOR: '0' } });
+  const server = await scratch({ env: { AIMEBU_EMBEDDED_SUPERVISOR: '0', AIMEBU_USAGES: null } }); // usages is left unset so its default-on checkbox shows
   try {
     const page = await server.open();
     await gotoPage(page, server.origin);
@@ -29,8 +29,27 @@ async function main() {
     // AIMEBU_PORT is the scratch server's own picked port, so that row is locked and says so.
     const portText = await page.$eval('#config-server-port-desc', node => node.textContent);
     assert.ok(portText.includes('Overridden by env `AIMEBU_PORT` = ') && portText.includes('a change here has no effect'), `the locked row says so: ${portText}`);
+    // The nav entry and the page header draw a glyph (scroll-text had no path), and Network & HTTPS has its own, not the shield's.
+    const glyphs = await page.evaluate(() => Object.fromEntries(['config', 'network', 'account', 'isolation'].map(id => [id, document.querySelector(`#settings-${id}-tab svg.settings-icon`)?.innerHTML || ''])));
+    assert.ok(glyphs.config.includes('<path'), 'the Config file nav entry has an icon');
+    assert.ok(glyphs.network.includes('<path') && glyphs.network !== glyphs.account && glyphs.network !== glyphs.isolation, 'Network & HTTPS has its own icon');
+    assert.ok(await page.$eval('#settings-dialog .settings-cat-icon svg > *', node => !!node), 'the page header has an icon');
+    // Defaults show: a default-on checkbox is checked, a default-sourced text field shows its default as the placeholder, copy ends in a period.
+    const usages = await page.$eval('#config-server-usages', node => ({ checked: node.checked, disabled: node.disabled }));
+    assert.equal(usages.checked, true, 'server.usages defaults on and its checkbox shows it');
+    assert.equal(await page.$eval('#config-server-debug_pprof', node => node.checked), false, 'a default-off checkbox is unchecked');
+    assert.equal(await page.$eval('#config-server-bind', node => node.placeholder), '127.0.0.1', 'a default-sourced text field shows the default as its placeholder');
+    const descs = await page.$$eval('#settings-config .settings-desc[id^=config-]', nodes => nodes.map(node => node.textContent));
+    assert.ok(descs.length > 10 && descs.every(text => !/[^.]\s+Source: /.test(text)), `every doc ends in a period before "Source:": ${descs.find(text => /[^.]\s+Source: /.test(text))}`);
     const portInput = await page.$eval('#config-server-port', node => ({ disabled: node.disabled }));
     assert.equal(portInput.disabled, true, 'the env-overridden row is read-only');
+    const locked = await page.$eval('#config-server-port', node => ({ opacity: getComputedStyle(node).opacity, cursor: getComputedStyle(node).cursor }));
+    assert.ok(Number(locked.opacity) < 1 && locked.cursor === 'not-allowed', `the env-overridden row looks disabled: ${JSON.stringify(locked)}`);
+    const supervisor = await page.$eval('#config-server-embedded_supervisor', node => ({ checked: node.checked, disabled: node.disabled, opacity: getComputedStyle(node).opacity }));
+    assert.deepEqual([supervisor.checked, supervisor.disabled, Number(supervisor.opacity) < 1], [false, true, true], 'an env-overridden checkbox shows the env value, disabled and greyed');
+    // A long env value wraps inside its description instead of running under the control.
+    const wraps = await page.$eval('#config-server-port-desc', node => getComputedStyle(node).overflowWrap);
+    assert.equal(wraps, 'anywhere', 'a long value wraps');
     // A value from the file wins; the file does not exist yet, so update.remote has no value anywhere: the row's source is
     // "default" and the input is empty, because a no-value default renders as "" (the reader keeps its own downstream default,
     // the same thing TestSettingsConfigGetShowsSourcesAndMasksSecrets asserts for server.bind).

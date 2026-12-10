@@ -1467,3 +1467,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .inbox-usage-now { display: block; margin: var(--space-4) 0 var(--space-2); color: var(--text-muted); }
 
 }
+/* The config page: a row the environment decides looks disabled (greyed, no pointer), and a long value or doc wraps instead of running under the control. */
+#settings-config .settings-desc { overflow-wrap: anywhere; }
+#settings-config .config-row-locked .settings-label { color: var(--text-muted); }
+#settings-config :is(.settings-text-input, input[type="checkbox"]).config-locked:disabled { opacity: .5; cursor: not-allowed; background: var(--bg-tertiary); }

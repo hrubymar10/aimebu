@@ -64,7 +64,7 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => {
         const dialog = document.querySelector('#settings-dialog'), navigation = dialog.querySelector('nav'), close = document.querySelector('#settings-close'), head = document.querySelector('.settings-cat-head');
         return { captions: [...navigation.querySelectorAll('.settings-nav-title[id]')].map(node => node.textContent), title: document.querySelector('#settings-title').textContent, current: [...navigation.querySelectorAll('[aria-current]')].map(node => node.id),
-          icons: [...navigation.querySelectorAll('.settings-nav-item')].every(node => node.querySelector('svg.settings-icon')), tooltip: navigation.querySelector('#settings-chat-tab').title,
+          icons: [...navigation.querySelectorAll('.settings-nav-item')].every(node => node.querySelector('svg.settings-icon > *')), tooltip: navigation.querySelector('#settings-chat-tab').title,
           head: [head.querySelector('.settings-cat-name').textContent, head.querySelector('.settings-cat-desc').textContent, !!head.querySelector('svg')], subs: document.querySelectorAll('.settings-sub-row').length,
           close: [close.className, close.title, !!close.querySelector('.icon-mask-close')], dataset: [dialog.dataset.section, dialog.dataset.category, dialog.dataset.view] };
       }), { captions: ['Personal', 'Server', 'Agents'], title: 'Appearance', current: ['settings-appearance-tab'], icons: true, tooltip: 'Chat', head: ['Appearance', 'Theme, Winter mode and the room list preview', true], subs: 0,
