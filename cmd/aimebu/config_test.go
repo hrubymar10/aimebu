@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/supervisor"
 )
 

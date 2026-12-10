@@ -12,7 +12,7 @@ try { puppeteer = require('puppeteer-core'); } catch { puppeteer = require('/usr
 
 const root = path.join(__dirname, '..', 'web');
 const importMap = /<script type="importmap">.*?<\/script>/s.exec(fs.readFileSync(path.join(root, 'index.html'), 'utf8'))[0];
-const sections = ['general', 'usages', 'notifications', 'account', 'telemetry', 'roles', 'users', 'prompts', 'macros', 'machines', 'harnesses'];
+const sections = ['general', 'usages', 'notifications', 'account', 'telemetry', 'config', 'roles', 'users', 'prompts', 'macros', 'machines', 'harnesses'];
 const blocks = ['settings-appearance', 'chat-preferences', 'message-retention', 'agent-isolation', 'prompt-cache', 'settings-backup'];
 const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/components-extra.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head>
 <body><dialog id="settings-dialog" class="settings-modal settings-shell" aria-label="Settings" open><div class="settings-pane"><nav class="settings-nav" aria-label="Settings sections"></nav><div class="settings-body"><header class="settings-body-header"></header>${sections.map(key => `<section id="settings-${key}" class="settings-section">${key === 'general' ? blocks.map(id => `<div class="settings-subsection" id="${id}">${id}</div>`).join('') : ''}</section>`).join('')}</div></div></dialog></body></html>`;
@@ -53,7 +53,7 @@ async function main() {
   const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 30)));
   const asOwner = async page => { await page.evaluate(() => { window.__shell.store.setUser('usr'); window.__shell.store.setRights({ owner: true, admin: false }); window.__users.value = 'shown'; }); await settle(page); };
   const rights = async (page, value) => { await page.evaluate(value => window.__shell.store.setRights(value), value); await settle(page); };
-  const everything = ['personal-title', 'appearance*', 'chat', 'notifications', 'account', 'server-title', 'users', 'usages', 'telemetry', 'storage', 'backup', 'agents-title', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'];
+  const everything = ['personal-title', 'appearance*', 'chat', 'notifications', 'account', 'server-title', 'users', 'usages', 'telemetry', 'config', 'storage', 'backup', 'agents-title', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'];
   const without = (list, ...ids) => list.filter(item => !ids.includes(item.replace('*', '')));
   try {
     // The sections in order with their categories, Appearance selected; the title, the category's head and the close button.
