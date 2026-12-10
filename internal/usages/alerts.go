@@ -700,6 +700,11 @@ func loginHint(provider string, profile Profile) string {
 	case providers.ProviderCodex:
 		return "Run codex login."
 	case providers.ProviderClaudeCode:
+		if strings.HasPrefix(profile.Error, "keychain:") {
+			// A refused Keychain read is not a lost login: the fix is the
+			// item's access, not a new login.
+			return "Allow access to the Claude Code-credentials Keychain item, then restart the server."
+		}
 		return "Run claude /login."
 	}
 	if hint := strings.TrimSpace(profile.Error); hint != "" {

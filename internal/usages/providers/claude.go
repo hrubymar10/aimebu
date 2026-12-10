@@ -82,6 +82,7 @@ func (p claudeCodeProvider) Fetch(ctx context.Context, store *Store) (Snapshot, 
 	var creds claudeCredentials
 	var detail *ErrorDetail
 	var err error
+	fromKeychain := false
 	if p.opts.AuthData != nil {
 		creds, detail, err = parseClaudeAuthData(p.opts.AuthData)
 	} else {
@@ -92,13 +93,19 @@ func (p claudeCodeProvider) Fetch(ctx context.Context, store *Store) (Snapshot, 
 		if err != nil {
 			return claudeStatus(StatusAuthMissing, "Claude credentials path unavailable.", nil), nil
 		}
-		creds, detail, err = loadClaudeAuth(authPath)
+		creds, detail, err, fromKeychain = loadClaudeAuthTracked(authPath)
 	}
 	if err != nil {
 		return claudeStatus(StatusAuthMissing, err.Error(), detail), nil
 	}
 	raw, detail, status, unauthorized, err := p.fetchUsage(ctx, creds)
 	if unauthorized {
+		if fromKeychain {
+			// The Keychain login was rejected: Claude Code may have rotated or
+			// replaced it since the cached read, so the next fetch reads the
+			// item again.
+			ExpireClaudeKeychainLogin()
+		}
 		return claudeStatus(status, "Claude usage endpoint rejected the OAuth token. Run `claude` to refresh the login.", detail), nil
 	}
 	if err != nil {
@@ -161,14 +168,38 @@ func claudeAuthPath() (string, error) {
 }
 
 func loadClaudeAuth(path string) (claudeCredentials, *ErrorDetail, error) {
+	creds, detail, err, _ := loadClaudeAuthTracked(path)
+	return creds, detail, err
+}
+
+// loadClaudeAuthTracked also says whether the login came from the macOS
+// Keychain fallback (only ever for a missing live credentials file, and only
+// on darwin outside testenv).
+func loadClaudeAuthTracked(path string) (claudeCredentials, *ErrorDetail, error, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return claudeCredentials{}, fieldDetail("credentials.json", "missing"), errors.New("Claude credentials not found. Run `claude` to authenticate.")
+		if errors.Is(err, os.ErrNotExist) && claudeKeychainEnabled() {
+			if data, outcome := claudeKeychain.login(); outcome == keychainOK {
+				creds, detail, perr := parseClaudeAuthData(data)
+				return creds, detail, perr, true
+			} else if outcome == keychainDenied {
+				return claudeCredentials{}, fieldDetail("keychain", "access_denied"), errors.New(errKeychainDeniedText), true
+			} else if outcome == keychainInvalid {
+				// The item is there but its payload is not the credentials
+				// JSON: the same wording a broken credentials file gets.
+				return claudeCredentials{}, fieldDetail("credentials.json", "invalid_json"), errors.New("Claude credentials could not be decoded."), true
+			}
+			// A missing item or an unusable security binary behaves exactly as
+			// without the fallback: the ordinary no-login state below, which
+			// stays cheap to re-check while no login exists.
 		}
-		return claudeCredentials{}, nil, errors.New("Claude credentials could not be read.")
+		if errors.Is(err, os.ErrNotExist) {
+			return claudeCredentials{}, fieldDetail("credentials.json", "missing"), errors.New("Claude credentials not found. Run `claude` to authenticate."), false
+		}
+		return claudeCredentials{}, nil, errors.New("Claude credentials could not be read."), false
 	}
-	return parseClaudeAuthData(data)
+	creds, detail, perr := parseClaudeAuthData(data)
+	return creds, detail, perr, false
 }
 
 func parseClaudeAuthData(data []byte) (claudeCredentials, *ErrorDetail, error) {

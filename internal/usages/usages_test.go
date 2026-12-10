@@ -96,6 +96,44 @@ func TestRefreshReadsCredentialsWithoutWritingThem(t *testing.T) {
 	}
 }
 
+// The profile row's login source: a Claude login read from its credentials
+// file says "file"; with no login anywhere (and no Keychain fallback, as under
+// testenv) the row claims nothing.
+func TestFetchClaudeNamesTheLoginSource(t *testing.T) {
+	dir := t.TempDir()
+	claudePath := filepath.Join(dir, "claude.json")
+	data, _ := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"accessToken": "claude-token", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}})
+	if err := os.WriteFile(claudePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"five_hour": map[string]any{"utilization": 25, "resets_at": time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)}})
+	}))
+	defer endpoint.Close()
+	r, err := New(filepath.Join(dir, "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.claudePath = claudePath
+	r.claudeURL = endpoint.URL + "/claude"
+	p, err := r.fetchClaude(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.LoginSource != "file" {
+		t.Fatalf("LoginSource = %q, want file", p.LoginSource)
+	}
+	absent := filepath.Join(dir, "absent", ".credentials.json")
+	r.claudePath = absent
+	p, err = r.fetchClaude(context.Background())
+	if err == nil {
+		t.Fatal("a missing login must fail the fetch")
+	}
+	if p.LoginSource != "" {
+		t.Fatalf("LoginSource = %q, want none for a missing login", p.LoginSource)
+	}
+}
+
 func TestExpiredTokenKeepsLastSnapshotWithoutNetworkOrCredentialWrite(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "auth.json")

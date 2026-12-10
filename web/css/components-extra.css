@@ -653,6 +653,7 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 :is(.usages-b-profile, .inbox-usage-chart).is-stale .usages-b-spark,
 :is(.usages-b-profile, .inbox-usage-chart).is-stale .usages-pace-tick { opacity: .45; }
 .usages-b-status, .usages-b-profile .usages-stale-line { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: 0.66rem; }
+.usages-b-login { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: 0.66rem; }
 .usages-b-profile .usages-credits-row { margin-top: var(--space-3); padding-top: var(--space-3); font-size: 0.72rem; }
 .usages-b-profile .usages-window-row + .usages-window-row { margin-top: var(--space-3); }
 [data-theme^="high-contrast"] .usages-b-tile { border-color: var(--text-secondary); }

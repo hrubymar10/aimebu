@@ -135,6 +135,10 @@ var environment = []envVar{
 		"Set to 1 by the test helpers: harness discovery then reads PATH only, not the",
 		"machine-wide install directories, so a test never finds the developer's CLIs;",
 		"never set it in production"}, ""},
+	{[]string{"AIMEBU_TESTENV"}, []string{
+		"Set to 1 by the test helpers in every process a test runs (the test binary, a",
+		"server it starts included): machine-local reads that must never happen in a test",
+		"stay off, the macOS Keychain login lookup among them; never set it in production"}, ""},
 	{[]string{"AIMEBU_INSECURE_SKIP_VERIFY"}, []string{"Disable client TLS verification for development self-signed certificates"}, ""},
 }
 

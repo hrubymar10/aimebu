@@ -92,6 +92,8 @@ async function main() {
       await click(page, `${cardOf('codex')} .usages-b-manage`);
       assert.equal(await page.$eval(`${cardOf('codex')} .usage-affected`, el => el.textContent), 'Switch affects: milo@mock', 'the gear opens the tile\'s management panel');
       assert.ok(/expected pace/.test(await page.$eval('#usages-list .usages-legend', el => el.textContent)) && /In reserve/.test(await page.$eval('#usages-list .usages-legend', el => el.textContent)), 'the marks on a card are explained');
+      assert.equal(await page.$eval(`${cardOf('claude-code')} .usages-b-profile .usages-b-login`, el => el.textContent), 'Login: file', 'the profile row says where its login lives');
+      assert.equal(await page.evaluate(async () => { const { profileStatusLine } = await import('/js/pages/usages/model.js'); return profileStatusLine({ status: 'auth_missing', error: 'keychain: access denied. macOS refused reading the Claude Code-credentials item; allow it once (Always Allow on the prompt, or in Keychain Access), then restart the server.' }); }), 'keychain: access denied', 'a refused Keychain read is its own state');
       await page.close();
     }
     // An admin who is not the owner reads the limits: the cards, with no controls and no switcher, the quota and limit-guard blocks gone, and a line that says

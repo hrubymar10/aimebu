@@ -82,7 +82,9 @@ export function staleReason(profile, time) {
 
 export function profileStatusLine(profile, time) {
   const refreshed = profile.last_refresh_at ? `Updated ${time(new Date(profile.last_refresh_at))}` : '';
-  const detail = profile.status === 'token_expired' ? 'Stale – token expired' : profile.stale ? 'Stale snapshot' : profile.status === 'ok' ? '' : (profile.status || 'No snapshot').replaceAll('_', ' ');
+  // A refused Keychain read is its own state, not a bare "auth missing": the row says so in the server's own first phrase.
+  const keychain = typeof profile.error === 'string' && profile.error.startsWith('keychain:') ? profile.error.split('. ')[0] : '';
+  const detail = profile.status === 'token_expired' ? 'Stale – token expired' : profile.stale ? 'Stale snapshot' : profile.status === 'ok' ? '' : (keychain || (profile.status || 'No snapshot').replaceAll('_', ' '));
   return detail && refreshed ? `${detail} · ${refreshed}` : detail + refreshed;
 }
 

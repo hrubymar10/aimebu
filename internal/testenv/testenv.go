@@ -148,6 +148,10 @@ func Isolate() (root string, cleanup func()) {
 		"OPENCODE_CONFIG":          filepath.Join(root, ".config", "opencode", "opencode.json"),
 		"AIMEBU_CONFIG_DIR":        filepath.Join(root, ".aimebu"),
 		"AIMEBU_DEV_SKIP_V1_PROBE": "1",
+		// Marks every process a test runs (this binary included, a server it
+		// starts included) so machine-local reads that must never happen in a
+		// test stay off — the macOS Keychain login lookup among them.
+		"AIMEBU_TESTENV": "1",
 		// Error reporting is forced off: a test must never send anything to Sentry, whatever DSN the machine or a default ships.
 		"AIMEBU_SENTRY_DSN": "off",
 	} {

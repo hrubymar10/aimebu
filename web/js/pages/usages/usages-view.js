@@ -85,6 +85,7 @@ function ProfileRow({ store, provider, profile, state, usedDisplay, refreshSec, 
     ${windows.length ? windows.map((window, index) => html`<${WindowRow} window=${window} usedDisplay=${usedDisplay} fetchedAt=${profile.last_refresh_at} stale=${!!stale} key=${`${window.key}:${index}`} />`)
       : profile.has_credentials === false ? html`<div class="usages-empty usages-empty-compact">Needs login</div>` : html`<div class="usages-empty usages-empty-compact">No usage data yet.</div>`}
     ${credits && html`<div class="usages-credits-row"><span>${credits}</span></div>`}
+    ${profile.login_source && html`<div class="usages-b-login">Login: ${profile.login_source === 'keychain' ? 'macOS Keychain' : 'file'}</div>`}
     ${status && html`<div class="usages-error-line usages-b-status">${status}</div>`}
     ${stale && html`<div class="usages-stale-line" title=${profile.error || ''}><span data-time-tip=${absoluteTime(profile.last_refresh_at) || null}>Stale, last update ${stale} ago</span>${reason && ` · ${reason}`}${state.owner && !readOnly && html` <${IconButton} name="refresh" label="Refresh now" className="usages-b-refresh" onClick=${() => store.mutateUsage(() => store.source.refresh(provider.provider_name))} />`}</div>`}
   </div>`;

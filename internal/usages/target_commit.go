@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"time"
 
@@ -268,4 +269,25 @@ func credentialPathIsLink(path string) bool {
 	}
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+// keychainPlatform reports whether the host can keep a Claude login in the
+// macOS Keychain. Tests override it; production answers runtime.GOOS.
+var keychainPlatform = func() bool { return runtime.GOOS == "darwin" }
+
+// keychainLiveMissing reports whether tool's live login may be the macOS
+// Keychain's: a Keychain-capable host, Claude, and a missing live credentials
+// file (the place a Keychain-native login leaves the file missing). The
+// refresher never spends a stored token in that state: Claude Code refreshes
+// its Keychain login itself.
+func keychainLiveMissing(livePath func(string) (string, error), tool string) bool {
+	if !keychainPlatform() || tool != "claude" || livePath == nil {
+		return false
+	}
+	path, err := livePath(tool)
+	if err != nil || path == "" {
+		return false
+	}
+	_, statErr := os.Stat(path)
+	return errors.Is(statErr, os.ErrNotExist)
 }

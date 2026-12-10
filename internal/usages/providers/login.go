@@ -30,6 +30,24 @@ func ReadClaudeLogin(path string) (Login, error) {
 	return Login{AccessToken: creds.AccessToken, ExpiresAt: creds.ExpiresAt}, nil
 }
 
+// ReadClaudeLoginSourced is ReadClaudeLogin plus where the login came from:
+// "keychain" when the macOS Keychain fallback supplied it (or refused it),
+// "file" when the credentials file did, and "" when neither applies (off
+// darwin, or under testenv). The source is display state: the token itself is
+// never carried anywhere by it.
+func ReadClaudeLoginSourced(path string) (login Login, source string, err error) {
+	creds, _, err, keychain := loadClaudeAuthTracked(path)
+	if keychain {
+		source = "keychain"
+	} else {
+		source = "file"
+	}
+	if err != nil {
+		return Login{}, source, err
+	}
+	return Login{AccessToken: creds.AccessToken, ExpiresAt: creds.ExpiresAt}, source, nil
+}
+
 // ReadCodexLogin reads a Codex auth.json without modifying it. The returned
 // error text is safe to show: it never contains credential content.
 func ReadCodexLogin(path string) (Login, error) {

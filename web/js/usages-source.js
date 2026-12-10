@@ -110,7 +110,7 @@ export class MockUsagesSource {
           ] },
         ] },
         { provider_name: 'claude-code', label: 'Claude Code', order_number: 1, enabled: true, available: true, profiles: [
-          { profile_name: 'local', active: true, has_credentials: true, plan: 'Max', status: 'ok', windows: [
+          { profile_name: 'local', active: true, has_credentials: true, login_source: 'file', plan: 'Max', status: 'ok', windows: [
             { key: 'session', percent_used: 31, reset_at: reset(3) }, { key: 'weekly', percent_used: 53, reset_at: reset(100) },
           ] },
         ] },

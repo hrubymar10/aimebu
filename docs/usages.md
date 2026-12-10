@@ -68,6 +68,28 @@ is on (below). The optional account switcher
 still manages their named profiles; when it is enabled, every stored profile
 gets its own read-only snapshot as well (see [switcher.md](switcher.md)).
 
+On macOS, Claude Code can keep its OAuth login in the login Keychain (a
+generic password with the service name `Claude Code-credentials`) instead of
+`~/.claude/.credentials.json`. When a native Claude profile has no
+credentials file, the usage fetch reads that item read-only
+(`/usr/bin/security find-generic-password -s 'Claude Code-credentials' -w`,
+with `-a <account>` when the account-state file names one, falling back to
+the plain service lookup) and parses the same JSON shape as the file. The
+Keychain is never written: a Keychain-sourced login is left to Claude Code,
+which refreshes it itself. The read is cached until the token it carried
+expires or the usage endpoint rejects it, so a profile is asked about once
+when it is first shown, not on every poll. The first read may raise macOS's
+"allow access" prompt; a read the person or the item's ACL refuses is
+recorded as a clear profile state, `keychain: access denied`, in Settings and
+the usage card — not an endless backoff — and stays until access is allowed
+and the server is restarted. The profile row says where a Claude login lives:
+`Login: macOS Keychain` or `Login: file`. A missing item or an unusable
+`security` binary behaves as without the fallback: the ordinary no-login
+state. Non-darwin servers never touch a Keychain. Every process the test
+helpers run is marked `AIMEBU_TESTENV=1`, which keeps this lookup (and any
+other machine-local read a test must not make) off the real machine: a test
+that exercises the path re-enables it and points `security` at a fake.
+
 Both fetchers live in `internal/usages/providers` beside the other providers
 and send one bounded GET per refresh (a second attempt on a transient
 failure, or when Claude answers with an empty body). An access token that has
@@ -211,7 +233,10 @@ A usage poll answered with HTTP 401 or 403 (`auth_missing`, or the rejected
 owner's bell event (`usage_login_rejected`) and, for the **active** profile,
 opens one Inbox alert: "`<tool>` `<profile>` login rejected: log in again",
 with the per-tool way back in (`codex login` for Codex, `claude /login` for
-Claude Code; the other providers repeat their own rejection message, which
+Claude Code; a Claude login whose Keychain read was refused is told to allow
+access to the `Claude Code-credentials` item and restart the server instead,
+because its login is not lost; the other providers repeat their own rejection
+message, which
 names the fix in Settings → Server → Accounts & usage). An inactive stored
 profile gets the bell event only, no Inbox item; if it becomes active while
 still rejected, the item opens then. The episode raises once: further
@@ -295,6 +320,11 @@ confirmed, migration waits and retries.
   new key on every save for one release so a downgrade keeps the toggle.
 - While a full login waits in a tool's live file (a `/login`, or an interrupted
   turn-off), the refresher does not spend the active profile's stored token.
+- On macOS, while the live Claude credentials file is missing (where a
+  Keychain-native login leaves it), the refresher leaves every Claude profile
+  alone: spending a stored token that may belong to the account family the
+  Keychain login uses could revoke the native login Claude Code refreshes
+  itself. Off macOS nothing changes.
 
 ## Scheduled idle-account warmup (Account maintenance)
 

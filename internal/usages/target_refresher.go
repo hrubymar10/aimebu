@@ -598,6 +598,16 @@ func (r *TargetRefresher) refreshProfileOpts(ctx context.Context, p StoredProfil
 		r.noteSkip(p, "the stored file is a link to the live file (not migrated)")
 		return nil
 	}
+	// A Keychain-sourced login: on macOS Claude Code can keep its login in the
+	// Keychain with no credentials file at all, and it refreshes that login
+	// itself. Spending a stored token that may belong to the same account
+	// family would revoke the native login, so a tool whose live login hides
+	// in the Keychain is left alone. Off darwin (or wherever the live file
+	// exists) nothing changes.
+	if keychainLiveMissing(r.cfg.LivePath, tool) {
+		r.noteSkip(p, "the live Claude login is the macOS Keychain's (no credentials file); the stored token is not spent")
+		return nil
+	}
 	now := r.now()
 	// The switch-away grace protects a profile that was just switched AWAY from.
 	// The incoming profile (holdsLock) is about to become active and must be

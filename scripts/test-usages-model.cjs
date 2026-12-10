@@ -70,6 +70,8 @@ assert.equal(m.profileStatusLine({ status: 'token_expired', last_refresh_at: '20
 assert.equal(m.profileStatusLine({ stale: true, status: 'ok' }, clock), 'Stale snapshot');
 assert.equal(m.profileStatusLine({ status: 'not_configured' }, clock), 'not configured');
 assert.equal(m.profileStatusLine({}, clock), 'No snapshot');
+assert.equal(m.profileStatusLine({ status: 'auth_missing', error: 'keychain: access denied. macOS refused reading the Claude Code-credentials item; allow it once, then restart the server.' }, clock), 'keychain: access denied', 'a refused Keychain read is its own state');
+assert.equal(m.profileStatusLine({ status: 'auth_missing', error: 'Claude credentials not found. Run `claude` to authenticate.' }, clock), 'auth missing', 'an ordinary missing login keeps the bare status');
 assert.equal(m.staleReason({ status: 'backing_off', error_kind: 'rate_limited', retry_at: '2026-01-01T10:07:00Z' }, clock), 'Rate limited by the provider, retrying at T7');
 assert.equal(m.staleReason({ status: 'fetch_error', error_kind: 'rate_limited' }, clock), 'Rate limited by the provider', 'no retry time, none claimed');
 assert.equal(m.staleReason({ status: 'fetch_error', error: 'Claude usage endpoint returned HTTP 429.' }, clock), '', 'the text is never searched');

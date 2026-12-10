@@ -247,6 +247,62 @@ func rotateClaudeRunner(newAccess, newRefresh string, newExpiry time.Time) func(
 
 // ── due pass, commit, fan-out ───────────────────────────────────────────
 
+// A Keychain-sourced login: on macOS Claude Code can keep its login in the
+// Keychain with no credentials file at all and refreshes it itself, so the
+// refresher never spends a stored token while the live Claude file is missing.
+// With the live file back the same due profile is refreshed again.
+func TestTokenRefresherSkipsAKeychainSourcedLogin(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	runner := &scriptedRunner{fn: rotateClaudeRunner("new-access", "new-refresh", now.Add(8*time.Hour))}
+	h := newRefreshHarness(t, runner)
+	due := h.addProfile("claude", "main", true, claudeFull("old-a", "refresh-a", now.Add(time.Minute)))
+	live, err := testLivePath("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(live), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The harness's own live file first, then hidden: the Keychain-native
+	// state. The cleanup removes it again: the file did not exist before, and
+	// another test counts on that.
+	if err := os.WriteFile(live, []byte(claudeFull("old-a", "refresh-a", now.Add(time.Minute))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(live) })
+	if err := os.Remove(live); err != nil {
+		t.Fatal(err)
+	}
+	previous := keychainPlatform
+	keychainPlatform = func() bool { return true }
+	t.Cleanup(func() { keychainPlatform = previous })
+
+	if err := h.r.RefreshDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.callCount(); got != 0 {
+		t.Fatalf("executor calls = %d, want 0 while the live login is the Keychain's", got)
+	}
+	if strings.Contains(h.stored(due), "new-refresh") {
+		t.Fatal("the stored token was spent for a Keychain-sourced login")
+	}
+	if len(h.fan.snapshot()) != 0 {
+		t.Fatal("fan-out ran for a Keychain-sourced login")
+	}
+	if err := os.WriteFile(live, []byte(claudeFull("old-a", "refresh-a", now.Add(time.Minute))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.r.RefreshDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.callCount(); got != 1 {
+		t.Fatalf("executor calls = %d once the live file is back, want 1", got)
+	}
+	if !strings.Contains(h.stored(due), "new-refresh") {
+		t.Fatalf("the due profile was not committed: %s", h.stored(due))
+	}
+}
+
 func TestTokenRefresherRefreshesEveryDueProfileIncludingTheActiveOne(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	runner := &scriptedRunner{fn: rotateClaudeRunner("new-access", "new-refresh", now.Add(8*time.Hour))}

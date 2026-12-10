@@ -60,12 +60,18 @@ type Profile struct {
 	HasCredentials bool       `json:"has_credentials"`
 	Email          string     `json:"email,omitempty"`
 	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
-	Status         string     `json:"status"`
-	Plan           string     `json:"plan,omitempty"`
-	Windows        []Window   `json:"windows,omitempty"`
-	Credits        *Credits   `json:"credits,omitempty"`
-	LastRefreshAt  *time.Time `json:"last_refresh_at,omitempty"`
-	Stale          bool       `json:"stale,omitempty"`
+	// LoginSource names where the login was read from, for the profile row:
+	// "file" (the credentials file) or "keychain" (the macOS Keychain
+	// fallback). Empty means the ordinary file story or no login at all; it
+	// names no credential and is dropped from an admin's redacted snapshot
+	// (ForAdmin), which never says how an account signs in.
+	LoginSource   string     `json:"login_source,omitempty"`
+	Status        string     `json:"status"`
+	Plan          string     `json:"plan,omitempty"`
+	Windows       []Window   `json:"windows,omitempty"`
+	Credits       *Credits   `json:"credits,omitempty"`
+	LastRefreshAt *time.Time `json:"last_refresh_at,omitempty"`
+	Stale         bool       `json:"stale,omitempty"`
 	// RetryAt is when a backing-off profile is next fetched; the web app says it
 	// in local time so it does not read it out of Error.
 	// ErrorKind classifies a failure once, so a reader need not search Error:
@@ -532,10 +538,16 @@ func (r *Reader) fetchCodex(ctx context.Context) (Profile, error) {
 
 func (r *Reader) fetchClaude(ctx context.Context) (Profile, error) {
 	base := Profile{ProfileName: "local", Active: true, Status: "auth_missing"}
-	login, err := providers.ReadClaudeLogin(r.claudePath)
+	login, source, err := providers.ReadClaudeLoginSourced(r.claudePath)
 	if err != nil {
+		if source == "keychain" {
+			// The login lives in the macOS Keychain even while it cannot be
+			// read (refused, or the item is gone): the row says so.
+			base.LoginSource = source
+		}
 		return failedLogin(base, "Claude credentials unavailable", err)
 	}
+	base.LoginSource = source
 	provider := providers.NewClaudeCodeProviderWith(providers.ClaudeCodeOptions{AuthPath: r.claudePath, URL: r.claudeURL, Client: r.client})
 	return r.fetchLocal(ctx, base, login, "Claude", provider, func() (providers.Login, error) { return providers.ReadClaudeLogin(r.claudePath) })
 }

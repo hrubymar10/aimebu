@@ -320,6 +320,11 @@ func (r *Reader) refreshStoredProfile(ctx context.Context, i int, key string, sp
 	previous, _ := r.StoredProfile(key, sp.Name)
 
 	base := Profile{ProfileName: sp.Name, HasCredentials: sp.HasCredentials, Email: sp.Email, ExpiresAt: sp.ExpiresAt, Status: "not_selected"}
+	if i == 1 {
+		// A stored Claude profile's login is always its own file copy; only the
+		// live login can come from the macOS Keychain.
+		base.LoginSource = "file"
+	}
 	var profile Profile
 	var fetchErr error
 	var credPrint string
