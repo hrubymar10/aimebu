@@ -216,7 +216,11 @@ export class SpawnStore {
       if (index >= 0) {
         this.toolIndex.value = index;
         this.rebuildModels();
-        if (this.models.peek().some(option => option.value === choice.model)) batch(() => { this.model.value = choice.model; this.effort.value = choice.effort || ''; });
+        if (this.models.peek().some(option => option.value === choice.model)) batch(() => {
+          this.model.value = choice.model; this.effort.value = choice.effort || '';
+          // An entry Auto-decide wrote is the recommended pick: the preselect says so until the person picks another model.
+          if (choice.recommended) this.models.value = this.models.peek().map(option => option.value === choice.model ? { ...option, recommended: true, text: `${option.text} (recommended)` } : option);
+        });
       }
     } catch (error) { captureError(error, 'spawn.choice'); /* The ordinary first-available choice remains usable. */ }
   }
@@ -249,12 +253,11 @@ export class SpawnStore {
     }
   }
 
-  // The model list follows the tool; the person's own pick for this tool, else the model the start names, else the harness's default stays.
+  // The model list follows the tool; the person's own pick for this tool, else the model the start names, else the first listed.
   rebuildModels() {
     const tool = this.tool.peek();
-    const models = sortModelOptions((tool?.models || []).map(model => { const value = typeof model === 'string' ? model : model.id; const choice = modelChoice(value, model.label, tool.tool, model.note); return { value, label: model.label || value, text: choice.text, title: choice.title, note: model.note || '', default: !!model.default, effort_levels: levelsOf(model) }; }));
-    const preferred = (tool?.models || []).find(model => model.default);
-    const chosen = chooseModel(models, { picked: this.pickedModel, toolKey: toolKey(tool), named: this.resume.peek()?.model, preferred: preferred?.id });
+    const models = sortModelOptions((tool?.models || []).map(model => { const value = typeof model === 'string' ? model : model.id; const choice = modelChoice(value, model.label, tool.tool, model.note); return { value, label: model.label || value, text: choice.text, title: choice.title, note: model.note || '', effort_levels: levelsOf(model) }; }));
+    const chosen = chooseModel(models, { picked: this.pickedModel, toolKey: toolKey(tool), named: this.resume.peek()?.model });
     batch(() => {
       this.models.value = models; if (chosen) this.model.value = chosen; else if (!models.length) this.model.value = '';
       // The chosen model's levels decide the effort here too, not only in pickModel: a level the

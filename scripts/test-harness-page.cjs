@@ -55,7 +55,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(installFetch, { 'GET /api/machines': machines, 'GET /api/roles': [], 'GET /api/machines/mch_a/launchers': { launchers: launchers.mch_a, activity: [] }, 'GET /api/machines/mch_b/launchers': { launchers: launchers.mch_b, activity: [] }, ...auto });
+    await page.evaluate(installFetch, { 'GET /api/machines': machines, 'GET /api/roles': [], 'GET /api/recommended-models': { groups: [], built_in: true }, 'GET /api/machines/mch_a/launchers': { launchers: launchers.mch_a, activity: [] }, 'GET /api/machines/mch_b/launchers': { launchers: launchers.mch_b, activity: [] }, ...auto });
     await page.evaluate(async (wanted, owner) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner, admin: true });
       const dialog = document.querySelector('#settings-dialog');
@@ -84,7 +84,7 @@ async function main() {
   try {
     // The editor identifies another slug when two rows carry the same friendly label.
     {
-      const models = [{ slug: 'cloud/flash', label: 'Flash', source: 'detected', default: true },
+      const models = [{ slug: 'cloud/flash', label: 'Flash', source: 'detected' },
         { slug: 'local/flash', label: 'Flash', source: 'detected' }];
       const rows = [launcher('mch_a', 'a1'), launcher('mch_a', 'a2')];
       rows[0].models = models;
@@ -329,7 +329,7 @@ async function main() {
       await settle(page);
       assert.equal(await detects(), 2, 'repeated Enter and Retry during a detection send one request');
       assert.deepEqual(await page.evaluate(index => window.__requests[index].body, second), { dir: '/work/one' });
-      await answer(page, second, 200, { models: [{ slug: 'from-retry', label: 'From retry', note: '', default: true, source: 'detected' }], models_rev: 'r2', added: 1, removed: 0, skipped: 0 });
+      await answer(page, second, 200, { models: [{ slug: 'from-retry', label: 'From retry', note: '', source: 'detected' }], models_rev: 'r2', added: 1, removed: 0, skipped: 0 });
       await page.waitForFunction(sel => document.querySelector(`${sel} .settings-desc[role=status]`)?.textContent.includes('+1 new'), {}, panel);
       assert.deepEqual(await page.$eval(panel, el => [el.querySelector('.error').textContent, el.querySelector('.harness-detect-retry').hidden, el.querySelector('.harness-model-detect').disabled]), ['', true, false], 'the retry\'s answer replaces the failure and frees the button');
       await page.close();
@@ -411,28 +411,28 @@ async function main() {
     // The shell's onReady hears of a harness that can start an agent (enabled, with a model).
     {
       const ready = launcher('mch_a', 'a1', {});
-      ready.models = [{ slug: 'm', label: 'M', note: '', default: true }];
+      ready.models = [{ slug: 'm', label: 'M', note: '' }];
       const page = await mount({ 'GET /api/machines/mch_a/launchers': { launchers: [ready, launchers.mch_a[1]], activity: [] } });
       await page.evaluate(() => { window.__ready = 0; window.__page.onReady = () => { window.__ready++; }; window.__page.open(); });
       await page.waitForFunction(() => window.__ready > 0);
       await page.close();
     }
-    // Icon actions and the default star carry the legacy classes, tooltips and labels.
+    // Icon actions carry the legacy classes, tooltips and labels.
     {
       const modelled = launcher('mch_a', 'a1');
-      modelled.models = [{ slug: 'one', label: 'One', note: 'full note', default: true }, { slug: 'two', label: 'Two', note: '', default: false }];
+      modelled.models = [{ slug: 'one', label: 'One', note: 'full note' }, { slug: 'two', label: 'Two', note: '' }];
       const page = await mount({ 'GET /api/machines/mch_a/launchers': { launchers: [modelled, launchers.mch_a[1]], activity: [] } });
       assert.deepEqual(await page.$eval(card('a1'), el => [el.querySelector('.machine-harness-edit').title, !!el.querySelector('.machine-harness-edit .icon-mask-edit'), el.querySelector('.machine-harness-remove').getAttribute('aria-label'), !!el.querySelector('.machine-harness-remove .icon-mask-trash')]), ['Edit Codex', true, 'Remove Codex', true], 'card actions are labelled icons');
-      assert.deepEqual(await page.$$eval(`${card('a1')} .harness-model-row`, rows => rows.map(row => [!!row.querySelector('.harness-model-star'), row.querySelector('.harness-model-default-text').textContent, row.querySelector('.harness-model-default').title, row.querySelector('.harness-model-remove').getAttribute('aria-label'), row.querySelector('.harness-model-remove').disabled, !!row.querySelector('.icon-mask-trash')])), [[false, 'Default', 'Default model', 'one is the default model: make another one the default before removing it', true, true], [false, '', 'Make default', 'Remove two', false, true]], 'model rows: the default is shown once (radio and word), its trash is off while others exist');
+      assert.deepEqual(await page.$$eval(`${card('a1')} .harness-model-row`, rows => rows.map(row => [row.querySelector('.harness-model-remove').getAttribute('aria-label'), !!row.querySelector('.icon-mask-trash')])), [['Remove one', true], ['Remove two', true]], 'model rows: every model is removable, and there is no default star');
       assert.equal(await page.$eval(`${card('a1')} .harness-model-row [name=note]`, el => el.title), 'full note', 'the full note is a tooltip');
       assert.deepEqual(await page.$eval(`${card('a1')} .harness-model-detect`, el => [el.title, !!el.querySelector('.icon-mask-refresh'), el.textContent.trim()]), ['Reload models from harness', true, ''], 'model detection is an icon');
       await page.close();
     }
-    // The model list is searched and filtered by provider; the default and edited models stay shown; an empty result says so.
+    // The model list is searched and filtered by provider; edited models stay shown; an empty result says so.
     {
       const big = launcher('mch_a', 'a1', { tool: 'opencode' });
       big.models = [
-        { slug: 'acme-llm/alpha-fast', label: 'Alpha Fast', note: 'cheap', default: true },
+        { slug: 'acme-llm/alpha-fast', label: 'Alpha Fast', note: 'cheap' },
         { slug: 'acme-llm/beta', label: 'Beta', note: '', default: false },
         { slug: 'zeta-cloud/beam', label: 'Beam', note: 'cheap and slow', default: false },
         { slug: 'zeta-cloud/gamma', label: 'Gamma', note: '', default: false },
@@ -456,12 +456,11 @@ async function main() {
       assert.equal(await status(), 'Showing 2 of 5');
       await type(page, `${card('a1')} [name=model-search]`, 'cheap slow');
       await settle(page);
-      assert.deepEqual(await rows(), ['acme-llm/alpha-fast', 'zeta-cloud/beam'], 'words are ANDed (the default stays shown)');
-      assert.equal(await page.$eval(`${card('a1')} [data-slug="acme-llm/alpha-fast"] .harness-model-pinned`, el => el.textContent), '(shown: default)');
+      assert.deepEqual(await rows(), ['zeta-cloud/beam'], 'words are ANDed');
       await type(page, `${card('a1')} [name=model-search]`, '');
       await page.select(`${card('a1')} [name=model-provider]`, 'zeta-cloud');
       await settle(page);
-      assert.deepEqual(await rows(), ['acme-llm/alpha-fast', 'zeta-cloud/beam', 'zeta-cloud/gamma'], 'the provider filter keeps the default');
+      assert.deepEqual(await rows(), ['zeta-cloud/beam', 'zeta-cloud/gamma'], 'the provider filter shows that provider alone');
       await page.select(`${card('a1')} [name=model-provider]`, 'acme-llm');
       await type(page, `${card('a1')} [name=model-search]`, 'nothing-like-this');
       await settle(page);
@@ -476,7 +475,7 @@ async function main() {
       await type(page, `${card('a1')} [data-slug="zeta-cloud/gamma"] [name=label]`, 'Gamma 2');
       await type(page, `${card('a1')} [name=model-search]`, 'beta');
       await settle(page);
-      assert.deepEqual(await rows(), ['acme-llm/alpha-fast', 'acme-llm/beta', 'zeta-cloud/gamma']);
+      assert.deepEqual(await rows(), ['acme-llm/beta', 'zeta-cloud/gamma'], 'the match and the edited model stay shown');
       assert.equal(await page.$eval(`${card('a1')} [data-slug="zeta-cloud/gamma"] .harness-model-pinned`, el => el.textContent), '(shown: edited)');
       await page.close();
     }
@@ -500,7 +499,7 @@ async function main() {
       await page.$eval(`${card('a1')} .harness-model-detect`, el => el.click());
       await answer(page, await pending(page, 'GET', '/api/machines/mch_a/launchers'), 200, { launchers: [{ ...modelled, models: [modelled.models[0], modelled.models[2], { slug: 'new', label: 'New', note: '', default: false, source: 'detected' }], models_rev: 'r2' }, launchers.mch_a[1]], activity: [] });
       await page.waitForFunction(selector => document.querySelector(`${selector} .harness-model-row[data-slug=new]`), {}, card('a1'));
-      assert.deepEqual(await page.$$eval(`${card('a1')} .harness-model-row`, rows => rows.map(row => row.dataset.slug)), ['manual', 'still', 'new'], 'the default stays first, then labels sort naturally');
+      assert.deepEqual(await page.$$eval(`${card('a1')} .harness-model-row`, rows => rows.map(row => row.dataset.slug)), ['still', 'manual', 'new'], 'labels sort naturally (there is no default to put first)');
       assert.match(await page.$eval(`${card('a1')} .harness-models .settings-desc[role=status]`, el => el.textContent), /\+1 new, −1 removed/);
       assert.match(await page.$eval(`${card('a1')} .harness-models .settings-desc[role=status]`, el => el.textContent), /2 hidden.*github-copilot/);
       assert.deepEqual(await page.$$eval(`${card('a1')} .harness-model-changes li`, rows => rows.map(row => row.textContent.trim())), ['Added: new', 'Removed: old']);
@@ -697,7 +696,7 @@ async function main() {
     // through the page's own methods, onReady, and nothing left behind after destroy.
     {
       const ready = launcher('mch_a', 'a1', {});
-      ready.models = [{ slug: 'm', label: 'M', note: '', default: true }];
+      ready.models = [{ slug: 'm', label: 'M', note: '' }];
       const created = launcher('mch_a', 'a3', { tool: 'pi' });
       const page = await browser.newPage();
       page.on('pageerror', error => errors.push(error.message));

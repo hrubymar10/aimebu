@@ -163,6 +163,21 @@ async function main() {
         { session: [false, false, 'Import Claude Code sessions'], rows: [['archive', false, false], ['reopen', true, false], ['delete', false, false]], note: '', group: false });
       await page.close();
     }
+    // The instance pools changed elsewhere while the page is open: the role defaults read them again (the drafts the person has not
+    // touched follow), so "Inherit global (0 agents)" never says what was true when the page opened.
+    {
+      const auto = base();
+      const page = await mount({ auto });
+      await ready(page);
+      const workerOption = () => page.$$eval('.project-role-default', nodes => nodes.find(node => node.querySelector('h4')?.textContent === 'Worker')?.querySelector('select')?.options[0].textContent);
+      assert.equal(await workerOption(), 'Inherit global (2 agents)', 'the page opens on what it was when it loaded');
+      await page.evaluate(() => { window.__auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [{ launcher_id: 'l1', model: 'm1' }], default_agents: [{ launcher_id: 'l1', model: 'm1' }], pick_mode: 'in_turn' }, { role_key: 'leader', inherited: false, global_agents: [], default_agents: [{ launcher_id: 'l1', model: 'm1' }], pick_mode: 'in_turn' }]; });
+      await page.evaluate(() => document.dispatchEvent(new CustomEvent('role-defaults-change')));
+      await settle(page);
+      const gets = await calls(page, 'GET');
+      assert.equal(await workerOption(), 'Inherit global (1 agent)', 'the worker row follows the new instance pools live, without a reload');
+      await page.close();
+    }
     // Project settings changes the flow with the same wizard as setup: the leader is kept, a new dispatcher is added, workers are kept, and the
     // server's plan decides the statuses. Nothing starts before Apply, and the progress of the change stays on screen until it ends.
     {
@@ -726,7 +741,7 @@ async function main() {
       const title = () => page.$eval('#team-flow-home-title', node => node.textContent);
       const next = async expected => { await page.$eval('#team-flow-home .btn-primary', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, {}, expected); };
       await next('Leader');
-      assert.equal(await page.$eval('#team-flow-home [aria-label="Leader tool"]', node => node.closest('fieldset').querySelector('select[name=model]').value), 'fast', 'the leader falls back to the harness default');
+      assert.equal(await page.$eval('#team-flow-home [aria-label="Leader tool"]', node => node.closest('fieldset').querySelector('select[name=model]').value), 'strong', 'the leader preselects the first listed model (there is no default model)');
       assert.deepEqual(await page.$$eval('#team-flow-home .team-setup-target select:not(.model-combobox-native), #team-flow-home .team-setup-target .model-combobox-field > input', nodes => { const rects = nodes.map(node => node.getBoundingClientRect()); return [new Set(rects.map(rect => Math.round(rect.top))).size, new Set(rects.map(rect => Math.round(rect.height))).size, Math.round(rects[0].height)]; }), [1, 1, 40], 'Machine, Tool and Model selects share one row and the 40px control height');
       assert.equal(await page.$eval('#team-flow-home .model-picker [role=combobox]', node => node.getAttribute('aria-expanded') === 'false' && node.value.length > 0), true, 'the Model combobox is closed and shows the chosen model');
       // The Name field is Spawn's: a free name is prefilled when the step opens, the dice asks for another, and typing wins over both.
@@ -750,12 +765,12 @@ async function main() {
       await page.$eval('#team-flow-home .btn-primary', node => node.click());
       const setupPreview = await waitRequest(page, 'POST', '/api/projects/p1/team-setup/preview');
       const draft = await page.evaluate(index => window.__requests[index].body, setupPreview);
-      assert.deepEqual([draft.flow_key, draft.leader?.model, draft.advisor?.model, draft.advisor?.launcher_id, draft.dispatcher], ['leader-advisor', 'fast', 'strong', 'l1', undefined]);
+      assert.deepEqual([draft.flow_key, draft.leader?.model, draft.advisor?.model, draft.advisor?.launcher_id, draft.dispatcher], ['leader-advisor', 'strong', 'strong', 'l1', undefined]);
       assert.deepEqual([draft.leader?.name, draft.advisor?.name], ['zed', 'cy'], 'the chosen names are sent with their targets');
 
       await answer(page, setupPreview, 200, { can_create: true, created_rooms: [{ key: 'advice', title: 'advice' }], conflicts: [] });
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Summary' && !document.querySelector('#team-flow-home .btn-primary')?.disabled);
-      assert.match(await page.$eval('.team-setup-summary', node => node.textContent), /C · Leader and advisor.*Leader: zed · .*Fast.*Advisor: cy · .*Strong.*Rooms to create: advice/s);
+      assert.match(await page.$eval('.team-setup-summary', node => node.textContent), /C · Leader and advisor.*Leader: zed · .*Strong.*Advisor: cy · .*Strong.*Rooms to create: advice/s);
       assert.equal(await title(), 'Summary');
       await page.close();
     }

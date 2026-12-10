@@ -21,7 +21,7 @@ import { UsagesPopover } from './usages-popover.js';
 import { TopbarMenu } from './pages/topbar/page.js';
 import { BrandVersion } from './pages/topbar/brand.js';
 import { createUsagesSource } from './usages-source.js';
-import { LazyKnowledge, LazyHandbook, LazyHealth, LazyOnboarding, prefetchWhenIdle } from './lazy-panels.js';
+import { LazyKnowledge, LazyHandbook, LazyHealth, LazyOnboarding, LazyPoolGaps, prefetchWhenIdle } from './lazy-panels.js';
 import { onChunkFailure, endLazySession, reportChunkFailure } from './lazy.js';
 import { Signin } from './pages/signin/page.js';
 import { SystemEvents } from './system-events.js';
@@ -391,6 +391,8 @@ const setHarnessSkipped = async (skipped, generation = sessionGeneration) => {
 const harnessSeen = () => { if (harnessSkipStored) void setHarnessSkipped(false).catch(() => {}); };
 settings.harnessSettings.onReady = harnessSeen;
 const onboarding = new LazyOnboarding({ create: createFirstProject, spawn: () => agents.openSpawn(), harnessReady: anyHarnessReady, canSetUp: () => rights.owner, onSkip: () => setHarnessSkipped(true), onReady: harnessSeen });
+// The empty-pool popup: checked at login and whenever the server says a room started using a role with an empty pool (pool_gap_detected).
+const poolGaps = new LazyPoolGaps(projectID => rights.admin || ['owner', 'operator'].includes(chat.projectRole(projectID)), () => onboarding.open || importWizard.open);
 // Skipping or postponing the v1 import closes its dialog; with no project yet the onboarding takes its place.
 importWizard.onClose(() => { if (!appView.hidden && sidebar.projects.size === 0 && !onboarding.open) onboarding.show(); });
 const usagesPopover = new UsagesPopover(settings.source, () => settings.open('usages'), () => rights.owner);
@@ -636,7 +638,7 @@ async function signedIn(session) {
   // before it could miss. (The first sign-in waits behind the welcome, which can take long, so it starts nothing early.)
   const cursor = session.first_run ? undefined : request('/api/events/cursor');
   cursor?.then(() => chat.prefetchLatest(roomInAddress() || rememberedRoom()), () => {});
-  setSession(session); void showBuildVersion(request, document.querySelector('#build-version'), info => void startTelemetry(info?.sentry)).then(version => { if (!pageBuild) pageBuild = version; }); void retention.load(); void agentIsolation.load(); presence.start(); const storedPreferences = await loadPreferences(session.id || session.user_id); if (!active()) return; void loadQuickReactions(); harnessSkipStored = storedPreferences?.[HARNESS_SKIP_PREFERENCE] === '1'; settings.setUser(session.id || session.user_id); settings.setRights(rights); applyRights(); systemEvents.setUser(); chat.applyMarkdownMode(); notificationBanner.reset(storedPreferences?.[BANNER_DISMISSED_PREFERENCE] === '1'); void updateBanner.setAccount(rights); document.title = 'aimebu'; signin.hide();
+  setSession(session); void showBuildVersion(request, document.querySelector('#build-version'), info => void startTelemetry(info?.sentry)).then(version => { if (!pageBuild) pageBuild = version; }); void retention.load(); void agentIsolation.load(); presence.start(); const storedPreferences = await loadPreferences(session.id || session.user_id); if (!active()) return; void loadQuickReactions(); harnessSkipStored = storedPreferences?.[HARNESS_SKIP_PREFERENCE] === '1'; settings.setUser(session.id || session.user_id); settings.setRights(rights); applyRights(); systemEvents.setUser(); chat.applyMarkdownMode(); notificationBanner.reset(storedPreferences?.[BANNER_DISMISSED_PREFERENCE] === '1'); void updateBanner.setAccount(rights); document.title = 'aimebu'; signin.hide(); void poolGaps.check();
   // The owner's first sign-in on an install shows the welcome once; the app waits behind it.
   if (session.first_run) { try { await (await import('./pages/setup/welcome.js')).showWelcome(() => request('/api/welcome/seen', { method: 'POST', body: {} })); } catch (error) { reportChunkFailure(error, 'welcome'); /* the welcome is skipped, not the sign-in */ } if (!active()) return; }
   // The owner is asked about error reports once (after the welcome on a new install, or on the first sign-in after an update brought them).
@@ -669,6 +671,7 @@ async function signedIn(session) {
     stream = new EventStream(async event => {
       if (!active()) return;
       if (event.kind === 'snapshot_required') { await resync(generation); return; }
+      if (event.kind === 'pool_gap_detected') void poolGaps.check();
       let payload = {}; try { payload = JSON.parse(event.payload_json); } catch {}
       if (event.kind === 'project_created' || event.kind === 'project_updated' || event.kind === 'project_archived' || event.kind === 'project_reopened') { const projects = await request('/api/projects'); if (!active()) return; const project = projects.find(p => p.id === event.project_id); if (project) { await sidebar.addProject(project); if (!active()) return; refreshEmptyState(); const open = chat.room && sidebar.rooms.get(chat.room.id); if (open && open.project_id === event.project_id && event.kind !== 'project_created') { chat.title.textContent = open.title; chat.setRoomFacts(open); teamFlowHome.refreshIfProject(event.project_id); } if (event.kind === 'project_updated' && settings.project.store.projectID.peek() === event.project_id) void settings.project.store.flow.load(event.project_id); } }
       // The person's own read position moved (a mark here, or in another tab or device; the server sends this event to that person's sessions only):
@@ -744,7 +747,7 @@ async function signedIn(session) {
     if (!startupActive()) return;
     refreshEmptyState();
     // The last step of the first run: with no project yet (nothing imported, or the import skipped) the owner makes the first one.
-    if (!importWizard.open && sidebar.projects.size === 0) onboarding.show();
+    if (!importWizard.open && sidebar.projects.size === 0) { onboarding.show(); poolGaps.yield(); }
     if (signin.pendingInvite) signin.openDialog();
     startupSucceeded = true;
     // Once the page is up, the screens a session is likely to open are fetched when the browser is idle, so opening one is instant in practice.
@@ -758,8 +761,9 @@ async function signedIn(session) {
       if (rights.owner) onboarding.preload(); // only the owner is offered the Harnesses step, so only the owner's page has a use for its chunk
       harnessOffer = offerHarnessSetup({
         user: currentUser, canSetUp: rights.owner, skipped: harnessSkipStored, configured: () => anyHarnessConfigured(request),
-        show: async () => { if (active() && !onboarding.open) await onboarding.showHarnesses('harness-only'); }, setSkipped: value => setHarnessSkipped(value, generation),
+        show: async () => { if (active() && !onboarding.open) { await onboarding.showHarnesses('harness-only'); poolGaps.yield(); } }, setSkipped: value => setHarnessSkipped(value, generation),
       }).catch(error => { if (active()) { console.error('harness setup:', error); captureError(error, 'startup.harness-setup'); } });
+      poolGaps.yield(); // the offer's card, like the onboarding, sits over the page: the empty-pool popup waits
     }
   } catch (error) {
     if (!active()) return;

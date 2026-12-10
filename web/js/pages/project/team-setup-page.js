@@ -8,6 +8,7 @@ import {
   projectPath, cleanTarget, roleLabel, flowLetter, loadChoices, initialTarget, initialDefaults, describeTarget,
   TargetPicker, StatusBanner, RecommendedModels, KeptAgent, MigrationSummary, MigrationProgress, isModelChange, MIGRATION_TERMINAL, activeAgents, StoppedLine, interruptAgent, dismissMigration,
 } from './team-wizard-parts.js';
+import { ROLE_DEFAULTS_CHANGED } from '../../role-defaults.js';
 import { captureError } from '../../telemetry.js';
 import { OFFERED_ROLES, LegacyOffer, legacyOptions, legacyTarget, withLegacy, legacyBlocked } from './legacy-offer.js';
 
@@ -57,14 +58,32 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   // The v1 agents that held a core role and are not started yet, by role; what the person picked for the role ('new' or a v1 id; nothing yet means the first); whether v1 no longer runs it.
   const [legacy, setLegacy] = useState({}), [legacyPick, setLegacyPick] = useState({}), [legacyConfirmed, setLegacyConfirmed] = useState({});
   const commitKey = useRef(''), generation = useRef(0), settingsTouched = useRef(false);
+  // Which drafts the person has edited: a role-defaults change that arrives while the wizard is open (the instance pools were set in
+  // Settings, say) refreshes only the untouched ones, so an edit is never overwritten (the flow screen reads the current pools live).
+  const draftsTouched = useRef({});
   const reviewerAgentsLoaded = useRef(false), reviewerAgentsTouched = useRef(false);
   useEffect(() => {
     const id = flow.projectID, turn = ++generation.current;
+    draftsTouched.current = {};
     setStep(1); setChoices(null); setLeader(null); setDispatcher(null); setAdvisor(null); setNames({}); setNameBusy({}); setNameErrors({}); nameRequests.current = {}; setWorker(null); setReviewer(null);
     setSettings({ worktree_mode: 'auto', memory_enabled: false, max_live_agents: 10, reviewer_agents: 'inherit', reviewer_agents_global_enabled: true });
     setLoadError(''); setPreview(null); setBusy(false); setError(''); commitKey.current = ''; settingsTouched.current = false; reviewerAgentsLoaded.current = false; reviewerAgentsTouched.current = false;
     setPlan(null); setChanges({}); setMigration(null); setCancelling(false); setLegacy({}); setLegacyPick({}); setLegacyConfirmed({});
-    if (!id) return undefined;
+    // The role pools changed elsewhere (Settings saved them): refresh the drafts the person has not touched, live.
+    const onDefaultsChanged = () => {
+      if (turn !== generation.current || !id) return;
+      loadChoices(id).then(result => {
+        if (turn !== generation.current) return;
+        setChoices(result);
+        if (!draftsTouched.current.leader) setLeader(initialTarget(result.options, result.defaults, 'leader'));
+        if (!draftsTouched.current.dispatcher) setDispatcher(initialTarget(result.options, result.defaults, 'dispatcher'));
+        if (!draftsTouched.current.advisor) setAdvisor(initialTarget(result.options, result.defaults, 'advisor'));
+        if (!draftsTouched.current.worker) setWorker(initialDefaults(result.options, result.defaults, 'worker'));
+        if (!draftsTouched.current.reviewer) setReviewer(initialDefaults(result.options, result.defaults, 'reviewer'));
+      }, () => {});
+    };
+    window.addEventListener(ROLE_DEFAULTS_CHANGED, onDefaultsChanged);
+    if (!id) return () => window.removeEventListener(ROLE_DEFAULTS_CHANGED, onDefaultsChanged);
     request(`${projectPath(id)}/settings`).then(answer => {
       if (turn !== generation.current || !answer?.reviewer_agents) return;
       reviewerAgentsLoaded.current = true;
@@ -107,7 +126,7 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
         }, () => {});
       }
     }, failure => { if (turn === generation.current) setLoadError(failure.message); });
-    return () => { generation.current++; };
+    return () => { window.removeEventListener(ROLE_DEFAULTS_CHANGED, onDefaultsChanged); generation.current++; };
   }, [flow.projectID]);
   // Following a running change: ask for its progress until it ends; a finished change reloads the flow, a cancelled or failed one stays on screen.
   useEffect(() => {
@@ -272,14 +291,14 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
         ${reuse && html`<p class="team-wizard-current">${reuse.slug || reuse.agent_id} keeps its name; pick the model it should run now.</p>`}
         ${candidatesOf(roleKey).length > 0 && html`<${LegacyOffer} role=${roleKey} label=${stepLabel} candidates=${candidatesOf(roleKey)} picked=${pickOf(roleKey)} onPick=${value => pickLegacy(roleKey, value)}
           confirmed=${legacyConfirmed[roleKey]} onConfirm=${value => setLegacyConfirmed(old => ({ ...old, [roleKey]: value }))} options=${options} />`}
-        ${options.length > 0 && html`<${TargetPicker} label=${stepLabel} prefix=${`team-setup-${roleKey}`} options=${continuing(roleKey)?.resumable ? legacyOptions(options, continuing(roleKey)) : options} value=${roleTargets[roleKey]} withName=${!reuse && !continuing(roleKey)} onChange=${setters[roleKey]}
+        ${options.length > 0 && html`<${TargetPicker} label=${stepLabel} prefix=${`team-setup-${roleKey}`} options=${continuing(roleKey)?.resumable ? legacyOptions(options, continuing(roleKey)) : options} value=${roleTargets[roleKey]} withName=${!reuse && !continuing(roleKey)} onChange=${next => { draftsTouched.current[roleKey] = true; setters[roleKey](next); }}
           name=${names[roleKey]} nameBusy=${!!nameBusy[roleKey]} nameError=${nameErrors[roleKey] || ''} onName=${value => typeName(roleKey, value)} onDice=${() => suggestName(roleKey, names[roleKey] || '')} />`}`}
       ${roleStatus === 'kept' && html`<div class="team-wizard-kept-list">${activeAgents(entryOf(roleKey)?.agents).map(agent => renderKept(agent, `team-setup-${roleKey}`))}<${StoppedLine} agents=${entryOf(roleKey)?.agents} /></div>`}
       ${roleStatus === 'leaving' && html`<ul class="team-wizard-leaving">${activeAgents(entryOf(roleKey)?.agents).map(agent => html`<li key=${agent.agent_id}><strong>${agent.slug || agent.agent_id}</strong> · ${describeTarget(options, agent)}</li>`)}</ul><${StoppedLine} agents=${entryOf(roleKey)?.agents} />`}
       <${RecommendedModels} rows=${recommended} role=${roleKey} flowKey=${selected} options=${options} target=${stepTarget} />`}
     ${(stepLabel === 'Workers and reviewers' || stepLabel === 'Workers') && html`${!setupMode && (keptOf('worker').length > 0 || reviewersEnabled && keptOf('reviewer').length > 0) && html`<${StatusBanner} status="kept" role="workers" plural=${true} from=${fromLetter} to=${toLetter} />
         <div class="team-wizard-kept-list">${(reviewersEnabled ? ['worker', 'reviewer'] : ['worker']).map(role => keptOf(role).length > 0 && html`<div key=${role}><h3>${roleLabel(role)}s</h3>${activeAgents(keptOf(role)).map(agent => renderKept(agent, `team-setup-${role}`))}<${StoppedLine} agents=${keptOf(role)} /></div>`)}</div>`}
-      ${choices && html`<p>${setupMode ? 'These defaults are saved for future spawns. No agents start now.' : 'Defaults for workers started from now on.'}</p><div class="team-setup-defaults"><div><h3>${setupMode ? 'Workers' : 'Default for new workers'}</h3><${SpawnDefaults} items=${worker?.items || []} mode=${worker?.mode || 'in_turn'} options=${optionsList} onChange=${setWorker} /></div>${reviewersEnabled && html`<div><h3>${setupMode ? 'Reviewers' : 'Default for new reviewers'}</h3><${SpawnDefaults} items=${reviewer?.items || []} mode=${reviewer?.mode || 'in_turn'} options=${optionsList} onChange=${setReviewer} /></div>`}</div>`}
+      ${choices && html`<p>${setupMode ? 'These defaults are saved for future spawns. No agents start now.' : 'Defaults for workers started from now on.'}</p><div class="team-setup-defaults"><div><h3>${setupMode ? 'Workers' : 'Default for new workers'}</h3><${SpawnDefaults} items=${worker?.items || []} mode=${worker?.mode || 'in_turn'} options=${optionsList} onChange=${next => { draftsTouched.current.worker = true; setWorker(next); }} /></div>${reviewersEnabled && html`<div><h3>${setupMode ? 'Reviewers' : 'Default for new reviewers'}</h3><${SpawnDefaults} items=${reviewer?.items || []} mode=${reviewer?.mode || 'in_turn'} options=${optionsList} onChange=${next => { draftsTouched.current.reviewer = true; setReviewer(next); }} /></div>`}</div>`}
       ${(reviewersEnabled ? [['worker', worker, 'workers'], ['reviewer', reviewer, 'reviewers']] : [['worker', worker, 'workers']]).map(([role, picked, label]) => html`<${RecommendedModels} key=${role} rows=${recommended} role=${role} flowKey=${selected} label=${label} target=${options.find(item => item.launcher_id === picked?.items?.[0]?.launcher_id && item.model === picked.items[0].model)} options=${options} />`)}`}
     ${stepLabel === 'Project settings' && html`<div class="team-setup-settings">
       <label>Project folder<input value=${project?.folder || ''} readonly aria-label="Project folder" /></label>

@@ -42,12 +42,12 @@ assert.equal(toolKey(tool), 'mln_1');
 assert.equal(toolKey({ tool: 'claude', variant: 'docker' }), 'claude/docker');
 assert.equal(toolKey(null), '');
 
-// The person's pick for this tool survives a rebuild; the start's named model, then the harness's default, then the first, fill in otherwise.
+// The person's pick for this tool survives a rebuild; the start's named model, then the first listed, fill in otherwise. There is no default model.
 const picked = { toolKey: 'mln_1', model: 'opus' };
-assert.equal(chooseModel(claude, { picked, toolKey: 'mln_1', named: 'sonnet4.6', preferred: 'haiku' }), 'opus', 'the pick wins over the named model and the default');
-assert.equal(chooseModel(claude, { picked, toolKey: 'mln_2', named: 'sonnet4.6', preferred: 'haiku' }), 'sonnet', 'a pick made for another tool does not apply');
-assert.equal(chooseModel(claude, { picked: { toolKey: 'mln_1', model: 'gone' }, toolKey: 'mln_1', preferred: 'sonnet' }), 'sonnet', 'a model that is no longer offered falls back');
-assert.equal(chooseModel(claude, { toolKey: 'mln_1', named: 'unknown-model', preferred: 'sonnet' }), 'sonnet');
+assert.equal(chooseModel(claude, { picked, toolKey: 'mln_1', named: 'sonnet4.6' }), 'opus', 'the pick wins over the named model');
+assert.equal(chooseModel(claude, { picked, toolKey: 'mln_2', named: 'sonnet4.6' }), 'sonnet', 'a pick made for another tool does not apply');
+assert.equal(chooseModel(claude, { picked: { toolKey: 'mln_1', model: 'gone' }, toolKey: 'mln_1' }), 'haiku', 'a model that is no longer offered falls back to the first listed');
+assert.equal(chooseModel(claude, { toolKey: 'mln_1', named: 'unknown-model' }), 'haiku');
 assert.equal(chooseModel(claude, { toolKey: 'mln_1' }), 'haiku');
 assert.equal(chooseModel([], { toolKey: 'mln_1', named: 'opus' }), '');
 // Versions are told apart: a session recorded on one version is not silently moved to another.
@@ -218,13 +218,13 @@ assert.equal(switchStart(own, { tool: 'codex', variant: 'native' }), 1, 'the age
 assert.equal(switchStart(own, { tool: 'pi', variant: 'native' }), 0, 'an unavailable tool falls back to the first available');
 assert.equal(switchStart([own[2]], { tool: 'x' }), -1);
 assert.equal(switchModel(own[1], { tool: 'codex', variant: 'native', model: 'gpt-6-sol' }), 'gpt-6-sol', 'the agent keeps its own model on its own tool');
-assert.equal(switchModel(own[1], { tool: 'codex', variant: 'native', model: 'gone' }), 'gpt-6-mini', 'else the harness default');
-assert.equal(switchModel(own[0], { tool: 'codex', variant: 'native', model: 'gpt-6-sol' }), 'sonnet', 'another tool opens on its default');
-assert.equal(switchModel({ tool: 'x', models: [{ id: 'a' }, { id: 'b' }] }, {}), 'a', 'with no default, the first');
+assert.equal(switchModel(own[1], { tool: 'codex', variant: 'native', model: 'gone' }), 'gpt-6-sol', 'an unlisted current model falls back to the first listed');
+assert.equal(switchModel(own[0], { tool: 'codex', variant: 'native', model: 'gpt-6-sol' }), 'opus', 'another tool opens on its first listed model');
+assert.equal(switchModel({ tool: 'x', models: [{ id: 'a' }, { id: 'b' }] }, {}), 'a', 'the first listed model');
 assert.equal(switchModel(null, {}), '');
 assert.deepEqual(plain(context.api.sortModelOptions([
-  { value: 'z10', label: 'Z 10' }, { value: 'z2', label: 'z 2' }, { value: 'a', label: 'Alpha', default: true },
-])).map(model => model.value), ['a', 'z10', 'z2'], 'default first, then a-z with numeric runs larger-first (model-order.js)');
+  { value: 'z10', label: 'Z 10' }, { value: 'z2', label: 'z 2' }, { value: 'a', label: 'Alpha' },
+])).map(model => model.value), ['a', 'z10', 'z2'], 'a-z with numeric runs larger-first (model-order.js), no default first');
 assert.equal(switchModel({ tool: 'codex', variant: 'native', launcher_id: 'l1', models: [{ id: 'new', default: true }] },
   { tool: 'codex', variant: 'native', launcher_id: 'l1', machine_id: 'm1', model: 'gone' }, 'm1'), 'gone', 'an unavailable current model stays configured');
 const agent = { tool: 'codex', variant: 'native', model: 'gpt-6-sol', machine_id: 'm1' };

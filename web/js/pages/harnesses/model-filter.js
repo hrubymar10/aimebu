@@ -27,7 +27,7 @@ export function matches(model, { query, provider }, own) {
 
 const sameModel = (a, b) => (a.label || '') === (b.label || '') && (a.note || '') === (b.note || '') && !!a.default === !!b.default;
 
-// What the list shows: the matching models, plus the default and any model with unsaved edits even when the filter hides them (with the reason).
+// What the list shows: the matching models, plus any model with unsaved edits even when the filter hides it (with the reason).
 // `matched` counts the real matches alone, so an empty result is told even while a pinned model stays on screen.
 export function filterModels(models, stored, filter, own) {
   const saved = new Map(stored.map(model => [model.slug, model]));
@@ -38,8 +38,7 @@ export function filterModels(models, stored, filter, own) {
     if (hit) matched++;
     if (hit) { rows.push({ model }); continue; }
     const before = saved.get(model.slug);
-    if (model.default) reasons[model.slug] = 'default';
-    else if (!before || !sameModel(before, model)) reasons[model.slug] = 'edited';
+    if (!before || !sameModel(before, model)) reasons[model.slug] = 'edited';
     else continue;
     rows.push({ model });
   }

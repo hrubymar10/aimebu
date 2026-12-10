@@ -9,7 +9,7 @@ import { DetectionDetails } from './detection-details.js';
 import { RoleSwitch } from './role-switch.js';
 import { useIdPrefix } from './id-prefix.js';
 import { filterModels, providerCounts } from './model-filter.js';
-import { addModel, sortModels, removeModel, setDefaultModel, updateModel, modelsError, detectionFailure } from './model.js';
+import { addModel, sortModels, removeModel, updateModel, modelsError, detectionFailure } from './model.js';
 
 const modelsURL = (machineID, harnessID) => `/api/machines/${encodeURIComponent(machineID)}/launchers/${encodeURIComponent(harnessID)}/models`;
 
@@ -198,20 +198,10 @@ export function ModelsPanel({ machineID, harness, draft, setDraft, roles, defaul
         ${sortModels(shown.rows.map(row => row.model)).map(model => html`
           <div class="harness-model-row harness-detail-row" data-slug=${model.slug} key=${model.slug}>
             <div class="harness-detail-top">
-              <label class=${`harness-model-default${model.default ? ' is-default' : ''}`} title=${model.default ? 'Default model' : 'Make default'}>
-                <input
-                  type="radio"
-                  name=${`default-${harness.id}`}
-                  checked=${!!model.default}
-                  aria-label=${model.default ? `${model.label || model.slug} is the default model` : `Make ${model.label || model.slug} the default`}
-                  onChange=${() => edit(list => setDefaultModel(list, model.slug))}
-                />
-                <span class="harness-model-default-text">${model.default ? 'Default' : ''}</span>
-              </label>
               <code class="harness-model-slug">${model.slug}</code>
               ${models.filter(other => other.slug !== model.slug && other.label && other.label === model.label).map(other => html`<span class="harness-model-duplicate" key=${other.slug}>${`label also used by ${other.slug}`}</span>`)}
               ${shown.reasons[model.slug] && html`<span class="harness-model-pinned">${`(shown: ${shown.reasons[model.slug]})`}</span>`}
-              <${IconButton} name="trash" label=${model.default && models.length > 1 ? `${model.slug} is the default model: make another one the default before removing it` : `Remove ${model.slug}`} danger className="harness-model-remove" disabled=${model.default && models.length > 1} onClick=${() => edit(list => removeModel(list, model.slug))} />
+              <${IconButton} name="trash" label=${`Remove ${model.slug}`} danger className="harness-model-remove" onClick=${() => edit(list => removeModel(list, model.slug))} />
             </div>
             <div class="harness-detail-fields">
               <input
@@ -239,8 +229,8 @@ export function ModelsPanel({ machineID, harness, draft, setDraft, roles, defaul
                 }}
               />
             </div>
-            <p class="harness-detail-roles-hint settings-desc">Default for: tick a role to make this model one of its spawn defaults (the number is its place in that role's list). With none ticked it is never picked automatically, but you can still choose it when you spawn by hand.</p>
-            <div class="harness-detail-roles" role="group" aria-label=${`Default for roles: ${model.label || model.slug}`}>
+            <p class="harness-detail-roles-hint settings-desc">Pools: tick a role to make this model one of its spawn-pool entries (the number is its place in that role's list). With none ticked it is never picked for a pool spawn, but you can still choose it when you spawn by hand.</p>
+            <div class="harness-detail-roles" role="group" aria-label=${`Pools naming this model: ${model.label || model.slug}`}>
               ${roles.map(role => html`
                 <${RoleSwitch} key=${role.id} role=${role} modelLabel=${model.label || model.slug} state=${roleState(role, model)} onToggle=${on => toggleRole(role, model, on)} />
               `)}

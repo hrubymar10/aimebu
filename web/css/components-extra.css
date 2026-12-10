@@ -1486,4 +1486,17 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .config-savebar button.btn-primary:disabled { background: var(--bg-tertiary); border-color: var(--border); color: var(--text-muted); }
 #config-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 
+/* The empty-pool popup: a fixed overlay card listing the roles whose pool is empty, per project (pages/pool-gaps/). */
+.pool-gaps-overlay { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: var(--space-5); background: color-mix(in srgb, var(--bg-primary) 65%, transparent); }
+.pool-gaps-card { width: min(640px, 100%); max-height: 85dvh; overflow-y: auto; padding: var(--space-5); display: grid; gap: var(--space-4); }
+.pool-gaps-project { display: grid; gap: var(--space-3); border-top: 1px solid var(--border); padding-top: var(--space-4); }
+.pool-gaps-project h3 { margin: 0; font-size: 1rem; }
+.pool-gaps-role { display: grid; gap: var(--space-2); }
+.pool-gaps-role-head { display: flex; gap: var(--space-3); align-items: baseline; }
+.pool-gaps-actions { display: flex; justify-content: flex-end; }
+.pool-gaps-report { margin: 0; padding-inline-start: var(--space-5); color: var(--text-muted); }
+.harness-recommended { display: grid; gap: var(--space-3); }
+.harness-recommended-group { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: var(--space-3); align-items: end; }
+.harness-recommended-actions { display: flex; gap: var(--space-3); flex-wrap: wrap; }
+@media (max-width: 700px) { .harness-recommended-group { grid-template-columns: 1fr; } }
 }

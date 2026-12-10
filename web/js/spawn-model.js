@@ -44,10 +44,10 @@ export function matchModel(models, wanted) {
 }
 
 // The model to select after the list was rebuilt: what the person picked for this tool when it is still offered, else the one named by the
-// start (the v1 agent's or the session's), else the list's own default, else the first.
-export function chooseModel(models, { picked = null, toolKey = '', named = '', preferred = '' } = {}) {
+// start (the v1 agent's or the session's), else the first. There is no default model to fall back on.
+export function chooseModel(models, { picked = null, toolKey = '', named = '' } = {}) {
   if (picked && picked.toolKey === toolKey && models.some(model => model.value === picked.model)) return picked.model;
-  return matchModel(models, named) || (models.some(model => model.value === preferred) ? preferred : '') || models[0]?.value || '';
+  return matchModel(models, named) || models[0]?.value || '';
 }
 
 // The key of a tool entry of the catalog, which says whether the tool is still the same after a reload.
@@ -264,15 +264,15 @@ export function switchStart(catalog, agent) {
   return current >= 0 ? current : catalog.findIndex(tool => tool.available);
 }
 
-// The model a tool opens on: the harness's default, or the agent's own when it stays on that tool and the tool lists it.
+// The model a tool opens on: the agent's own when it stays on that tool and the tool lists it, else the first listed.
 export function switchModel(tool, agent, machineID) {
   const models = (tool?.models || []).map(model => model.id);
   if (tool?.tool === agent?.tool && tool?.variant === agent?.variant && models.includes(agent.model)) return agent.model;
   if (machineID && tool?.launcher_id && machineID === agent?.machine_id && tool.launcher_id === agent?.launcher_id && agent?.model) return agent.model;
-  return (tool?.models || []).find(model => model.default)?.id || models[0] || '';
+  return models[0] || '';
 }
 
-export const sortModelOptions = models => [...models].sort((a, b) => Number(!!b.default) - Number(!!a.default) || compareModelNames(a.text || a.label || a.value, b.text || b.label || b.value) || compareModelNames(a.value, b.value));
+export const sortModelOptions = models => [...models].sort((a, b) => compareModelNames(a.text || a.label || a.value, b.text || b.label || b.value) || compareModelNames(a.value, b.value));
 
 // Whether the pick is the agent as it already is, which is not a switch.
 export const switchUnchanged = ({ tool, model, agent, machineID }) => tool?.tool === agent?.tool && tool?.variant === agent?.variant && model === agent?.model && (!agent?.machine_id || machineID === agent.machine_id);

@@ -1,9 +1,10 @@
-import { html, useEffect, useState } from '../../ui.js';
+import { html, useEffect, useRef, useState } from '../../ui.js';
 import { request } from '../../api.js';
 import { useAlive } from '../../hooks/use-alive.js';
 import { loadSpawnOptions } from '../../spawn-options.js';
 import { poolItem } from '../../effort.js';
 import { SpawnDefaults } from '../../components/spawn-defaults.js';
+import { ROLE_DEFAULTS_CHANGED } from '../../role-defaults.js';
 
 const draftOf = role => ({ source: role.inherited ? 'inherit' : 'custom', items: (role.default_agents || []).map(poolItem), mode: role.pick_mode || 'in_turn' });
 const titleOf = role => role.role_label || ({ 'sec-reviewer': 'Security reviewer', 'test-reviewer': 'Test reviewer', 'ux-reviewer': 'UX reviewer' }[role.role_key]) || role.role_key.replace(/[_-]+/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase());
@@ -24,17 +25,34 @@ export function RoleDefaults({ store }) {
   const [rows, setRows] = useState(null), [drafts, setDrafts] = useState({});
   const [options, setOptions] = useState({ list: [], error: '' });
   const [status, setStatus] = useState(''), [busy, setBusy] = useState(false);
+  // The instance pools can change while this page is open (Settings → Harnesses & models saved them): the ROLE_DEFAULTS_CHANGED event
+  // refreshes the view, keeping the drafts the person has already edited, so "Inherit global (0 agents)" never says what was true when
+  // the page opened.
+  const [externalTick, setExternalTick] = useState(0);
+  const loadedProject = useRef('');
   useEffect(() => {
-    setRows(null); setDrafts({}); setOptions({ list: [], error: '' }); setStatus(''); setBusy(false);
+    const changed = () => setExternalTick(tick => tick + 1);
+    document.addEventListener(ROLE_DEFAULTS_CHANGED, changed);
+    return () => document.removeEventListener(ROLE_DEFAULTS_CHANGED, changed);
+  }, []);
+  useEffect(() => {
+    const freshProject = loadedProject.current !== projectID;
+    loadedProject.current = projectID;
+    if (freshProject) { setRows(null); setDrafts({}); setOptions({ list: [], error: '' }); setStatus(''); setBusy(false); }
     if (!projectID) return undefined;
     let current = true;
     const live = () => current && alive();
     request(`/api/projects/${encodeURIComponent(projectID)}/role-spawn-defaults`).then(roles => {
-      if (live()) { setRows(roles); setDrafts(Object.fromEntries(roles.map(role => [role.role_key, draftOf(role)]))); }
+        if (!live()) return;
+      setRows(roles);
+      setDrafts(previous => Object.fromEntries(roles.map(role => {
+        const prior = previous[role.role_key];
+        return [role.role_key, freshProject || !prior || !changed(role, prior) ? draftOf(role) : prior];
+      })));
     }, failure => { if (live()) setRows(failure.message); });
     loadSpawnOptions(projectID).then(list => { if (live()) setOptions({ list, error: '' }); }, failure => { if (live()) setOptions({ list: [], error: failure.message }); });
     return () => { current = false; };
-  }, [projectID, store.revision.value]);
+  }, [projectID, store.revision.value, externalTick]);
   const dirty = Array.isArray(rows) ? rows.filter(role => drafts[role.role_key] && changed(role, drafts[role.role_key])) : [];
   const save = async () => {
     const revision = store.revision.peek();

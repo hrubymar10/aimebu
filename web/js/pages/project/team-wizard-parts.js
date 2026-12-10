@@ -32,7 +32,7 @@ export async function loadChoices(projectID) {
   const options = machines.flatMap((machine, index) => catalogs[index].filter(tool => tool.available && tool.launcher_id).flatMap(tool =>
     (tool.models || []).filter(model => model.id && !model.unavailable).map(model => ({
       ...targetOf(machine, tool, model), machine_name: machine.name, tool_label: tool.label, model_label: model.label || model.id,
-      default_model: !!model.default, containerized: !!tool.containerized, shares_claude_home: !!tool.shares_claude_home,
+      containerized: !!tool.containerized, shares_claude_home: !!tool.shares_claude_home,
       // The wizard's default-agent rows carry an effort select per model (components/spawn-defaults.js
       // reads effort_levels); without it the row shows "No effort control" and a saved effort is
       // dropped when the model changes.
@@ -42,8 +42,9 @@ export async function loadChoices(projectID) {
 }
 
 export function initialTarget(options, defaults, role) {
+  // The role's pool names the first pick; with no pool entry the first listed model stands. There is no default model.
   const agent = defaults.find(item => item.role_key === role)?.default_agents?.[0];
-  return cleanTarget(options.find(item => item.launcher_id === agent?.launcher_id && item.model === agent?.model) || options.find(item => item.default_model) || options[0]);
+  return cleanTarget(options.find(item => item.launcher_id === agent?.launcher_id && item.model === agent?.model) || options[0]);
 }
 export function initialDefaults(options, defaults, role) {
   const row = defaults.find(item => item.role_key === role);
@@ -68,9 +69,9 @@ export function TargetPicker({ label, prefix, options, value, onChange, withName
   const change = next => { if (next) onChange({ machine_id: next.machine_id, tool: next.tool, variant: next.variant, launcher_id: next.launcher_id, model: next.model }); };
   return html`<fieldset class="team-setup-target"><legend>${label}</legend>
     ${withName && html`<div class="team-setup-name"><label for=${`${prefix}-name`}>Name</label><div class="team-setup-name-row"><input id=${`${prefix}-name`} autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="21" placeholder="Automatic" aria-describedby=${`${prefix}-name-error`} value=${name || ''} onInput=${event => onName(event.currentTarget.value)} /><${IconButton} name="dice" label="Another name" id=${`${prefix}-name-dice`} disabled=${nameBusy} onClick=${onDice} /></div><p id=${`${prefix}-name-error`} class="error team-setup-name-error" role="alert">${nameError}</p></div>`}
-    <label>Machine<select aria-label=${`${label} machine`} value=${machine?.value || ''} onChange=${event => change(options.find(option => option.machine_id === event.currentTarget.value && option.default_model) || options.find(option => option.machine_id === event.currentTarget.value))}>
+    <label>Machine<select aria-label=${`${label} machine`} value=${machine?.value || ''} onChange=${event => change(options.find(option => option.machine_id === event.currentTarget.value))}>
       ${machines.map(item => html`<option key=${item.value} value=${item.value}>${item.label}</option>`)}</select></label>
-    <label>Tool<select aria-label=${`${label} tool`} value=${tool?.value || ''} onChange=${event => change(options.find(option => option.machine_id === machine?.value && option.launcher_id === event.currentTarget.value && option.default_model) || options.find(option => option.machine_id === machine?.value && option.launcher_id === event.currentTarget.value))}>
+    <label>Tool<select aria-label=${`${label} tool`} value=${tool?.value || ''} onChange=${event => change(options.find(option => option.machine_id === machine?.value && option.launcher_id === event.currentTarget.value))}>
       ${tools.map(item => html`<option key=${item.value} value=${item.value}>${item.label}</option>`)}</select></label>
     <${ModelPicker} prefix=${prefix} models=${models.map(item => ({ value: item.model, label: modelChoice(item.model, item.model_label, item.tool).text, title: `${modelChoice(item.model, item.model_label, item.tool).title} · ${item.machine_name}` }))} value=${value?.model || ''} onChange=${model => change(models.find(item => item.model === model))} />
   </fieldset>`;

@@ -63,6 +63,14 @@ export class LazyHealth {
   setOpen(open) { if (this.lazy.instance) this.lazy.instance.setOpen(open); }
 }
 
+// The empty-pool popup (pages/pool-gaps/): a body-level Preact root opened by the login-time check and the pool_gap_detected event.
+export class LazyPoolGaps {
+  constructor(mayEdit, blocked) { this.lazy = new Lazy(() => import('./pages/pool-gaps/page.js').then(module => new module.PoolGaps({ mayEdit, blocked })), 'pool-gaps'); }
+  check() { this.lazy.run(panel => panel.check()); }
+  yield() { this.lazy.run(panel => panel.yield()); }
+  preload() { void this.lazy.load().catch(() => {}); }
+}
+
 export class LazyOnboarding {
   constructor(options) {
     this.lazy = new Lazy(() => import('./pages/onboarding/page.js').then(module => new module.Onboarding(options)), 'onboarding');

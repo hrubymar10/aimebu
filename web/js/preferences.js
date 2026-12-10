@@ -22,6 +22,7 @@ export const PREFERENCE_KEYS = {
   notification_text: user => `aimebu2:notification-text:${user}`,
   sidebar_preview: user => `aimebu2.ui.sidebar_preview.${user}`,
   join_agent_chats: user => `aimebu2.ui.join_agent_chats.${user}`,
+  onboarding_step: user => `aimebu2.onboarding.step.${user}`,
 };
 // How long a value may be on the server (a word or a number, except the manual project order, which is a list of ids).
 export const PREFERENCE_LIMITS = { sidebar_project_order: 32768 };
@@ -84,3 +85,6 @@ export function savePreference(name, value, { send = request, live = () => true,
   next.then(() => { if (chains.get(key) === next) chains.delete(key); });
   return next;
 }
+
+// The first-run onboarding's step, kept on the server (a preference) and in the cache: a reload resumes the wizard where it was.
+export const ONBOARDING_STEP_KEY = userID => PREFERENCE_KEYS.onboarding_step(userID);

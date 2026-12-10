@@ -11,7 +11,7 @@ assert.ok(!/^import /m.test(shared), 'model-order.js stays import-free so it can
 const source = load('model-order.js') + load('pages/harnesses/model.js');
 const context = {};
 vm.createContext(context);
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { modelCount, modelCount, PROVIDERS_MAX, emptyProvider, editableProvider, addProvider, removeProvider, updateProvider, providersError, providersBody, providerInUse, removeWithModelsLabel, inUseMessage, keyState, suggestionState, addSuggestions, MODELS_MAX, familyName, harnessLabel, addFoundModels, detectionFailure, lines, pairs, harnessFromLauncher, harnessStatus, harnessTitle, persistedDefinition, formFromHarness, launcherBody, enabledBody, createBody, addModel, removeModel, setDefaultModel, updateModel, modelsError, initialModels, detectNotes, detectInfo, sortModels, machineSummary, FAMILIES, tabTitle, staleModelsMessage, chosenHarness, tabKeyTarget, defaultLabel };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { modelCount, modelCount, PROVIDERS_MAX, emptyProvider, editableProvider, addProvider, removeProvider, updateProvider, providersError, providersBody, providerInUse, removeWithModelsLabel, inUseMessage, keyState, suggestionState, addSuggestions, MODELS_MAX, familyName, harnessLabel, addFoundModels, detectionFailure, lines, pairs, harnessFromLauncher, harnessStatus, harnessTitle, persistedDefinition, formFromHarness, launcherBody, enabledBody, createBody, addModel, removeModel, updateModel, modelsError, initialModels, detectNotes, detectInfo, sortModels, machineSummary, FAMILIES, tabTitle, staleModelsMessage, chosenHarness, tabKeyTarget, defaultLabel };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -37,29 +37,26 @@ assert.throws(() => m.pairs('=x', '='), /pair per line/, 'a pair needs both side
 assert.deepEqual(plain(m.createBody({ tool: 'pi', label: 'Pi', command: 'pi', containerized: true })), { tool: 'pi', label: 'Pi', command: 'pi', args: [], env_refs: {}, enabled: true, containerized: true, path_maps: [], visible_roots: [], supports_toolbox: false }, 'a containerized Pi has no agent toolbox');
 assert.equal(m.createBody({ tool: 'pi', containerized: false }).supports_toolbox, true);
 
-// The model list: exact ids, the first is the default, duplicates are ignored, OpenCode ids are provider/model.
+// The model list: exact ids, no default, duplicates are ignored, OpenCode ids are provider/model.
 let models = m.addModel([], 'codex', ' gpt-a ', '', ' note ');
-assert.deepEqual(plain(models), [{ slug: 'gpt-a', label: 'gpt-a', note: 'note', default: true, source: 'manual' }]);
+assert.deepEqual(plain(models), [{ slug: 'gpt-a', label: 'gpt-a', note: 'note', source: 'manual' }]);
 models = m.addModel(models, 'codex', 'gpt-b', 'B');
 assert.equal(m.addModel(models, 'codex', 'gpt-b'), models, 'a listed slug leaves the list as it is');
 assert.throws(() => m.addModel(models, 'codex', 'bad id'), /"bad id" is not a valid model id/);
 assert.throws(() => m.addModel([], 'opencode', 'model'), /provider\/model/);
 assert.equal(m.addModel([], 'opencode', 'p/model').length, 1);
-assert.deepEqual(plain(m.setDefaultModel(models, 'gpt-b')).map(model => model.default), [false, true]);
-assert.deepEqual(plain(m.removeModel(models, 'gpt-a')), [{ slug: 'gpt-b', label: 'B', note: '', default: true, source: 'manual' }], 'removing the default makes the first one left the default');
-assert.deepEqual(plain(m.removeModel(m.setDefaultModel(models, 'gpt-b'), 'gpt-a')).map(model => model.default), [true]);
+assert.deepEqual(plain(m.removeModel(models, 'gpt-a')), [{ slug: 'gpt-b', label: 'B', note: '', source: 'manual' }], 'removing a model removes just that one');
 assert.equal(m.updateModel(models, 'gpt-b', { note: 'n' })[1].note, 'n');
 assert.equal(models[1].note, '', 'updates return a new list and leave the old one alone');
 assert.equal(m.modelsError([]), '', 'an empty list is allowed');
-assert.equal(m.modelsError(m.setDefaultModel(models, 'none')), 'Choose exactly one default model.');
 assert.equal(m.modelsError(models), '');
 assert.deepEqual(plain(m.sortModels([
-  { slug: 'z-10', label: 'Z 10' }, { slug: 'z-2', label: 'z 2' }, { slug: 'a', label: 'A', default: true },
-])).map(model => model.slug), ['a', 'z-10', 'z-2'], 'default first, then a-z with numeric runs larger-first (model-order.js)');
-// Auto-fill after adding from auto-detect: at most MODELS_MAX, already listed ones skipped, the first is the default.
+  { slug: 'z-10', label: 'Z 10' }, { slug: 'z-2', label: 'z 2' }, { slug: 'a', label: 'A' },
+])).map(model => model.slug), ['a', 'z-10', 'z-2'], 'a-z with numeric runs larger-first (model-order.js)');
+// Auto-fill after adding from auto-detect: at most MODELS_MAX, already listed ones skipped.
 const candidates = Array.from({ length: m.MODELS_MAX + 2 }, (_, index) => ({ slug: `pi-${index}`, label: index === 1 ? '' : `Pi ${index}`, already_listed: index === 0 }));
 const filled = m.initialModels(candidates);
-assert.deepEqual([filled.models.length, filled.cut, filled.models[0].slug, filled.models[0].default, filled.models[1].default, filled.models[0].label], [m.MODELS_MAX, 1, 'pi-1', true, false, 'pi-1']);
+assert.deepEqual([filled.models.length, filled.cut, filled.models[0].slug, filled.models[0].label], [m.MODELS_MAX, 1, 'pi-1', 'pi-1']);
 assert.deepEqual(plain(m.initialModels(undefined)), { models: [], cut: 0 });
 assert.equal(m.detectNotes([{ saved: true, cut: 0 }]), '');
 assert.equal(m.detectNotes([{ saved: true, cut: 2, kept: m.MODELS_MAX }, { saved: false, cut: 0, reason: 'It failed.' }]), 'A harness has no models yet. It failed. Open Models to retry Auto-detect, in a folder you choose if the harness needs one, or add a model by hand.');
@@ -73,7 +70,7 @@ assert.ok(m.machineSummary({ last_seen: '2026-10-21T10:00:00Z' }).startsWith('La
 // The label a card names a harness by, and the capped list from detected models.
 assert.equal(m.harnessLabel({ tool: 'codex', containerized: true }), 'Codex (Docker)');
 assert.equal(m.harnessLabel({ tool: 'pi', label: 'Mine' }), 'Mine');
-const nearlyFull = Array.from({ length: m.MODELS_MAX - 1 }, (_, index) => ({ slug: `m-${index}`, label: '', note: '', default: index === 0 }));
+const nearlyFull = Array.from({ length: m.MODELS_MAX - 1 }, (_, index) => ({ slug: `m-${index}`, label: '', note: '' }));
 const fill = m.addFoundModels(nearlyFull, 'codex', [{ slug: 'x-1', label: 'X1' }, { slug: 'x-2', label: 'X2' }]);
 assert.deepEqual([fill.models.length, fill.added, fill.status], [m.MODELS_MAX, 1, `1 added to the list (limit ${m.MODELS_MAX}). Save models to keep them.`]);
 assert.equal(m.addFoundModels(fill.models, 'codex', [{ slug: 'x-3' }]).status, `The list is full (limit ${m.MODELS_MAX}).`);
@@ -106,7 +103,8 @@ assert.deepEqual([['ArrowDown', 0], ['ArrowDown', 2], ['ArrowUp', 0], ['ArrowUp'
 const item = { launcher_id: 'mln_x', model: 'm' };
 assert.equal(m.defaultLabel(item, null, undefined), 'mln_x · m');
 assert.equal(m.defaultLabel(item, { harness: { label: 'Codex', models: [{ slug: 'm', label: 'Model M' }] }, machine: 'Host' }, undefined), 'Host · Codex · Model M');
-assert.equal(m.defaultLabel(item, { harness: { name: 'native', models: [] }, machine: 'Host' }, undefined), 'Host · native · m', 'a model that is not listed shows its id');
+assert.equal(m.defaultLabel(item, { harness: { name: 'native', models: [] }, machine: 'Host' }, undefined), 'Host · native · m (unavailable)', 'a model the harness no longer lists is marked unavailable');
+assert.equal(m.defaultLabel(item, { harness: { name: 'native', models: [{ slug: 'other' }] }, machine: 'Host' }, undefined), 'Host · native · m (unavailable)', 'an unlisted model among listed ones is marked unavailable');
 assert.equal(m.defaultLabel(item, null, { machine: 'Other', label: 'Pi', models: [{ slug: 'm', label: 'Local' }] }), 'Other · Pi · Local', 'another machine\'s harness is named by its own machine');
 assert.equal(m.staleModelsMessage({ label: 'Claude Code', name: 'native' }), 'Someone changed the models of Claude Code in the meantime. The list was reloaded; make your changes again.');
 assert.equal(m.staleModelsMessage({ name: 'native' }), 'Someone changed the models of native in the meantime. The list was reloaded; make your changes again.');

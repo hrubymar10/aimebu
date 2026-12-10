@@ -105,16 +105,16 @@ async function main() {
     return { role: input.getAttribute('role'), expanded: input.getAttribute('aria-expanded'), controls: input.getAttribute('aria-controls') === list.id, listRole: list.getAttribute('role'), listHidden: list.hidden, options: [...list.querySelectorAll('[role=option]')].map(o => o.textContent),
       selected: [...list.querySelectorAll('[role=option][aria-selected=true]')].map(o => o.textContent), active: active ? document.getElementById(active)?.textContent : null, text: input.value, value: document.querySelector(`#${prefix}-form`).elements.model.value,
       count: document.querySelector(`#${prefix}-form .model-picker-count`).hidden ? '' : document.querySelector(`#${prefix}-form .model-picker-count`).textContent, dialogOpen: input.closest('dialog').open, focused: document.activeElement === input }; }, prefix);
-  const comboKeys = async (page, prefix, firstValue, secondValue, secondText) => {
-    const names = await page.evaluate((prefix, values) => values.map(value => [...document.querySelector(`#${prefix}-form`).elements.model.options].find(option => option.value === value).textContent), prefix, [firstValue, secondValue]);
-    const first = [firstValue, names[0]], second = [secondValue, names[1]];
+  const comboKeys = async (page, prefix, firstValue, secondValue, secondText, selectedValue = firstValue) => {
+    const names = await page.evaluate((prefix, values) => values.map(value => [...document.querySelector(`#${prefix}-form`).elements.model.options].find(option => option.value === value).textContent), prefix, [firstValue, secondValue, selectedValue]);
+    const first = [firstValue, names[0]], second = [secondValue, names[1]], selected = [selectedValue, names[2]];
     const input = `#${prefix}-model-combobox`;
     await page.focus(input);
     let state = await comboState(page, prefix);
-    assert.deepEqual([state.role, state.expanded, state.controls, state.listRole, state.listHidden, state.text], ['combobox', 'false', true, 'listbox', true, first[1]], `${prefix}: a combobox with a listbox, closed on focus`);
+    assert.deepEqual([state.role, state.expanded, state.controls, state.listRole, state.listHidden, state.text], ['combobox', 'false', true, 'listbox', true, selected[1]], `${prefix}: a combobox with a listbox, closed on focus`);
     await page.keyboard.press('ArrowDown');
     state = await comboState(page, prefix);
-    assert.deepEqual([state.expanded, state.listHidden, state.options, state.selected, state.active], ['true', false, [first[1], second[1]], [first[1]], first[1]], `${prefix}: ArrowDown opens the list on the chosen model`);
+    assert.deepEqual([state.expanded, state.listHidden, state.options, state.selected, state.active], ['true', false, [first[1], second[1]], [selected[1]], selected[1]], `${prefix}: ArrowDown opens the list on the chosen model`);
     if (process.env.COMBOBOX_SHOTS_DIR) {
       for (const theme of ['dark', 'high-contrast-dark']) {
         await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
@@ -129,10 +129,10 @@ async function main() {
     assert.equal((await comboState(page, prefix)).active, first[1], `${prefix}: ArrowUp moves back`);
     await page.keyboard.press('Escape');
     state = await comboState(page, prefix);
-    assert.deepEqual([state.expanded, state.listHidden, state.dialogOpen, state.value, state.focused], ['false', true, true, first[0], true], `${prefix}: Escape closes the list and keeps the dialog`);
+    assert.deepEqual([state.expanded, state.listHidden, state.dialogOpen, state.value, state.focused], ['false', true, true, selected[0], true], `${prefix}: Escape closes the list and keeps the dialog`);
     await page.keyboard.type(secondText);
     state = await comboState(page, prefix);
-    assert.deepEqual([state.expanded, state.options, state.active, state.count, state.value], ['true', [second[1]], second[1], '1 matching model', first[0]], `${prefix}: typing filters, activates the match and leaves the choice alone`);
+    assert.deepEqual([state.expanded, state.options, state.active, state.count, state.value], ['true', [second[1]], second[1], '1 matching model', selected[0]], `${prefix}: typing filters, activates the match and leaves the choice alone`);
     await page.keyboard.press('Enter');
     state = await comboState(page, prefix);
     assert.deepEqual([state.expanded, state.value, state.text, state.count, state.dialogOpen], ['false', second[0], second[1], '', true], `${prefix}: Enter picks the match and closes`);
@@ -201,7 +201,7 @@ async function main() {
     await page.close();
   }
 
-  // The dialog opens on a free name, the roles, the first machine's tools with their versions and the default model, and Start stays off until
+  // The dialog opens on a free name, the roles, the first machine's tools with their versions and the first listed model, and Start stays off until
   // those have arrived; Start sends what the dialog shows and the dialog closes and the list is read again.
   {
     const page = await mount({ auto: stable({ 'GET /api/rooms/r1/agent-name': undefined, 'GET /api/spawn-catalog?machine_id=m1': undefined }) });
@@ -216,22 +216,22 @@ async function main() {
     const state = await form(page);
     assert.deepEqual(state.roles, ['🔧 Worker', '🧭 Leader']); assert.equal(state.role, 'worker');
     assert.deepEqual(state.tools, [['Codex', false], ['Claude Code', false], ['Pi — not installed; check Settings → Harnesses & models', true]]);
-    assert.deepEqual([state.tool, state.model, state.version, state.name, state.submit, state.machine], ['Codex', 'gpt-6-sol', 'CLI version 0.9', 'nova', false, 'm1']);
-    assert.deepEqual(state.models, [['gpt-6-sol', 'openai/gpt-6-sol', 'GPT-6 Sol'], ['gpt-6-mini', 'openai/gpt-6-mini', 'GPT-6 Mini']]);
+    assert.deepEqual([state.tool, state.model, state.version, state.name, state.submit, state.machine], ['Codex', 'gpt-6-mini', 'CLI version 0.9', 'nova', false, 'm1']);
+    assert.deepEqual(state.models, [['gpt-6-mini', 'openai/gpt-6-mini', 'GPT-6 Mini'], ['gpt-6-sol', 'openai/gpt-6-sol', 'GPT-6 Sol']], 'no default model: the first listed model is preselected, alphabetical order');
     // The flow hint is a helper line (not amber).
     assert.equal(await page.evaluate(() => { const hint = document.querySelector('#spawn-flow-hint'), orange = (() => { const probe = document.createElement('i'); probe.style.color = 'var(--orange)'; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; })();
       return !hint || hint.hidden || getComputedStyle(hint).color !== orange; }), true, 'the flow hint is not amber');
-    await comboKeys(page, 'spawn', 'gpt-6-sol', 'gpt-6-mini', 'mini');
-    await select(page, 'model', 'gpt-6-mini');
-    assert.equal((await form(page)).model, 'gpt-6-mini');
+    await comboKeys(page, 'spawn', 'gpt-6-mini', 'gpt-6-sol', 'sol');
+    await select(page, 'model', 'gpt-6-sol');
+    assert.equal((await form(page)).model, 'gpt-6-sol');
     assert.equal(await page.$eval('#spawn-form .spawn-worktree-option', node => node.hidden), false, 'a task room offers a worktree');
     await select(page, 'tool', '1');
     const claude = await form(page);
-    assert.deepEqual([claude.tool, claude.model, claude.version], ['Claude Code', 'sonnet', '']); assert.equal(claude.models[0][2], 'Sonnet · Everyday');
+    assert.deepEqual([claude.tool, claude.model, claude.version], ['Claude Code', 'opus', '']); assert.equal(claude.models[1][2], 'Sonnet · Everyday');
     await page.$eval('#spawn-form button[type=submit]', node => node.click());
     const spawn = await waitRequest(page, 'POST', '/api/rooms/r1/agents');
-    assert.deepEqual(await body(page, spawn), { role_key: 'worker', tool: 'claude', variant: 'native', model: 'sonnet', name: 'nova', launcher_id: 'l2', machine_id: 'm1' });
-    await answer(page, spawn, 200, agent('a2', 'nova', { tool: 'claude', model: 'sonnet' }));
+    assert.deepEqual(await body(page, spawn), { role_key: 'worker', tool: 'claude', variant: 'native', model: 'opus', name: 'nova', launcher_id: 'l2', machine_id: 'm1' });
+    await answer(page, spawn, 200, agent('a2', 'nova', { tool: 'claude', model: 'opus' }));
     await page.waitForFunction(() => !document.querySelector('#spawn-dialog').open);
     await settle(page);
     assert.equal(await count(page, 'GET', '/api/rooms/r1/agents') >= 1, true, 'the list is read again after a spawn');
@@ -249,8 +249,10 @@ async function main() {
       return { label: label?.textContent, options: [...select.options].map(option => [option.value, option.textContent]), value: select.value, disabled: select.disabled, note: document.querySelector('#spawn-effort-note').textContent, described: select.getAttribute('aria-describedby') }; });
     const first = await effort();
     assert.deepEqual([first.label, first.value, first.disabled, first.described], ['Reasoning effort', '', false, 'spawn-effort-note']);
-    assert.deepEqual(first.options, [['', 'Harness default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high']]);
+    assert.deepEqual(first.options, [['', 'Harness default'], ['low', 'Low'], ['medium', 'Medium']], 'the first listed model (gpt-6-mini) is preselected: there is no default model');
     assert.match(first.note, /not proof of what the provider used/);
+    await select(page, 'model', 'gpt-6-sol');
+    assert.deepEqual((await effort()).options, [['', 'Harness default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high']]);
     await select(page, 'effort', 'xhigh');
     assert.equal((await effort()).value, 'xhigh');
     // A model that offers fewer levels: the options follow it, and the level it lacks is dropped (shown as the default).
@@ -654,7 +656,7 @@ async function main() {
     await settle(page);
     const same = await sw();
     assert.deepEqual([same.tool, same.model, same.version, same.submit, same.reason], ['Codex', 'gpt-6-sol', 'CLI version 0.9', true, 'Choose a different model or tool.']);
-    await comboKeys(page, 'switch', 'gpt-6-sol', 'gpt-6-mini', 'mini');
+    await comboKeys(page, 'switch', 'gpt-6-mini', 'gpt-6-sol', 'sol', 'gpt-6-sol'); // the list is alphabetical now and the dialog opens on the agent's own model
     await page.evaluate(() => { const el = document.querySelector('#switch-form').elements.model; el.value = 'gpt-6-mini'; el.dispatchEvent(new Event('change')); });
     assert.deepEqual([(await sw()).submit, (await sw()).reason], [false, '']);
     await previewSwitch(page);

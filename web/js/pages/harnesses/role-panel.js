@@ -8,7 +8,7 @@ export function RolePanel({ roles, labelOf, store, run }) {
   return html`
     <section class="harness-roles" aria-label="Role defaults">
       <h4>Role defaults</h4>
-      <p class="settings-desc">The models a role is spawned with, in order. Tick a role on a model above to add it; order and pick mode are set here. A role with no defaults leaves the harness and model to the person or lead.</p>
+      <p class="settings-desc">The models a role is spawned with, in order. Tick a role on a model above to add it; order and pick mode are set here. A role with an empty pool cannot be spawned: the leader and worker roles always need entries, and so does every role an open room uses.</p>
       <div class="harness-role-list">
         ${roles.map(role => {
           const items = role.default_agents || [];

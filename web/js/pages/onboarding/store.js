@@ -1,4 +1,6 @@
 import { batch, signal } from '../../ui.js';
+import { currentUser } from '../../api.js';
+import { ONBOARDING_STEP_KEY, savePreference } from '../../preferences.js';
 import { HARNESS_MISSING, NO_MODEL_NOTE, checkProject, harnessStatusText, howView } from './model.js';
 import { captureError } from '../../telemetry.js';
 
@@ -33,12 +35,40 @@ export class OnboardingStore {
   // Stops the readiness poll and invalidates what is still waiting; answers the new ticket.
   stopWatching() { clearInterval(this.watch); this.watch = null; this.creating.value = false; return ++this.ticket; }
 
-  show() {
-    this.stopWatching(); this.mode = 'first';
-    this.set(() => { this.error.value = ''; this.resetTick.value++; this.step.value = 'project'; this.open.value = true; this.focusOn('name'); });
+  // The wizard's step is kept on the server (an onboarding_step preference) and in the cache, so a reload resumes where it was.
+  // Closing clears it: the next first-run opens at its first step again.
+  remember(step) {
+    const user = currentUser;
+    if (!user) return;
+    try { localStorage.setItem(ONBOARDING_STEP_KEY(user), step); } catch { /* private browsing: the server copy still applies */ }
+    savePreference('onboarding_step', step);
   }
 
-  close() { this.stopWatching(); this.set(() => { this.open.value = false; }); this.harnesses.clear(); }
+  savedStep() {
+    const user = currentUser;
+    if (!user) return '';
+    try { return localStorage.getItem(ONBOARDING_STEP_KEY(user)) || ''; } catch { return ''; }
+  }
+
+  show() {
+    console.log('ONB show called, saved=', this.savedStep());
+    this.stopWatching(); this.mode = 'first';
+    const saved = this.savedStep();
+    if (saved === 'harnesses') {
+      this.set(() => { this.error.value = ''; this.resetTick.value++; this.open.value = true; });
+      void this.showHarnesses('first');
+      return;
+    }
+    if (saved === 'how') {
+      this.set(() => { this.error.value = ''; this.resetTick.value++; this.step.value = 'how'; this.open.value = true; this.focusOn('done'); });
+      void this.offerSpawn(false, this.ticket);
+      return;
+    }
+    this.set(() => { this.error.value = ''; this.resetTick.value++; this.step.value = 'project'; this.open.value = true; this.focusOn('name'); });
+    this.remember('project');
+  }
+
+  close() { this.stopWatching(); this.set(() => { this.open.value = false; }); this.harnesses.clear(); this.remember(''); }
 
   // The Harnesses step: the Settings → Harnesses & models component itself, and Continue once a harness with a model exists. It checks that every
   // couple of seconds while it is shown, since the component saves on its own.
@@ -46,6 +76,7 @@ export class OnboardingStore {
     this.stopWatching();
     const ticket = this.ticket;
     this.mode = mode; this.harnessNote = '';
+    if (this.mode === 'first') this.remember('harnesses');
     this.set(() => { this.open.value = true; this.step.value = 'harnesses'; this.continueDisabled.value = true; this.harnessStatus.value = HARNESS_MISSING; this.focusOn('harnesses'); });
     await this.harnesses.open();
     if (!this.current(ticket)) return;
@@ -122,6 +153,7 @@ export class OnboardingStore {
     if (!ready) { try { await this.onSkip(this.mode); } catch (error) { captureError(error, 'onboarding.skip'); /* the offer may come back on the next sign-in */ } if (!this.current(ticket)) return; }
     if (this.mode === 'harness-only') { this.close(); return; }
     this.set(() => { this.step.value = 'how'; this.focusOn('done'); }); // until offerSpawn knows which button leads, focus stays on one that is there
+    this.remember('how');
     await this.offerSpawn(ready, ticket);
   }
 
@@ -147,7 +179,7 @@ export class OnboardingStore {
       let ready = true; try { ready = await this.harnessReady(); } catch { ready = true; }
       if (!this.current(ticket)) return;
       if (!ready && this.canSetUp()) await this.showHarnesses('first');
-      else { this.set(() => { this.step.value = 'how'; this.focusOn('done'); }); await this.offerSpawn(ready, ticket); }
+      else { this.set(() => { this.step.value = 'how'; this.focusOn('done'); }); this.remember('how'); await this.offerSpawn(ready, ticket); }
     } catch (error) { if (this.current(ticket)) this.set(() => { this.error.value = error.message; }); }
     finally { if (this.current(ticket)) this.set(() => { this.creating.value = false; }); }
   }

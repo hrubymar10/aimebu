@@ -10,13 +10,14 @@ import { useHarnesses } from './use-harnesses.js';
 import { DetectionDetails } from './detection-details.js';
 import { MasterList } from './master-list.js';
 import { RolePanel } from './role-panel.js';
+import { RecommendedPanel } from './recommended-panel.js';
 import { IdPrefix } from './id-prefix.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // What the result step says was added: the harnesses and how many models they offer.
 const resultLine = rows => `${plural(rows.length, 'harness', 'harnesses')}, ${plural(rows.reduce((sum, row) => sum + (row.models?.length || 0), 0), 'model', 'models')} found.`;
 // The page's one intro, shown as a paragraph on a wide screen and behind "About harnesses" on a phone (it filled the first screen there).
-const INTRO = 'A harness is a coding tool installed on a machine, with the models it can start agents with. Nothing is listed until you add it. Pick a machine, add its harnesses (or auto-detect them), then give each harness its models: exactly one is the default, which an agent falls back to when its own model is removed.';
+const INTRO = 'A harness is a coding tool installed on a machine, with the models it can start agents with. Nothing is listed until you add it. Pick a machine, add its harnesses (or auto-detect them), then give each harness its models. There is no default model: every spawn names its model, and role pools hold explicit models only.';
 
 // `wanted` is the machine to open on. Embedded (the onboarding step) the detect panel has no Add button: `controls` lets the step add what is ticked, `onTick` says how many are.
 export function HarnessesPage({ openToken, wanted, idPrefix = '', embedded = false, controls = null, result = false, showRoles = !embedded, onTick, onOpened, onDirty = () => {}, onView = () => {}, onReady = () => {}, isHidden = () => false }) {
@@ -125,6 +126,7 @@ export function HarnessesPage({ openToken, wanted, idPrefix = '', embedded = fal
       </div>
       <div class="harness-roles-host" id=${`${idPrefix}harness-roles-host`}>
         ${rows && showRoles && html`<${RolePanel} roles=${roles} labelOf=${data.labelOfDefault} store=${data.defaults} run=${runRole} />`}
+        ${rows && showRoles && html`<${RecommendedPanel} />`}
       </div>
       <p class="error" role="alert">${state.roleError.value}</p>
       <h4 class="machine-activity-heading">Activity</h4>
