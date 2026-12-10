@@ -65,6 +65,19 @@ func holdPort(t *testing.T) int {
 	return port
 }
 
+// holdHTTPSPort holds one port and makes it the server's HTTPS port
+// (AIMEBU_TLS_PORT). A server that starts with a generated certificate also
+// binds 127.0.0.1:9996; two test servers in one run would collide on that
+// fixed port and the second would refuse to start, so every fixture that
+// starts a server gives it its own HTTPS port instead. The held port is
+// handed to the server's own listener through heldListen, like the HTTP port.
+func holdHTTPSPort(t *testing.T) int {
+	t.Helper()
+	port := holdFreePorts(t, 1)[0]
+	t.Setenv("AIMEBU_TLS_PORT", strconv.Itoa(port))
+	return port
+}
+
 // heldListen is listenOverride while a port is held: it hands over the open listener for a held loopback port, once. A bind to the same port a
 // second time (a restart) or on another address goes to the operating system as usual; for another address the held port is released first,
 // as it is not the one that was bound.

@@ -709,12 +709,26 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 		if warning := tlsKeyWarning(appconfig.Lookup("AIMEBU_TLS_KEY")); warning != "" {
 			fmt.Fprintln(stderr, warning)
 		}
-		tlsListener, err = listenTLS(config.bind, tlsConfig)
-		if err != nil {
-			fmt.Fprintln(stderr, listenError(config.bind, tlsConfig.port, err))
-			return 1
+		if tlsConfig.skipReason != "" {
+			fmt.Fprintln(stderr, "warning: HTTPS off:", tlsConfig.skipReason)
+		} else {
+			tlsListener, err = listenTLS(config.bind, tlsConfig)
+			if err != nil && tlsConfig.generated {
+				// The generated certificate serves nobody but this
+				// machine's browser: a busy HTTPS port (another instance,
+				// or a second v2 install on one host) must not stop the
+				// server. HTTP keeps serving, and Health and doctor say
+				// HTTPS is off; an explicitly configured certificate or
+				// HTTPS port stays fatal below.
+				fmt.Fprintln(stderr, "warning: HTTPS off:", listenError(config.bind, tlsConfig.port, err))
+			} else if err != nil {
+				fmt.Fprintln(stderr, listenError(config.bind, tlsConfig.port, err))
+				return 1
+			}
 		}
-		defer tlsListener.Close()
+		if tlsListener != nil {
+			defer tlsListener.Close()
+		}
 	}
 	if _, err := carryV1CredentialTargets(config.root); err != nil {
 		fmt.Fprintln(stderr, err)
@@ -933,10 +947,13 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 		defer removeDoctorKey()
 	}
 	service.Auth.PublicURL = publicURL
-	if tlsConfig != nil {
+	if tlsConfig != nil && tlsConfig.skipReason == "" {
 		service.TLSPort = tlsConfig.port
 		service.TLSGenerated = tlsConfig.generated
 		service.TLSCertPath = tlsConfig.certPath
+	}
+	if tlsConfig != nil && tlsConfig.skipReason != "" {
+		service.HTTPSOff = tlsConfig.skipReason
 	}
 	if err := service.LoadTLSRedirect(context.Background()); err != nil {
 		fmt.Fprintln(stderr, "TLS redirect setting:", err)

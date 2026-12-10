@@ -95,6 +95,15 @@ func daemonFixture(t *testing.T) (root string, port int) {
 	port = listener.Addr().(*net.TCPAddr).Port
 	listener.Close()
 	t.Setenv("AIMEBU_PORT", strconv.Itoa(port))
+	// A detached server binds its own listeners, so it cannot be handed a held socket: give it a free HTTPS port so the generated
+	// certificate never collides with another test server on the fixed 9996.
+	tlsListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsPort := tlsListener.Addr().(*net.TCPAddr).Port
+	tlsListener.Close()
+	t.Setenv("AIMEBU_TLS_PORT", strconv.Itoa(tlsPort))
 	// Whatever a test leaves running is killed by pid, whether it passed, failed or never got a pid file written: every server `start`
 	// launches is recorded as it is spawned, and the pid file is looked at too. If the test binary itself dies (a timeout, a signal), no
 	// cleanup runs, so the detached server also watches the test process and exits when it is gone.

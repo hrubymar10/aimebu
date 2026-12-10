@@ -167,7 +167,11 @@ type Server struct {
 	TLSPort           int
 	TLSGenerated      bool
 	TLSCertPath       string
-	RedirectToHTTPS   atomic.Int32 // 0 follows certificate source, 1 off, 2 on
+	// HTTPSOff is set when the server wanted its HTTPS listener but could
+	// not have it (the generated certificate's port is busy): it serves
+	// HTTP only and /api/health says so. Empty means HTTPS runs.
+	HTTPSOff        string
+	RedirectToHTTPS atomic.Int32 // 0 follows certificate source, 1 off, 2 on
 	// Setup is the first-run owner setup; nil, or closed, once an owner exists.
 	Setup                  *auth.OwnerSetup
 	maintenance            atomic.Bool

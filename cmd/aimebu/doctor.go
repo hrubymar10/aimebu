@@ -372,6 +372,12 @@ func checkTLS(httpPort int) doctorCheck {
 	if err != nil {
 		return doctorCheck{name, statusFail, err.Error(), "", ""}
 	}
+	if config != nil && config.skipReason != "" {
+		// The configuration asks for HTTPS but the listener cannot be
+		// served (the generated certificate's port is the HTTP port, or
+		// the port could not be bound): the server runs on HTTP only.
+		return doctorCheck{name, statusWarn, "HTTPS off: " + config.skipReason, "", ""}
+	}
 	if config == nil {
 		root, err := configroot.FromEnv()
 		if err != nil {

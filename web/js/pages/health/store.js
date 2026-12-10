@@ -12,6 +12,7 @@ export class HealthStore {
     this.rows = signal(null);
     this.supervisorRestartPending = signal(false);
     this.supervisorUpgradeRequired = signal(false);
+    this.httpsOff = signal('');
     // What the server's own update check concluded (the state the update banner shows): a binary warning counts here too, so the popover and
     // the badge never say "all fine" while the banner is up. The signal is the app's, written by the banner's adapter.
     this.binaryState = binaryState || signal('');
@@ -28,11 +29,11 @@ export class HealthStore {
   async refresh() {
     if (!this.alive) return;
     const ticket = ++this.ticket;
-    let rows, restartPending = false, upgradeRequired = false;
+    let rows, restartPending = false, upgradeRequired = false, httpsOff = '';
     try {
       if (new URLSearchParams(location.search).has('mock_agents')) {
         rows = [...this.agents.cards.values()].map(card => ({ id: card.id, name: card.name, room_ids: [card.room_id], flags: card.health_flags || [] }));
-      } else { const result = await request('/api/health'); rows = result.agents || []; restartPending = !!result.supervisor_restart_pending; upgradeRequired = !!result.supervisor_upgrade_required; }
+      } else { const result = await request('/api/health'); rows = result.agents || []; restartPending = !!result.supervisor_restart_pending; upgradeRequired = !!result.supervisor_upgrade_required; httpsOff = result.https_off || ''; }
     } catch { return; }
     if (!this.alive || ticket !== this.ticket || document.querySelector('#app-view').hidden) return;
     const affected = rows.filter(row => row.flags?.length);
@@ -42,6 +43,7 @@ export class HealthStore {
     this.rows.value = affected;
     this.supervisorRestartPending.value = restartPending;
     this.supervisorUpgradeRequired.value = upgradeRequired;
+    this.httpsOff.value = httpsOff;
   }
 
   async refreshLimits() {

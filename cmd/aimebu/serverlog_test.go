@@ -109,6 +109,7 @@ func TestServerWritesItsLogAndKeepsItAcrossPrune(t *testing.T) {
 	t.Setenv("AIMEBU_OWNER_PASSWORD", "correct horse battery staple")
 	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "0")
 	port := holdPort(t)
+	holdHTTPSPort(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	var stdout, stderr bytes.Buffer
@@ -174,6 +175,7 @@ func TestSetupTokenIsNotWrittenToTheLog(t *testing.T) {
 	root := t.TempDir()
 	useMigratedConfigDir(t, root)
 	port := holdPort(t)
+	holdHTTPSPort(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	var stdout, stderr syncBuffer

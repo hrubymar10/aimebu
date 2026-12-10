@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -79,7 +80,10 @@ func waitServerStatus(t *testing.T, url string, client *http.Client, wantStatus 
 
 // useFreePort points the server at an unused loopback port. Without it a test that starts the server
 // binds the default port, which fails whenever anything else (the dev server, another test run) holds it.
-func useFreePort(t *testing.T) { holdPort(t) }
+func useFreePort(t *testing.T) {
+	holdPort(t)
+	holdHTTPSPort(t)
+}
 
 func TestCommandRouting(t *testing.T) {
 	t.Setenv("AIMEBU_USAGES", "0")
@@ -229,6 +233,7 @@ func TestServerCommandServesHTTP(t *testing.T) {
 	t.Setenv("AIMEBU_OWNER_PASSWORD", "correct horse battery staple")
 	t.Setenv("AIMEBU_WEB_BUNDLE", "off")
 	port := holdPort(t)
+	holdHTTPSPort(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan int, 1)
@@ -282,6 +287,7 @@ func TestServerCanDisableLocalSupervisor(t *testing.T) {
 	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "0")
 	t.Setenv("AIMEBU_SUPERVISOR", "embedded")
 	port := holdPort(t)
+	holdHTTPSPort(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	var stdout, stderr bytes.Buffer
@@ -309,6 +315,7 @@ func TestStoredDisabledHostSkipsLocalSupervisorOnStart(t *testing.T) {
 	t.Setenv("AIMEBU_OWNER_PASSWORD", "correct horse battery staple")
 	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "0")
 	port := holdPort(t)
+	holdHTTPSPort(t)
 	start := func() {
 		t.Helper()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -359,6 +366,7 @@ func TestLocalSupervisorReconcilesCrashedTurn(t *testing.T) {
 	t.Setenv("AIMEBU_OWNER_LOGIN", "owner")
 	t.Setenv("AIMEBU_OWNER_PASSWORD", "correct horse battery staple")
 	holdPort(t)
+	holdHTTPSPort(t)
 	var stdout, stderr bytes.Buffer
 	stopped, stop := context.WithCancel(context.Background())
 	stop()
@@ -511,6 +519,7 @@ func TestExplicitDevelopmentRootPreservesV1Data(t *testing.T) {
 	}
 	t.Setenv("AIMEBU_CONFIG_DIR", filepath.Join(home, ".aimebu2"))
 	holdPort(t)
+	holdHTTPSPort(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var stdout, stderr bytes.Buffer
@@ -691,5 +700,58 @@ func TestListenErrorDoesNotBlameV1ForAnyBusyPort(t *testing.T) {
 	other := listenError("127.0.0.1", 80, &net.OpError{Op: "listen", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EACCES}})
 	if strings.Contains(other, "v1") {
 		t.Errorf("a permission error must not mention v1: %q", other)
+	}
+}
+
+// A busy HTTPS port must not stop the server: a second v2 install on one
+// host, or two test servers in one run, would otherwise refuse to start
+// because the generated certificate's listener cannot bind 127.0.0.1:9996.
+// The generated listener is skipped with a warning and HTTP keeps serving;
+// an explicitly configured certificate stays fatal (tested in tls_test.go).
+func TestServerKeepsHTTPWhenTheHTTPSPortIsBusy(t *testing.T) {
+	t.Setenv("AIMEBU_USAGES", "0")
+	t.Setenv("AIMEBU_WEB_BUNDLE", "off")
+	root := t.TempDir()
+	useMigratedConfigDir(t, root)
+	useLocalSupervisor(t, root)
+	t.Setenv("AIMEBU_OWNER_LOGIN", "owner")
+	t.Setenv("AIMEBU_OWNER_PASSWORD", "correct horse battery staple")
+	// The generated certificate's path: the listener will be built, so the
+	// only failure is the bind.
+	port := holdPort(t)
+	holdHTTPSPort(t)
+	// A stranger holds the HTTPS port: the server's bind must fail.
+	tlsPort := 0
+	{
+		// pick a port nobody holds and bind it for the length of the test
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tlsPort = listener.Addr().(*net.TCPAddr).Port
+		t.Setenv("AIMEBU_TLS_PORT", strconv.Itoa(tlsPort))
+		t.Cleanup(func() { listener.Close() })
+	}
+	var stdout, stderr bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	ready := watchServing(t)
+	go func() { done <- serverCommand(ctx, &stdout, &stderr) }()
+	waitServerListening(t, "http://127.0.0.1:"+strconv.Itoa(port)+"/api/me", ready, done, &stderr)
+	if warning := "warning: HTTPS off:"; !strings.Contains(stderr.String(), warning) {
+		t.Fatalf("no %q line, stderr=%q", warning, stderr.String())
+	}
+	response, err := http.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/api/me")
+	if err != nil {
+		t.Fatalf("HTTP is not serving: %v", err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("HTTP answered %d, want 401", response.StatusCode)
+	}
+	cancel()
+	if code := receive(t, "the server shutting down", done, serverStopLimit); code != 0 {
+		t.Fatalf("serve code=%d stderr=%q", code, stderr.String())
 	}
 }

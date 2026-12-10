@@ -367,7 +367,10 @@ address, include the remote network explicitly, for example
 The aimebu-server serves HTTPS on `AIMEBU_TLS_PORT` (default `9996`) with a
 generated certificate when no certificate is configured. Set `AIMEBU_TLS_CERT`
 and `AIMEBU_TLS_KEY` together to use your own pair instead. HTTP remains on
-its port. The owner can save **Redirect other machines to HTTPS** in Settings →
+its port. A generated listener that cannot bind its port (it is in use, or
+`AIMEBU_PORT` is the HTTPS port) is skipped with a `warning: HTTPS off:` line
+and the server keeps serving HTTP; a certificate or HTTPS port you configured
+stays fatal. The owner can save **Redirect other machines to HTTPS** in Settings →
 Server → Network & HTTPS; it defaults off for a generated certificate and on
 for an owner-provided one. The public certificate can be downloaded there.
 Both listeners use the same bind and allowlist.

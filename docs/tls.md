@@ -24,7 +24,12 @@ reports the failure. A configured certificate takes priority.
 
 Startup fails if only one is set,
 either file is missing or unreadable, the pair cannot be loaded, the TLS port
-is invalid, or it equals the HTTP port. The three variables have config-file
+is invalid, or it equals the HTTP port. The generated certificate is the one
+case that yields: when its HTTPS port cannot be bound (it is in use — another
+instance on the host, for example) or the HTTP port is `AIMEBU_TLS_PORT` itself,
+the server logs one `warning: HTTPS off:` line and keeps serving HTTP; Health
+and `aimebu doctor` say so. A certificate or HTTPS port you set stays fatal.
+The three variables have config-file
 keys too — `[tls] cert`, `[tls] key` and `[tls] port` in `config.toml`
 (see [the configuration file](reference.md#the-configuration-file)); the
 environment wins when both name a value, and a key in the file needs the file
