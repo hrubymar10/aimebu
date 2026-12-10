@@ -47,6 +47,7 @@ node scripts/test-running-command-page.cjs
 node scripts/test-start-page.cjs
 node scripts/test-room-menu-page.cjs
 node scripts/test-mobile-tabs-page.cjs
+node scripts/test-swipe-panels-page.cjs
 node scripts/test-scroll-page.cjs
 node scripts/test-icons.cjs
 node scripts/test-emoji-page.cjs

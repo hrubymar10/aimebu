@@ -33,6 +33,7 @@ import { loadQuickReactions, resetQuickReactions } from './quick-reactions.js';
 import { RoomMenu } from './pages/room-menu/page.js';
 import { MessageDebug } from './message-debug.js';
 import { initMobileTabs } from './pages/mobile-tabs/page.js';
+import { installSwipePanels } from './swipe-panels.js';
 import { initUIVariants } from './ui-variant.js';
 import { copyText } from './markdown.js';
 import { LazyImportWizard } from './import-v1-lazy.js';
@@ -825,6 +826,11 @@ document.querySelector('#edge-rooms-expand').addEventListener('click', () => set
 document.querySelector('#back').addEventListener('click', () => setRoomsOpen(!appView.classList.contains('rooms-open')));
 document.querySelector('#rooms-scrim').addEventListener('click', () => setRoomsOpen(false));
 document.addEventListener('keydown', event => { if (event.key === 'Escape') { setRoomsOpen(false); agents.setMobileOpen(false); } });
+installSwipePanels({
+  phone: () => matchMedia('(max-width: 700px)').matches,
+  roomsOpen: () => appView.classList.contains('rooms-open'), agentsOpen: () => document.querySelector('#agents-panel').classList.contains('mobile-open'),
+  setRoomsOpen: open => { if (open) inbox.hide(); setRoomsOpen(open); }, setAgentsOpen: open => agents.setMobileOpen(open),
+});
 document.querySelector('#boot-retry').addEventListener('click', () => location.reload());
 try {
   // The first-run owner setup (welcome, setup token, Create owner, theme) runs on /setup, and also on / while the server has no owner and
