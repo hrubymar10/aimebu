@@ -40,6 +40,9 @@ type machineConn struct {
 	sendQueue                  chan protocol.Frame
 	done                       chan struct{}
 	stopOnce                   sync.Once
+	stopCauseMu                sync.Mutex
+	stopCause                  string
+	queueNearFullLogged        atomic.Bool
 	connectedAt                atomic.Int64 // unix nanoseconds when this connection replaced the last one: a request older than it went out on another one
 	helloAcked                 atomic.Bool
 	pendingRetire              *machineConn   // guarded by machineMu; remains dispatchable until this connection is ready
@@ -107,6 +110,8 @@ type machineConn struct {
 	pathPending                map[string]chan protocol.Frame
 	journaled                  map[string]turnBinding
 	lastSeen                   atomic.Int64
+	inboundQueuedBytes         atomic.Int64
+	inboundPressureLogged      atomic.Bool
 }
 
 type turnBinding struct {
@@ -114,7 +119,52 @@ type turnBinding struct {
 	generation int
 }
 
-func (c *machineConn) stop() { c.stopOnce.Do(func() { close(c.done); _ = c.conn.CloseNow() }) }
+type machineOutage struct {
+	since time.Time
+	cause string
+}
+
+type machineInboundLimits struct {
+	warnFrames int
+	maxFrames  int
+	maxBytes   int64
+}
+
+func (l machineInboundLimits) withDefaults() machineInboundLimits {
+	if l.warnFrames <= 0 {
+		l.warnFrames = 256
+	}
+	if l.maxFrames <= 0 {
+		l.maxFrames = 4096
+	}
+	if l.maxBytes <= 0 {
+		l.maxBytes = 32 << 20
+	}
+	return l
+}
+
+func (c *machineConn) stop() { c.stopWithCause("connection closed") }
+func (c *machineConn) recordStopCause(cause string) {
+	c.stopCauseMu.Lock()
+	if c.stopCause == "" {
+		c.stopCause = cause
+	}
+	c.stopCauseMu.Unlock()
+}
+func (c *machineConn) stopWithCause(cause string) {
+	c.stopOnce.Do(func() {
+		c.recordStopCause(cause)
+		close(c.done)
+		if c.conn != nil {
+			_ = c.conn.CloseNow()
+		}
+	})
+}
+func (c *machineConn) disconnectCause() string {
+	c.stopCauseMu.Lock()
+	defer c.stopCauseMu.Unlock()
+	return c.stopCause
+}
 func (c *machineConn) send(frame protocol.Frame) error {
 	select {
 	case <-c.done:
@@ -615,224 +665,287 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	telemetry.Go(ctx, func() { defer c.workers.Done(); s.machinePinger(ctx, c) })
 	telemetry.Go(ctx, func() { defer c.workers.Done(); s.watchKeepAlivePause(ctx, c) })
 	telemetry.Go(ctx, func() { defer c.workers.Done(); s.replayPendingStops(ctx, c) })
+	type inboundFrame struct {
+		frame protocol.Frame
+		bytes int
+	}
+	limits := s.machineInboundLimits.withDefaults()
+	inbound := make(chan inboundFrame, limits.maxFrames)
+	c.workers.Add(1)
+	telemetry.Go(ctx, func() {
+		defer c.workers.Done()
+		for item := range inbound {
+			c.inboundQueuedBytes.Add(-int64(item.bytes))
+			frame, frameBytes := item.frame, item.bytes
+			func() {
+				started := time.Now()
+				defer func() {
+					if elapsed := time.Since(started); elapsed > time.Second {
+						log.Printf("machine %s: slow frame type=%s size=%d handling=%s", c.id, frame.Type, frameBytes, elapsed.Round(time.Millisecond))
+					}
+				}()
+				if frame.V != protocol.Version {
+					_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, Code: "invalid_request", Message: "unsupported protocol version"})
+					return
+				}
+				if frame.Type == protocol.Ping || frame.Type == protocol.Pong {
+					if err := s.Store.TouchMachine(ctx, machineID); err != nil {
+						telemetry.ReportWarning(ctx, "machine", fmt.Errorf("recording that the machine is alive: %w", err))
+					}
+					return
+				}
+				if frame.Type == protocol.CommandReport {
+					// Only a supervisor that said so in hello is swept by its reports; an unannounced one is ignored, so no build is ever swept by surprise.
+					if c.supportsCommandReport {
+						c.commandReport.Store(newCommandReportSnapshot(frame, time.Now()))
+					}
+					return
+				}
+				if frame.Type == protocol.HarnessStatus {
+					if len(frame.Harnesses) > 0 {
+						c.harnessMu.Lock()
+						c.harnesses = frame.Harnesses
+						c.harnessMu.Unlock()
+						if s.activeConnection(c) {
+							if err := s.Store.RecordMachineHarnesses(ctx, machineID, frame.Harnesses); err != nil {
+								telemetry.ReportError(ctx, "machine", fmt.Errorf("recording the machine's harnesses: %w", err))
+							}
+						}
+					}
+					if len(frame.Capabilities) > 0 {
+						c.harnessMu.Lock()
+						c.capabilities = frame.Capabilities
+						c.harnessMu.Unlock()
+						if s.activeConnection(c) {
+							if err := s.Store.RecordMachineCapabilities(ctx, machineID, frame.Capabilities); err != nil {
+								telemetry.ReportError(ctx, "machine", fmt.Errorf("recording the machine's capabilities: %w", err))
+							}
+						}
+					}
+					return
+				}
+				if frame.Type == protocol.HarnessResult {
+					c.harnessMu.Lock()
+					waiter := c.harnessPending[frame.ReqID]
+					c.harnessMu.Unlock()
+					if waiter != nil {
+						select {
+						case waiter <- frame:
+						default:
+						}
+					}
+					return
+				}
+				if frame.Type == protocol.LauncherStatus {
+					c.harnessMu.Lock()
+					c.launchers = frame.Launchers
+					if len(frame.Capabilities) > 0 {
+						c.capabilities = frame.Capabilities
+					}
+					c.harnessMu.Unlock()
+					if s.activeConnection(c) && len(frame.Capabilities) > 0 {
+						_ = s.Store.RecordMachineCapabilities(ctx, machineID, frame.Capabilities)
+					}
+					return
+				}
+				if frame.Type == protocol.KeepAliveScopeFrame {
+					s.handleKeepAliveScope(c, frame, func(agentID string) bool {
+						agent, err := s.Store.AgentRuntimeByID(ctx, agentID)
+						return err == nil && agent.MachineID == c.id
+					})
+					return
+				}
+				if frame.Type == protocol.KeepAliveFrame {
+					if frame.KeepAlive != nil && frame.KeepAlive.AgentID != "" {
+						c.warmMu.Lock()
+						if c.pings == nil {
+							c.pings = map[string]protocol.KeepAliveReport{}
+						}
+						c.pings[frame.KeepAlive.AgentID] = *frame.KeepAlive
+						c.warmMu.Unlock()
+						s.recordKeepAliveUsage(ctx, c, *frame.KeepAlive)
+					}
+					return
+				}
+				if frame.Type == protocol.WarmClaimFrame {
+					s.handleWarmClaim(c, frame)
+					return
+				}
+				if frame.Type == protocol.WarmEndedFrame {
+					s.handleWarmEnded(ctx, c, frame)
+					return
+				}
+				if frame.Type == protocol.BackgroundJobEndedFrame {
+					s.handleBackgroundJobEnded(ctx, c, frame)
+					return
+				}
+				if frame.Type == protocol.WarmStateFrame {
+					if frame.Warm != nil {
+						c.warmMu.Lock()
+						previous := c.warm
+						c.warm = frame.Warm
+						c.warmMu.Unlock()
+						s.applyWarmCount(c, frame.Warm.Seq, max(len(frame.Warm.Agents), frame.Warm.Processes)+frame.Warm.PingsActive, false)
+						s.notifyWarmWorking(ctx, c, previous, frame.Warm)
+					}
+					return
+				}
+				if frame.Type == protocol.LauncherResult || frame.Type == protocol.DetectResult {
+					c.harnessMu.Lock()
+					waiter := c.launcherPending[frame.ReqID]
+					c.harnessMu.Unlock()
+					if waiter != nil {
+						select {
+						case waiter <- frame:
+						default:
+						}
+					}
+					return
+				}
+				if frame.Type == protocol.CommandStarted {
+					// Recorded before the waiting call (if any) sees it, so a late start or a refusal is never lost.
+					s.applyCommandStarted(ctx, c, frame)
+				}
+				if frame.Type == protocol.CommandEnded {
+					// Authorized by the job it reports on, not the agent's generation: a command outlives a context clear or a harness switch.
+					if err := s.handleCommandEnd(ctx, c, frame); err != nil {
+						code := "invalid_request"
+						if errors.Is(err, store.ErrForbidden) {
+							code = "forbidden"
+						} else {
+							telemetry.ReportError(ctx, "machine", fmt.Errorf("command end failed: %w", err))
+						}
+						_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, JobID: frame.JobID, Code: code, Message: err.Error()})
+					}
+					return
+				}
+				if frame.Type == protocol.CommandStalled {
+					// A stall report changes no state and is never acknowledged: an ack level an older supervisor does not know would end its
+					// connection, and the report's own once-per-episode rule bounds it.
+					if err := s.handleCommandStalled(ctx, c, frame); err != nil {
+						code := "invalid_request"
+						if errors.Is(err, store.ErrForbidden) {
+							code = "forbidden"
+						} else {
+							telemetry.ReportError(ctx, "machine", fmt.Errorf("command stall failed: %w", err))
+						}
+						_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, JobID: frame.JobID, Code: code, Message: err.Error()})
+					}
+					return
+				}
+				if frame.Type == protocol.PathResult || frame.Type == protocol.DirectoryListResult || frame.Type == protocol.SessionScanResult || frame.Type == protocol.WorktreeResult || frame.Type == protocol.AgentLogResult || frame.Type == protocol.AgentLogUsageResult || frame.Type == protocol.RetireWarmResult || frame.Type == protocol.CommandStarted || frame.Type == protocol.CommandCancelResult || frame.Type == protocol.CommandLogResult || frame.Type == protocol.TurnInterruptResult || frame.Type == protocol.AttachmentSaveResult || frame.Type == protocol.AttachmentPutResult {
+					c.harnessMu.Lock()
+					waiter := c.pathPending[frame.ReqID]
+					c.harnessMu.Unlock()
+					if waiter != nil {
+						select {
+						case waiter <- frame:
+						default:
+						}
+					}
+					return
+				}
+				if code, expected := s.authorizeAgentFrame(ctx, c, frame); code != "" {
+					log.Printf("machine %s: agent frame rejected: type=%s agent_id=%s code=%s", c.id, frame.Type, frame.AgentID, code)
+					if !expected {
+						telemetry.ReportWarning(ctx, "machine", fmt.Errorf("agent frame rejected: type=%s code=%s", frame.Type, code))
+					}
+					_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, TurnID: frame.TurnID, Code: code, Message: "agent frame rejected"})
+					return
+				}
+				if err := s.handleAgentFrame(ctx, c, frame); err != nil {
+					code := "invalid_request"
+					if errors.Is(err, store.ErrConflict) {
+						code = "conflict"
+					} else if errors.Is(err, store.ErrForbidden) {
+						code = "forbidden"
+					} else if errors.Is(err, store.ErrStaleGeneration) {
+						code = "stale_generation"
+					} else if errors.Is(err, store.ErrStaleRev) {
+						// A control (or a spawn) that an older desired_rev left behind: the expected race of a stop or a
+						// change arriving while the supervisor acks what it had. The newer control is already on its way, so
+						// the machine converges; nothing is reported.
+						code = "stale_rev"
+					} else if errors.Is(err, store.ErrAlreadyTerminal) {
+						// A process exit for a turn that is already terminal in the other state (exited vs killed): the turn cannot change any
+						// more, so the supervisor's journal settles the refused exit instead of resending it forever.
+						code = "already_terminal"
+					} else if errors.Is(err, store.ErrInvalidTransition) {
+						code = "invalid_transition"
+					} else {
+						// Not one of the classified refusals: a store or logic failure that the supervisor is told about as "invalid_request" and nobody else sees.
+						telemetry.ReportError(ctx, "machine", fmt.Errorf("agent frame %s failed: %w", frame.Type, err))
+					}
+					_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, TurnID: frame.TurnID, Code: code, Message: err.Error()})
+				}
+			}()
+		}
+	})
+	defer close(inbound)
 	for {
-		frame, err := readMachineFrame(ctx, conn)
+		frame, frameBytes, err := readMachineFrameSized(ctx, conn)
 		if err != nil {
+			// Drain frames already accepted by the ordered handler before cleanup.
+			c.recordStopCause("read error: " + err.Error())
 			return
 		}
 		c.lastSeen.Store(time.Now().UnixNano())
 		if s.maintenance.Load() {
 			_ = conn.Close(websocket.StatusTryAgainLater, "import in progress")
+			c.stopWithCause("server maintenance")
 			return
 		}
 		if frame.V != protocol.Version {
 			_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, Code: "invalid_request", Message: "unsupported protocol version"})
 			continue
 		}
-		if frame.Type == protocol.Ping || frame.Type == protocol.Pong {
-			if err := s.Store.TouchMachine(ctx, machineID); err != nil {
-				telemetry.ReportWarning(ctx, "machine", fmt.Errorf("recording that the machine is alive: %w", err))
+		if frame.Type == protocol.Ping {
+			_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Pong, MachineID: machineID})
+		}
+		// A heartbeat must be answered even when a database write is slow.
+		// Its timestamp is advisory, so an overloaded handler may drop it.
+		item := inboundFrame{frame: frame, bytes: frameBytes}
+		queuedBytes := c.inboundQueuedBytes.Add(int64(frameBytes))
+		if queuedBytes > limits.maxBytes {
+			c.inboundQueuedBytes.Add(-int64(frameBytes))
+			if frame.Type == protocol.Ping || frame.Type == protocol.Pong {
+				continue
 			}
-			if frame.Type == protocol.Ping {
-				_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Pong, MachineID: machineID})
+			c.stopWithCause(fmt.Sprintf("handler queue byte budget exceeded: queued_bytes=%d capacity_bytes=%d frame=%s size=%d", queuedBytes, limits.maxBytes, frame.Type, frameBytes))
+			return
+		}
+		select {
+		case inbound <- item:
+			if depth := len(inbound); depth >= limits.warnFrames && c.inboundPressureLogged.CompareAndSwap(false, true) {
+				log.Printf("machine %s: handler queue pressure: depth=%d capacity=%d queued_bytes=%d capacity_bytes=%d", machineID, depth, cap(inbound), c.inboundQueuedBytes.Load(), limits.maxBytes)
 			}
-			continue
-		}
-		if frame.Type == protocol.CommandReport {
-			// Only a supervisor that said so in hello is swept by its reports; an unannounced one is ignored, so no build is ever swept by surprise.
-			if c.supportsCommandReport {
-				c.commandReport.Store(newCommandReportSnapshot(frame, time.Now()))
+		case <-c.done:
+			c.inboundQueuedBytes.Add(-int64(frameBytes))
+			return
+		default:
+			c.inboundQueuedBytes.Add(-int64(frameBytes))
+			if frame.Type == protocol.Ping || frame.Type == protocol.Pong {
+				continue
 			}
-			continue
-		}
-		if frame.Type == protocol.HarnessStatus {
-			if len(frame.Harnesses) > 0 {
-				c.harnessMu.Lock()
-				c.harnesses = frame.Harnesses
-				c.harnessMu.Unlock()
-				if s.activeConnection(c) {
-					if err := s.Store.RecordMachineHarnesses(ctx, machineID, frame.Harnesses); err != nil {
-						telemetry.ReportError(ctx, "machine", fmt.Errorf("recording the machine's harnesses: %w", err))
-					}
-				}
-			}
-			if len(frame.Capabilities) > 0 {
-				c.harnessMu.Lock()
-				c.capabilities = frame.Capabilities
-				c.harnessMu.Unlock()
-				if s.activeConnection(c) {
-					if err := s.Store.RecordMachineCapabilities(ctx, machineID, frame.Capabilities); err != nil {
-						telemetry.ReportError(ctx, "machine", fmt.Errorf("recording the machine's capabilities: %w", err))
-					}
-				}
-			}
-			continue
-		}
-		if frame.Type == protocol.HarnessResult {
-			c.harnessMu.Lock()
-			waiter := c.harnessPending[frame.ReqID]
-			c.harnessMu.Unlock()
-			if waiter != nil {
-				select {
-				case waiter <- frame:
-				default:
-				}
-			}
-			continue
-		}
-		if frame.Type == protocol.LauncherStatus {
-			c.harnessMu.Lock()
-			c.launchers = frame.Launchers
-			if len(frame.Capabilities) > 0 {
-				c.capabilities = frame.Capabilities
-			}
-			c.harnessMu.Unlock()
-			if s.activeConnection(c) && len(frame.Capabilities) > 0 {
-				_ = s.Store.RecordMachineCapabilities(ctx, machineID, frame.Capabilities)
-			}
-			continue
-		}
-		if frame.Type == protocol.KeepAliveScopeFrame {
-			s.handleKeepAliveScope(c, frame, func(agentID string) bool {
-				agent, err := s.Store.AgentRuntimeByID(ctx, agentID)
-				return err == nil && agent.MachineID == c.id
-			})
-			continue
-		}
-		if frame.Type == protocol.KeepAliveFrame {
-			if frame.KeepAlive != nil && frame.KeepAlive.AgentID != "" {
-				c.warmMu.Lock()
-				if c.pings == nil {
-					c.pings = map[string]protocol.KeepAliveReport{}
-				}
-				c.pings[frame.KeepAlive.AgentID] = *frame.KeepAlive
-				c.warmMu.Unlock()
-				s.recordKeepAliveUsage(ctx, c, *frame.KeepAlive)
-			}
-			continue
-		}
-		if frame.Type == protocol.WarmClaimFrame {
-			s.handleWarmClaim(c, frame)
-			continue
-		}
-		if frame.Type == protocol.WarmEndedFrame {
-			s.handleWarmEnded(ctx, c, frame)
-			continue
-		}
-		if frame.Type == protocol.BackgroundJobEndedFrame {
-			s.handleBackgroundJobEnded(ctx, c, frame)
-			continue
-		}
-		if frame.Type == protocol.WarmStateFrame {
-			if frame.Warm != nil {
-				c.warmMu.Lock()
-				previous := c.warm
-				c.warm = frame.Warm
-				c.warmMu.Unlock()
-				s.applyWarmCount(c, frame.Warm.Seq, max(len(frame.Warm.Agents), frame.Warm.Processes)+frame.Warm.PingsActive, false)
-				s.notifyWarmWorking(ctx, c, previous, frame.Warm)
-			}
-			continue
-		}
-		if frame.Type == protocol.LauncherResult || frame.Type == protocol.DetectResult {
-			c.harnessMu.Lock()
-			waiter := c.launcherPending[frame.ReqID]
-			c.harnessMu.Unlock()
-			if waiter != nil {
-				select {
-				case waiter <- frame:
-				default:
-				}
-			}
-			continue
-		}
-		if frame.Type == protocol.CommandStarted {
-			// Recorded before the waiting call (if any) sees it, so a late start or a refusal is never lost.
-			s.applyCommandStarted(ctx, c, frame)
-		}
-		if frame.Type == protocol.CommandEnded {
-			// Authorized by the job it reports on, not the agent's generation: a command outlives a context clear or a harness switch.
-			if err := s.handleCommandEnd(ctx, c, frame); err != nil {
-				code := "invalid_request"
-				if errors.Is(err, store.ErrForbidden) {
-					code = "forbidden"
-				} else {
-					telemetry.ReportError(ctx, "machine", fmt.Errorf("command end failed: %w", err))
-				}
-				_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, JobID: frame.JobID, Code: code, Message: err.Error()})
-			}
-			continue
-		}
-		if frame.Type == protocol.CommandStalled {
-			// A stall report changes no state and is never acknowledged: an ack level an older supervisor does not know would end its
-			// connection, and the report's own once-per-episode rule bounds it.
-			if err := s.handleCommandStalled(ctx, c, frame); err != nil {
-				code := "invalid_request"
-				if errors.Is(err, store.ErrForbidden) {
-					code = "forbidden"
-				} else {
-					telemetry.ReportError(ctx, "machine", fmt.Errorf("command stall failed: %w", err))
-				}
-				_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, JobID: frame.JobID, Code: code, Message: err.Error()})
-			}
-			continue
-		}
-		if frame.Type == protocol.PathResult || frame.Type == protocol.DirectoryListResult || frame.Type == protocol.SessionScanResult || frame.Type == protocol.WorktreeResult || frame.Type == protocol.AgentLogResult || frame.Type == protocol.AgentLogUsageResult || frame.Type == protocol.RetireWarmResult || frame.Type == protocol.CommandStarted || frame.Type == protocol.CommandCancelResult || frame.Type == protocol.CommandLogResult || frame.Type == protocol.TurnInterruptResult || frame.Type == protocol.AttachmentSaveResult || frame.Type == protocol.AttachmentPutResult {
-			c.harnessMu.Lock()
-			waiter := c.pathPending[frame.ReqID]
-			c.harnessMu.Unlock()
-			if waiter != nil {
-				select {
-				case waiter <- frame:
-				default:
-				}
-			}
-			continue
-		}
-		if code, expected := s.authorizeAgentFrame(ctx, c, frame); code != "" {
-			log.Printf("machine %s: agent frame rejected: type=%s agent_id=%s code=%s", c.id, frame.Type, frame.AgentID, code)
-			if !expected {
-				telemetry.ReportWarning(ctx, "machine", fmt.Errorf("agent frame rejected: type=%s code=%s", frame.Type, code))
-			}
-			_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, TurnID: frame.TurnID, Code: code, Message: "agent frame rejected"})
-			continue
-		}
-		if err := s.handleAgentFrame(ctx, c, frame); err != nil {
-			code := "invalid_request"
-			if errors.Is(err, store.ErrConflict) {
-				code = "conflict"
-			} else if errors.Is(err, store.ErrForbidden) {
-				code = "forbidden"
-			} else if errors.Is(err, store.ErrStaleGeneration) {
-				code = "stale_generation"
-			} else if errors.Is(err, store.ErrStaleRev) {
-				// A control (or a spawn) that an older desired_rev left behind: the expected race of a stop or a
-				// change arriving while the supervisor acks what it had. The newer control is already on its way, so
-				// the machine converges; nothing is reported.
-				code = "stale_rev"
-			} else if errors.Is(err, store.ErrAlreadyTerminal) {
-				// A process exit for a turn that is already terminal in the other state (exited vs killed): the turn cannot change any
-				// more, so the supervisor's journal settles the refused exit instead of resending it forever.
-				code = "already_terminal"
-			} else if errors.Is(err, store.ErrInvalidTransition) {
-				code = "invalid_transition"
-			} else {
-				// Not one of the classified refusals: a store or logic failure that the supervisor is told about as "invalid_request" and nobody else sees.
-				telemetry.ReportError(ctx, "machine", fmt.Errorf("agent frame %s failed: %w", frame.Type, err))
-			}
-			_ = c.send(protocol.Frame{V: protocol.Version, Type: protocol.Error, AgentID: frame.AgentID, TurnID: frame.TurnID, Code: code, Message: err.Error()})
+			c.stopWithCause(fmt.Sprintf("handler queue full: depth=%d capacity=%d frame=%s", len(inbound), cap(inbound), frame.Type))
+			return
 		}
 	}
 }
 
 func readMachineFrame(ctx context.Context, conn *websocket.Conn) (protocol.Frame, error) {
+	frame, _, err := readMachineFrameSized(ctx, conn)
+	return frame, err
+}
+
+func readMachineFrameSized(ctx context.Context, conn *websocket.Conn) (protocol.Frame, int, error) {
 	_, raw, err := conn.Read(ctx)
 	if err != nil {
-		return protocol.Frame{}, err
+		return protocol.Frame{}, 0, err
 	}
 	var frame protocol.Frame
 	err = json.Unmarshal(raw, &frame)
-	return frame, err
+	return frame, len(raw), err
 }
 
 func (s *Server) machineWriter(ctx context.Context, c *machineConn) {
@@ -844,6 +957,9 @@ func (s *Server) machineWriter(ctx context.Context, c *machineConn) {
 			c.stop()
 			return
 		case frame := <-c.sendQueue:
+			if depth := len(c.sendQueue); depth >= cap(c.sendQueue)*3/4 && c.queueNearFullLogged.CompareAndSwap(false, true) {
+				log.Printf("machine %s: near-full writer queue: depth=%d capacity=%d", c.id, depth, cap(c.sendQueue))
+			}
 			if err := s.writeFrame(ctx, c.conn, frame); err != nil {
 				c.stop()
 				return

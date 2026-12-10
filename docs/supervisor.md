@@ -857,6 +857,12 @@ stop's cancel then ends raises no recovery item at all (see above); only a
 crash or an unrequested kill after the stop still raises one, which the
 periodic settling then resolves as `agent stopped` if the agent stays stopped.
 Live process goroutines send through the current machine socket after reconnect.
+A failed socket write closes that connection and clears the current socket pointer.
+The aimebu-supervisor logs each socket disconnect and reconnect with the cause
+and elapsed connection or outage time.
+The aimebu-server warns when 256 machine frames wait behind a handler. It
+closes the socket only when 4096 frames or about 32 MiB of frame bytes wait,
+so ordinary bursts during a slow database write can finish without a reconnect.
 The supervisor replays each unacknowledged process exit and unreceipted answer
 after `hello`, so a disconnect cannot strand those frames or rerun the tool.
 A replayed answer to a cross-project agent chat checks the people behind the

@@ -198,6 +198,8 @@ type Server struct {
 	backupSnapshot         func(context.Context, string) error       // tests can pause snapshot creation
 	backupStream           func(io.Writer, io.Reader) (int64, error) // tests can interrupt a response stream
 	machineMu              sync.Mutex
+	machineOutages         map[string]machineOutage       // last closed socket, for reconnect diagnostics
+	machineInboundLimits   machineInboundLimits           // zero values use the production queue limits
 	kaScopeMu              sync.Mutex                     // guards kaScope
 	kaScope                map[string]keepAliveScopeLease // agents with a cache keep-alive ping running: their toolbox is refused (see keep_alive_scope.go)
 	agentKeySourceMu       sync.Mutex

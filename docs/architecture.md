@@ -37,7 +37,14 @@
    supervisor for its registered agents only; each logical agent channel bound
    to that agent's credential + current generation, frames authorised against
    the binding; revocation cuts one agent without dropping peers; bounded
-   queues per agent. Per-agent keys for toolbox calls.
+   queues per agent. The aimebu-server reads machine frames into one bounded,
+   ordered handler queue and answers heartbeat pings on the socket reader, so
+   a slow database write cannot stop it reading the next frame. It warns at
+   256 queued frames and closes the socket only at 4096 queued frames or about
+   32 MiB of queued frame bytes, then lets the supervisor replay durable frames.
+   The aimebu-server logs socket connection and disconnection causes and
+   durations, near-full writer queues, and frames taking over one second with
+   type and byte count. Per-agent keys for toolbox calls.
 
 **Data model additions** — RoomMembership; Message.targets; Turn (id,
 originating room, input-note set, attempt); Session ≠ process generation;
