@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,9 +145,9 @@ func runClient(t *testing.T, c *Client, once bool) {
 		cancel()
 		select {
 		case err := <-done:
-			// A stop of the run is not a failure of it: a cancelled context ends the read loop ("failed to get reader", the run
-			// context, or nothing at all).
-			if err != nil && !errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), "context canceled") {
+			// Cancelling the run may close the socket before its read loop sees the cancelled context.
+			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) &&
+				!strings.Contains(err.Error(), "context canceled") {
 				t.Errorf("the supervisor run failed: %v", err)
 			}
 		case <-time.After(waitGuard):
