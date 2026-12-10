@@ -446,8 +446,10 @@ named; a missing file is fine. A secret in the file (`tls.key`,
 `telemetry.sentry_dsn`) is accepted only when the file is mode 0600 — the
 server refuses to start otherwise and says so.
 
-Settings → Config file in the web UI shows the same rows (grouped like the
-tables, each with its effective value and source; a row the environment decides
+The Config file web page is hidden from Settings navigation and search in
+beta.7, pending rc.1; its direct `#settings/server/config` URL still opens it.
+The page shows the same rows (grouped like the tables, each with its effective
+value and source; a row the environment decides
 is read-only and says so). Saving validates with the same resolver and rewrites
 the file atomically, mode 0600, in aimebu's commented format — hand-written
 comments are lost, the generated header says so too. Saving a security-sensitive

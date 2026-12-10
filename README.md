@@ -129,8 +129,9 @@ separately. See [Homebrew release details](docs/release.md#homebrew-releases).
 
 A service install cannot export `AIMEBU_*` variables by hand, so most settings
 also live in `~/.aimebu/config.toml`: run `aimebu config init` for a commented
-starting file, or edit it in the web UI under Settings → Config file. The
-environment wins over the file when a variable is set
+starting file. The Config file web page is hidden from Settings navigation and
+search in beta.7 while it is finished for rc.1; its direct settings URL still
+works. The environment wins over the file when a variable is set
 ([the configuration file](docs/reference.md#the-configuration-file)).
 
 To build from source instead, install `git` and a Go toolchain at least as new

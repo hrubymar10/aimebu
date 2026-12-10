@@ -276,7 +276,7 @@ async function start() {
         { caption: 'Settings', captionFirst: true, title: 'Settings', selected: 'Appearance', closeGlyph: 'icon', closeQuiet: true, navWidth: 240, fullHeight: true, selectedTinted: true }, 'the Settings dialog follows v1: the selected tab is tinted with --accent-dim (outlined in high contrast)');
       const nav = await settingsNav(page);
       if (nav.items.includes('AGENTS')) { // the owner and admins: both groups, the AGENTS caption a group gap below Macros
-        assert.deepEqual(nav.items.filter(item => item !== 'usages' && item !== 'users'), ['SETTINGS', 'PERSONAL', 'appearance', 'chat', 'notifications', 'account', 'SERVER', 'network', 'telemetry', 'config', 'storage', 'backup', 'AGENTS', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'], 'Settings nav sections');
+        assert.deepEqual(nav.items.filter(item => item !== 'usages' && item !== 'users'), ['SETTINGS', 'PERSONAL', 'appearance', 'chat', 'notifications', 'account', 'SERVER', 'network', 'telemetry', 'storage', 'backup', 'AGENTS', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'], 'Settings nav sections');
         assert.ok(nav.sameStyle && !nav.focusable && nav.gap >= nav.tabGap + 14, `the AGENTS caption looks like SERVER, takes no focus and opens a gap: ${JSON.stringify(nav)}`);
       }
     }

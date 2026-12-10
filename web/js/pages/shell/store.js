@@ -33,9 +33,9 @@ export class ShellStore {
   hidden(category) { return this.hiddenFn(category, this); }
   settingHidden(setting) { return this.settingHiddenFn(setting, this); }
   // The categories the account may open, and the sections that still hold one.
-  categories(section) { return this.registry.categoriesOf(section).filter(category => !this.hidden(category)); }
+  categories(section) { return this.registry.categoriesOf(section).filter(category => !category.hidden && !this.hidden(category)); }
   sections() { return this.registry.sections.filter(section => this.categories(section.id).length); }
-  // A category whose entry is not shown is never the selection: it would open blank, with nothing in the nav to say where the person is.
+  // Rights-hidden categories cannot be selected; a category hidden only from the nav may still be opened by its direct route.
   visible(id) { const category = this.registry.categoryById(id); return category && !this.hidden(category) ? category : null; }
   // Rights that take the selected category away put the selection back on the first one.
   settle() {
