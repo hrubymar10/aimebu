@@ -51,7 +51,6 @@ export class OnboardingStore {
   }
 
   show() {
-    console.log('ONB show called, saved=', this.savedStep());
     this.stopWatching(); this.mode = 'first';
     const saved = this.savedStep();
     if (saved === 'harnesses') {
