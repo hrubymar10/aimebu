@@ -290,7 +290,7 @@ async function main() {
       await domClick(first, '#harnesses-list .harness-model-add button[type=submit]');
       await first.locator('#harnesses-list .harness-model-add [name=slug]').fill('gpt-ui-two');
       await domClick(first, '#harnesses-list .harness-model-add button[type=submit]');
-      assert.deepEqual(await first.$$eval('#harnesses-list .harness-model-row', rows => rows.map(row => row.dataset.slug)), ['gpt-ui-test', 'gpt-ui-two'], 'the models are listed in the order they were added');
+      assert.deepEqual(await first.$$eval('#harnesses-list .harness-model-row', rows => rows.map(row => row.dataset.slug)), ['gpt-ui-two', 'gpt-ui-test'], 'the models are listed by label (the labelled one sorts after the raw slug)');
       assert.deepEqual(await first.$$eval('#harnesses-list .harness-model-row', rows => rows.map(row => [!!row.querySelector('.harness-model-star'), !!row.querySelector('input[type=radio]'), row.querySelector('.harness-model-remove').disabled])), [[false, false, false], [false, false, false]], 'there is no default radio or star, and every model is removable');
       assert.deepEqual(await first.$eval('#harnesses-list .harness-model-row[data-slug="gpt-ui-test"]', row => [row.querySelector('[name=note]').title, row.querySelector('.harness-model-remove').title, row.querySelector('.harness-model-remove').getAttribute('aria-label'), !!row.querySelector('.icon-mask-trash')]), ['added by the smoke', 'Remove gpt-ui-test', 'Remove gpt-ui-test', true], 'the full note is a tooltip and the trash action is labelled');
       assert.deepEqual(await first.$eval('#harnesses-list .harness-model-detect', button => [button.title, button.getAttribute('aria-label'), !!button.querySelector('.icon-mask-refresh'), button.textContent.trim()]), ['Reload models from harness', 'Reload models from harness', true, ''], 'model detection is an accessible icon action');
@@ -1684,6 +1684,57 @@ async function main() {
     await first.waitForFunction(() => !document.querySelector('#composer').inert);
     assert.deepEqual(await first.$eval('#composer', form => [form.querySelector('textarea').disabled, form.querySelector('button[type=submit]').disabled, form.querySelector('textarea').placeholder, form.inert]),
       [false, false, 'Message', false], 'choosing a flow enables the composer without a reload');
+    // The project was created before any model was listed, so its leader and worker pools are empty (the wizard's apply saved an empty
+    // worker override): the empty-pool popup, a full-viewport overlay, would open at every sign-in and reload from here on and cover the
+    // pages the smoke drives. Give the roles explicit pools through the API, over a harness added and removed for the purpose — the pool
+    // entries survive the launcher's removal, so no gap can reopen and the popup has nothing to ask about. The popup itself is exercised
+    // right after, with the pool emptied again on purpose.
+    {
+      const poolMachine = await first.evaluate(async () => (await (await fetch('/api/machines')).json()).machines?.[0]?.id || (await (await fetch('/api/machines')).json())[0]?.id);
+      const poolCsrf = (await first.evaluate(async () => (await (await fetch('/api/me')).json()))).csrf_token;
+      const poolHarness = await first.evaluate(async ({ machineID, csrf }) => {
+        const response = await fetch(`/api/machines/${machineID}/launchers`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ tool: 'codex', command: 'codex', args: [], env_refs: {}, enabled: true, containerized: false, path_maps: [], visible_roots: [], supports_toolbox: true }) });
+        const body = await response.json().catch(() => null);
+        return { status: response.status, id: body?.config?.id || body?.id };
+      }, { machineID: poolMachine, csrf: poolCsrf });
+      assert.equal(poolHarness.status, 200, 'the pool-seeding harness is added through the API');
+      assert.ok(poolHarness.id, 'the pool-seeding harness has an id');
+      const savedPoolModels = await first.evaluate(async ({ machineID, launcherID, csrf }) =>
+        (await fetch(`/api/machines/${machineID}/launchers/${launcherID}/models`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ models: [{ slug: 'gpt-ui-test', label: 'UI Test' }] }) })).status,
+      { machineID: poolMachine, launcherID: poolHarness.id, csrf: poolCsrf });
+      assert.equal(savedPoolModels, 200, 'the pool-seeding model list is saved');
+      const poolProject = await first.evaluate(async () => (await (await fetch('/api/projects')).json()).find(project => project.name === 'UI smoke').id);
+      for (const role of ['leader', 'worker']) {
+        const savedPool = await first.evaluate(async ({ projectID, role, launcherID, csrf }) =>
+          (await fetch(`/api/projects/${projectID}/role-spawn-defaults/${role}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ inherit: false, default_agents: [{ launcher_id: launcherID, model: 'gpt-ui-test' }], pick_mode: 'in_turn' }) })).status,
+        { projectID: poolProject, role, launcherID: poolHarness.id, csrf: poolCsrf });
+        assert.equal(savedPool, 200, `the ${role} pool is set for the smoke`);
+      }
+      const removedPoolHarness = await first.evaluate(async ({ machineID, launcherID, csrf }) =>
+        (await fetch(`/api/machines/${machineID}/launchers/${launcherID}`, { method: 'DELETE', headers: { 'X-CSRF-Token': csrf } })).status,
+      { machineID: poolMachine, launcherID: poolHarness.id, csrf: poolCsrf });
+      assert.equal(removedPoolHarness, 200, 'the pool-seeding harness is removed again');
+      // The popup itself: empty the worker pool again, reload, the popup lists the project's empty required role over the page, Auto-decide
+      // finds no listed model that matches the recommended patterns and says so, and Later closes it until the next check.
+      const emptiedPool = await first.evaluate(async ({ projectID, csrf }) =>
+        (await fetch(`/api/projects/${projectID}/role-spawn-defaults/worker`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ inherit: true, default_agents: [], pick_mode: 'in_turn' }) })).status,
+      { projectID: poolProject, csrf: poolCsrf });
+      assert.equal(emptiedPool, 200, 'the worker pool is emptied for the popup check');
+      await first.reload();
+      await appReady(first);
+      await first.waitForSelector('.pool-gaps-overlay', { timeout: 20000 });
+      assert.deepEqual(await first.$$eval('.pool-gaps-project', cards => cards.map(card => [card.querySelector('h3')?.textContent, [...card.querySelectorAll('.pool-gaps-role-head strong')].map(node => node.textContent)])), [['UI smoke', ['Worker']]], 'the empty-pool popup lists the project and its empty required role');
+      await domClick(first, '#pool-gaps-auto-decide');
+      await first.waitForFunction(() => !document.querySelector('#pool-gaps-auto-decide')?.disabled, { timeout: 20000 });
+      assert.match(await first.$eval('.pool-gaps-report', el => el.textContent), /Worker: no detected model matches the recommended list/, 'Auto-decide says what it could not fill');
+      assert.ok(await first.$('.pool-gaps-role-head'), 'the popup stays open while the pool is still empty');
+      await domClick(first, '.pool-gaps-actions button');
+      await first.waitForFunction(() => !document.querySelector('.pool-gaps-overlay'), { timeout: 10000 });
+      const refilledPool = await first.evaluate(async ({ projectID, launcherID, csrf }) =>
+        (await fetch(`/api/projects/${projectID}/role-spawn-defaults/worker`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ inherit: false, default_agents: [{ launcher_id: launcherID, model: 'gpt-ui-test' }], pick_mode: 'in_turn' }) })).status,
+      { projectID: poolProject, launcherID: poolHarness.id, csrf: poolCsrf });
+      assert.equal(refilledPool, 200, 'the worker pool is set again for the rest of the smoke');
+    }
     await openSettings(first);
     await first.waitForSelector('#settings-users-tab:not([hidden]):not(.settings-tab-pending)');
     await domClick(first, '#settings-users-tab');

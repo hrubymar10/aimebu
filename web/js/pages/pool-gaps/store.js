@@ -79,14 +79,16 @@ export class PoolGapsStore {
     this.busy.value = true; this.error.value = '';
     try {
       const answer = await request('/api/pool-gaps/auto-decide', { method: 'POST', body: { project_id: projectID } });
-      batch(() => {
-        this.report.value = { ...this.report.peek(), [projectID]: answer.report || [] };
-        if (Array.isArray(answer.gaps)) {
+      if (Array.isArray(answer.gaps)) {
+        batch(() => {
           this.projects.value = this.projects.peek().map(project => project.project_id === projectID ? { ...project, gaps: answer.gaps } : project);
           if (!answer.gaps.length) this.dropDraftAll(projectID);
-        }
-      });
+        });
+      }
       await this.check();
+      // The report lands after the check: check() clears the reports, and a decide that could not fill everything leaves the project's card
+      // up with its remaining gaps — the report is what says why.
+      batch(() => { this.report.value = { ...this.report.peek(), [projectID]: answer.report || [] }; });
       this.open.value = this.projects.peek().length > 0;
     } catch (problem) {
       this.error.value = problem.message || 'Auto-decide failed.';

@@ -32,7 +32,7 @@ function ProjectCard({ store, project }) {
     ${!mayEdit && html`<p class="settings-desc" data-role="viewer-notice">The roles ${gaps.map(gap => gap.role_label).join(', ')} have no models, so agents of them cannot start. Ask a person with the rights to edit pools to set them under Settings → Agents → Harnesses & models, or the project's Settings → Agents → Default agents per role.</p>`}
     ${mayEdit && gaps.map(gap => html`<${GapRow} key=${gap.role_key} store=${store} project=${project} gap=${gap} />`)}
     ${mayEdit && gaps.length > 0 && html`<button type="button" class="btn btn-primary" id="pool-gaps-auto-decide" disabled=${store.busy.value} onClick=${() => void store.decide(project.project_id)}>Auto-decide (recommended)</button>`}
-    ${mayEdit && !gaps.length && report && report.length > 0 && html`<ul class="pool-gaps-report">${report.map(line => html`<li key=${line}>${line}</li>`)}</ul>`}
+    ${mayEdit && report && report.length > 0 && html`<ul class="pool-gaps-report">${report.map(line => html`<li key=${line}>${line}</li>`)}</ul>`}
   </section>`;
 }
 
