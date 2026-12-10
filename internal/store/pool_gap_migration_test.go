@@ -2,15 +2,15 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// Migration 180 drops pool entries whose model their launcher no longer lists (instance and project level) and clears the retired
-// is_default flag; a pool left with nothing counts as empty.
-func TestMigrationDropsUnlistedPoolEntriesAndTheDefaultFlag(t *testing.T) {
+// Migration 180 keeps every pool entry whose model its launcher does not currently list as available: a machine may be offline
+// or a detection stale at the upgrade, and the upgrade must not silently destroy a person's chosen pools. The spawn skips such
+// an entry, and the empty-pool checks count only usable entries. The migration only clears the retired is_default flag.
+func TestMigrationKeepsUnavailablePoolEntriesAndTheDefaultFlag(t *testing.T) {
 	t.Parallel()
 	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "pools.sqlite"), 179)
 	defer db.Close()
@@ -43,14 +43,14 @@ func TestMigrationDropsUnlistedPoolEntriesAndTheDefaultFlag(t *testing.T) {
 	if err := db.QueryRow(`SELECT spawn_defaults_json FROM role WHERE role_key='worker'`).Scan(&global); err != nil {
 		t.Fatal(err)
 	}
-	if global != `[{"launcher_id":"l_cx","model":"gpt-6-sol"}]` {
-		t.Errorf("the unlisted global entry is dropped, the listed one kept: %s", global)
+	if !strings.Contains(global, "gpt-6-sol") || !strings.Contains(global, "gpt-6-gone") {
+		t.Errorf("the migration keeps both entries, the unavailable one included: %s", global)
 	}
 	if err := db.QueryRow(`SELECT items_json FROM project_role_spawn_default WHERE project_id='prj_a'`).Scan(&override); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(override, `"effort":"high"`) || strings.Contains(override, "gpt-6-gone") {
-		t.Errorf("the override keeps its listed entry with its effort and drops the unlisted one: %s", override)
+	if !strings.Contains(override, `"effort":"high"`) || !strings.Contains(override, "gpt-6-gone") {
+		t.Errorf("the override keeps its listed entry with its effort and the unavailable one: %s", override)
 	}
 	if err := db.QueryRow(`SELECT COALESCE(SUM(is_default),0) FROM harness_model`).Scan(&defaults); err != nil {
 		t.Fatal(err)
@@ -58,8 +58,52 @@ func TestMigrationDropsUnlistedPoolEntriesAndTheDefaultFlag(t *testing.T) {
 	if defaults != "0" {
 		t.Errorf("the default flag is cleared: %s", defaults)
 	}
-	var empty string
-	if err := db.QueryRow(`SELECT spawn_defaults_json FROM role WHERE role_key='leader'`).Scan(&empty); err == sql.ErrNoRows {
-		t.Log("no leader role seeded in this fixture")
+}
+
+// A pool entry whose model is not listed stays in the pool but cannot start a spawn: the empty-pool checks count only usable
+// entries, so a pool whose every entry is unavailable is a gap (the popup asks for its refill), and the entry becomes usable
+// again — the gap closes — when its model is listed again.
+func TestPoolGapCountsOnlyUsableEntries(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	project, err := s.CreateProject(ctx, Project{Name: "gaps", Folder: "/tmp/gaps"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO machine(id,name,key_hash,approved,is_host) VALUES ('mch_gap','host','k',1,1)`,
+		`INSERT INTO machine_launcher(id,machine_id,tool,name,command,enabled) VALUES ('lnch_gap','mch_gap','codex','native','codex',1)`,
+		`INSERT INTO harness_model(launcher_id,slug,label,position,source,available) VALUES ('lnch_gap','gpt-6-gone','Gone',0,'detected',0)`,
+		`UPDATE role SET spawn_defaults_json='[{"launcher_id":"lnch_gap","model":"gpt-6-gone"}]' WHERE role_key='worker'`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hasWorker := func(gaps []PoolGap) bool {
+		for _, gap := range gaps {
+			if gap.RoleKey == "worker" {
+				return true
+			}
+		}
+		return false
+	}
+	gaps, err := s.PoolGaps(ctx, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasWorker(gaps) {
+		t.Fatalf("a pool whose every entry is unavailable is a gap: %+v", gaps)
+	}
+	if _, err := s.db.Exec(`UPDATE harness_model SET available=1 WHERE launcher_id='lnch_gap' AND slug='gpt-6-gone'`); err != nil {
+		t.Fatal(err)
+	}
+	gaps, err = s.PoolGaps(ctx, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasWorker(gaps) {
+		t.Fatalf("the entry is usable again once its model is listed, so the gap is gone: %+v", gaps)
 	}
 }

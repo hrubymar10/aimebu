@@ -729,9 +729,10 @@ Roles, agents
   the settings path that fixes it. A project cannot be created while its leader
   or worker pool is empty. Auto-decide fills empty pools from the
   recommended-models list, matched by name against the models harness detection
-  found, first match in list order. Migration 180 drops pool entries whose
-  model their launcher no longer lists and clears `is_default`; a pool left
-  with nothing counts as empty.
+  found, first match in list order. Migration 180 clears the `is_default` flag; the column stays (a table rewrite for no behavior
+  change) and is read as 0. A pool entry whose model its launcher does not currently list as available stays in the pool: the spawn
+  skips it, and the empty-pool check counts only usable entries, so a pool whose every entry is unavailable counts as empty. The
+  entry becomes usable again when its model is listed again.
 - **prompt_override**(id, project_id?, key, value, rev, updated_at) — an
   owner-edited replacement for one shared prose sentence of an adapter's turn
   prompt (keys are the slots of `internal/adapter/prompt`: `identity`,

@@ -2481,25 +2481,12 @@ CREATE INDEX IF NOT EXISTS command_job_machine_journal ON command_job(machine_id
 -- the summary as a link (the web shows the summary to people and keeps the body behind a disclosure). The columns are added
 -- by ensureMessageSummaryColumns, so a replayed migration skips the ALTERs when a database already has them.
 `}, {178, ``}, {179, ``}, {180, `
--- Role pools hold only explicit models: the harness's default-model flag is gone. A pool entry whose model its launcher no longer
--- lists could not start a spawn anyway (nextRoleSpawnDefault skips it), so the migration drops it from both pool levels; a pool left
--- with nothing counts as empty, and the empty-pool popup asks for its refill. The is_default column stays, unused: dropping it would
--- rewrite every harness_model row for no behavior change, and it is read as 0 from here on.
+-- Role pools hold only explicit models: the harness's default-model flag is gone. A pool entry whose model its launcher does not
+-- currently list as available stays in the pool: the spawn skips it (nextRoleSpawnDefault), and the empty-pool checks count only
+-- usable entries, so a pool whose every entry is unavailable counts as empty and the empty-pool popup asks for its refill. The
+-- is_default column stays, unused: dropping it would rewrite every harness_model row for no behavior change, and it is read as 0
+-- from here on.
 UPDATE harness_model SET is_default=0 WHERE is_default=1;
-UPDATE role SET spawn_defaults_json=(
-  SELECT COALESCE(json_group_array(json(d.value)),'[]') FROM json_each(role.spawn_defaults_json) d
-  WHERE EXISTS(SELECT 1 FROM harness_model m JOIN machine_launcher l ON l.id=m.launcher_id
-    WHERE m.launcher_id=json_extract(d.value,'$.launcher_id') AND m.slug=json_extract(d.value,'$.model') AND m.available=1))
-WHERE EXISTS(SELECT 1 FROM json_each(role.spawn_defaults_json) d
-  WHERE NOT EXISTS(SELECT 1 FROM harness_model m JOIN machine_launcher l ON l.id=m.launcher_id
-    WHERE m.launcher_id=json_extract(d.value,'$.launcher_id') AND m.slug=json_extract(d.value,'$.model') AND m.available=1));
-UPDATE project_role_spawn_default SET items_json=(
-  SELECT COALESCE(json_group_array(json(d.value)),'[]') FROM json_each(project_role_spawn_default.items_json) d
-  WHERE EXISTS(SELECT 1 FROM harness_model m JOIN machine_launcher l ON l.id=m.launcher_id
-    WHERE m.launcher_id=json_extract(d.value,'$.launcher_id') AND m.slug=json_extract(d.value,'$.model') AND m.available=1))
-WHERE EXISTS(SELECT 1 FROM json_each(project_role_spawn_default.items_json) d
-  WHERE NOT EXISTS(SELECT 1 FROM harness_model m JOIN machine_launcher l ON l.id=m.launcher_id
-    WHERE m.launcher_id=json_extract(d.value,'$.launcher_id') AND m.slug=json_extract(d.value,'$.model') AND m.available=1));
 `}, {181, `
 -- An agent's ask routed to its manager waits on inbox_item the same way a worker recovery does (lead_due_at set, the people's
 -- Inbox hiding the row); the recovery index covers kind='recovery' rows only, so the ask sweep needs its own.

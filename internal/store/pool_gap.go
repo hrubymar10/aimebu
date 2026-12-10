@@ -24,6 +24,42 @@ type PoolGap struct {
 // requiredRoleKeys are the roles every project needs a pool for, whatever its flow does.
 var requiredRoleKeys = []string{"leader", "worker"}
 
+// usablePoolPairs names every model a launcher still lists (available=1), by "launcher_id<US>model". A pool entry whose pair is
+// missing stays in the pool but cannot start a spawn, so the pool-gap checks count only the usable entries.
+func (tx *Tx) usablePoolPairs() (map[string]bool, error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT launcher_id,slug FROM harness_model WHERE available=1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	usable := map[string]bool{}
+	for rows.Next() {
+		var launcherID, slug string
+		if err := rows.Scan(&launcherID, &slug); err != nil {
+			return nil, err
+		}
+		usable[launcherID+"\x00"+slug] = true
+	}
+	return usable, rows.Err()
+}
+
+// usablePoolEntries filters one pool's stored JSON to the entries whose model their launcher still lists (available=1). An entry
+// whose model went unavailable stays in the pool: the spawn skips it, the empty-pool checks count only what is usable, and the
+// entry becomes usable again when its model is listed again.
+func usablePoolEntries(raw string, usable map[string]bool) []SpawnDefaultChoice {
+	var items []SpawnDefaultChoice
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return nil
+	}
+	kept := make([]SpawnDefaultChoice, 0, len(items))
+	for _, item := range items {
+		if usable[item.LauncherID+"\x00"+item.Model] {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
 // RequiredRoleKeys exposes the always-required role keys to the server package.
 func RequiredRoleKeys() []string { return append([]string(nil), requiredRoleKeys...) }
 
@@ -46,6 +82,10 @@ func (s *Store) PoolGaps(ctx context.Context, projectID string) ([]PoolGap, erro
 }
 
 func (tx *Tx) PoolGaps(projectID string) ([]PoolGap, error) {
+	usable, err := tx.usablePoolPairs()
+	if err != nil {
+		return nil, err
+	}
 	used, err := tx.projectUsedRoleKeys(projectID)
 	if err != nil {
 		return nil, err
@@ -64,11 +104,7 @@ func (tx *Tx) PoolGaps(projectID string) ([]PoolGap, error) {
 		if !used[roleKey] {
 			continue
 		}
-		var global []SpawnDefaultChoice
-		if err := json.Unmarshal([]byte(globalJSON), &global); err != nil {
-			return nil, err
-		}
-		if len(global) > 0 {
+		if len(usablePoolEntries(globalJSON, usable)) > 0 {
 			continue
 		}
 		override := false
@@ -76,11 +112,7 @@ func (tx *Tx) PoolGaps(projectID string) ([]PoolGap, error) {
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT items_json FROM project_role_spawn_default WHERE project_id=? AND role_id=?`, projectID, roleID).Scan(&overrideJSON)
 		if err == nil {
 			override = true
-			var items []SpawnDefaultChoice
-			if err := json.Unmarshal([]byte(overrideJSON), &items); err != nil {
-				return nil, err
-			}
-			if len(items) > 0 {
+			if len(usablePoolEntries(overrideJSON, usable)) > 0 {
 				continue
 			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
@@ -151,6 +183,10 @@ func (tx *Tx) projectUsedRoleKeys(projectID string) (map[string]bool, error) {
 // role whose effective pool is empty, and no live agent of that role sat in an open room before. Quiet when the pool is set or the
 // role was already in use (the login-time check shows the popup for those).
 func (tx *Tx) notifyPoolGap(projectID, roomID, roleID string) error {
+	usable, err := tx.usablePoolPairs()
+	if err != nil {
+		return err
+	}
 	var globalJSON string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT spawn_defaults_json FROM role WHERE id=? AND deleted_at IS NULL`, roleID).Scan(&globalJSON); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -158,27 +194,17 @@ func (tx *Tx) notifyPoolGap(projectID, roomID, roleID string) error {
 		}
 		return err
 	}
-	var global []SpawnDefaultChoice
-	if err := json.Unmarshal([]byte(globalJSON), &global); err != nil {
-		return err
-	}
-	if len(global) > 0 {
+	if len(usablePoolEntries(globalJSON, usable)) > 0 {
 		return nil
 	}
 	var overrideJSON string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT items_json FROM project_role_spawn_default WHERE project_id=? AND role_id=?`, projectID, roleID).Scan(&overrideJSON)
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT items_json FROM project_role_spawn_default WHERE project_id=? AND role_id=?`, projectID, roleID).Scan(&overrideJSON)
 	if errors.Is(err, sql.ErrNoRows) {
-		// The global pool is the effective one and it is empty.
+		// The global pool is the effective one and it has no usable entry.
 	} else if err != nil {
 		return err
-	} else {
-		var items []SpawnDefaultChoice
-		if err := json.Unmarshal([]byte(overrideJSON), &items); err != nil {
-			return err
-		}
-		if len(items) > 0 {
-			return nil
-		}
+	} else if len(usablePoolEntries(overrideJSON, usable)) > 0 {
+		return nil
 	}
 	var prior int
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM agent a
@@ -262,6 +288,10 @@ func (s *Store) EmptyStartupRoles(ctx context.Context) ([]PoolGap, error) {
 	}
 	var gaps []PoolGap
 	err := s.Tx(ctx, func(tx *Tx) error {
+		usable, err := tx.usablePoolPairs()
+		if err != nil {
+			return err
+		}
 		for _, key := range requiredRoleKeys {
 			var roleID, label, globalJSON string
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id,label,spawn_defaults_json FROM role WHERE role_key=? AND deleted_at IS NULL`, key).Scan(&roleID, &label, &globalJSON); err != nil {
@@ -270,11 +300,7 @@ func (s *Store) EmptyStartupRoles(ctx context.Context) ([]PoolGap, error) {
 				}
 				return err
 			}
-			var items []SpawnDefaultChoice
-			if err := json.Unmarshal([]byte(globalJSON), &items); err != nil {
-				return err
-			}
-			if len(items) == 0 {
+			if len(usablePoolEntries(globalJSON, usable)) == 0 {
 				gaps = append(gaps, PoolGap{RoleID: roleID, RoleKey: key, RoleLabel: label})
 			}
 		}
@@ -307,6 +333,10 @@ func (s *Store) AutoDecideStartupPools(ctx context.Context, actorID string) ([]s
 		if err != nil {
 			return err
 		}
+		usable, err := tx.usablePoolPairs()
+		if err != nil {
+			return err
+		}
 		for _, key := range requiredRoleKeys {
 			var roleID, globalJSON string
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id,spawn_defaults_json FROM role WHERE role_key=? AND deleted_at IS NULL`, key).Scan(&roleID, &globalJSON); err != nil {
@@ -315,11 +345,7 @@ func (s *Store) AutoDecideStartupPools(ctx context.Context, actorID string) ([]s
 				}
 				return err
 			}
-			var items []SpawnDefaultChoice
-			if err := json.Unmarshal([]byte(globalJSON), &items); err != nil {
-				return err
-			}
-			if len(items) > 0 {
+			if len(usablePoolEntries(globalJSON, usable)) > 0 {
 				continue
 			}
 			choice, ok := matchRecommendedModel(recommendedPatterns(list, key), models)
