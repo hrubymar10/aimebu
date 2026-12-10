@@ -50,13 +50,21 @@ async function main() {
     await page.waitForSelector(`[data-room-id="${home.id}"] .room-item-name`);
     await page.evaluate(id => document.querySelector(`[data-room-id="${id}"] .room-item-name`).click(), home.id);
     await page.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'Bundle' && document.querySelectorAll('#messages .chat-msg').length >= 1);
+    // The idle prefetch chain (settings, knowledge, handbook, team setup; one per idle slot, web/js/lazy-panels.js prefetchWhenIdle) is still
+    // running at this point: requestIdleCallback fires late on a loaded machine (the timeout is 4 s per slot), so the script count below would
+    // race it. Wait until the chain has started its last import before counting.
+    await page.waitForFunction(() => window.__prefetchChainDone === true, { timeout: 30000 });
 
     const modules = requests.filter(pathname => pathname.startsWith('/js/'));
     const scripts = requests.filter(pathname => pathname.endsWith('.js') || pathname.endsWith('.mjs'));
     assert.deepEqual(modules, [], `the page fetched modules of the app: ${modules.slice(0, 5)}`);
     assert.deepEqual(requests.filter(pathname => pathname === '/bundle/app.js'), ['/bundle/app.js'], 'the bundle is fetched once');
     assert.ok(requests.length <= 100, `a page load is ${requests.length} requests (it was about 290 with the modules): ${requests.join(' ')}`);
-    assert.ok(scripts.length <= 40, `scripts fetched: ${scripts}`); // the entry and the chunks it shares with the lazy ones
+    // 26 shared chunks and the entry are hinted (and the settings-nav-page asserts the hint count); the lazy chunks fetched on a settled home
+    // room are the four the idle prefetch asks for (Settings, Memory, the handbook, the team setup) plus the six a mount draws at once
+    // (the usages panel, the health disk, the agent log, the project page's commit guard, command env and live agents) and their shared
+    // chunks: 45 holds with a margin, 40 raced them (the gate's run 2 on 6a00714e, and scratch runs of the base reach 41 too).
+    assert.ok(scripts.length <= 45, `scripts fetched: ${scripts}`);
     assert.ok(!scripts.some(pathname => /import-v1/.test(pathname)), `the import wizard was fetched with nothing to import: ${scripts}`);
     const bundle = responses.get('/bundle/app.js');
     assert.equal(bundle.headers()['content-encoding'], 'gzip', 'the bundle is gzipped');

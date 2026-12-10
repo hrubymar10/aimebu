@@ -78,7 +78,9 @@ export class LazyOnboarding {
 }
 
 // Fetches the chunks a signed-in session is likely to open, one after the other, when the browser is idle (Settings, and the screens of the toolbar).
+// window.__prefetchChainDone is set once the last importer has started: the bundle-page test counts the scripts the page fetched and must not
+// race this chain (a page script of the test's own reading nothing is all it needs to know).
 export function prefetchWhenIdle(importers) {
-  const next = () => { const importer = importers.shift(); if (importer) { void importer().catch(() => {}).finally(() => whenIdle(next)); } };
+  const next = () => { const importer = importers.shift(); if (importer) { void importer().catch(() => {}).finally(() => { if (!importers.length) globalThis.__prefetchChainDone = true; whenIdle(next); }); } else { globalThis.__prefetchChainDone = true; } };
   whenIdle(next);
 }
