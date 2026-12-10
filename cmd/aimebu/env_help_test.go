@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/secretpattern"
 )
 
@@ -117,4 +118,47 @@ func TestCommandEnvPassHelpListsEveryRefusedNamePattern(t *testing.T) {
 		return
 	}
 	t.Fatal("AIMEBU_COMMAND_ENV_PASS is not in the environment help")
+}
+
+// TestEnvironmentFileKeysMatchRegistry keeps the help table's config-file
+// keys and internal/appconfig's registry in step, both ways: a key in the
+// table must name its own variable in the registry, and every registered
+// setting must show its key in the table.
+func TestEnvironmentFileKeysMatchRegistry(t *testing.T) {
+	for _, entry := range environment {
+		parts := strings.Split(entry.file, ",")
+		if len(parts) != len(entry.names) {
+			t.Fatalf("%v: the config-file key list %q does not name every variable", entry.names, entry.file)
+		}
+		for i, name := range entry.names {
+			key := strings.TrimSpace(parts[i])
+			if key == "" {
+				continue
+			}
+			setting, ok := appconfig.ByTable(key)
+			if !ok {
+				t.Fatalf("%s names the config-file key %q, which the appconfig registry does not know", name, key)
+			}
+			if setting.Env != name {
+				t.Fatalf("%s names the config-file key %q, which belongs to %s", name, key, setting.Env)
+			}
+		}
+	}
+	for _, setting := range appconfig.Registry() {
+		found := false
+		for _, entry := range environment {
+			parts := strings.Split(entry.file, ",")
+			for i, name := range entry.names {
+				if i < len(parts) && strings.TrimSpace(parts[i]) == setting.Table+"."+setting.Key {
+					if name != setting.Env {
+						t.Fatalf("the config-file key %s.%s is listed under %s, but the registry names %s", setting.Table, setting.Key, name, setting.Env)
+					}
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("%s is registered with the config-file key %s.%s but the help table does not show it", setting.Env, setting.Table, setting.Key)
+		}
+	}
 }
