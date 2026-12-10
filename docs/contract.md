@@ -1633,7 +1633,11 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   `group`, posts the system line "<agent> ended its turn without a message" in
   each open room such a note came from (`OnlyTargets` empty: it wakes nobody by
   itself) and wakes each agent author of those notes that is still an active
-  member there (reason `silent_turn`); a person author reads the line. A turn
+  member there (reason `silent_turn`), unless the silent agent already answered
+  that author: after the note it posted a message in that room that mentions the
+  author or replies to one of the author's messages, or it reacted to the
+  author's message that woke it (the room line is still posted, and wakes
+  nobody); a person author reads the line. A turn
   woken only by system notes (a command's end, a scheduled note) gives none —
   unless the agent is a worker that still owes work: it has been addressed by
   an agent or a person since its last handoff (or since it was spawned, when
@@ -3326,7 +3330,8 @@ Computed in the message-insert transaction; every decision → note or
   An AI reply to a human still targets that human;
 - inbox answer → the requester;
 - a worker's silent turn (§3.3) → the agents whose note it ended without a
-  message, reason `silent_turn`;
+  message and that it has not already answered or acknowledged in that room,
+  reason `silent_turn`;
 - an idle worker past its project's `worker_idle_notice_minutes` with no
   handoff (§3.3) → its manager, reason `worker_idle`;
 - a command that ends (`command_job`) → its agent, reason `command_finished`,

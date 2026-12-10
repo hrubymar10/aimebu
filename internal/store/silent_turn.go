@@ -13,7 +13,8 @@ const silentTurnEvent = "silent_turn"
 // silentTurnNotice runs after a normal turn committed an answer with no message. A worker that was addressed (a note from an agent or a person
 // that is not a broadcast or a group tag) and ended its turn without a word may have left work behind (a harness background job that will
 // never wake it), so each room the turn was addressed in gets the system line "<agent> ended its turn without a message", and every agent
-// that addressed it is woken (reason silent_turn) to check whether it still owes something. A turn that added a reaction has answered (the
+// that addressed it is woken (reason silent_turn) to check whether it still owes something, unless it already answered that author after the
+// note or reacted to the message that woke it (answeredAfter; the reaction check in the loop). A turn that added a reaction has answered (the
 // prompt asks for a reaction instead of an acknowledgement message), so it is not announced. A lead has nobody above it to tell. A turn woken
 // only by system notes (a command's end, a scheduled note) owes nobody an answer from this turn — but a worker that still owes work from an
 // earlier address must not sit idle unnoticed either (a held reply settled quietly once left a worker idle for hours), so such a turn still
@@ -43,17 +44,20 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 	if reacted {
 		return nil
 	}
-	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT n.room_id,m.author_kind,m.author_id,n.wake_reason FROM turn_note tn JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT n.room_id,m.author_kind,m.author_id,n.wake_reason,m.seq,m.id FROM turn_note tn JOIN note n ON n.id=tn.note_id JOIN message m ON m.id=n.message_id
 		WHERE tn.turn_id=? AND m.author_kind IN ('agent','user') AND NOT (m.author_kind='agent' AND m.author_id=?)
 		ORDER BY m.seq`, turn.id, turn.agentID)
 	if err != nil {
 		return err
 	}
-	type addressed struct{ roomID, authorKind, authorID, wakeReason string }
+	type addressed struct {
+		roomID, authorKind, authorID, wakeReason, messageID string
+		seq                                                 int64 // the addressing message's seq: a post by this worker after it answers the author
+	}
 	var notes, excluded []addressed
 	for rows.Next() {
 		var item addressed
-		if err := rows.Scan(&item.roomID, &item.authorKind, &item.authorID, &item.wakeReason); err != nil {
+		if err := rows.Scan(&item.roomID, &item.authorKind, &item.authorID, &item.wakeReason, &item.seq, &item.messageID); err != nil {
 			rows.Close()
 			return err
 		}
@@ -117,8 +121,25 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 		if item.authorKind != "agent" || woken[item.authorID] {
 			continue
 		}
+		// The worker already answered this author after the note, or reacted to the message that woke it: its wake is skipped (the room
+		// line above wakes nobody).
+		answered, err := tx.answeredAfter(turn.agentID, item.roomID, item.authorID, item.seq)
+		if err != nil {
+			return err
+		}
+		if answered {
+			continue
+		}
+		var reacted bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM reaction WHERE message_id=? AND member_kind='agent' AND member_id=?)`,
+			item.messageID, turn.agentID).Scan(&reacted); err != nil {
+			return err
+		}
+		if reacted {
+			continue
+		}
 		var live bool
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.revoked_at IS NULL AND EXISTS(SELECT 1 FROM room_member rm WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=a.id AND rm.left_at IS NULL)
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.revoked_at IS NULL AND EXISTS(SELECT 1 FROM room_member rm WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=a.id AND rm.left_at IS NULL)
 			FROM agent a WHERE a.id=?`, item.roomID, item.authorID).Scan(&live)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
@@ -146,6 +167,18 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 	slices.Sort(notices)
 	_, err = tx.AppendEvent(Event{Kind: silentTurnEvent, ProjectID: projectID, RoomID: turn.roomID, AgentID: turn.agentID, TurnID: turn.id, PayloadJSON: payloadJSON(map[string]string{"woken": strings.Join(authors, ","), "notices": strings.Join(notices, ",")})})
 	return err
+}
+
+// answeredAfter is whether the silent agent already posted in the room, after the message at seq by waker, a message that mentions waker or
+// replies to one of waker's messages: the answer the waker's note was waiting for, so a silent turn does not wake it again. A mention is the
+// stored @agt_<id> token in the body, not targets_json: a message that names nobody is a broadcast, and its targets list every member.
+func (tx *Tx) answeredAfter(agentID, roomID, waker string, seq int64) (bool, error) {
+	var answered bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM message p WHERE p.room_id=? AND p.author_kind='agent' AND p.author_id=? AND p.seq>?
+		AND (instr(p.body,?)>0
+		 OR EXISTS(SELECT 1 FROM message r WHERE r.id=p.reply_to AND r.author_kind='agent' AND r.author_id=?)))`,
+		roomID, agentID, seq, "@"+waker, waker).Scan(&answered)
+	return answered, err
 }
 
 // silentTurnOwedNotice raises the silent-turn notice for a worker whose silent turn carried no note from an agent or a person at all — it was

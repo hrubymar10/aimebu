@@ -309,3 +309,140 @@ func TestSilentTurnNoticeSkipsATurnThatReacted(t *testing.T) {
 		t.Fatalf("a turn with neither a reaction nor a message: lines=%d wakes=%d, want 1 and 1", lines, wakes)
 	}
 }
+
+// workerPosts writes a message by the worker itself into the room, addressing wake (its targets), and returns it: the worker answering out
+// of band of the silent turn under test. replyTo, when set, is the message it replies to.
+func (sf silentFixture) workerPosts(t *testing.T, body string, wake []string, replyTo string) Message {
+	t.Helper()
+	message, err := sf.s.InsertMessage(context.Background(), Message{RoomID: sf.f.room.ID, AuthorKind: "agent", AuthorID: sf.f.agent.ID, Body: body, OnlyTargets: wake, ReplyTo: replyTo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return message
+}
+
+// The notice's note message of a turn: the message the turn's first note carries.
+func (sf silentFixture) noteMessage(t *testing.T, turn Turn) string {
+	t.Helper()
+	var messageID string
+	if err := sf.s.db.QueryRow(`SELECT n.message_id FROM turn_note tn JOIN note n ON n.id=tn.note_id WHERE tn.turn_id=?`, turn.ID).Scan(&messageID); err != nil {
+		t.Fatal(err)
+	}
+	return messageID
+}
+
+// A silent turn whose waker the worker already answered after the note that woke it does not wake that waker again: the worker posted a
+// message in the room, after the note, that mentions the waker or replies to its message. The room line is still given (it wakes nobody).
+func TestSilentTurnNoticeSkipsTheWakeWhenTheWakerWasAnsweredAfterTheNote(t *testing.T) {
+	cases := map[string]func(t *testing.T, sf silentFixture, turn Turn){
+		"a mention of the waker": func(t *testing.T, sf silentFixture, turn Turn) {
+			sf.workerPosts(t, "report, @"+sf.boss.ID, []string{sf.boss.ID}, "")
+		},
+		"a reply to the waker's message": func(t *testing.T, sf silentFixture, turn Turn) {
+			sf.workerPosts(t, "report", nil, sf.noteMessage(t, turn))
+		},
+	}
+	for name, post := range cases {
+		t.Run(name, func(t *testing.T) {
+			sf := newSilentFixture(t)
+			turn := sf.turnWith(t, "agent", sf.boss.ID, "mention")
+			post(t, sf, turn)
+			sf.answer(t, turn, emptyAnswer)
+			if lines, wakes := sf.notices(t); lines != 1 || wakes != 0 {
+				t.Fatalf("lines=%d wakes=%d, want 1 and 0", lines, wakes)
+			}
+		})
+	}
+}
+
+// The waker is still woken when the answer does not count: the worker posted before the note that woke it, posted something that neither
+// mentions nor replies to the waker, or the answer sits in no room the silent turn was addressed in.
+func TestSilentTurnNoticeKeepsTheWakeWhenTheWakerWasNotAnsweredAfterTheNote(t *testing.T) {
+	cases := map[string]func(t *testing.T, sf silentFixture) Turn{
+		"posted before the note": func(t *testing.T, sf silentFixture) Turn {
+			sf.workerPosts(t, "report, @"+sf.boss.ID, []string{sf.boss.ID}, "")
+			return sf.turnWith(t, "agent", sf.boss.ID, "mention")
+		},
+		"posted without mentioning or replying": func(t *testing.T, sf silentFixture) Turn {
+			turn := sf.turnWith(t, "agent", sf.boss.ID, "mention")
+			sf.workerPosts(t, "report to nobody in particular", nil, "")
+			return turn
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			sf := newSilentFixture(t)
+			turn := setup(t, sf)
+			sf.answer(t, turn, emptyAnswer)
+			if lines, wakes := sf.notices(t); lines != 1 || wakes != 1 {
+				t.Fatalf("lines=%d wakes=%d, want 1 and 1", lines, wakes)
+			}
+		})
+	}
+}
+
+// bossMessage writes a message by the boss into the worker's room, addressing nobody by itself, and returns it: a message a note can wake
+// the worker for later.
+func (sf silentFixture) bossMessage(t *testing.T) Message {
+	t.Helper()
+	message, err := sf.s.InsertMessage(context.Background(), Message{RoomID: sf.f.room.ID, AuthorKind: "agent", AuthorID: sf.boss.ID, Body: "@worker please do it", OnlyTargets: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return message
+}
+
+// noteTurn gives the worker a note for messageID (wake reason reason) and records the normal turn that carries it, as turnWith does for a
+// fresh message.
+func (sf silentFixture) noteTurn(t *testing.T, messageID, reason string) Turn {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := sf.s.db.Exec(`UPDATE turn SET exec='exited' WHERE agent_id=?`, sf.f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	note, err := sf.s.InsertNote(ctx, Note{AgentID: sf.f.agent.ID, MessageID: messageID, RoomID: sf.f.room.ID, WakeReason: reason})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := sf.s.RecordTurn(ctx, Turn{AgentID: sf.f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: sf.f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sf.s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
+		t.Fatal(err)
+	}
+	return turn
+}
+
+// react sets the worker's reaction on messageID.
+func (sf silentFixture) react(t *testing.T, messageID string) {
+	t.Helper()
+	if err := sf.s.Tx(context.Background(), func(tx *Tx) error { return tx.SetReaction(messageID, "agent", sf.f.agent.ID, "\U0001F44D", true) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A silent turn whose waking message the worker reacted to does not wake its author again. The reaction comes before the note, as it does
+// when the worker acknowledged the message in an earlier turn and a later note for it wakes a silent turn: the in-turn reaction check does
+// not see it, so only this rule does.
+func TestSilentTurnNoticeSkipsTheWakeWhenTheWakingMessageWasReacted(t *testing.T) {
+	sf := newSilentFixture(t)
+	message := sf.bossMessage(t)
+	sf.react(t, message.ID)
+	turn := sf.noteTurn(t, message.ID, "mention")
+	sf.answer(t, turn, emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 1 || wakes != 0 {
+		t.Fatalf("lines=%d wakes=%d, want 1 and 0", lines, wakes)
+	}
+}
+
+// A reaction to a different message than the one that woke the silent turn does not skip the wake.
+func TestSilentTurnNoticeKeepsTheWakeForAReactionToAnotherMessage(t *testing.T) {
+	sf := newSilentFixture(t)
+	sf.react(t, sf.bossMessage(t).ID)
+	turn := sf.noteTurn(t, sf.bossMessage(t).ID, "mention")
+	sf.answer(t, turn, emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 1 || wakes != 1 {
+		t.Fatalf("lines=%d wakes=%d, want 1 and 1", lines, wakes)
+	}
+}
