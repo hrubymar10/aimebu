@@ -3759,7 +3759,7 @@ async function main() {
         await showList();
         // The owner's full nav in both groups; on a phone the captions are gone but the gap before Machines stays.
         const nav = await settingsNav(settingsPage);
-        assert.deepEqual(nav.items, ['SETTINGS', 'PERSONAL', 'appearance', 'chat', 'notifications', 'account', 'SERVER', 'users', 'network', 'usages', 'telemetry', 'storage', 'backup', 'AGENTS', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'], `Settings nav order at ${width}px`);
+        assert.deepEqual(nav.items, ['SETTINGS', 'PERSONAL', 'appearance', 'chat', 'notifications', 'account', 'SERVER', 'users', 'network', 'usages', 'telemetry', 'config', 'storage', 'backup', 'AGENTS', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'], `Settings nav order at ${width}px`);
         assert.ok(!nav.focusable && nav.gap >= nav.tabGap + 14, `the AGENTS group is set apart at ${width}px: ${JSON.stringify(nav)}`);
         for (const tab of tabs) {
           await showList();
