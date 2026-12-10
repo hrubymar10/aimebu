@@ -1,6 +1,11 @@
 import XCTest
 
 final class UpdateCheckTests: XCTestCase {
+    func testUpgradeCommandNamesTheFullTap() {
+        // The plain cask name makes brew answer "already installed" on a tap install; the command must stay tap-qualified.
+        XCTAssertEqual(HomebrewCask.upgradeCommand, "brew update && brew upgrade --cask hrubymar10/tap/aimebu-app")
+    }
+
     func testHomebrewCaskDetectionUsesOnlyInjectedRoots() {
         let roots = ["/test/arm", "/test/intel"]
         var checked: [String] = []

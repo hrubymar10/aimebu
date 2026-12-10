@@ -185,7 +185,9 @@ the same upgrade and restart commands; `aimebu update` checks without running
 Homebrew for you.
 
 For aimebu-app-mac installed as a Homebrew cask, the update alert offers
-`brew update && brew upgrade --cask aimebu-app` with a **Copy command** button.
+`brew update && brew upgrade --cask hrubymar10/tap/aimebu-app` with a **Copy command** button: the
+tap-qualified name, because the plain `brew upgrade --cask aimebu-app` answers "already installed"
+when the cask comes from a tap.
 
 For a clone install:
 

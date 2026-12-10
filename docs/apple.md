@@ -67,7 +67,9 @@ it hides that tag only, the next higher one offers again). **Settings → Update
 Updates…** always checks, ignores the skip list and reports "up to date" or a failure. There is no auto-download and no update framework.
 When a `Caskroom/aimebu-app/<version>` directory for the version that is running exists under `/opt/homebrew` or
 `/usr/local` (`xcode/Shared/HomebrewCask.swift`), aimebu-app-mac instead says **Installed with Homebrew** and offers
-**Copy command** for `brew update && brew upgrade --cask aimebu-app`. The cask's directory is the tag without `v`
+**Copy command** for `brew update && brew upgrade --cask hrubymar10/tap/aimebu-app` (the tap-qualified
+name: a plain `brew upgrade --cask aimebu-app` answers "already installed" on a tap install). The
+cask's directory is the tag without `v`
 (`scripts/app-tap.sh` strips it) while the app reports the tag as is, so the version is normalised: one leading
 `v` is dropped. A stale cask directory from an older install does not count: the check is the running version's
 own directory, so a separate (DMG) install is not redirected to brew, and a version with `+` build metadata

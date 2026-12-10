@@ -54,7 +54,7 @@ final class UpdateChecker {
         alert.messageText = "aimebu \(release.tag) is available"
         let cask = HomebrewCask.installed(version: current)
         if cask {
-            alert.informativeText = "You have \(current). Installed with Homebrew. Run brew update && brew upgrade --cask aimebu-app to update."
+            alert.informativeText = "You have \(current). Installed with Homebrew. Run \(HomebrewCask.upgradeCommand) to update."
             alert.addButton(withTitle: "Copy command")
         } else {
             alert.informativeText = "You have \(current). The release page has the download; this app does not install updates itself."
@@ -66,7 +66,7 @@ final class UpdateChecker {
         case .openReleasePage:
             if cask {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString("brew update && brew upgrade --cask aimebu-app", forType: .string)
+                NSPasteboard.general.setString(HomebrewCask.upgradeCommand, forType: .string)
             } else {
                 NSWorkspace.shared.open(release.pageURL)
             }
