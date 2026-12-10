@@ -229,16 +229,33 @@ exec docker run --rm --name ` + name + ` \
 		}
 		t.Logf("inside Docker run_command: %s", want)
 	}
-	// No stray container of this test may be left behind: a labelled one breaks every harness start. The check is bounded in time and
-	// skipped only where docker is unavailable (as the test itself is).
+	// No stray container of this test may be left behind: a labelled one breaks every harness start. The command ends on
+	// its exit marker while the launcher's `docker run --rm` client can still be winding down, and the daemon retires the
+	// container only after that client: a single ps read right after the command races the removal (the gate flake under
+	// load). Remove the container here — the t.Cleanup above stays as the backstop for a hang — and then wait for the
+	// removal to finish before the check gives up. Bounded in time, and skipped only where docker is unavailable (as the
+	// test itself is).
 	if _, err := exec.LookPath("docker"); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		out, err := exec.CommandContext(ctx, "docker", "ps", "-a", "--filter", "name=^/"+name+"$", "--format", "{{.Names}}").Output()
-		if err != nil {
-			t.Logf("the stray-container check could not run: %v", err)
-		} else if strings.TrimSpace(string(out)) != "" {
-			t.Errorf("a container of this test is still listed after the cleanup: %s", strings.TrimSpace(string(out)))
+		rmCtx, rmCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = exec.CommandContext(rmCtx, "docker", "rm", "-f", "--", name).Run()
+		rmCancel()
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			out, err := exec.CommandContext(ctx, "docker", "ps", "-a", "--filter", "name=^/"+name+"$", "--format", "{{.Names}}").Output()
+			cancel()
+			if err != nil {
+				t.Logf("the stray-container check could not run: %v", err)
+				break
+			}
+			if strings.TrimSpace(string(out)) == "" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("a container of this test is still listed after the cleanup: %s", strings.TrimSpace(string(out)))
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
 		}
 	}
 }
