@@ -99,7 +99,7 @@ func (tx *Tx) withdrawAgentAsk(ctx context.Context, itemID, agentID, reason stri
 		return err
 	}
 	if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system",
-		Body: fmt.Sprintf("@%s withdrew their Inbox ask %s: %s", slug, itemID, reason), OnlyTargets: []string{}}); err != nil {
+		Body: fmt.Sprintf("@%s withdrew a question", slug), OnlyTargets: []string{}}); err != nil {
 		return err
 	}
 	_, err = tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: projectID, RoomID: roomID, AgentID: agentID,

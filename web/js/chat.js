@@ -793,7 +793,7 @@ export class Chat {
     // A question with choices keeps them for good: switched off once it is answered (by anyone, as the server records it) or cannot be answered any more.
     if (area === 'history') {
       const resolved = answered;
-      return { kind: 'kept', answered: resolved, line: resolved || message.answer_state !== 'superseded', key: `k:${resolved}:${message.answer_state || ''}:${message.answer_body || ''}:${message.answer_message_no || ''}:${message.answer_author_name || ''}:${message.answer_at || ''}` };
+      return { kind: 'kept', answered: resolved, line: resolved || message.answer_state !== 'superseded', key: `k:${resolved}:${message.answer_state || ''}:${message.answer_body || ''}:${message.answer_message_no || ''}:${message.answer_author_name || ''}:${message.answer_at || ''}:${message.answer_withdraw_reason || ''}:${message.answer_withdraw_author_name || ''}` };
     }
     if (area === 'done') return { kind: 'done', answered, key: 'd:answered', label: 'Answered' };
     return { kind: 'none', answered, key: '' };

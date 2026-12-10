@@ -2105,6 +2105,16 @@ compare-and-set on (state, rev) — an answer to an open item matches
   An author withdraw (`withdraw_ask`) is final: it does not use the
   structured-choices exception, so the item leaves the Inbox listing and the
   chat's answer controls close with the reason shown.
+  A final withdrawn ask keeps its question in the room and shows one muted
+  receipt, `Withdrawn by <agent>: <full reason>`. A final withdrawal made by
+  the system rather than an agent shows `Withdrawn: <reason>`, or `Withdrawn`
+  when no reason is recorded. An answered ask shows
+  `Answered by <person>: <choice or text>`, and an expired ask shows `Expired`.
+  These final cards render their options in the same resolved style as an
+  answered card, and the withdrawal reason wraps in full. A withdrawn
+  structured-choice card that remains answerable under the exception above
+  keeps live controls until it settles. The withdrawal system notice names
+  the agent and contains no Inbox item ID.
 - Close vs answer: closing a room withdraws its open question/approval
   items in the close transaction (an answer committed first wins). A
   recovery decision after close is stored as a control/audit decision

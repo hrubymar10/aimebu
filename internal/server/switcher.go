@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
+	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/switcher"
@@ -171,7 +173,9 @@ func (s *Server) switcherRemove(w http.ResponseWriter, r *http.Request) {
 		// are ended in the background afterwards.
 		defer s.retireWarmAfterSwitch(tool)
 	}
+	started := time.Now()
 	if err := s.Switcher.Remove(tool, name, active == name); err != nil {
+		reportSwitcherRemoveFailure(tool, name, err, time.Since(started))
 		switcherError(w, err)
 		return
 	}
@@ -181,6 +185,31 @@ func (s *Server) switcherRemove(w http.ResponseWriter, r *http.Request) {
 		s.Usages.ForgetProfile(usageProvider(tool), name)
 	}
 	w.WriteHeader(204)
+}
+
+// reportSwitcherRemoveFailure logs why a profile removal failed, with the failure's class and how long the call ran (a long call is a wait on the
+// switcher lock), so a refused removal is told apart from a bug. A refusal the switcher anticipates stays in the log; anything else goes to
+// Sentry as an error under a fixed phrase, since the error text names a profile (docs/telemetry.md, "Caught failures").
+func reportSwitcherRemoveFailure(tool, name string, err error, took time.Duration) {
+	class, expected := "unexpected", false
+	switch {
+	case errors.Is(err, switcher.ErrProfileNotFound):
+		class, expected = "not_found", true
+	case errors.Is(err, switcher.ErrActiveProfile):
+		class, expected = "active_profile", true
+	case errors.Is(err, switcher.ErrTargetCopy):
+		class, expected = "target_copy_guard", true
+	case errors.Is(err, switcher.ErrDisabled):
+		class, expected = "switcher_disabled", true
+	case errors.Is(err, switcher.ErrInvalidName):
+		class, expected = "invalid_name", true
+	case errors.Is(err, switcher.ErrSwitcherLock):
+		class = "lock_unavailable"
+	}
+	log.Printf("switcher: remove %s/%s failed: class=%s took=%s: %s", tool, name, class, took.Round(time.Millisecond), safeErrorChain(err))
+	if !expected {
+		telemetry.ReportCause(context.Background(), "switcher", "a profile removal failed: "+class)
+	}
 }
 
 // switcherRename renames a profile in place. The live credential file is not

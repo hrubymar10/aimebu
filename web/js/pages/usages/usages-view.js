@@ -65,7 +65,7 @@ function ProfileRow({ store, provider, profile, state, usedDisplay, refreshSec, 
   const configured = (state.profiles || []).some(item => item.tool === tool && item.name === profile.profile_name);
   const view = switchView({ switchable, enabled: state.enabled, owner: state.owner, configured, profile, hasActive, eligible });
   const stale = staleAge(profile.last_refresh_at, refreshSec);
-  const status = profileStatusLine(profile, time), credits = profile.credits ? creditsText(profile.credits) : '';
+  const failed = store.removeFailed.value[`${tool}/${profile.profile_name}`], status = failed ? `Could not delete: ${failed}` : profileStatusLine(profile, time), credits = profile.credits ? creditsText(profile.credits) : '';
   const { use, installAnyway, rename, remove } = profileActions({ store, tool, profile, affected });
   const reason = stale ? staleReason(profile, time) : '';
   const badge = expiryBadge(token);
@@ -78,7 +78,7 @@ function ProfileRow({ store, provider, profile, state, usedDisplay, refreshSec, 
       ${!view.hidden && html`<${IconButton} name="switch" label=${view.title || `Switch to ${name}`} className="usages-b-switch" disabled=${view.disabled} onClick=${use} />`}
       ${reauth && !readOnly && profile.has_credentials && !view.hidden && html`<${IconButton} name="key-off" label="Install anyway: use the stored credentials without refreshing them" className="usages-b-install-anyway" disabled=${view.disabled} onClick=${installAnyway} />`}
       ${managed && html`<${IconButton} name="edit" label=${`Rename ${name}`} className="usages-b-rename" onClick=${rename} />`}
-      ${managed && html`<${IconButton} name="trash" label=${`Delete ${name}`} danger className="usages-b-remove" onClick=${remove} />`}
+      ${managed && html`<${IconButton} name="trash" label="Delete profile" danger className="usages-b-remove" onClick=${remove} />`}
       ${profile.active ? html`<span class="switcher-tile-active">Active</span>` : html`<span class="usages-b-inactive">Inactive</span>`}
       ${profile.plan && html`<span class="switcher-tile-plan" title=${profile.email ? `${profile.plan} · ${maskEmail(profile.email)}` : profile.plan}>${profile.plan}</span>`}
     </div>

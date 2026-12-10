@@ -1137,8 +1137,8 @@ async function main() {
       const replaced = roomControlsOf() !== roomControls && threadNode.querySelector('.answer-controls') !== threadControls;
       chat.updateAnswerControls([]);
       const removed = !roomControlsOf() && !threadNode.querySelector('.answer-controls');
-      // The answered question keeps a quiet "Answered" (once, in the room and the thread), including after the message is drawn again.
-      const marker = node => [...node.querySelectorAll('.answer-done button')].map(button => [button.textContent, button.disabled]);
+      // The answered question keeps a quiet text receipt (once, in the room and the thread), including after the message is drawn again.
+      const marker = node => [...node.querySelectorAll('.answer-done')].map(receipt => [receipt.textContent, receipt.querySelectorAll('button').length]);
       const answered = { room: marker(main), thread: marker(threadNode) };
       chat.updateAnswerControls([]);
       const stillOnce = marker(main).length;
@@ -1151,8 +1151,8 @@ async function main() {
       main.remove(); thread.remove();
       return { kept, replaced, removed, answered, stillOnce, redrawn, reopened, neverOpen };
     });
-    assert.deepEqual(stableAnswerControls, { kept: true, replaced: true, removed: true, answered: { room: [['Answered', true]], thread: [['Answered', true]] }, stillOnce: 1, redrawn: 1, reopened: { controls: true, marker: 0 }, neverOpen: 'none' },
-      'an answered question keeps a disabled "Answered", once; a reopened one swaps it for its buttons; a message that was never open gets none');
+    assert.deepEqual(stableAnswerControls, { kept: true, replaced: true, removed: true, answered: { room: [['Answered', 0]], thread: [['Answered', 0]] }, stillOnce: 1, redrawn: 1, reopened: { controls: true, marker: 0 }, neverOpen: 'none' },
+      'an answered question keeps a text receipt without a button, once; a reopened one swaps it for its controls; a message that was never open gets none');
     // Closed questions show one quiet status, while answered questions show one summary below the message.
     const askHistory = await first.evaluate(async () => {
       const main = document.createElement('div'); document.body.append(main);
@@ -1187,7 +1187,7 @@ async function main() {
     assert.equal(askHistory.same, true, 'a sync that changes nothing keeps the same block');
     assert.deepEqual(askHistory.rowEnd, { askEndsAtItsCard: true, plainEndsAtItsCard: true }, 'each row ends at its own card');
     assert.deepEqual(askHistory.placed, { below: true, outside: true }, 'the answers sit just below the bubble, before seen-by markers');
-    assert.deepEqual(askHistory.answered, { text: 'Answered (1/1)', buttons: 1, blocks: 1, history: 0 }, 'an answered ask shows one quiet row: the answer and who answered, no old history line');
+    assert.deepEqual(askHistory.answered, { text: 'Answered (1/1)', buttons: 1, blocks: 1, history: 1 }, 'an answered ask shows resolved choices and one receipt');
     assert.deepEqual([askHistory.reopened, askHistory.plain], [{ history: 0, live: 1 }, 0], 'an open ask swaps the history for live buttons; a message without an ask gets nothing');
     await first.evaluate(() => { window.__priorTheme = document.documentElement.dataset.theme; document.documentElement.dataset.theme = 'high-contrast-dark'; const button = document.createElement('button'); button.id = 'answer-hover-check'; button.className = 'btn proposed-answer-btn'; button.textContent = 'Proceed'; button.style.cssText = 'position:fixed;top:80px;left:80px;z-index:100'; document.body.append(button); });
     await first.hover('#answer-hover-check');

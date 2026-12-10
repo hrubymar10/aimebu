@@ -772,7 +772,7 @@ async function main() {
       { id: 'rm_a_long_system', seq: 131, no: 131, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'The team flow changed.\n\n## Instructions\n- **Review** the task with @tess. See #42.\n\n```text\nHand off active work.\n```\n\nSee #room_rmb for the notes.', entities: [{ id: 'room_rmb', name: 'Second room', kind: 'room' }], created_at: '2026-01-10T12:01:00Z' },
       { id: 'rm_a_recovery_handoff', seq: 132, no: 132, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Recovery handed to the lead for agent @tess in room #room_rmb: lost (exit code 137).', entities: [{ id: 'room_rmb', name: 'Second room', kind: 'room' }], created_at: '2026-01-10T12:02:00Z' },
       { id: 'rm_a_recovery_resolved', seq: 133, no: 133, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Recovery resolved by the lead: resume', created_at: '2026-01-10T12:03:00Z' },
-      { id: 'rm_a_ask_withdrawn', seq: 134, no: 134, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: '@agt_tess withdrew their Inbox ask inb_123: answered by a peer in #42', created_at: '2026-01-10T12:04:00Z' }));
+      { id: 'rm_a_ask_withdrawn', seq: 134, no: 134, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: '@agt_tess withdrew a question', created_at: '2026-01-10T12:04:00Z' }));
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
     assert.match(await page.$eval('[data-message-id=rm_a_recovery_handoff]', row => row.textContent), /Recovery handed to the lead/);
     assert.deepEqual(await page.$eval('[data-message-id=rm_a_recovery_handoff]', row => {
@@ -780,7 +780,8 @@ async function main() {
       return [row.textContent.includes('agent @tess in room #'), link?.tagName, link?.textContent, link?.getAttribute('href')];
     }), [true, 'A', '#Second room', '#room_rmb'], 'a short recovery notice renders its room reference as a link and keeps the mention name');
     assert.match(await page.$eval('[data-message-id=rm_a_recovery_resolved]', row => row.textContent), /Recovery resolved by the lead: resume/);
-    assert.match(await page.$eval('[data-message-id=rm_a_ask_withdrawn]', row => row.textContent), /withdrew their Inbox ask inb_123: answered by a peer in #42/);
+    assert.match(await page.$eval('[data-message-id=rm_a_ask_withdrawn]', row => row.textContent), /withdrew a question/);
+    assert.equal(await page.$eval('#messages', room => room.textContent.includes('inb_')), false, 'a withdrawal notice does not expose an Inbox ID');
     await page.evaluate(() => window.__chat.setAgents([{ id: 'agt_tess', slug: 'tess', name: 'tess', project_id: 'prj_a', room_id: 'rm_a', status: 'online' }])); await settle(page);
     assert.deepEqual(await page.$eval('[data-message-id=rm_a_long_system]', row => {
       const link = row.querySelector('.system-popup-link'), preview = row.querySelector('.system-notice-preview');
@@ -1302,7 +1303,8 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => {
       const row = document.querySelector('#messages [data-message-id=rm_a_m120]');
       return { buttons: [...row.querySelectorAll('.answer-controls .proposed-answer-btn')].map(button => [button.textContent, button.disabled]), status: row.querySelector('.answer-history-status')?.textContent || '' };
-    }), { buttons: [['alpha', true], ['beta', true]], status: 'Withdrawn' }, 'a withdrawn question keeps its choices, off, and says it was withdrawn');
+    }), { buttons: [], status: 'Withdrawn' }, 'a closed question uses the resolved option style');
+    assert.deepEqual(await page.$eval('#messages [data-message-id=rm_a_m120] .answer-choice-row', row => [...row.querySelectorAll('.answer-choice-pill')].map(button => [button.textContent, button.classList.contains('chosen'), getComputedStyle(button).opacity])), [['alpha', false, '1'], ['beta', false, '1']]);
     await page.close();
   }
 
@@ -1335,13 +1337,39 @@ async function main() {
     const page = await mount();
     await page.evaluate(() => {
       const messages = window.__data.rooms.rm_a.messages;
-      messages[119] = { ...messages[119], author_kind: 'agent', author_id: 'agt_zed', body: 'Which one?', ask: { kind: 'question', text: 'Which?', options: ['A', 'B'] }, answer_state: 'withdrawn', answer_withdraw_reason: 'answered by a peer in #42' };
+      messages[119] = { ...messages[119], author_kind: 'agent', author_id: 'agt_zed', body: 'Which one?', ask: { kind: 'question', text: 'Which?', options: ['A', 'B'] }, answer_state: 'withdrawn', answer_withdraw_author_name: 'zed', answer_withdraw_reason: 'x'.repeat(300) };
     });
     await openRoom(page, 'rm_a'); await opened(page); await settle(page);
     assert.deepEqual(await page.evaluate(() => {
       const row = document.querySelector('#messages [data-message-id=rm_a_m120]');
       return [row.querySelectorAll('.answer-controls button').length, row.querySelector('.answer-history-status')?.textContent];
-    }), [2, 'Withdrawn: answered by a peer in #42']);
+    }), [2, `Withdrawn by zed: ${'x'.repeat(300)}`]);
+    assert.deepEqual(await page.$eval('#messages [data-message-id=rm_a_m120] .answer-choice-row', row => [...row.querySelectorAll('.answer-choice-pill')].map(button => [button.textContent, button.classList.contains('chosen'), getComputedStyle(button).opacity])), [['A', false, '1'], ['B', false, '1']]);
+    assert.ok(await page.$eval('#messages [data-message-id=rm_a_m120] .answer-history-status', node => node.getClientRects().length > 1), 'the full 300-character reason wraps across lines');
+    await page.close();
+  }
+
+  // System withdrawal and expiry use the same resolved option markup, without attributing a system decision to the agent.
+  {
+    const page = await mount();
+    await page.evaluate(() => {
+      const messages = window.__data.rooms.rm_a.messages;
+      messages[117] = { ...messages[117], author_kind: 'agent', author_id: 'agt_zed', body: 'System question', ask: { kind: 'question', text: 'System?', options: ['A', 'B'] }, answer_state: 'withdrawn', answer_withdraw_reason: 'room closed' };
+      messages[118] = { ...messages[118], author_kind: 'agent', author_id: 'agt_zed', body: 'Old question', ask: { kind: 'question', text: 'Old?', options: ['A', 'B'] }, answer_state: 'expired' };
+      messages[119] = { ...messages[119], author_kind: 'agent', author_id: 'agt_zed', body: 'Answered question', ask: { kind: 'question', text: 'Answered?', options: ['A', 'B'] }, answer_state: 'resolved', answer_body: '@zed A', answer_author_name: 'owner' };
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    const state = await page.evaluate(() => [118, 119, 120].map(no => {
+      const row = document.querySelector(`#messages [data-message-id=rm_a_m${no}]`);
+      return { status: row.querySelector('.answer-history')?.textContent.trim(), resolved: !!row.querySelector('.answer-controls-resolved'), classes: [...row.querySelectorAll('.answer-choice-pill')].map(button => button.className), opacity: [...row.querySelectorAll('.answer-choice-pill')].map(button => getComputedStyle(button).opacity), live: row.querySelectorAll('.proposed-answer-btn').length };
+    }));
+    assert.deepEqual(state.map(entry => entry.status), ['Withdrawn: room closed', 'Expired', 'Answered by owner: A']);
+    assert.deepEqual(state.map(entry => entry.resolved), [true, true, true]);
+    assert.deepEqual(state[0].classes, state[1].classes, 'withdrawn and expired options use the same resolved classes');
+    assert.deepEqual(state[0].classes, ['answer-choice-pill', 'answer-choice-pill']);
+    assert.deepEqual(state.map(entry => entry.opacity), [['1', '1'], ['1', '1'], ['1', '1']]);
+    assert.deepEqual(state.map(entry => entry.live), [0, 0, 0]);
+
     await page.close();
   }
 

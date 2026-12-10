@@ -104,7 +104,10 @@ async function main() {
       assert.equal(await page.$eval(`${claude} .quota-new-profile-default`, el => el.open), false);
       await click(page, `${claude} .quota-new-profile-default > summary`);
       await type(page, '#quota-claude-new-profile-limit', '77');
-      await click(page, `${claude} [aria-label="Remove spare from the order"]`);
+      // The order row's remove button drops the profile from the order only: an X (not a danger trash) that says the profile stays.
+      const remove = `${claude} [aria-label="Remove from the switching order (the profile stays)"]`;
+      assert.deepEqual(await page.$$eval(remove, nodes => nodes.map(node => [node.title, node.className.includes('btn-danger'), node.querySelector('.icon-mask').className])), [0, 1].map(() => ['Remove from the switching order (the profile stays)', false, 'icon-mask icon-mask-close']));
+      await page.$$eval(remove, nodes => nodes[1].click());
       await page.select('#quota-claude-order-add', 'spare');
       await click(page, `${claude} [aria-label="Add the chosen profile to the claude profile order"]`);
       assert.deepEqual(await page.evaluate(() => [document.querySelector('[aria-label="local session limit (%)"]').value, document.querySelector('[aria-label="spare session limit (%)"]').value, document.querySelector('[aria-label="spare weekly limit (%)"]').value]), ['95', '77', '77']);

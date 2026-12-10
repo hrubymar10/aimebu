@@ -39,7 +39,7 @@ function Order({ store, tool, kind, entries, stored, groupLabel, protectedNames 
           <${EntryField} caption="Weekly %"><${NumberField} id=${`quota-${tool}-${kind}-${index}-weekly`} value=${entry.weekly_max} label=${`${entry.name} weekly limit (%)`} range=${RANGES.weekly_max} onInput=${value => typing(index, 'weekly_max', value)} /><//>`}
           <${ActionButton} glyph="arrow-up" label=${`Move ${entry.name} up`} disabled=${index === 0} focus=${key('up')} onClick=${() => change(list => moveEntry(list, index, -1), key('up'))} />
           <${ActionButton} glyph="arrow-down" label=${`Move ${entry.name} down`} disabled=${index === entries.length - 1} focus=${key('down')} onClick=${() => change(list => moveEntry(list, index, 1), key('down'))} />
-          <${ActionButton} glyph="trash" danger label=${`Remove ${entry.name} from the order`} focus=${key('remove')} onClick=${() => change(list => list.splice(index, 1), `${kind}-add`)} />
+          <${ActionButton} glyph="close" label="Remove from the switching order (the profile stays)" focus=${key('remove')} onClick=${() => change(list => list.splice(index, 1), `${kind}-add`)} />
         </div>
       <//>`;
     })}

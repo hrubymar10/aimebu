@@ -113,11 +113,10 @@ export function AnswerSlot({ message, view, host, listed = '' }) {
     <span class="answer-history-status">With ${answer.manager.name}${answer.manager.lead ? ' (lead)' : ''}, escalates at ${clockTime(answer.manager.escalates_at) || 'the deadline'}</span></div>`;
   if (answer.kind === 'controls') return html`<${AnswerControls} key=${answer.key} className=${listed} data-inbox-id=${answer.item.id} data-rev=${String(answer.item.rev)} item=${answer.item} submit=${value => host.answer(answer.item, value)} ...${host.answerOptions(answer.parent)} />`;
   // A resolved question draws one of the three compact receipts. A closed question still keeps its unavailable choices and status.
-  if (answer.kind === 'kept') return html`<${Fragment}><${AnswerControls} key=${`${answer.key}:c`} className=${listed} item=${message.ask?.options?.length ? { ...message, options: message.ask.options } : message} answered=${answer.answered ? message.answer_body || '' : null} answerAuthor=${message.answer_author_name} answerReplyNo=${message.answer_message_no} answerAt=${message.answer_at} disabled data-kept=${answer.answered ? 'answered' : 'closed'} />
+  if (answer.kind === 'kept') return html`<${Fragment}><${AnswerControls} key=${`${answer.key}:c`} className=${listed} item=${message.ask?.options?.length ? { ...message, options: message.ask.options } : message} answered=${answer.answered ? message.answer_body || '' : ''} answerAuthor=${message.answer_author_name} answerReplyNo=${message.answer_message_no} answerAt=${message.answer_at} closed=${!answer.answered} disabled data-kept=${answer.answered ? 'answered' : 'closed'} />
     ${answer.line && !answer.answered ? html`<${AnswerHistory} key=${`${answer.key}:h`} className=${listed} message=${message} answered=${false} />` : null}<//>`;
   if (answer.kind === 'history') return html`<${AnswerHistory} key=${answer.key} className=${listed} message=${message} answered=${answer.answered} />`;
-  if (answer.kind === 'done') return html`<div key=${answer.key} class=${`answer-done${listed}`}><button type="button" class="btn" disabled>${answer.label}</button></div>`;
-  return null;
+  if (answer.kind === 'done') return html`<div key=${answer.key} class=${`answer-done${listed}`}><span class="answer-history-status">${answer.label}</span></div>`;  return null;
 }
 
 export function ThreadEntry({ message, view, host, tree }) {

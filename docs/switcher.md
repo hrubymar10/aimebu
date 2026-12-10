@@ -61,6 +61,22 @@ without a prompt. In the UI, removing an active profile asks for confirmation.
 The open Settings → Server → Accounts & usage view refetches after a web removal. The server also
 detects profile names changed by the CLI on its five-second usage scan and
 notifies open views; a removed profile disappears without reloading the page.
+Two buttons look alike and do different things. The **X** on a row of
+Settings → Automatic account switching only takes the profile out of the
+switching order (tooltip: "Remove from the switching order (the profile
+stays)"); nothing on disk changes. The **trash** button on the profile's usage
+card (tooltip: "Delete profile") deletes the profile.
+A removal the server refuses or that fails (the trash icon on the profile's
+usage card) keeps the profile listed and shows the reason on that profile's row
+as a banner line (`Could not delete: <reason>`) until the next try. The
+server logs every failed removal as `switcher: remove <tool>/<profile> failed:
+class=<class> took=<duration>: <cause>`. The class is `not_found`,
+`active_profile`, `target_copy_guard`, `switcher_disabled`, `invalid_name`,
+`lock_unavailable` (the switcher lock file could not be opened or locked; a
+lock another process holds is waited for, and shows as a long `took`) or
+`unexpected`. The first five are expected refusals and stay in the log; the
+last two go to Sentry as one error, under a fixed phrase that names the class
+and no profile (docs/telemetry.md, "Caught failures").
 Only the owner can change profiles through the web API; switcher status and
 account profiles are owner-only too.
 

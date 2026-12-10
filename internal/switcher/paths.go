@@ -47,6 +47,8 @@ var (
 	// ErrMaintenanceBusy: a background token refresh of the target account is
 	// still running after MaintenanceWait.
 	ErrMaintenanceBusy = errors.New("background token refresh in progress")
+	// ErrSwitcherLock: the switcher lock file could not be opened or locked (an I/O failure, not another holder: a holder is waited for).
+	ErrSwitcherLock = errors.New("switcher lock unavailable")
 )
 
 // MaintenanceWait is how long Switch waits for an in-flight background token

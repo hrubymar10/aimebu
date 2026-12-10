@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -387,5 +389,27 @@ func TestSwitcherErrorMapsTokenCopyRefusalsToConflict(t *testing.T) {
 	switcherError(rec, switcher.ErrMigrateNotEnabled)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("migrate not enabled: status %d", rec.Code)
+	}
+}
+
+// A refused or failed profile removal leaves one log line with its class, so lock trouble, the target-copy guard and a missing profile are told
+// apart in the server log. Not parallel: it swaps the process-wide log output.
+func TestSwitcherRemoveFailureLogsItsClass(t *testing.T) {
+	var logs lockedBuffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	for _, step := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("%w: claude/gone", switcher.ErrProfileNotFound), "class=not_found"},
+		{fmt.Errorf("%w: claude", switcher.ErrTargetCopy), "class=target_copy_guard"},
+		{fmt.Errorf("%w: acquire switcher lock: open: permission denied", switcher.ErrSwitcherLock), "class=lock_unavailable"},
+		{errors.New("remove profile: boom"), "class=unexpected"},
+	} {
+		reportSwitcherRemoveFailure("claude", "bkp", step.err, 1500*time.Millisecond)
+		if !strings.Contains(logs.String(), "switcher: remove claude/bkp failed: "+step.want+" took=1.5s") {
+			t.Fatalf("want %q in the log, got:\n%s", step.want, logs.String())
+		}
 	}
 }

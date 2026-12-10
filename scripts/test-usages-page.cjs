@@ -224,6 +224,30 @@ async function main() {
       await page.close();
     }
 
+    // A removal the server refuses shows its reason on that profile's row (a banner that stays), not only in the page's small error line; the
+    // profile stays listed, and the next try clears the banner.
+    {
+      const page = await mount();
+      await page.evaluate(() => {
+        window.__refuse = true;
+        window.__source.remove = async (tool, name) => { window.__calls.push(['remove', tool, name]); if (window.__refuse) { const error = new Error('background token refresh in progress'); error.status = 409; throw error; } };
+      });
+      await manage(page, 'codex');
+      const row = `${cardOf('codex')} .usages-b-profile[data-profile=backup]`;
+      assert.deepEqual(await page.$eval(`${row} .usages-b-remove`, node => [node.getAttribute('aria-label'), node.title, node.className.includes('btn-danger'), node.querySelector('.icon-mask').className]), ['Delete profile', 'Delete profile', true, 'icon-mask icon-mask-trash'], 'the card keeps its labelled Delete');
+      await click(page, `${row} .usages-b-remove`);
+      await dialog(page);
+      await click(page, '#app-dialog .app-dialog-ok');
+      await page.waitForSelector(`${row} .usages-b-status`);
+      assert.equal(await page.$eval(`${row} .usages-b-status`, node => node.textContent), 'Could not delete: background token refresh in progress');
+      await page.evaluate(() => { window.__refuse = false; });
+      await click(page, `${row} .usages-b-remove`);
+      await dialog(page);
+      await click(page, '#app-dialog .app-dialog-ok');
+      await page.waitForFunction(() => !document.body.textContent.includes('Could not delete'));
+      await page.close();
+    }
+
     // Two reads answered out of order: the later request's answer is the one drawn.
     {
       const page = await mount({ held: ['list'] , load: false });

@@ -19,7 +19,7 @@ export function profileActions({ store, tool, profile, affected }) {
     if (next && next !== name) store.mutateSwitcher(() => store.source.rename(tool, name, next));
   };
   const remove = async () => {
-    if (await confirmDialog(`Delete ${shown()}?${profile.active ? ' This clears the live login.' : ''}`, { title: 'Delete profile', confirm: 'Delete', danger: true })) store.mutateSwitcher(() => store.source.remove(tool, name));
+    if (await confirmDialog(`Delete ${shown()}?${profile.active ? ' This clears the live login.' : ''}`, { title: 'Delete profile', confirm: 'Delete', danger: true })) store.removeProfile(tool, name);
   };
   return { use, installAnyway, rename, remove };
 }

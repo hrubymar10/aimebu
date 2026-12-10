@@ -17,6 +17,8 @@ export class UsagesStore {
     // Only the owner has the switcher and what it holds; an admin reads the limits alone (the server answers it a view without account names).
     this.owner = signal(false);
     this.usage = signal(null);
+    // The last refused profile removal, by `tool/name`: its reason shows on that profile's row until the next try.
+    this.removeFailed = signal({});
     this.switcher = signal(null);
     this.error = signal('');
     this.flow = signal(null);
@@ -53,6 +55,11 @@ export class UsagesStore {
       await action();
       if (this.alive) await this.load();
     } catch (failure) { if (this.alive) this.error.value = failure.message || failed; }
+  }
+  async removeProfile(tool, name) {
+    this.removeFailed.value = {};
+    try { await this.source.remove(tool, name); } catch (failure) { if (this.alive) this.removeFailed.value = { [`${tool}/${name}`]: failure.message }; return; }
+    if (this.alive) await this.load();
   }
   mutateSwitcher(action) { return this.mutate(action, 'Account switch failed'); }
   mutateUsage(action) { return this.mutate(action, 'Usage settings could not be saved'); }

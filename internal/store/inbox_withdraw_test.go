@@ -49,7 +49,7 @@ func TestAgentWithdrawsOnlyOwnOpenAsk(t *testing.T) {
 		t.Fatalf("resolved event reason=%q err=%v", eventReason, err)
 	}
 	messages, err := s.ListMessagesAfter(ctx, f.room.ID, 0)
-	if err != nil || len(messages) != 3 || messages[2].AuthorKind != "system" || !strings.Contains(messages[2].Body, "answered by peer in #123") {
+	if err != nil || len(messages) != 3 || messages[2].AuthorKind != "system" || messages[2].Body != "@worker withdrew a question" || strings.Contains(messages[2].Body, item.ID) {
 		t.Fatalf("notice=%+v err=%v", messages, err)
 	}
 	var storedNotice string
@@ -61,6 +61,12 @@ func TestAgentWithdrawsOnlyOwnOpenAsk(t *testing.T) {
 	}
 	if err := s.WithdrawAgentAsk(ctx, item.ID, f.agent.ID, "again"); err != ErrAlreadyWithdrawn {
 		t.Fatalf("again: %v", err)
+	}
+	if _, err := s.db.Exec(`UPDATE inbox_item SET resolved_by='system' WHERE id=?`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if messages, err := s.ListMessagesAfter(ctx, f.room.ID, 0); err != nil || len(messages) < 2 || messages[1].AnswerWithdrawAuthorName != "" {
+		t.Fatalf("system withdrawal attributed to ask author: messages=%+v err=%v", messages, err)
 	}
 }
 

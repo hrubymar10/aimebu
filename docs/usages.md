@@ -20,7 +20,10 @@ inline. The owner alone gets an **Open Usages** action, which opens the Usages s
 The five-second background scan also notices switcher profiles added, renamed
 or removed by a separate CLI process. It drops removed profile snapshots and
 pushes a transient update so an open Settings → Server → Accounts & usage view refetches its
-switcher list and usage cards.
+switcher list and usage cards. A profile whose deletion failed is still a
+profile, so it keeps its usage card; the card's row shows why the delete failed
+(see [switcher.md](switcher.md)), and a profile that was deleted is never
+fetched or listed again.
 They trigger the normal Inbox sound and hidden-tab browser notification.
 
 The server records one alert per threshold for each provider, account,

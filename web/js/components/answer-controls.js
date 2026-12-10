@@ -15,23 +15,26 @@ const ByLine = ({ person, at }) => html`<span class="answer-choice-by">by ${pers
 
 // What an answered question looks like (docs/design/answers.md, rule 3): its options stay, switched off, never removed. An option that was chosen carries a check mark and who
 // chose it and when, with a link to the answer message. A custom (typed or edited) answer marks no option and says "Answered by <person>: “text”" under the options instead.
-function AnsweredChoices({ item, answered, author, replyNo, at }) {
+// A closed question (withdrawn, replaced, expired) draws its options as resolved pills with no history line, so nothing looks answerable (the ask-card-states pin).
+function AnsweredChoices({ item, answered, author, replyNo, at, closed = false }) {
   // The body of an answer the page has not read yet is empty: the receipt then says who answered from what it already has (or just "Answered").
   const text = answerLabel(item, answered), person = author || 'someone';
   const label = text || (author ? `Answered by ${author}` : 'Answered');
   // One reply answers every question of a set, so a set of questions is always answered in full.
   const total = item.open_questions?.length || 0;
   const count = total ? html`<span class="answer-choice-count">(${total}/${total})</span>` : null;
-  const options = total ? [] : item.proposed_answers || item.options || [], pick = options.length ? chosenOption(options, answered) : '';
+  const options = item.proposed_answers || item.options || [], pick = options.length && !total ? chosenOption(options, answered) : '';
   const receipt = text ? `Answered by ${person}${total ? ` (${total}/${total})` : ''}: ${text}` : `${label}${total ? ` (${total}/${total})` : ''}`;
-  const link = replyNo && html`<a class="msg-ref answer-choice-reply answer-history-link" href=${`#${replyNo}`} data-no=${String(replyNo)} aria-label=${`Go to ${person}'s answer`} title="Go to answer"><span class="icon-mask icon-mask-external-link" aria-hidden="true"></span></a>`;
+  const link = !closed && replyNo && html`<a class="msg-ref answer-choice-reply answer-history-link" href=${`#${replyNo}`} data-no=${String(replyNo)} aria-label=${`Go to ${person}'s answer`} title="Go to answer"><span class="icon-mask icon-mask-external-link" aria-hidden="true"></span></a>`;
   const custom = text && !pick && options.length > 0;
-  return html`<div class="answer-choice-row" aria-label=${receipt}>
-    ${options.length ? options.map(option => html`<button type="button" class=${`answer-choice-pill${option === pick ? ' chosen' : ''}`} key=${option} disabled aria-label=${option === pick ? `${option}, chosen by ${person}` : `${option}, not chosen`}>${option === pick && html`<${Check} />`}${option}</button>`)
+  return html`<div class="answer-choice-row" aria-label=${closed ? undefined : receipt}>
+    ${closed ? options.map(option => html`<button type="button" class="answer-choice-pill" key=${option} disabled>${option}</button>`)
+      : text && pick ? options.map(option => html`<button type="button" class=${`answer-choice-pill${option === pick ? ' chosen' : ''}`} key=${option} disabled aria-label=${option === pick ? `${option}, chosen by ${person}` : `${option}, not chosen`}>${option === pick && html`<${Check} />`}${option}</button>`)
       : html`<button type="button" class="answer-choice-pill chosen" disabled aria-label=${receipt}><${Check} />${label}</button>`}
-    ${count}${text && !custom && html`<${ByLine} person=${person} at=${at} />`}${!text && options.length > 0 && html`<span class="answer-choice-by">${label}</span>`}${!custom && link}
+    ${!closed && count}${!closed && text && !custom && html`<${ByLine} person=${person} at=${at} />`}${!closed && !text && options.length > 0 && html`<span class="answer-choice-by">${label}</span>`}${!closed && !custom && link}
   </div>
-  ${custom ? html`<p class="answer-custom-line" data-custom-answer="true">Answered by ${person}: “${plainAnswer(answered).replace(/\s+/g, ' ')}”${at ? html` · <time dateTime=${at} data-time-tip=${absoluteTime(at)}>${relativeTime(at)}</time>` : ''} ${link}</p>` : null}`;
+  ${!closed && custom ? html`<p class="answer-custom-line" data-custom-answer="true">Answered by ${person}: “${plainAnswer(answered).replace(/\s+/g, ' ')}”${at ? html` · <time dateTime=${at} data-time-tip=${absoluteTime(at)}>${relativeTime(at)}</time>` : ''} ${link}</p>` : null}
+  ${!closed && !custom && html`<div class="answer-history"><span class="answer-history-status">${receipt}</span></div>`}`;
 }
 
 // The answers under a question: the proposed answers as buttons, Open Questions, and (in the inbox) a field for an answer of one's own; and what they look like once nothing is
@@ -41,6 +44,7 @@ function AnsweredChoices({ item, answered, author, replyNo, at }) {
 // off from outside, and the rest of the props (data attributes) go on the root.
 // `answered` (the answer's text, `''` for one the page has not read yet) draws the saved style's receipt. A question that can no longer be
 // answered (`disabled` without `answered`) keeps its controls switched off.
+// `closed` draws the unavailable options as resolved pills, with the status beside them (the ask-card-states pin).
 
 // A touch long press on a proposed answer edits it in the composer, the way Shift+click does on the desktop: the hold fires `compose`, the tap
 // that ends early (or moves — that is a scroll) still sends. The message's context menu keeps off these buttons on such a press (chat.js hands
@@ -50,8 +54,7 @@ function AnsweredChoices({ item, answered, author, replyNo, at }) {
 // takes the touch the long press owns (web/js/swipe-panels.js, the long press hook).
 const LONG_PRESS_MS = 500, LONG_PRESS_SLOP_PX = 10;
 
-export function AnswerControls({ item, submit = null, mention = '', compose = null, freeAnswer = false, disabled = false, answered = null, answerAuthor = '', answerReplyNo = null, answerAt = '', className = '', ...rest }) {
-  const [pending, setPending] = useState(false), [error, setError] = useState(''), [free, setFree] = useState(false), [, refresh] = useState(0);
+export function AnswerControls({ item, submit = null, mention = '', compose = null, freeAnswer = false, disabled = false, answered = null, answerAuthor = '', answerReplyNo = null, answerAt = '', closed = false, className = '', ...rest }) {  const [pending, setPending] = useState(false), [error, setError] = useState(''), [free, setFree] = useState(false), [, refresh] = useState(0);
   const field = useRef(null), form = useRef(null), press = useRef({ fired: false, active: null });
   useLayoutEffect(() => () => { if (press.current.active) clearTimeout(press.current.active.timer); }, []);
   // The newest item and submit of the controls on the page are what an open dialog uses when it sends, and the count is drawn again when the dialog changes an answer.
@@ -99,7 +102,7 @@ export function AnswerControls({ item, submit = null, mention = '', compose = nu
   const count = !item.open_questions?.length ? '' : done ? `${item.open_questions.length}/${item.open_questions.length}` : off && !submit ? `0/${item.open_questions.length}` : `${answeredCount(loadAnswers(item))}/${item.open_questions.length}`;
   const chosen = done ? chosenOption(values, answered) : '';
   if (done) return html`<div class=${`answer-controls answer-controls-resolved${className}`} ...${rest}>
-    <${AnsweredChoices} item=${item} answered=${answered} author=${answerAuthor || item.answer_author_name} replyNo=${answerReplyNo || item.answer_message_no} at=${answerAt || item.answer_at} />
+    <${AnsweredChoices} item=${item} answered=${answered} author=${answerAuthor || item.answer_author_name} replyNo=${answerReplyNo || item.answer_message_no} at=${answerAt || item.answer_at} closed=${closed} />
   </div>`;
   return html`<div class=${`answer-controls${className}`} ...${rest}>
     ${item.open_questions?.length ? html`<button type="button" class="btn open-questions-open" disabled=${off} onClick=${() => openQuestions(item, !!compose)}><span>Open Questions</span>${' '}<span class="open-questions-count">${count}</span></button>` : null}
@@ -126,10 +129,19 @@ export function chosenOption(values, body) {
   return (values || []).find(value => plain === String(value).replace(/\s+/g, ' ').trim()) || '';
 }
 
+const wrappedReason = reason => String(reason || '').match(/[\s\S]{1,40}/gu)?.map((part, index) => html`${index ? html`<wbr />` : null}${part}`);
+
 // A resolved question points to the person's reply. A closed one has a single quiet status; a superseded ask has no history line.
 export function AnswerHistory({ message, answered, className = '' }) {
   if (!answered && message.answer_state === 'superseded') return null;
-  if (!answered) return html`<div class=${`answer-history${className}`} data-answered="false"><span class="answer-history-status">${message.answer_state === 'withdrawn' ? 'Withdrawn' : 'No longer pending'}${message.answer_withdraw_reason ? `: ${message.answer_withdraw_reason}` : ''}</span></div>`;
+  if (!answered) {
+    const status = message.answer_state === 'expired' ? 'Expired' : message.answer_state === 'withdrawn'
+      ? message.answer_withdraw_author_name
+        ? html`Withdrawn by ${message.answer_withdraw_author_name}: ${wrappedReason(message.answer_withdraw_reason)}`
+        : message.answer_withdraw_reason ? html`Withdrawn: ${wrappedReason(message.answer_withdraw_reason)}` : 'Withdrawn'
+      : 'No longer pending';
+    return html`<div class=${`answer-history${className}`} data-answered="false"><span class="answer-history-status">${status}</span></div>`;
+  }
   const chosen = message.answer_body || '';
   const plain = chosen.replace(/^@[a-z0-9][a-z0-9_-]*(?:@[a-z0-9_.-]+)?\s+/i, '').replace(/\s+/g, ' ').trim();
   const choice = chosenOption(message.proposed_answers, chosen);

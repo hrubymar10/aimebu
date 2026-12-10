@@ -70,7 +70,7 @@ export const answerEligible = item => !!item && ['question', 'approval'].include
 
 export function answerArea(item, message, answered) {
   if (answerEligible(item)) return 'controls';
-  if (message?.ask && (message.answer_state === 'withdrawn' || message.ask.options?.length)) return 'history';
+  if (message?.ask && (['withdrawn', 'expired', 'resolved'].includes(message.answer_state) || message.ask.options?.length)) return 'history';
   if (message && (message.proposed_answers?.length || message.open_questions?.length)) return 'history';
   return answered ? 'done' : 'none';
 }

@@ -367,7 +367,7 @@ func (m *Manager) Remove(tool, name string, force bool) error {
 
 	lock, lockErr := m.acquireLock()
 	if lockErr != nil {
-		return fmt.Errorf("acquire switcher lock: %w", lockErr)
+		return fmt.Errorf("%w: acquire switcher lock: %v", ErrSwitcherLock, lockErr)
 	}
 	defer lock.unlock()
 

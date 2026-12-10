@@ -933,6 +933,9 @@ func messageView(m store.Message) map[string]any {
 				view["answer_at"] = m.AnswerAt
 			}
 			view["answer_author_name"] = m.AnswerAuthorName
+		} else if m.AnswerState == "withdrawn" && m.AnswerWithdrawReason != "" {
+			view["answer_withdraw_reason"] = m.AnswerWithdrawReason
+			view["answer_withdraw_author_name"] = m.AnswerWithdrawAuthorName
 		}
 	}
 	// An ask still waiting for the manager it was routed to: the room card says so instead of offering answer buttons a click

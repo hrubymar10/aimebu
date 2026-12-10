@@ -65,6 +65,27 @@ func TestAgentWithdrawAskRoute(t *testing.T) {
 	if status, body := call(key, "answered in room #123"); status != 204 {
 		t.Fatalf("author=%d %s", status, body)
 	}
+	messagesResp := f.request(http.MethodGet, "/api/rooms/"+f.room.ID+"/messages", nil, false)
+	defer messagesResp.Body.Close()
+	var messages []map[string]any
+	if err := json.NewDecoder(messagesResp.Body).Decode(&messages); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, message := range messages {
+		if message["body"] == "Choose" {
+			found = true
+			if message["answer_state"] != "withdrawn" || message["answer_withdraw_reason"] != "answered in room #123" || message["answer_withdraw_author_name"] != agent.Slug {
+				t.Fatalf("withdrawn message view=%v", message)
+			}
+		}
+		if body, ok := message["body"].(string); ok && strings.Contains(body, item.ID) {
+			t.Fatalf("room notice leaked Inbox ID: %q", body)
+		}
+	}
+	if !found {
+		t.Fatal("withdrawn question missing from room")
+	}
 	remaining := f.request(http.MethodGet, "/api/inbox", nil, false)
 	defer remaining.Body.Close()
 	var after []store.InboxEntry
