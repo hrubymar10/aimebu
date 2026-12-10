@@ -191,6 +191,10 @@ export class ChatStore {
       this.host.updateLatestLabel(); return;
     }
     this.catchingUp = false;
+    // The catch-up rendered every message after the window's end and onLatest marks the room read up to the newest one:
+    // arrivals that reached missedIDs while it ran (their render kept the count, see add) are read now too, so nothing
+    // stale is left to count on a window opened later.
+    this.missedIDs = new Set(); this.host.updateLatestLabel();
     this.host.onLatest?.(room);
   }
 
@@ -321,7 +325,10 @@ export class ChatStore {
         if (!this.repliedTo.has(message.reply_to)) this.repliedTo.set(message.reply_to, new Set());
         this.repliedTo.get(message.reply_to).add(message.author_id);
       }
-      if (this.missedIDs.delete(message.id)) this.host.updateLatestLabel();
+      // A message rendered while the room is not the latest view (a history window's forward page, or a concurrent
+      // refresh during a catch-up) is not read yet: holdRead (app.js) keeps the read at the window's end, so the message
+      // stays unseen and keeps its arrival count until the latest view marks it read.
+      if (!(this.contextMode || this.catchingUp) && this.missedIDs.delete(message.id)) this.host.updateLatestLabel();
       if (message.thread_root && !this.counted.has(message.id)) {
         this.counted.add(message.id);
         const count = (this.threadCounts.get(message.thread_root) || 0) + 1;
