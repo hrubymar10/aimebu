@@ -74,6 +74,9 @@ func TestDispatcherCanDispatch(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
 	ctx := t.Context()
+	// The dispatcher's refused spawn names an explicit fake/test choice: put it in the worker pool, so the refusal the subtest checks is the
+	// missing variant, not the model gate.
+	seedFakePool(t, f, "worker")
 	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "lead")
 
 	// Before the switch, the leader opens a task room and puts two workers to work: one it spawned, one someone else did.

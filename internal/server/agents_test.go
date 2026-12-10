@@ -26,6 +26,7 @@ import (
 
 func (f *fixture) spawnRequest(t *testing.T, key, role string) (int, store.AgentCard, map[string]any) {
 	t.Helper()
+	f.enableReviewers(role)
 	body, _ := json.Marshal(map[string]string{"role_key": role, "tool": "fake", "variant": "test", "model": "test"})
 	req, _ := http.NewRequest("POST", f.http.URL+"/api/rooms/"+f.room.ID+"/agents", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -45,6 +46,21 @@ func (f *fixture) spawnRequest(t *testing.T, key, role string) (int, store.Agent
 	var card store.AgentCard
 	_ = json.Unmarshal(data, &card)
 	return resp.StatusCode, card, raw
+}
+
+// enableReviewers turns the project's reviewer switch on when a test spawns the reviewer role: the new project default is off, and
+// these tests exercise the reviewer spawn path itself, not the switch.
+func (f *fixture) enableReviewers(role string) {
+	if role != "reviewer" || f.reviewerEnabled != nil {
+		return
+	}
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE settings_project SET reviewer_agents='on' WHERE project_id=?`, f.project.ID)
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.reviewerEnabled = &trueValue
 }
 
 func TestListedAdapter(t *testing.T) {
@@ -1078,7 +1094,7 @@ func TestHarnessModelsOwnerEditDrivesCatalogAndSpawnChecks(t *testing.T) {
 	otherCookie, otherCSRF := registerSecondUser(t, f, "second")
 	codex := f.harness(t, "codex", "native")
 	url := "/api/machines/" + f.machineID + "/launchers/" + codex.ID + "/models"
-	edit := map[string]any{"models": []store.HarnessModel{{Slug: "gpt-host", Label: "Host default", Note: "the machine's own default", Default: true}, {Slug: "gpt-other", Label: "Other"}}}
+	edit := map[string]any{"models": []store.HarnessModel{{Slug: "gpt-host", Label: "Host pick", Note: "the machine's own pick"}, {Slug: "gpt-other", Label: "Other"}}}
 	// The owner's list is on the harness listing.
 	read := func() []store.HarnessModel {
 		t.Helper()
@@ -1101,7 +1117,7 @@ func TestHarnessModelsOwnerEditDrivesCatalogAndSpawnChecks(t *testing.T) {
 		t.Fatal("harness missing from the listing")
 		return nil
 	}
-	if got := read(); len(got) != 3 || got[0].Slug != "gpt-6-sol" || !got[0].Default {
+	if got := read(); len(got) != 3 || got[0].Slug != "gpt-6-sol" || got[0].Default {
 		t.Fatalf("starting list: %+v", got)
 	}
 	resp := f.requestAs(t, otherCookie, otherCSRF, http.MethodPut, url, edit)
@@ -1115,8 +1131,8 @@ func TestHarnessModelsOwnerEditDrivesCatalogAndSpawnChecks(t *testing.T) {
 	}
 	resp.Body.Close()
 	for name, body := range map[string]any{
-		"bad id":     map[string]any{"models": []store.HarnessModel{{Slug: "bad id", Label: "x", Default: true}}},
-		"no default": map[string]any{"models": []store.HarnessModel{{Slug: "gpt-x", Label: "x"}}},
+		"bad id":  map[string]any{"models": []store.HarnessModel{{Slug: "bad id", Label: "x"}}},
+		"no slug": map[string]any{"models": []store.HarnessModel{{Slug: "", Label: "x"}}},
 	} {
 		resp = f.request(http.MethodPut, url, body, true)
 		if resp.StatusCode != 400 {
@@ -1137,7 +1153,7 @@ func TestHarnessModelsOwnerEditDrivesCatalogAndSpawnChecks(t *testing.T) {
 		t.Fatalf("owner edit: %d", resp.StatusCode)
 	}
 	resp.Body.Close()
-	if got := read(); len(got) != 2 || got[0].Note != "the machine's own default" || !got[0].Default {
+	if got := read(); len(got) != 2 || got[0].Note != "the machine's own pick" || got[0].Default {
 		t.Fatalf("saved list: %+v", got)
 	}
 	// The spawn check follows this harness's own list; the pairing of tool and provider is fixed in code.
@@ -1151,8 +1167,9 @@ func TestHarnessModelsOwnerEditDrivesCatalogAndSpawnChecks(t *testing.T) {
 	if !listed("gpt-host") || listed("gpt-6-sol") {
 		t.Fatal("the spawn check must follow the edited list")
 	}
-	if model, ok, _ := f.srv.checkSpawnModel(context.Background(), f.machineID, "codex", "native", "", ""); !ok || model != "gpt-host" {
-		t.Fatalf("an empty model means the harness default: %q %v", model, ok)
+	// A spawn that names the harness but no model is refused: with no default flag there is no pick to resolve.
+	if _, ok, err := f.srv.checkSpawnModel(context.Background(), f.machineID, "codex", "native", "", ""); err == nil || ok {
+		t.Fatalf("an empty model is refused, not resolved to a default: ok=%v err=%v", ok, err)
 	}
 	if ok, _ := f.srv.listedAdapter(context.Background(), spawnRequest{Tool: "codex", Provider: "anthropic"}); ok {
 		t.Fatal("a provider that does not belong to the tool is not listed")
@@ -1433,6 +1450,9 @@ func TestSpawnRefusalsNameTheLimitTheyHit(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, key := f.createToolAgent(t, "role_leader_default")
+		// The spawn names an explicit fake/test choice: put it in the worker pool, so the model gate has nothing to refuse and the
+		// subtest stays about the rate.
+		seedFakePool(t, f, "worker")
 		body := map[string]string{"room_id": f.room.ID, "role_key": "worker", "tool": "fake", "variant": "test", "model": "test"}
 		first := f.toolPost(t, "/api/agent/agents", key, "lead-rate-first", body)
 		firstRaw, _ := io.ReadAll(first.Body)
@@ -1441,7 +1461,8 @@ func TestSpawnRefusalsNameTheLimitTheyHit(t *testing.T) {
 			t.Fatalf("lead route first spawn %d %s", first.StatusCode, firstRaw)
 		}
 		// A different role for the second spawn: an idle agent with the same role in the room answers 409 idle_agent_exists before the
-		// limits are consulted, and this refusal is about the rate.
+		// limits are consulted, and this refusal is about the rate. The reviewer role needs the project's reviewer switch on.
+		f.enableReviewers("reviewer")
 		body["role_key"] = "reviewer"
 		second := f.toolPost(t, "/api/agent/agents", key, "lead-rate-second", body)
 		defer second.Body.Close()

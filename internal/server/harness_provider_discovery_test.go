@@ -97,7 +97,7 @@ func TestSyncNamesModelsHiddenByProviderFilters(t *testing.T) {
 		t.Fatalf("sync notice: %v", got)
 	}
 	models, err := f.db.HarnessModels(t.Context(), harness.ID)
-	if err != nil || len(models) != 1 || models[0].Slug != "manual/keep" || !models[0].Default {
+	if err != nil || len(models) != 1 || models[0].Slug != "manual/keep" || models[0].Default {
 		t.Fatalf("saved: %+v %v", models, err)
 	}
 }

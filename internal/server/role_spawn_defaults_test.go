@@ -683,6 +683,13 @@ func TestSpawnExplicitDefaultWithOmittedModel(t *testing.T) {
 func TestLeadSpawnMatchesDefaultByVariantWithoutLauncherID(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
+	// The spawn targets the reviewer role: reviewers are kept enabled here (the new project default is off).
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE settings_project SET reviewer_agents='on' WHERE project_id=?`, f.project.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	codex := f.harness(t, "codex", "native")
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
 		if _, err := tx.Exec(`UPDATE machine_launcher SET enabled=1 WHERE id=?`, codex.ID); err != nil {
@@ -927,6 +934,13 @@ func TestSpawnDefaultUnavailableWarnsAndAcceptsManualChoice(t *testing.T) {
 func TestLeadSpawnDeviationRequiresReason(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
+	// The deviation targets the reviewer role: reviewers are kept enabled here (the new project default is off).
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE settings_project SET reviewer_agents='on' WHERE project_id=?`, f.project.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	codex := f.harness(t, "codex", "native")
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
 		if _, err := tx.Exec(`UPDATE machine_launcher SET enabled=1 WHERE id=?`, codex.ID); err != nil {

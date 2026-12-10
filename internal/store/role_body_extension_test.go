@@ -132,6 +132,10 @@ func TestDeliveredRoleBodyComposition(t *testing.T) {
 	t.Parallel()
 	s, project := extensionFixture(t)
 	ctx := context.Background()
+	// The expected delivered body carries the reviewer staffing clause: reviewers are kept enabled here.
+	if _, err := s.db.Exec(`UPDATE settings_project SET reviewer_agents='on' WHERE project_id=?`, project.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	roleID := "role_worker"
 	base := func() string {

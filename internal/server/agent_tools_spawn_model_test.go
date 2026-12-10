@@ -31,6 +31,7 @@ func toolSpawnCard(t *testing.T, response *http.Response) (store.AgentCard, stri
 func TestToolSpawnKeyedRetryReplaysAfterTheModelLeavesTheList(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
+	f.enableReviewers("reviewer")
 	codex := f.harness(t, "codex", "native")
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
 		if _, err := tx.Exec(`UPDATE machine_launcher SET enabled=1 WHERE id=?`, codex.ID); err != nil {
@@ -131,6 +132,7 @@ func TestToolSpawnResolvesTheModelOnTheRoleDefaultMachine(t *testing.T) {
 // codexReviewerLead sets up a lead whose reviewer role has codex/native gpt-6-sol as its only pool entry, and returns the lead's key.
 func codexReviewerLead(t *testing.T, f *fixture) (store.Launcher, string) {
 	t.Helper()
+	f.enableReviewers("reviewer")
 	codex := f.harness(t, "codex", "native")
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
 		if _, err := tx.Exec(`UPDATE machine_launcher SET enabled=1 WHERE id=?`, codex.ID); err != nil {

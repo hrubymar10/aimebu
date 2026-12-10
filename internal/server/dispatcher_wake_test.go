@@ -56,7 +56,7 @@ func startWakeScene(t *testing.T, removeWake bool) *wakeScene {
 	f.seed()
 	ctx := context.Background()
 	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_wake','worker','Worker','worker','worker')`); err != nil {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,spawn_defaults_json) VALUES ('role_wake','worker','Worker','worker','worker',COALESCE((SELECT spawn_defaults_json FROM role WHERE role_key='worker'),'[]'))`); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_wake',?,?,?)`, f.project.ID, f.machineID, "/tmp/wake")

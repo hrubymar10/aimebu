@@ -459,6 +459,7 @@ func TestSpawnWorksOnACopyOfASessionByDefault(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
+	f.enableReviewers("reviewer")
 	active := candidate(sessionA, f.project.Folder, "Fix the login bug")
 	active.Active = true
 	f.connectSupervisor(t, true, active)

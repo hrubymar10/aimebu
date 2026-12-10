@@ -10,7 +10,8 @@ import (
 func TestReviewerAgentsInheritanceAndSpawn(t *testing.T) {
 	s, project, room, worker, leader := wakeFixture(t)
 	ctx := context.Background()
-	if _, err := s.db.Exec(`INSERT OR IGNORE INTO settings_project(project_id) VALUES (?)`, project.ID); err != nil {
+	// The test exercises inherit: CreateProject now seeds 'off' for a new project, so the row is reset to 'inherit' here.
+	if _, err := s.db.Exec(`UPDATE settings_project SET reviewer_agents='inherit' WHERE project_id=?`, project.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_reviewer_setting','reviewer-setting','hash','{}','now')`); err != nil {

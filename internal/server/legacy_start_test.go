@@ -30,6 +30,8 @@ func newLegacyFixture(t *testing.T) legacyFixture {
 	t.Helper()
 	f := newFixture(t)
 	f.seed()
+	// The legacy start exercises the reviewer role (a v1 reviewer keeps its role); the new project default is off.
+	f.enableReviewers("reviewer")
 	machine := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{},
 		capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}, {Tool: "claude", Environment: adapter.Environment{Variant: "native"}}, {Tool: "codex", Environment: adapter.Environment{Variant: "native"}}}}
 	f.srv.machineMu.Lock()

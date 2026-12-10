@@ -535,6 +535,7 @@ func TestStopAllOnAMachineCountsWhatItStoppedAndWhatItLeft(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
+	f.enableReviewers("reviewer")
 	machine := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 64), done: make(chan struct{}), bound: map[string]int{},
 		capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}}}
 	f.srv.machineMu.Lock()

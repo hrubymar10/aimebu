@@ -586,6 +586,7 @@ func TestSpawnWithoutVariantNamesTheMissingField(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
+	f.enableReviewers("reviewer")
 	_, key := f.createToolAgent(t, "role_leader_default")
 	resp := f.toolPost(t, "/api/agent/agents", key, "no-variant", map[string]string{
 		"room_id": f.room.ID, "role_key": "reviewer", "tool": "fake", "model": "test",
@@ -620,6 +621,7 @@ func TestAgentInventoryHistoryAndRoleAssignment(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
+	f.enableReviewers("reviewer")
 	lead, leadKey := f.createToolAgentNamed(t, "role_leader_default", "leadtools")
 	worker, workerKey := f.createToolAgentNamed(t, "role_worker_default", "workertools")
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
@@ -770,6 +772,7 @@ func TestAgentRoleSafetyBranches(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
+	f.enableReviewers("reviewer")
 	lead, _ := f.createToolAgentNamed(t, "role_leader_default", "rolelead")
 	worker, _ := f.createToolAgentNamed(t, "role_worker_default", "roleworker")
 	other, _ := f.createToolAgentNamed(t, "role_reviewer_default", "roleother")

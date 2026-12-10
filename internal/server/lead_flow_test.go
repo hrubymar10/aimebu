@@ -24,6 +24,9 @@ func TestFakeLeadCoordinatesTaskFromHomeToArchive(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
+	// The lead's scripted turns spawn workers with an explicit fake/test choice: put it in the worker pool, so the model gate has nothing
+	// to refuse and the test stays about the flow.
+	seedFakePool(t, f, "worker")
 	ctx := t.Context()
 	lead, key := f.createToolAgent(t, "role_leader_default")
 	allRooms, err := f.db.RoomsForProject(ctx, f.project.ID)

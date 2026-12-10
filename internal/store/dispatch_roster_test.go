@@ -212,6 +212,10 @@ func TestDispatchContextListsRestrictedMembershipAndRoutingInstructions(t *testi
 	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, closed.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The test asserts the reviewer staffing clause in the leader's delivery: reviewers are kept enabled here.
+	if _, err := s.db.Exec(`UPDATE settings_project SET reviewer_agents='on' WHERE project_id=?`, project.ID); err != nil {
+		t.Fatal(err)
+	}
 	for _, statement := range []string{
 		`UPDATE agent SET role_id='role_leader_default' WHERE id='` + leader.ID + `'`,
 		`UPDATE project SET team_flow_key='leader-dispatcher' WHERE id='` + project.ID + `'`,
@@ -252,6 +256,10 @@ func TestDispatchContextListsRestrictedMembershipAndRoutingInstructions(t *testi
 func TestDispatcherFlowRoleGuidance(t *testing.T) {
 	s, project, room, worker, dispatcher := wakeFixture(t)
 	ctx := context.Background()
+	// The dispatcher guidance carries the reviewer clause: reviewers are kept enabled here.
+	if _, err := s.db.Exec(`UPDATE settings_project SET reviewer_agents='on' WHERE project_id=?`, project.ID); err != nil {
+		t.Fatal(err)
+	}
 	for _, statement := range []string{
 		`UPDATE project SET team_flow_key='leader-dispatcher' WHERE id='` + project.ID + `'`,
 		`UPDATE agent SET role_id='role_dispatcher_default' WHERE id='` + dispatcher.ID + `'`,

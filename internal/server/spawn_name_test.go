@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"testing"
 
@@ -24,9 +25,17 @@ func namedSpawnFixture(t *testing.T) *fixture {
 	return f
 }
 
-// spawnNamed asks for a reviewer (the role that does not need the writer slot) with the given extra fields.
+// spawnNamed asks for a reviewer (the role that does not need the writer slot) with the given extra fields. Reviewers are kept enabled
+// here (the new project default is off): the tests below exercise names, not the reviewer switch. The switch is set for the current room's
+// project on every call: a test may move f.room to a second project mid-test.
 func (f *fixture) spawnNamed(t *testing.T, key string, extra map[string]any) (int, map[string]any) {
 	t.Helper()
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE settings_project SET reviewer_agents='on' WHERE project_id=?`, f.room.ProjectID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	body := map[string]any{"role_key": "reviewer", "tool": "fake", "variant": "test", "model": "test"}
 	for k, v := range extra {
 		body[k] = v

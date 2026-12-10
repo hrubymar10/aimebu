@@ -34,7 +34,12 @@ type fixture struct {
 	room       store.Room
 	machineID  string
 	machineKey string
+	// reviewerEnabled remembers that the fixture's project was switched to reviewers on (a helper does it once).
+	reviewerEnabled *bool
 }
+
+// trueValue backs reviewerEnabled's one-time marker.
+var trueValue = true
 
 func TestNewUsesProductionPasswordPolicy(t *testing.T) {
 	t.Parallel()

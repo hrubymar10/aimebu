@@ -30,7 +30,7 @@ func (f *fixture) execution(t *testing.T) (store.Agent, store.Turn, store.Note, 
 	f.seed()
 	ctx := context.Background()
 	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_t6','worker','Worker','','worker')`); err != nil {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,spawn_defaults_json) VALUES ('role_t6','worker','Worker','','worker',COALESCE((SELECT spawn_defaults_json FROM role WHERE role_key='worker'),'[]'))`); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_t6',?,?,?)`, f.project.ID, f.machineID, f.project.Folder)
@@ -1708,7 +1708,7 @@ func TestForkedTurnWaitsForASupervisorThatCanFork(t *testing.T) {
 	ctx := context.Background()
 	const original = "11111111-1111-4111-8111-111111111111"
 	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_fork','worker','Worker','worker','worker')`); err != nil {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,spawn_defaults_json) VALUES ('role_fork','worker','Worker','worker','worker',COALESCE((SELECT spawn_defaults_json FROM role WHERE role_key='worker'),'[]'))`); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_fork',?,?,?)`, f.project.ID, f.machineID, "/tmp/fork")
@@ -1829,7 +1829,7 @@ func TestLaunchSpellingTurnWaitsForASupervisorThatKnowsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_link','worker','Worker','worker','worker')`); err != nil {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,spawn_defaults_json) VALUES ('role_link','worker','Worker','worker','worker',COALESCE((SELECT spawn_defaults_json FROM role WHERE role_key='worker'),'[]'))`); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_link',?,?,?)`, f.project.ID, f.machineID, checkout)

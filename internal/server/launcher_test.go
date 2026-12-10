@@ -693,7 +693,7 @@ func TestHarnessProvidersEditAndRemoval(t *testing.T) {
 	}
 	// With remove_models the provider goes together with its models, and the answer carries the models that are left.
 	status, out = call(http.MethodPut, map[string]any{"providers": []store.HarnessProvider{lab}, "remove_models": true})
-	if status != 200 || len(out.Providers) != 1 || len(out.Models) != 1 || out.Models[0].Slug != "lab-llm/x" || !out.Models[0].Default {
+	if status != 200 || len(out.Providers) != 1 || len(out.Models) != 1 || out.Models[0].Slug != "lab-llm/x" || out.Models[0].Default {
 		t.Fatalf("remove with models: %d %+v", status, out)
 	}
 }
@@ -715,7 +715,7 @@ func TestCustomProviderTurnWaitsForASupervisorThatKnowsProviders(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_prov','worker','Worker','worker','worker')`); err != nil {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,spawn_defaults_json) VALUES ('role_prov','worker','Worker','worker','worker',COALESCE((SELECT spawn_defaults_json FROM role WHERE role_key='worker'),'[]'))`); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_prov',?,?,?)`, f.project.ID, f.machineID, t.TempDir())

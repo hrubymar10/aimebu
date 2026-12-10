@@ -97,7 +97,7 @@ func TestTeamFlowMigrationHTTPPreviewApplyCancel(t *testing.T) {
 	if err := json.NewDecoder(plan.Body).Decode(&planned); err != nil {
 		t.Fatal(err)
 	}
-	if planned.Settings.ReviewerAgents != "off" || !planned.Settings.ReviewerAgentsGlobalEnabled {
+	if planned.Settings.ReviewerAgents != "off" || planned.Settings.ReviewerAgentsGlobalEnabled {
 		t.Fatalf("reviewer preview settings: %+v", planned.Settings)
 	}
 	plan.Body.Close()

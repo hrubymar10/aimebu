@@ -16,14 +16,14 @@ import (
 
 // seedFakePool configures a role's default pool with the fake harness of the
 // fixture machine, so the model-approval gate has a pool to judge against: the
-// fake/test/test choice is in it, model-b is not.
+// fake/test/test choice is in it, model-b is not. Safe to call for several roles.
 func seedFakePool(t *testing.T, f *fixture, role string) {
 	t.Helper()
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO machine_launcher(id,machine_id,tool,name,command,enabled) VALUES ('lnch_fake',?,'fake','test','fake',1),('lnch_other',?,'fake','alternate','fake',1)`, f.machineID, f.machineID); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO machine_launcher(id,machine_id,tool,name,command,enabled) VALUES ('lnch_fake',?,'fake','test','fake',1),('lnch_other',?,'fake','alternate','fake',1)`, f.machineID, f.machineID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO harness_model(launcher_id,slug,label,is_default,position) VALUES ('lnch_fake','test','Test',1,0),('lnch_fake','model-b','Model Bee',0,1)`)
+		_, err := tx.Exec(`INSERT OR IGNORE INTO harness_model(launcher_id,slug,label,is_default,position) VALUES ('lnch_fake','test','Test',1,0),('lnch_fake','model-b','Model Bee',0,1)`)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -526,6 +526,8 @@ func TestLeadSpawnsResearcherInDispatcherFlow(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
+	// The flow-rule refusal of the lead's worker spawn must not be preempted by the model gate: put the fake/test choice in the worker pool.
+	seedFakePool(t, f, "worker")
 	// The lead joins the seeded task room before the flow is applied: the
 	// flow's join rules keep a leader out of a plain task room, so an agent
 	// created afterwards could not be added to one.

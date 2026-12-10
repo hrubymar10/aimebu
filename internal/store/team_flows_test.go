@@ -640,6 +640,10 @@ func TestDispatcherFlowResearcherSpawn(t *testing.T) {
 	if err := spawn(leader.ID, generalID, "researcher", "lead_research_general"); err != nil {
 		t.Fatalf("leader spawn researcher in general: %v", err)
 	}
+	// The flow rule for reviewers, not the reviewer switch, refuses this spawn: the reviewers are kept enabled here.
+	if _, err := f.s.db.Exec(`UPDATE settings_project SET reviewer_agents='on' WHERE project_id=?`, f.project.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := spawn(leader.ID, f.other.ID, "reviewer", "lead_reviewer"); !errors.Is(err, ErrTeamFlowRule) {
 		t.Fatalf("leader spawned reviewer in B: %v", err)
 	}

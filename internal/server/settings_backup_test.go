@@ -126,6 +126,11 @@ func TestSettingsBackupAndLegacyRoleUpdatePreserveSpawnDefaults(t *testing.T) {
 func TestSettingsBackupRestoresRoleWithoutForeignDefaults(t *testing.T) {
 	source := newFixture(t)
 	source.seed()
+	// The first project's creation auto-decided the startup pools (launcher-bound entries): this backup is about the planner role, and
+	// launcher-bound leader/worker entries would be flagged invalid in any other instance's preview beside it.
+	if _, err := source.exec(`UPDATE role SET spawn_defaults_json='[]' WHERE role_key IN ('leader','worker') AND deleted_at IS NULL`); err != nil {
+		t.Fatal(err)
+	}
 	launcher := source.harness(t, "codex", "native")
 	resp := source.request("POST", "/api/roles", store.RoleDefinition{
 		Key: "planner", Label: "Planner", Body: "Plan", Cardinality: "multi",
@@ -253,6 +258,10 @@ func TestSettingsBackupRoundTripIntoFreshInstance(t *testing.T) {
 	source := newFixture(t)
 	source.seed()
 	seedBackupSettings(t, source)
+	// The startup pools the first project's creation auto-decided are launcher-bound; a backup is about settings, so they go out empty.
+	if _, err := source.exec(`UPDATE role SET spawn_defaults_json='[]' WHERE role_key IN ('leader','worker') AND deleted_at IS NULL`); err != nil {
+		t.Fatal(err)
+	}
 	backup := exportBackup(t, source)
 
 	target := newFixture(t)

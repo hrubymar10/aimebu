@@ -76,7 +76,7 @@ func TestSpawnIntoHomeRoomFollowsLeadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`INSERT OR IGNORE INTO settings_project(project_id) VALUES (?)`, project.ID); err != nil {
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO settings_project(project_id,reviewer_agents) VALUES (?,'inherit')`, project.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_lead_only','owner','hash','{}','now')`); err != nil {

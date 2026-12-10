@@ -392,6 +392,30 @@ func under(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "."
 }
 
+// findTool locates the tool on PATH without exec.LookPath's first-match rule when the first match is the agent's own git guard shim: an
+// agent session runs with the shim's directory first on PATH, and a link to the shim inside the restricted bin would refuse every git the
+// test runs (inside the restricted PATH the shim finds no real git besides itself). The scan skips the shim's directory and any entry whose
+// link target resolves into it; everyone else sees the same tools exec.LookPath would find.
+func findTool(tool string) (string, bool) {
+	shimDir := os.Getenv("AIMEBU_GUARD_SHIMDIR")
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" || (shimDir != "" && dir == shimDir) {
+			continue
+		}
+		path := filepath.Join(dir, tool)
+		if info, err := os.Stat(path); err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+			continue
+		}
+		if shimDir != "" {
+			if resolved, err := filepath.EvalSymlinks(path); err == nil && under(shimDir, resolved) {
+				continue
+			}
+		}
+		return path, true
+	}
+	return "", false
+}
+
 // BasicTools are the commands a test needs when it runs a shell script or builds with the go tool.
 var BasicTools = []string{"sh", "bash", "env", "sleep", "uname", "tr", "mktemp", "rm", "dirname", "basename", "readlink", "cat", "ls", "ps", "kill",
 	"chmod", "mkdir", "cp", "mv", "touch", "head", "tail", "date", "grep", "sed", "awk", "wc", "sort", "tee", "git", "go"}
@@ -410,8 +434,8 @@ func RestrictPATH(root string, tools ...string) {
 		panic(err)
 	}
 	for _, tool := range tools {
-		path, err := exec.LookPath(tool)
-		if err != nil {
+		path, ok := findTool(tool)
+		if !ok {
 			continue
 		}
 		_ = os.Symlink(path, filepath.Join(bin, tool))

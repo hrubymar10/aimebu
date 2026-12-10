@@ -333,7 +333,7 @@ func TestEffortWriteRefusesBeforeReadingTheBody(t *testing.T) {
 		return resp.StatusCode
 	}
 	// A real agent in f's project: the stranger is not a member of it.
-	if _, err := f.exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_eff','worker','Worker','','worker')`); err != nil {
+	if _, err := f.exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,spawn_defaults_json) VALUES ('role_eff','worker','Worker','','worker',COALESCE((SELECT spawn_defaults_json FROM role WHERE role_key='worker'),'[]'))`); err != nil {
 		t.Fatal(err)
 	}
 	if code := bad("agt_effort_absent"); code != 403 {
