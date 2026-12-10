@@ -304,3 +304,48 @@ func readAll(t *testing.T, resp *http.Response) string {
 	}
 	return string(body)
 }
+
+func TestSettingsConfigGetShowsAnIgnoredFileValue(t *testing.T) {
+	// The GET reloads the process-wide config state from this test's file; reload it from the restored config dir once the test is over, so a later
+	// test does not read this file's DSN (registered first, it runs after the environment is restored).
+	t.Cleanup(func() { _ = appconfig.Load() })
+	writeConfigFile(t, "[server]\nbind = \"0.0.0.0\"\nport = 9998\n[telemetry]\nsentry_dsn = \"https://filesecret@example.ingest.sentry.io/1\"\n")
+	t.Setenv("AIMEBU_BIND", "127.0.0.1")
+	t.Setenv("AIMEBU_SENTRY_DSN", "https://envsecret@example.ingest.sentry.io/2")
+	f := newFixture(t)
+	resp := f.request(http.MethodGet, "/api/settings/config", nil, false)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET: %d", resp.StatusCode)
+	}
+	defer resp.Body.Close()
+	var view struct {
+		Tables []struct {
+			Settings []struct {
+				Key       string  `json:"key"`
+				Source    string  `json:"source"`
+				FileValue *string `json:"file_value"`
+			} `json:"settings"`
+		} `json:"tables"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&view); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]*string{}
+	for _, table := range view.Tables {
+		for _, setting := range table.Settings {
+			got[setting.Key] = setting.FileValue
+			if setting.FileValue != nil && strings.Contains(*setting.FileValue, "filesecret") {
+				t.Fatalf("%s: the file secret is not masked: %q", setting.Key, *setting.FileValue)
+			}
+		}
+	}
+	if got["server.bind"] == nil || *got["server.bind"] != "0.0.0.0" {
+		t.Fatalf("server.bind (env over file) file_value: %v", got["server.bind"])
+	}
+	if got["telemetry.sentry_dsn"] == nil {
+		t.Fatal("telemetry.sentry_dsn: the ignored file value is missing")
+	}
+	if got["server.port"] != nil {
+		t.Fatalf("server.port is from the file, not overridden: file_value %q", *got["server.port"])
+	}
+}

@@ -19,16 +19,20 @@ import (
 // and regenerated in aimebu's commented format.
 
 type configSettingView struct {
-	Key       string `json:"key"`
-	Env       string `json:"env"`
-	Kind      string `json:"kind"`
-	Value     string `json:"value"`
-	Source    string `json:"source"`
-	Default   string `json:"default,omitempty"`
-	Secret    bool   `json:"secret"`
-	Sensitive bool   `json:"sensitive"`
-	Restart   bool   `json:"restart"`
-	Doc       string `json:"doc"`
+	Key     string `json:"key"`
+	Env     string `json:"env"`
+	Kind    string `json:"kind"`
+	Value   string `json:"value"`
+	Source  string `json:"source"`
+	Default string `json:"default,omitempty"`
+	// FileValue is the file's own value when the environment overrides the
+	// key and the file also sets it (the file value is ignored); masked
+	// for a secret.
+	FileValue *string `json:"file_value,omitempty"`
+	Secret    bool    `json:"secret"`
+	Sensitive bool    `json:"sensitive"`
+	Restart   bool    `json:"restart"`
+	Doc       string  `json:"doc"`
 }
 
 type configTableView struct {
@@ -70,11 +74,20 @@ func (s *Server) settingsConfigGet(w http.ResponseWriter, r *http.Request) {
 			if setting.Secret {
 				value = appconfig.MaskValue(value)
 			}
-			row.Settings = append(row.Settings, configSettingView{
+			item := configSettingView{
 				Key: setting.Table + "." + setting.Key, Env: setting.Env, Kind: setting.Kind.String(),
 				Value: value, Source: source.String(), Default: setting.Default,
 				Secret: setting.Secret, Sensitive: setting.Sensitive, Restart: setting.Restart, Doc: setting.Doc,
-			})
+			}
+			if source == appconfig.SourceEnv {
+				if fileValue, set := appconfig.FileValue(setting.Env); set {
+					if setting.Secret {
+						fileValue = appconfig.MaskValue(fileValue)
+					}
+					item.FileValue = &fileValue
+				}
+			}
+			row.Settings = append(row.Settings, item)
 		}
 		view.Tables = append(view.Tables, row)
 	}

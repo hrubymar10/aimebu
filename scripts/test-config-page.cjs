@@ -27,7 +27,7 @@ async function main() {
     assert.ok(tables.includes('Server') && tables.includes('TLS') && tables.includes('Telemetry') && tables.includes('Client'), `the tables are grouped: ${tables.join(', ')}`);
     // AIMEBU_PORT is the scratch server's own picked port, so that row is locked and says so.
     const portText = await page.$eval('#config-server-port-desc', node => node.textContent);
-    assert.ok(portText.includes('Overridden by env `AIMEBU_PORT` = ') && portText.includes('a change here has no effect'), `the locked row says so: ${portText}`);
+    assert.ok(portText.includes('The environment decides this value') && portText.includes('a change here has no effect'), `the locked row says so: ${portText}`);
     // The nav entry and the page header draw a glyph (scroll-text had no path), and Network & HTTPS has its own, not the shield's.
     const glyphs = await page.evaluate(() => Object.fromEntries(['config', 'network', 'account', 'isolation'].map(id => [id, document.querySelector(`#settings-${id}-tab svg.settings-icon`)?.innerHTML || ''])));
     assert.ok(glyphs.config.includes('<path'), 'the Config file nav entry has an icon');

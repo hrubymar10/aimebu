@@ -447,8 +447,12 @@ named; a missing file is fine. A secret in the file (`tls.key`,
 server refuses to start otherwise and says so.
 
 Settings → Config file in the web UI shows the same rows (grouped like the
-tables, each with its effective value and source; a row the environment decides
-is read-only and says so). Saving validates with the same resolver and rewrites
+tables, each with its effective value and a source badge — `env` naming the
+variable, `file` or `default`; a row the environment decides is read-only and
+notes a file value it ignores; a line at the top counts the rows by source and
+filters on a click). Changes collect in a save bar at the bottom of the pane
+(Save, Discard, and the password field only when a security-sensitive key
+changed). Saving validates with the same resolver and rewrites
 the file atomically, mode 0600, in aimebu's commented format — hand-written
 comments are lost, the generated header says so too. Saving a security-sensitive
 key (bind, allow, allowed_hosts, trusted_proxies, allow_native,

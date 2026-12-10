@@ -28,13 +28,10 @@ export function ConfigPage({ onDirty = () => {} }) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({ status: '', error: '' });
   const [restart, setRestart] = useState([]);
+  const [filter, setFilter] = useState('');
   const report = (status = '', error = '') => setMessage({ status, error });
-  const applyView = next => {
-    setView(next);
-    const initial = {};
-    for (const table of next.tables) for (const setting of table.settings) initial[setting.key] = baseOf(setting);
-    setEdits(initial);
-  };
+  const initialOf = next => Object.fromEntries(next.tables.flatMap(table => table.settings.map(setting => [setting.key, baseOf(setting)])));
+  const applyView = next => { setView(next); setEdits(initialOf(next)); };
   // Read when Settings first opens, not when the page loads: this page is mounted before sign-in, and a signed-out request would be a 401.
   useLayoutEffect(() => {
     const dialog = document.querySelector('#settings-dialog');
@@ -55,6 +52,9 @@ export function ConfigPage({ onDirty = () => {} }) {
   const dirty = changedKeys.length > 0;
   useDirty(onDirty, 'config', dirty);
   const editOf = (key, value) => setEdits({ ...edits, [key]: value });
+  const discard = () => { setEdits(initialOf(view)); setPassword(''); report(); };
+  const counts = { env: 0, file: 0, default: 0 };
+  if (view) for (const table of view.tables) for (const setting of table.settings) counts[setting.source]++;
   const save = async () => {
     if (!changedKeys.length) return;
     if (changedSensitive && !password) { report('', 'Enter your password to save a security-sensitive setting.'); return; }
@@ -78,37 +78,38 @@ export function ConfigPage({ onDirty = () => {} }) {
     const edit = edits[setting.key] ?? '';
     const locked = setting.source === 'env';
     const readOnly = locked || !canEdit;
-    const desc = locked
-      ? `Overridden by env \`${setting.env}\` = ${setting.value}; a change here has no effect. ${sentence(setting.doc)}`
-      : `${sentence(setting.doc)} Source: ${setting.source}${setting.restart ? '. A change needs a restart' : ''}.`;
+    const badge = html`<span class=${`config-badge config-badge-${setting.source}`}>${locked ? setting.env : setting.source}</span>`;
+    const desc = html`${sentence(setting.doc)}${setting.restart ? ' A change needs a restart.' : ''}${locked ? ' The environment decides this value; a change here has no effect.' : ''}${setting.file_value != null && html`<span class="config-note">file value ${setting.file_value || '(empty)'} is ignored while the env override is set</span>`}`;
     const control = setting.kind === 'bool'
       ? html`<input type="checkbox" checked=${boolOf(edit)} disabled=${readOnly} class=${locked ? 'config-locked' : undefined} onChange=${event => editOf(setting.key, event.currentTarget.checked ? 'true' : 'false')} />`
-      : html`<input class=${`settings-text-input${locked ? ' config-locked' : ''}`} type=${setting.secret ? 'password' : 'text'} autocomplete="off" spellcheck="false" value=${setting.secret ? (edit || '') : edit} placeholder=${setting.default || undefined} disabled=${readOnly} title=${locked ? setting.value : undefined}
+      : html`<input class=${`settings-text-input${locked ? ' config-locked' : ''}`} type=${setting.secret ? 'password' : 'text'} autocomplete="off" spellcheck="false" value=${edit} placeholder=${setting.default || undefined} disabled=${readOnly} title=${locked ? setting.value : undefined}
           onInput=${event => editOf(setting.key, event.currentTarget.value)} onKeyDown=${event => { if (event.key === 'Enter') { event.preventDefault(); save(); } }} />`;
-    return html`<${SettingsRow} key=${setting.key} id=${`config-${setting.key.replace('.', '-')}`} label=${setting.key} desc=${desc} className=${locked ? 'config-row-locked' : ''}>${control}<//>`;
+    return html`<${SettingsRow} key=${setting.key} id=${`config-${setting.key.replace('.', '-')}`} label=${html`${setting.key} ${badge}`} desc=${desc} className=${locked ? 'config-row-locked' : ''}>${control}<//>`;
   };
+  const sources = [['env', `${counts.env} from env`], ['file', `${counts.file} from the file`], ['default', `${counts.default} ${counts.default === 1 ? 'default' : 'defaults'}`]];
+  const barOn = dirty || !!(message.status || message.error) || restart.length > 0;
   return html`<${SettingsGroup} label="Config file">
     ${!view && html`<p class="settings-intro">Loading…</p>`}
-    ${view && view.tables.map(table => html`
-      <div key=${table.table}>
-        <h3>${TABLE_TITLES[table.table] || table.table}</h3>
-        ${table.settings.map(drawRow)}
-      </div>
-    `)}
-    ${view && html`
-      <p class="settings-intro" id="config-file-note">Each value comes from the environment, then this file, then its default. Saving regenerates ${view.file_path} in aimebu's commented format — hand-written comments are lost. The file is written with mode 0600.</p>
-      ${rights.owner && html`
-        <${SettingsRow} id="config-save-password" label="Password" desc="Needed only when a security-sensitive setting changed (bind, allow, the hosts and proxies, TLS, the runtime switches).">
-          <div class="settings-inline-control">
-            <input class="settings-text-input" type="password" autocomplete="off" value=${password} disabled=${saving || !changedSensitive} onInput=${event => setPassword(event.currentTarget.value)} />
-            <button type="button" id="config-save" class="btn btn-primary" disabled=${saving || !changedKeys.length || (changedSensitive && !password)} onClick=${save}>Save</button>
-          </div>
-        <//>
-      `}
-      ${!rights.owner && html`<p class="settings-intro" id="config-readonly-note">Only the owner saves this file; you are looking at it.</p>`}
-    `}
+    ${view && html`<p class="settings-intro" id="config-summary">Each value comes from the environment, then this file, then its default. ${sources.map(([source, text]) => html`<button type="button" key=${source} class=${`config-filter config-badge-${source}`} aria-pressed=${filter === source} onClick=${() => setFilter(filter === source ? '' : source)}>${text}</button>`)}</p>`}
+    ${view && view.tables.map(table => {
+      const rows = table.settings.filter(setting => !filter || setting.source === filter);
+      return rows.length > 0 && html`<div key=${table.table}><h3>${TABLE_TITLES[table.table] || table.table}</h3>${rows.map(drawRow)}</div>`;
+    })}
+    ${view && !rights.owner && html`<p class="settings-intro" id="config-readonly-note">Only the owner saves this file; you are looking at it.</p>`}
   <//>
-  <p class="settings-intro" id="config-status" role="status">${message.status}</p>
-  <p id="config-error" class="error" role="alert">${message.error}</p>
-  ${restart.length > 0 && html`<p class="settings-intro" id="config-restart">A restart applies: ${restart.join(', ')}</p>`}`;
+  <div class="config-savebar" id="config-savebar" hidden=${!barOn}>
+    <p class="settings-intro" id="config-status" role="status">${message.status}</p>
+    <p id="config-error" class="error" role="alert">${message.error}</p>
+    ${restart.length > 0 && html`<p class="settings-intro" id="config-restart">A restart applies: ${restart.join(', ')}</p>`}
+    ${dirty && rights.owner && html`
+      <div class="config-savebar-row">
+        <strong id="config-changed">${changedKeys.length} ${changedKeys.length === 1 ? 'setting' : 'settings'} changed</strong>
+        ${changedSensitive && html`<label id="config-save-password" class="config-password">Password <input class="settings-text-input" type="password" autocomplete="off" value=${password} disabled=${saving} onInput=${event => setPassword(event.currentTarget.value)} /></label>`}
+        <button type="button" id="config-discard" class="btn" disabled=${saving} onClick=${discard}>Discard</button>
+        <button type="button" id="config-save" class="btn btn-primary" disabled=${saving || (changedSensitive && !password)} onClick=${save}>Save</button>
+      </div>
+      ${changedSensitive && html`<p class="config-small">A security-sensitive setting changed (bind, allow, the hosts and proxies, TLS, the runtime switches): enter your password to save.</p>`}
+      <p class="config-small" id="config-file-note">Saving regenerates ${view.file_path} in aimebu's commented format — hand-written comments are lost. The file is written with mode 0600.</p>
+    `}
+  </div>`;
 }

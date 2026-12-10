@@ -359,6 +359,17 @@ func SourceOf(env string) Source {
 	return SourceDefault
 }
 
+// FileValue returns the config file's own value for a setting, whatever the
+// environment decides, and whether the file sets it. The Settings page shows
+// it as ignored while an environment variable overrides the key.
+func FileValue(env string) (string, bool) {
+	s, ok := byEnv[env]
+	if !ok {
+		return "", false
+	}
+	return current().File(s)
+}
+
 func lookup(env string) (string, bool) {
 	s, ok := byEnv[env]
 	if !ok {
