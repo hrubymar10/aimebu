@@ -57,6 +57,22 @@ func (tx *Tx) recordNativeSessionReset(turnID, agentID, projectID, roomID, tool 
 	return nil
 }
 
+// forgetNativeSession makes the session start a fresh native session. A tool that names its session itself (claude, pi: nativeSessionID)
+// gets a new handle in place of the lost one, as a new session does at spawn.go; the pi adapter refuses a turn without one (pi.go Start),
+// so clearing it to NULL left the agent unable to start any later turn. Other tools get NULL and report the handle they are given.
+func (tx *Tx) forgetNativeSession(sessionID string) error {
+	var tool string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.tool FROM session s JOIN agent a ON a.id=s.agent_id WHERE s.id=?`, sessionID).Scan(&tool); err != nil {
+		return err
+	}
+	handle, err := nativeSessionID(tool)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE session SET native_session_id=?,native_session_started_at=NULL,start_mode='fresh_with_history' WHERE id=?`, nullableString(handle), sessionID)
+	return err
+}
+
 // resetNativeSessionState forgets the lost native thread without deciding the
 // turn's outcome. Pi can finish its answer after silently recreating a session;
 // that answer remains completed while the next wake must start with full context.
@@ -66,7 +82,7 @@ func (tx *Tx) resetNativeSessionState(turnID, agentID, projectID, roomID, reason
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT session_id FROM turn WHERE id=?`, turnID).Scan(&sessionID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE session SET native_session_id=NULL,native_session_started_at=NULL,start_mode='fresh_with_history' WHERE id=?`, sessionID); err != nil {
+	if err := tx.forgetNativeSession(sessionID); err != nil {
 		return err
 	}
 	// The harness lost its native session, so it lost the context earlier turns delivered too: the session's context-delivery

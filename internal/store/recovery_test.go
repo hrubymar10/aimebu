@@ -812,7 +812,7 @@ func TestContextOverflowOffersRestartWithHandoffNote(t *testing.T) {
 		var native *string
 		var start, noteState, observed string
 		var block int
-		if err := s.db.QueryRow(`SELECT native_session_id,start_mode FROM session WHERE id='ses_test'`).Scan(&native, &start); err != nil || native != nil || start != "fresh_with_history" {
+		if err := s.db.QueryRow(`SELECT native_session_id,start_mode FROM session WHERE id='ses_test'`).Scan(&native, &start); err != nil || start != "fresh_with_history" || (native != nil) != (tool == "claude" || tool == "pi") || native != nil && *native == "native-1" {
 			t.Fatalf("%s: native=%v start=%q err=%v", tool, native, start, err)
 		}
 		if err := s.db.QueryRow(`SELECT state FROM note WHERE id=?`, f.note.ID).Scan(&noteState); err != nil || noteState != "queued" {

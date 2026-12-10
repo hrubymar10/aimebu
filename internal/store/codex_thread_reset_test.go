@@ -54,7 +54,8 @@ func TestPiRecreatedSessionResetsStartedNativeSession(t *testing.T) {
 	}
 	var handle *string
 	var resets, recoveries int
-	if err := s.db.QueryRow(`SELECT native_session_id FROM session WHERE id=?`, sessionID).Scan(&handle); err != nil || handle != nil {
+	// The pi adapter refuses a turn without a native session handle (pi.go Start), so the reset must name a new one, not clear it.
+	if err := s.db.QueryRow(`SELECT native_session_id FROM session WHERE id=?`, sessionID).Scan(&handle); err != nil || handle == nil || *handle == "" || *handle == "gone" {
 		t.Fatalf("native session handle = %v, err = %v", handle, err)
 	}
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='native_session_reset' AND turn_id=? AND json_extract(payload_json,'$.reason')='pi_session_missing'`, f.turn.ID).Scan(&resets)
@@ -62,7 +63,7 @@ func TestPiRecreatedSessionResetsStartedNativeSession(t *testing.T) {
 	if resets != 1 || recoveries != 0 {
 		t.Fatalf("resets=%d recoveries=%d", resets, recoveries)
 	}
-	if delivery, ready, err := s.PrepareDispatch(ctx, f.agent.ID, ""); err != nil || !ready || delivery.NativeSessionStarted || delivery.NativeSessionHandle != "" {
+	if delivery, ready, err := s.PrepareDispatch(ctx, f.agent.ID, ""); err != nil || !ready || delivery.NativeSessionStarted || delivery.NativeSessionHandle == "" || delivery.NativeSessionHandle == "gone" || delivery.NativeSessionHandle != *handle {
 		t.Fatalf("next dispatch = %+v, ready=%t, err=%v", delivery, ready, err)
 	}
 }
@@ -92,7 +93,7 @@ func TestPiRecreatedSessionAfterAnswerKeepsAnswerAndResetsContext(t *testing.T) 
 	}
 	var handle, outcome, noteState *string
 	var rows, resets int
-	if err := s.db.QueryRow(`SELECT native_session_id FROM session WHERE id=?`, sessionID).Scan(&handle); err != nil || handle != nil {
+	if err := s.db.QueryRow(`SELECT native_session_id FROM session WHERE id=?`, sessionID).Scan(&handle); err != nil || handle == nil || *handle == "" || *handle == "gone" {
 		t.Fatalf("handle=%v err=%v", handle, err)
 	}
 	if err := s.db.QueryRow(`SELECT outcome FROM turn WHERE id=?`, f.turn.ID).Scan(&outcome); err != nil || outcome == nil || *outcome != "completed" {
@@ -235,5 +236,33 @@ func TestOpenCodeMissingSessionStartsFreshSessionWithoutRecovery(t *testing.T) {
 	}
 	if delivery, ready, err := s.PrepareDispatch(ctx, f.agent.ID, ""); err != nil || !ready || delivery.NativeSessionStarted || delivery.NativeSessionHandle != "" {
 		t.Fatalf("the next delivery must start a fresh session: %+v ready=%t %v", delivery, ready, err)
+	}
+}
+
+// A pi session already cleared to NULL (before a reset named a new handle) must not fail every later start: the dispatch names one.
+func TestPiSessionWithoutHandleGetsOneAtDispatch(t *testing.T) {
+	t.Parallel()
+	s, f, _ := recoveryFixture(t, false)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE agent SET tool='pi' WHERE id=?`, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	var sessionID string
+	if err := s.db.QueryRow(`SELECT session_id FROM turn WHERE id=?`, f.turn.ID).Scan(&sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE session SET native_session_id='gone',native_session_started_at=? WHERE id=?`, timestamp(), sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, SessionRecreated: true}); err != nil {
+		t.Fatal(err)
+	}
+	// What an older server left behind: the reset cleared the handle.
+	if _, err := s.db.Exec(`UPDATE session SET native_session_id=NULL WHERE id=?`, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	delivery, ready, err := s.PrepareDispatch(ctx, f.agent.ID, "")
+	if err != nil || !ready || delivery.NativeSessionStarted || delivery.NativeSessionHandle == "" {
+		t.Fatalf("dispatch = %+v, ready=%t, err=%v", delivery, ready, err)
 	}
 }

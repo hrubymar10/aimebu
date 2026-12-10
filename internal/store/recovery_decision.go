@@ -504,8 +504,11 @@ func (tx *Tx) decideAnswerRecovery(phase, turnID, projectID, roomID, agentID, ch
 			}
 		}
 		// The next turn starts a fresh native session (with the room's history) instead of resuming the one that answers with nothing.
-		if _, err := tx.Exec(`UPDATE session SET native_session_id=NULL,native_session_started_at=NULL,start_mode='fresh_with_history'
-			WHERE id=(SELECT session_id FROM turn WHERE id=?)`, turnID); err != nil {
+		var brokenSessionID string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT session_id FROM turn WHERE id=?`, turnID).Scan(&brokenSessionID); err != nil {
+			return err
+		}
+		if err := tx.forgetNativeSession(brokenSessionID); err != nil {
 			return err
 		}
 		// The interrupted task runs again on it: the turn's notes go back to the queue (as a vanished native session does it).

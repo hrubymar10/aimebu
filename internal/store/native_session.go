@@ -74,6 +74,22 @@ func sessionNativeState(tx *Tx, sessionID string) (string, bool, error) {
 // session it names (the original) and reports the copy's id.
 func sessionNativeFork(tx *Tx, sessionID string) (handle string, started, forking bool, err error) {
 	var h, s, f sql.NullString
-	err = tx.tx.QueryRowContext(tx.ctx, `SELECT native_session_id,native_session_started_at,fork_of FROM session WHERE id=?`, sessionID).Scan(&h, &s, &f)
-	return h.String, s.Valid, f.Valid && h.Valid && h.String == f.String, err
+	var tool string
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT se.native_session_id,se.native_session_started_at,se.fork_of,a.tool FROM session se JOIN agent a ON a.id=se.agent_id WHERE se.id=?`, sessionID).Scan(&h, &s, &f, &tool)
+	if err != nil {
+		return "", false, false, err
+	}
+	if !h.Valid && !s.Valid {
+		// A session of a tool that names its own session (claude, pi) always has a handle: the pi adapter refuses a turn without one
+		// (pi.go Start). A session cleared before resets named a new one (forgetNativeSession) is given one here, at the first delivery.
+		fresh, err := nativeSessionID(tool)
+		if err != nil || fresh == "" {
+			return "", false, false, err
+		}
+		if _, err := tx.Exec(`UPDATE session SET native_session_id=? WHERE id=? AND native_session_id IS NULL`, fresh, sessionID); err != nil {
+			return "", false, false, err
+		}
+		h = sql.NullString{String: fresh, Valid: true}
+	}
+	return h.String, s.Valid, f.Valid && h.Valid && h.String == f.String, nil
 }
