@@ -1,7 +1,7 @@
 // Import-free: scripts/test-shell-model.cjs runs this module in a vm.
 
 // 'agents' is the caption that starts the second group.
-export const TABS = [['general', 'General'], ['usages', 'Usages'], ['notifications', 'Notifications'], ['account', 'Account'], ['telemetry', 'Telemetry'], ['roles', 'Roles'], ['users', 'Users'],
+export const TABS = [['general', 'General'], ['usages', 'Usages'], ['notifications', 'Notifications'], ['account', 'Account'], ['telemetry', 'Telemetry'], ['config', 'Config file'], ['roles', 'Roles'], ['users', 'Users'],
   ['prompts', 'Prompts'], ['macros', 'Macros'], ['agents'], ['machines', 'Machines'], ['harnesses', 'Harnesses & models']];
 
 const INSTANCE = new Set(['roles', 'prompts', 'macros', 'machines', 'harnesses']);
@@ -12,6 +12,7 @@ export function tabHidden(key, { owner, admin, usagesHidden, users }) {
   if (key === 'usages') return usagesHidden;
   if (key === 'users') return users === 'hidden';
   if (key === 'backup') return !(owner || admin); // the settings backup: an admin exports, the owner imports
+  if (key === 'config') return !(owner || admin); // the config file: an admin reads, the owner saves
   if (key === 'agents') return !(owner || admin);
   return INSTANCE.has(key) ? !(owner || admin) : false;
 }

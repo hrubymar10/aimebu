@@ -25,6 +25,7 @@ export const CATEGORIES = [
   { id: 'usages', section: 'server', title: 'Accounts & usage', icon: 'chart', page: 'usages', description: 'Tool accounts, usage limits and automatic switching',
     subs: [{ id: 'refresh', title: 'Refresh and alerts', group: 'Refresh and alerts', anchor: 'usage-refresh-interval' }, { id: 'daily-limits', title: 'Daily limits per project', group: 'Daily limits per project', anchor: 'default-cost-cap' }] },
   { id: 'telemetry', section: 'server', title: 'Telemetry', icon: 'activity', page: 'telemetry', description: 'What error and performance data is sent, and where' },
+  { id: 'config', section: 'server', title: 'Config file', icon: 'scroll-text', page: 'config', rights: 'config', description: 'The settings file at ~/.aimebu/config.toml: every value, where it came from, and saving' },
   { id: 'storage', section: 'server', title: 'Storage & performance', icon: 'database', page: 'general', rights: 'general', blocks: ['message-retention', 'prompt-cache'],
     description: 'How long messages reach agents, and keeping the prompt cache warm',
     subs: [{ id: 'message-retention', title: 'Message expiry', group: 'Messages', anchor: 'message-expiry-amount' }, { id: 'prompt-cache', title: 'Prompt cache', group: 'Prompt cache', anchor: 'agent-keepalive-enabled' }] },
@@ -81,6 +82,8 @@ export const SETTINGS = [
   { anchor: 'telemetry-fingerprint', category: 'telemetry', group: 'Identity', name: 'Fingerprint', description: 'The random id that groups your reports, which you can roll.', keywords: ['identity', 'anonymous', 'id', 'roll'] },
   { anchor: 'telemetry-send-name', category: 'telemetry', group: 'Identity', name: 'Send my name', description: 'Attach your login to the reports you send.', keywords: ['privacy', 'login', 'identity'] },
   { anchor: 'telemetry-facts', category: 'telemetry', group: 'Volume', name: 'Volume', description: 'The trace sample rate and what is not traced.', keywords: ['sample rate', 'spans', 'traces'] },
+  { template: 'config-${setting.key}', category: 'config', group: 'Config file', name: 'Config file setting', description: 'A setting in ~/.aimebu/config.toml with its value and where it came from (env, file or default).', keywords: ['config.toml', 'file', 'environment', 'override', 'port', 'bind', 'allow', 'tls', 'sentry', 'update', 'warm', 'quiet hours', 'duration'] },
+  { anchor: 'config-save-password', category: 'config', group: 'Config file', name: 'Password', description: 'Saving a security-sensitive setting asks for the owner\'s password again.', keywords: ['password', 'confirm', 'security', 'save'] },
   { anchor: 'message-expiry-amount', category: 'storage', group: 'Messages', name: 'Message expiry', description: 'Messages older than this are hidden from what AI agents are given; they are never deleted.', keywords: ['retention', 'expire', 'hourglass', 'delete', 'history'] },
   { template: 'agent-keepalive-${field}', anchor: 'agent-keepalive-enabled', category: 'storage', group: 'Prompt cache', name: 'Keep the prompt cache warm', description: 'Ping idle agents so their provider prompt cache stays warm.', keywords: ['cache', 'ping', 'keepalive', 'tokens', 'cost', 'claude', 'codex'] },
   { anchor: 'agent-keepalive-claude-minutes', category: 'storage', group: 'Prompt cache', name: 'Claude Code: ping every (minutes)', description: 'The ping interval for Claude Code agents.', keywords: ['cache', 'ping'] },
@@ -110,7 +113,7 @@ export const SETTINGS = [
 // Settings.open(section) took one of the ten page names; they keep working and land on the category that now holds the page.
 export const ALIASES = {
   general: 'personal/appearance', usages: 'server/usages', notifications: 'personal/notifications', telemetry: 'server/telemetry', account: 'personal/account', roles: 'agents/roles',
-  users: 'server/users', prompts: 'agents/prompts', macros: 'agents/macros', machines: 'agents/machines', harnesses: 'agents/harnesses',
+  users: 'server/users', prompts: 'agents/prompts', macros: 'agents/macros', machines: 'agents/machines', harnesses: 'agents/harnesses', config: 'server/config',
 };
 
 // The ids a page's rows may have without being a setting of their own: the editors and dialogs a category opens (a role, a macro, an import box).

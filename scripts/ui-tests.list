@@ -65,6 +65,7 @@ node scripts/test-brand-version-page.cjs
 node scripts/test-session-lost-page.cjs
 node scripts/test-backdrop-page.cjs
 node scripts/test-telemetry-page.cjs
+node scripts/test-config-page.cjs
 node scripts/test-phone-pass-page.cjs
 node scripts/test-offline-page.cjs
 node scripts/test-bundle-page.cjs
