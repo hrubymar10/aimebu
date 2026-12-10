@@ -1494,6 +1494,22 @@ state and continue` and a `turn_interrupted_continuation` system event that carr
 `reason: turn_interrupted`, the detail and the exit code. A chain of turns has one automatic
 continuation in all, of either kind; a repeat takes the ordinary failure path below.
 
+When aimebu-supervisor sees EAGAIN, ENOMEM, "resource temporarily unavailable",
+or "cannot allocate memory" in the harness's own launch or exit error, it marks
+the exit `resource_exhausted`. Tool output inside a turn does not count. If the
+harness process could not be launched (exec or spawn failed), aimebu-server
+retries the same queued notes and native session after 1, 3, then 10 minutes.
+A fourth failure follows ordinary recovery routing. If the harness process
+started, even without emitting session output, aimebu-server makes one
+automatic continuation after about two minutes, sharing the interrupted and
+turn-limit continuation budget; its note
+says `your previous turn ended for lack of resources (<detail>); check state
+and continue`. Every retry adds a room event with the reason and next attempt
+time. Settings → Agents → Machines and `aimebu doctor --live` show the number
+of resource retries scheduled on each machine in the last hour. An older
+supervisor omits the resource exit fields, so exits retain their previous
+recovery behavior until that supervisor is updated.
+
 **Handoff outcome.** A supervisor announces `supports_handoff_outcome` in `hello` because its
 adapters ask every agent for the `outcome` of a task-result handoff (`done`, `partial` or
 `failed`) and the Claude and Codex response schemas carry the field. The server records the flag

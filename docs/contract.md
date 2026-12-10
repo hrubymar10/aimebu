@@ -2958,7 +2958,7 @@ CLI takes that same lock before opening the database to snapshot it.
   so a server that does not know the field ignores it and keeps working.
 - M→S `process{v, agent_id, generation, turn_id,
   exit:{exit_code, terminal_event, cancel_intent, stderr_tail?, error_event?,
-  limit_stall?, interrupted?, work_tree?}}`. `work_tree` rides a `limit_stall`
+  limit_stall?, interrupted?, resource_exhausted?, resource_never_started?, work_tree?}}`. `work_tree` rides a `limit_stall`
   exit: the supervisor's description of the turn's checkout at the kill
   (`tip <git log -1 --oneline>, tree clean` or `, N dirty files`; absent when
   the folder is not a git checkout or git did not answer within 5 s). The
@@ -2967,6 +2967,13 @@ CLI takes that same lock before opening the database to snapshot it.
   cut off without an answer and without the agent being stopped: by itself (a
   signal, a restarted session, a stopped container), by the owner's restart of
   the local supervisor, or by a `turn_interrupt` frame.
+  `resource_exhausted` is true only when aimebu-supervisor identifies resource
+  exhaustion from the harness's own launch or exit error; tool output is
+  excluded. `resource_never_started` is true only together with
+  `resource_exhausted`, when the harness process could not be launched (the
+  exec or spawn failed), so no harness code ran. Both fields are optional
+  booleans. An older supervisor omits them, and aimebu-server follows the
+  existing failure and recovery path.
 - S→M `ack{v, turn_id, level=process}` after the process update commits;
   the supervisor marks that exit acknowledged and stops replaying it.
 - Frames whose agent is revoked, not bound to this machine, or of a stale

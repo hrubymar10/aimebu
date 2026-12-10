@@ -220,6 +220,10 @@ type ExitInfo struct {
 	// the session restarted, the container stopped) and said nothing about why: the turn was cut off, not answered badly. Set by the
 	// supervisor, never guessed from evidence text; the server continues the turn once on its own.
 	Interrupted bool `json:"interrupted,omitempty"`
+	// ResourceExhausted is set by aimebu-supervisor from the harness's own launch or exit error, never from a tool's output.
+	// ResourceNeverStarted means the harness process could not be launched (exec or spawn failed), so no harness code ran.
+	ResourceExhausted    bool `json:"resource_exhausted,omitempty"`
+	ResourceNeverStarted bool `json:"resource_never_started,omitempty"`
 	// SessionRecreated says the harness continued with a new session after losing the native session it was asked to resume.
 	SessionRecreated bool `json:"session_recreated,omitempty"`
 	// WorkTree describes the turn's checkout when the turn-limit watchdog killed it ("tip ab31772 <subject>, tree clean", or "N dirty

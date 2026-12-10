@@ -122,6 +122,8 @@ func liveMachineChecks(live protocol.DoctorLive) []doctorCheck {
 			label = machine.ID
 		}
 		name := "machine " + label
+		checks = append(checks, doctorCheck{Name: name + " resource retries", Status: statusOK,
+			Description: fmt.Sprintf("%d resource retries in the last hour", machine.ResourceRetriesLastHour)})
 		if machine.OlderBuild {
 			checks = append(checks, doctorCheck{Name: name + " build", Status: statusWarn,
 				Description: fmt.Sprintf("older build than the server: supervisor %s, server %s", machine.SupervisorVersion, machine.ServerVersion),

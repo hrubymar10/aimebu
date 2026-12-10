@@ -73,6 +73,12 @@ gate (paused) at room and project level, inherited by spawned/moved agents.
   shell/network/MCP) collects evidence → human inbox item (Resume / Retry /
   Abandon). "No action event observed" is evidence, not a safe condition.
 - Routine crashes with a known outcome raise no inbox item.
+- Resource exhaustion when the harness process could not be launched (exec or
+  spawn failed) is a run-never-started case under rule (a): aimebu-server
+  retries the same notes and session after 1, 3 and 10 minutes, then uses
+  ordinary recovery. Once the harness process has started, a single delayed
+  continuation shares the interrupted turn budget and tells the agent to
+  check its state first.
 - Docs promise deduped delivery, not exactly-once actions.
 
 **Wake rules** — human message wakes every AI member of the room unless

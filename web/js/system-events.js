@@ -24,6 +24,8 @@ const labels = {
   recovery_continuation_cancelled: 'Recovery continuation cancelled', recovery_continuation_requeued: 'Recovery continuation requeued',
   turn_limit_continuation: 'Turn limit reached: continuing on its own',
   turn_interrupted_continuation: 'Turn interrupted: continuing on its own',
+  turn_resource_retry: 'Resource retry',
+  turn_resource_continuation: 'Resource continuation',
   turn_interrupt_requested: 'Turn interrupt requested',
   usage_limit_threshold: 'Usage limit threshold reached', usage_limit_reset: 'Usage limit reset', usage_limit_decided: 'Usage limit decision',
   usage_login_rejected: 'Usage login rejected',
@@ -43,10 +45,12 @@ const detailKeys = ['reason', 'held_reason', 'exit_code', 'desired', 'reset_at',
 export function describeEvent(event, names = {}) {
   let payload = {}; try { payload = JSON.parse(event.payload_json || '{}') || {}; } catch {}
   const parts = [labels[event.kind] || event.kind.replaceAll('_', ' ')];
+
   // Who an id is: what the server named it for this event (an agent as slug@project, a user by login, whichever room it is in), else what the open room knows.
   const agent = event.agent_id && (event.names?.[event.agent_id] || names.agentName?.(event.agent_id) || event.agent_id);
   const room = event.room_id && names.roomTitle?.(event.room_id);
   const where = [agent, room].filter(Boolean).join(' · ');
+  if (event.kind.startsWith('turn_resource_')) return { text: parts[0], where, details: `${payload.detail} · next ${absoluteTime(payload.next_attempt_at)}` };
   const person = id => (id && event.names?.[id]) || '';
   if (event.kind.startsWith('user_')) {
     // The people of an account event, named (the payload holds ids): "Invite redeemed · wren", "Admin changed · wren · now an admin, by owner".
@@ -162,10 +166,7 @@ export class SystemEvents {
   }
   draw() {
     render(html`<${SystemEventsView} owner=${this} revision=${(this.revision = (this.revision || 0) + 1)} />`, this.host);
-    this.badge = this.host.querySelector('#system-events-count');
     this.popover = this.topbar.querySelector('#system-events-popover');
-    this.closeButton = this.topbar.querySelector('.system-events-close');
-    this.list = this.topbar.querySelector('.system-events-list');
   }
   reset() { this.ticket++; this.events = []; this.unread = 0; this.close(); this.draw(); }
   setUser() { this.draw(); applyChatPreferences(); }

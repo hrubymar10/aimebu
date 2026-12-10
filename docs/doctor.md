@@ -207,10 +207,10 @@ its lock is only tested, not taken.
 ## Live checks
 
 `aimebu doctor --live` adds findings with the scope `live`, read from the
-running server's memory through `GET /api/doctor`: the capability flags each
-connected supervisor announced in its hello, and what each machine's launchers
-last reported. None of it is in the database, so the offline checks cannot see
-it.
+running server through `GET /api/doctor`: the capability flags each connected
+supervisor announced in its hello, what each machine's launchers last reported,
+and the resource retry count from the database. The live supervisor status is
+not in the database, so the offline checks cannot see it.
 
 The endpoint needs no login. At start the server writes a fresh random key to
 `server/doctor.key` (mode 0600, replaced at every start, removed at shutdown)
@@ -250,6 +250,8 @@ environment or launcher arguments.
   machine that is not connected right now is ok here; the offline `machines`
   check judges how long it has been gone.
 - **connected machines** — warns when no approved machine is connected.
+- **machine \<name\> resource retries** — counts the resource-exhaustion
+  retries scheduled on that machine during the previous hour.
 - **launcher \<label\> on \<machine\>** — for each *enabled* launcher of a
   connected machine: not yet reported by the supervisor, unavailable (with the
   supervisor's reason, such as "command not found on this machine"), or a Docker

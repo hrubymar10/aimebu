@@ -156,6 +156,11 @@ func (s *Server) doctorLive(w http.ResponseWriter, r *http.Request) {
 		item := protocol.DoctorMachine{ID: machine.ID, Name: machine.Name, Approved: machine.Approved,
 			SupervisorVersion: machine.SupervisorVersion.String, ServerVersion: s.Version,
 			OlderBuild: buildversion.Older(machine.SupervisorVersion.String, s.Version), Launchers: []protocol.DoctorLauncher{}}
+		item.ResourceRetriesLastHour, err = s.Store.ResourceRetriesLastHour(r.Context(), machine.ID, time.Now())
+		if err != nil {
+			fail(w, err)
+			return
+		}
 		if machine.ID == s.localSupervisorID() {
 			item.RestartPending = s.localSupervisorPending.Load()
 			item.UpgradeRequired = s.localSupervisorUpgradeRequired.Load()

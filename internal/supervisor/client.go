@@ -1478,7 +1478,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 			_ = sink.Close()
 		}
 		closeConversation(err)
-		return c.reportStartFailure(ctx, conn, delivery, err)
+		return c.reportStartFailurePreflight(ctx, conn, delivery, err)
 	}
 	turn, err := c.startTurnRetried(ctx, delivery, spec, sinkWriter, cred)
 	if err != nil {
@@ -1530,15 +1530,18 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 // for the other agents. Returning the error instead would drop the socket and
 // leave the turn running in the journal with no evidence of why.
 func (c *Client) reportStartFailure(ctx context.Context, conn *websocket.Conn, delivery protocol.Delivery, startErr error) error {
+	return c.reportStartFailureWithResource(ctx, conn, delivery, startErr, true)
+}
+
+func (c *Client) reportStartFailurePreflight(ctx context.Context, conn *websocket.Conn, delivery protocol.Delivery, startErr error) error {
+	return c.reportStartFailureWithResource(ctx, conn, delivery, startErr, false)
+}
+
+func (c *Client) reportStartFailureWithResource(ctx context.Context, conn *websocket.Conn, delivery protocol.Delivery, startErr error, launchedByHarness bool) error {
 	startErr = c.markDockerDownStart(delivery, startErr)
 	c.report("harness failed to start", fmt.Errorf("agent %s turn %s: harness failed to start: %w", delivery.AgentID, delivery.TurnID, startErr))
 	c.forgetTurnInterrupt(delivery.AgentID, delivery.TurnID) // an interrupt that came while it was starting has nothing left to cut
-	reason := adapter.SanitizeStderr(startErr.Error())
-	exit := adapter.ExitInfo{ExitCode: 1, StderrTail: "harness failed to start: " + reason,
-		ErrorSummary: reason, DefiniteFailure: true, StartFailure: true}
-	if errors.Is(startErr, exec.ErrNotFound) || errors.Is(startErr, fs.ErrNotExist) {
-		exit.ExitCode = 127
-	}
+	exit := startFailureExit(startErr, launchedByHarness)
 	if err := c.Journal.RecordExitInfo(ctx, delivery.TurnID, exit); err != nil {
 		return err
 	}
@@ -1560,6 +1563,18 @@ func (c *Client) reportStartFailure(ctx context.Context, conn *websocket.Conn, d
 		c.startFailureSent()
 	}
 	return sendErr
+}
+
+func startFailureExit(startErr error, harnessLaunch bool) adapter.ExitInfo {
+	reason := adapter.SanitizeStderr(startErr.Error())
+	exit := adapter.ExitInfo{ExitCode: 1, StderrTail: "harness failed to start: " + reason,
+		ErrorSummary: reason, DefiniteFailure: true, StartFailure: true}
+	exit.ResourceExhausted = harnessLaunch && resourceLaunchError(startErr) && resourceExhaustion(exit)
+	exit.ResourceNeverStarted = exit.ResourceExhausted
+	if errors.Is(startErr, exec.ErrNotFound) || errors.Is(startErr, fs.ErrNotExist) {
+		exit.ExitCode = 127
+	}
+	return exit
 }
 
 // markDockerDownStart classifies a failed start of a containerized harness whose Docker daemon is not running: an
@@ -1914,6 +1929,9 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		exit.Interrupted = true
 		exit.ErrorEvent = reason
 		exit.StderrTail = strings.TrimSpace(exit.StderrTail + "\n" + reason)
+	}
+	if stall == "" && journalErr == nil && delivery.Mode == adapter.ModeNormal && resourceExhaustion(exit) {
+		exit.ResourceExhausted = true
 	}
 	if journalErr != nil {
 		// Like a stall, this kill is ours rather than an owner cancel. Events

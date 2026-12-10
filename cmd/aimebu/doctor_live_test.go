@@ -72,7 +72,7 @@ func TestLiveMachineChecks(t *testing.T) {
 		return out
 	}
 	live := protocol.DoctorLive{Machines: []protocol.DoctorMachine{
-		{ID: "m1", Name: "current", Approved: true, Connected: true, Supports: supports(), Launchers: []protocol.DoctorLauncher{
+		{ID: "m1", Name: "current", Approved: true, Connected: true, ResourceRetriesLastHour: 2, Supports: supports(), Launchers: []protocol.DoctorLauncher{
 			{ID: "l1", Tool: "opencode", Name: "docker", Label: "OpenCode (Docker)", Enabled: true, Reported: true, Available: true, Version: "1.0", Features: []string{"forward_env"}},
 			{ID: "l2", Tool: "vibe", Name: "docker", Enabled: true, Reported: true, Available: true, FeatureProblem: "launcher too old: it does not forward environment variables"},
 			{ID: "l3", Tool: "claude", Name: "native", Enabled: true, Reported: true, Available: false, UnavailableReason: "command not found on this machine"},
@@ -90,13 +90,16 @@ func TestLiveMachineChecks(t *testing.T) {
 	}
 	want := map[string]string{
 		"machine current":                       statusOK,
+		"machine current resource retries":      statusOK,
 		"launcher OpenCode (Docker) on current": statusOK,
 		"launcher vibe/docker on current":       statusWarn,
 		"launcher claude/native on current":     statusWarn,
 		"launcher pi/native on current":         statusWarn,
 		"launcher codex/docker on current":      statusWarn,
 		"machine old":                           statusWarn,
+		"machine old resource retries":          statusOK,
 		"machine away":                          statusOK,
+		"machine away resource retries":         statusOK,
 	}
 	for name, status := range want {
 		if byName[name].Status != status {
@@ -105,6 +108,9 @@ func TestLiveMachineChecks(t *testing.T) {
 	}
 	if len(byName) != len(want) {
 		t.Errorf("unexpected checks: %v", byName)
+	}
+	if got := byName["machine current resource retries"].Description; got != "2 resource retries in the last hour" {
+		t.Errorf("resource retry count: %s", got)
 	}
 	old := byName["machine old"]
 	if !strings.Contains(old.Description, "supports_worktree (it degrades supports_worktree)") || !strings.Contains(old.Description, "supports_stop_replay") || strings.Contains(old.Description, "path_probe") || old.Hint == "" {

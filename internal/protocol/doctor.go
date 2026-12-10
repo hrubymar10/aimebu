@@ -55,15 +55,16 @@ type DoctorSession struct {
 }
 
 type DoctorMachine struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Approved          bool   `json:"approved"`
-	Connected         bool   `json:"connected"`
-	SupervisorVersion string `json:"supervisor_version,omitempty"`
-	ServerVersion     string `json:"server_version,omitempty"`
-	OlderBuild        bool   `json:"older_build"`
-	RestartPending    bool   `json:"restart_pending,omitempty"`
-	UpgradeRequired   bool   `json:"upgrade_required,omitempty"`
+	ID                      string `json:"id"`
+	Name                    string `json:"name"`
+	Approved                bool   `json:"approved"`
+	Connected               bool   `json:"connected"`
+	SupervisorVersion       string `json:"supervisor_version,omitempty"`
+	ServerVersion           string `json:"server_version,omitempty"`
+	OlderBuild              bool   `json:"older_build"`
+	RestartPending          bool   `json:"restart_pending,omitempty"`
+	ResourceRetriesLastHour int    `json:"resource_retries_last_hour"`
+	UpgradeRequired         bool   `json:"upgrade_required,omitempty"`
 	// Supports has one entry per capability flag of the hello, in a fixed order; it is empty for a machine that is not connected.
 	Supports  []DoctorSupport  `json:"supports,omitempty"`
 	Launchers []DoctorLauncher `json:"launchers"`

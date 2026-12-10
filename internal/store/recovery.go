@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -122,7 +123,55 @@ const (
 	eventLimitContinuation       = "turn_limit_continuation"
 	eventInterruptedContinuation = "turn_interrupted_continuation"
 	eventOverflowContinuation    = "turn_overflow_continuation"
+	eventResourceRetry           = "turn_resource_retry"
+	eventResourceContinuation    = "turn_resource_continuation"
 )
+
+var resourceRetryDelays = [...]time.Duration{time.Minute, 3 * time.Minute, 10 * time.Minute}
+
+func (s *Store) resourceNow() time.Time {
+	if s.resourceRetryNow != nil {
+		return s.resourceRetryNow().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *Store) ResourceRetriesLastHour(ctx context.Context, machineID string, now time.Time) (int, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return 0, err
+	}
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM event e JOIN agent a ON a.id=e.agent_id
+		WHERE a.machine_id=? AND e.kind IN ('turn_resource_retry','turn_resource_continuation') AND e.created_at>=?`,
+		machineID, now.UTC().Add(-time.Hour).Format(timestampLayout)).Scan(&count)
+	return count, err
+}
+
+// createResourceRetry repeats work that aimebu-supervisor verified never started.
+// No new note is added, so the child carries precisely the original task.
+func (tx *Tx) createResourceRetry(originID, detail string, exitCode int) (bool, error) {
+	var retries int
+	if err := tx.tx.QueryRowContext(tx.ctx, `WITH RECURSIVE chain(id,parent) AS (
+		SELECT id,parent_turn_id FROM turn WHERE id=?
+		UNION ALL SELECT t.id,t.parent_turn_id FROM turn t JOIN chain c ON t.id=c.parent
+	) SELECT COUNT(*) FROM event e JOIN chain c ON e.turn_id=c.id WHERE e.kind=?`, originID, eventResourceRetry).Scan(&retries); err != nil {
+		return false, err
+	}
+	if retries >= len(resourceRetryDelays) {
+		return false, nil
+	}
+	next := tx.store.resourceNow().Add(resourceRetryDelays[retries]).Format(timestampLayout)
+	payload := map[string]string{"reason": "resource_exhausted", "detail": detail, "exit_code": fmt.Sprint(exitCode),
+		"next_attempt_at": next, "retry_number": fmt.Sprint(retries + 1)}
+	return tx.createAutoContinuation(originID, eventResourceRetry, "", "", payload, false)
+}
+
+func (tx *Tx) createResourceContinuation(originID, detail string, exitCode int) (bool, error) {
+	next := tx.store.resourceNow().Add(2 * time.Minute).Format(timestampLayout)
+	payload := map[string]string{"reason": "resource_exhausted", "detail": detail, "exit_code": fmt.Sprint(exitCode), "next_attempt_at": next}
+	note := "your previous turn ended for lack of resources (" + detail + "); check state and continue"
+	return tx.createAutoContinuation(originID, eventResourceContinuation, "turn_resource_exhausted", note, payload, false)
+}
 
 // createLimitContinuation continues once, on its own, a turn the supervisor's turn-limit watchdog killed: the turn's notes are
 // re-queued on a child turn with a note that says why, so a long but legitimate turn does not leave the agent behind a recovery
@@ -197,7 +246,7 @@ func (tx *Tx) createOverflowContinuation(originID, workTree string) (bool, error
 			SELECT id,parent_turn_id FROM turn WHERE id=?
 			UNION ALL
 			SELECT t.id,t.parent_turn_id FROM turn t JOIN chain c ON t.id=c.parent
-		) SELECT EXISTS(SELECT 1 FROM event e JOIN chain c ON e.turn_id=c.id WHERE e.kind IN ('turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation')
+		) SELECT EXISTS(SELECT 1 FROM event e JOIN chain c ON e.turn_id=c.id WHERE e.kind IN ('turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation','turn_resource_continuation')
 			AND COALESCE(json_extract(e.payload_json,'$.requested'),'')<>'1')`, originID).Scan(&already); err != nil {
 		return false, err
 	}
@@ -293,11 +342,11 @@ func (tx *Tx) createAutoContinuation(originID, eventKind, wakeReason, noteBody s
 			SELECT id,parent_turn_id FROM turn WHERE id=?
 			UNION ALL
 			SELECT t.id,t.parent_turn_id FROM turn t JOIN chain c ON t.id=c.parent
-		) SELECT EXISTS(SELECT 1 FROM event e JOIN chain c ON e.turn_id=c.id WHERE e.kind IN ('turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation')
+		) SELECT EXISTS(SELECT 1 FROM event e JOIN chain c ON e.turn_id=c.id WHERE e.kind IN ('turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation','turn_resource_continuation')
 			AND COALESCE(json_extract(e.payload_json,'$.requested'),'')<>'1')`, originID).Scan(&already); err != nil {
 		return false, err
 	}
-	if already && !requested {
+	if already && !requested && eventKind != eventResourceRetry {
 		return false, nil
 	}
 	turn, err := tx.RecordTurn(Turn{AgentID: agentID, SessionID: sessionID, Generation: generation,
@@ -311,16 +360,18 @@ func (tx *Tx) createAutoContinuation(originID, eventKind, wakeReason, noteBody s
 	if _, err := tx.Exec(`INSERT INTO turn_note(turn_id,note_id) SELECT ?,note_id FROM turn_note WHERE turn_id=?`, turn.ID, originID); err != nil {
 		return false, err
 	}
-	message, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: noteBody})
-	if err != nil {
-		return false, err
-	}
-	note, err := tx.InsertNote(Note{AgentID: agentID, MessageID: message.ID, RoomID: roomID, WakeReason: wakeReason})
-	if err != nil {
-		return false, err
-	}
-	if _, err := tx.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
-		return false, err
+	if noteBody != "" {
+		message, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: noteBody})
+		if err != nil {
+			return false, err
+		}
+		note, err := tx.InsertNote(Note{AgentID: agentID, MessageID: message.ID, RoomID: roomID, WakeReason: wakeReason})
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, note.ID); err != nil {
+			return false, err
+		}
 	}
 	if _, err := tx.Exec(`UPDATE agent SET recovery_block=0,observed='idle' WHERE id=?`, agentID); err != nil {
 		return false, err

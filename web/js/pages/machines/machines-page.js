@@ -43,6 +43,7 @@ function MachineCard({ store, machine }) {
       ${view.restart && html`<button type="button" class="btn btn-danger" onClick=${() => store.restartSupervisor(machine)}>Restart now</button>`}
     </div>
     <p class="settings-desc">${machine.scope_mode === 'listed' ? `Allowed projects: ${machine.allowed_project_ids?.length || 0}` : 'Allowed projects: All'}</p>
+    <p class="settings-desc">Resource retries (1h): ${machine.resource_retries_last_hour || 0}</p>
     ${activeQuiet && html`<p class="machine-quiet-now"><span class="machine-quiet-active" title=${quietLabel} aria-label=${quietLabel}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>${quietActiveUntil(machine)}</span></span></p>`}
     ${!machine.revoked_at && html`<button type="button" class="machine-section-toggle machine-quiet-edit" aria-expanded=${store.quietMachine.value?.id === machine.id} onClick=${() => store.openQuiet(machine)}><span>Quiet hours</span><${Icon} name="chevron" size=${14} className="machine-section-chevron" /></button>`}
     ${!machine.revoked_at && quietScheduleSummaries(machine).map(summary => html`<p class="settings-desc machine-quiet-summary">${summary}</p>`)}

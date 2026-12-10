@@ -35,16 +35,17 @@ type machineRow struct {
 	// RedeemedFrom and KeyFingerprint are shown on a pending machine's approve dialog: the address the pairing was redeemed from and a
 	// short public form of the key's hash, which the redeemer's supervisor can print from the plaintext key, so the owner can tell the
 	// real redeemer from whoever got the token first. Set only while the machine is pending.
-	RedeemedFrom      string `json:"redeemed_from,omitempty"`
-	KeyFingerprint    string `json:"key_fingerprint,omitempty"`
-	LastSeen          string `json:"last_seen,omitempty"`
-	SupervisorVersion string `json:"supervisor_version,omitempty"`
-	ServerVersion     string `json:"server_version,omitempty"`
-	OlderBuild        bool   `json:"older_build"`
-	Connected         bool   `json:"connected"`
-	RestartPending    bool   `json:"restart_pending,omitempty"`
-	UpgradeRequired   bool   `json:"upgrade_required,omitempty"`
-	ProjectAllowed    bool   `json:"project_allowed,omitempty"`
+	RedeemedFrom            string `json:"redeemed_from,omitempty"`
+	KeyFingerprint          string `json:"key_fingerprint,omitempty"`
+	LastSeen                string `json:"last_seen,omitempty"`
+	SupervisorVersion       string `json:"supervisor_version,omitempty"`
+	ServerVersion           string `json:"server_version,omitempty"`
+	OlderBuild              bool   `json:"older_build"`
+	Connected               bool   `json:"connected"`
+	ResourceRetriesLastHour int    `json:"resource_retries_last_hour"`
+	RestartPending          bool   `json:"restart_pending,omitempty"`
+	UpgradeRequired         bool   `json:"upgrade_required,omitempty"`
+	ProjectAllowed          bool   `json:"project_allowed,omitempty"`
 	// ProjectWorktree says whether a task room can have a worktree in the project folder: the check the server makes when a worktree is
 	// requested, with the reason when it cannot. Only the host machine can be asked from here, and only when a project is named; absent
 	// means not known.
@@ -253,6 +254,11 @@ func (s *Server) machineList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		row := s.machineRow(m)
+		row.ResourceRetriesLastHour, err = s.Store.ResourceRetriesLastHour(r.Context(), m.ID, time.Now())
+		if err != nil {
+			fail(w, err)
+			return
+		}
 		row.QuietHours, err = s.Store.MachineQuietHours(r.Context(), m.ID)
 		if err != nil {
 			fail(w, err)
