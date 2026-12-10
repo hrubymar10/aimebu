@@ -6,7 +6,7 @@ import { modelChoiceForMachine } from '../../model-choice.js';
 import { TeamFlowCards, TeamFlowPreview } from './team-flow-page.js';
 import {
   projectPath, cleanTarget, roleLabel, flowLetter, loadChoices, initialTarget, initialDefaults, describeTarget,
-  TargetPicker, StatusBanner, RecommendedModels, KeptAgent, MigrationSummary, MigrationProgress, isModelChange, MIGRATION_TERMINAL, activeAgents, StoppedLine, interruptAgent, dismissMigration,
+  TargetPicker, StatusBanner, RecommendedModels, KeptAgent, MigrationSummary, MigrationProgress, isModelChange, MIGRATION_TERMINAL, activeAgents, StoppedLine, interruptAgent, dismissMigration, ReviewerTradeoff,
 } from './team-wizard-parts.js';
 import { ROLE_DEFAULTS_CHANGED } from '../../role-defaults.js';
 import { captureError } from '../../telemetry.js';
@@ -148,7 +148,7 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
   const reviewersEnabled = settings.reviewer_agents === 'on' || (settings.reviewer_agents !== 'off' && settings.reviewer_agents_global_enabled !== false);
   const staffingStep = reviewersEnabled ? 'Workers and reviewers' : 'Workers';
   const steps = setupMode
-    ? (second ? ['Team flow', 'Leader', second, staffingStep, 'Project settings', 'Summary'] : ['Team flow', 'Leader', staffingStep, 'Project settings', 'Summary'])
+    ? (second ? ['Team flow', 'Leader', second, staffingStep, 'Reviewer agents', 'Project settings', 'Summary'] : ['Team flow', 'Leader', staffingStep, 'Reviewer agents', 'Project settings', 'Summary'])
     : selected === 'custom' || !plan ? ['Team flow'] : ['Team flow', 'Leader', ...secondRoles.map(item => roleLabel(item.role_key)), staffingStep, 'Summary'];
   const stepLabel = steps[step - 1], isLast = step === steps.length && steps.length > 1;
   const roleKey = { Leader: 'leader', Dispatcher: 'dispatcher', Advisor: 'advisor' }[stepLabel] || '';
@@ -300,6 +300,14 @@ export function TeamWizard({ flow, canEdit, project, embedded = false, onClose =
         <div class="team-wizard-kept-list">${(reviewersEnabled ? ['worker', 'reviewer'] : ['worker']).map(role => keptOf(role).length > 0 && html`<div key=${role}><h3>${roleLabel(role)}s</h3>${activeAgents(keptOf(role)).map(agent => renderKept(agent, `team-setup-${role}`))}<${StoppedLine} agents=${keptOf(role)} /></div>`)}</div>`}
       ${choices && html`<p>${setupMode ? 'These defaults are saved for future spawns. No agents start now.' : 'Defaults for workers started from now on.'}</p><div class="team-setup-defaults"><div><h3>${setupMode ? 'Workers' : 'Default for new workers'}</h3><${SpawnDefaults} items=${worker?.items || []} mode=${worker?.mode || 'in_turn'} options=${optionsList} onChange=${next => { draftsTouched.current.worker = true; setWorker(next); }} /></div>${reviewersEnabled && html`<div><h3>${setupMode ? 'Reviewers' : 'Default for new reviewers'}</h3><${SpawnDefaults} items=${reviewer?.items || []} mode=${reviewer?.mode || 'in_turn'} options=${optionsList} onChange=${next => { draftsTouched.current.reviewer = true; setReviewer(next); }} /></div>`}</div>`}
       ${(reviewersEnabled ? [['worker', worker, 'workers'], ['reviewer', reviewer, 'reviewers']] : [['worker', worker, 'workers']]).map(([role, picked, label]) => html`<${RecommendedModels} key=${role} rows=${recommended} role=${role} flowKey=${selected} label=${label} target=${options.find(item => item.launcher_id === picked?.items?.[0]?.launcher_id && item.model === picked.items[0].model)} options=${options} />`)}`}
+    ${stepLabel === 'Reviewer agents' && html`<div class="team-setup-reviewer-step">
+      <p class="settings-intro">Reviewer agents check the work a second pair of eyes should see before you rely on it. They are off unless you turn them on.</p>
+      <div role="radiogroup" aria-label="Reviewer agents">
+        <label class="team-setup-reviewer-choice"><input type="radio" name="reviewer-agents" value="off" checked=${(settings.reviewer_agents || 'off') !== 'on'} onChange=${event => { settingsTouched.current = true; reviewerAgentsTouched.current = true; setSettings({ ...settings, reviewer_agents: event.currentTarget.value }); }} /> Keep reviewer agents off <span class="team-flow-current-badge" data-recommended>(recommended)</span></label>
+        <label class="team-setup-reviewer-choice"><input type="radio" name="reviewer-agents" value="on" checked=${(settings.reviewer_agents || 'off') === 'on'} onChange=${event => { settingsTouched.current = true; reviewerAgentsTouched.current = true; setSettings({ ...settings, reviewer_agents: event.currentTarget.value }); }} /> Turn reviewer agents on</label>
+      </div>
+      <${ReviewerTradeoff} />
+    </div>`}
     ${stepLabel === 'Project settings' && html`<div class="team-setup-settings">
       <label>Project folder<input value=${project?.folder || ''} readonly aria-label="Project folder" /></label>
       <label><input type="checkbox" checked=${settings.worktree_mode === 'auto'} onChange=${event => { settingsTouched.current = true; setSettings({ ...settings, worktree_mode: event.currentTarget.checked ? 'auto' : 'off' }); }} /> Separate Git worktree for each task room</label>

@@ -178,6 +178,67 @@ async function main() {
       assert.equal(await workerOption(), 'Inherit global (1 agent)', 'the worker row follows the new instance pools live, without a reload');
       await page.close();
     }
+    // The setup wizard asks about reviewer agents: keep off is preselected and labelled (recommended), the trade-off is shown, and
+    // the choice is sent with the setup (untouched, the new project default off is sent).
+    {
+      const auto = base(); auto['GET /api/projects/p1/team-flow'] = { key: '', rev: 0, review_pending: true };
+      auto['GET /api/projects/p1/settings'] = { reviewer_agents: 'off', reviewer_agents_global_enabled: true, reviewer_agents_enabled: false };
+      auto['GET /api/machines?project_id=p1'] = { machines: [{ id: 'm1', name: 'Box', approved: true, connected: true, project_allowed: true }], remote_machines_enabled: true };
+      auto['GET /api/rooms/r1/agent-name'] = { name: 'ada' };
+      auto['GET /api/spawn-catalog?machine_id=m1'] = { tools: [{ tool: 'claude', variant: 'native', launcher_id: 'l1', label: 'Claude', available: true, models: [{ id: 'm1', label: 'Opus' }] }] };
+      auto['GET /api/projects/p1/role-spawn-defaults'] = [{ role_key: 'worker', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }];
+      // The preview echoes the project's stored settings, whose reviewer default is off for a new project.
+      auto['POST /api/projects/p1/team-setup/preview'] = { can_create: true, settings: { worktree_mode: 'auto', memory_enabled: false, max_live_agents: 10, reviewer_agents: 'off', reviewer_agents_global_enabled: true }, created_rooms: [], conflicts: [] };
+      const page = await mount({ auto });
+      await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await page.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
+      await page.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-workers"] .team-flow-card', node => node.click());
+      await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
+      const next = async expected => { await page.$eval('#team-flow-home .btn-primary', node => node.click()); await page.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, {}, expected); };
+      await next('Leader');
+      // The staffing step's title settles once the project's settings arrive (reviewers off: "Workers").
+      await page.$eval('#team-flow-home .btn-primary', node => node.click());
+      await page.waitForFunction(() => /^Workers/.test(document.querySelector('#team-flow-home-title')?.textContent || ''));
+      await next('Reviewer agents');
+      const choices = await page.$$eval('#team-flow-home input[name="reviewer-agents"]', nodes => nodes.map(node => [node.value, node.checked]));
+      assert.deepEqual(choices, [['off', true], ['on', false]], 'keep off is preselected');
+      assert.match(await page.$eval('#team-flow-home .team-setup-reviewer-step', node => node.textContent), /\(recommended\)[\s\S]*Good:[\s\S]*independent second agent[\s\S]*Ugly:[\s\S]*twice the tokens/, 'the recommendation and the trade-off are shown');
+      await page.evaluate(() => document.querySelectorAll('#team-flow-home input[name="reviewer-agents"]')[1].click());
+      await next('Project settings');
+      assert.equal(await page.$eval('#team-setup-reviewer-agents', node => node.value), 'on', 'the choice carries into the settings step');
+      await page.evaluate(() => { delete window.__auto['POST /api/projects/p1/team-setup/preview']; });
+      await page.$eval('#team-flow-home .btn-primary', node => node.click());
+      const setupPreview = await waitRequest(page, 'POST', '/api/projects/p1/team-setup/preview');
+      const draft = await page.evaluate(index => window.__requests[index].body, setupPreview);
+      assert.equal(draft.settings.reviewer_agents, 'on', 'the choice is sent with the setup');
+      await answer(page, setupPreview, 200, { can_create: true, created_rooms: [], conflicts: [] });
+      await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Summary');
+      await page.close();
+      // Untouched, the step sends the project's stored default (off for a new project).
+      const page2 = await mount({ auto });
+      await page2.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ id: 'r1', kind: 'home', project_id: 'p1' }); });
+      await page2.waitForFunction(() => document.querySelectorAll('#team-flow-home .team-flow-card').length === 5);
+      await page2.$eval('#team-flow-home .team-flow-option[data-flow-key="leader-workers"] .team-flow-card', node => node.click());
+      await page2.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; });
+      for (const expected of ['Leader']) {
+        await page2.$eval('#team-flow-home .btn-primary', node => node.click());
+        await page2.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, {}, expected);
+      }
+      await page2.$eval('#team-flow-home .btn-primary', node => node.click());
+      await page2.waitForFunction(() => /^Workers/.test(document.querySelector('#team-flow-home-title')?.textContent || ''));
+      for (const expected of ['Reviewer agents', 'Project settings']) {
+        await page2.$eval('#team-flow-home .btn-primary', node => node.click());
+        await page2.waitForFunction(text => document.querySelector('#team-flow-home-title')?.textContent === text, {}, expected);
+      }
+      await page2.evaluate(() => { delete window.__auto['POST /api/projects/p1/team-setup/preview']; });
+      await settle(page2); await settle(page2);
+      await page2.$eval('#team-flow-home .btn-primary', node => node.click());
+      const untouched = await waitRequest(page2, 'POST', '/api/projects/p1/team-setup/preview');
+      const draft2 = await page2.evaluate(index => window.__requests[index].body, untouched);
+      assert.equal(draft2.settings.reviewer_agents, 'off', 'the untouched step sends the stored default off');
+      await answer(page2, untouched, 200, { can_create: true, created_rooms: [], conflicts: [] });
+      await page2.close();
+    }
     // Project settings changes the flow with the same wizard as setup: the leader is kept, a new dispatcher is added, workers are kept, and the
     // server's plan decides the statuses. Nothing starts before Apply, and the progress of the change stays on screen until it ends.
     {
@@ -663,9 +724,13 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Workers and reviewers');
       assert.deepEqual(await page.$$eval('#team-flow-home .team-wizard-recommended', nodes => nodes.map(node => [...node.querySelectorAll('.team-wizard-recommended-group')].map(group => group.querySelector('strong').textContent))), [['Claude Code · Selected', 'Codex'], ['Claude Code · Selected', 'Codex']], 'workers and reviewers both include Claude and Codex');
       await page.$eval('#team-flow-home .btn-primary', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Reviewer agents');
+      await page.$eval('#team-flow-home .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Project settings');
       await page.waitForFunction(() => document.querySelector('#team-setup-reviewer-agents')?.value === 'on');
       assert.equal(await page.$eval('#team-flow-home .team-setup-limit-hint', node => node.textContent), 'Leader is not counted.', 'flow A excludes only its leader');
+      await page.$$eval('#team-flow-home .team-flow-actions .btn:not(.btn-primary)', nodes => nodes[0].click());
+      await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Reviewer agents');
       await page.$$eval('#team-flow-home .team-flow-actions .btn:not(.btn-primary)', nodes => nodes[0].click());
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Workers and reviewers');
       await page.$$eval('#team-flow-home .team-flow-actions .btn:not(.btn-primary)', nodes => nodes[0].click());
@@ -683,6 +748,8 @@ async function main() {
       await page.$eval('#team-flow-home .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Workers and reviewers');
       assert.deepEqual(await page.$$eval('#team-flow-home .team-wizard-recommended', nodes => nodes.map(node => [...node.querySelectorAll('.team-wizard-recommended-group')].map(group => group.querySelector('strong').textContent))), [['Claude Code · Selected', 'Codex'], ['Claude Code · Selected', 'Codex']], 'flow B workers and reviewers include both harnesses');
+      await page.$eval('#team-flow-home .btn-primary', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Reviewer agents');
       await page.$eval('#team-flow-home .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Project settings');
       assert.equal(await page.$eval('#team-flow-home [aria-label="Project folder"]', node => node.readOnly), true);
@@ -759,6 +826,7 @@ async function main() {
       await next('Workers and reviewers');
       assert.deepEqual(await page.$$eval('#team-flow-home .team-setup-defaults .spawn-default-controls > select:first-child option', nodes => nodes.slice(0, 2).map(node => node.textContent)), ['Claude · anthropic/strong — Box', 'Claude · anthropic/fast — Box'], 'two machines stay visible in default option text');
       // A pool's own order is the person's priority: the options keep the catalog's order (Box's strong, then fast; Remote last), not a sort.
+      await next('Reviewer agents');
       await next('Project settings');
       assert.equal(await page.$eval('#team-flow-home .team-setup-limit-hint', node => node.textContent), 'Leader and advisor are not counted.');
       await page.evaluate(() => { delete window.__auto['POST /api/projects/p1/team-setup/preview']; });
@@ -797,6 +865,8 @@ async function main() {
       await page.$eval('#team-flow-home .team-flow-actions .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Workers and reviewers');
       await page.$eval('#team-flow-home .team-flow-actions .btn-primary', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Reviewer agents');
+      await page.$eval('#team-flow-home .team-flow-actions .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Project settings');
       await page.evaluate(() => { delete window.__auto['POST /api/projects/p1/team-setup/preview']; });
       await page.$eval('#team-flow-home .team-flow-actions .btn-primary', node => node.click());
@@ -807,12 +877,12 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Summary');
       assert.match(await page.$eval('.team-setup-summary', node => node.textContent), /Leader: quin@alpha \(continues its v1 session\)/);
       // Back to the leader step: choosing a new leader goes back to a plain, named one.
-      for (let i = 0; i < 3; i++) await page.$eval('#team-flow-home .team-flow-actions .btn:not(.btn-primary)', node => node.click());
+      for (let i = 0; i < 4; i++) await page.$eval('#team-flow-home .team-flow-actions .btn:not(.btn-primary)', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Leader');
       await page.$eval('.team-setup-legacy input[value=new]', node => node.click());
       await page.waitForSelector('#team-setup-leader-name');
       await page.evaluate(() => { delete window.__auto['POST /api/projects/p1/team-setup/preview']; });
-      for (let i = 0; i < 3; i++) { await page.$eval('#team-flow-home .team-flow-actions .btn-primary', node => node.click()); await settle(page); }
+      for (let i = 0; i < 4; i++) { await page.$eval('#team-flow-home .team-flow-actions .btn-primary', node => node.click()); await settle(page); }
       const plain = await waitRequest(page, 'POST', '/api/projects/p1/team-setup/preview');
       const plainDraft = await page.evaluate(index => window.__requests[index].body, plain);
       assert.deepEqual([plainDraft.leader.resume_legacy, plainDraft.leader.confirm_v1_idle, plainDraft.leader.name], [undefined, undefined, 'ada'], 'a new leader carries no v1 parameters');
@@ -833,9 +903,13 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Workers');
       assert.equal(await page.$eval('#team-flow-home .team-setup-defaults', node => node.textContent.includes('Reviewers')), false);
       await page.$eval('#team-flow-home .btn-primary', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Reviewer agents');
+      await page.$eval('#team-flow-home .btn-primary', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Project settings');
       assert.equal(await page.$eval('#team-setup-reviewer-agents', node => node.value), 'inherit');
       await page.select('#team-setup-reviewer-agents', 'on');
+      await page.$eval('#team-flow-home .team-flow-actions .btn:not(.btn-primary)', node => node.click());
+      await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Reviewer agents');
       await page.$eval('#team-flow-home .team-flow-actions .btn:not(.btn-primary)', node => node.click());
       await page.waitForFunction(() => document.querySelector('#team-flow-home-title')?.textContent === 'Workers and reviewers');
       assert.equal(await page.$eval('#team-flow-home .team-setup-defaults', node => node.textContent.includes('Reviewers')), true);
@@ -850,7 +924,7 @@ async function main() {
       const page = await mount({ auto });
       await page.evaluate(async () => { const { TeamFlowHome } = await import('/js/pages/project/team-flow-home.js'); window.__homeFlow = new TeamFlowHome({ canEdit: () => true, onApplied: () => {} }); window.__homeFlow.setRoom({ kind: 'home', project_id: 'p1' }); });
       await page.waitForFunction(() => window.__requests.some(row => row.path === '/api/projects/p1/settings' && row.answered) && window.__requests.some(row => row.path === '/api/projects/p1/team-setup/preview' && row.answered));
-      for (const title of ['Leader', 'Workers and reviewers', 'Project settings']) {
+      for (const title of ['Leader', 'Workers and reviewers', 'Reviewer agents', 'Project settings']) {
         await page.waitForFunction(() => { const button = document.querySelector('#team-flow-home .btn-primary'); return !!button && !button.disabled; }); // the setup page is a lazily fetched chunk
         await page.$eval('#team-flow-home .btn-primary', node => node.click());
         await page.waitForFunction(title => document.querySelector('#team-flow-home-title')?.textContent === title, {}, title);

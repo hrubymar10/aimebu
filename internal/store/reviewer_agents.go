@@ -96,6 +96,15 @@ func (tx *Tx) projectReviewerEnabled(projectID string) (bool, error) {
 	return reviewerEnabled(global, override), err
 }
 
+// SeedNewInstallReviewerDefault stores the instance-level reviewer switch as off for a fresh install: the owner-owned default of the
+// project setting is off, and the first-run setup asks about it. An install that already has a value (or ran an older bootstrap) keeps
+// what is stored — the seed is INSERT OR IGNORE and only a new install's bootstrap runs it.
+func (tx *Tx) SeedNewInstallReviewerDefault() error {
+	_, err := tx.Exec(`INSERT OR IGNORE INTO global_setting(key,value,updated_at) VALUES (?,?,?)`,
+		ReviewerAgentsGlobalKey, "0", timestamp())
+	return err
+}
+
 // The first member is a reviewer-staffing clause in a shipped role or flow;
 // the second is the same instruction without reviewer staffing. Tests pin
 // every clause to its role-text source so edits cannot silently skip the gate.

@@ -120,6 +120,14 @@ func (tx *Tx) projectUsedRoleKeys(projectID string) (map[string]bool, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// A project with reviewer agents on uses the reviewer role: its pool must be non-empty, so the empty-pool popup asks for it.
+	if enabled, err := tx.projectReviewerEnabled(projectID); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	} else if enabled {
+		used["reviewer"] = true
+	}
 	var flowKey string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT team_flow_key FROM project WHERE id=?`, projectID).Scan(&flowKey); err != nil {
 		return nil, err

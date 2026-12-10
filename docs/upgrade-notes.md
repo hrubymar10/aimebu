@@ -159,3 +159,15 @@ model it has (previously it silently switched to the harness default on its next
 turn, logged as `model_default`), and if the harness refuses it the turn fails
 through the ordinary recovery path. The agent card shows `model_unlisted` while
 its model is not on its harness's list.
+
+## Reviewer agents default to off
+
+The reviewer-agents defaults are off: on a new install the instance-wide switch
+(Settings → Agents → Agent runtime) is seeded off at bootstrap, and a new
+project's `reviewer_agents` setting is stored as `off`. The first-run setup's
+team wizard asks about it in its own step (keep off, preselected and labelled
+"(recommended)", or turn on, with the trade-off spelled out), and Project
+settings shows the same trade-off beside the switch. Turning reviewers on makes
+the reviewer role used, so the empty-pool popup asks for its pool. No migration
+rewrites existing values: an install or project that already stored a reviewer
+setting keeps exactly what it stored.

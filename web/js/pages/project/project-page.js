@@ -6,6 +6,7 @@ import { ScopeControl } from '../../components/scope-control.js';
 import { UsageSummary } from '../../components/usage-summary.js';
 import { UsageLimit } from './usage-limit.js';
 import { RoleDefaults } from './role-defaults.js';
+import { ReviewerTradeoff } from './team-wizard-parts.js';
 import { RolePrompts } from './role-prompts.js';
 import { TeamFlowSettings } from './team-flow-settings.js';
 import { lazyComponent } from '../../lazy.js';
@@ -48,7 +49,7 @@ export function ProjectPage({ store }) {
     <${RoleDefaults} store=${store} />
     <${RolePrompts} store=${store} />
     <${TeamFlowSettings} flow=${store.flow} project=${store.project.value} canEdit=${!!store.project.value && ['owner', 'operator'].includes(store.project.value.role)} />
-    <div id="project-reviewers" class="settings-subsection"><h3>Reviewer agents</h3><div class="settings-group" role="group" aria-label="Reviewer agents"><div class="settings-row"><div class="settings-row-info"><label class="settings-label" for="project-reviewer-agents">Reviewer agents</label><span class="settings-desc">Allow new reviewer agents in this project. Existing reviewers keep running. The instance default is ${store.reviewerAgents.value.global ? 'on' : 'off'}.</span></div><div class="settings-control"><select id="project-reviewer-agents" value=${store.reviewerAgents.value.value} disabled=${store.reviewerAgents.value.disabled || !['owner','operator'].includes(store.project.value?.role)} onChange=${event => store.saveReviewerAgents(event.currentTarget.value)}><option value="inherit">Inherit</option><option value="on">On</option><option value="off">Off</option></select></div></div></div></div>
+    <div id="project-reviewers" class="settings-subsection"><h3>Reviewer agents</h3><div class="settings-group" role="group" aria-label="Reviewer agents"><div class="settings-row"><div class="settings-row-info"><label class="settings-label" for="project-reviewer-agents">Reviewer agents</label><span class="settings-desc">Allow new reviewer agents in this project. Existing reviewers keep running. The instance default is ${store.reviewerAgents.value.global ? 'on' : 'off'}.</span><${ReviewerTradeoff} /></div><div class="settings-control"><select id="project-reviewer-agents" value=${store.reviewerAgents.value.value} disabled=${store.reviewerAgents.value.disabled || !['owner','operator'].includes(store.project.value?.role)} onChange=${event => store.saveReviewerAgents(event.currentTarget.value)}><option value="inherit">Inherit</option><option value="on">On</option><option value="off">Off</option></select></div></div></div></div>
     <section id="project-usage" class="usage-summary settings-subsection" aria-label="Project usage"><${UsageSummary} store=${store.usage} title="Project usage" /></section>
     <div id="project-home-room" class="settings-subsection"><h3>Home room</h3><div class="settings-group" role="group" aria-label="Home room">
       <${Toggle} id="project-home-lead-only" label="Home room: lead only" desc="Only roles that lead can be spawned into the project's home room; other agents go to task rooms such as general. Agents already in the home room stay." flag=${flags.homeLeadOnly.value} onChange=${checked => store.saveFlag('homeLeadOnly', checked)} /></div></div>

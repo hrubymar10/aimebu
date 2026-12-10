@@ -1499,4 +1499,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .harness-recommended-group { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: var(--space-3); align-items: end; }
 .harness-recommended-actions { display: flex; gap: var(--space-3); flex-wrap: wrap; }
 @media (max-width: 700px) { .harness-recommended-group { grid-template-columns: 1fr; } }
+.reviewer-tradeoff { display: grid; gap: var(--space-2); margin-top: var(--space-2); color: var(--text-secondary); }
+.reviewer-tradeoff p { margin: 0; }
+.team-setup-reviewer-choice { display: flex; gap: var(--space-3); align-items: baseline; padding-block: var(--space-2); }
 }

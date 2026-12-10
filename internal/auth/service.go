@@ -283,6 +283,9 @@ func (service *Service) BootstrapWithKeySink(ctx context.Context, login, passwor
 			return err
 		}
 		ownerID, machineID, created = user.ID, machine.ID, true
+		if err := tx.SeedNewInstallReviewerDefault(); err != nil {
+			return err
+		}
 		if keySink != nil {
 			return keySink(machineID, machineKey)
 		}

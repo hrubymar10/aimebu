@@ -196,3 +196,14 @@ export function MigrationProgress({ migration, onCancel, cancelling, onBackgroun
     </div>`}
   </div>`;
 }
+
+// The reviewer-agents trade-off, shown beside the choice wherever it is made (the setup wizard's step and the project settings switch).
+export const REVIEWER_GOOD = 'An independent second agent reviews every result before it is accepted, and catches bugs, missing tests and gaps against the brief.';
+export const REVIEWER_UGLY = 'About twice the tokens and wall time per task, waiting for review rounds, occasional false findings, and the reviewer role needs its own model pool.';
+
+export function ReviewerTradeoff() {
+  return html`<div class="reviewer-tradeoff" role="note">
+    <p><strong>Good:</strong> ${REVIEWER_GOOD}</p>
+    <p><strong>Ugly:</strong> ${REVIEWER_UGLY}</p>
+  </div>`;
+}

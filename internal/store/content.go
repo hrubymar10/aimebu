@@ -49,7 +49,7 @@ func (tx *Tx) CreateProject(project Project) (Project, error) {
 		return Project{}, err
 	}
 	if _, err = tx.Exec(
-		`INSERT INTO settings_project(project_id) VALUES (?)`, project.ID); err != nil {
+		`INSERT INTO settings_project(project_id,reviewer_agents) VALUES (?,'off')`, project.ID); err != nil {
 		return Project{}, err
 	}
 	if _, err = tx.AppendEvent(Event{Kind: "project_created", ProjectID: project.ID,
