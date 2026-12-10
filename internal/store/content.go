@@ -514,6 +514,17 @@ func (tx *Tx) addMemberOnly(roomID, kind, memberID string, auto bool) error {
 		roomID, kind, memberID, timestamp(), autoValue); err != nil {
 		return err
 	}
+	if kind == "agent" {
+		// A seat can make an open room use a role whose effective pool is empty: tell the web clients (the empty-pool popup).
+		var roleID string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT role_id FROM agent WHERE id=?`, memberID).Scan(&roleID); err == nil && roleID != "" {
+			if err := tx.notifyPoolGap(projectID, roomID, roleID); err != nil {
+				return err
+			}
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
 	if auto {
 		return nil
 	}

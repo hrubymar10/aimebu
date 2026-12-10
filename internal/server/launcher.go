@@ -478,9 +478,12 @@ func (s *Server) writeHarnessProviders(w http.ResponseWriter, r *http.Request, l
 }
 
 // checkSpawnModel resolves the model an agent will start with: the harness it runs on (the launcher chosen, or the machine's launcher
-// named like the variant) must list it, and an empty model means that harness's default. Without a harness (the fake test adapter, or a
-// machine that has none stored) only the id's shape is checked.
+// named like the variant) must list it, and an omitted model is refused (there is no default model to fill in). Without a harness (the
+// fake test adapter, or a machine that has none stored) only the id's shape is checked.
 func (s *Server) checkSpawnModel(ctx context.Context, machineID, tool, variant, launcherID, model string) (string, bool, error) {
+	if model == "" {
+		return "", false, errModelRequired
+	}
 	if tool == "fake" {
 		return model, true, nil
 	}

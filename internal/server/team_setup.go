@@ -118,7 +118,12 @@ func (s *Server) teamSetupPreview(w http.ResponseWriter, r *http.Request) {
 		current.ReviewerAgents = *input.Settings.ReviewerAgents
 	}
 	settings := map[string]any{"worktree_mode": current.WorktreeMode, "memory_enabled": memory, "max_live_agents": current.MaxLiveAgents, "reviewer_agents": current.ReviewerAgents, "reviewer_agents_global_enabled": current.ReviewerAgentsGlobalEnabled}
-	writeJSON(w, 200, map[string]any{"flow": flow, "created_rooms": flow.CreateRooms, "conflicts": flow.Conflicts, "agents": agents, "defaults_saved": defaults, "settings": settings, "can_create": true})
+	gaps, err := s.emptySetupPools(r.Context(), projectID, input)
+	if err != nil {
+		teamSetupError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"flow": flow, "created_rooms": flow.CreateRooms, "conflicts": flow.Conflicts, "agents": agents, "defaults_saved": defaults, "settings": settings, "can_create": len(gaps) == 0, "pool_gaps": gaps})
 }
 
 func (s *Server) teamSetupCreate(w http.ResponseWriter, r *http.Request) {
@@ -166,6 +171,13 @@ func (s *Server) teamSetupCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.preflightTeamSetup(r, projectID, &input); err != nil {
 		teamSetupError(w, err)
+		return
+	}
+	if gaps, err := s.emptySetupPools(r.Context(), projectID, input); err != nil {
+		teamSetupError(w, err)
+		return
+	} else if len(gaps) > 0 {
+		apiError(w, 409, "empty_pool", emptyPoolText(gaps[0].RoleLabel))
 		return
 	}
 	request := store.RequestKey{ActorKind: "user", ActorID: actorID, Kind: "team_spawn", Key: key, Digest: digest}

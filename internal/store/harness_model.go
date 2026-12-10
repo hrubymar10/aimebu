@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -34,12 +33,13 @@ var HarnessModelFamilies = []string{"claude", "codex", "pi", "opencode", "vibe"}
 var ErrInvalidHarnessModels = errors.New("invalid_harness_models")
 
 // HarnessModel is one model a harness offers to spawn. The slug is the exact id the harness is started with, never an alias; the
-// note is free text for the owner (a context size, a price class). Source tracks whether sync may remove the model. Exactly one
-// available model of a non-empty list is the default; a manually removed model falls back to it on an agent's next turn.
+// note is free text for the owner (a context size, a price class). Source tracks whether sync may remove the model. There is no
+// default model: pickers preselect the first model of the role's pool (or the agent's own), and every spawn names its model.
 type HarnessModel struct {
-	Slug    string `json:"slug"`
-	Label   string `json:"label"`
-	Note    string `json:"note"`
+	Slug  string `json:"slug"`
+	Label string `json:"label"`
+	Note  string `json:"note"`
+	// Default is read for payload compatibility and always stored as 0: the flag drove the removed default preselect.
 	Default bool   `json:"default"`
 	Source  string `json:"source,omitempty"`
 }
@@ -53,7 +53,7 @@ var ErrStaleHarnessModels = errors.New("stale_harness_models")
 func HarnessModelsRev(models []HarnessModel) string {
 	digest := sha256.New()
 	for _, model := range models {
-		fmt.Fprintf(digest, "%d:%s|%d:%s|%d:%s|%t|%s\n", len(model.Slug), model.Slug, len(model.Label), model.Label, len(model.Note), model.Note, model.Default, modelSource(model.Source))
+		fmt.Fprintf(digest, "%d:%s|%d:%s|%d:%s|%s\n", len(model.Slug), model.Slug, len(model.Label), model.Label, len(model.Note), model.Note, modelSource(model.Source))
 	}
 	return hex.EncodeToString(digest.Sum(nil))[:16]
 }
@@ -72,7 +72,6 @@ func ValidateHarnessModels(family string, models []HarnessModel) error {
 		return fmt.Errorf("at most %d models are allowed per harness", HarnessModelsMax)
 	}
 	seen := map[string]bool{}
-	defaults := 0
 	for _, model := range models {
 		if model.Source != "" && model.Source != "manual" && model.Source != "detected" {
 			return fmt.Errorf("invalid source for model %q", model.Slug)
@@ -93,12 +92,6 @@ func ValidateHarnessModels(family string, models []HarnessModel) error {
 		if utf8.RuneCountInString(model.Note) > harnessModelNoteMax {
 			return fmt.Errorf("the note of model %q is longer than %d characters", model.Slug, harnessModelNoteMax)
 		}
-		if model.Default {
-			defaults++
-		}
-	}
-	if len(models) > 0 && defaults != 1 {
-		return fmt.Errorf("mark exactly one model as the default (%d are)", defaults)
 	}
 	return nil
 }
@@ -236,7 +229,7 @@ func (s *Store) ReplaceHarnessModelsIfRev(ctx context.Context, actor, machineID,
 			return err
 		}
 		for i, model := range models {
-			if _, err := tx.Exec(`INSERT INTO harness_model(launcher_id,slug,label,note,is_default,position,source) VALUES (?,?,?,?,?,?,?)`, launcherID, model.Slug, model.Label, model.Note, model.Default, i, modelSource(model.Source)); err != nil {
+			if _, err := tx.Exec(`INSERT INTO harness_model(launcher_id,slug,label,note,is_default,position,source) VALUES (?,?,?,?,0,?,?)`, launcherID, model.Slug, model.Label, model.Note, i, modelSource(model.Source)); err != nil {
 				return err
 			}
 		}
@@ -291,81 +284,4 @@ func (tx *Tx) harnessModelSlugs(launcherID string) (string, error) {
 		slugs = append(slugs, slug)
 	}
 	return jsonList(slugs), rows.Err()
-}
-
-// HarnessModelFor says which model a harness starts an agent with: the one asked for when the harness lists it, otherwise the
-// harness's default, so an agent whose model the owner deleted switches to the default on its next start. replaced is true when the
-// answer is not the model asked for. An empty list gives "" and false.
-func (s *Store) HarnessModelFor(ctx context.Context, launcherID, wanted string) (model string, replaced bool, err error) {
-	var def string
-	err = s.db.QueryRowContext(ctx, `SELECT slug FROM harness_model WHERE launcher_id=? AND is_default=1`, launcherID).Scan(&def)
-	if err == sql.ErrNoRows {
-		return wanted, false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	var listed int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM harness_model WHERE launcher_id=? AND slug=?`, launcherID, wanted).Scan(&listed); err != nil {
-		return "", false, err
-	}
-	if listed > 0 {
-		return wanted, false, nil
-	}
-	return def, true, nil
-}
-
-// settleAgentModel is HarnessModelFor inside a transaction, for an agent about to start: when the harness no longer lists the agent's
-// model it is switched to the harness default, the agent row is updated so the card shows it, and the change goes in the machine's
-// launcher activity as "model_default". An agent without a harness, or a harness with no list, is left as it is.
-func (tx *Tx) settleAgentModel(agentID, launcherID, model string) (string, error) {
-	if launcherID == "" {
-		return model, nil
-	}
-	var def string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT slug FROM harness_model WHERE launcher_id=? AND is_default=1`, launcherID).Scan(&def); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return model, nil
-		}
-		return "", err
-	}
-	var listed int
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM harness_model WHERE launcher_id=? AND slug=?`, launcherID, model).Scan(&listed); err != nil {
-		return "", err
-	}
-	if listed > 0 {
-		return model, nil
-	}
-	var machineID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT machine_id FROM machine_launcher WHERE id=?`, launcherID).Scan(&machineID); err != nil {
-		return "", err
-	}
-	if _, err := tx.Exec(`UPDATE agent SET model=? WHERE id=?`, def, agentID); err != nil {
-		return "", err
-	}
-	id, err := newID("mla")
-	if err != nil {
-		return "", err
-	}
-	_, err = tx.Exec(`INSERT INTO machine_launcher_activity(id,machine_id,launcher_id,actor,action,before_json,after_json,created_at) VALUES (?,?,?,?,?,?,?,?)`,
-		id, machineID, launcherID, agentID, "model_default", jsonList([]string{model}), jsonList([]string{def}), timestamp())
-	return def, err
-}
-
-// settlePendingModels applies settleAgentModel to agents that are about to be spawned.
-func (s *Store) settlePendingModels(ctx context.Context, pending []PendingSpawn) error {
-	for i := range pending {
-		if pending[i].LauncherID == "" {
-			continue
-		}
-		err := s.Tx(ctx, func(tx *Tx) error {
-			model, err := tx.settleAgentModel(pending[i].AgentID, pending[i].LauncherID, pending[i].Model)
-			pending[i].Model = model
-			return err
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }

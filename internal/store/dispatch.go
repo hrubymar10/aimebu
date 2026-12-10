@@ -55,10 +55,8 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		if clearPending {
 			return nil
 		}
-		// A model the owner has since removed from the harness's list is replaced by its default before this turn starts.
-		if model, err = tx.settleAgentModel(agentID, launcherID, model); err != nil {
-			return err
-		}
+		// A model the owner has since removed from the harness's list is kept: the agent goes on running what it has, and a
+		// harness that refuses it fails the turn through the ordinary recovery path. The model is never switched silently.
 		// The instructions are the delivered role body: the flow's override or the role's resolved body, the role's extensions,
 		// then the flow- and settings-driven additions.
 		var lead bool

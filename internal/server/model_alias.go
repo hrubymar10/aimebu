@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -14,6 +15,9 @@ import (
 type ambiguousModelError struct{ slugs []string }
 
 type unlistedModelError struct{ slugs []string }
+
+// errModelRequired says a spawn or switch named no model. There is no default model to fill in: every request names one.
+var errModelRequired = errors.New("model required: with no default model, every spawn and switch names one")
 
 func (e unlistedModelError) Error() string {
 	return "model is not offered by this harness; listed slugs: " + strings.Join(e.slugs, ", ") + "; add it under Settings → Harnesses & models"
@@ -58,12 +62,8 @@ func claudeVersion(name string) string {
 // resolveHarnessModel gives exact harness slugs precedence, then requires a unique label or Claude family/version match.
 func resolveHarnessModel(models []store.HarnessModel, wanted string) (string, bool, error) {
 	if wanted == "" {
-		for _, model := range models {
-			if model.Default {
-				return model.Slug, true, nil
-			}
-		}
-		return "", false, nil
+		// The harness default is gone: an omitted model is the caller's mistake, not a pick.
+		return "", false, errModelRequired
 	}
 	for _, model := range models {
 		if model.Slug == wanted {
@@ -117,6 +117,10 @@ func resolveHarnessModel(models []store.HarnessModel, wanted string) (string, bo
 }
 
 func (s *Server) writeSpawnModelRefusal(w http.ResponseWriter, ctx context.Context, launcherID string, err error, agentCaller bool) {
+	if errors.Is(err, errModelRequired) {
+		apiError(w, 400, "model_required", err.Error())
+		return
+	}
 	if ambiguous, ok := err.(ambiguousModelError); ok {
 		apiError(w, 400, "ambiguous_model", ambiguous.Error())
 		return

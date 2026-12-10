@@ -83,20 +83,23 @@ type AgentCard struct {
 	// the usage snapshot already knows is rejected is recorded (reason "login_rejected"); the other availability skips stay unsaid.
 	Skipped []SpawnSkip `json:"skipped,omitempty"`
 	// AllUnhealthy says every configured pool entry was skipped and the pool fell back to the first skipped entry in rotation order.
-	AllUnhealthy     bool         `json:"all_unhealthy,omitempty"`
-	WorktreeWarning  string       `json:"worktree_warning,omitempty"`
-	ID               string       `json:"id"`
-	Slug             string       `json:"slug"`
-	RoomID           string       `json:"room_id"`
-	ProjectID        string       `json:"project_id"`
-	RoleKey          string       `json:"role_key"`
-	RoleEmoji        string       `json:"role_emoji,omitempty"`
-	RoleDeleted      bool         `json:"role_deleted,omitempty"`
-	RoleUpdated      bool         `json:"role_updated,omitempty"`
-	Tool             string       `json:"tool"`
-	Variant          string       `json:"variant"`
-	LauncherID       string       `json:"launcher_id,omitempty"`
-	Model            string       `json:"model"`
+	AllUnhealthy    bool   `json:"all_unhealthy,omitempty"`
+	WorktreeWarning string `json:"worktree_warning,omitempty"`
+	ID              string `json:"id"`
+	Slug            string `json:"slug"`
+	RoomID          string `json:"room_id"`
+	ProjectID       string `json:"project_id"`
+	RoleKey         string `json:"role_key"`
+	RoleEmoji       string `json:"role_emoji,omitempty"`
+	RoleDeleted     bool   `json:"role_deleted,omitempty"`
+	RoleUpdated     bool   `json:"role_updated,omitempty"`
+	Tool            string `json:"tool"`
+	Variant         string `json:"variant"`
+	LauncherID      string `json:"launcher_id,omitempty"`
+	Model           string `json:"model"`
+	// ModelUnlisted says the agent's model is no longer on its harness's list: the agent keeps the model it has (it is never switched
+	// silently), and the card says so because the harness may refuse the model on its next turn.
+	ModelUnlisted    bool         `json:"model_unlisted,omitempty"`
 	Provider         string       `json:"provider"`
 	MachineID        string       `json:"machine_id"`
 	MachineIsHost    bool         `json:"machine_is_host"`
@@ -758,7 +761,8 @@ func (s *Store) AgentCardsForRoom(ctx context.Context, roomID string) ([]AgentCa
 		COALESCE((SELECT MAX(e.created_at) FROM event e WHERE e.agent_id=a.id AND `+agentOwnActivitySQL+`),''),COALESCE(machine.last_seen,''),machine.is_host,
 		COALESCE((SELECT json_extract(e.payload_json,'$.evidence') FROM event e WHERE e.turn_id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.outcome='unknown' ORDER BY t.id DESC LIMIT 1) AND e.kind='turn_process_exit' LIMIT 1),''),
 		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),COALESCE(a.approved_by,''),
-		COALESCE((SELECT approval_scope FROM message WHERE id=a.approved_by),''),a.effort_preference
+		COALESCE((SELECT approval_scope FROM message WHERE id=a.approved_by),''),a.effort_preference,
+		COALESCE(a.launcher_id,'')!='' AND NOT EXISTS(SELECT 1 FROM harness_model hm WHERE hm.launcher_id=a.launcher_id AND hm.slug=a.model AND hm.available=1)
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL
 		LEFT JOIN machine ON machine.id=a.machine_id WHERE m.room_id=? ORDER BY a.created_at,a.id`, roomID)
 	if err != nil {
@@ -769,7 +773,7 @@ func (s *Store) AgentCardsForRoom(ctx context.Context, roomID string) ([]AgentCa
 	for rows.Next() {
 		var c AgentCard
 		c.RoomID = roomID
-		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.MachineIsHost, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.ApprovedByScope, &c.EffortPreference); err != nil {
+		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.MachineIsHost, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.ApprovedByScope, &c.EffortPreference, &c.ModelUnlisted); err != nil {
 			return nil, err
 		}
 		cards = append(cards, c)
@@ -808,8 +812,9 @@ func (s *Store) AgentCardByID(ctx context.Context, id string) (AgentCard, error)
 		a.tool,a.variant,COALESCE(a.launcher_id,''),a.model,a.provider,a.machine_id,COALESCE(machine.is_host,0),a.desired,a.desired_rev,a.observed,a.generation,a.recovery_block, m.room_id,
 		COALESCE((SELECT json_extract(e.payload_json,'$.evidence') FROM event e WHERE e.turn_id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.outcome='unknown' ORDER BY t.id DESC LIMIT 1) AND e.kind='turn_process_exit' LIMIT 1),''),
 		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),COALESCE(a.approved_by,''),
-		COALESCE((SELECT approval_scope FROM message WHERE id=a.approved_by),''),a.effort_preference
-		FROM agent a JOIN role r ON r.id=a.role_id LEFT JOIN machine ON machine.id=a.machine_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL WHERE a.id=? ORDER BY m.joined_at LIMIT 1`, id).Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.MachineIsHost, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.RoomID, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.ApprovedByScope, &c.EffortPreference)
+		COALESCE((SELECT approval_scope FROM message WHERE id=a.approved_by),''),a.effort_preference,
+		COALESCE(a.launcher_id,'')!='' AND NOT EXISTS(SELECT 1 FROM harness_model hm WHERE hm.launcher_id=a.launcher_id AND hm.slug=a.model AND hm.available=1)
+		FROM agent a JOIN role r ON r.id=a.role_id LEFT JOIN machine ON machine.id=a.machine_id JOIN room_member m ON m.member_id=a.id AND m.member_kind='agent' AND m.left_at IS NULL WHERE a.id=? ORDER BY m.joined_at LIMIT 1`, id).Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.MachineIsHost, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.RoomID, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.ApprovedByScope, &c.EffortPreference, &c.ModelUnlisted)
 	if err == nil {
 		c.Switch, err = s.agentSwitch(ctx, id)
 		if err == nil {
@@ -1403,11 +1408,7 @@ func (s *Store) PendingSpawnByID(ctx context.Context, id string) (PendingSpawn, 
 	if err != nil {
 		return p, false, err
 	}
-	pending := []PendingSpawn{p}
-	if err := s.settlePendingModels(ctx, pending); err != nil {
-		return p, false, err
-	}
-	return pending[0], true, nil
+	return p, true, nil
 }
 
 func (s *Store) PendingSpawnsForMachine(ctx context.Context, machineID string) ([]PendingSpawn, error) {
@@ -1431,7 +1432,7 @@ func (s *Store) PendingSpawnsForMachine(ctx context.Context, machineID string) (
 		return nil, err
 	}
 	rows.Close()
-	return out, s.settlePendingModels(ctx, out)
+	return out, nil
 }
 
 // KeyedAgent is an agent on a machine that should be running, by id and generation.

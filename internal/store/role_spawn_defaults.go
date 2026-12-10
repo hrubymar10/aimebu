@@ -16,6 +16,9 @@ type SpawnDefaultChoice struct {
 	LauncherID string  `json:"launcher_id"`
 	Model      string  `json:"model"`
 	Effort     *string `json:"effort"`
+	// Recommended is set on an entry Auto-decide wrote, so the pickers can label the pick "(recommended)"; a person's own save
+	// of the pool drops it (the editors send launcher_id, model and effort only).
+	Recommended bool `json:"recommended,omitempty"`
 }
 
 // SpawnSkip says which pool entry a default spawn passed over and why. Only a provider login the usage snapshot already knows is rejected

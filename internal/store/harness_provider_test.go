@@ -192,15 +192,15 @@ func TestReplaceHarnessProviders(t *testing.T) {
 	if len(left) != 2 || left[0].Slug != "lab-llm/x" || left[1].Slug != "ollama-cloud/gemma4:31b" {
 		t.Fatalf("models after removing corp-llm with its models: %+v", left)
 	}
-	// The default went with its provider, so another model took it over: a non-empty list keeps exactly one default.
-	if err := ValidateHarnessModels("opencode", left); err != nil || !left[0].Default {
-		t.Fatalf("default after removal: %+v %v", left, err)
+	// The removed provider's models go with it and nothing else changes: with no default model there is no takeover to check.
+	if err := ValidateHarnessModels("opencode", left); err != nil {
+		t.Fatalf("models after removal: %+v %v", left, err)
 	}
 	// Models of other providers are untouched by a removal without any (a provider nobody uses goes freely), and an empty list clears all.
 	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, nil, "", true); err != nil {
 		t.Fatal(err)
 	}
-	if models, _ := s.HarnessModels(ctx, harness.ID); len(models) != 1 || models[0].Slug != "ollama-cloud/gemma4:31b" || !models[0].Default {
+	if models, _ := s.HarnessModels(ctx, harness.ID); len(models) != 1 || models[0].Slug != "ollama-cloud/gemma4:31b" || models[0].Default {
 		t.Fatalf("models after clearing every provider: %+v", models)
 	}
 	// Both the provider and the model changes are in the launcher's activity.
@@ -312,12 +312,12 @@ func TestDeliveryCarriesTheProviderItsModelNames(t *testing.T) {
 			t.Errorf("%s: providers %v ready=%v", name, ids, ready)
 		}
 	}
-	// A model the harness no longer lists starts with the harness default, so that is the model whose provider counts: here a custom one.
+	// A model the harness no longer lists is kept, so its own provider counts: here none, and the turn carries no custom provider.
 	setAgent("opencode", harness.ID, "removed-llm/gone")
-	if pending, err := s.AgentProviderPending(ctx, one.ID); err != nil || !pending {
-		t.Errorf("an unlisted model falls back to the default, a custom provider's: pending=%v %v", pending, err)
+	if pending, err := s.AgentProviderPending(ctx, one.ID); err != nil || pending {
+		t.Errorf("an unlisted model is kept, so its own provider counts: pending=%v %v", pending, err)
 	}
-	if ids, ready, _ := next(); !ready || len(ids) != 1 || ids[0] != "corp-llm" {
+	if ids, ready, _ := next(); !ready || len(ids) != 0 {
 		t.Errorf("an unlisted model: providers %v ready=%v", ids, ready)
 	}
 	if pending, err := s.AgentProviderPending(ctx, "agt_missing"); err != nil || pending {

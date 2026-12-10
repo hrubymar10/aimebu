@@ -348,6 +348,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/projects/{project}/machine-folders/{machine}", s.Auth.RequireUser(http.HandlerFunc(s.machineFolder)))
 	mux.Handle("POST /api/projects/{project}/machine-folders/{machine}/admit", s.Auth.RequireUser(http.HandlerFunc(s.machineAdmit)))
 	mux.Handle("GET /api/roles", s.Auth.RequireUser(http.HandlerFunc(s.roles)))
+	mux.Handle("GET /api/pool-gaps", s.Auth.RequireUser(http.HandlerFunc(s.poolGaps)))
+	mux.Handle("POST /api/pool-gaps/auto-decide", s.Auth.RequireUser(http.HandlerFunc(s.poolGapDecide)))
+	mux.Handle("GET /api/recommended-models", s.Auth.RequireUser(http.HandlerFunc(s.recommendedModels)))
+	mux.Handle("PUT /api/recommended-models", s.Auth.RequireUser(http.HandlerFunc(s.recommendedModelsPut)))
 	mux.Handle("POST /api/roles", s.Auth.RequireUser(http.HandlerFunc(s.roles)))
 	mux.Handle("PUT /api/roles/{id}", s.Auth.RequireUser(http.HandlerFunc(s.role)))
 	mux.Handle("DELETE /api/roles/{id}", s.Auth.RequireUser(http.HandlerFunc(s.role)))
@@ -1415,6 +1419,39 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Folder = folder
+	if gaps, err := s.Store.EmptyStartupRoles(r.Context()); err != nil {
+		fail(w, err)
+		return
+	} else if len(gaps) > 0 {
+		// The first project is the first-run setup: Auto-decide its startup pools from the recommended list (the preselected choice),
+		// and refuse only what stays empty. Any later project is refused while the pools are empty, with the settings paths that fix them.
+		projects, err := s.Store.ProjectsForUser(r.Context(), userID(r))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if len(projects) == 0 {
+			if _, err := s.Store.AutoDecideStartupPools(r.Context(), userID(r)); err != nil {
+				fail(w, err)
+				return
+			}
+			if gaps, err = s.Store.EmptyStartupRoles(r.Context()); err != nil {
+				fail(w, err)
+				return
+			}
+		}
+		if len(gaps) > 0 {
+			// A server with no detected models yet (the first-run setup creates the project before the Harnesses step) cannot fill a
+			// pool: the first project is still created, and the empty-pool popup asks for the refill once models exist.
+			if models, err := s.Store.HasDetectedModels(r.Context()); err != nil {
+				fail(w, err)
+				return
+			} else if models {
+				apiError(w, 409, "empty_pool", emptyPoolText(gaps[0].RoleLabel))
+				return
+			}
+		}
+	}
 	var p store.Project
 	err = s.Store.Tx(r.Context(), func(tx *store.Tx) error {
 		var err error

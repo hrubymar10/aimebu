@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -81,6 +82,10 @@ func (s *Server) agentSwitchPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	model, ok, err := s.checkSpawnModel(r.Context(), machineID, req.Tool, req.Variant, launcherID, req.Model)
 	if _, ambiguous := err.(ambiguousModelError); ambiguous {
+		s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, false)
+		return
+	}
+	if errors.Is(err, errModelRequired) {
 		s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, false)
 		return
 	}

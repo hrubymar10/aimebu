@@ -12,27 +12,29 @@ import (
 
 func TestValidateHarnessModels(t *testing.T) {
 	t.Parallel()
-	ok := []HarnessModel{{Slug: "claude-sonnet-5-5", Label: "Sonnet 5.5", Note: "fast", Default: true}, {Slug: "claude-opus-5-5", Label: "Opus 5.5"}}
+	ok := []HarnessModel{{Slug: "claude-sonnet-5-5", Label: "Sonnet 5.5", Note: "fast"}, {Slug: "claude-opus-5-5", Label: "Opus 5.5"}}
 	if err := ValidateHarnessModels("claude", ok); err != nil {
 		t.Fatalf("valid list: %v", err)
 	}
 	if err := ValidateHarnessModels("claude", nil); err != nil {
 		t.Fatalf("an empty list is allowed: %v", err)
 	}
+	// A payload that still carries the retired default flag is accepted and stored without it.
+	if err := ValidateHarnessModels("claude", []HarnessModel{{Slug: "a", Label: "A", Default: true}, {Slug: "b", Label: "B", Default: true}}); err != nil {
+		t.Fatalf("a stale default flag no longer refuses the list: %v", err)
+	}
 	for name, c := range map[string]struct {
 		family string
 		models []HarnessModel
 	}{
 		"unknown family":    {"fake", ok},
-		"no default":        {"claude", []HarnessModel{{Slug: "a", Label: "A"}}},
-		"two defaults":      {"claude", []HarnessModel{{Slug: "a", Label: "A", Default: true}, {Slug: "b", Label: "B", Default: true}}},
-		"duplicate slug":    {"claude", []HarnessModel{{Slug: "a", Label: "A", Default: true}, {Slug: "a", Label: "A2"}}},
-		"bad slug":          {"claude", []HarnessModel{{Slug: "bad id", Label: "A", Default: true}}},
-		"no label":          {"claude", []HarnessModel{{Slug: "a", Default: true}}},
-		"invalid source":    {"claude", []HarnessModel{{Slug: "a", Label: "A", Default: true, Source: "untrusted"}}},
-		"label too long":    {"claude", []HarnessModel{{Slug: "a", Label: strings.Repeat("界", 81), Default: true}}},
-		"note too long":     {"claude", []HarnessModel{{Slug: "a", Label: "A", Note: strings.Repeat("n", 281), Default: true}}},
-		"opencode no slash": {"opencode", []HarnessModel{{Slug: "gemma", Label: "G", Default: true}}},
+		"duplicate slug":    {"claude", []HarnessModel{{Slug: "a", Label: "A"}, {Slug: "a", Label: "A2"}}},
+		"bad slug":          {"claude", []HarnessModel{{Slug: "bad id", Label: "A"}}},
+		"no label":          {"claude", []HarnessModel{{Slug: "a"}}},
+		"invalid source":    {"claude", []HarnessModel{{Slug: "a", Label: "A", Source: "untrusted"}}},
+		"label too long":    {"claude", []HarnessModel{{Slug: "a", Label: strings.Repeat("界", 81)}}},
+		"note too long":     {"claude", []HarnessModel{{Slug: "a", Label: "A", Note: strings.Repeat("n", 281)}}},
+		"opencode no slash": {"opencode", []HarnessModel{{Slug: "gemma", Label: "G"}}},
 		"too many":          {"pi", manyModels(1001)},
 	} {
 		if err := ValidateHarnessModels(c.family, c.models); err == nil {
@@ -42,11 +44,11 @@ func TestValidateHarnessModels(t *testing.T) {
 	if err := ValidateHarnessModels("pi", manyModels(1000)); err != nil {
 		t.Errorf("1000 models should fit: %v", err)
 	}
-	if err := ValidateHarnessModels("opencode", []HarnessModel{{Slug: "ollama-cloud/gemma4:31b", Label: "Gemma", Default: true}}); err != nil {
+	if err := ValidateHarnessModels("opencode", []HarnessModel{{Slug: "ollama-cloud/gemma4:31b", Label: "Gemma"}}); err != nil {
 		t.Errorf("provider/model: %v", err)
 	}
 	// A Vibe model is the alias of its config: one word, no provider prefix needed.
-	if err := ValidateHarnessModels("vibe", []HarnessModel{{Slug: "mistral-medium-3.5", Label: "Mistral Medium 3.5", Default: true}}); err != nil {
+	if err := ValidateHarnessModels("vibe", []HarnessModel{{Slug: "mistral-medium-3.5", Label: "Mistral Medium 3.5"}}); err != nil {
 		t.Errorf("a vibe alias: %v", err)
 	}
 }
@@ -54,7 +56,7 @@ func TestValidateHarnessModels(t *testing.T) {
 func manyModels(n int) []HarnessModel {
 	models := make([]HarnessModel, n)
 	for i := range models {
-		models[i] = HarnessModel{Slug: fmt.Sprintf("m%d", i), Label: "m", Default: i == 0}
+		models[i] = HarnessModel{Slug: fmt.Sprintf("m%d", i), Label: "m"}
 	}
 	return models
 }
@@ -67,7 +69,7 @@ func TestDetectedModelRemovedFromListStaysWithAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := []HarnessModel{{Slug: "manual", Label: "Manual", Default: true}, {Slug: "gone", Label: "Gone", Source: "detected"}}
+	first := []HarnessModel{{Slug: "manual", Label: "Manual"}, {Slug: "gone", Label: "Gone", Source: "detected"}}
 	if err := s.ReplaceHarnessModels(ctx, "owner", agent.MachineID, harness.ID, first); err != nil {
 		t.Fatal(err)
 	}
@@ -86,15 +88,6 @@ func TestDetectedModelRemovedFromListStaysWithAgent(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT source,available FROM harness_model WHERE launcher_id=? AND slug='gone'`, harness.ID).Scan(&source, &available); err != nil || source != "detected" || available {
 		t.Fatalf("retained unavailable model: %q %t %v", source, available, err)
 	}
-	if err := s.Tx(ctx, func(tx *Tx) error {
-		got, err := tx.settleAgentModel(agent.ID, harness.ID, "gone")
-		if err == nil && got != "gone" {
-			t.Errorf("agent model changed to %q", got)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	if err := s.ReplaceHarnessModels(ctx, "owner", agent.MachineID, harness.ID, first); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +97,7 @@ func TestDetectedModelRemovedFromListStaysWithAgent(t *testing.T) {
 	}
 }
 
-func TestReplaceHarnessModelsAndTheDefaultFallback(t *testing.T) {
+func TestReplaceHarnessModels(t *testing.T) {
 	t.Parallel()
 	s, _, _, agent, _ := wakeFixture(t)
 	ctx := t.Context()
@@ -112,17 +105,17 @@ func TestReplaceHarnessModelsAndTheDefaultFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReplaceHarnessModels(ctx, "owner", agent.MachineID, harness.ID, []HarnessModel{{Slug: "gpt-a", Label: "A", Note: "first"}, {Slug: "gpt-b", Label: "B", Default: true}}); err != nil {
+	if err := s.ReplaceHarnessModels(ctx, "owner", agent.MachineID, harness.ID, []HarnessModel{{Slug: "gpt-a", Label: "A", Note: "first"}, {Slug: "gpt-b", Label: "B"}}); err != nil {
 		t.Fatal(err)
 	}
 	models, err := s.HarnessModels(ctx, harness.ID)
-	if err != nil || len(models) != 2 || models[0].Slug != "gpt-a" || models[0].Note != "first" || !models[1].Default {
+	if err != nil || len(models) != 2 || models[0].Slug != "gpt-a" || models[0].Note != "first" || models[1].Default {
 		t.Fatalf("models: %+v %v", models, err)
 	}
 	// A bad list is refused whole and changes nothing.
-	err = s.ReplaceHarnessModels(ctx, "owner", agent.MachineID, harness.ID, []HarnessModel{{Slug: "gpt-a", Label: "A"}})
+	err = s.ReplaceHarnessModels(ctx, "owner", agent.MachineID, harness.ID, []HarnessModel{{Slug: "gpt-a", Label: "A"}, {Slug: "gpt-a", Label: "A again"}})
 	if !errors.Is(err, ErrInvalidHarnessModels) {
-		t.Fatalf("no default: %v", err)
+		t.Fatalf("duplicate slug: %v", err)
 	}
 	if again, _ := s.HarnessModels(ctx, harness.ID); len(again) != 2 {
 		t.Fatalf("a refused list must not change the stored one: %+v", again)
@@ -130,23 +123,6 @@ func TestReplaceHarnessModelsAndTheDefaultFallback(t *testing.T) {
 	// Another machine's harness is not reachable.
 	if err := s.ReplaceHarnessModels(ctx, "owner", "mch_other", harness.ID, nil); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("wrong machine: %v", err)
-	}
-	for wanted, want := range map[string]struct {
-		model    string
-		replaced bool
-	}{"gpt-a": {"gpt-a", false}, "gpt-removed": {"gpt-b", true}, "": {"gpt-b", true}} {
-		got, replaced, err := s.HarnessModelFor(ctx, harness.ID, wanted)
-		if err != nil || got != want.model || replaced != want.replaced {
-			t.Errorf("model for %q = %q %v %v, want %+v", wanted, got, replaced, err, want)
-		}
-	}
-	// A harness with no list keeps whatever model was asked for.
-	empty, err := s.SaveLauncher(ctx, "owner", Launcher{MachineID: agent.MachineID, Tool: "pi", Name: "native", Label: "Pi", Command: "pi", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, replaced, err := s.HarnessModelFor(ctx, empty.ID, "whatever"); err != nil || got != "whatever" || replaced {
-		t.Errorf("no list: %q %v %v", got, replaced, err)
 	}
 	// Deleting the harness takes its models with it.
 	if err := s.DeleteLauncher(ctx, agent.MachineID, harness.ID, "owner"); err != nil {
@@ -244,7 +220,7 @@ func TestMigrationSixtyNineTurnsLaunchersIntoHarnesses(t *testing.T) {
 		models[id] = append(models[id], tag)
 	}
 	mrows.Close()
-	for id, want := range map[string]string{"l_native": "sonnet* opus claude-opus-5-5", "l_docker": "sonnet* opus", "l_custom": "pi-a* pi-b", "l_unused": "gpt-x*"} {
+	for id, want := range map[string]string{"l_native": "sonnet opus claude-opus-5-5", "l_docker": "sonnet opus", "l_custom": "pi-a pi-b", "l_unused": "gpt-x"} {
 		if strings.Join(models[id], " ") != want {
 			t.Errorf("models of %s = %v, want %s", id, models[id], want)
 		}
@@ -258,69 +234,6 @@ func TestMigrationSixtyNineTurnsLaunchersIntoHarnesses(t *testing.T) {
 	}
 }
 
-// An agent whose model the owner removed from the harness's list starts with the harness default: its row is updated and the change is
-// logged. A model still listed, an agent with no harness and a harness with no list are left alone.
-func TestSettleAgentModelFallsBackToTheDefaultAndLogsIt(t *testing.T) {
-	t.Parallel()
-	s, _, _, agent, _ := wakeFixture(t)
-	ctx := t.Context()
-	harness, err := s.SaveLauncher(ctx, "owner", Launcher{MachineID: agent.MachineID, Tool: "codex", Name: "native", Label: "Codex", Command: "codex", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.ReplaceHarnessModels(ctx, "owner", agent.MachineID, harness.ID, []HarnessModel{{Slug: "gpt-a", Label: "A", Default: true}, {Slug: "gpt-b", Label: "B"}}); err != nil {
-		t.Fatal(err)
-	}
-	settle := func(launcherID, model string) string {
-		t.Helper()
-		var got string
-		if err := s.Tx(ctx, func(tx *Tx) error {
-			var err error
-			got, err = tx.settleAgentModel(agent.ID, launcherID, model)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
-	if got := settle(harness.ID, "gpt-b"); got != "gpt-b" {
-		t.Fatalf("a listed model stays: %q", got)
-	}
-	if got := settle("", "anything"); got != "anything" {
-		t.Fatalf("no harness: %q", got)
-	}
-	var logged int
-	count := func() int {
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM machine_launcher_activity WHERE launcher_id=? AND action='model_default'`, harness.ID).Scan(&logged); err != nil {
-			t.Fatal(err)
-		}
-		return logged
-	}
-	if count() != 0 {
-		t.Fatalf("nothing was replaced yet: %d", logged)
-	}
-	if got := settle(harness.ID, "gpt-gone"); got != "gpt-a" {
-		t.Fatalf("a removed model becomes the default: %q", got)
-	}
-	var model string
-	if err := s.db.QueryRow(`SELECT model FROM agent WHERE id=?`, agent.ID).Scan(&model); err != nil || model != "gpt-a" {
-		t.Fatalf("the agent row shows the new model: %q %v", model, err)
-	}
-	var before, after string
-	if err := s.db.QueryRow(`SELECT before_json,after_json FROM machine_launcher_activity WHERE launcher_id=? AND action='model_default'`, harness.ID).Scan(&before, &after); err != nil || before != `["gpt-gone"]` || after != `["gpt-a"]` {
-		t.Fatalf("activity: %q %q %v", before, after, err)
-	}
-	// A harness with no list changes nothing.
-	empty, err := s.SaveLauncher(ctx, "owner", Launcher{MachineID: agent.MachineID, Tool: "pi", Name: "native", Label: "Pi", Command: "pi"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := settle(empty.ID, "whatever"); got != "whatever" {
-		t.Fatalf("no list: %q", got)
-	}
-}
-
-// The log of migration 69 says what it removed, what it kept and why, and writes out in full a model list that is dropped.
 func TestHarnessMigrationFactsDescribeWhatChanges(t *testing.T) {
 	t.Parallel()
 	db := databaseAtVersion(t, filepath.Join(t.TempDir(), "facts.sqlite"), 68)
@@ -405,9 +318,9 @@ func TestMigrationKeepsTheNativeHarnessForAnEditedList(t *testing.T) {
 	if strings.Join(ids, " ") != "l_native" {
 		t.Fatalf("the kept harness should be the native one only, got %v", ids)
 	}
-	var slug string
-	if err := db.QueryRow(`SELECT slug FROM harness_model WHERE launcher_id='l_native' AND is_default=1`).Scan(&slug); err != nil || slug != "gpt-x" {
-		t.Fatalf("the edited list lives on the native harness: %q %v", slug, err)
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM harness_model WHERE launcher_id='l_native' AND slug='gpt-x'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("the edited list lives on the native harness: %d %v", count, err)
 	}
 }
 
@@ -422,21 +335,21 @@ func TestReplaceHarnessModelsIfRevRefusesAStaleList(t *testing.T) {
 		t.Fatal(err)
 	}
 	empty := HarnessModelsRev(nil)
-	first := []HarnessModel{{Slug: "gpt-a", Label: "A", Default: true}}
+	first := []HarnessModel{{Slug: "gpt-a", Label: "A"}}
 	if err := s.ReplaceHarnessModelsIfRev(ctx, "owner", agent.MachineID, harness.ID, first, empty); err != nil {
 		t.Fatalf("an edit over the list it read: %v", err)
 	}
 	rev := HarnessModelsRev(first)
-	if rev == empty || rev != HarnessModelsRev([]HarnessModel{{Slug: "gpt-a", Label: "A", Default: true}}) {
+	if rev == empty || rev != HarnessModelsRev([]HarnessModel{{Slug: "gpt-a", Label: "A"}}) {
 		t.Fatalf("the revision must follow the content: %q %q", rev, empty)
 	}
-	for name, other := range map[string][]HarnessModel{"label": {{Slug: "gpt-a", Label: "B", Default: true}}, "note": {{Slug: "gpt-a", Label: "A", Note: "n", Default: true}}, "order": {{Slug: "gpt-b", Label: "A"}, {Slug: "gpt-a", Label: "A", Default: true}}} {
+	for name, other := range map[string][]HarnessModel{"label": {{Slug: "gpt-a", Label: "B"}}, "note": {{Slug: "gpt-a", Label: "A", Note: "n"}}, "order": {{Slug: "gpt-b", Label: "A"}, {Slug: "gpt-a", Label: "A"}}} {
 		if HarnessModelsRev(other) == rev {
 			t.Errorf("a change of %s must change the revision", name)
 		}
 	}
 	// Someone else edits the list: the first editor's revision is now stale.
-	if err := s.ReplaceHarnessModelsIfRev(ctx, "owner", agent.MachineID, harness.ID, []HarnessModel{{Slug: "gpt-a", Label: "A", Default: true}, {Slug: "gpt-c", Label: "C"}}, rev); err != nil {
+	if err := s.ReplaceHarnessModelsIfRev(ctx, "owner", agent.MachineID, harness.ID, []HarnessModel{{Slug: "gpt-a", Label: "A"}, {Slug: "gpt-c", Label: "C"}}, rev); err != nil {
 		t.Fatalf("the other editor: %v", err)
 	}
 	err = s.ReplaceHarnessModelsIfRev(ctx, "owner", agent.MachineID, harness.ID, []HarnessModel{{Slug: "gpt-z", Label: "Z", Default: true}}, rev)

@@ -1013,7 +1013,13 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		return
 	}
 	defaultUsed, defaultUnavailable := false, len(selection.Defaults.DefaultAgents) > 0 && !defaultAvailable
-	if req.Tool == "" && req.Variant == "" && req.LauncherID == "" && req.Model == "" && defaultAvailable {
+	needsPool := req.Tool == "" && req.Variant == "" && req.LauncherID == "" && req.Model == ""
+	if needsPool && len(selection.Defaults.DefaultAgents) == 0 {
+		// The role's effective pool is empty and there is no default model to fall back on: refuse with the fix, never silently.
+		apiError(w, 409, "empty_pool", emptyPoolText(selection.Defaults.RoleLabel))
+		return
+	}
+	if needsPool && defaultAvailable {
 		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = selection.Request.MachineID,
 			selection.Request.Tool, selection.Request.Variant, selection.Request.LauncherID, selection.Request.Model
 	}
@@ -1023,18 +1029,22 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 			return
 		}
 	}
-	if req.Tool == "" || (req.Variant == "" && req.LauncherID == "") || (req.Model == "" && req.LauncherID == "") {
+	if req.Tool == "" || (req.Variant == "" && req.LauncherID == "") || req.Model == "" {
 		if defaultUnavailable {
 			if err := s.Store.WarnRoleSpawnUnavailable(r.Context(), room.ID, req.RoleKey); err != nil {
 				fail(w, err)
 				return
 			}
 		}
+		if req.Model == "" && (req.Tool != "" || req.LauncherID != "" || req.Variant != "") {
+			apiError(w, 400, "model_required", "model required: with no default model, a spawn names one (or omit the harness to use the role's pool)")
+			return
+		}
 		if req.Tool != "" && req.Model != "" && req.Variant == "" && req.LauncherID == "" {
 			apiError(w, 400, "invalid_request", "add variant (e.g. docker) for the tool and model, or give launcher_id")
 			return
 		}
-		apiError(w, 400, "invalid_request", "tool, and either launcher_id (model optional: the harness default) or variant and model required; no available role default could fill them; "+s.rolePoolChoicesText(r.Context(), room.ProjectID, req.RoleKey))
+		apiError(w, 400, "invalid_request", "tool, and either launcher_id and model or variant and model required; no available role default could fill them; "+s.rolePoolChoicesText(r.Context(), room.ProjectID, req.RoleKey))
 		return
 	}
 	if req.Effort != nil && *req.Effort != "" && req.Tool != "fake" && !adapter.EffortSupported(req.Tool, *req.Effort) {
@@ -1109,6 +1119,10 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 	{
 		model, ok, err := s.checkSpawnModel(r.Context(), machine.id, req.Tool, req.Variant, launcherID, req.Model)
 		if _, ambiguous := err.(ambiguousModelError); ambiguous {
+			s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, actorKind == "agent")
+			return
+		}
+		if errors.Is(err, errModelRequired) {
 			s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, actorKind == "agent")
 			return
 		}
@@ -1909,6 +1923,10 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 	{
 		model, ok, err := s.checkSpawnModel(r.Context(), targetID, req.Tool, req.Variant, launcherID, req.Model)
 		if _, ambiguous := err.(ambiguousModelError); ambiguous {
+			s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, false)
+			return
+		}
+		if errors.Is(err, errModelRequired) {
 			s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, false)
 			return
 		}

@@ -224,6 +224,12 @@ func (s *Server) inheritRoleDefaultMachine(ctx context.Context, req *spawnReques
 // without approved_by (an in-pool choice is always allowed). Entries whose
 // launcher no longer exists are skipped, as the pool pick skips them; a role
 // with no configured pool, or one whose every entry lost its launcher, says so.
+// emptyPoolText is the refusal for a spawn that needs a role's pool and finds it empty: it names the role and the settings paths that
+// fix it, per the approved spec (no silent default).
+func emptyPoolText(roleLabel string) string {
+	return fmt.Sprintf("The %s role has no models. Ask a person to set its pool in Settings → Agents → Harnesses & models, or the project's Settings → Agents → Default agents per role for a project override.", roleLabel)
+}
+
 func (s *Server) rolePoolChoicesText(ctx context.Context, projectID, roleKey string) string {
 	defaults, err := s.Store.RoleSpawnDefaults(ctx, projectID, roleKey)
 	if err != nil || len(defaults.DefaultAgents) == 0 {

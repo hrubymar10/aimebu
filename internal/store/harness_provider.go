@@ -276,9 +276,6 @@ func (s *Store) ReplaceHarnessProvidersIfRev(ctx context.Context, actor, machine
 					return err
 				}
 			}
-			if err := tx.repairHarnessModelDefault(launcherID); err != nil {
-				return err
-			}
 		}
 		if _, err := tx.Exec(`DELETE FROM harness_provider WHERE launcher_id=?`, launcherID); err != nil {
 			return err
@@ -350,13 +347,6 @@ func (tx *Tx) harnessModelSlugsWithPrefix(launcherID, prefix string) ([]string, 
 	return slugs, rows.Err()
 }
 
-// repairHarnessModelDefault gives a non-empty model list that lost its default (the default model was removed) a new one: the first model.
-func (tx *Tx) repairHarnessModelDefault(launcherID string) error {
-	_, err := tx.Exec(`UPDATE harness_model SET is_default=1 WHERE launcher_id=? AND slug=(SELECT slug FROM harness_model WHERE launcher_id=? AND available=1 ORDER BY position LIMIT 1)
-		AND NOT EXISTS (SELECT 1 FROM harness_model WHERE launcher_id=? AND is_default=1)`, launcherID, launcherID, launcherID)
-	return err
-}
-
 // providersForTurn is the provider document an OpenCode turn carries: the one provider of the harness whose "<id>/" prefix the turn's model
 // has, with the harness's models of that provider, or nothing when the model belongs to a provider OpenCode ships (or the harness is not
 // OpenCode). The turn needs no other provider, so no other one is sent.
@@ -397,9 +387,8 @@ func (tx *Tx) providersForTurn(launcherID, tool, model string) ([]adapter.Custom
 }
 
 // AgentProviderPending says the agent's next turn runs on a custom provider: it is an OpenCode agent on a harness that has the provider its
-// model id names. The model is the one the turn will start with (HarnessModelFor): an agent whose model the harness no longer lists starts
-// with the harness default, which may be a custom provider's. Sending such a turn to a supervisor that does not know providers would start
-// OpenCode without the endpoint.
+// model id names. The model is the agent's own: a model the harness no longer lists is never replaced, so such a turn keeps running the
+// model it was started with. Sending such a turn to a supervisor that does not know providers would start OpenCode without the endpoint.
 func (s *Store) AgentProviderPending(ctx context.Context, agentID string) (bool, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return false, err
@@ -410,9 +399,6 @@ func (s *Store) AgentProviderPending(ctx context.Context, agentID string) (bool,
 		return false, nil
 	}
 	if err != nil {
-		return false, err
-	}
-	if model, _, err = s.HarnessModelFor(ctx, launcherID, model); err != nil {
 		return false, err
 	}
 	var pending bool
