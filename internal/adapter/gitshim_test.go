@@ -304,6 +304,31 @@ func TestGitShimRefusesAReviewerEverywhereButItsOwn(t *testing.T) {
 	}
 }
 
+// With the guard environment stripped (AIMEBU_GUARD_CHECKOUT unset or empty — the shape internal/testenv produces for a test process, which
+// also removes the shim from PATH; a process that keeps the shim but loses the variable is past that helper), the shim fails closed: it
+// refuses before git runs, naming the missing variable, instead of resolving `own` to the caller's tree and passing the command through
+// unguarded, and the main checkout is exactly what it was.
+func TestGitShimFailsClosedWithoutTheGuardCheckout(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := shimmedEnv(t, worktree, "worker")
+	stripped := make([]string, 0, len(env)+1)
+	for _, item := range env {
+		if !strings.HasPrefix(item, "AIMEBU_GUARD_CHECKOUT=") {
+			stripped = append(stripped, item)
+		}
+	}
+	// An empty value overrides whatever the process's own environment carries: the shim reads -z, so empty is unset.
+	stripped = append(stripped, "AIMEBU_GUARD_CHECKOUT=")
+	before := checkoutState(t, main)
+	out, ok := shGit(t, main, stripped, "git checkout -q HEAD~1")
+	if ok || !strings.Contains(out, "AIMEBU_GUARD_CHECKOUT is not set") || !strings.Contains(out, "was stripped") {
+		t.Fatalf("git checkout with the guard environment stripped: ok=%t out=%q", ok, out)
+	}
+	if after := checkoutState(t, main); after != before {
+		t.Fatalf("the main checkout changed through the stripped-env checkout:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
 // A native worker's environment puts the shim first on PATH and keeps the rest of the value; a reviewer's adds the reviewer mark; a
 // Docker environment carries the shim's directory as the variable the supervisor exports as a PATH prefix on a job's command line, and
 // leaves PATH alone (a launcher's session refuses to forward PATH).

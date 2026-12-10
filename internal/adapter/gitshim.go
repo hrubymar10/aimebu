@@ -17,7 +17,9 @@ import (
 // The shim lives at <checkout>/.aimebu/guard/git, a path aimebu already keeps out of git (the store ignores .aimebu/ in .git/info/exclude,
 // and every worktree's .aimebu/.gitignore ignores everything), so writing it leaves `git status` clean and it can never be committed. It
 // finds the real git by searching PATH with its own directory removed — never a baked-in host path, because a Docker container has no
-// /opt/homebrew — and fails closed with a clear message when it finds none. The script starts with `#!/bin/sh`, so a caller that runs it without a shell (Go's exec, Node's execFileSync, `go build`) gets it run, not ENOEXEC. Global options are parsed before the subcommand (`-C`,
+// /opt/homebrew — and fails closed with a clear message when it finds none. It fails closed too when AIMEBU_GUARD_CHECKOUT is unset: the
+// shim's classification is built on it (the checkout it must protect), and CheckoutGuardEnv always sets it in the same environment that puts
+// the shim on PATH, so a missing value means the environment was stripped — the shim never runs git unguarded. The script starts with `#!/bin/sh`, so a caller that runs it without a shell (Go's exec, Node's execFileSync, `go build`) gets it run, not ENOEXEC. Global options are parsed before the subcommand (`-C`,
 // `-c name=value`, `--git-dir`, `--work-tree`, any other `-*`: all but `-C`, which the shim's own `cd` applies one by one, are put back in front of the arguments of the git it execs), the resolved working tree is compared by file identity (`test -ef`), like the hook's, and
 // the subcommand is resolved through its aliases, from the command line and from the repository config, before it is classified; an alias
 // that starts with `!` runs a shell, so it is refused like the subcommand it hides. A worker loses only the main checkout: a linked
@@ -27,6 +29,10 @@ import (
 // main checkout's index through the variable.
 const gitShimScript = `#!/bin/sh
 aimebu_git_shim() {
+if [ -z "$AIMEBU_GUARD_CHECKOUT" ]; then
+  echo "aimebu: refused: AIMEBU_GUARD_CHECKOUT is not set, so this environment's git guard was stripped (the test helper internal/testenv removes the guard variables and the shim from PATH for tests); the shim never runs git unguarded." >&2
+  exit 128
+fi
 sq() { sqv=$(printf '%s' "$1" | sed -e "s/'/'\\\\''/g"); printf "'%s'" "$sqv"; }
 self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || self_dir=
 real=

@@ -31,19 +31,68 @@ var blockedDials atomic.Int64
 var Variables = []string{"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "VIBE_HOME", "AIMEBU_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG"}
 
 // dropAgentGitGuards removes an agent's own git guards as environment: the checkout guard carried as git config (GIT_CONFIG_COUNT with the numbered
-// GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n, and GIT_CONFIG_PARAMETERS), plus AIMEBU_GUARD_CHECKOUT and AIMEBU_COMMIT_GUARD_URL. Without
-// removing them, in a live run too, every git a test runs in its temporary repository inherits whoever runs the tests' guard: its hooks
-// refuse the commit ("refused: … is a main checkout that is not yours") or post to the real server. A set GIT_CONFIG_COUNT would also be
-// read together with the config a test sets itself, breaking the count it wrote.
+// GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n, and GIT_CONFIG_PARAMETERS), plus AIMEBU_GUARD_CHECKOUT and AIMEBU_COMMIT_GUARD_URL, the shim's own
+// AIMEBU_GUARD_SHIMDIR and AIMEBU_GUARD_REVIEWER, and the shim's directory from PATH. Without removing them, in a live run too, every git a test
+// runs in its temporary repository inherits whoever runs the tests' guard: its hooks refuse the commit ("refused: … is a main checkout that is not
+// yours") or post to the real server. A set GIT_CONFIG_COUNT would also be read together with the config a test sets itself, breaking the count
+// it wrote.
 func dropAgentGitGuards() {
+	shimDir := os.Getenv("AIMEBU_GUARD_SHIMDIR")
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS" || name == "AIMEBU_GUARD_CHECKOUT" || name == "AIMEBU_COMMIT_GUARD_URL" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+		if name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS" || name == "AIMEBU_GUARD_CHECKOUT" || name == "AIMEBU_COMMIT_GUARD_URL" || name == "AIMEBU_GUARD_SHIMDIR" || name == "AIMEBU_GUARD_REVIEWER" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
 			if err := os.Unsetenv(name); err != nil {
 				panic(err)
 			}
 		}
 	}
+	dropGitShimFromPath(shimDir)
+}
+
+// dropGitShimFromPath removes every PATH entry that is an aimebu git shim directory (gitshim.go, internal/adapter): the one AIMEBU_GUARD_SHIMDIR
+// named (passed here, because the loop above has already dropped it from the environment), and any directory whose git is the shim, told by the `aimebu_git_shim()` marker line of the shim script (gitShimScript). An agent process
+// has the shim first on PATH (gitShimEnv, internal/adapter/checkoutguard.go), so a test's git — in its temporary repository or anywhere else —
+// would run the shim, which without its guard environment (dropped just above) now refuses, and the test fails with a guard message that names no
+// line of the test. With the directory gone the test's git is the real one.
+func dropGitShimFromPath(shimDir string) {
+	path := os.Getenv("PATH")
+	if path == "" {
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(shimDir); err == nil {
+		shimDir = resolved
+	}
+	kept := make([]string, 0, 16)
+	for _, dir := range filepath.SplitList(path) {
+		if isGitShimDir(dir, shimDir) {
+			continue
+		}
+		kept = append(kept, dir)
+	}
+	if err := os.Setenv("PATH", strings.Join(kept, string(filepath.ListSeparator))); err != nil {
+		panic(err)
+	}
+}
+
+// isGitShimDir says whether dir is a git shim directory: the directory AIMEBU_GUARD_SHIMDIR named (the caller passes its value), or one whose git script carries the shim's marker line. A directory with no git, or a real git binary (not a
+// script with the marker), stays.
+func isGitShimDir(dir, shimDir string) bool {
+	if dir == "" {
+		return false
+	}
+	if shimDir != "" {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
+		if filepath.Clean(dir) == filepath.Clean(shimDir) {
+			return true
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "git"))
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(data), "aimebu_git_shim()")
 }
 
 // Isolate points HOME and the tool and server data directories at a new temporary root, so every default that starts at the home directory

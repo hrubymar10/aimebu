@@ -808,3 +808,43 @@ func TestIsolateDropsTheAgentGitGuards(t *testing.T) {
 		}
 	}
 }
+
+// Isolate strips the agent's git shim from PATH: an agent process has the shim first on PATH (gitShimEnv, internal/adapter/checkoutguard.go),
+// so a test that runs git in its temporary repository would run the shim, which without its guard environment (dropped by Isolate) refuses —
+// a failure with a guard message that names no line of the test. The failure mode itself: a fake shim directory first on PATH (the real shim
+// carries the same `aimebu_git_shim()` marker line), a git command after Isolate must run the real git and succeed. The directory SHIMDIR
+// names and one found by the marker alone both go.
+func TestIsolateStripsTheGitShimFromPath(t *testing.T) {
+	root := t.TempDir()
+	shimDir := filepath.Join(root, "shimdir")
+	markerDir := filepath.Join(root, "markerdir")
+	for _, dir := range []string{shimDir, markerDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\naimebu_git_shim() {\necho 'fake shim refused' >&2\nexit 97\n}\naimebu_git_shim \"$@\"\n"
+		if err := WriteExecutable(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", shimDir+string(filepath.ListSeparator)+markerDir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AIMEBU_GUARD_SHIMDIR", shimDir)
+	t.Setenv("AIMEBU_GUARD_REVIEWER", "1")
+	Isolate()
+	for _, name := range []string{"AIMEBU_GUARD_SHIMDIR", "AIMEBU_GUARD_REVIEWER"} {
+		if value := os.Getenv(name); value != "" {
+			t.Errorf("%s = %q after Isolate, want unset", name, value)
+		}
+	}
+	for _, dir := range []string{shimDir, markerDir} {
+		for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+			if entry == dir {
+				t.Errorf("the shim directory %s is still on PATH after Isolate", dir)
+			}
+		}
+	}
+	out, err := exec.Command("git", "version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git version after Isolate: %v: %s", err, out)
+	}
+}

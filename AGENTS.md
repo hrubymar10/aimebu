@@ -138,9 +138,17 @@ them, and a run_command environment carries them, so a test must not inherit
 them (a test that needs one sets it itself). It also removes the agent's own
 git guards — `GIT_CONFIG_COUNT` with its numbered `GIT_CONFIG_KEY_n` and
 `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_PARAMETERS`, `AIMEBU_GUARD_CHECKOUT` and
-`AIMEBU_COMMIT_GUARD_URL` — in a live run too: otherwise a test that commits in
-its temporary repository inherits whoever runs the tests' guard, whose hooks
-refuse the commit or post to the real server.
+`AIMEBU_COMMIT_GUARD_URL` — plus the git shim's `AIMEBU_GUARD_SHIMDIR` and
+`AIMEBU_GUARD_REVIEWER`, and it removes every PATH entry that is a git shim
+directory (the one `AIMEBU_GUARD_SHIMDIR` named, and any directory whose `git`
+carries the shim's `aimebu_git_shim()` marker line) — in a live run too:
+otherwise a test that commits in its temporary repository inherits whoever runs
+the tests' guard, whose hooks refuse the commit or post to the real server, and
+a test's git runs the shim first on PATH, which without its guard environment
+refuses with a message that names no line of the test. The shim itself fails
+closed when `AIMEBU_GUARD_CHECKOUT` is missing (docs/adapter.md, "Main-checkout
+guard"), so a process that keeps the shim but loses the guard environment gets
+an explicit refusal, not an unguarded git.
 Ordinary tests needing a login set a fixture value themselves. The helper
 preserves the effective Go cache paths, PATH, and the temporary root.
 Write substantive commit messages through a shell heredoc. Before committing,

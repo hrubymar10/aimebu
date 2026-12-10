@@ -1413,7 +1413,13 @@ stay exactly what they were. It resolves the subcommand through its aliases (com
 `alias.*` config) before classifying, and an alias that starts with `!` runs a shell, so it is refused like the subcommand it hides. An
 index named through `GIT_INDEX_FILE` is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot
 write the main checkout's index through the variable. The shim finds the real git by searching `PATH` with its own directory removed (never
-a baked-in host path: a Docker container has no `/opt/homebrew`) and fails closed with a clear message when it finds none. A worker loses
+a baked-in host path: a Docker container has no `/opt/homebrew`) and fails closed with a clear message when it finds none. It fails closed
+too when `AIMEBU_GUARD_CHECKOUT` is unset or empty: the shim's classification is built on that variable (the checkout it must protect), and
+`CheckoutGuardEnv` always sets it in the same environment that puts the shim on `PATH` (native `gitShimEnv`; a Docker job gets it in
+`HARNESS_DOCKER_FORWARD_ENV`, exported on the command line by `exportForwardedEnv`), so a missing value means the environment was stripped —
+the shim then refuses up front, naming the variable, instead of resolving the agent's checkout to the caller's own tree and running git
+unguarded (the test helper `internal/testenv` strips the guard variables and the shim's directory from `PATH` for tests; a process that
+keeps the shim but loses the variable gets the explicit refusal). A worker loses
 only the main checkout: a linked worktree of the project, its own included, and every repository of its own go through, as does every
 read. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own, like the reviewer's hook. A
 Docker `run_command` job gets the shim as a `PATH` prefix the supervisor exports at the start of the job's command line
