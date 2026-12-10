@@ -562,6 +562,34 @@ func TestWarmFingerprintChangeEndsTheProcess(t *testing.T) {
 	}
 }
 
+// A harness lists its tools once, at launch. A warm process started under one tool catalogue revision is replaced, with the turn running in a new
+// process, when a turn carries another; a turn with the same revision reuses it. An older server sends none, and a process that began under none
+// is kept under none.
+func TestWarmToolCatalogRevisionChangeEndsTheProcess(t *testing.T) {
+	h := newWarmHarness(t)
+	h.spawn("agt_a")
+	rev := func(value string) func(*adapter.TurnSpec) {
+		return func(s *adapter.TurnSpec) { s.ToolCatalogRev = value }
+	}
+	h.run("agt_a", rev("rev_a"))
+	h.run("agt_a", rev("rev_a"))
+	if h.f.started != 1 || !h.f.sessions[0].Alive() {
+		t.Fatalf("the same revision started %d processes", h.f.started)
+	}
+	h.run("agt_a", rev("rev_b"))
+	if h.f.started != 2 || h.f.sessions[0].Alive() || !h.f.sessions[1].Alive() {
+		t.Fatalf("started=%d first alive=%v", h.f.started, h.f.sessions[0].Alive())
+	}
+	h.run("agt_a", rev(""))
+	if h.f.started != 3 {
+		t.Fatalf("a turn without a revision kept a process started under one: started=%d", h.f.started)
+	}
+	h.run("agt_a", rev(""))
+	if h.f.started != 3 {
+		t.Fatalf("started=%d", h.f.started)
+	}
+}
+
 // A turn that cannot run warm (a correction, a diagnostic, a fork) ends the live process first, so two processes are never on one session.
 func TestWarmColdTurnEndsTheLiveProcessFirst(t *testing.T) {
 	h := newWarmHarness(t)

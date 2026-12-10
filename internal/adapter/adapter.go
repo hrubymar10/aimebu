@@ -80,7 +80,10 @@ type TurnSpec struct {
 	AgentIsLead bool
 	// AgentIsReviewer says the turn's agent's role is the reviewer role or extends it; the checkout guard then refuses its ref moves in every
 	// checkout but its own. A turn that does not say falls back to the role key in the context (IsReviewerRole).
-	AgentIsReviewer       bool
+	AgentIsReviewer bool
+	// ToolCatalogRev is the revision of the toolbox's tool catalogue the server serves for this turn (agenttools.CatalogRevision); empty from an
+	// older server. The supervisor compares it with the one a warm process was started under: a harness lists its tools once, at launch.
+	ToolCatalogRev        string
 	NotesJSON             json.RawMessage
 	ContextJSON           json.RawMessage
 	AllowedTools          []string

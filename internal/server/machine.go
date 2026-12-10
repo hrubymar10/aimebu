@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
@@ -86,6 +87,7 @@ type machineConn struct {
 	supportsCommandEnvNames    bool
 	supportsContainerCommands  bool
 	supportsHandoffOutcome     bool
+	supportsToolCatalogRev     bool
 	supportsWarm               bool
 	warmMu                     sync.Mutex
 	pauseMu                    sync.Mutex // serializes what keep_alive_paused says; pauseLast is what it said last
@@ -437,7 +439,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c := &machineConn{id: machineID, journalID: hello.JournalID, build: hello.SupervisorVersion, retiring: restartPending, keyHash: keyHash, conn: conn, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), replayDone: make(chan struct{}), bound: bound, journaled: journaled, capabilities: hello.Capabilities, supportsPathProbe: hello.SupportsPathProbe, supportsDirectoryList: hello.SupportsDirectoryList, supportsSessionScan: hello.SupportsSessionScan, supportsSessionFork: hello.SupportsSessionFork, supportsSessionCopy: hello.SupportsSessionCopy, supportsLegacySessionCopy: hello.SupportsLegacySessionCopy, supportsSessionAttribution: hello.SupportsSessionAttribution, supportsLaunchPath: hello.SupportsLaunchPath, supportsWorktree: hello.SupportsWorktree, supportsLaunchers: hello.SupportsLaunchers, supportsProviders: hello.SupportsProviders, supportsDetect: hello.SupportsDetect, supportsDetectDir: hello.SupportsDetectDir, supportsAgentLogs: hello.SupportsAgentLogs, supportsAgentLogSize: hello.SupportsAgentLogSize, supportsAgentConversation: hello.SupportsAgentConversationLog, supportsStopReplay: hello.SupportsStopReplay, supportsTurnInterrupt: hello.SupportsTurnInterrupt, supportsEffort: hello.SupportsEffort, supportsAttachmentSave: hello.SupportsAttachmentSave, supportsAttachmentPut: hello.SupportsAttachmentPut, supportsTelemetryConfig: hello.SupportsTelemetryConfig, supportsQuietHoursConfig: hello.SupportsQuietHoursConfig, quietWindowOverride: hello.QuietWindowOverride, quietZoneOverride: hello.QuietZoneOverride, supportsAgentKeys: hello.SupportsAgentKeys, supportsAgentKeysFrame: hello.SupportsAgentKeysFrame, supportsScopeRefusal: hello.SupportsScopeRefusal, supportsCommands: hello.SupportsCommands, supportsCommandReport: hello.SupportsCommandReport, supportsCommandEnvNames: hello.SupportsCommandEnvNames, supportsContainerCommands: hello.SupportsContainerCommands, supportsHandoffOutcome: hello.SupportsHandoffOutcome, supportsWarm: hello.SupportsWarm, harnesses: hello.Harnesses, launchers: hello.Launchers, harnessPending: make(map[string]chan protocol.Frame), launcherPending: make(map[string]chan protocol.Frame), pathPending: make(map[string]chan protocol.Frame)}
+	c := &machineConn{id: machineID, journalID: hello.JournalID, build: hello.SupervisorVersion, retiring: restartPending, keyHash: keyHash, conn: conn, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), replayDone: make(chan struct{}), bound: bound, journaled: journaled, capabilities: hello.Capabilities, supportsPathProbe: hello.SupportsPathProbe, supportsDirectoryList: hello.SupportsDirectoryList, supportsSessionScan: hello.SupportsSessionScan, supportsSessionFork: hello.SupportsSessionFork, supportsSessionCopy: hello.SupportsSessionCopy, supportsLegacySessionCopy: hello.SupportsLegacySessionCopy, supportsSessionAttribution: hello.SupportsSessionAttribution, supportsLaunchPath: hello.SupportsLaunchPath, supportsWorktree: hello.SupportsWorktree, supportsLaunchers: hello.SupportsLaunchers, supportsProviders: hello.SupportsProviders, supportsDetect: hello.SupportsDetect, supportsDetectDir: hello.SupportsDetectDir, supportsAgentLogs: hello.SupportsAgentLogs, supportsAgentLogSize: hello.SupportsAgentLogSize, supportsAgentConversation: hello.SupportsAgentConversationLog, supportsStopReplay: hello.SupportsStopReplay, supportsTurnInterrupt: hello.SupportsTurnInterrupt, supportsEffort: hello.SupportsEffort, supportsAttachmentSave: hello.SupportsAttachmentSave, supportsAttachmentPut: hello.SupportsAttachmentPut, supportsTelemetryConfig: hello.SupportsTelemetryConfig, supportsQuietHoursConfig: hello.SupportsQuietHoursConfig, quietWindowOverride: hello.QuietWindowOverride, quietZoneOverride: hello.QuietZoneOverride, supportsAgentKeys: hello.SupportsAgentKeys, supportsAgentKeysFrame: hello.SupportsAgentKeysFrame, supportsScopeRefusal: hello.SupportsScopeRefusal, supportsCommands: hello.SupportsCommands, supportsCommandReport: hello.SupportsCommandReport, supportsCommandEnvNames: hello.SupportsCommandEnvNames, supportsContainerCommands: hello.SupportsContainerCommands, supportsHandoffOutcome: hello.SupportsHandoffOutcome, supportsToolCatalogRev: hello.SupportsToolCatalogRev, supportsWarm: hello.SupportsWarm, harnesses: hello.Harnesses, launchers: hello.Launchers, harnessPending: make(map[string]chan protocol.Frame), launcherPending: make(map[string]chan protocol.Frame), pathPending: make(map[string]chan protocol.Frame)}
 	c.keys = make(map[string]bool, len(hello.HeldKeys))
 	c.quietWindowValue = hello.QuietWindowValue
 	c.quietZoneValue = hello.QuietZoneValue
@@ -1216,6 +1218,10 @@ func (s *Server) Dispatch(ctx context.Context, delivery protocol.Delivery) error
 		return err
 	}
 	delivery.KeepAliveSettings = keep.settingsFor(delivery.Agent.Tool)
+	if c.supportsToolCatalogRev {
+		// The full catalogue (submit_answer included): the server does not know which harness offers it, and a restart on a change to it is cheap.
+		delivery.ToolCatalogRev = agenttools.CatalogRevision(true)
+	}
 	c.boundMu.RLock()
 	generation, ok := c.bound[delivery.AgentID]
 	c.boundMu.RUnlock()

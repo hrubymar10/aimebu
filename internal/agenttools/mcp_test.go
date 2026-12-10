@@ -672,3 +672,28 @@ func TestHandbookUpdateForwardsPatchPosition(t *testing.T) {
 		t.Fatalf("bad position: %s", encoded)
 	}
 }
+
+// The catalogue revision is a function of what tools/list serves: it is stable, differs with the submit_answer offer, and changes when a tool's
+// schema does (a parameter added to a tool such as handbook_update), which is what tells a running harness that its tool list is stale.
+func TestCatalogRevisionTracksTheServedCatalogue(t *testing.T) {
+	first := CatalogRevision(true)
+	if len(first) != 16 || first != CatalogRevision(true) {
+		t.Fatalf("revision %q is not a stable 16-digit value", first)
+	}
+	if first == CatalogRevision(false) {
+		t.Fatal("the revision ignores whether submit_answer is offered")
+	}
+	original := catalog
+	t.Cleanup(func() { catalog = original })
+	changed := append([]tool(nil), original...)
+	for i, def := range changed {
+		if def.Name == "handbook_update" {
+			schema := map[string]any{"type": "object", "properties": map[string]any{}}
+			changed[i].InputSchema = schema
+		}
+	}
+	catalog = changed
+	if CatalogRevision(true) == first {
+		t.Fatal("a changed tool schema left the revision as it was")
+	}
+}

@@ -258,6 +258,9 @@ type Frame struct {
 	// (done, partial or failed). The server requires an outcome on a handoff only from such a supervisor: an older one's schema has no
 	// outcome field, so its agents could never send one, and their handoffs are committed without it.
 	SupportsHandoffOutcome bool `json:"supports_handoff_outcome,omitempty"`
+	// SupportsToolCatalogRev says the supervisor reads Delivery.ToolCatalogRev and ends a warm harness process started under another tool
+	// catalogue revision at the next turn (docs/adapter.md, "Warm agents"). The server sends the field only to a supervisor that advertised it.
+	SupportsToolCatalogRev bool `json:"supports_tool_catalog_rev,omitempty"`
 	// CommandOpen and CommandExits, in hello, are the commands this supervisor still runs and the ends it has not been acknowledged for.
 	CommandOpen  []CommandOpen `json:"command_open,omitempty"`
 	CommandExits []CommandExit `json:"command_exits,omitempty"`
@@ -306,16 +309,18 @@ type Frame struct {
 	CodexWarmEnabled bool `json:"codex_warm_enabled,omitempty"`
 	// KeepAliveSettings, on a delivery: see Delivery.KeepAliveSettings.
 	KeepAliveSettings *KeepAliveSettings `json:"keep_alive,omitempty"`
-	CheckoutPath      string             `json:"checkout_path,omitempty"`
-	CanonicalPath     string             `json:"canonical_path,omitempty"`
-	DirectoryNames    []string           `json:"directory_names,omitempty"`
-	DirectoryPrefix   string             `json:"directory_prefix,omitempty"`
-	RoomID            string             `json:"room_id,omitempty"`
-	BaseRef           string             `json:"base_ref,omitempty"`
-	WorktreeAction    string             `json:"worktree_action,omitempty"`
-	WorktreeForce     bool               `json:"worktree_force,omitempty"`
-	LogLines          int                `json:"log_lines,omitempty"`
-	LogMaxBytes       int                `json:"log_max_bytes,omitempty"`
+	// ToolCatalogRev, on a delivery: see Delivery.ToolCatalogRev.
+	ToolCatalogRev  string   `json:"tool_catalog_rev,omitempty"`
+	CheckoutPath    string   `json:"checkout_path,omitempty"`
+	CanonicalPath   string   `json:"canonical_path,omitempty"`
+	DirectoryNames  []string `json:"directory_names,omitempty"`
+	DirectoryPrefix string   `json:"directory_prefix,omitempty"`
+	RoomID          string   `json:"room_id,omitempty"`
+	BaseRef         string   `json:"base_ref,omitempty"`
+	WorktreeAction  string   `json:"worktree_action,omitempty"`
+	WorktreeForce   bool     `json:"worktree_force,omitempty"`
+	LogLines        int      `json:"log_lines,omitempty"`
+	LogMaxBytes     int      `json:"log_max_bytes,omitempty"`
 	// LogStream names the log an agent_log_read asks for: "stderr" (also when empty) or "conversation".
 	LogStream            string             `json:"log_stream,omitempty"`
 	AttachmentBearer     string             `json:"attachment_bearer,omitempty"`
@@ -599,14 +604,14 @@ type CapabilityReport struct {
 
 func DeliverFrame(d Delivery) Frame {
 	agent := d.Agent
-	return Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings}
+	return Frame{V: Version, Type: Deliver, AgentID: d.AgentID, Generation: d.Generation, DesiredRev: d.DesiredRev, TurnID: d.TurnID, Mode: d.Mode, ParentTurnID: d.ParentTurnID, Notes: d.Notes, Context: d.Context, AllowedTools: d.AllowedTools, Agent: &agent, NativeSessionHandle: d.NativeSessionHandle, NativeSessionStarted: d.NativeSessionStarted, ImportLegacySession: d.ImportLegacySession, ForkSession: d.ForkSession, CheckoutPath: d.CheckoutPath, LaunchPath: d.LaunchPath, AttachmentBearer: d.AttachmentBearer, Providers: d.Providers, DockerOnly: d.DockerOnly, WarmIdleSeconds: d.WarmIdleSeconds, CodexWarmEnabled: d.CodexWarmEnabled, KeepAliveSettings: d.KeepAliveSettings, ToolCatalogRev: d.ToolCatalogRev}
 }
 func (f Frame) Delivery() Delivery {
 	agent := adapter.AgentSpec{}
 	if f.Agent != nil {
 		agent = *f.Agent
 	}
-	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings}
+	return Delivery{AgentID: f.AgentID, Generation: f.Generation, DesiredRev: f.DesiredRev, TurnID: f.TurnID, Mode: f.Mode, ParentTurnID: f.ParentTurnID, Notes: f.Notes, Context: f.Context, AllowedTools: f.AllowedTools, Agent: agent, NativeSessionHandle: f.NativeSessionHandle, NativeSessionStarted: f.NativeSessionStarted, ImportLegacySession: f.ImportLegacySession, ForkSession: f.ForkSession, CheckoutPath: f.CheckoutPath, LaunchPath: f.LaunchPath, AttachmentBearer: f.AttachmentBearer, Providers: f.Providers, DockerOnly: f.DockerOnly, WarmIdleSeconds: f.WarmIdleSeconds, CodexWarmEnabled: f.CodexWarmEnabled, KeepAliveSettings: f.KeepAliveSettings, ToolCatalogRev: f.ToolCatalogRev}
 }
 
 type HelloAgent struct {
@@ -666,6 +671,10 @@ type Delivery struct {
 	CodexWarmEnabled bool `json:"codex_warm_enabled,omitempty"`
 	// KeepAliveSettings is the instance's cache keep-alive setting for this agent's tool; nil means the server has none, and the supervisor does not ping.
 	KeepAliveSettings *KeepAliveSettings `json:"keep_alive,omitempty"`
+	// ToolCatalogRev is the revision of the agent toolbox's tool catalogue (agenttools.CatalogRevision) the server serves now. Only a supervisor
+	// whose hello advertised supports_tool_catalog_rev gets it. A warm process started under another revision holds an out-of-date tools/list
+	// and is replaced, with its session resumed, before this turn runs.
+	ToolCatalogRev string `json:"tool_catalog_rev,omitempty"`
 }
 
 // KeepAliveSettings says when an idle agent's prompt cache is kept warm with a ping: every IntervalSeconds after its last turn (0 is off), until

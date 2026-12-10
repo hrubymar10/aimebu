@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -58,6 +60,18 @@ type tool = Definition
 // not depend on the agent's role: what a role may do is decided when a tool is called. answerTool says whether the connection asked for
 // submit_answer (see Server.AnswerTool). The eval's stand-in toolbox serves this list, so what a model reads there cannot drift from production.
 func Definitions(answerTool bool) []Definition { return Server{AnswerTool: answerTool}.tools() }
+
+// CatalogRevision identifies the tool catalogue a connection is served: the first 16 hex digits of the SHA-256 of the JSON of Definitions. It
+// changes whenever a tool, a description or a schema changes, so a harness process that listed the tools under another revision holds a
+// list that is out of date (MCP clients read tools/list once, at launch).
+func CatalogRevision(answerTool bool) string {
+	data, err := json.Marshal(Definitions(answerTool))
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:8])
+}
 
 var empty = map[string]any{"type": "object", "properties": map[string]any{}}
 

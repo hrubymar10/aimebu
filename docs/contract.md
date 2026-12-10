@@ -2365,7 +2365,7 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
   supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_launchers?, supports_providers?, supports_detect?,
-  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, held_keys?[agent_id],
+  supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
   digest?}]}], command_open?[{job_id, agent_id, generation, pid, pid_start?,
@@ -2399,6 +2399,11 @@ CLI takes that same lock before opening the database to snapshot it.
   put the handoff `outcome` (§4.4) in their prompts and response schemas. The
   server rejects a handoff without an outcome only in the answer to a turn
   dispatched to a supervisor that says so (§4.4, `turn.handoff_outcome_required`).
+- `supports_tool_catalog_rev=true` in `hello` says the supervisor reads `tool_catalog_rev` on a `deliver` frame: the revision
+  of the agent toolbox's tool catalogue the server serves (the first 16 hex digits of the SHA-256 of the `tools/list` tools). A
+  supervisor that keeps a harness process warm ends a process started under another revision, or under none, before the turn and
+  runs the turn in a new process that resumes the same session, because a harness lists the tools once, at launch. The server
+  sends the field only to a supervisor that advertised the flag; for any other it sends none.
 - `supports_scope_refusal=true` in `hello` says the supervisor reads
   `result:"refused"` (with a reason in `message`) on a `keep_alive_scope_ack`
   as the server's refusal of a `keep_alive_scope` frame whose agent is not on

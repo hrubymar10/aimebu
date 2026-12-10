@@ -549,6 +549,13 @@ ends; the adapter feeds the turns. Both use the same warm window (`Keep agents w
   arguments, environment with the agent key only as a hash, directory) and leaves out which
   session is continued and the turn itself. A correction, a diagnostic or a fork returns
   `ErrNoWarm` and runs one process per turn as before.
+- `deliver` carries `tool_catalog_rev`, the revision of the toolbox's tool catalogue (`agenttools.CatalogRevision`), to a supervisor
+  that advertised `supports_tool_catalog_rev`. A harness reads `tools/list` once, at launch, so a warm process started before an
+  aimebu-server upgrade keeps the old tool schemas while the role text (rebuilt every turn) already names the new ones. The
+  supervisor stores the revision in the warm entry and, when a turn arrives with another one (or a process started under none
+  meets one), ends the process at the turn boundary like a fingerprint change; the turn starts a new warm process resuming the
+  same session, which lists the tools again. An adapter that starts a process per turn needs nothing, and an older server sends
+  no revision, so nothing changes under it.
 - `StartWarm(ctx, spec)` starts the process with `--replay-user-messages` too;
   `WarmSession.Run(spec)` writes one stream-json user message (the same JSON a one-turn
   process reads on standard input). The returned `Turn` ends at that turn's own `result`

@@ -98,6 +98,7 @@ type warmEntry struct {
 	agentID             string
 	tool                string // the harness tool (claude, ...): an account switch retires by it
 	session             adapter.WarmSession
+	toolRev             string // the tool catalogue revision of the turn that started it (TurnSpec.ToolCatalogRev), "" from an older server
 	fp                  string // what the process was started with (the adapter's fingerprint: command, arguments, environment, folder)
 	login               string // the login it works under (warmCredentials' stamp), taken again when a turn ends, see loginHolds
 	account             string // which account that login is (warmAccount); "" when it could not be told
@@ -1047,6 +1048,8 @@ func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink 
 		switch {
 		case entry.fp != fp:
 			reason = "what it was started with changed (its command, arguments or environment)"
+		case entry.toolRev != spec.ToolCatalogRev:
+			reason = "the toolbox's tool catalogue changed (its tools/list was read at launch)"
 		case entry.login != cred.stamp:
 			reason = loginChangedReason
 		case !entry.session.Alive():
@@ -1080,7 +1083,7 @@ func (c *Client) startTurnOnce(ctx context.Context, spec adapter.TurnSpec, sink 
 			c.reportWarmRefusal(spec, cred, "starting a warm process", err)
 			return c.Adapter.Start(ctx, spec)
 		}
-		entry = &warmEntry{agentID: spec.Agent.ID, tool: spec.Agent.Tool, session: session, fp: fp, login: cred.stamp, account: cred.account, loginNow: cred.now, started: now, stderr: stderr, containerized: spec.LauncherContainerized || spec.Agent.Variant == "docker"}
+		entry = &warmEntry{agentID: spec.Agent.ID, tool: spec.Agent.Tool, session: session, fp: fp, toolRev: spec.ToolCatalogRev, login: cred.stamp, account: cred.account, loginNow: cred.now, started: now, stderr: stderr, containerized: spec.LauncherContainerized || spec.Agent.Variant == "docker"}
 		if spec.LauncherReportsSessionEnd {
 			entry.endProbeCommand = spec.LauncherPath
 			entry.endProbeArgs = append([]string(nil), spec.LauncherArgs...)
