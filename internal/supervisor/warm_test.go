@@ -2213,7 +2213,7 @@ func TestWarmWindowOrderIsOwnerThenEnvThenFiveMinutes(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("AIMEBU_WARM_IDLE", tc.env)
-			if got := WarmConfigFromEnv().Idle; got != tc.want {
+			if got := WarmConfigFromEnv(os.Getenv).Idle; got != tc.want {
 				t.Fatalf("AIMEBU_WARM_IDLE=%q: %v, want %v", tc.env, got, tc.want)
 			}
 		})
@@ -2223,7 +2223,7 @@ func TestWarmWindowOrderIsOwnerThenEnvThenFiveMinutes(t *testing.T) {
 	}
 	t.Setenv("AIMEBU_WARM_IDLE", "10m")
 	h := newWarmHarness(t)
-	h.c.Warm = WarmConfigFromEnv()
+	h.c.Warm = WarmConfigFromEnv(os.Getenv)
 	h.c.applyWarmIdle(nil) // nothing saved by the owner: the env stays
 	if h.c.warmCfg().Idle != 10*time.Minute {
 		t.Fatalf("a delivery with no value changed the window: %v", h.c.warmCfg().Idle)
@@ -2246,7 +2246,7 @@ func TestWarmWindowOrderIsOwnerThenEnvThenFiveMinutes(t *testing.T) {
 func TestWarmDefaultKeepsAnAgentWarmWithoutAnOwnerValue(t *testing.T) {
 	t.Setenv("AIMEBU_WARM_IDLE", "")
 	h := newWarmHarness(t)
-	h.c.Warm = WarmConfigFromEnv()
+	h.c.Warm = WarmConfigFromEnv(os.Getenv)
 	h.c.applyWarmIdle(nil) // the delivery carries no window: the owner saved none
 	h.spawn("agt_a")
 	h.run("agt_a", nil)

@@ -29,6 +29,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/agentlog"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/pathlist"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
@@ -223,8 +224,8 @@ type Client struct {
 
 func NewClient(machineID, machineKey, serverURL string, journal *Journal, implementation adapter.Adapter) *Client {
 	client := &Client{MachineID: machineID, MachineKey: machineKey, ServerURL: serverURL, HTTPClient: tlsclient.NewHTTPClient(0), SupervisorVersion: "aimebu-v2", Journal: journal, Adapter: implementation, PingInterval: 15 * time.Second, ReconnectDelay: time.Second, launcherReprobeInterval: time.Minute, desired: make(map[string]protocol.DesiredAgent), active: make(map[string]string), running: make(map[string]adapter.Turn), unrecordedExits: make(map[string]unrecordedExit), unrecordedStop: make(chan struct{}), commands: newCommandRunner()}
-	client.quietWindowOriginal, client.quietWindowExplicit = os.LookupEnv("AIMEBU_TEST_LOCK_QUIET")
-	client.quietZoneOriginal, client.quietZoneExplicit = os.LookupEnv("AIMEBU_TEST_LOCK_QUIET_TZ")
+	client.quietWindowOriginal, client.quietWindowExplicit = appconfig.LookupSet("AIMEBU_TEST_LOCK_QUIET")
+	client.quietZoneOriginal, client.quietZoneExplicit = appconfig.LookupSet("AIMEBU_TEST_LOCK_QUIET_TZ")
 	if journal != nil {
 		client.recordExit = journal.RecordExitInfo
 	}
@@ -232,7 +233,7 @@ func NewClient(machineID, machineKey, serverURL string, journal *Journal, implem
 		client.CapabilityReports = append(client.CapabilityReports, protocol.CapabilityReport{Tool: item.Tool, Version: item.Version, Environment: item.Environment, Flags: implementation.Capabilities(item.Version, item.Environment)})
 	}
 	client.Harnesses = defaultHarnesses()
-	client.Warm = WarmConfigFromEnv()
+	client.Warm = WarmConfigFromEnv(appconfig.Lookup)
 	client.warmReports = make(chan struct{}, 1)
 	if journal != nil && journal.path != "" {
 		client.AgentLogs = agentlog.New(filepath.Join(filepath.Dir(journal.path), "agent-logs"))

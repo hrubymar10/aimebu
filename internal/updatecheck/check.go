@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 )
 
 // Status is what one check concluded. State is "available" (the newest release
@@ -54,7 +56,7 @@ func LayoutFromExecutable() (CloneLayout, bool) {
 // else nothing. configRoot may be empty (the caller's default root is then
 // ~/.aimebu under its own HOME).
 func channelFromEnvironment(configRoot string) string {
-	if word := os.Getenv("AIMEBU_UPDATE_CHANNEL"); word != "" {
+	if word := appconfig.Lookup("AIMEBU_UPDATE_CHANNEL"); word != "" {
 		word, _ = ParseChannel(strings.TrimSpace(word))
 		return word
 	}

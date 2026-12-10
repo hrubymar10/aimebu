@@ -19,6 +19,7 @@ import (
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/agentlog"
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/supervisor"
 	"github.com/hrubymar10/aimebu/v2/internal/tlsclient"
@@ -60,7 +61,7 @@ func checkMachineMode(ctx context.Context, config serverConfig) []doctorCheck {
 	checks = append(checks, checkDockerForLaunchers(candidates)...)
 	checks = append(checks, checkDockerLauncherFeatures(ctx, candidates)...)
 	if credential != nil {
-		serverURL := os.Getenv("AIMEBU_URL")
+		serverURL := appconfig.Lookup("AIMEBU_URL")
 		if serverURL == "" {
 			serverURL = credential.ServerURL
 		}

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/configroot"
 )
 
@@ -34,9 +35,9 @@ func resolveServerTLSConfig(httpPort int) (*serverTLSConfig, error) {
 }
 
 func resolveServerTLSConfigMode(httpPort int, create bool) (*serverTLSConfig, error) {
-	certPath, keyPath := os.Getenv("AIMEBU_TLS_CERT"), os.Getenv("AIMEBU_TLS_KEY")
+	certPath, keyPath := appconfig.Lookup("AIMEBU_TLS_CERT"), appconfig.Lookup("AIMEBU_TLS_KEY")
 	port := 9996
-	if raw := os.Getenv("AIMEBU_TLS_PORT"); raw != "" {
+	if raw := appconfig.Lookup("AIMEBU_TLS_PORT"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > 65535 {
 			return nil, fmt.Errorf("AIMEBU_TLS_PORT must be a TCP port")

@@ -20,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
@@ -495,7 +496,14 @@ func (c *Client) commandStart(ctx context.Context, spec protocol.CommandSpec) pr
 		// A native command sees what a harness turn sees of this process's environment, not the whole of it (the Docker launcher sets its own).
 		// The frame's command_env_names adds the agent's project's names (docs/contract.md, command_run): the project's owner chose them, the
 		// supervisor refuses a secret-looking one like an AIMEBU_COMMAND_ENV_PASS entry.
-		cmd.Env = adapter.NativeCommandEnv(os.Environ(), spec.CommandEnvNames)
+		environ := os.Environ()
+		// The config file's command_env_pass joins the environment's own: the resolver answers the file's value only when the environment does not set it.
+		if appconfig.SourceOf(adapter.CommandEnvPassVar) == appconfig.SourceFile {
+			if value, ok := appconfig.LookupSet(adapter.CommandEnvPassVar); ok && value != "" {
+				environ = append(environ, adapter.CommandEnvPassVar+"="+value)
+			}
+		}
+		cmd.Env = adapter.NativeCommandEnv(environ, spec.CommandEnvNames)
 	}
 	// The command gets the same main-checkout git guard a harness turn gets (docs/adapter.md, adapter.CheckoutGuardEnv): a `git commit` or
 	// `git checkout` inside a job must not move the main checkout either, and the guard's hooks and the checkout name need no credential.

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
 
@@ -182,7 +183,7 @@ const (
 func targetLeadsFromEnv() map[string]time.Duration {
 	leads := map[string]time.Duration{"claude": TargetLeadClaude, "codex": TargetLeadCodex}
 	for tool, name := range map[string]string{"claude": TargetLeadClaudeEnv, "codex": TargetLeadCodexEnv} {
-		raw := strings.TrimSpace(os.Getenv(name))
+		raw := strings.TrimSpace(appconfig.Lookup(name))
 		if raw == "" {
 			continue
 		}

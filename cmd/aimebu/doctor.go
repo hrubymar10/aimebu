@@ -16,6 +16,7 @@ import (
 
 	"github.com/goccy/go-json"
 
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/configroot"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
@@ -146,6 +147,10 @@ func doctorCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	result.Checks = append(result.Checks, checkSwitcher()...)
 	result.Checks = append(result.Checks, scopeAll(checkHarnessAnswerTools(doctorDetectHarnesses(ctx)), scopeServer)...)
 	result.Checks = append(result.Checks, checkCredentialTargets(config.root)...)
+	result.Checks = append(result.Checks, checkConfigFile())
+	if check, ok := checkSupervisorConfigCurrency(config); ok {
+		result.Checks = append(result.Checks, check)
+	}
 	// The offline checks need a readable config root and a database that passed
 	// its integrity check; a server answering at all is what lets them judge
 	// machine liveness.
@@ -431,7 +436,7 @@ func checkBindAllow(config serverConfig) doctorCheck {
 // every proxied client then shares one throttle identity.
 func checkProxyThrottle(config serverConfig) (doctorCheck, bool) {
 	const name = "proxy"
-	if os.Getenv("AIMEBU_PUBLIC_URL") == "" {
+	if appconfig.Lookup("AIMEBU_PUBLIC_URL") == "" {
 		return doctorCheck{}, false
 	}
 	publicURL, err := resolvePublicURL()

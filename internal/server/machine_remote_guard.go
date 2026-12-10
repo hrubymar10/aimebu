@@ -3,8 +3,8 @@ package server
 import (
 	"context"
 	"errors"
-	"os"
 
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
@@ -17,9 +17,9 @@ const remoteMachinesEnvVar = "AIMEBU_FORCE_ENABLE_REMOTE_MACHINES"
 // and come back in v2.1; the message names the environment variable that force-enables them.
 var errRemoteMachinesDisabled = errors.New("remote machines are disabled in v2.0 and come back in v2.1; they are experimental, so they are off unless the server's environment sets " + remoteMachinesEnvVar + "=1")
 
-// remoteMachinesEnabled says whether the server's environment force-enables remote machines.
+// remoteMachinesEnabled says whether the server's environment or config file force-enables remote machines.
 func remoteMachinesEnabled() bool {
-	return os.Getenv(remoteMachinesEnvVar) == "1"
+	return appconfig.Bool(remoteMachinesEnvVar)
 }
 
 // requireMachineAllowed refuses work on any machine that is not the host while remote machines

@@ -3,15 +3,15 @@ package server
 import (
 	"context"
 	"net/http"
-	"os"
 	"strconv"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
 func stuckAfter() time.Duration {
-	minutes, err := strconv.Atoi(os.Getenv("AIMEBU_STUCK_MINUTES"))
+	minutes, err := strconv.Atoi(appconfig.Lookup("AIMEBU_STUCK_MINUTES"))
 	if err != nil || minutes < 1 || minutes > 1440 {
 		minutes = 10
 	}

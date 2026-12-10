@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
 
@@ -26,7 +26,7 @@ const (
 // baseDriftMin is AIMEBU_BASE_DRIFT_MIN: how many commits behind the base ref a worktree must be before the turn context says so. Unset or
 // invalid is 5; 0 (or less) turns the line off.
 func baseDriftMin() int {
-	raw := os.Getenv("AIMEBU_BASE_DRIFT_MIN")
+	raw := appconfig.Lookup("AIMEBU_BASE_DRIFT_MIN")
 	if raw == "" {
 		return defaultBaseDriftMin
 	}
@@ -91,7 +91,7 @@ func (c *baseDriftCache) lookup(dir, baseRef, baseCommit string, min int) (workt
 			drift, err := compute(ctx, dir, baseRef, baseCommit, min)
 			if err != nil {
 				drift = worktree.Drift{}
-				if os.Getenv("AIMEBU_DEBUG") != "" {
+				if appconfig.Bool("AIMEBU_DEBUG") {
 					log.Printf("debug: base drift of %s against %q unknown: %v", dir, baseRef, err)
 				}
 			}

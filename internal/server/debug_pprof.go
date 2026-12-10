@@ -3,8 +3,9 @@ package server
 import (
 	"net/http"
 	"net/http/pprof"
-	"os"
 	"strings"
+
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 )
 
 // The pprof endpoints are a debugging aid for the person running the server:
@@ -20,7 +21,7 @@ const debugPprofEnv = "AIMEBU_DEBUG_PPROF"
 
 // debugPprofEnabled says whether the pprof endpoints are served.
 func debugPprofEnabled() bool {
-	return os.Getenv(debugPprofEnv) == "1"
+	return appconfig.Bool(debugPprofEnv)
 }
 
 // registerDebugPprof adds the pprof routes to the mux. Called only while the

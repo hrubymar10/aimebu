@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
 
@@ -42,7 +42,7 @@ func (s *Server) ApplyTelemetry(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	config, err := telemetry.FromEnv(os.LookupEnv, s.Version)
+	config, err := telemetry.FromEnv(appconfig.LookupSet, s.Version)
 	if err != nil {
 		return err
 	}
@@ -72,9 +72,9 @@ func (s *Server) telemetryView(ctx context.Context) (telemetryView, error) {
 	if err != nil {
 		return telemetryView{}, err
 	}
-	_, envSet := os.LookupEnv("AIMEBU_SENTRY_DSN")
+	envSet := appconfig.SourceOf("AIMEBU_SENTRY_DSN") == appconfig.SourceEnv
 	rate := telemetry.DefaultTracesSampleRate
-	if config, err := telemetry.FromEnv(os.LookupEnv, s.Version); err == nil { // a bad rate runs with telemetry off; the page shows the default then
+	if config, err := telemetry.FromEnv(appconfig.LookupSet, s.Version); err == nil { // a bad rate runs with telemetry off; the page shows the default then
 		rate = config.TracesSampleRate
 	}
 	return telemetryView{Enabled: stored.EnabledOrDefault(), DSN: stored.DSNOrDefault(), DefaultDSN: telemetry.DefaultDSN, Prompted: stored.Prompted, EnvLocked: envSet, Active: telemetry.Current() != nil,
@@ -162,7 +162,7 @@ func (s *Server) telemetrySettings(w http.ResponseWriter, r *http.Request) {
 // telemetryPrompt says whether the consent popup is still to be shown to this user: only the owner, only until it was answered, and not
 // when AIMEBU_SENTRY_DSN is set (whoever runs the server has already decided, and Settings cannot change it).
 func (s *Server) telemetryPrompt(ctx context.Context, owner bool) (bool, error) {
-	if _, envSet := os.LookupEnv("AIMEBU_SENTRY_DSN"); !owner || envSet {
+	if !owner || appconfig.SourceOf("AIMEBU_SENTRY_DSN") == appconfig.SourceEnv {
 		return false, nil
 	}
 	stored, err := s.storedTelemetry(ctx)

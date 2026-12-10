@@ -30,6 +30,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/pi"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/vibe"
 	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/auth"
 	"github.com/hrubymar10/aimebu/v2/internal/buildversion"
 	"github.com/hrubymar10/aimebu/v2/internal/configroot"
@@ -127,10 +128,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	warnLegacyEnvironment(stderr)
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: aimebu <server|supervisor|agent-tools|switcher|prune|backup|restore|doctor|self-test|sessions|usages|fe|update|version|help>")
+		fmt.Fprintln(stderr, "usage: aimebu <server|supervisor|agent-tools|switcher|prune|backup|restore|doctor|config|self-test|sessions|usages|fe|update|version|help>")
 		return 2
 	}
 	if args[0] != "help" && args[0] != "-h" && args[0] != "--help" && args[0] != "version" {
+		// One resolver for every setting: the environment, then the config
+		// file, then the built-in defaults (internal/appconfig). A malformed
+		// file refuses the start; a missing one is fine.
+		if err := appconfig.Load(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 		if notice := oldDevelopmentRootNotice(); notice != "" {
 			fmt.Fprintln(stderr, notice)
 		}
@@ -138,8 +146,15 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 
 	switch args[0] {
 	case "help", "-h", "--help":
+		if len(args) > 1 && args[1] == "env" {
+			_ = appconfig.Load() // show the file's values too; a broken file falls back to env and defaults here
+			printEnvironmentSources(stdout)
+			return 0
+		}
 		printUsage(stdout)
 		return 0
+	case "config":
+		return configCommand(args[1:], stdout, stderr)
 	case "prune":
 		return pruneCommand(ctx, args[1:], os.Stdin, stdout, stderr)
 	case "prune-branches":
@@ -237,11 +252,11 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 			fmt.Fprintln(stderr, "usage: aimebu agent-tools")
 			return 2
 		}
-		if os.Getenv("AIMEBU_URL") == "" || os.Getenv("AIMEBU_AGENT_KEY") == "" {
+		if appconfig.Lookup("AIMEBU_URL") == "" || os.Getenv("AIMEBU_AGENT_KEY") == "" {
 			fmt.Fprintln(stderr, "agent-tools requires AIMEBU_URL and AIMEBU_AGENT_KEY")
 			return 1
 		}
-		if err := (agenttools.Server{URL: os.Getenv("AIMEBU_URL"), Key: os.Getenv("AIMEBU_AGENT_KEY"), Workdir: os.Getenv(agenttools.WorkdirEnv), Client: tlsclient.NewHTTPClient(0)}).Serve(ctx, os.Stdin, stdout); err != nil {
+		if err := (agenttools.Server{URL: appconfig.Lookup("AIMEBU_URL"), Key: os.Getenv("AIMEBU_AGENT_KEY"), Workdir: os.Getenv(agenttools.WorkdirEnv), Client: tlsclient.NewHTTPClient(0)}).Serve(ctx, os.Stdin, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -331,6 +346,7 @@ Server:
 
 Utilities:
   doctor [flags]                      Run read-only health checks (--json --strict --live --machine)
+  config init [--force]               Write a commented config.toml with the current effective values
   self-test [--full] [--yes] [--all-models] [--targets a,b] [-p[=N]|--parallel[=N]] [--max-usd N] [--stop-above PCT]
                                       Run the live answer eval on role-pool models (spends quota; asks first)
   sessions                            List agent sessions known to the journal and server
@@ -461,7 +477,7 @@ func runSupervisor(ctx context.Context, insecure bool, stderr io.Writer, local b
 		return 1
 	}
 	defer journal.Close()
-	serverURL := os.Getenv("AIMEBU_URL")
+	serverURL := appconfig.Lookup("AIMEBU_URL")
 	if serverURL == "" {
 		if !local {
 			serverURL = credential.ServerURL
@@ -489,7 +505,7 @@ func runSupervisor(ctx context.Context, insecure bool, stderr io.Writer, local b
 			return 1
 		}
 	}
-	turnLimits, err := supervisor.TurnLimitsFromEnv(os.Getenv)
+	turnLimits, err := supervisor.TurnLimitsFromEnv(appconfig.Lookup)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -597,7 +613,7 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	localSupervisor := os.Getenv("AIMEBU_EMBEDDED_SUPERVISOR") != "0"
+	localSupervisor := appconfig.Bool("AIMEBU_EMBEDDED_SUPERVISOR")
 	if localSupervisor {
 		if _, err := localSupervisorURL(config); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -660,7 +676,7 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 	// Everything that is certain to fail later (a missing owner login, a bad turn limit, a read-only root) is checked
 	// here, before v1's files move: a start that dies after the move leaves a v1 root that looks empty.
 	if moving {
-		if err := preflightV1Cutover(config.root, os.Getenv); err != nil {
+		if err := preflightV1Cutover(config.root, appconfig.Lookup); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -690,7 +706,7 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 		fmt.Fprintln(stderr, "warning: HTTPS unavailable:", err)
 	}
 	if tlsConfig != nil {
-		if warning := tlsKeyWarning(os.Getenv("AIMEBU_TLS_KEY")); warning != "" {
+		if warning := tlsKeyWarning(appconfig.Lookup("AIMEBU_TLS_KEY")); warning != "" {
 			fmt.Fprintln(stderr, warning)
 		}
 		tlsListener, err = listenTLS(config.bind, tlsConfig)
@@ -808,7 +824,7 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 		}
 		return ownerID, created, nil
 	}
-	ownerLogin, ownerPassword := os.Getenv("AIMEBU_OWNER_LOGIN"), os.Getenv("AIMEBU_OWNER_PASSWORD")
+	ownerLogin, ownerPassword := appconfig.Lookup("AIMEBU_OWNER_LOGIN"), os.Getenv("AIMEBU_OWNER_PASSWORD")
 	// Held in these two variables only from here: a process this one starts later (a supervisor, a command) does not inherit the password.
 	// (The launch-time environment block a process can read about itself is not changed by this.)
 	_ = os.Unsetenv("AIMEBU_OWNER_LOGIN")
@@ -874,7 +890,7 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 	}
 	if localSupervisor {
 		// The supervisor reads these itself; a value it would reject fails the server's start, where the person sees it.
-		if _, err := supervisor.TurnLimitsFromEnv(os.Getenv); err != nil {
+		if _, err := supervisor.TurnLimitsFromEnv(appconfig.Lookup); err != nil {
 			failStartup(stderr, err)
 			return 1
 		}
@@ -934,7 +950,7 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 	}
 	service.Allow = config.allow
 	service.TrustedProxies = config.trusted
-	allowedHosts, err := server.ResolveAllowedHosts(os.Getenv("AIMEBU_ALLOWED_HOSTS"))
+	allowedHosts, err := server.ResolveAllowedHosts(appconfig.Lookup("AIMEBU_ALLOWED_HOSTS"))
 	if err != nil {
 		fmt.Fprintln(stderr, "AIMEBU_ALLOWED_HOSTS:", err)
 		return 1
@@ -945,7 +961,7 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 	if tlsListener != nil {
 		fmt.Fprintf(stderr, "HTTPS listening on %s\n", tlsListener.Addr())
 	}
-	if os.Getenv("AIMEBU_USAGES") != "0" {
+	if appconfig.Bool("AIMEBU_USAGES") {
 		usageReader, err := usages.New(filepath.Join(config.root, "usages"))
 		if err != nil {
 			listener.Close()
@@ -1182,7 +1198,7 @@ func resolveServerConfig() (serverConfig, error) {
 	if err != nil {
 		return serverConfig{}, err
 	}
-	bind := os.Getenv("AIMEBU_BIND")
+	bind := appconfig.Lookup("AIMEBU_BIND")
 	if bind == "" {
 		bind = "127.0.0.1"
 	}
@@ -1190,19 +1206,19 @@ func resolveServerConfig() (serverConfig, error) {
 		return serverConfig{}, fmt.Errorf("AIMEBU_BIND must be an IP address")
 	}
 	port := 9997
-	if raw := os.Getenv("AIMEBU_PORT"); raw != "" {
+	if raw := appconfig.Lookup("AIMEBU_PORT"); raw != "" {
 		n, e := strconv.Atoi(raw)
 		if e != nil || n < 1 || n > 65535 {
 			return serverConfig{}, fmt.Errorf("AIMEBU_PORT must be a TCP port")
 		}
 		port = n
 	}
-	allowRaw := os.Getenv("AIMEBU_ALLOW")
+	allowRaw := appconfig.Lookup("AIMEBU_ALLOW")
 	allow, err := server.ResolveAllow(allowRaw)
 	if err != nil {
 		return serverConfig{}, err
 	}
-	trusted, err := server.ResolveTrustedProxies(os.Getenv("AIMEBU_TRUSTED_PROXIES"))
+	trusted, err := server.ResolveTrustedProxies(appconfig.Lookup("AIMEBU_TRUSTED_PROXIES"))
 	if err != nil {
 		return serverConfig{}, err
 	}
@@ -1211,7 +1227,7 @@ func resolveServerConfig() (serverConfig, error) {
 
 // resolvePublicURL reads AIMEBU_PUBLIC_URL as a bare origin; empty when unset.
 func resolvePublicURL() (string, error) {
-	raw := os.Getenv("AIMEBU_PUBLIC_URL")
+	raw := appconfig.Lookup("AIMEBU_PUBLIC_URL")
 	if raw == "" {
 		return "", nil
 	}

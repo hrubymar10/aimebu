@@ -58,22 +58,23 @@ const (
 // AIMEBU_WARM_IDLE, then this.
 const DefaultWarmIdle = 5 * time.Minute
 
-// WarmConfigFromEnv reads the settings: AIMEBU_WARM_IDLE (a duration such as 10m; 0 is off; unset or unreadable is DefaultWarmIdle),
+// WarmConfigFromEnv reads the settings through lookup (the appconfig
+// resolver): AIMEBU_WARM_IDLE (a duration such as 10m; 0 is off; unset or unreadable is DefaultWarmIdle),
 // AIMEBU_WARM_MAX_LIFETIME (default 1h), AIMEBU_WARM_MIN_FREE_MB (default 1536) and AIMEBU_WARM_MIN_FREE_PERCENT (default 10).
-func WarmConfigFromEnv() WarmConfig {
+func WarmConfigFromEnv(lookup func(string) string) WarmConfig {
 	config := WarmConfig{Idle: DefaultWarmIdle, MinFreeBytes: 1536 << 20, MinFreePercent: 10}
-	if value := strings.TrimSpace(os.Getenv("AIMEBU_WARM_IDLE")); value != "" {
+	if value := strings.TrimSpace(lookup("AIMEBU_WARM_IDLE")); value != "" {
 		if d, err := time.ParseDuration(value); err == nil && d >= 0 {
 			config.Idle = d
 		}
 	}
-	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("AIMEBU_WARM_MAX_LIFETIME"))); err == nil && d > 0 {
+	if d, err := time.ParseDuration(strings.TrimSpace(lookup("AIMEBU_WARM_MAX_LIFETIME"))); err == nil && d > 0 {
 		config.MaxLifetime = d
 	}
-	if n, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("AIMEBU_WARM_MIN_FREE_MB")), 10, 64); err == nil && n >= 0 {
+	if n, err := strconv.ParseInt(strings.TrimSpace(lookup("AIMEBU_WARM_MIN_FREE_MB")), 10, 64); err == nil && n >= 0 {
 		config.MinFreeBytes = n << 20
 	}
-	if f, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv("AIMEBU_WARM_MIN_FREE_PERCENT")), 64); err == nil && f >= 0 {
+	if f, err := strconv.ParseFloat(strings.TrimSpace(lookup("AIMEBU_WARM_MIN_FREE_PERCENT")), 64); err == nil && f >= 0 {
 		config.MinFreePercent = f
 	}
 	return config

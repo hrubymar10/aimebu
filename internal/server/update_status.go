@@ -5,10 +5,10 @@ import (
 	"log"
 	"math/rand/v2"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/configroot"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
@@ -52,7 +52,7 @@ func (u *updateStatus) store(status updatecheck.Status) {
 // wrapper did not make (a bare `go install` binary) has nothing to check, and
 // AIMEBU_UPDATE_CHECK=0 turns the whole loop off.
 func (s *Server) StartUpdateCheck(ctx context.Context) {
-	if os.Getenv("AIMEBU_UPDATE_CHECK") == "0" {
+	if appconfig.Lookup("AIMEBU_UPDATE_CHECK") == "0" {
 		return
 	}
 	if updatecheck.RunningHomebrew() {
@@ -94,7 +94,7 @@ func (s *Server) StartUpdateCheck(ctx context.Context) {
 	configRoot, _ := configroot.FromEnv()
 	runningVersion := s.Version
 	started := time.Now()
-	remote := os.Getenv("AIMEBU_UPDATE_REMOTE")
+	remote := appconfig.Lookup("AIMEBU_UPDATE_REMOTE")
 	go func() {
 		defer telemetry.Recover(ctx)
 		delay := updateCheckDelay + time.Duration(rand.Float64()*float64(time.Minute))

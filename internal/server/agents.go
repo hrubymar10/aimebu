@@ -11,7 +11,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/auth"
 	"github.com/hrubymar10/aimebu/v2/internal/ccsessions"
 	"github.com/hrubymar10/aimebu/v2/internal/pricing"
@@ -277,7 +277,7 @@ func dockerNeedsReachableBind(tool, variant string) bool {
 }
 
 func dockerBindIsLoopback() bool {
-	bind := os.Getenv("AIMEBU_BIND")
+	bind := appconfig.Lookup("AIMEBU_BIND")
 	if bind == "" {
 		bind = "127.0.0.1"
 	}

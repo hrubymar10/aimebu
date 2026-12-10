@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/backup"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 	"github.com/hrubymar10/aimebu/v2/internal/supervisor"
@@ -80,7 +81,7 @@ func checkV1CutoverPort(root string, boundPort, legacyPort int, stderr io.Writer
 		return nil
 	}
 	hosts := map[string]bool{"127.0.0.1": true, "::1": true}
-	if host := strings.TrimSpace(os.Getenv("AIMEBU_BIND")); host != "" {
+	if host := strings.TrimSpace(appconfig.Lookup("AIMEBU_BIND")); host != "" {
 		hosts[host] = true
 	}
 	if addresses, err := legacyInterfaceAddrs(); err == nil {
