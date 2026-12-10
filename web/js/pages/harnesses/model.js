@@ -140,7 +140,10 @@ export function defaultLabel(item, here, other) {
   const harness = here?.harness || other, owner = here ? here.machine : other?.machine;
   if (!harness) return `${item.launcher_id} · ${item.model}`;
   const model = (harness.models || []).find(entry => entry.slug === item.model);
-  return [owner, harness.label || harness.name, model?.label || item.model].filter(Boolean).join(' · ');
+  // A pool entry whose model its launcher no longer lists stays in the pool, unusable until the model is listed again: it is marked
+  // here (the harness list only carries the models the launcher still offers) so the person can see it and remove it.
+  const label = [owner, harness.label || harness.name, model?.label || item.model].filter(Boolean).join(' · ');
+  return model ? label : `${label} (unavailable)`;
 }
 
 // Custom providers of an OpenCode harness (OpenAI-compatible endpoints). The server decides what a list may hold (docs/api.md); these keep the obvious
