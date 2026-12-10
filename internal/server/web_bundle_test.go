@@ -409,12 +409,18 @@ func TestAcceptsGzip(t *testing.T) {
 // The beta.6 batch stacked on it (the join-agent-chats switch, the Safari
 // inbox and code display polish, the long-code-lines setting among them, with
 // the dead :not(*) hover selectors dropped) measures 611,083 entry bytes and
-// 1,238,373 across scripts; both ceilings go to the next 500 above.
+// 1,238,373 across scripts; both ceilings go to the next 500 above. The
+// config-file settings page (Settings -> Config file, the lazy chunk's
+// import in settings-dialog.js and the registry rows) measures 611,083 entry
+// bytes again and 1,243,715 across scripts: the page is a new lazily fetched
+// chunk, so the entry is unchanged and the all-scripts ceiling goes to the
+// next 500 above 1,243,715.
 const entryCeiling = 611_500
 
-// The Network & HTTPS settings add a lazy page: 1,240,603 bytes across scripts,
-// rounded to the next 500.
-const allScriptsCeiling = 1_241_000
+// The Network & HTTPS and Config file settings add lazy pages: 1,243,715 bytes
+// across scripts on the config-file stack, plus the HTTPS page; rounded to the
+// next 500 and re-measured on the combined stack.
+const allScriptsCeiling = 1_244_000
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

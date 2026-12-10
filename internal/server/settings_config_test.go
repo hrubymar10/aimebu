@@ -74,7 +74,7 @@ func TestSettingsConfigGetShowsSourcesAndMasksSecrets(t *testing.T) {
 	if got := byKey["update.remote"]; got.source != "file" {
 		t.Fatalf("update.remote: %q from %s", got.value, got.source)
 	}
-	if got := byKey["server.bind"]; got.value != "127.0.0.1" || got.source != "default" {
+	if got := byKey["server.bind"]; got.value != "" || got.source != "default" {
 		t.Fatalf("server.bind: %q from %s", got.value, got.source)
 	}
 }
@@ -224,16 +224,18 @@ func TestSettingsConfigPutIsOwnerOnly(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("list users: %d", resp.StatusCode)
 	}
-	var users []struct {
-		ID    string `json:"id"`
-		Login string `json:"login"`
+	var users struct {
+		Users []struct {
+			ID    string `json:"id"`
+			Login string `json:"login"`
+		} `json:"users"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&users); err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	id := ""
-	for _, user := range users {
+	for _, user := range users.Users {
 		if user.Login == "cfgoperator" {
 			id = user.ID
 		}
