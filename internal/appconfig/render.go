@@ -81,10 +81,22 @@ func flagNotes(s Setting) []string {
 func tomlValue(s Setting, value string) string {
 	switch s.Kind {
 	case KindBool:
-		if value == "1" || value == "true" {
-			return "true"
+		// The same reading the resolver uses (Bool): a value the
+		// environment would accept enables the setting, so the generated
+		// file says true for it. tomlValue sees file values, defaults and
+		// the environment's effective value; an env value parses by the
+		// setting's own rule, a file value is the TOML bool "1"/"0".
+		if value, set := os.LookupEnv(s.Env); set {
+			switch s.boolRule {
+			case "eq1":
+				return boolText(value == "1")
+			case "present":
+				return boolText(value != "")
+			default: // "ne0"
+				return boolText(value != "0")
+			}
 		}
-		return "false"
+		return boolText(value == "1" || value == "true")
 	case KindInt:
 		return value
 	case KindFloat:
@@ -99,6 +111,13 @@ func tomlValue(s Setting, value string) string {
 		return strconv.Quote(value)
 	}
 	return strconv.Quote(value)
+}
+
+func boolText(enabled bool) string {
+	if enabled {
+		return "true"
+	}
+	return "false"
 }
 
 // InitValues builds the file values `aimebu config init` writes: the current

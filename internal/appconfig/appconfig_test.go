@@ -196,3 +196,25 @@ func decodeStrict(body string, into any) error {
 func decodeLoose(body string, into any) error {
 	return toml.NewDecoder(bytes.NewReader([]byte(body))).Decode(into)
 }
+
+// The generated file says what the resolver would answer: a bool whose
+// environment value the setting's rule accepts renders as true, not as
+// false, so `config init` and the Settings save do not write a file that
+// reads differently from the running server.
+func TestRenderFileReadsBoolsLikeTheResolver(t *testing.T) {
+	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "yes")
+	values, _ := InitValues()
+	if got := tomlValue(byEnv["AIMEBU_EMBEDDED_SUPERVISOR"], values["server.embedded_supervisor"]); got != "true" {
+		t.Fatalf("AIMEBU_EMBEDDED_SUPERVISOR=yes renders %q, want true", got)
+	}
+	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "0")
+	values, _ = InitValues()
+	if got := tomlValue(byEnv["AIMEBU_EMBEDDED_SUPERVISOR"], values["server.embedded_supervisor"]); got != "false" {
+		t.Fatalf("AIMEBU_EMBEDDED_SUPERVISOR=0 renders %q, want false", got)
+	}
+	t.Setenv("AIMEBU_DEBUG_PPROF", "yes")
+	values, _ = InitValues()
+	if got := tomlValue(byEnv["AIMEBU_DEBUG_PPROF"], values["server.debug_pprof"]); got != "false" {
+		t.Fatalf("AIMEBU_DEBUG_PPROF=yes renders %q, want false (eq1)", got)
+	}
+}
