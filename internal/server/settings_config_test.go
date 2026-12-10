@@ -152,6 +152,14 @@ func TestSettingsConfigPutValidatesBeforeSaving(t *testing.T) {
 func TestSettingsConfigPutNeedsTheOwnerPasswordForSensitiveKeys(t *testing.T) {
 	dir := writeConfigFile(t, "")
 	f := newFixture(t)
+	// The docs list the [tls] keys as security-sensitive: a save to each is refused without the password, like server.debug_pprof.
+	for _, key := range []string{"tls.cert", "tls.key", "tls.port"} {
+		resp := f.request(http.MethodPut, "/api/settings/config", map[string]any{"values": map[string]string{key: "1"}}, true)
+		if resp.StatusCode != 403 {
+			t.Fatalf("%s without password: %d (%s)", key, resp.StatusCode, readAll(t, resp))
+		}
+		resp.Body.Close()
+	}
 	// Without a password.
 	resp := f.request(http.MethodPut, "/api/settings/config", map[string]any{"values": map[string]string{"server.debug_pprof": "true"}}, true)
 	if resp.StatusCode != 403 {

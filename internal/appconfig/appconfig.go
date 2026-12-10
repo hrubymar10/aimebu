@@ -123,11 +123,11 @@ var registry = []Setting{
 	{Env: "AIMEBU_DEBUG_PPROF", Table: "server", Key: "debug_pprof", Kind: KindBool, Default: "false", boolRule: "eq1", Sensitive: true, Restart: true,
 		Doc: "Serve owner and admin profiling endpoints under /api/debug/pprof/ when true"},
 
-	{Env: "AIMEBU_TLS_CERT", Table: "tls", Key: "cert", Kind: KindString, Restart: true,
+	{Env: "AIMEBU_TLS_CERT", Table: "tls", Key: "cert", Kind: KindString, Sensitive: true, Restart: true,
 		Doc: "TLS certificate PEM path; set with key for HTTPS"},
-	{Env: "AIMEBU_TLS_KEY", Table: "tls", Key: "key", Kind: KindString, Secret: true, Restart: true,
+	{Env: "AIMEBU_TLS_KEY", Table: "tls", Key: "key", Kind: KindString, Secret: true, Sensitive: true, Restart: true,
 		Doc: "TLS private key PEM path; set with cert for HTTPS"},
-	{Env: "AIMEBU_TLS_PORT", Table: "tls", Key: "port", Kind: KindInt, Default: "9996", Restart: true,
+	{Env: "AIMEBU_TLS_PORT", Table: "tls", Key: "port", Kind: KindInt, Default: "9996", Sensitive: true, Restart: true,
 		Doc: "HTTPS listen port when TLS is configured (default 9996)"},
 
 	{Env: "AIMEBU_SENTRY_DSN", Table: "telemetry", Key: "sentry_dsn", Kind: KindString, Secret: true, Restart: true,
