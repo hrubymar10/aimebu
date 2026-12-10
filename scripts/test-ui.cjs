@@ -1043,7 +1043,7 @@ async function main() {
       afterClick: { sent: ['@tess Hold'], composed: ['@tess Proceed'], disabled: true },
       inboxSent: 'Proceed',
       failure: { error: 'The room is closed', enabled: true },
-      title: 'Send this answer (Shift-click to edit it in the composer first)',
+      title: 'Send this answer (Shift-click or touch-and-hold to edit it in the composer first)',
     }, 'a proposed answer is a v1 button: click sends it to the author, Shift-click composes it');
     // Open Questions on a phone: full screen, heading inside the border, 40px targets, the action bar
     // stays on screen with long content, and tapping the Other box chooses Other.

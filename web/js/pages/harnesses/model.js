@@ -1,4 +1,6 @@
-// Import-free: scripts/test-harness-model.cjs runs this module in a vm.
+// scripts/test-harness-model.cjs runs this module in a vm, with model-order.js (its one import) loaded ahead of it.
+
+import { compareModelNames } from '../../model-order.js';
 
 // The server refuses a list longer than this, so a longer detected list is cut to it rather than failing the save.
 export const MODELS_MAX = 1000;
@@ -69,8 +71,7 @@ export const setDefaultModel = (models, slug) => models.map(model => ({ ...model
 export const updateModel = (models, slug, change) => models.map(model => model.slug === slug ? { ...model, ...change } : model);
 export const modelsError = models => models.length && models.filter(model => model.default).length !== 1 ? 'Choose exactly one default model.' : '';
 
-const modelCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-export const sortModels = models => [...models].sort((a, b) => Number(!!b.default) - Number(!!a.default) || modelCollator.compare(a.label || a.slug, b.label || b.slug) || modelCollator.compare(a.slug, b.slug));
+export const sortModels = models => [...models].sort((a, b) => Number(!!b.default) - Number(!!a.default) || compareModelNames(a.label || a.slug, b.label || b.slug) || compareModelNames(a.slug, b.slug));
 
 export function addFoundModels(models, tool, picked) {
   let next = models, added = 0;

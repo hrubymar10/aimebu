@@ -28,6 +28,7 @@ import { bindContextMenu } from './components/context-menu.js';
 import { messageMenu } from './pages/chat/message-menu.js';
 import { promptDialog } from './dialogs.js';
 import { parseMessageJump } from './message-jump.js';
+import { FLASH_MS } from './flash-ms.js';
 import { expandShortcodes } from './emoji-data.js';
 import { ChatStore } from './pages/chat/store.js';
 import { MessageList, ThreadList } from './pages/chat/rows.js';
@@ -42,7 +43,6 @@ export { plainText, messageSnippet };
 // accessible name carry the full wording ("Back to latest · 2 new").
 function setLatest(control, label, count = 0) { control.set({ label, count }); }
 
-export const FLASH_MS = 1500;
 // Sizes a message box to its text, up to 180px: it never shows a scrollbar until it is at its height limit (a line of text and its borders can
 // be a pixel more than the box's own minimum, which was enough to draw one for no reason). The room's box and the thread's are sized the same way.
 export function fitDraft(draft) {
@@ -331,7 +331,9 @@ export class Chat {
     // released as others are reached.
     for (const type of ['pointerover', 'focusin', 'pointerdown']) container.addEventListener(type, event => this.wakeActions(event, container));
     // A message's context menu: right-click, a long press, or the context-menu key or Shift+F10 inside the row (pages/chat/message-menu.js).
-    bindContextMenu(container, { selector: 'article.chat-msg, article.thread-entry', menu: row => {
+    // A long press that started on a proposed-answer button is the button's own edit gesture (answer-controls.js): no menu.
+    bindContextMenu(container, { selector: 'article.chat-msg, article.thread-entry', menu: (row, { from } = {}) => {
+      if (from?.closest?.('.proposed-answer-btn')) return null;
       const message = this.entryMessage(row.dataset.messageId);
       return message ? messageMenu(this, message, { thread: row.classList.contains('thread-entry'), anchor: row }) : null;
     } });
@@ -408,8 +410,8 @@ export class Chat {
     return threadLabelOf(threadCount(this.threadCounts, this.serverThreadCounts, id));
   }
   setInbox(inbox) { this.inbox = inbox; }
-  // How a proposed answer addresses the message it answers: "@author answer" is what a click sends, and Shift-click puts the same text in the composer,
-  // as a reply to that message, to change before sending.
+  // How a proposed answer addresses the message it answers: "@author answer" is what a click sends, and Shift-click — on a touch screen, a long
+  // press — puts the same text in the composer, as a reply to that message, to change before sending.
   answerOptions(message) {
     if (!message || message.author_kind === 'system') return {};
     const agent = message.author_kind === 'user' ? null : this.authorAgent(message);
@@ -511,8 +513,9 @@ export class Chat {
     const no = parseMessageJump(value);
     if (no) this.jumpToMessage(no);
   }
-  // A short highlight on a message the reader was just taken to (a #N link, a reply quote, jump-to, an Inbox item), so the eye finds it. It
-  // lasts FLASH_MS; with reduced motion the same class is a plain outline and does not animate (see the stylesheet). The class is the rows'
+  // A highlight on a message the reader was just taken to (a #N link, a reply quote, jump-to, an Inbox item), so the eye finds it. It stays
+  // FLASH_MS and the stylesheet's animation fades it out over the last part of that; with reduced motion the same class is a plain outline and
+  // does not animate (see the stylesheet). The class is the rows'
   // state now, not a write on a node the rows own: flash records the flashed message id (a reply is never in both lists, and the thread root
   // flashing in the panel flashes its main row too, which a jump to it would do anyway) — the row decides whether its row or its bubble wears
   // it — and the list's update draws the class on, the timer's update off.

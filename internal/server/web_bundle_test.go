@@ -414,6 +414,11 @@ func TestAcceptsGzip(t *testing.T) {
 // gestures add to the bundle: the combined stack measures 612,791 entry
 // bytes and 1,247,666 across scripts, and both ceilings go to the next 500
 // above the combined measure.
+// The rc1 touch-and-ordering stack (the shared model-order comparator and the
+// sorted role pool, the flash-ms module, the proposed answer's touch long
+// press) and the self-drawn checkbox (the shared checkbox style with its check
+// strips and the per-theme --on-accent tokens) measure 612,110 entry bytes and
+// 1,240,163 across scripts, under the ceilings above.
 const entryCeiling = 613_000
 
 const allScriptsCeiling = 1_248_000

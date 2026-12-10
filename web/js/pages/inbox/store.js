@@ -1,5 +1,6 @@
 import { batch, signal } from '../../ui.js';
 import { uuid } from '../../uuid.js';
+import { FLASH_MS } from '../../flash-ms.js';
 import { resolvedItems } from './model.js';
 
 // `source` stays the one place requests and mutations go through.
@@ -138,13 +139,13 @@ export class InboxStore {
   }
 
   // Highlights one card for the flash animation's length; a repeat on the same card restarts the animation (a frame without the class first).
-  // Per call a timer of its own, the previous one left running: the second of two flashes within 1.5 s ends at the FIRST
+  // Per call a timer of its own, the previous one left running: the second of two flashes within FLASH_MS ends at the FIRST
   // timer's deadline, as the hand-patched code did (app.js removed the class, forced a reflow, re-added it and set a
   // timer that removed it, never clearing the previous one). The restart frame stays.
   flash(id) {
     if (this.flashID.peek() === id) { this.flashID.value = ''; requestAnimationFrame(() => { if (this.alive) this.flashID.value = id; }); }
     else this.flashID.value = id;
-    setTimeout(() => { if (this.flashID.peek() === id) this.flashID.value = ''; }, 1500);
+    setTimeout(() => { if (this.flashID.peek() === id) this.flashID.value = ''; }, FLASH_MS);
   }
 
   destroy() { this.alive = false; this.requestSeq++; this.generation++; }

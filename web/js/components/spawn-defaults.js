@@ -2,6 +2,7 @@ import { html, useState, useRef, useLayoutEffect } from '../ui.js';
 import { IconButton } from './icon-button.js';
 import { effortOptions, keepEffort, poolItem } from '../effort.js';
 import { modelChoice } from '../model-choice.js';
+import { compareModelNames } from '../model-order.js';
 
 let counter = 0;
 const keyOf = item => `${item.launcher_id}:${item.model}`;
@@ -10,8 +11,10 @@ const keyOf = item => `${item.launcher_id}:${item.model}`;
 export function SpawnDefaults({ items, mode, options, onChange }) {
   const [id] = useState(() => `spawn-defaults-${++counter}`);
   const [query, setQuery] = useState('');
+  // The choices in the shared model order (web/js/model-order.js), by the label the row shows (harness first, then the model name).
+  const ordered = [...options].sort((one, other) => compareModelNames(one.label, other.label));
   const needle = query.trim().toLocaleLowerCase();
-  const matches = needle ? options.filter(choice => [choice.label, choice.title, choice.model].some(text => String(text || '').toLocaleLowerCase().includes(needle))) : options;
+  const matches = needle ? ordered.filter(choice => [choice.label, choice.title, choice.model].some(text => String(text || '').toLocaleLowerCase().includes(needle))) : ordered;
   const root = useRef(null);
   const focusAt = useRef(null);
   useLayoutEffect(() => {
@@ -46,14 +49,14 @@ export function SpawnDefaults({ items, mode, options, onChange }) {
         <select class="settings-select" id=${`${id}-mode`} aria-describedby=${`${id}-mode-desc`} aria-label="Default agent selection mode" value=${mode} onChange=${event => onChange({ items, mode: event.currentTarget.value })}>
           <option value="in_turn">In turn</option><option value="randomly">Randomly</option>
         </select>`, 'mode')}
-      ${items.map((item, index) => { const levels = options.find(choice => keyOf(choice) === keyOf(item))?.effort_levels || [], effort = effortOptions(levels, item.effort || null); return row(`Default agent ${index + 1}`, 'Harness, model and effort for this choice. Effort is what the supervisor asks for, not proof of what the provider used.', html`
+      ${items.map((item, index) => { const levels = ordered.find(choice => keyOf(choice) === keyOf(item))?.effort_levels || [], effort = effortOptions(levels, item.effort || null); return row(`Default agent ${index + 1}`, 'Harness, model and effort for this choice. Effort is what the supervisor asks for, not proof of what the provider used.', html`
         <div class="spawn-default-controls">
         <select class="settings-select" id=${`${id}-${index}`} aria-describedby=${`${id}-${index}-desc`} aria-label=${`Default agent ${index + 1} harness and model`} value=${keyOf(item)} onChange=${event => {
-          const choice = options.find(value => keyOf(value) === event.currentTarget.value);
+          const choice = ordered.find(value => keyOf(value) === event.currentTarget.value);
           if (choice) replace(index, poolItem({ launcher_id: choice.launcher_id, model: choice.model, effort: keepEffort(choice.effort_levels || [], item.effort) }));
         }}>
-          ${!options.some(choice => keyOf(choice) === keyOf(item)) && html`<option value=${keyOf(item)}>${`${item.launcher_id} · ${modelChoice(item.model, item.model).text} (unavailable)`}</option>`}
-          ${options.filter(choice => !needle || matches.includes(choice) || keyOf(choice) === keyOf(item)).map(choice => html`<option value=${keyOf(choice)} key=${keyOf(choice)} title=${choice.title || ''}>${choice.label}</option>`)}
+          ${!ordered.some(choice => keyOf(choice) === keyOf(item)) && html`<option value=${keyOf(item)}>${`${item.launcher_id} · ${modelChoice(item.model, item.model).text} (unavailable)`}</option>`}
+          ${ordered.filter(choice => !needle || matches.includes(choice) || keyOf(choice) === keyOf(item)).map(choice => html`<option value=${keyOf(choice)} key=${keyOf(choice)} title=${choice.title || ''}>${choice.label}</option>`)}
         </select>
         <select class="settings-select spawn-default-effort" id=${`${id}-${index}-effort`} aria-describedby=${`${id}-${index}-desc`} aria-label=${`Default agent ${index + 1} reasoning effort`} disabled=${effort.disabled} value=${item.effort || ''} onChange=${event => replace(index, poolItem({ ...item, effort: event.currentTarget.value || null }))}>
           ${effort.options.map(choice => html`<option value=${choice.value} key=${choice.value}>${choice.label}</option>`)}
@@ -65,8 +68,8 @@ export function SpawnDefaults({ items, mode, options, onChange }) {
           change({ items: next, mode }, next.length ? Math.min(index, next.length - 1) : 'add');
         }} />`]); })}
     </div>
-    <${IconButton} name="plus" label="Add default agent" disabled=${!(needle ? matches.length : options.length) || items.length >= 32} onClick=${() => {
-      const choice = (needle ? matches : options)[0];
+    <${IconButton} name="plus" label="Add default agent" disabled=${!(needle ? matches.length : ordered.length) || items.length >= 32} onClick=${() => {
+      const choice = (needle ? matches : ordered)[0];
       if (choice) change({ items: [...items, { launcher_id: choice.launcher_id, model: choice.model }], mode }, items.length);
     }} />
   </section>`;

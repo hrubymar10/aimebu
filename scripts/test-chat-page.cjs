@@ -1361,6 +1361,12 @@ async function main() {
     assert.equal((await history('', ['alpha', 'beta'])).text, 'Answered by owner', 'an answer whose body is not loaded names who answered');
     await page.$eval('#messages [data-message-id=rm_a_m120] .answer-choice-reply', link => link.click());
     await page.waitForFunction(() => document.querySelector('#messages [data-message-id=rm_a_m121]')?.classList.contains('message-flash') || !!document.querySelector('#messages [data-message-id=rm_a_m121] .message-flash'));
+    // The highlight stays 3 s (FLASH_MS, web/js/flash-ms.js) and the stylesheet's animation fades it over the last part: still on well past
+    // the old 1.5 s, gone after the whole hold, and the CSS duration agrees with the constant (generous deadlines that only detect a hang).
+    assert.deepEqual(await page.evaluate(async () => ({ ms: (await import('/js/flash-ms.js')).FLASH_MS, css: getComputedStyle(document.querySelector('#messages .message-flash')).animationDuration })), { ms: 3000, css: '3s' }, 'the highlight holds 3 s, the constant and the animation agree');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1700)));
+    assert.ok(await page.evaluate(() => !!document.querySelector('#messages .message-flash')), 'the highlight is still on 1.7 s in: it holds, it does not fade at once');
+    await page.waitForFunction(() => !document.querySelector('#messages .message-flash'), { timeout: 8000 });
     await page.close();
   }
 

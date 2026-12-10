@@ -93,12 +93,13 @@ function native(event, target) {
 const LONG_PRESS_MS = 500, SLOP_PX = 10;
 
 // Opens the menu of the element matching `selector` inside `container` on a right-click, a long press on a touch screen, or the context-menu key
-// or Shift+F10 while the focus is inside it. `menu(target, { keyboard })` answers the menu's options (without `point`) or null for none. The click
+// or Shift+F10 while the focus is inside it. `menu(target, { keyboard, from })` answers the menu's options (without `point`) or null for none;
+// `from` (a long press only) is the element the touch started on, so a menu can stay off one control that handles the hold itself. The click
 // that ends a long press is swallowed, so it does not also open the room or select the message. Answers a function that removes the listeners.
 export function bindContextMenu(container, { selector, menu }) {
   let press = null, swallowUntil = 0, longPressAt = 0;
-  const show = (target, point, keyboard) => {
-    const options = menu(target, { keyboard });
+  const show = (target, point, keyboard, from = null) => {
+    const options = menu(target, { keyboard, from });
     if (!options) return false;
     openContextMenu({ ...options, point });
     return true;
@@ -125,11 +126,11 @@ export function bindContextMenu(container, { selector, menu }) {
       if (event.pointerType !== 'touch' || !event.isPrimary) return;
       const target = find(event.target);
       if (!target || native(event, target)) return;
-      press = { target, x: event.clientX, y: event.clientY };
+      press = { target, from: event.target, x: event.clientX, y: event.clientY };
       press.timer = setTimeout(() => {
         const held = press; press = null;
         if (!held?.target.isConnected) return;
-        if (show(held.target, { x: held.x, y: held.y }, false)) { longPressAt = Date.now(); swallowUntil = Date.now() + 1000; getSelection?.()?.removeAllRanges(); }
+        if (show(held.target, { x: held.x, y: held.y }, false, held.from)) { longPressAt = Date.now(); swallowUntil = Date.now() + 1000; getSelection?.()?.removeAllRanges(); }
       }, LONG_PRESS_MS);
     },
     pointermove: event => { if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > SLOP_PX) clear(); },

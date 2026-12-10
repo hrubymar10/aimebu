@@ -2,6 +2,8 @@
 // choice must survive that; a model that only a name is known for (a v1 agent's "opus5.5", a Claude session's "claude-opus-4-5-20251101")
 // is matched to the list by its family when it is not listed verbatim. No DOM here, so the rules can be tested.
 
+import { compareModelNames } from './model-order.js';
+
 const FAMILIES = ['opus', 'sonnet', 'haiku'];
 
 // The Claude family a model name belongs to ("opus", "sonnet", "haiku"), or ''.
@@ -270,8 +272,7 @@ export function switchModel(tool, agent, machineID) {
   return (tool?.models || []).find(model => model.default)?.id || models[0] || '';
 }
 
-const modelCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-export const sortModelOptions = models => [...models].sort((a, b) => Number(!!b.default) - Number(!!a.default) || modelCollator.compare(a.text || a.label || a.value, b.text || b.label || b.value) || modelCollator.compare(a.value, b.value));
+export const sortModelOptions = models => [...models].sort((a, b) => Number(!!b.default) - Number(!!a.default) || compareModelNames(a.text || a.label || a.value, b.text || b.label || b.value) || compareModelNames(a.value, b.value));
 
 // Whether the pick is the agent as it already is, which is not a switch.
 export const switchUnchanged = ({ tool, model, agent, machineID }) => tool?.tool === agent?.tool && tool?.variant === agent?.variant && model === agent?.model && (!agent?.machine_id || machineID === agent.machine_id);

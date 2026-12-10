@@ -5,8 +5,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'harnesses', 'model.js'), 'utf8');
-assert.ok(!/^import /m.test(source), 'model.js stays import-free so it can run here');
+const load = name => fs.readFileSync(path.join(__dirname, '..', 'web', 'js', name), 'utf8').replace(/^import[^\n]*$/gm, '').replace(/^export /gm, '');
+const shared = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'model-order.js'), 'utf8');
+assert.ok(!/^import /m.test(shared), 'model-order.js stays import-free so it can run here');
+const source = load('model-order.js') + load('pages/harnesses/model.js');
 const context = {};
 vm.createContext(context);
 vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { modelCount, modelCount, PROVIDERS_MAX, emptyProvider, editableProvider, addProvider, removeProvider, updateProvider, providersError, providersBody, providerInUse, removeWithModelsLabel, inUseMessage, keyState, suggestionState, addSuggestions, MODELS_MAX, familyName, harnessLabel, addFoundModels, detectionFailure, lines, pairs, harnessFromLauncher, harnessStatus, harnessTitle, persistedDefinition, formFromHarness, launcherBody, enabledBody, createBody, addModel, removeModel, setDefaultModel, updateModel, modelsError, initialModels, detectNotes, detectInfo, sortModels, machineSummary, FAMILIES, tabTitle, staleModelsMessage, chosenHarness, tabKeyTarget, defaultLabel };', context);
@@ -53,7 +55,7 @@ assert.equal(m.modelsError(m.setDefaultModel(models, 'none')), 'Choose exactly o
 assert.equal(m.modelsError(models), '');
 assert.deepEqual(plain(m.sortModels([
   { slug: 'z-10', label: 'Z 10' }, { slug: 'z-2', label: 'z 2' }, { slug: 'a', label: 'A', default: true },
-])).map(model => model.slug), ['a', 'z-2', 'z-10'], 'default first, then natural case-insensitive order');
+])).map(model => model.slug), ['a', 'z-10', 'z-2'], 'default first, then a-z with numeric runs larger-first (model-order.js)');
 // Auto-fill after adding from auto-detect: at most MODELS_MAX, already listed ones skipped, the first is the default.
 const candidates = Array.from({ length: m.MODELS_MAX + 2 }, (_, index) => ({ slug: `pi-${index}`, label: index === 1 ? '' : `Pi ${index}`, already_listed: index === 0 }));
 const filled = m.initialModels(candidates);

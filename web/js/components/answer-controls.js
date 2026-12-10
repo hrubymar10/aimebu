@@ -27,14 +27,22 @@ function AnsweredChoices({ item, answered, author, replyNo }) {
 
 // The answers under a question: the proposed answers as buttons, Open Questions, and (in the inbox) a field for an answer of one's own; and what they look like once nothing is
 // open for them. `mention` ("@author") is put in front of a proposed answer, as v1 does, so the reply reads as an answer to that person; `compose(text)` puts the text in the
-// composer, with the reply link, instead of sending it (Shift-click). Without it a Shift-click sends like any click. With `freeAnswer` (the inbox, which has no composer) a compact
-// "Answer…" button under the chips opens a small text field. `className` is added to the root (a message list row's slot), `disabled` switches every control off from outside, and
-// the rest of the props (data attributes) go on the root.
+// composer, with the reply link, instead of sending it (Shift-click, or a touch long press). Without it a Shift-click sends like any click. With `freeAnswer` (the inbox, which has
+// no composer) a compact "Answer…" button under the chips opens a small text field. `className` is added to the root (a message list row's slot), `disabled` switches every control
+// off from outside, and the rest of the props (data attributes) go on the root.
 // `answered` (the answer's text, `''` for one the page has not read yet) draws the saved style's receipt. A question that can no longer be
 // answered (`disabled` without `answered`) keeps its controls switched off.
+
+// A touch long press on a proposed answer edits it in the composer, the way Shift+click does on the desktop: the hold fires `compose`, the tap
+// that ends early (or moves — that is a scroll) still sends. The message's context menu keeps off these buttons on such a press (chat.js hands
+// the long press over here), and the browser's own callout is kept off by the button's CSS. `fired` swallows the one click the lift after the
+// hold would still send, and the next touch starts fresh.
+const LONG_PRESS_MS = 500, LONG_PRESS_SLOP_PX = 10;
+
 export function AnswerControls({ item, submit = null, mention = '', compose = null, freeAnswer = false, disabled = false, answered = null, answerAuthor = '', answerReplyNo = null, className = '', ...rest }) {
   const [pending, setPending] = useState(false), [error, setError] = useState(''), [free, setFree] = useState(false), [, refresh] = useState(0);
-  const field = useRef(null), form = useRef(null);
+  const field = useRef(null), form = useRef(null), press = useRef({ fired: false, active: null });
+  useLayoutEffect(() => () => { if (press.current.active) clearTimeout(press.current.active.timer); }, []);
   // The newest item and submit of the controls on the page are what an open dialog uses when it sends, and the count is drawn again when the dialog changes an answer.
   useLayoutEffect(() => {
     if (!item.open_questions?.length || !submit) return undefined;
@@ -51,6 +59,27 @@ export function AnswerControls({ item, submit = null, mention = '', compose = nu
     catch (failure) { setPending(false); setError(failure.message || 'Could not send answer'); }
   };
   const values = item.proposed_answers || (item.open_questions?.length ? [] : item.options || []);
+  // The touch handlers of one proposed-answer button: the hold edits (`compose`), everything else leaves the button to its click.
+  const pressProps = value => {
+    if (!compose) return {};
+    const text = mention ? `${mention} ${value}` : value;
+    return {
+      onTouchStart: event => {
+        if (event.touches.length !== 1) return;
+        const at = event.touches[0], state = { x: at.clientX, y: at.clientY, timer: 0 };
+        press.current.fired = false;
+        press.current.active = state;
+        state.timer = setTimeout(() => { press.current.fired = true; compose(text); }, LONG_PRESS_MS);
+      },
+      onTouchMove: event => {
+        const state = press.current.active, at = event.touches[0];
+        if (state && at && Math.hypot(at.clientX - state.x, at.clientY - state.y) > LONG_PRESS_SLOP_PX) { clearTimeout(state.timer); press.current.active = null; }
+      },
+      onTouchEnd: () => { if (press.current.active) clearTimeout(press.current.active.timer); press.current.active = null; },
+      onTouchCancel: () => { if (press.current.active) clearTimeout(press.current.active.timer); press.current.active = null; },
+      onContextMenu: event => { if (press.current.active) { event.preventDefault(); event.stopPropagation(); } },
+    };
+  };
   // The server knows a set of questions only as answered (one reply carries every answer) or not; the count of a draft is this page's own.
   const count = !item.open_questions?.length ? '' : done ? `${item.open_questions.length}/${item.open_questions.length}` : off && !submit ? `0/${item.open_questions.length}` : `${answeredCount(loadAnswers(item))}/${item.open_questions.length}`;
   const chosen = done ? chosenOption(values, answered) : '';
@@ -61,8 +90,9 @@ export function AnswerControls({ item, submit = null, mention = '', compose = nu
     ${item.open_questions?.length ? html`<button type="button" class="btn open-questions-open" disabled=${off} onClick=${() => openQuestions(item, !!compose)}><span>Open Questions</span>${' '}<span class="open-questions-count">${count}</span></button>` : null}
     ${values.map(value => {
       const text = mention ? `${mention} ${value}` : value;
-      return html`<button type="button" class=${`btn proposed-answer-btn${value === chosen ? ' chosen' : ''}`} key=${value} disabled=${off} aria-pressed=${done ? String(value === chosen) : undefined} title=${compose ? 'Send this answer (Shift-click to edit it in the composer first)' : 'Send this answer'}
-        onClick=${event => { if (event.shiftKey && compose) compose(text); else send(text); }}>${value}</button>`;
+      return html`<button type="button" class=${`btn proposed-answer-btn${value === chosen ? ' chosen' : ''}`} key=${value} disabled=${off} aria-pressed=${done ? String(value === chosen) : undefined} title=${compose ? 'Send this answer (Shift-click or touch-and-hold to edit it in the composer first)' : 'Send this answer'}
+        onClick=${event => { if (press.current.fired) { press.current.fired = false; return; } if (event.shiftKey && compose) compose(text); else send(text); }}
+        ...${pressProps(value)}>${value}</button>`;
     })}
     ${freeAnswer && item.free_text ? html`<button type="button" class="btn proposed-answer-btn answer-free-open" aria-expanded=${String(free)} title="Write an answer of your own" disabled=${off} onClick=${() => setFree(!free)}>Answer…</button>
       <form class="answer-other" ref=${form} hidden=${!free} onSubmit=${event => { event.preventDefault(); send(field.current.value.trim()); }}>
