@@ -210,7 +210,7 @@ var catalog = []tool{
 		"no":      map[string]string{"type": "integer", "description": "Message number of your own open ask or attention card, the #N the room shows"},
 		"reason":  map[string]string{"type": "string", "description": "Why this ask is resolved, 1–500 characters"},
 	}, "required": []string{"reason"}}},
-	{"react", "Add or remove a single-emoji reaction on an existing message.", map[string]any{"type": "object", "properties": map[string]any{
+	{"react", "Add or remove a single-emoji reaction on an existing message. An acknowledgement of a message that woke you is a reaction on that message, not an empty turn; a reaction on the waking message also stops the silent-turn wake to its author.", map[string]any{"type": "object", "properties": map[string]any{
 		"message_id": map[string]string{"type": "string"}, "emoji": map[string]string{"type": "string"}, "remove": map[string]string{"type": "boolean"},
 	}, "required": []string{"message_id", "emoji"}}},
 	{"reorientation", "Read a fresh compact context snapshot: identity, valid rooms, lead handbook priorities, recent home and routing messages, open commands and the open asks and attention cards waiting on a person.", empty},
