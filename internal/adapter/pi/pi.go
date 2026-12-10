@@ -109,8 +109,8 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if a.variant() == "native" && !a.AllowNative {
 		return nil, errors.New("native execution disabled; use the docker variant")
 	}
-	if spec.TurnID == "" || spec.Agent.ID == "" || spec.CheckoutPath == "" || spec.Agent.Model == "" || spec.NativeSessionHandle == "" {
-		return nil, errors.New("turn ID, agent ID, checkout path, model, and server session ID required")
+	if err := adapter.RequireSpecFields(spec, true); err != nil {
+		return nil, err
 	}
 	if a.variant() == "docker" {
 		if err := adapter.DockerCheckout(spec.CheckoutPath); err != nil {

@@ -114,8 +114,8 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if (spec.Agent.Variant == "docker") != docker {
 		return nil, fmt.Errorf("this adapter runs Vibe in the %s variant, not %q", a.variant(), spec.Agent.Variant)
 	}
-	if spec.TurnID == "" || spec.Agent.ID == "" || spec.CheckoutPath == "" || spec.Agent.Model == "" {
-		return nil, errors.New("turn ID, agent ID, checkout path, and model required")
+	if err := adapter.RequireSpecFields(spec, false); err != nil {
+		return nil, err
 	}
 	if !modelPattern.MatchString(spec.Agent.Model) {
 		return nil, fmt.Errorf("invalid Vibe model alias %q", spec.Agent.Model)

@@ -40,8 +40,8 @@ func (a *Adapter) prepareWarm(spec adapter.TurnSpec) (warmLaunch, error) {
 	if a.variant() == "native" && !a.AllowNative {
 		return warmLaunch{}, errors.New("native execution disabled; use the docker variant")
 	}
-	if spec.TurnID == "" || spec.Agent.ID == "" || spec.Agent.Model == "" || spec.CheckoutPath == "" {
-		return warmLaunch{}, errors.New("turn ID, agent ID, checkout path, and model required")
+	if err := adapter.RequireSpecFields(spec, false); err != nil {
+		return warmLaunch{}, err
 	}
 	if spec.NativeSessionStarted && spec.NativeSessionHandle == "" {
 		return warmLaunch{}, errors.New("resumed turn requires native session handle")

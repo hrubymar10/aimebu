@@ -241,8 +241,8 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 	if a.variant() == "native" && !a.AllowNative {
 		return nil, fmt.Errorf("native execution disabled; use the docker variant")
 	}
-	if spec.TurnID == "" || spec.Agent.ID == "" || spec.CheckoutPath == "" || spec.Agent.Model == "" {
-		return nil, fmt.Errorf("turn ID, agent ID, checkout path, and model required")
+	if err := adapter.RequireSpecFields(spec, false); err != nil {
+		return nil, err
 	}
 	if spec.NativeSessionStarted && spec.NativeSessionHandle == "" {
 		return nil, fmt.Errorf("resumed turn requires native session handle")

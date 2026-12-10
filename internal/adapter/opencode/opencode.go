@@ -106,8 +106,8 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if (spec.Agent.Variant == "docker") != docker {
 		return nil, fmt.Errorf("this adapter runs OpenCode in the %s variant, not %q", a.variant(), spec.Agent.Variant)
 	}
-	if spec.TurnID == "" || spec.Agent.ID == "" || spec.CheckoutPath == "" || spec.Agent.Model == "" {
-		return nil, errors.New("turn ID, agent ID, checkout path, and model required")
+	if err := adapter.RequireSpecFields(spec, false); err != nil {
+		return nil, err
 	}
 	if !strings.Contains(spec.Agent.Model, "/") || strings.HasPrefix(spec.Agent.Model, "/") || strings.HasSuffix(spec.Agent.Model, "/") {
 		return nil, fmt.Errorf("OpenCode model %q must be provider/model", spec.Agent.Model)
