@@ -858,6 +858,140 @@ func TestCloseSweepKeepsAWorktreeOnAnotherBranchOutOfTelemetry(t *testing.T) {
 	if err != nil || !found || recorded.State != "preserved" || recorded.Reason != "worktree path does not use the room branch" {
 		t.Fatalf("recorded=%+v found=%v err=%v", recorded, found, err)
 	}
+	// The row keeps its real path, so Health's worktree list (the store's ready-or-preserved rows with a path) still shows
+	// the worktree the person has to clean up.
+	listed, err := f.db.ReadyWorktrees(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundPath string
+	for _, row := range listed {
+		if row.RoomID == f.room.ID && row.MachineID == f.machineID {
+			foundPath = row.Path
+		}
+	}
+	if foundPath != item.Path {
+		t.Fatalf("the refused worktree is not listed with its path: got %q, want %q", foundPath, item.Path)
+	}
+}
+
+// A refusal is not permanent: the re-check offers the preserved worktree to the removal again, so a keep that has cleared
+// (here the stray branch switched back to the room branch) is removed on the next re-check, with nothing to telemetry. Not
+// parallel: the reporter is process-wide.
+func TestRecheckRemovesARefusalThatHasCleared(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/worktree", map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	// The worker's own branch at the path: the sweep refuses and records preserved with the real path.
+	gitTest(t, item.Path, "checkout", "-qb", "rogue")
+	closeForSweep(t, f)
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("a worktree on another branch was removed: %v", err)
+	}
+	// The person's fix: the path uses the room branch again (and the room work is merged into the base, as a pin would be).
+	gitTest(t, item.Path, "checkout", "-q", item.Branch)
+	if err := os.WriteFile(filepath.Join(item.Path, "done.txt"), []byte("work\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, item.Path, "add", "done.txt")
+	gitTest(t, item.Path, "commit", "-qm", "room work")
+	pin := gitRevParse(t, item.Path, "rev-parse", "HEAD")
+	gitTest(t, root, "cherry-pick", pin)
+	// The re-check (a direct call stands in for the hourly cadence) removes it through the ordinary removal.
+	f.srv.recheckPreservedClosedRoomWorktrees(t.Context())
+	telemetry.Current().Flush(time.Second)
+	if errors := dispatcherErrors(sentEvents(transport)); len(errors) != 0 {
+		t.Fatalf("the re-check reported to telemetry: %+v", errors)
+	}
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("the cleared refusal survived the re-check: %v", err)
+	}
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "removed" {
+		t.Fatalf("recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+}
+
+// The re-check runs on its slow cadence once at server start and then about hourly: the dispatcher's field starts at zero,
+// so the first pass finds it due, and a pass right after another does not start a second one.
+func TestPassStartsTheWorktreeRecheckOnceAtStartAndThenOnTheCadence(t *testing.T) {
+	f := newFixture(t)
+	d := NewDispatcher(f.srv)
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	original := sweepPreservedWorktrees
+	sweepPreservedWorktrees = func(*Server, context.Context) {
+		started <- struct{}{}
+		<-release
+	}
+	t.Cleanup(func() { sweepPreservedWorktrees = original })
+	released := false
+	releaseOnce := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	t.Cleanup(releaseOnce)
+	if _, err := d.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the re-check did not run at server start (the zero time is due at once)")
+	}
+	// A pass within the cadence starts no second one.
+	if _, err := d.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+		t.Fatal("a second re-check started within the cadence")
+	case <-time.After(300 * time.Millisecond):
+	}
+	// Shortening the cadence makes the next pass start it again: the first run is released first, so the one-at-a-time
+	// guard is free.
+	originalInterval := worktreeRecheckInterval
+	worktreeRecheckInterval = time.Nanosecond
+	t.Cleanup(func() { worktreeRecheckInterval = originalInterval })
+	recheckDone := make(chan struct{})
+	sweepPreservedWorktrees = func(*Server, context.Context) {
+		started <- struct{}{}
+		close(recheckDone)
+	}
+	releaseOnce()
+	// The first goroutine's own exit also frees the guard; give it a moment to store false.
+	deadline := time.Now().Add(5 * time.Second)
+	for d.worktreeSweepRunning.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := d.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-recheckDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the re-check did not start again on the shortened cadence")
+	}
 }
 
 // Any other sweep error goes to Sentry with a message that does not name the room (a message per room would make every

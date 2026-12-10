@@ -68,10 +68,15 @@ as `preserved` with its reason or left `ready`. A worktree the removal refuses
 because it cannot prove it safe at all — another branch checked out at the
 path, the path occupied by something the worktree is not, the path in another
 repository — is left for a person the same way: it is recorded as `preserved`
-with the refusal as its reason, the reason shows where the worktree state is
-shown (the room's settings and Health's worktree list), and the refusal is
-never reported to telemetry, because an expected keep is not a failure and a
-report per room would turn one cause into one issue per room. Any other sweep
+with the refusal as its reason and the worktree's real path, the reason and
+the row show where the worktree state is shown (the room's settings and
+Health's worktree list), and the refusal is never reported to telemetry,
+because an expected keep is not a failure and a report per room would turn
+one cause into one issue per room. A keep is not permanent: once at server
+start and then about hourly, the server offers every preserved worktree of a
+closed room to the removal again, so a refusal that has cleared — the stray
+branch switched back to the room branch or deleted — is removed by the
+ordinary removal, with nothing to telemetry. Any other sweep
 error still goes to telemetry, with the room id in a tag rather than in the
 message, so the same failure in many rooms groups into one issue. Only the
 worktree goes; the branch is kept, so reopening a room restores its worktree,

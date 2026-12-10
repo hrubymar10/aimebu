@@ -108,6 +108,22 @@ func queryClosedRoomWorktrees(ctx context.Context, s *Store, query string, limit
 	return out, rows.Err()
 }
 
+// PreservedRoomWorktrees lists the worktree instances of closed task rooms that stand recorded as preserved with their real path
+// (the close sweep's keep for a person, refusals included), so a later re-check can offer each of them to the removal again: a
+// worktree the removal once refused because it could not prove it safe may be safe now (the stray branch switched back, the
+// stray branch deleted), and only a fresh answer of the removal's own decides. The ordinary preserved rows — uncommitted work,
+// unmerged commits — are re-answered preserved the same way, with no new notice: a record whose state was preserved before
+// posts none.
+func (s *Store) PreservedRoomWorktrees(ctx context.Context) ([]RoomWorktreeInstance, error) {
+	const columns = `SELECT i.room_id,r.title,r.lifecycle,r.project_id,p.name,i.machine_id,i.canonical_path,w.base_ref,i.base_commit,i.dirty_base_count,
+		EXISTS(SELECT 1 FROM agent a JOIN checkout c ON c.id=a.checkout_id WHERE a.machine_id=i.machine_id AND c.canonical_path=i.canonical_path
+			AND a.revoked_at IS NULL AND (a.desired!='stopped' OR a.observed!='stopped')),'','',''
+		FROM room_worktree_instance i JOIN room r ON r.id=i.room_id JOIN project p ON p.id=r.project_id
+		JOIN room_worktree w ON w.room_id=i.room_id
+		WHERE r.kind='task' AND r.lifecycle='closed' AND i.state='preserved' AND i.canonical_path!='' ORDER BY i.room_id`
+	return queryClosedRoomWorktrees(ctx, s, columns, 1_000_000)
+}
+
 // CancelRoomWorktree clears a pending or failed opt-in while the room is open.
 func (s *Store) CancelRoomWorktree(ctx context.Context, roomID string) error {
 	return s.Tx(ctx, func(tx *Tx) error {

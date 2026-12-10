@@ -30,6 +30,7 @@ type Dispatcher struct {
 	lastProviderLimitSweep time.Time
 	lastIdleWorkerSweep    time.Time
 	lastWorktreeSweep      time.Time
+	lastWorktreeRecheck    time.Time
 	worktreeSweepRunning   atomic.Bool
 	cleanupMu              sync.Mutex
 	cleanupRunning         bool
@@ -154,6 +155,12 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 	if time.Since(d.lastWorktreeSweep) >= time.Minute {
 		d.lastWorktreeSweep = time.Now()
 		d.startWorktreeSweep(ctx)
+	}
+	// The re-check of the preserved closed-room worktrees (the keeps for a person, refusals included) runs at server start
+	// and then on its slow cadence: the field starts at zero, so the first pass finds it due, and each run re-arms it.
+	if time.Since(d.lastWorktreeRecheck) >= worktreeRecheckInterval {
+		d.lastWorktreeRecheck = time.Now()
+		d.startWorktreeRecheck(ctx)
 	}
 	d.scheduleCleanup(ctx)
 	// A team-flow change or the agents it left interrupted is the only step
@@ -425,6 +432,38 @@ func (d *Dispatcher) sendMigrationControls(ctx context.Context, cards []store.Ag
 
 // sweepClosedWorktrees is the close sweep a pass starts; tests swap it to hold the sweep open.
 var sweepClosedWorktrees = (*Server).removeMergedClosedRoomWorktrees
+
+// sweepPreservedWorktrees is the preserved-worktree re-check a pass starts; tests call the real one through the
+// dispatcher's cadence or the server's method directly.
+var sweepPreservedWorktrees = (*Server).recheckPreservedClosedRoomWorktrees
+
+// worktreeRecheckInterval is how often the re-check of the preserved closed-room worktrees runs (the first run is at
+// server start: the field's zero time makes time.Since report it due at once). A var so a test can shorten it.
+var worktreeRecheckInterval = time.Hour
+
+// startWorktreeRecheck runs the re-check in a goroutine of its own, one at a time, under the maintenance read lock like
+// the close sweep: it asks machines about preserved worktrees, and a slow or silent machine must not hold the dispatch
+// pass. A pass that finds the last re-check still running starts none.
+func (d *Dispatcher) startWorktreeRecheck(ctx context.Context) {
+	if !d.worktreeSweepRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer telemetry.Recover(ctx)
+		defer d.worktreeSweepRunning.Store(false)
+		if d.Server.maintenance.Load() {
+			return
+		}
+		d.Server.maintenanceMu.RLock()
+		defer d.Server.maintenanceMu.RUnlock()
+		if d.Server.maintenance.Load() {
+			return
+		}
+		recheckCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		sweepPreservedWorktrees(d.Server, recheckCtx)
+	}()
+}
 
 // startWorktreeSweep runs the close sweep in a goroutine of its own, one at a time, under the maintenance read lock like the scheduled
 // cleanup: its calls wait on machines (up to 30 seconds each, and git itself on the host machine), and a slow or silent machine must not

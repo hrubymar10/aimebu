@@ -521,12 +521,13 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 			}
 			// A refusal that says the worktree is not provably safe to remove (another branch at the path, the path occupied,
 			// the path in another repository) is an expected keep, not a failure: it is recorded as the room's worktree state
-			// with its reason, so the cleanup views show what is left for a person, and nothing goes to telemetry — one issue
-			// per room for one expected cause would be noise. The room leaves the rotation with the state, so a refusal does
-			// not starve the later rooms either.
+			// with its reason and the worktree's real path, so the cleanup views keep showing the row and what is left for a
+			// person, and nothing goes to telemetry — one issue per room for one expected cause would be noise. The room leaves
+			// the rotation with the state, so a refusal does not starve the later rooms either; the re-check looks at it again
+			// on its slow cadence, so a refusal that has cleared still reaches the ordinary removal.
 			if refusal := removalRefusal(err); refusal != nil {
 				log.Printf("closed-room worktree sweep %s: %v", item.RoomID, err)
-				if recordErr := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, "", item.BaseRef, item.BaseCommit, "preserved", refusal.Error(), item.DirtyBase); recordErr != nil {
+				if recordErr := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, item.Path, item.BaseRef, item.BaseCommit, "preserved", refusal.Error(), item.DirtyBase); recordErr != nil {
 					state.sweepRoomError(ctx, item.RoomID, recordErr)
 				}
 				continue
@@ -537,6 +538,46 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 		// A preserved answer records its reason and posts the room's usual preserved notice; a removed one frees the directory.
 		if err := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, result.Path, item.BaseRef, item.BaseCommit, result.State, result.Reason, item.DirtyBase); err != nil {
 			state.sweepRoomError(ctx, item.RoomID, err)
+		}
+	}
+}
+
+// recheckPreservedClosedRoomWorktrees offers the preserved worktrees of closed rooms (the sweep's keep for a person: a
+// refusal such as another branch at the path, and the ordinary keeps such as uncommitted work) to the removal again, so a
+// keep that has cleared — the stray branch switched back or deleted, the work committed or merged — reaches the ordinary
+// removal instead of waiting for a person for ever. It runs once at server start and then on a slow cadence (an hour),
+// never inside the minute passes: the keeps are not failures, and re-asking them once an hour is all the attention they
+// need. It reports nothing to telemetry: a refusal is an expected answer, and a real failure here is one the next pass of
+// the ordinary sweep reports when the room leaves the keep.
+func (s *Server) recheckPreservedClosedRoomWorktrees(ctx context.Context) {
+	items, err := s.Store.PreservedRoomWorktrees(ctx)
+	if err != nil {
+		log.Printf("closed-room worktree re-check: %v", err)
+		return
+	}
+	for _, item := range items {
+		if item.InUse {
+			continue // a checkout an agent still holds is not the person's to clean, and the removal would keep it anyway
+		}
+		machine, err := s.Store.MachineByID(ctx, item.MachineID)
+		if err != nil || machine.RevokedAt.Valid {
+			continue
+		}
+		root, err := s.selectedMachinePath(ctx, item.ProjectID, machine)
+		if err != nil {
+			continue
+		}
+		result, err := s.machineWorktree(ctx, machine, root, item.RoomID, item.BaseRef, "remove", false)
+		if err != nil {
+			// An old supervisor and a machine away are as unremarkable here as in the sweep; a refusal is an expected keep.
+			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) || removalRefusal(err) != nil {
+				continue
+			}
+			log.Printf("closed-room worktree re-check %s: %v", item.RoomID, err)
+			continue
+		}
+		if err := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, result.Path, item.BaseRef, item.BaseCommit, result.State, result.Reason, item.DirtyBase); err != nil {
+			log.Printf("closed-room worktree re-check %s: %v", item.RoomID, err)
 		}
 	}
 }
