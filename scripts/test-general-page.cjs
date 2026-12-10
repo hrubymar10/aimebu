@@ -286,13 +286,15 @@ async function main() {
       assert.deepEqual(await admin.evaluate(() => ['#agent-keepalive-enabled', '#agent-keepalive-claude-minutes', '#agent-keepalive-codex-minutes', '#agent-keepalive-stop-after-hours'].map(id => document.querySelector(id).disabled)), [true, true, true, true]);
       await admin.close();
     }
-    // The sections come in the order they have always had, each with the ids the page and its styles know.
+    // The sections come in the order they have always had, each with the ids the page and its styles know. The HTTPS block carries no heading
+    // of its own (SettingsGroup labels it by aria-label), so it is named by its id here.
     {
       const page = await mount();
-      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general > div')].map(div => `${div.id}:${div.querySelector('h3').textContent}`)),
-        ['settings-appearance:Appearance', 'chat-preferences:Chat', 'message-retention:Messages', 'agent-isolation:Agents', 'prompt-cache:Prompt cache', 'settings-backup:Settings backup', 'full-backups:Full backups']);
-      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general .settings-row')].filter(row => !row.hidden).map(row => (row.querySelector('input, select, button')).id)),
-        ['theme-select', 'long-code-lines', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-join-agent-chats', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create']);
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general > div')].map(div => `${div.id}:${div.querySelector('h3')?.textContent || 'HTTPS'}`)),
+        ['settings-appearance:Appearance', 'chat-preferences:Chat', 'message-retention:Messages', 'agent-isolation:Agents', 'tls-settings:HTTPS', 'prompt-cache:Prompt cache', 'settings-backup:Settings backup', 'full-backups:Full backups']);
+      // The HTTPS block adds a row whose control is a download link, not a form control: rows without one are named by nothing and skipped here.
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#settings-general .settings-row')].filter(row => !row.hidden).map(row => row.querySelector('input, select, button')).filter(Boolean).map(node => node.id)),
+        ['theme-select', 'long-code-lines', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-join-agent-chats', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'tls-redirect-other-machines', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create']);
       await page.close();
     }
     // The chat switches show what this person has and change the page at once: the bell and the debug button follow them.
