@@ -226,6 +226,21 @@ func (h *refreshHarness) stored(p StoredProfile) string {
 	return string(data)
 }
 
+// setEmail records the account e-mail the switcher meta would carry for p.
+func (h *refreshHarness) setEmail(p StoredProfile, email string) {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	list := h.profiles[p.Tool]
+	for i := range list {
+		if list[i].Name == p.Name {
+			list[i].Email = email
+			return
+		}
+	}
+	h.t.Fatalf("profile %s/%s not found", p.Tool, p.Name)
+}
+
 func (h *refreshHarness) rescueFiles(tool, name string) []string {
 	entries, _ := os.ReadDir(filepath.Join(h.root, "backups", tool))
 	var out []string
@@ -251,11 +266,16 @@ func rotateClaudeRunner(newAccess, newRefresh string, newExpiry time.Time) func(
 // Keychain with no credentials file at all and refreshes it itself, so the
 // refresher never spends a stored token while the live Claude file is missing.
 // With the live file back the same due profile is refreshed again.
+// With no account-state file the Keychain login's account cannot be told, so
+// only the profile marked as the native one — the active profile, whose live
+// login is the Keychain's — is skipped; an inactive profile keeps being
+// refreshed. With the live file back the same due profile is refreshed again.
 func TestTokenRefresherSkipsAKeychainSourcedLogin(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	runner := &scriptedRunner{fn: rotateClaudeRunner("new-access", "new-refresh", now.Add(8*time.Hour))}
 	h := newRefreshHarness(t, runner)
 	due := h.addProfile("claude", "main", true, claudeFull("old-a", "refresh-a", now.Add(time.Minute)))
+	idle := h.addProfile("claude", "backup", false, claudeFull("old-b", "refresh-b", now.Add(-time.Minute)))
 	live, err := testLivePath("claude")
 	if err != nil {
 		t.Fatal(err)
@@ -280,14 +300,14 @@ func TestTokenRefresherSkipsAKeychainSourcedLogin(t *testing.T) {
 	if err := h.r.RefreshDue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := runner.callCount(); got != 0 {
-		t.Fatalf("executor calls = %d, want 0 while the live login is the Keychain's", got)
-	}
 	if strings.Contains(h.stored(due), "new-refresh") {
-		t.Fatal("the stored token was spent for a Keychain-sourced login")
+		t.Fatal("the active profile's stored token was spent for a Keychain-sourced login of unknown account")
 	}
-	if len(h.fan.snapshot()) != 0 {
-		t.Fatal("fan-out ran for a Keychain-sourced login")
+	if !strings.Contains(h.stored(idle), "new-refresh") {
+		t.Fatalf("an inactive profile of a different account was not refreshed: %s", h.stored(idle))
+	}
+	if got := runner.callCount(); got != 1 {
+		t.Fatalf("executor calls = %d, want 1 (the inactive profile only)", got)
 	}
 	if err := os.WriteFile(live, []byte(claudeFull("old-a", "refresh-a", now.Add(time.Minute))), 0o600); err != nil {
 		t.Fatal(err)
@@ -295,11 +315,61 @@ func TestTokenRefresherSkipsAKeychainSourcedLogin(t *testing.T) {
 	if err := h.r.RefreshDue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := runner.callCount(); got != 1 {
-		t.Fatalf("executor calls = %d once the live file is back, want 1", got)
-	}
 	if !strings.Contains(h.stored(due), "new-refresh") {
-		t.Fatalf("the due profile was not committed: %s", h.stored(due))
+		t.Fatalf("the due profile was not committed once the live file is back: %s", h.stored(due))
+	}
+}
+
+// The Keychain login's account is known (the account-state file names it), so
+// the skip is per account: a stored profile whose e-mail names that account is
+// skipped even while inactive, and a profile of a different account is
+// refreshed as usual.
+func TestTokenRefresherKeychainSkipMatchesTheAccount(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	runner := &scriptedRunner{fn: rotateClaudeRunner("new-access", "new-refresh", now.Add(8*time.Hour))}
+	h := newRefreshHarness(t, runner)
+	native := h.addProfile("claude", "main", true, claudeFull("old-a", "refresh-a", now.Add(time.Minute)))
+	other := h.addProfile("claude", "work", false, claudeFull("old-b", "refresh-b", now.Add(-time.Minute)))
+	h.setEmail(native, "native@example.test")
+	h.setEmail(other, "other@example.test")
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	account := `{"oauthAccount":{"emailAddress":"native@example.test","accountUuid":"uuid-1"}}`
+	if err := os.WriteFile(filepath.Join(dir, ".claude.json"), []byte(account), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	live, err := testLivePath("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(live), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(live, []byte(claudeFull("old-a", "refresh-a", now.Add(time.Minute))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(live) })
+	if err := os.Remove(live); err != nil {
+		t.Fatal(err)
+	}
+	previous := keychainPlatform
+	keychainPlatform = func() bool { return true }
+	t.Cleanup(func() { keychainPlatform = previous })
+
+	if err := h.r.RefreshDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(h.stored(native), "new-refresh") {
+		t.Fatal("the profile whose account is the Keychain login's was spent")
+	}
+	if !strings.Contains(h.stored(other), "new-refresh") {
+		t.Fatalf("a profile of a different account was not refreshed: %s", h.stored(other))
+	}
+	if got := runner.callCount(); got != 1 {
+		t.Fatalf("executor calls = %d, want 1 (the other account only)", got)
+	}
+	if len(h.fan.snapshot()) != 1 {
+		t.Fatalf("fan-out calls = %d, want 1", len(h.fan.snapshot()))
 	}
 }
 

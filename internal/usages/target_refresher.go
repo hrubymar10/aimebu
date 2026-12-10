@@ -17,6 +17,7 @@ import (
 
 	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
+	"github.com/hrubymar10/aimebu/v2/internal/usages/providers"
 )
 
 // Token-only design (rev 3): the server is the only refresher, working on the
@@ -600,13 +601,25 @@ func (r *TargetRefresher) refreshProfileOpts(ctx context.Context, p StoredProfil
 	}
 	// A Keychain-sourced login: on macOS Claude Code can keep its login in the
 	// Keychain with no credentials file at all, and it refreshes that login
-	// itself. Spending a stored token that may belong to the same account
-	// family would revoke the native login, so a tool whose live login hides
-	// in the Keychain is left alone. Off darwin (or wherever the live file
-	// exists) nothing changes.
+	// itself. Rotating a refresh token revokes the whole family, so only a
+	// stored token that may belong to the SAME account is dangerous. The
+	// Keychain login's account is read from the account-state file (a plain
+	// file, no extra Keychain read and no prompt): a profile whose recorded
+	// e-mail names that account is skipped. When the account cannot be told,
+	// only the profile marked as the native one is skipped — the active
+	// profile, whose live login is the Keychain's (the usage row shows
+	// "Login: macOS Keychain") — and the others keep being refreshed. Off
+	// darwin (or wherever the live file exists) nothing changes.
 	if keychainLiveMissing(r.cfg.LivePath, tool) {
-		r.noteSkip(p, "the live Claude login is the macOS Keychain's (no credentials file); the stored token is not spent")
-		return nil
+		if account := providers.ClaudeKeychainAccountIdentity(); account != "" {
+			if strings.EqualFold(strings.TrimSpace(p.Email), account) {
+				r.noteSkip(p, "this profile is the account the macOS Keychain login belongs to; the stored token is not spent")
+				return nil
+			}
+		} else if p.Active {
+			r.noteSkip(p, "the live Claude login is the macOS Keychain's and its account is unknown; the active profile's stored token is not spent")
+			return nil
+		}
 	}
 	now := r.now()
 	// The switch-away grace protects a profile that was just switched AWAY from.

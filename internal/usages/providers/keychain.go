@@ -223,3 +223,14 @@ func claudeKeychainAccount() string {
 	}
 	return firstNonEmpty(strings.TrimSpace(raw.OAuthAccount.EmailAddress), strings.TrimSpace(raw.OAuthAccount.AccountUUID))
 }
+
+// ClaudeKeychainAccountIdentity names the account the Keychain-native Claude
+// login belongs to, as the account-state file records it: the e-mail address,
+// else the account UUID. It reads only that file, never the Keychain, so a
+// caller that must tell the Keychain login's account from a stored profile's
+// needs no extra Keychain read — and raises no prompt. "" when the file is
+// missing or names no account: the caller then cannot tell which account the
+// Keychain login is.
+func ClaudeKeychainAccountIdentity() string {
+	return claudeKeychainAccount()
+}

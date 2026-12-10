@@ -321,10 +321,16 @@ confirmed, migration waits and retries.
 - While a full login waits in a tool's live file (a `/login`, or an interrupted
   turn-off), the refresher does not spend the active profile's stored token.
 - On macOS, while the live Claude credentials file is missing (where a
-  Keychain-native login leaves it), the refresher leaves every Claude profile
-  alone: spending a stored token that may belong to the account family the
-  Keychain login uses could revoke the native login Claude Code refreshes
-  itself. Off macOS nothing changes.
+  Keychain-native login leaves it), the refresher skips only the Claude
+  profiles that may share the Keychain login's account family: rotating a
+  refresh token revokes the whole family, so spending a stored token of the
+  same account could revoke the native login Claude Code refreshes itself.
+  The Keychain login's account comes from the account-state file (a plain
+  file, no extra Keychain read and no prompt), and a stored profile whose
+  recorded e-mail names that account is skipped. When the account cannot be
+  told, only the profile marked as the native one — the active profile, whose
+  live login is the Keychain's, shown as `Login: macOS Keychain` — is
+  skipped, and the others keep being refreshed. Off macOS nothing changes.
 
 ## Scheduled idle-account warmup (Account maintenance)
 
