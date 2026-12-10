@@ -218,3 +218,35 @@ func TestRenderFileReadsBoolsLikeTheResolver(t *testing.T) {
 		t.Fatalf("AIMEBU_DEBUG_PPROF=yes renders %q, want false (eq1)", got)
 	}
 }
+
+// A string value with a control character cannot round-trip through the
+// file: strconv.Quote escapes it as \xNN and go-toml refuses that escape on
+// the re-load. The PUT refuses such a value with 400 before anything is
+// written (ValidateValue), and a file that already holds one makes startup
+// fail naming the key and the line (read's renderValue error).
+func TestControlCharacterRefusedAtPutAndNamedAtLoad(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AIMEBU_CONFIG_DIR", dir)
+	// The PUT-side refusal.
+	if err := ValidateValue("update.remote", "ori\x01gin"); err == nil || !strings.Contains(err.Error(), "control character") {
+		t.Fatalf("ValidateValue on a control character: %v", err)
+	}
+	if err := ValidateValue("update.remote", "ori\tgin"); err != nil {
+		t.Fatalf("tab is carried literally: %v", err)
+	}
+	if err := ValidateValue("update.remote", "origin"); err != nil {
+		t.Fatalf("an ordinary value passes: %v", err)
+	}
+	// The startup-side error names the key and the line.
+	body := "[update]\nremote = \"ori\x01gin\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := Load()
+	if err == nil {
+		t.Fatal("a file with a control character loaded")
+	}
+	if !strings.Contains(err.Error(), "(key remote)") {
+		t.Fatalf("the load error does not name the key: %v", err)
+	}
+}

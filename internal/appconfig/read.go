@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -88,11 +89,11 @@ func read() (*state, error) {
 
 	var shape fileConfig
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&shape); err != nil {
-		return nil, decodeError(path, err)
+		return nil, decodeError(path, err, data)
 	}
 	var raw map[string]map[string]any
 	if err := toml.NewDecoder(bytes.NewReader(data)).Decode(&raw); err != nil {
-		return nil, decodeError(path, err)
+		return nil, decodeError(path, err, data)
 	}
 	if raw == nil {
 		raw = map[string]map[string]any{}
@@ -133,10 +134,25 @@ func read() (*state, error) {
 	return st, nil
 }
 
-func decodeError(path string, err error) error {
+func decodeError(path string, err error, data []byte) error {
 	var de *toml.DecodeError
 	if errors.As(err, &de) {
-		return fmt.Errorf("%s: %s", path, de.String())
+		message := de.String()
+		// Name the key the offending line sets: the human string shows the
+		// line, and the key in front of its "=" is what a person fixes.
+		if row, _ := de.Position(); row >= 1 {
+			lines := strings.Split(string(data), "\n")
+			if row <= len(lines) {
+				if key, _, ok := strings.Cut(strings.TrimSpace(lines[row-1]), "="); ok {
+					key = strings.TrimSpace(key)
+					key = strings.Trim(key, "[]\"")
+					if key != "" {
+						message = fmt.Sprintf("%s (key %s)", message, key)
+					}
+				}
+			}
+		}
+		return fmt.Errorf("%s: %s", path, message)
 	}
 	return fmt.Errorf("%s: %v", path, err)
 }

@@ -172,6 +172,15 @@ func ValidateValue(key, value string) error {
 	if !ok {
 		return fmt.Errorf("unknown setting %q", key)
 	}
+	// The value must survive the round trip through the file: go-toml rejects
+	// an escape sequence it cannot read on the re-load, and a value the
+	// generated file cannot represent would leave the written file refusing
+	// the next start (control characters other than tab).
+	if s.Kind == KindString || s.Kind == KindDuration {
+		if err := validTOMLString(value); err != nil {
+			return fmt.Errorf("%s: %v", key, err)
+		}
+	}
 	switch s.Kind {
 	case KindBool:
 		if value != "true" && value != "false" && value != "1" && value != "0" {
@@ -273,4 +282,21 @@ func validPublicURL(value string) bool {
 		return false
 	}
 	return true
+}
+
+// validTOMLString says whether a string value round-trips through the
+// generated file: strconv.Quote escapes a control character as \xNN (or a
+// raw byte for some), which go-toml refuses to read back ("invalid escape"),
+// so a file holding one makes every later start fail. Tab is the one control
+// character TOML strings carry literally.
+func validTOMLString(value string) error {
+	for _, r := range value {
+		if r < 0x20 && r != '\t' {
+			return fmt.Errorf("control character %#x: a value with one cannot be written to the file and read back", r)
+		}
+		if r == 0x7f {
+			return fmt.Errorf("control character 0x7f: a value with one cannot be written to the file and read back")
+		}
+	}
+	return nil
 }
