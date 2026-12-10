@@ -1019,7 +1019,10 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 		apiError(w, 409, "empty_pool", emptyPoolText(selection.Defaults.RoleLabel))
 		return
 	}
-	if needsPool && defaultAvailable {
+	// A spawn that names part of the harness still gets what the pool decides for the rest: an omitted model with the harness pinned
+	// (a variant or launcher named) is the pool's pick, an omitted launcher follows the pool's machine — the pool is the one configured
+	// choice, not a default model. A spawn that names only the tool stays an incomplete request, refused with the pool choices.
+	if defaultAvailable && (needsPool || req.Model == "" && (req.Variant != "" || req.LauncherID != "")) {
 		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = selection.Request.MachineID,
 			selection.Request.Tool, selection.Request.Variant, selection.Request.LauncherID, selection.Request.Model
 	}
@@ -1036,7 +1039,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 				return
 			}
 		}
-		if req.Model == "" && (req.Tool != "" || req.LauncherID != "" || req.Variant != "") {
+		if req.Model == "" && (req.Variant != "" || req.LauncherID != "") {
 			apiError(w, 400, "model_required", "model required: with no default model, a spawn names one (or omit the harness to use the role's pool)")
 			return
 		}
