@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -364,7 +365,11 @@ func TestGeneratedCertificateCoversTheHostInterfaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) == 0 || names[0] != "localhost" {
+	sorted := append([]string(nil), names...)
+	if !slices.IsSorted(sorted) {
+		t.Fatalf("names are not sorted: %v", names)
+	}
+	if !slices.Contains(names, "localhost") {
 		t.Fatalf("names: %v", names)
 	}
 	foundLoopback := false
