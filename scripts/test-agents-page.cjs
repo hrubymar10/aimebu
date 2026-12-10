@@ -1272,6 +1272,50 @@ async function main() {
     await page.close();
   }
 
+  // A "Worker output" link (agent-output-link.js) opens the log dialog for the room and agent it names, wherever the link is drawn, and
+  // never moves the window. The panel's own room does not win — a stop notice in the lead's room names the worker's — and a person who may
+  // not read the output still gets the dialog and sees the read's refusal in it.
+  {
+    const page = await mount();
+    await show(page, 'r1', [agent('a1', 'ada')]);
+    await page.evaluate(() => { window.__locationBefore = location.href; });
+    // The test draws a stand-in anchor; in the app a system row, a Markdown body or an Inbox item carries the link.
+    await page.evaluate(() => {
+      const link = document.createElement('a'); link.href = '/api/rooms/r9/agents/a9/output'; link.textContent = 'Worker output'; document.body.append(link);
+      link.click(); link.remove();
+    });
+    const cross = await waitRequest(page, 'GET', '/api/rooms/r9/agents/a9/output?lines=200&stream=conversation');
+    assert.deepEqual(await page.evaluate(() => [location.href === window.__locationBefore, document.querySelector('#agent-log-dialog').open, window.__panel.logRoom]), [true, true, 'r9'], 'a link to another room\'s agent opens the dialog on that room without navigating');
+    await answer(page, cross, 200, { text: '2026-11-23T10:00:00Z assistant from room r9\n' }); await settle(page);
+    await page.waitForFunction(() => document.querySelector('#agent-log-title')?.textContent, {}, undefined);
+    assert.deepEqual(await page.evaluate(() => [document.querySelector('#agent-log-title').textContent, document.querySelector('#agent-log-dialog .agent-log-text').textContent.includes('from room r9')]),
+      ['Logs · a9', true], 'the dialog names the agent the link pointed at and shows its log');
+    await page.$eval('#agent-log-dialog .agent-log-close', node => node.click()); await settle(page);
+    assert.equal(await page.evaluate(() => window.__panel.logRoom), null, 'closing the dialog drops the linked room again');
+    // The panel's own agent, through a link that names the room it shows.
+    await page.evaluate(() => {
+      const link = document.createElement('a'); link.href = '/api/rooms/r1/agents/a1/output'; link.textContent = 'Worker output'; document.body.append(link);
+      link.click(); link.remove();
+    });
+    const own = await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation');
+    await answer(page, own, 200, { text: 'own log\n' }); await settle(page);
+    assert.deepEqual(await page.evaluate(() => [document.querySelector('#agent-log-dialog').open, document.querySelector('#agent-log-title').textContent]), [true, 'Logs · ada'], 'a link to an agent of the shown room opens the dialog as the logs button does');
+    await page.close();
+    // A person who may not read the output still gets the dialog, and sees the read's refusal in it.
+    const viewer = await mount({ owner: false, role: 'viewer' });
+    await show(viewer, 'r1', [agent('a1', 'ada')]);
+    await viewer.evaluate(() => {
+      const link = document.createElement('a'); link.href = '/api/rooms/r1/agents/a1/output'; link.textContent = 'Worker output'; document.body.append(link);
+      link.click(); link.remove();
+    });
+    const refused = await waitRequest(viewer, 'GET', '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation');
+    await answer(viewer, refused, 403, { error: 'forbidden', message: 'only an owner or admin may read output' }); await settle(viewer);
+    await viewer.waitForFunction(() => document.querySelector('#agent-log-title')?.textContent, {}, undefined);
+    assert.deepEqual(await viewer.evaluate(() => [document.querySelector('#agent-log-dialog').open, document.querySelector('#agent-log-dialog .agent-log-status').textContent]),
+      [true, 'Only the project owner or an admin can read an agent\'s logs.'], 'a viewer sees the dialog\'s refusal, not a navigation');
+    await viewer.close();
+  }
+
   await browser.close(); server.close();
   assert.deepEqual(errors, []);
   console.log('agents page: ok');

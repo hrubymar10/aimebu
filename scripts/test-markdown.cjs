@@ -132,6 +132,12 @@ globalThis.document = { createElement: tag => new Element(tag), createTextNode: 
   assert.equal(html('[x](  https://x.test/  )'), '<p><a href="https://x.test/">x</a></p>');
   assert.equal(html('<https://x.test/a> and [b](https://y.test/)'), '<p><a href="https://x.test/a">https://x.test/a</a> and <a href="https://y.test/">b</a></p>');
   assert.equal(html('go to https://x.test/a.'), '<p>go to <a href="https://x.test/a">https://x.test/a</a>.</p>', 'trailing punctuation stays outside a bare link');
+  // A server-relative address that names an agent's output is a link (agent-output-link.js opens it in the log dialog); any other
+  // server-relative address stays plain text.
+  assert.equal(html('[Worker output](/api/rooms/r1/agents/a2/output)'), '<p><a href="/api/rooms/r1/agents/a2/output">Worker output</a></p>', 'a server-relative agent-output address is a link');
+  assert.equal(html('[out](/api/rooms/r1/agents/a2/output "The log")'), '<p><a href="/api/rooms/r1/agents/a2/output" title="The log">out</a></p>');
+  assert.equal(html('[text](/api/rooms/r1/agents)'), '<p>text</p>', 'a server-relative address that is not agent output is plain text');
+  assert.equal(html('[text](/api/rooms/r1/agents/a2/output/extra)'), '<p>text</p>', 'a longer server-relative path is plain text');
 
   // Underscores inside a word never open or close emphasis (CommonMark); asterisks keep the intraword behaviour.
   assert.equal(html('attachment_get, close_room, create_room'), '<p>attachment_get, close_room, create_room</p>');

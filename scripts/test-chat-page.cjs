@@ -918,6 +918,54 @@ async function main() {
     await page.close();
   }
 
+  // A "Worker output" link — the stop notice's summary anchor, and the same address drawn as Markdown in a recovery note's body — opens the
+  // in-app agent log dialog (the members panel's) for the room and agent the link names, and never moves the window: aimebu-app-mac has no
+  // back button, so a navigation to the raw API page traps the person. A modified click is intercepted too.
+  {
+    const page = await mount();
+    await page.evaluate(() => {
+      window.__data.rooms.rm_a.messages.push(
+        { id: 'rm_a_wo_stop', seq: 131, no: 131, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'ian stopped gus (agent agt_gus). Its last turn was turn_01JQ in room rm_b. [Worker output](/api/rooms/rm_b/agents/agt_gus/output).', summary: 'ian stopped gus', summary_link: '/api/rooms/rm_b/agents/agt_gus/output', created_at: '2026-01-10T12:01:00Z' },
+        { id: 'rm_a_wo_recovery', seq: 132, no: 132, room_id: 'rm_a', author_kind: 'system', author_id: 'system', body: 'Recovery handed to the lead for agent @agt_w8 in room #room_rmb: lost (exit code 137). Evidence: none at all. [Worker output](/api/rooms/rm_a/agents/agt_w8/output). Item ID: rec_01.', entities: [{ id: 'room_rmb', name: 'Second room', kind: 'room' }], created_at: '2026-01-10T12:02:00Z' });
+      window.__locationBefore = location.href;
+    });
+    // app.js constructs the members panel at boot; the test mounts it the same way so the delegated listener and the log dialog exist.
+    await page.evaluate(async () => {
+      const { AgentsPanel } = await import('/js/pages/agents/page.js');
+      const { HttpAgentSource } = await import('/js/agent-source.js');
+      window.__agents = new AgentsPanel(new HttpAgentSource(), () => {}, () => {}, () => {}, () => {});
+      window.__agents.projectRole = () => 'owner';
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    // The stop notice's row anchor: the dialog opens over the panel and the read goes to the room the link names (not the shown room).
+    await hold(page, 'GET', '/agents/agt_gus/output');
+    await page.$eval('[data-message-id=rm_a_wo_stop] .system-notice-preview a', node => node.click());
+    const held = await find(page, 'GET', '/api/rooms/rm_b/agents/agt_gus/output');
+    assert.ok(held >= 0, 'the row link reads the output of the room and agent it names');
+    assert.deepEqual(await page.evaluate(() => [location.href === window.__locationBefore, document.querySelector('#agent-log-dialog').open, window.__agents.logRoom]), [true, true, 'rm_b'], 'the row link opens the log dialog without navigating, for the linked room');
+    await answer(page, held, 200, { text: '2026-01-10T12:00:00Z assistant hello from the log\n' }); await settle(page);
+    await page.waitForFunction(() => document.querySelector('#agent-log-title')?.textContent, {}, undefined);
+    assert.deepEqual(await page.evaluate(() => [document.querySelector('#agent-log-title').textContent, document.querySelector('.agent-log-text').textContent.includes('hello from the log')]),
+      ['Logs · agt_gus', true], 'the dialog shows the agent the link names and its log text');
+    // A modified click is intercepted as well (a new tab would trap the window the same way).
+    const ctrl = await page.$eval('[data-message-id=rm_a_wo_stop] .system-notice-preview a', node => {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true });
+      node.dispatchEvent(event);
+      return [event.defaultPrevented, document.querySelector('#agent-log-dialog').open];
+    });
+    assert.deepEqual(ctrl, [true, true], 'a ctrl-click on the row link is intercepted and still opens the dialog');
+    // The same address as Markdown in a recovery note's body, inside the opened disclosure.
+    await page.$eval('[data-message-id=rm_a_wo_recovery] .system-popup-link', node => node.click());
+    await hold(page, 'GET', '/agents/agt_w8/output');
+    await page.$eval('[data-message-id=rm_a_wo_recovery] dialog .system-message-dialog-body a[href$="/output"]', node => node.click());
+    const held2 = await find(page, 'GET', '/api/rooms/rm_a/agents/agt_w8/output');
+    assert.ok(held2 >= 0, 'the markdown link in the note body reads the output of the room and agent it names');
+    assert.deepEqual(await page.evaluate(() => [location.href === window.__locationBefore, document.querySelector('#agent-log-dialog').open, window.__agents.logRoom]), [true, true, 'rm_a'], 'the body link opens the log dialog without navigating');
+    await answer(page, held2, 403, { message: 'no' }); await settle(page);
+    assert.match(await page.$eval('.agent-log-status', node => node.textContent), /Only the project owner or an admin/, 'a person who may not read the output sees the dialog\'s refusal');
+    await page.close();
+  }
+
   // A canonical send response is visible immediately; a later read may improve an earlier copy, but an older copy cannot undo it.
   {
     const page = await mount();

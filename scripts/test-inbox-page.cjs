@@ -663,6 +663,25 @@ async function main() {
         [true, ['set', items().length + 1]], 'a refresh with the Inbox closed still badges the app icon');
       await page.close();
     }
+    // A "Worker output" link in an Inbox item's question body is intercepted by the same delegated listener the members panel installs
+    // (agent-output-link.js): the test stands in for the panel's handler, as the fixture carries no log dialog; the dialog itself is
+    // covered by the chat and agents page tests.
+    {
+      const page = await mount({ list: [{ ...base, id: 'q3', kind: 'question', question: 'Worker output needed\n\nSee [Worker output](/api/rooms/r1/agents/a2/output) for the details.', options: ['A'] }] });
+      await page.evaluate(() => window.__first);
+      await page.evaluate(async () => {
+        const { watchAgentOutputLinks } = await import('/js/agent-output-link.js');
+        window.__outLinks = [];
+        window.__stopLinks = watchAgentOutputLinks(link => window.__outLinks.push(link));
+        window.__locationBefore = location.href;
+      });
+      await waitList(page);
+      await page.$eval('.inbox-question-body a[href$="/output"]', node => node.click());
+      assert.deepEqual(await page.evaluate(() => [window.__outLinks.map(({ roomID, agentID }) => ({ roomID, agentID })), location.href === window.__locationBefore]),
+        [[{ roomID: 'r1', agentID: 'a2' }], true], 'an Inbox item\'s Worker output link reaches the dialog watcher and does not navigate');
+      await page.evaluate(() => window.__stopLinks());
+      await page.close();
+    }
     assert.deepEqual(errors, [], 'no page errors');
     console.log('inbox page tests passed');
   } finally {

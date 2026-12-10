@@ -9,6 +9,7 @@ import { SpawnStore } from './spawn-store.js';
 import { SwitchForm } from './switch-form.js';
 import { SwitchStore } from './switch-store.js';
 import { LogStore } from './log-store.js';
+import { watchAgentOutputLinks } from '../../agent-output-link.js';
 import { agentLabel } from '../../sender-identity.js';
 import { captureError } from '../../telemetry.js';
 
@@ -41,9 +42,12 @@ export class AgentsPanel {
     this.spawnDialog.addEventListener('close', () => this.spawn.closed());
     // The agent log popup: one dialog for the panel, its contents Preact's, opened from the Show agent's logs button of a profile.
     this.logDialog = document.querySelector('#agent-log-dialog');
-    this.logs = new LogStore({ source, roomID: () => this.room?.id, agent: id => this.cards.get(id) });
+    this.logs = new LogStore({ source, roomID: () => this.logRoom || this.room?.id, agent: id => this.cards.get(id) });
     this.logPage = mountPreactPage(this.logDialog, () => html`<${LogDialog} store=${this.logs} host=${this} />`);
     this.logDialog.addEventListener('close', () => this.logsClosed());
+    // Every "Worker output" link anywhere in the app opens this dialog (agent-output-link.js): a system row's anchor, a Markdown link in a
+    // message or an Inbox item. The link's room wins over the panel's — a stop notice in the lead's room names the worker's.
+    this.stopOutputLinks = watchAgentOutputLinks(link => this.showLogDialog(link));
     document.querySelector('#spawn-open').onclick = () => this.openSpawn();
     document.querySelector('#spawn-open').disabled = !source.available;
     document.querySelector('#agents-toggle').onclick = () => {
@@ -194,14 +198,21 @@ export class AgentsPanel {
   // by its button, Escape or a room change, gives the focus back to the button that opened it.
   openLogs(agent, opener) {
     if (!this.canReadOutput() || !agent) return;
-    this.logOpener = opener || null; this.logAgentID = agent.id;
-    this.logs.open(agent.id);
+    this.showLogDialog({ roomID: this.room?.id, agentID: agent.id, opener });
+  }
+  // The link path skips the panel-side pre-check on purpose: a person who may not read the output still gets the dialog, and sees the
+  // read's refusal in it (the same text the button's path shows through a 403 answer).
+  showLogDialog({ roomID, agentID, opener }) {
+    if (!roomID || !agentID) return;
+    this.logRoom = roomID;
+    this.logOpener = opener || null; this.logAgentID = agentID;
+    this.logs.open(agentID);
     if (!this.logDialog.open) this.logDialog.showModal();
     this.logDialog.tabIndex = -1; this.logDialog.focus({ preventScroll: true });
   }
   closeLogs() { if (this.logDialog?.open) this.logDialog.close(); else this.logs?.close(); }
   logsClosed() {
-    this.logs.close();
+    this.logs.close(); this.logRoom = null;
     const id = this.logAgentID, opener = this.logOpener; this.logOpener = null; this.logAgentID = '';
     const target = opener?.isConnected ? opener : id ? this.list.querySelector(`[data-agent-id="${CSS.escape(id)}"] .agent-logs`) : null;
     target?.focus();
@@ -212,6 +223,6 @@ export class AgentsPanel {
   destroy() {
     clearTimeout(this.refreshTimer); this.refreshAgain = false;
     this.stopPanel(); document.removeEventListener('keydown', this.onKey); this.unsubscribe?.(); clearInterval(this.switchPoll); this.store.destroy(); this.spawn.destroy(); this.switch.destroy(); this.listPage.destroy(); this.humansPage.destroy(); this.spawnPage.destroy(); this.switchPage.destroy();
-    this.logOpener = null; if (this.logDialog.open) this.logDialog.close(); this.logs.destroy(); this.logPage.destroy();
+    this.logOpener = null; if (this.logDialog.open) this.logDialog.close(); this.logs.destroy(); this.logPage.destroy(); this.stopOutputLinks?.();
   }
 }

@@ -48,6 +48,14 @@ function appendInline(parent, source, depth = 0, inLink = false) {
         const inside = match[2].trim(), titled = inside.match(/^(\S.*?)\s+(["'])(.*)\2$/);
         const address = titled ? titled[1] : inside, title = titled ? titled[3] : '';
         const appRef = /^aimebu:(?:memory:\w+:\w+:knw_\w+|inbox:inb_\w+)$/.test(address);
+        // A server-relative address that names an agent's output is a link too (the delegated agent-output-link.js listener opens it in the
+        // log dialog): recovery and stop notes carry it as [Worker output](/api/rooms/{room}/agents/{agent}/output), and leaving it as text
+        // would leave the person to paste the address. It is kept on the same window (no target=_blank): the dialog takes the click.
+        const outputRef = !inLink && /^\/api\/rooms\/[^/]+\/agents\/[^/]+\/output$/.test(address);
+        if (outputRef) {
+          const link = document.createElement('a'); link.href = address; link.rel = 'noopener noreferrer'; if (title) link.title = title;
+          appendInline(link, match[1], depth + 1, true); parent.append(link); i += match[0].length; continue;
+        }
         if (!inLink && /^(https?:\/\/|mailto:|aimebu:)/i.test(address)) {
           try {
             const url = new URL(address);
