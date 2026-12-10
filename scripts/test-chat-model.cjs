@@ -72,9 +72,9 @@ const ask = { kind: 'question', proposed_answers: ['alpha', 'beta'], free_text: 
 assert.deepEqual([{ kind: 'question' }, { kind: 'approval' }, { kind: 'note' }, { kind: 'question', boundary_pending: true }, { kind: 'question', can_decide: false }, null].map(api.answerEligible), [true, true, false, false, false, false]);
 assert.deepEqual([['@zed beta', '@zed'], ['beta', '@zed'], ['@zed gamma', '@zed'], ['@other beta', '@zed'], ['@zed beta @other', '@zed']].map(([body, who]) => api.answersThroughInbox(ask, who, body, true)), [true, true, true, false, false]);
 assert.equal(api.answersThroughInbox(ask, '@zed', '@zed beta'), false, 'a typed option without using its control is an ordinary reply');
-assert.deepEqual([['anything at all', '@zed'], ['@zed ok', '@zed'], ['@else ok', '@zed']].map(([body, who]) => api.answersThroughInbox({ kind: 'question', free_text: true }, who, body)), [true, true, false]);
+assert.deepEqual([['anything at all', '@zed'], ['@zed ok', '@zed'], ['@else ok', '@zed']].map(([body, who]) => api.answersThroughInbox({ kind: 'question', free_text: true }, who, body, true)), [true, true, false], 'a free-text ask is answered only from answer mode');
 assert.equal(api.answersThroughInbox({ ...ask, can_decide: false }, '@zed', '@zed beta'), false);
-assert.equal(api.answersThroughInbox({ kind: 'question', options: ['yes', 'no'], free_text: false }, '', 'yes'), true, 'a plain option of an approval');
+assert.equal(api.answersThroughInbox({ kind: 'question', options: ['yes', 'no'], free_text: false }, '', 'yes'), false, 'an ordinary reply that spells an option of an approval is still a clarification');
 assert.equal(api.answersThroughInbox({ kind: 'question', open_questions: [{ question: 'Route?' }], free_text: true }, '@zed', '2) check the host architecture'), false, 'an ordinary reply cannot close Open Questions');
 assert.equal(api.answersThroughInbox({ kind: 'question', open_questions: [{ question: 'Route?' }], free_text: true }, '@zed', '@zed Q1) custom route', true), true, 'an edited Open Questions control draft can answer');
 assert.equal(api.answersThroughInbox({ kind: 'question', proposed_answers: ['alpha'], free_text: true }, '@zed', '@zed unrelated reply'), false, 'a proposed answer needs an exact choice');
@@ -136,3 +136,15 @@ assert.equal(step('a', 'b', { index: 1, draft: '' }), null);
   assert.deepEqual(plain(api.treeLayout([]).order), []);
 }
 console.log('chat model: ok');
+
+// docs/design/answers.md rule 2: an ordinary reply to an open question is a clarification and never closes it; only a draft that answer mode started answers.
+{
+  const owner = { kind: 'question', options: ['Ship', 'Hold', 'Revise'], free_text: true, can_decide: true };
+  for (const item of [owner, { ...owner, free_text: false }, { kind: 'question', free_text: true }, { kind: 'question', options: ['yes', 'no'], free_text: false }]) {
+    assert.equal(api.answersThroughInbox(item, '@zed', '@zed my own words, a clarification'), false, 'a reply with words of its own leaves the question open');
+    assert.equal(api.answersThroughInbox(item, '@zed', '@zed yes'), false, 'even a reply that spells an option leaves the question open');
+    assert.equal(api.answersThroughInbox(item, '', 'yes'), false, 'a bare reply leaves it open');
+    assert.equal(api.answersThroughInbox(item, '@zed', '@zed my own answer', true), true, 'a draft started in answer mode answers');
+    assert.equal(api.answersThroughInbox(item, '@zed', '@other my own answer', true), false, 'a draft that mentions someone else is not for the question');
+  }
+}

@@ -2,6 +2,7 @@ import { html, render, useState, useRef, useLayoutEffect } from '../ui.js';
 import { IconButton } from './icon-button.js';
 import { renderMarkdown } from '../markdown.js';
 import { setTouchGestureBusy } from '../swipe-panels.js';
+import { relativeTime, absoluteTime } from '../time.js';
 
 const plainAnswer = body => String(body || '').replace(/^@[a-z0-9][a-z0-9_-]*(?:@[a-z0-9_.-]+)?\s+/i, '').trim();
 const answerLabel = (item, body) => item.open_questions?.length
@@ -9,27 +10,34 @@ const answerLabel = (item, body) => item.open_questions?.length
   : chosenOption(item.proposed_answers, body) || plainAnswer(body);
 const Check = () => html`<span class="icon-mask icon-mask-check" aria-hidden="true" title="Answered"></span>`;
 
-function AnsweredChoices({ item, answered, author, replyNo }) {
+// The "by <person> · <time>" of a receipt: the time is the answer message's, read by the page from the server (`at`), and is left out of one the page has not read.
+const ByLine = ({ person, at }) => html`<span class="answer-choice-by">by ${person}${at ? html` · <time dateTime=${at} data-time-tip=${absoluteTime(at)}>${relativeTime(at)}</time>` : ''}</span>`;
+
+// What an answered question looks like (docs/design/answers.md, rule 3): its options stay, switched off, never removed. An option that was chosen carries a check mark and who
+// chose it and when, with a link to the answer message. A custom (typed or edited) answer marks no option and says "Answered by <person>: “text”" under the options instead.
+function AnsweredChoices({ item, answered, author, replyNo, at }) {
   // The body of an answer the page has not read yet is empty: the receipt then says who answered from what it already has (or just "Answered").
   const text = answerLabel(item, answered), person = author || 'someone';
   const label = text || (author ? `Answered by ${author}` : 'Answered');
   // One reply answers every question of a set, so a set of questions is always answered in full.
   const total = item.open_questions?.length || 0;
   const count = total ? html`<span class="answer-choice-count">(${total}/${total})</span>` : null;
-  const options = item.proposed_answers || item.options || [], pick = options.length && !total ? chosenOption(options, answered) : '';
+  const options = total ? [] : item.proposed_answers || item.options || [], pick = options.length ? chosenOption(options, answered) : '';
   const receipt = text ? `Answered by ${person}${total ? ` (${total}/${total})` : ''}: ${text}` : `${label}${total ? ` (${total}/${total})` : ''}`;
   const link = replyNo && html`<a class="msg-ref answer-choice-reply answer-history-link" href=${`#${replyNo}`} data-no=${String(replyNo)} aria-label=${`Go to ${person}'s answer`} title="Go to answer"><span class="icon-mask icon-mask-external-link" aria-hidden="true"></span></a>`;
+  const custom = text && !pick && options.length > 0;
   return html`<div class="answer-choice-row" aria-label=${receipt}>
-    ${text && pick ? options.map(option => html`<button type="button" class=${`answer-choice-pill${option === pick ? ' chosen' : ''}`} key=${option} disabled aria-label=${option === pick ? `${option}, chosen by ${person}` : `${option}, not chosen`}>${option === pick && html`<${Check} />`}${option}</button>`)
+    ${options.length ? options.map(option => html`<button type="button" class=${`answer-choice-pill${option === pick ? ' chosen' : ''}`} key=${option} disabled aria-label=${option === pick ? `${option}, chosen by ${person}` : `${option}, not chosen`}>${option === pick && html`<${Check} />`}${option}</button>`)
       : html`<button type="button" class="answer-choice-pill chosen" disabled aria-label=${receipt}><${Check} />${label}</button>`}
-    ${count}${text && html`<span class="answer-choice-by">by ${person}</span>`}${link}
-  </div>`;
+    ${count}${text && !custom && html`<${ByLine} person=${person} at=${at} />`}${!text && options.length > 0 && html`<span class="answer-choice-by">${label}</span>`}${!custom && link}
+  </div>
+  ${custom ? html`<p class="answer-custom-line" data-custom-answer="true">Answered by ${person}: “${plainAnswer(answered).replace(/\s+/g, ' ')}”${at ? html` · <time dateTime=${at} data-time-tip=${absoluteTime(at)}>${relativeTime(at)}</time>` : ''} ${link}</p>` : null}`;
 }
 
 // The answers under a question: the proposed answers as buttons, Open Questions, and (in the inbox) a field for an answer of one's own; and what they look like once nothing is
 // open for them. `mention` ("@author") is put in front of a proposed answer, as v1 does, so the reply reads as an answer to that person; `compose(text)` puts the text in the
 // composer, with the reply link, instead of sending it (Shift-click, or a touch long press). Without it a Shift-click sends like any click. With `freeAnswer` (the inbox, which has
-// no composer) a compact "Answer…" button under the chips opens a small text field. `className` is added to the root (a message list row's slot), `disabled` switches every control
+// no composer) a compact "Own answer…" button under the chips opens a small text field. `className` is added to the root (a message list row's slot), `disabled` switches every control
 // off from outside, and the rest of the props (data attributes) go on the root.
 // `answered` (the answer's text, `''` for one the page has not read yet) draws the saved style's receipt. A question that can no longer be
 // answered (`disabled` without `answered`) keeps its controls switched off.
@@ -42,7 +50,7 @@ function AnsweredChoices({ item, answered, author, replyNo }) {
 // takes the touch the long press owns (web/js/swipe-panels.js, the long press hook).
 const LONG_PRESS_MS = 500, LONG_PRESS_SLOP_PX = 10;
 
-export function AnswerControls({ item, submit = null, mention = '', compose = null, freeAnswer = false, disabled = false, answered = null, answerAuthor = '', answerReplyNo = null, className = '', ...rest }) {
+export function AnswerControls({ item, submit = null, mention = '', compose = null, freeAnswer = false, disabled = false, answered = null, answerAuthor = '', answerReplyNo = null, answerAt = '', className = '', ...rest }) {
   const [pending, setPending] = useState(false), [error, setError] = useState(''), [free, setFree] = useState(false), [, refresh] = useState(0);
   const field = useRef(null), form = useRef(null), press = useRef({ fired: false, active: null });
   useLayoutEffect(() => () => { if (press.current.active) clearTimeout(press.current.active.timer); }, []);
@@ -53,7 +61,10 @@ export function AnswerControls({ item, submit = null, mention = '', compose = nu
     live.set(key, [...(live.get(key) || []), entry]);
     return () => { live.set(key, (live.get(key) || []).filter(other => other !== entry)); settleLive(key); };
   });
-  useLayoutEffect(() => { if (free) field.current?.focus(); }, [free]);
+  // The Inbox has no composer: its "Own answer…" opens this small field, and Shift-click on an option puts the option's text in it to edit before sending.
+  const ownField = freeAnswer && !compose && item.free_text, [seed, setSeed] = useState('');
+  const openOwn = value => { setSeed(value); setFree(true); };
+  useLayoutEffect(() => { if (free) { if (seed && field.current) field.current.value = seed; field.current?.focus(); } }, [free, seed]);
   const done = answered !== null, off = pending || disabled || done;
   const send = async value => {
     if (!value || pending || !submit) return;
@@ -88,34 +99,37 @@ export function AnswerControls({ item, submit = null, mention = '', compose = nu
   const count = !item.open_questions?.length ? '' : done ? `${item.open_questions.length}/${item.open_questions.length}` : off && !submit ? `0/${item.open_questions.length}` : `${answeredCount(loadAnswers(item))}/${item.open_questions.length}`;
   const chosen = done ? chosenOption(values, answered) : '';
   if (done) return html`<div class=${`answer-controls answer-controls-resolved${className}`} ...${rest}>
-    <${AnsweredChoices} item=${item} answered=${answered} author=${answerAuthor || item.answer_author_name} replyNo=${answerReplyNo || item.answer_message_no} />
+    <${AnsweredChoices} item=${item} answered=${answered} author=${answerAuthor || item.answer_author_name} replyNo=${answerReplyNo || item.answer_message_no} at=${answerAt || item.answer_at} />
   </div>`;
   return html`<div class=${`answer-controls${className}`} ...${rest}>
     ${item.open_questions?.length ? html`<button type="button" class="btn open-questions-open" disabled=${off} onClick=${() => openQuestions(item, !!compose)}><span>Open Questions</span>${' '}<span class="open-questions-count">${count}</span></button>` : null}
     ${values.map(value => {
       const text = mention ? `${mention} ${value}` : value;
-      return html`<button type="button" class=${`btn proposed-answer-btn${value === chosen ? ' chosen' : ''}`} key=${value} disabled=${off} aria-pressed=${done ? String(value === chosen) : undefined} title=${compose ? 'Send this answer (Shift-click or touch-and-hold to edit it in the composer first)' : 'Send this answer'}
-        onClick=${event => { if (press.current.fired) { press.current.fired = false; return; } if (event.shiftKey && compose) compose(text); else send(text); }}
+      return html`<button type="button" class=${`btn proposed-answer-btn${value === chosen ? ' chosen' : ''}`} key=${value} disabled=${off} aria-pressed=${done ? String(value === chosen) : undefined} title=${compose ? 'Send this answer (Shift-click or touch-and-hold to edit it in the composer first)' : ownField ? 'Send this answer (Shift-click to edit it first)' : 'Send this answer'}
+        onClick=${event => { if (press.current.fired) { press.current.fired = false; return; } if (event.shiftKey && compose) compose(text); else if (event.shiftKey && ownField) openOwn(value); else send(text); }}
         ...${pressProps(value)}>${value}</button>`;
     })}
-    ${freeAnswer && item.free_text ? html`<button type="button" class="btn proposed-answer-btn answer-free-open" aria-expanded=${String(free)} title="Write an answer of your own" disabled=${off} onClick=${() => setFree(!free)}>Answer…</button>
-      <form class="answer-other" ref=${form} hidden=${!free} onSubmit=${event => { event.preventDefault(); send(field.current.value.trim()); }}>
+    ${item.free_text && (compose || freeAnswer) ? html`<button type="button" class="btn proposed-answer-btn answer-free-open" aria-expanded=${compose ? undefined : String(free)} title="Write an answer of your own" disabled=${off}
+      onClick=${() => { if (compose) compose(mention ? `${mention} ` : ''); else setFree(!free); }}>Own answer…</button>` : null}
+    ${ownField ? html`<form class="answer-other" ref=${form} hidden=${!free} onSubmit=${event => { event.preventDefault(); send(field.current.value.trim()); }}>
         <textarea required rows="2" placeholder="Your answer" aria-label="Your answer" ref=${field} disabled=${off} onKeyDown=${event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); form.current.requestSubmit(); } }}></textarea>
         <button type="submit" class="btn btn-primary" disabled=${off}>Send answer</button></form>` : null}
+    ${item.state === 'superseded' ? html`<small class="answer-replaced">Replaced by a newer message</small>` : null}
     ${error ? html`<p class="answer-error" role="alert">${error}</p>` : null}
   </div>`;
 }
 
-// The proposed answer a reply chose: the longest one the reply starts with (after the "@agent" mention a click puts in front), ending at a word break; '' for a free-text reply.
+// The option a reply chose: the one whose text the reply is exactly (after the "@agent" mention a click puts in front, whitespace collapsed); '' for any other reply. An edited
+// option is a custom answer and marks no option (docs/design/answers.md, rule 3); the server tells the agent the same way (internal/store/inbox_answer_kind.go).
 export function chosenOption(values, body) {
   const plain = String(body || '').replace(/^@[a-z0-9][a-z0-9_-]*(?:@[a-z0-9_.-]+)?\s+/i, '').replace(/\s+/g, ' ').trim();
-  return (values || []).filter(value => plain.startsWith(value) && (plain.length === value.length || /[\s\p{P}]/u.test(plain[value.length]))).sort((a, b) => b.length - a.length)[0] || '';
+  return (values || []).find(value => plain === String(value).replace(/\s+/g, ' ').trim()) || '';
 }
 
 // A resolved question points to the person's reply. A closed one has a single quiet status; a superseded ask has no history line.
 export function AnswerHistory({ message, answered, className = '' }) {
   if (!answered && message.answer_state === 'superseded') return null;
-  if (!answered) return html`<div class=${`answer-history${className}`} data-answered="false"><span class="answer-history-status">No longer pending${message.answer_withdraw_reason ? `: ${message.answer_withdraw_reason}` : ''}</span></div>`;
+  if (!answered) return html`<div class=${`answer-history${className}`} data-answered="false"><span class="answer-history-status">${message.answer_state === 'withdrawn' ? 'Withdrawn' : 'No longer pending'}${message.answer_withdraw_reason ? `: ${message.answer_withdraw_reason}` : ''}</span></div>`;
   const chosen = message.answer_body || '';
   const plain = chosen.replace(/^@[a-z0-9][a-z0-9_-]*(?:@[a-z0-9_.-]+)?\s+/i, '').replace(/\s+/g, ' ').trim();
   const choice = chosenOption(message.proposed_answers, chosen);

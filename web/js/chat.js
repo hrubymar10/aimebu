@@ -418,12 +418,22 @@ export class Chat {
     const name = agent?.slug || (message.author_kind === 'user' ? message.author_name : '');
     return {
       mention: name ? `@${name}` : '',
-      compose: text => {
-        this.draft.value = text; this.resizeDraft(); this.setReply(message);
-        this.composedAnswerID = message.id;
-        this.draft.setSelectionRange?.(text.length, text.length);
-      },
+      // The one entry point into answer mode: Shift-click on an option, "Own answer…" (empty text) and a long press all call it.
+      compose: text => this.enterAnswerMode(message, text),
     };
+  }
+  // Answer mode: the composer holds a draft whose sending answers `message`'s open question (and closes it) instead of replying to it. The chip says "Answer:" while it lasts;
+  // cancelling the chip, or anything that sets another reply, leaves answer mode (setReply clears it).
+  enterAnswerMode(message, text) {
+    this.draft.value = text; this.resizeDraft(); this.setReply(message);
+    this.composedAnswerID = message.id;
+    this.frameView.chip.answer = true; this.frameView.chip.text = this.replyChipText(message); this.paintFrame();
+    this.draft.setSelectionRange?.(text.length, text.length);
+    this.draft.focus();
+  }
+  replyChipText(message) {
+    const line = `${this.authorName(message)}: ${messageSnippet(message)}`;
+    return this.composedAnswerID === message.id ? line : `Replying to ${line}`;
   }
   updateAnswerControls(items) { return this.store.updateAnswerControls(items); }
   // Inserts at the caret through execCommand so the edit stays undoable; the range assignment is the fallback.
@@ -615,7 +625,7 @@ export class Chat {
     this.legacyAgents = new Map(agents.filter(agent => agent.resumed_from_legacy_id).map(agent => [agent.resumed_from_legacy_id, agent]));
     this.refreshMentions();
     this.listUpdate(); this.threadUpdate();
-    if (this.reply) { this.frameView.chip.text = `Replying to ${this.authorName(this.reply)}: ${messageSnippet(this.reply)}`; this.paintFrame(); }
+    if (this.reply) { this.frameView.chip.text = this.replyChipText(this.reply); this.paintFrame(); }
   }
   // The live agent behind a message's author: the agent itself, or the v2 agent that continues the v1 author of an imported message.
   authorAgent(message) {
@@ -781,7 +791,7 @@ export class Chat {
     // A question with choices keeps them for good: switched off once it is answered (by anyone, as the server records it) or cannot be answered any more.
     if (area === 'history') {
       const resolved = answered;
-      return { kind: 'kept', answered: resolved, line: resolved || message.answer_state !== 'superseded', key: `k:${resolved}:${message.answer_state || ''}:${message.answer_body || ''}:${message.answer_message_no || ''}:${message.answer_author_name || ''}` };
+      return { kind: 'kept', answered: resolved, line: resolved || message.answer_state !== 'superseded', key: `k:${resolved}:${message.answer_state || ''}:${message.answer_body || ''}:${message.answer_message_no || ''}:${message.answer_author_name || ''}:${message.answer_at || ''}` };
     }
     if (area === 'done') return { kind: 'done', answered, key: 'd:answered', label: 'Answered' };
     return { kind: 'none', answered, key: '' };
@@ -812,7 +822,7 @@ export class Chat {
     const pin = this.frameView.threadPin, text = out ? `${this.authorName(root)} · #${root.no}: ${messageSnippet(root)}` : '', top = out ? this.threadList.offsetTop : null;
     if (pin.hidden !== !out || pin.text !== text || pin.top !== top) { Object.assign(pin, { hidden: !out, text, top }); this.paintFrame(); }
   }
-  setReply(message) { this.composedAnswerID = null; this.reply = message; this.frameView.chip.reply = message; this.frameView.chip.text = message ? `Replying to ${this.authorName(message)}: ${messageSnippet(message)}` : ''; this.paintFrame(); if (message) this.draft.focus(); }
+  setReply(message) { this.composedAnswerID = null; this.reply = message; this.frameView.chip.reply = message; this.frameView.chip.answer = false; this.frameView.chip.text = message ? this.replyChipText(message) : ''; this.paintFrame(); if (message) this.draft.focus(); }
   // Whether a reply to `parent` with this text is the answer to `item` (see send): a question or approval this person decides, answered with text
   // that mentions at most the requester. A structured ask accepts a draft explicitly started from its controls.
   answersThroughInbox(item, parent, body) { return answersThrough(item, this.answerOptions(parent).mention, body, this.composedAnswerID === parent.id); }

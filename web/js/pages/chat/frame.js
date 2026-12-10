@@ -11,10 +11,11 @@ import { html, render } from '../../ui.js';
 const RAW_ICONS = html`<svg class="icon-rendered" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="2"/></svg><svg class="icon-raw" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M16 18l6-6-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 6l-6 6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const JUMP_ICON = html`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 9h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M4 15h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 3L8 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M16 3l-2 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
 
-export function ReplyChip({ reply, text, onJump, onCancel }) {
-  return html`<div id="reply-chip" class="reply-pending" hidden=${!reply}>
-    <button type="button" id="reply-chip-jump" class="reply-pending-link" title="Go to the message you are replying to" onClick=${onJump}>${text}</button>
-    <button type="button" id="cancel-reply" class="reply-pending-clear" aria-label="Cancel reply" title="Cancel reply" onClick=${onCancel}><span class="icon-mask icon-mask-close" aria-hidden="true"></span></button>
+// In answer mode the chip says "Answer:" first: sending the draft closes the question it answers (docs/design/answers.md, rule 2); any other reply is a clarification and does not.
+export function ReplyChip({ reply, text, answer = false, onJump, onCancel }) {
+  return html`<div id="reply-chip" class="reply-pending" data-answer-mode=${answer ? 'true' : undefined} hidden=${!reply}>
+    ${answer && html`<strong class="reply-pending-label">Answer:</strong>`}<button type="button" id="reply-chip-jump" class="reply-pending-link" title=${answer ? 'Go to the question you are answering' : 'Go to the message you are replying to'} onClick=${onJump}>${text}</button>
+    <button type="button" id="cancel-reply" class="reply-pending-clear" aria-label=${answer ? 'Cancel answer' : 'Cancel reply'} title=${answer ? 'Cancel answer' : 'Cancel reply'} onClick=${onCancel}><span class="icon-mask icon-mask-close" aria-hidden="true"></span></button>
   </div>`;
 }
 

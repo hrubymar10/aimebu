@@ -47,6 +47,7 @@ async function main() {
         <section><h3>Open Questions · open</h3><${AnswerControls} item=${questions} submit=${() => true} /></section>
         <section><h3>Open Questions · answered, body not loaded</h3><${AnswerControls} item=${questions} answered="" answerAuthor="owner" /></section>
         <section><h3>Proposed answer · answered, body not loaded</h3><${AnswerControls} item=${proposed} answered="" answerAuthor="owner" /></section>
+        <section><h3>Proposed answer · custom answer</h3><${AnswerControls} item=${proposed} answered="@agent Ship now, but next week" answerAuthor="owner" answerReplyNo=${44} /></section>
       </div>`, host);
       window.drawAnswers();
     });
@@ -54,7 +55,7 @@ async function main() {
     if (shots) fs.mkdirSync(shots, { recursive: true });
     for (const theme of ['dark', 'light', 'high-contrast-dark', 'high-contrast-light']) {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-      await page.waitForFunction(() => document.querySelectorAll('#answer-style-fixture .answer-choice-row').length === 4);
+      await page.waitForFunction(() => document.querySelectorAll('#answer-style-fixture .answer-choice-row').length === 5);
       await page.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running'));
       const states = await page.$$eval('#answer-style-fixture section', sections => sections.map(section => ({
         text: [...section.querySelectorAll('.answer-choice-pill.chosen, .answer-choice-count, .answer-choice-by')].map(node => node.textContent.trim()).join(' '),
@@ -62,13 +63,18 @@ async function main() {
         check: !!section.querySelector('.icon-mask-check'),
         pills: [...section.querySelectorAll('.answer-choice-pill')].map(pill => [pill.textContent.trim(), pill.disabled, pill.classList.contains('chosen')]),
         buttons: [...section.querySelectorAll('.answer-controls button')].map(button => button.disabled),
+        custom: section.querySelector('.answer-custom-line')?.textContent.replace(/\s+/g, ' ').trim() || '',
       })));
-      assert.deepEqual(states.map(state => state.resolved), [true, true, false, false, true, true]);
+      assert.deepEqual(states.map(state => state.resolved), [true, true, false, false, true, true, true]);
       // A set of questions shows its count; an answer that is not loaded yet names who answered, never "Answer recorded".
       assert.equal(states[0].text, 'Ship now by owner');
       assert.equal(states[1].text, 'Q1) a) North · Q2) b) Later (2/2) by owner', 'only a set of questions carries a count');
       assert.equal(states[4].text, 'Answered by owner (2/2)');
       assert.equal(states[5].text, 'Answered by owner');
+      // A custom (here edited) answer marks no option; its own line says who answered and what, under the options that stay, disabled.
+      assert.equal(states[6].text, '', 'a custom answer marks no option');
+      assert.deepEqual(states[6].pills, [['Ship now', true, false], ['Wait for review', true, false]]);
+      assert.equal(states[6].custom, 'Answered by owner: “Ship now, but next week”');
       assert.deepEqual(states[0].pills, [['Ship now', true, true], ['Wait for review', true, false]], 'the offered options stay, disabled, the chosen one marked');
       assert.equal(states[1].pills.length, 1, 'a set of questions is one chosen row');
       assert.ok(states[0].check && states[1].check);
@@ -81,7 +87,7 @@ async function main() {
       assert.equal(shape.open.radius, '5px');
       for (const answered of shape.answered) assert.deepEqual(answered, shape.open, `${theme}: an answered option has the shape of an unanswered one`);
       const colors = await page.$$eval('.answer-choice-pill.chosen', nodes => nodes.map(node => [getComputedStyle(node).opacity, getComputedStyle(node).color, getComputedStyle(node).backgroundColor]));
-      assert.deepEqual(colors.map(color => color[0]), ['1', '1', '1', '1']);
+      assert.deepEqual(colors.map(color => color[0]), ['1', '1', '1']);
       assert.ok(colors.every(color => color.join() === colors[0].join()), 'every chosen option retains the same contrast');
       assert.notEqual(colors[0][1], colors[0][2], 'the chosen option is readable: text differs from its background');
       if (shots) await (await page.$('#answer-style-fixture')).screenshot({ path: path.join(shots, `${theme}.png`) });

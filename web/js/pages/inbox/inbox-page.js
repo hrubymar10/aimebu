@@ -8,7 +8,7 @@ import { WindowRow } from '../usages/usages-view.js';
 import { staleAge } from '../../usage-alerts.js';
 import { confirmDialog } from '../../dialogs.js';
 import { lazyComponent } from '../../lazy.js';
-import { KIND_LABELS, POOL_CHOICES, abandonConfirm, boundaryText, bulkLabel, cardKey, decisionOptions, evidenceText, groupItems, humanize, poolGroups, questionParts, readablePreview, recoveryView, resolvedItems, retryWarning } from './model.js';
+import { KIND_LABELS, POOL_CHOICES, abandonConfirm, boundaryText, bulkLabel, cardKey, decisionOptions, evidenceText, groupItems, poolGroups, questionParts, readablePreview, recoveryView, resolvedItems, retryWarning } from './model.js';
 
 const MemoryApprovalControls = lazyComponent(() => import('./memory-approval-controls.js').then(module => module.MemoryApprovalControls), 'memory-approval-controls');
 
@@ -28,11 +28,6 @@ function Raw({ item, pending }) {
   const [open, setOpen] = useState(false);
   return html`<div class="inbox-raw-holder"><button type="button" class="btn-icon quiet-glyph chat-msg-debug-toggle inbox-raw-toggle" title="Open debug inspector" aria-label="Show the raw record of this item" aria-expanded=${String(open)} disabled=${pending} onClick=${() => setOpen(!open)}><span class="icon-mask icon-mask-bug" aria-hidden="true"></span></button>
     <pre class="inbox-raw" hidden=${!open}>${JSON.stringify(item, null, 2)}</pre></div>`;
-}
-
-function Freeform({ item, store, pending }) {
-  return html`<form class="inbox-answer" onSubmit=${event => { event.preventDefault(); store.answer(item, event.currentTarget.elements.answer.value.trim()); }}>
-    <textarea name="answer" rows="2" placeholder="Your answer" required aria-label="Your answer" disabled=${pending}></textarea><button class="btn btn-primary" disabled=${pending}>Send answer</button></form>`;
 }
 
 // The alerted window's chart: the Usages panel's own block, from the usage snapshot the page already reads. No snapshot, or none for this
@@ -97,8 +92,9 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   if (kind === 'delivery_failed' && item.recovery_phase === 'answer_held' && item.can_decide) return wrap(html`${jump}${evidence}<div class="inbox-decisions">${decisionOptions(item).map(([label, choice]) => button(label, () => decide(choice), choice.startsWith('abandon') ? 'btn btn-danger' : 'btn', { 'data-choice': choice }))}</div>`);
   if (kind === 'delivery_failed') return wrap(html`${jump}${evidence}${item.can_decide && html`<${IconButton} name="close" label="Dismiss" disabled=${pending} onClick=${() => store.dismiss(item)} />`}`);
   if (item.can_decide === false) return wrap(html`${jump}Read only`);
-  if (item.proposed_answers?.length || item.open_questions?.length) return wrap(html`<div class="inbox-actions">${jump}<${AnswerIsland} item=${item} store=${store} pending=${pending} />${button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
-  return wrap(html`<div class="inbox-actions">${jump}<div class="inbox-answer-column"><div class="inbox-choices">${(item.options || []).map(option => button(humanize(option), () => store.answer(item, option)))}</div>${item.free_text && html`<${Freeform} item=${item} store=${store} pending=${pending} />`}</div>${(kind === 'question' || kind === 'approval') && button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
+  // Every ask draws the chat's own answer controls (docs/design/answers.md, rule 2): its options, and "Own answer…" when free text is allowed.
+  if (item.proposed_answers?.length || item.open_questions?.length || item.options?.length || item.free_text) return wrap(html`<div class="inbox-actions">${jump}<${AnswerIsland} item=${item} store=${store} pending=${pending} />${button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
+  return wrap(html`<div class="inbox-actions">${jump}${(kind === 'question' || kind === 'approval') && button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
 }
 
 export function InboxPage({ store, onJump }) {

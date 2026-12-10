@@ -1071,7 +1071,8 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => ['rm_a_m119', 'rm_a_m120'].map(id => {
       const row = document.querySelector(`#messages [data-message-id=${id}]`);
       return [!!row.querySelector('.answer-controls'), [...row.querySelectorAll('.answer-controls button')].map(button => button.disabled), row.textContent.includes('No longer pending')];
-    })), [[true, [false, false], false], [true, [false, false], false]], 'a superseded ask keeps its active answer controls and no "No longer pending"');
+    })), [[true, [false, false, false], false], [true, [false, false], false]], 'a superseded ask keeps its active answer controls (Own answer… too, where free text is allowed) and no "No longer pending"');
+    assert.deepEqual(await page.evaluate(() => ['rm_a_m119', 'rm_a_m120'].map(id => document.querySelector(`#messages [data-message-id=${id}] .answer-replaced`)?.textContent)), ['Replaced by a newer message', 'Replaced by a newer message'], 'rule 6: the replaced question says so');
     await page.$eval('#messages [data-message-id=rm_a_m120] .answer-controls .proposed-answer-btn', button => button.click());
     await page.waitForFunction(() => window.__answered.length === 1);
     assert.deepEqual(await page.evaluate(() => window.__answered), [['inb_sup_proposed', '@zed alpha']], 'answering a superseded ask goes through the Inbox like an open one');
@@ -1223,7 +1224,7 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => {
       const row = document.querySelector('#messages [data-message-id=rm_a_m120]');
       return { buttons: [...row.querySelectorAll('.answer-controls .proposed-answer-btn')].map(button => [button.textContent, button.disabled]), status: row.querySelector('.answer-history-status')?.textContent || '' };
-    }), { buttons: [['alpha', true], ['beta', true]], status: 'No longer pending' }, 'a closed question keeps its choices, off');
+    }), { buttons: [['alpha', true], ['beta', true]], status: 'Withdrawn' }, 'a withdrawn question keeps its choices, off, and says it was withdrawn');
     await page.close();
   }
 
@@ -1262,7 +1263,7 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => {
       const row = document.querySelector('#messages [data-message-id=rm_a_m120]');
       return [row.querySelectorAll('.answer-controls button').length, row.querySelector('.answer-history-status')?.textContent];
-    }), [2, 'No longer pending: answered by a peer in #42']);
+    }), [2, 'Withdrawn: answered by a peer in #42']);
     await page.close();
   }
 
@@ -1277,7 +1278,7 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => ['rm_a_m119', 'rm_a_m120'].map(id => {
       const row = document.querySelector(`#messages [data-message-id=${id}]`);
       return [!!row.querySelector('.answer-history'), row.querySelector('.answer-history-status')?.textContent || '', row.querySelectorAll('.answer-history button').length];
-    })), [[false, '', 0], [true, 'No longer pending', 0]], 'a superseded ask has no history; a withdrawn one shows one status and no chips');
+    })), [[false, '', 0], [true, 'Withdrawn', 0]], 'a superseded ask with no controls has no history; a withdrawn one shows one status and no chips');
     await page.close();
   }
 
@@ -1339,20 +1340,21 @@ async function main() {
       await settle(page);
       return page.$eval('#messages [data-message-id=rm_a_m120] .answer-controls', box => ({
         text: [...box.querySelectorAll('.answer-choice-pill.chosen, .answer-choice-count, .answer-choice-by')].map(node => node.textContent.trim()).join(' '), href: box.querySelector('a')?.getAttribute('href'),
-        buttons: box.querySelectorAll('button').length, icon: !!box.querySelector('.icon-mask-check'),
+        buttons: box.querySelectorAll('button').length, icon: !!box.querySelector('.icon-mask-check'), custom: box.querySelector('.answer-custom-line')?.textContent.replace(/\s+/g, ' ').trim() || '',
       }));
     };
     assert.deepEqual(await history('@zed beta', ['alpha', 'beta']),
-      { text: 'beta by owner', href: `#${await page.evaluate(() => window.__chat.store.messages.get('rm_a_m120').answer_message_no)}`, buttons: 2, icon: true }, 'a resolved answer keeps the offered options, the chosen one with an SVG check');
+      { text: 'beta by owner', href: `#${await page.evaluate(() => window.__chat.store.messages.get('rm_a_m120').answer_message_no)}`, buttons: 2, icon: true, custom: '' }, 'a resolved answer keeps the offered options, the chosen one with an SVG check');
     const choices = ['B after alpha.3', 'B after alpha.3 (trial)', 'Stay on D'];
     assert.deepEqual(await history('@zed B after alpha.3 (trial) - remind me pls', choices),
-      { text: 'B after alpha.3 (trial) by owner', href: `#${await page.evaluate(() => window.__chat.store.messages.get('rm_a_m120').answer_message_no)}`, buttons: 3, icon: true }, 'an edited answer uses the longest matching option without repeating the note');
+      { text: '', href: `#${await page.evaluate(() => window.__chat.store.messages.get('rm_a_m120').answer_message_no)}`, buttons: 3, icon: false, custom: 'Answered by owner: “B after alpha.3 (trial) - remind me pls”' }, 'rule 3: an edited option is a custom answer: it marks no option and is quoted under them');
     assert.deepEqual(await history('@zed B after alpha.3 (trialist)', choices),
-      { text: 'B after alpha.3 by owner', href: `#${await page.evaluate(() => window.__chat.store.messages.get('rm_a_m120').answer_message_no)}`, buttons: 3, icon: true }, 'a proposed answer must end at a word or punctuation boundary');
+      { text: '', href: `#${await page.evaluate(() => window.__chat.store.messages.get('rm_a_m120').answer_message_no)}`, buttons: 3, icon: false, custom: 'Answered by owner: “B after alpha.3 (trialist)”' }, 'an answer that only starts like an option is a custom answer');
+    assert.equal((await history('@zed B after alpha.3', choices)).text, 'B after alpha.3 by owner', 'the exact text of an option, mention aside, is that option');
     assert.deepEqual(await history('@zed something else entirely', choices),
-      { text: 'something else entirely by owner', href: `#${await page.evaluate(() => window.__chat.store.messages.get('rm_a_m120').answer_message_no)}`, buttons: 1, icon: true }, 'free text omits the leading mention');
+      { text: '', href: `#${await page.evaluate(() => window.__chat.store.messages.get('rm_a_m120').answer_message_no)}`, buttons: 3, icon: false, custom: 'Answered by owner: “something else entirely”' }, 'free text omits the leading mention, marks no option, and the options stay');
     const longAnswer = `@zed ${'a'.repeat(65)}`;
-    assert.equal((await history(longAnswer, choices)).text, `${'a'.repeat(65)} by owner`, 'a long free-text answer remains available in the receipt');
+    assert.equal((await history(longAnswer, choices)).custom, `Answered by owner: “${'a'.repeat(65)}”`, 'a long free-text answer remains available in the receipt');
     assert.equal((await history('@zed Q1) a) A\nQ2) a) Now', [], [{ question: 'Route?' }, { question: 'When?' }])).text,
       'Q1) a) A · Q2) a) Now (2/2) by owner', 'Open Questions show the submitted answers');
     // A single-question ask shows no count; an answer whose body the page has not read yet says who answered (never "Answer recorded").
@@ -1374,6 +1376,66 @@ async function main() {
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1700)));
     assert.ok(await page.evaluate(() => !!document.querySelector('#messages .message-flash')), 'the highlight is still on 1.7 s in: it holds, it does not fade at once');
     await page.waitForFunction(() => !document.querySelector('#messages .message-flash'), { timeout: 8000 });
+    await page.close();
+  }
+
+  // docs/design/answers.md, rule 2, in the chat: the owner's sequence. A reply with words of his own to an ask with options is a clarification (a normal message; the options stay on
+  // and unmarked); then Shift+click puts an option in the composer in answer mode ("Answer:" on the chip) and sending it answers; "Own answer…" opens an empty answer-mode draft.
+  {
+    const page = await mount();
+    await page.evaluate(() => {
+      window.__data.rooms.rm_a.messages[119] = { ...window.__data.rooms.rm_a.messages[119], author_kind: 'agent', author_id: 'agt_zed', author_name: 'zed', body: 'Which way?', ask: { kind: 'question', text: 'Which way?', options: ['Ship', 'Hold', 'Revise'], free_text: true } };
+      window.__answered = [];
+    });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => {
+      window.__chat.agents = new Map([['agt_zed', { slug: 'zed' }]]);
+      window.__chat.setInbox({ answer: async (item, text) => { window.__answered.push([item.id, text]); return true; } });
+      window.__chat.updateAnswerControls([{ id: 'inb_own', rev: 0, kind: 'question', message_id: 'rm_a_m120', options: ['Ship', 'Hold', 'Revise'], free_text: true, can_decide: true }]);
+    });
+    const row = '#messages [data-message-id=rm_a_m120]';
+    await page.waitForSelector(`${row} .proposed-answer-btn`);
+    const options = () => page.$$eval(`${row} .answer-controls .proposed-answer-btn`, buttons => buttons.map(button => [button.textContent.trim(), button.disabled, button.classList.contains('chosen')]));
+    const open = [['Ship', false, false], ['Hold', false, false], ['Revise', false, false], ['Own answer…', false, false]];
+    assert.deepEqual(await options(), open, 'the options, and Own answer… because free text is allowed');
+    // the owner's reply first: an ordinary reply, even to a question that allows free text
+    await page.evaluate(() => window.__chat.setReply(window.__chat.messages.get('rm_a_m120')));
+    assert.equal(await page.$eval('#reply-chip', chip => [chip.dataset.answerMode ?? null, chip.querySelector('.reply-pending-label')?.textContent ?? null].join('|')), '|', 'a plain reply chip is not answer mode');
+    await typeDraft(page, '@zed what does Hold cost, and who pays?'); await submit(page); await page.evaluate(() => window.__sending); await settle(page);
+    assert.deepEqual([(await posts(page)).at(-1), await page.evaluate(() => window.__answered)], [{ body: '@zed what does Hold cost, and who pays?', attachments: [], reply_to: 'rm_a_m120' }, []], 'the reply is a normal message and answers nothing');
+    assert.deepEqual(await options(), open, 'after the reply the three options are still there, on and unmarked');
+    // then Shift+click on an option: answer mode, labelled
+    await page.$eval(`${row} .proposed-answer-btn:nth-of-type(2)`, button => button.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true, cancelable: true })));
+    assert.deepEqual(await page.$eval('#reply-chip', chip => [chip.hidden, chip.dataset.answerMode, chip.querySelector('.reply-pending-label')?.textContent]), [false, 'true', 'Answer:'], 'Shift+click starts answer mode, with the "Answer:" label');
+    assert.equal(await draftText(page), '@zed Hold');
+    const before = (await posts(page)).length;
+    await submit(page); await page.evaluate(() => window.__sending); await settle(page);
+    assert.deepEqual([await page.evaluate(() => window.__answered), (await posts(page)).length - before], [[['inb_own', '@zed Hold']], 0], 'sending the answer-mode draft answers through the Inbox and posts no message');
+    // "Own answer…": an empty draft in answer mode
+    await page.$eval(`${row} .answer-free-open`, button => button.click());
+    assert.deepEqual([await draftText(page), await page.$eval('#reply-chip', chip => chip.dataset.answerMode)], ['@zed ', 'true'], 'Own answer… opens a draft in answer mode');
+    await page.$eval('#cancel-reply', button => button.click());
+    assert.equal(await page.$eval('#reply-chip', chip => chip.hidden || chip.dataset.answerMode === undefined), true, 'cancelling the chip leaves answer mode');
+    await page.$eval(`${row} .answer-free-open`, button => button.click());
+    await typeDraft(page, '@zed none of these: ship C'); await submit(page); await page.evaluate(() => window.__sending); await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.__answered.at(-1)), ['inb_own', '@zed none of these: ship C'], 'a custom answer goes through the Inbox too');
+    // answered with that custom text: the options stay, disabled, none marked, and the custom line is under them
+    await page.evaluate(() => {
+      // the server resolves it: the message carries the answer (the page reads it again when the card leaves the list)
+      const answer = { answer_state: 'resolved', answer_body: '@zed none of these: ship C', answer_author_name: 'owner', answer_message_no: 4242, answer_at: new Date().toISOString() };
+      Object.assign(window.__data.rooms.rm_a.messages.find(message => message.id === 'rm_a_m120'), answer);
+      window.__chat.updateAnswerControls([]);
+    });
+    await page.waitForSelector(`${row} .answer-custom-line`, { timeout: 3000 }).catch(async error => { throw new Error(`${error.message}\n${await page.$eval(row, r => r.innerHTML.slice(-1500))}`); });
+    assert.deepEqual(await page.$eval(`${row} .answer-controls`, box => ({ pills: [...box.querySelectorAll('.answer-choice-pill')].map(pill => [pill.textContent.trim(), pill.disabled, pill.classList.contains('chosen')]), line: box.querySelector('.answer-custom-line').textContent.replace(/\s+/g, ' ').trim().replace(/ · .*$/, ''), href: box.querySelector('.answer-custom-line a')?.getAttribute('href') })),
+      { pills: [['Ship', true, false], ['Hold', true, false], ['Revise', true, false]], line: 'Answered by owner: “none of these: ship C”', href: '#4242' }, 'rule 3: a custom answer marks no option; the options stay disabled; the answer is linked');
+    await page.evaluate(() => {
+      window.__data.rooms.rm_a.messages.find(message => message.id === 'rm_a_m120').answer_body = '@zed Hold';
+      window.__chat.store.messages.get('rm_a_m120').answer_body = '@zed Hold'; window.__chat.updateAnswerControls([]);
+    });
+    await settle(page);
+    assert.deepEqual(await page.$eval(`${row} .answer-controls`, box => ({ chosen: [...box.querySelectorAll('.answer-choice-pill.chosen')].map(pill => pill.textContent.trim()), by: box.querySelector('.answer-choice-by')?.textContent.replace(/\s+/g, ' ').trim().replace(/ · .*$/, ''), custom: !!box.querySelector('.answer-custom-line'), time: !!box.querySelector('.answer-choice-by time') })),
+      { chosen: ['Hold'], by: 'by owner', custom: false, time: true }, 'rule 3: a chosen option has the check, "by <person> · <time>" and no custom line');
     await page.close();
   }
 
@@ -2576,9 +2638,9 @@ async function main() {
       assert.equal(await delta(() => window.__chat.updateAnswerControls([{ id: 'inb', message_id: 'rm_a_t1', kind: 'question', rev: 0, proposed_answers: ['Go'], free_text: true, can_decide: true }])), 1, 'an answer for one reply draws that row');
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#thread-messages .answer-controls')].map(node => node.closest('article').dataset.messageId)), ['rm_a_t1']);
       const goButtons = () => page.evaluate(() => [...document.querySelectorAll('#thread-messages [data-message-id=rm_a_t1] .answer-controls .proposed-answer-btn')].map(button => button.textContent).join());
-      assert.equal(await goButtons(), 'Go', 'the buttons of the question');
+      assert.equal(await goButtons(), 'Go,Own answer…', 'the buttons of the question (and Own answer…, as free text is allowed)');
       assert.equal(await delta(() => window.__chat.updateAnswerControls([{ id: 'inb', message_id: 'rm_a_t1', kind: 'question', rev: 1, proposed_answers: ['Go', 'Other'], free_text: true, can_decide: true }])), 1, 'a new revision draws it again');
-      assert.equal(await goButtons(), 'Go,Other', 'with the new revision\'s buttons');
+      assert.equal(await goButtons(), 'Go,Other,Own answer…', 'with the new revision\'s buttons');
       assert.equal(await delta(() => window.__chat.updateAnswerControls([])), 1, 'a closed question draws its row');
       assert.equal(await page.evaluate(() => !!document.querySelector('#thread-messages [data-message-id=rm_a_t1] .answer-done')), true, 'and leaves "Answered"');
       await page.evaluate(() => window.__chat.setAgents([{ id: 'agt_x', room_id: 'rm_a', slug: 'tess', name: 'tess', tool: 'claude', model: 'm', role_emoji: '🛠', role: 'dev', project_id: 'prj_a' }])); await settle(page);

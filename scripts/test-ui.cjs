@@ -944,7 +944,23 @@ async function main() {
       const without = answerControls({ proposed_answers: ['Proceed'], free_text: true }, async () => {}); const room = !!without.querySelector('.answer-free-open, form');
       host.remove();
       return { closed, opened, sent, room };
-    }), { closed: ['Answer…', true, 'false'], opened: [false, 'true', true], sent: ['Proceed, but carefully'], room: false }, 'the inbox can give a free-text answer; the room view has no such box');
+    }), { closed: ['Own answer…', true, 'false'], opened: [false, 'true', true], sent: ['Proceed, but carefully'], room: false }, 'the inbox can give a free-text answer; the room view has no such box');
+    // The owner's exact sequence (docs/design/answers.md, rule 2): he replied to an ask with words of his own, then picked an option. The reply (the `replyFirst` run below) leaves the
+    // options on and unmarked, and the pick answers with the option's exact text.
+    assert.deepEqual(await first.evaluate(async () => {
+      const { options } = await import('preact'); options.debounceRendering = run => run();
+      const { html, render } = await import('/js/ui.js'), { AnswerControls } = await import('/js/components/answer-controls.js');
+      const sent = [], composed = [], host = document.createElement('div'); document.body.append(host);
+      const item = { id: 'inb', kind: 'question', options: ['Proceed', 'Hold', 'Revise'], free_text: true, can_decide: true };
+      render(html`<${AnswerControls} item=${item} submit=${async value => { sent.push(value); }} mention="@tess" compose=${text => composed.push(text)} />`, host);
+      const buttons = () => [...host.querySelectorAll('.answer-controls button')];
+      const before = buttons().map(button => [button.textContent.trim(), button.disabled, button.classList.contains('chosen')]);
+      buttons()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+      host.querySelector('.answer-free-open').click();
+      buttons()[1].click(); await new Promise(resolve => setTimeout(resolve, 0));
+      host.remove();
+      return { before, sent, composed };
+    }), { before: [['Proceed', false, false], ['Hold', false, false], ['Revise', false, false], ['Own answer…', false, false]], sent: ['@tess Hold'], composed: ['@tess Hold', '@tess '] }, 'after a reply the options are still on and unmarked; a click answers with the exact text; Shift-click and Own answer… enter answer mode');
     // A plain free-text request accepts a reply; structured controls accept only a draft started through those controls.
     await first.evaluate(async () => { (await import('preact')).options.debounceRendering = undefined; }); // the answer-control checks above draw at once; the chat fixture draws as the app does
     await installFixtureChat(first);
@@ -968,6 +984,9 @@ async function main() {
         const out = {
           answeredByTyping: await run('@tess go on, carefully', free),
           answeredPlain: await run('go on, carefully', free),
+          answeredInAnswerMode: await run('@tess go on, carefully', free, { fromControl: true }),
+          replyFirst: await run('@tess what does Hold cost?', { ...free, options: ['Proceed', 'Hold', 'Revise'] }),
+          optionTextTyped: await run('@tess Hold', { ...free, options: ['Proceed', 'Hold', 'Revise'] }),
           othersMentioned: await run('@tess @reviewer please look', free),
           optionsOnly: await run('@tess whatever', { ...free, free_text: false, proposed_answers: ['Proceed', 'Hold'] }),
           optionExact: await run('@tess Proceed', { ...free, free_text: false, proposed_answers: ['Proceed', 'Hold'] }),
@@ -981,20 +1000,23 @@ async function main() {
           cannotDecide: await run('@tess ok', { ...free, can_decide: false }),
           boundary: await run('@tess ok', { ...free, boundary_pending: true }),
           noItem: await run('@tess ok', null),
-          refused: await run('@tess ok', free, { answer: async () => false }),
-          pending: await run('@tess ok', free, { answer: async () => undefined }),
+          refused: await run('@tess ok', free, { answer: async () => false, fromControl: true }),
+          pending: await run('@tess ok', free, { answer: async () => undefined, fromControl: true }),
         };
         // A second send while an answer is in flight does nothing.
         let release; const gate = new Promise(resolve => { release = resolve; });
         const calls = [], list = document.createElement('div'); document.body.append(list); const chat = window.__fixtureChat(list);
-        Object.assign(chat, base, { reply: { id: 'm1', author_kind: 'agent', author_id: 'a1' }, pendingUploads: 0, pendingAttachments: [], notice: { clear() {}, show() {} }, agents: new Map([['a1', { slug: 'tess' }]]), draft: { value: '@tess ok', setSelectionRange() {} }, answerItems: new Map([['m1', free]]), setReply() {}, inbox: { answer: async () => { calls.push(1); await gate; return true; } } });
+        Object.assign(chat, base, { reply: { id: 'm1', author_kind: 'agent', author_id: 'a1' }, pendingUploads: 0, pendingAttachments: [], notice: { clear() {}, show() {} }, agents: new Map([['a1', { slug: 'tess' }]]), draft: { value: '@tess ok', setSelectionRange() {} }, composedAnswerID: 'm1', answerItems: new Map([['m1', free]]), setReply() {}, inbox: { answer: async () => { calls.push(1); await gate; return true; } } });
         const one = chat.send(), two = chat.send(); release(); await Promise.all([one, two]);
         out.doubleSubmit = calls.length;
         return out;
       } finally { window.fetch = original; }
     }), {
-      answeredByTyping: { answered: 1, posted: 0, draft: '', shown: [] },
-      answeredPlain: { answered: 1, posted: 0, draft: '', shown: [] },
+      answeredByTyping: { answered: 0, posted: 1, draft: '', shown: [] },
+      answeredPlain: { answered: 0, posted: 1, draft: '', shown: [] },
+      answeredInAnswerMode: { answered: 1, posted: 0, draft: '', shown: [] },
+      replyFirst: { answered: 0, posted: 1, draft: '', shown: [] },
+      optionTextTyped: { answered: 0, posted: 1, draft: '', shown: [] },
       othersMentioned: { answered: 0, posted: 1, draft: '', shown: [] },
       optionsOnly: { answered: 0, posted: 1, draft: '', shown: [] },
       optionExact: { answered: 0, posted: 1, draft: '', shown: [] },
@@ -1011,7 +1033,7 @@ async function main() {
       refused: { answered: 1, posted: 0, draft: '@tess ok', shown: ['Could not send the answer'] },
       pending: { answered: 1, posted: 0, draft: '@tess ok', shown: ['Could not send the answer'] },
       doubleSubmit: 1,
-    }, 'a free-text reply or a draft started from structured controls resolves the request; ordinary replies leave it open');
+    }, 'only a draft that answer mode started resolves the request; every ordinary reply, whatever it says, is a clarification and leaves it open');
     // A proposed answer is the v1 button: a click sends "@author answer"; Shift-click puts it in the composer with the reply link (when the
     // page can do that) and sends nothing; a refused send keeps the buttons and says why.
     const proposedAnswers = await first.evaluate(async () => {
@@ -2835,10 +2857,11 @@ async function main() {
     await first.evaluate(async () => { const { csrf_token } = await (await fetch('/api/me')).json(); await fetch('/api/me/preferences', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf_token }, body: JSON.stringify({ preferences: { inbox_muted: '0' } }) }); for (const key of Object.keys(localStorage)) if (key.startsWith('aimebu2:inbox-muted:')) localStorage.removeItem(key); });
     await second.waitForFunction(() => document.querySelector('#inbox-count')?.textContent === '2');
     await domClick(first, '#inbox-toggle'); await second.click('#inbox-toggle');
-    await domClick(first, '.inbox-card .inbox-choices button');
+    await domClick(first, '.inbox-card .proposed-answer-btn:not(.answer-free-open)');
     await second.waitForFunction(() => document.querySelector('#inbox-count')?.textContent === '1' && !document.querySelector('[data-inbox-id="inb_smoke_a"]'));
-    await second.locator('.inbox-card .inbox-answer textarea').fill('A written answer');
-    await domClick(second, '.inbox-card .inbox-answer button');
+    await domClick(second, '.inbox-card .answer-free-open');
+    await second.locator('.inbox-card .answer-other textarea').fill('A written answer');
+    await domClick(second, '.inbox-card .answer-other button[type=submit]');
     await first.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     await first.waitForFunction(title => document.title === title, { timeout: 10000 }, 'aimebu').catch(() => {}); // the Inbox writes the title once its items arrive
     assert.equal(await first.title(), 'aimebu');
@@ -3028,11 +3051,12 @@ async function main() {
     await domClick(mock, '.inbox-jump');
     await mock.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'Nested task' && !document.querySelector('.chat').hidden);
     await domClick(mock, '#inbox-toggle');
-    await mock.locator('.inbox-card:last-child .inbox-answer textarea').fill('A custom answer');
-    await domClick(mock, '.inbox-card .inbox-choices button');
+    await domClick(mock, '.inbox-card:last-child .answer-free-open');
+    await mock.locator('.inbox-card:last-child .answer-other textarea').fill('A custom answer');
+    await domClick(mock, '.inbox-card .proposed-answer-btn:not(.answer-free-open)');
     await mock.waitForFunction(() => document.querySelector('#inbox-count')?.textContent === '1');
-    assert.equal(await mock.$eval('.inbox-card .inbox-answer textarea', el => el.value), 'A custom answer');
-    await mock.click('.inbox-card .inbox-answer button');
+    assert.equal(await mock.$eval('.inbox-card .answer-other textarea', el => el.value), 'A custom answer');
+    await mock.click('.inbox-card .answer-other button[type=submit]');
     await mock.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     assert.equal(await mock.$eval('#inbox-count', el => el.hidden), true);
     {

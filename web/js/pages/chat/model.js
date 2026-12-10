@@ -75,16 +75,13 @@ export function answerArea(item, message, answered) {
   return answered ? 'done' : 'none';
 }
 
-// Structured controls route a composer draft through the Inbox only when a control explicitly put that draft there.
-export function answersThroughInbox(item, requester, body, fromControl = false) {
-  if (!answerEligible(item)) return false;
+// Only a draft that answer mode started (an option's Shift-click or long press, or "Own answer…") answers an open question through the Inbox. An ordinary reply to the question,
+// whatever it says, is a clarification: it goes to the agent as a normal message and the question stays open (docs/design/answers.md, rule 2).
+export function answersThroughInbox(item, requester, body, fromAnswerMode = false) {
+  if (!fromAnswerMode || !answerEligible(item)) return false;
   const mentioned = [...String(body).matchAll(/(^|[^\w@`\\])@([a-z0-9][a-z0-9_-]*(?:@[a-z0-9_-]+)?)/gi)].map(match => `@${match[2].toLowerCase()}`);
   const who = String(requester || '').toLowerCase();
-  if (!mentioned.every(name => name === who)) return false;
-  if (item.open_questions?.length || item.proposed_answers?.length) return fromControl;
-  const text = String(body).trim(), plain = who && text.toLowerCase().startsWith(who) ? text.slice(who.length).trim() : text;
-  if (item.free_text) return true;
-  return [...(item.proposed_answers || []), ...(item.options || [])].includes(plain);
+  return mentioned.every(name => name === who);
 }
 
 export function recallCandidates(messages, me) {

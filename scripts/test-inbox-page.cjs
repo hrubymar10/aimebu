@@ -92,7 +92,7 @@ async function main() {
   const calls = (page, name) => page.evaluate(name => window.__calls.filter(call => call[0] === name), name);
   const summary = page => page.$$eval('.inbox-card', cards => cards.map(card => ({ id: card.dataset.inboxId, kind: card.querySelector('small').textContent, kindClass: card.querySelector('small').className, question: card.querySelector('h3').textContent,
     buttons: [...card.querySelectorAll('button')].filter(b => !b.classList.contains('inbox-raw-toggle')).map(b => b.getAttribute('aria-label') || b.textContent), evidence: [...card.querySelectorAll('.inbox-evidence')].map(p => p.textContent),
-    extra: [card.querySelector('.inbox-retry-warning')?.textContent ?? null, card.querySelector('details summary')?.textContent ?? null, card.querySelector('details pre')?.textContent ?? null, card.querySelector('.inbox-archived')?.textContent ?? null, /Read only/.test(card.textContent), !!card.querySelector('form.inbox-answer'), !!card.querySelector('.answer-controls')] })));
+    extra: [card.querySelector('.inbox-retry-warning')?.textContent ?? null, card.querySelector('details summary')?.textContent ?? null, card.querySelector('details pre')?.textContent ?? null, card.querySelector('.inbox-archived')?.textContent ?? null, /Read only/.test(card.textContent), !!card.querySelector('form.answer-other'), !!card.querySelector('.answer-controls')] })));
   const waitList = page => page.waitForFunction(() => document.querySelectorAll('.inbox-card').length > 0);
   try {
     // Nothing waiting: one calm line, a hidden count, and the toggle and the tab title say so; showing and hiding the view moves the chat aside.
@@ -214,7 +214,7 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-count').textContent, document.querySelector('#inbox-count').hidden, document.querySelector('#inbox-toggle').title, document.title]), ['14', false, 'Inbox, 14 waiting', '(14) aimebu']);
       const cards = await summary(page);
       const by = id => cards.find(card => card.id === id);
-      assert.deepEqual([by('q1').kind, by('q1').buttons, by('q1').extra[5]], ['Question', ['Open in room', 'Option A', 'Option B', 'Send answer', 'Dismiss'], true]);
+      assert.deepEqual([by('q1').kind, by('q1').buttons, by('q1').extra[5]], ['Question', ['Open in room', 'Option A', 'Option B', 'Own answer…', 'Send answer', 'Dismiss'], true]);
       assert.deepEqual([by('ap1').kind, by('ap1').buttons, by('ap1').extra[6]], ['Approval', ['Open in room', 'Approve', 'Revise', 'Dismiss'], true]);
       assert.deepEqual([by('ro1').buttons, by('ro1').extra[4]], [['Open in room'], true]);
       assert.deepEqual([by('rec1').kind, by('rec1').buttons, by('rec1').evidence, by('rec1').extra.slice(0, 3)], ['Recovery', ['Open in room', 'Resume', 'Retry', 'Abandon', 'Abandon and stop'], ['Work may have partially completed.'],
@@ -243,7 +243,7 @@ async function main() {
       await page.evaluate(() => window.__inbox.show());
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.inbox-card-meta')].map(p => p.textContent)), ['Fix login · wren · 3m ago', 'Fix login'], 'the header names the room, who asked and when; an item the server raised names nobody');
       assert.notEqual(await page.$eval('[data-inbox-id=meta1] .inbox-card-meta time', el => el.getAttribute('data-time-tip')), '', 'the age carries the absolute time as a tooltip');
-      assert.equal(await page.$eval('[data-inbox-id=meta1] .inbox-actions', row => { const dismiss = row.querySelector('.inbox-dismiss'); const answers = row.querySelector('.inbox-answer-column'); return !!dismiss && !!answers && dismiss.getBoundingClientRect().left > answers.getBoundingClientRect().left; }), true, 'Dismiss closes the row the answer controls open');
+      assert.equal(await page.$eval('[data-inbox-id=meta1] .inbox-actions', row => { const dismiss = row.querySelector('.inbox-dismiss'); const answers = row.querySelector('.inbox-answer-host'); return !!dismiss && !!answers && dismiss.getBoundingClientRect().left > answers.getBoundingClientRect().left; }), true, 'Dismiss closes the row the answer controls open');
       await page.close();
     }
     // The title uses the body's inline Markdown rules and keeps code spans literal.
@@ -254,7 +254,7 @@ async function main() {
       if (process.env.AIMEBU_SHOT_DIR) await page.screenshot({ path: path.join(process.env.AIMEBU_SHOT_DIR, 'after-inbox.png') });
       const details = await page.$eval('[data-inbox-id=markdown1]', card => {
         const title = card.querySelector('h3'), code = title.querySelector('code'), row = card.querySelector('.inbox-actions');
-        const jump = row.querySelector('.inbox-jump'), choice = row.querySelector('.inbox-choices button'), dismiss = row.querySelector('.inbox-dismiss');
+        const jump = row.querySelector('.inbox-jump'), choice = row.querySelector('.answer-controls .proposed-answer-btn:not(.answer-free-open)'), dismiss = row.querySelector('.inbox-dismiss');
         const boxes = [jump, choice, dismiss].map(node => node.getBoundingClientRect());
         return { title: title.textContent, code: code?.textContent, strong: title.querySelector('strong')?.textContent,
           boxes: boxes.map(box => ({ top: box.top, left: box.left, height: box.height })),
@@ -289,7 +289,7 @@ async function main() {
     {
       const page = await mount({ list: [{ ...base, id: 'seen1', kind: 'question', seen: true, question: 'Choose?', options: ['A'], can_decide: true }] });
       await waitList(page);
-      assert.equal(await page.$eval('[data-inbox-id=seen1] .inbox-choices button', node => node.disabled), false);
+      assert.equal(await page.$eval('[data-inbox-id=seen1] .answer-controls .proposed-answer-btn:not(.answer-free-open)', node => node.disabled), false);
       await page.$eval('[data-inbox-id=seen1] .inbox-dismiss', node => node.click());
       await page.waitForFunction(() => !document.querySelector('[data-inbox-id=seen1]'));
       assert.deepEqual(await page.evaluate(() => window.__calls.filter(call => call[0] === 'dismiss' || call[0] === 'answer').map(call => call[0])), ['dismiss']);
@@ -347,9 +347,9 @@ async function main() {
     {
       const page = await mount();
       await waitList(page);
-      await page.evaluate(() => { document.querySelector('[data-inbox-id=q1] .inbox-answer textarea').value = 'half an answer'; window.__marked = [...document.querySelectorAll('.inbox-card')]; window.__marked.forEach(card => { card.__marked = true; }); });
+      await page.evaluate(() => { document.querySelector('[data-inbox-id=q1] .answer-other textarea').value = 'half an answer'; window.__marked = [...document.querySelectorAll('.inbox-card')]; window.__marked.forEach(card => { card.__marked = true; }); });
       await page.evaluate(() => { window.__items = window.__items.filter(item => item.id !== 'q2').map(item => (item.id === 'rec1' ? { ...item, rev: 2 } : item)); window.__items.push({ project_id: 'p1', room_id: 'r1', id: 'new1', kind: 'question', question: 'Brand new', options: ['Ok'], rev: 1, state: 'open', can_decide: true }); return window.__inbox.refresh(); });
-      assert.deepEqual(await page.evaluate(() => ({ kept: ['q1', 'ap1', 'ro1'].every(id => document.querySelector(`[data-inbox-id=${id}]`).__marked), typed: document.querySelector('[data-inbox-id=q1] .inbox-answer textarea').value, replaced: !document.querySelector('[data-inbox-id=rec1]').__marked,
+      assert.deepEqual(await page.evaluate(() => ({ kept: ['q1', 'ap1', 'ro1'].every(id => document.querySelector(`[data-inbox-id=${id}]`).__marked), typed: document.querySelector('[data-inbox-id=q1] .answer-other textarea').value, replaced: !document.querySelector('[data-inbox-id=rec1]').__marked,
         gone: !document.querySelector('[data-inbox-id=q2]'), groups: [...document.querySelectorAll('.inbox-group')].map(g => g.querySelectorAll('.inbox-card').length), arrived: window.__arrived, count: document.querySelector('#inbox-count').textContent })),
         { kept: true, typed: 'half an answer', replaced: true, gone: true, groups: [13, 1], arrived: [['new1']], count: '14' });
       await page.close();
@@ -400,22 +400,49 @@ async function main() {
       await page.waitForFunction(() => document.querySelectorAll('.inbox-card').length === 2);
       await page.close();
     }
+    // docs/design/answers.md, rule 2 on the card: the options are the chat's own controls; a click answers with the option's exact text; Shift+click and "Own answer…" open the
+    // field (the card has no composer) with the option's text, or empty, and sending that closes the card on this device (the item leaves the list).
+    {
+      const page = await mount();
+      await waitList(page);
+      const card = '[data-inbox-id=q1]';
+      assert.deepEqual(await page.$$eval(`${card} .answer-controls .proposed-answer-btn`, buttons => buttons.map(button => [button.textContent.trim(), button.disabled])), [['Option A', false], ['Option B', false], ['Own answer…', false]], 'the options and Own answer… when free text is allowed');
+      assert.equal(await page.$eval(`${card} .answer-other`, form => form.hidden), true, 'the field is closed until it is asked for');
+      await page.$eval(`${card} .answer-free-open`, button => button.click());
+      assert.deepEqual(await page.$eval(`${card} .answer-other`, form => [form.hidden, form.querySelector('textarea').value]), [false, ''], 'Own answer… opens an empty field');
+      await page.$eval(`${card} .answer-free-open`, button => button.click());
+      await page.evaluate(card => { const button = document.querySelectorAll(`${card} .proposed-answer-btn`)[1]; button.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); }, card);
+      assert.deepEqual(await page.$eval(`${card} .answer-other`, form => [form.hidden, form.querySelector('textarea').value]), [false, 'Option B'], 'Shift+click puts the option text in the field');
+      assert.equal((await calls(page, 'answer')).length, 0, 'neither Own answer… nor Shift+click sends anything');
+      await page.$eval(`${card} .answer-other textarea`, el => { el.value = 'Option B, but on Friday'; });
+      await page.$eval(`${card} .answer-other`, form => form.requestSubmit());
+      await page.waitForFunction(() => window.__calls.some(call => call[0] === 'answer'));
+      assert.deepEqual(await page.evaluate(() => window.__calls.find(call => call[0] === 'answer').slice(1, 3)), ['q1', 'Option B, but on Friday'], 'the edited text goes as the answer');
+      await page.waitForFunction(() => !document.querySelector('[data-inbox-id=q1]'));
+      await page.close();
+      const plain = await mount();
+      await waitList(plain);
+      await plain.evaluate(card => { document.querySelector(`${card} .proposed-answer-btn`).click(); }, card);
+      await plain.waitForFunction(() => window.__calls.some(call => call[0] === 'answer'));
+      assert.deepEqual(await plain.evaluate(() => window.__calls.find(call => call[0] === 'answer').slice(1, 3)), ['q1', 'Option A'], 'a click answers with the option\'s exact text');
+      await plain.close();
+    }
     // Answering: the card's controls go off while it waits, one idempotency key serves a retry of the same answer, a refusal says why and puts them back.
     {
       const page = await mount({ held: ['answer'] });
       await waitList(page);
-      await page.$eval('[data-inbox-id=q2] .inbox-choices button', el => el.click());
+      await page.$eval('[data-inbox-id=q2] .answer-controls .proposed-answer-btn:not(.answer-free-open)', el => el.click());
       await page.waitForFunction(() => window.__waiting.answer?.length === 1);
       assert.deepEqual(await page.evaluate(() => [document.querySelector('[data-inbox-id=q2]').dataset.pending, [...document.querySelectorAll('[data-inbox-id=q2] button')].every(b => b.disabled), window.__calls.find(call => call[0] === 'answer').slice(0, 3)]), ['true', true, ['answer', 'q2', 'Fine']]);
       assert.equal(await page.evaluate(() => typeof window.__calls.find(call => call[0] === 'answer')[3]), 'string');
-      await page.$eval('[data-inbox-id=q2] .inbox-choices button:not([disabled])', el => el.click()).catch(() => {});
+      await page.$eval('[data-inbox-id=q2] .answer-controls .proposed-answer-btn:not(.answer-free-open):not([disabled])', el => el.click()).catch(() => {});
       assert.equal((await calls(page, 'answer')).length, 1, 'a card that is waiting is not answered twice');
       await page.evaluate(() => { window.__fail.answer = 'The server said no'; window.__release('answer'); });
       await page.waitForFunction(() => document.querySelector('#inbox-error').textContent === 'The server said no');
       assert.deepEqual(await page.evaluate(() => [document.querySelector('[data-inbox-id=q2]').dataset.pending ?? null, [...document.querySelectorAll('[data-inbox-id=q2] button')].filter(b => !b.classList.contains('inbox-raw-toggle') && !b.classList.contains('inbox-jump')).every(b => !b.disabled)]), [null, true]);
       const firstKey = await page.evaluate(() => window.__calls.find(call => call[0] === 'answer')[3]);
       await page.evaluate(() => { window.__fail.answer = ''; });
-      await page.$eval('[data-inbox-id=q2] .inbox-choices button', el => el.click());
+      await page.$eval('[data-inbox-id=q2] .answer-controls .proposed-answer-btn:not(.answer-free-open)', el => el.click());
       await page.waitForFunction(() => window.__calls.filter(call => call[0] === 'answer').length === 2);
       assert.equal(await page.evaluate(() => window.__calls.filter(call => call[0] === 'answer')[1][3]), firstKey, 'the same answer retried keeps its key');
       await page.evaluate(() => window.__release('answer'));
@@ -424,8 +451,8 @@ async function main() {
       await page.close();
       const typed = await mount();
       await waitList(typed);
-      await typed.$eval('[data-inbox-id=q1] .inbox-answer textarea', el => { el.value = '  my own answer  '; });
-      await typed.$eval('[data-inbox-id=q1] .inbox-answer', el => el.requestSubmit());
+      await typed.$eval('[data-inbox-id=q1] .answer-other textarea', el => { el.value = '  my own answer  '; });
+      await typed.$eval('[data-inbox-id=q1] .answer-other', el => el.requestSubmit());
       await typed.waitForFunction(() => window.__calls.some(call => call[0] === 'answer'));
       assert.deepEqual(await typed.evaluate(() => window.__calls.find(call => call[0] === 'answer').slice(1, 3)), ['q1', 'my own answer']);
       await typed.$eval('[data-inbox-id=ap1] .proposed-answer-btn', el => el.click());
@@ -563,7 +590,7 @@ async function main() {
       await read.close();
       const answering = await mount({ held: ['answer'] });
       await waitList(answering);
-      await answering.$eval('[data-inbox-id=q2] .inbox-choices button', el => el.click());
+      await answering.$eval('[data-inbox-id=q2] .answer-controls .proposed-answer-btn:not(.answer-free-open)', el => el.click());
       await answering.waitForFunction(() => window.__waiting.answer?.length === 1);
       await answering.evaluate(() => { window.__inbox.destroy(); window.__release('answer'); });
       await settle(answering);
@@ -582,7 +609,7 @@ async function main() {
     }
     // A write begun before the list is reset (sign-out) does not bring the Inbox back when it finishes, and a bulk dismissal stops where it was.
     {
-      for (const [name, id, press] of [['answer', 'q2', '[data-inbox-id=q2] .inbox-choices button'], ['decision', 'rec1', '[data-inbox-id=rec1] .inbox-decisions .btn'], ['dismiss', 'del1', '[data-inbox-id=del1] .btn-icon:not(.inbox-raw-toggle):not(.inbox-jump)']]) {
+      for (const [name, id, press] of [['answer', 'q2', '[data-inbox-id=q2] .answer-controls .proposed-answer-btn:not(.answer-free-open)'], ['decision', 'rec1', '[data-inbox-id=rec1] .inbox-decisions .btn'], ['dismiss', 'del1', '[data-inbox-id=del1] .btn-icon:not(.inbox-raw-toggle):not(.inbox-jump)']]) {
         const page = await mount({ held: [name] });
         await waitList(page);
         await page.$eval(press, el => el.click());
@@ -608,12 +635,12 @@ async function main() {
     {
       const page = await mount();
       await waitList(page);
-      await page.$eval('[data-inbox-id=q1] .inbox-answer textarea', el => { el.value = 'my draft'; el.__node = true; });
+      await page.$eval('[data-inbox-id=q1] .answer-other textarea', el => { el.value = 'my draft'; el.__node = true; });
       await page.evaluate(() => { window.__items = window.__items.map(item => ({ ...item, rev: 2 })); return window.__inbox.refresh(); });
-      assert.deepEqual(await page.$eval('[data-inbox-id=q1] .inbox-answer textarea', el => [el.__node === true, el.value, document.querySelector('[data-inbox-id=q1]').dataset.rev]), [true, 'my draft', '2'], 'the draft and its node survive the revision');
-      await page.$eval('[data-inbox-id=q2] .inbox-choices button', el => el.click());
+      assert.deepEqual(await page.$eval('[data-inbox-id=q1] .answer-other textarea', el => [el.__node === true, el.value, document.querySelector('[data-inbox-id=q1]').dataset.rev]), [true, 'my draft', '2'], 'the draft and its node survive the revision');
+      await page.$eval('[data-inbox-id=q2] .answer-controls .proposed-answer-btn:not(.answer-free-open)', el => el.click());
       await page.$eval('[data-inbox-id=ap1] .proposed-answer-btn', el => el.click());
-      await page.$eval('[data-inbox-id=q1] .inbox-answer', el => el.requestSubmit());
+      await page.$eval('[data-inbox-id=q1] .answer-other', el => el.requestSubmit());
       await page.waitForFunction(() => window.__calls.filter(call => call[0] === 'answer').length === 3);
       assert.deepEqual(await page.evaluate(() => window.__calls.filter(call => call[0] === 'answer').map(call => [call[1], call[2], call[4]])), [['q2', 'Fine', 2], ['ap1', 'Approve', 2], ['q1', 'my draft', 2]]);
       await page.close();
