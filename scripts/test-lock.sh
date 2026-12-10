@@ -16,8 +16,10 @@
 #     the whole compatibility story: the old exclusive callers need no new protocol, and this script's --exclusive needs none either;
 #   - `--exclusive` takes an exclusive flock on the lock file, which the kernel only grants when no shared holder and no other exclusive
 #     holder is left, that is, when every slot is free and no old-style caller holds the lock;
-#   - an exclusive holder exports AIMEBU_TEST_LOCK_HELD=exclusive to its children; nested calls with that marker reuse the hold without
-#     queuing. A slot holder cannot request an exclusive hold from inside itself;
+#   - a holder exports AIMEBU_TEST_LOCK_HELD to its children — `exclusive` for an exclusive hold, `slot` for a slot — and nested calls with
+#     either marker reuse that hold without queuing for a second slot behind their own parent (a nested call that queued for a slot while an
+#     exclusive run waited for every slot, one of them the nested call's own parent, deadlocked the queue until one side was killed). A slot
+#     holder cannot request an exclusive hold from inside itself: that nested call fails fast with a usage error, it never waits;
 #   - with AIMEBU_TEST_LOCK_PRIORITY=1 the ticket is named so that it sorts before every normal ticket: the caller queues ahead of the normal
 #     waiters (never ahead of the current holders, which it cannot preempt), and priority callers stay first come first served among
 #     themselves. It is for release gates only, and the wait line says "priority lane";
@@ -40,7 +42,7 @@
 #
 # The queue directory is world-writable and sticky like /tmp, so callers running as different users can share it.
 # usage: scripts/test-lock.sh [--exclusive] <command> [args...]
-# make gate and make test-ui take the lock themselves; run them without this wrapper.
+# make test-web, test-full, test-ui, e2e and gate take the lock themselves; run them without this wrapper.
 # env:   AIMEBU_TEST_LOCK (default /tmp/aimebu-test.lock), AIMEBU_TEST_QUEUE (default /tmp/aimebu-test.queue),
 #        AIMEBU_TEST_LOCK_SLOTS (how many commands hold the lock at once, default 3), AIMEBU_TEST_LOCK_POLL (seconds between tries, default 1),
 #        AIMEBU_TEST_LOCK_REPORT (seconds between reports, default 60),
@@ -60,6 +62,12 @@ if [ $# -eq 0 ]; then
 	exit 2
 fi
 if [ "${AIMEBU_TEST_LOCK_HELD:-}" = exclusive ]; then
+	"$@"
+	exit $?
+fi
+# A slot holder's child reuses the slot its parent already holds: the parent keeps its own token and flock, and the child runs under them
+# instead of taking a ticket for a second slot (which an exclusive waiter may hold the queue for while it waits for the parent's slot).
+if [ "${AIMEBU_TEST_LOCK_HELD:-}" = slot ]; then
 	"$@"
 	exit $?
 fi

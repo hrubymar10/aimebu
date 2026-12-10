@@ -68,8 +68,9 @@ served across the slots, and prints who holds each slot and your position
 while it waits. Whole-machine runs — `make test-full`, `make test-ui`, `make gate`,
 and anything that needs every core — take the lock exclusively:
 `scripts/test-lock.sh --exclusive <command>` waits until every slot is free.
-Run `make test-full`, `make gate`, `make test-ui` and `make e2e` directly: they take the lock
-themselves and must not be wrapped in `scripts/test-lock.sh`.
+Run `make test-web`, `make test-full`, `make gate`, `make test-ui` and `make e2e` directly: they take
+the lock themselves (`test-web` around its bundle-ceiling Go test) and must not be wrapped
+in `scripts/test-lock.sh`.
 Quiet hours: `AIMEBU_TEST_LOCK_QUIET` accepts semicolon-separated schedules
 `[days ]HH:MM-HH:MM[/cores]`, for example
 `22:00-09:00;Mon-Fri 09:00-18:00/4`. Days are names, comma sets or inclusive
@@ -90,12 +91,14 @@ per machine. New agent turns and `run_command` jobs receive the saved values
 without a supervisor restart. Explicit variables in the supervisor's launch
 environment take precedence, and the Machines page shows that override.
 `make gate` takes one such hold around both of its lanes, which then run
-side by side inside it. Every exclusive hold exports
-`AIMEBU_TEST_LOCK_HELD=exclusive` to its children, so nested lock calls reuse
-the hold; the `test-full` and `test-ui` recipes also skip their own lock when
-the marker is set. Standalone runs still lock. A slot holder cannot start a
-nested exclusive hold. Do not export the marker by hand without an exclusive
-hold: child lock calls would run unlocked. The gate runs upgrade smoke and e2e
+side by side inside it. Every hold exports
+`AIMEBU_TEST_LOCK_HELD` to its children (`exclusive` for an exclusive hold,
+`slot` for a slot), so nested lock calls reuse the hold instead of queueing
+for a second slot behind their own parent; the `test-full` and `test-ui`
+recipes also skip their own lock when the marker is set. Standalone runs still
+lock. A slot holder cannot start a nested exclusive hold: the nested call
+fails fast with a usage error, it never waits. Do not export the marker by
+hand without a hold: child lock calls would run unlocked. The gate runs upgrade smoke and e2e
 once in its `test-full` lane; its UI lane contains only `test-ui`.
 Plain `flock /tmp/aimebu-test.lock <command>` still works, on the same lock,
 and so does the test-lock script of an older checkout: both hold the lock

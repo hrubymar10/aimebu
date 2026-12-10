@@ -211,6 +211,35 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   assert.equal(nested.status, 2, 'a nested exclusive attempt is a usage error');
   assert.match(nested.stderr, /nested test lock: this command takes the exclusive lock itself \(for example make gate\); run it without scripts\/test-lock\.sh/);
 
+  // A slot holder passes its marker to its children too, and a nested non-exclusive call reuses the slot its parent already holds instead of
+  // queueing for a second one: `make test-web` locks around its bundle-ceiling Go test, and a nested call that queued while an exclusive run
+  // waited for every slot — one of them the nested call's own parent — deadlocked the queue. The nested call must return while its parent
+  // still holds the slot, without a second token or a ticket of its own.
+  const slotMarkerEnv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'slot-marker-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'slot-marker-queue') };
+  const exportsSlot = spawnSync('sh', [script, 'sh', '-c', 'printf "%s\\n" "$AIMEBU_TEST_LOCK_HELD"'],
+    { env: slotMarkerEnv, encoding: 'utf8', timeout: 3000 });
+  assert.equal(exportsSlot.status, 0, 'the slot command completes');
+  assert.equal(exportsSlot.stdout, 'slot\n', 'the slot hold exports its marker');
+  const slotHolder = lockRun('sh', ['-c', `echo slot-holder-started; ${until(path.join(work, 'rel-slot-nested'))}`]);
+  await waitFor(() => slotHolder.out.includes('slot-holder-started') && liveSlots(env.AIMEBU_TEST_QUEUE).length === 1, 'the slot holder is running');
+  const slotWaiter = lockRun('echo', ['slot-waiter-ran']);
+  await waitFor(() => slotWaiter.err.includes('waiting for the test lock'), 'the ordinary waiter queues behind the slot holder');
+  const nestedSlot = spawnSync('sh', [script, 'echo', 'nested-slot-ran'],
+    { env: { ...env, AIMEBU_TEST_LOCK_HELD: 'slot' }, encoding: 'utf8', timeout: 5000 });
+  assert.equal(nestedSlot.error, undefined, 'the nested slot call returns while its parent still holds the slot, it does not queue');
+  assert.equal(nestedSlot.status, 0, 'the nested slot call succeeds');
+  assert.equal(nestedSlot.stdout, 'nested-slot-ran\n');
+  assert.equal(liveSlots(env.AIMEBU_TEST_QUEUE).length, 1, 'the nested call takes no second slot token');
+  assert.equal(fs.readdirSync(env.AIMEBU_TEST_QUEUE).filter(f => f.endsWith('.ticket')).length, 1, 'the nested call takes no ticket of its own');
+  fs.writeFileSync(path.join(work, 'rel-slot-nested'), '');
+  assert.deepEqual(await Promise.all([slotHolder.done, slotWaiter.done]), [0, 0]);
+  assert.equal(slotWaiter.out, 'slot-waiter-ran\n', 'the ordinary waiter still runs after the holder frees the slot');
+  // The same reuse, through a real hold: the outer script exports the marker, the inner one sees it and runs without joining the queue.
+  const realNested = spawnSync('sh', [script, 'sh', script, 'echo', 'real-nested-ran'], { env: nestedEnv, encoding: 'utf8', timeout: 5000 });
+  assert.equal(realNested.error, undefined, 'a nested call inside a real slot holder returns without queueing');
+  assert.equal(realNested.status, 0, 'the nested call inside a real slot holder succeeds');
+  assert.equal(realNested.stdout, 'real-nested-ran\n');
+
   // An exclusive holder passes its marker to children. Either kind of nested
   // request reuses that hold without creating a second lock or queue.
   const exclusiveEnv = { ...env, AIMEBU_TEST_LOCK: path.join(work, 'exclusive-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'exclusive-queue') };
