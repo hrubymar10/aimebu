@@ -1362,8 +1362,15 @@ async function main() {
     await page.$eval('#messages [data-message-id=rm_a_m120] .answer-choice-reply', link => link.click());
     await page.waitForFunction(() => document.querySelector('#messages [data-message-id=rm_a_m121]')?.classList.contains('message-flash') || !!document.querySelector('#messages [data-message-id=rm_a_m121] .message-flash'));
     // The highlight stays 3 s (FLASH_MS, web/js/flash-ms.js) and the stylesheet's animation fades it over the last part: still on well past
-    // the old 1.5 s, gone after the whole hold, and the CSS duration agrees with the constant (generous deadlines that only detect a hang).
-    assert.deepEqual(await page.evaluate(async () => ({ ms: (await import('/js/flash-ms.js')).FLASH_MS, css: getComputedStyle(document.querySelector('#messages .message-flash')).animationDuration })), { ms: 3000, css: '3s' }, 'the highlight holds 3 s, the constant and the animation agree');
+    // the old 1.5 s, gone after the whole hold. The agreement of the CSS with the constant is asserted here from the shipped rule itself,
+    // read in this process out of web/css/components-app.css: a computed read in the page is not trustworthy for this — headless Chromium
+    // sometimes never starts the animation (no frame producer), and then the computed duration reads 0s though the rule says 3s (the 3s read
+    // on an attached node is real on the same Chromium, the 0s on another host too), and a node found one tick can be replaced by the next
+    // redraw. The page-side half only asserts the behaviour the reader sees: the class is on 1.7 s in, gone after the whole 3 s hold.
+    const cssRule = /(^|[;\s])\.message-flash\s*\{([^}]*)\}/.exec(fs.readFileSync(path.join(root, 'css', 'components-app.css'), 'utf8'))?.[2] || '';
+    assert.equal(/\banimation:\s*message-flash\s+3s\b/.test(cssRule), true, `the stylesheet's highlight animation runs 3 s (${cssRule.trim().slice(0, 60)})`);
+    const flashMS = await page.evaluate(() => import('/js/flash-ms.js').then(module => module.FLASH_MS).catch(() => 0));
+    assert.equal(flashMS, 3000, 'FLASH_MS says 3000');
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1700)));
     assert.ok(await page.evaluate(() => !!document.querySelector('#messages .message-flash')), 'the highlight is still on 1.7 s in: it holds, it does not fade at once');
     await page.waitForFunction(() => !document.querySelector('#messages .message-flash'), { timeout: 8000 });
