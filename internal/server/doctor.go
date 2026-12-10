@@ -354,9 +354,6 @@ func (s *Server) doctorSelfTest(w http.ResponseWriter, r *http.Request) {
 			if selected[[2]string{row.ID, model.Slug}] {
 				answer.PoolTargets = append(answer.PoolTargets, name)
 			}
-			if model.Default {
-				answer.FallbackTargets = append(answer.FallbackTargets, name)
-			}
 		}
 	}
 	writeJSON(w, 200, answer)

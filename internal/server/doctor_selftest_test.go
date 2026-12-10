@@ -108,8 +108,8 @@ func TestDoctorSelfTestListsEnabledDockerLauncherModelsBehindTheDoctorGuard(t *t
 		answer.Targets[1].Name != "claude-st-a-claude-odd-model" || answer.Targets[1].LauncherID != "lch_a" || answer.Targets[1].Tool != "claude" {
 		t.Fatalf("targets: %+v", answer.Targets)
 	}
-	if len(answer.PoolTargets) != 0 || len(answer.FallbackTargets) != 1 || answer.FallbackTargets[0] != answer.Targets[0].Name {
-		t.Fatalf("no pool picks: pool %+v fallback %+v", answer.PoolTargets, answer.FallbackTargets)
+	if len(answer.PoolTargets) != 0 || len(answer.FallbackTargets) != 0 {
+		t.Fatalf("no pool picks and no fallback with no default model: pool %+v fallback %+v", answer.PoolTargets, answer.FallbackTargets)
 	}
 	for _, role := range []string{"worker", "leader"} {
 		if _, err := f.exec(`UPDATE role SET spawn_defaults_json='[{"launcher_id":"lch_a","model":"claude/odd:model","effort":"high"}]' WHERE role_key=?`, role); err != nil {
