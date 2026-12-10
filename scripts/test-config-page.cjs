@@ -30,9 +30,11 @@ async function main() {
     assert.ok(portText.includes('Overridden by env `AIMEBU_PORT` = ') && portText.includes('a change here has no effect'), `the locked row says so: ${portText}`);
     const portInput = await page.$eval('#config-server-port', node => ({ disabled: node.disabled }));
     assert.equal(portInput.disabled, true, 'the env-overridden row is read-only');
-    // A value from the file wins; the file does not exist yet, so update.remote shows its default.
+    // A value from the file wins; the file does not exist yet, so update.remote has no value anywhere: the row's source is
+    // "default" and the input is empty, because a no-value default renders as "" (the reader keeps its own downstream default,
+    // the same thing TestSettingsConfigGetShowsSourcesAndMasksSecrets asserts for server.bind).
     const remote = await page.$eval('#config-update-remote', node => ({ value: node.value, disabled: node.disabled }));
-    assert.equal(remote.value, 'origin');
+    assert.equal(remote.value, '');
     assert.equal(remote.disabled, false, 'the owner edits a file-backed row');
     // Saving regenerates the file with the header that warns about comments, and the resolver picks it up.
     await page.$eval('#config-update-remote', node => { node.value = 'upstream'; node.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -43,16 +45,18 @@ async function main() {
     assert.ok(written.includes('hand-written comments are lost'), 'the header warns that saving loses comments');
     assert.ok(written.includes('remote = "upstream"'), written);
     assert.equal((fs.statSync(configPath).mode & 0o777), 0o600, 'the file is mode 0600');
-    // A security-sensitive key needs the owner's password: without it the save is refused with the password row filled.
-    await page.$eval('#config-server-debug-pprof', node => { node.click(); });
-    await page.evaluate(() => document.querySelector('#config-save').click());
-    await page.waitForFunction(() => (document.querySelector('#config-error')?.textContent || '').includes('password'));
-    await page.type('#config-save-password', 'wrong');
+    // A security-sensitive key needs the owner's password: the save stays disabled until one is typed, and a wrong one is refused.
+    await page.$eval('#config-server-debug_pprof', node => { node.click(); });
+    const saveDisabled = await page.$eval('#config-save', node => node.disabled);
+    assert.ok(saveDisabled, 'the save is disabled until the password is typed');
+    await page.type('#config-save-password input', 'wrong');
+    const saveEnabled = await page.$eval('#config-save', node => !node.disabled);
+    assert.ok(saveEnabled, 'a typed password enables the save');
     await page.evaluate(() => document.querySelector('#config-save').click());
     await page.waitForFunction(() => (document.querySelector('#config-error')?.textContent || '').length > 0);
     const wrong = await page.$eval('#config-error', node => node.textContent);
     assert.ok(wrong.length > 0, 'a wrong password is refused');
-    await page.$eval('#config-save-password', node => { node.value = OWNER.password; node.dispatchEvent(new Event('input', { bubbles: true })); });
+    await page.$eval('#config-save-password input', (node, pass) => { node.value = pass; node.dispatchEvent(new Event('input', { bubbles: true })); }, OWNER.password);
     await page.evaluate(() => document.querySelector('#config-save').click());
     await page.waitForFunction(() => (document.querySelector('#config-status')?.textContent || '').includes('Saved'));
     const after = fs.readFileSync(configPath, 'utf8');
