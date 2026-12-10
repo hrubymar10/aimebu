@@ -23,7 +23,7 @@ export function SettingsHeader({ store, onClose, onBack }) {
 // In a category's sub the column shows that category's groups instead, the shown one marked, under a row back to the category.
 export function SettingsNav({ store, onNavigate, onClose, onResult, onBack }) {
   const id = store.prefix, { categoryById, categoryPath } = store.registry;
-  const search = text => searchSettings(text, { registry: store.registry, visible: category => !store.registry.categoryById(category)?.hidden && !!store.visible(category), visibleSetting: setting => !store.settingHidden(setting) });
+  const search = text => searchSettings(text, { registry: store.registry, visible: category => !!store.visible(category), visibleSetting: setting => !store.settingHidden(setting) });
   const selected = store.category.value, active = store.active.value, wide = store.view.value, query = store.query.value;
   const pending = store.users.value === 'pending';
   const searching = tokens(query).length > 0;

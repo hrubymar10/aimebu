@@ -25,7 +25,7 @@ export const CATEGORIES = [
   { id: 'usages', section: 'server', title: 'Accounts & usage', icon: 'chart', page: 'usages', description: 'Tool accounts, usage limits and automatic switching',
     subs: [{ id: 'refresh', title: 'Refresh and alerts', group: 'Refresh and alerts', anchor: 'usage-refresh-interval' }, { id: 'daily-limits', title: 'Daily limits per project', group: 'Daily limits per project', anchor: 'default-cost-cap' }] },
   { id: 'telemetry', section: 'server', title: 'Telemetry', icon: 'activity', page: 'telemetry', description: 'What error and performance data is sent, and where' },
-  { id: 'config', section: 'server', title: 'Config file', icon: 'scroll-text', page: 'config', rights: 'config', hidden: true, description: 'The settings file at ~/.aimebu/config.toml: every value, where it came from, and saving' },
+  { id: 'config', section: 'server', title: 'Config file', icon: 'scroll-text', page: 'config', rights: 'config', description: 'The settings file at ~/.aimebu/config.toml: every value, where it came from, and saving' },
   { id: 'storage', section: 'server', title: 'Storage & performance', icon: 'database', page: 'general', rights: 'general', blocks: ['message-retention', 'prompt-cache'],
     description: 'How long messages reach agents, and keeping the prompt cache warm',
     subs: [{ id: 'message-retention', title: 'Message expiry', group: 'Messages', anchor: 'message-expiry-amount' }, { id: 'prompt-cache', title: 'Prompt cache', group: 'Prompt cache', anchor: 'agent-keepalive-enabled' }] },

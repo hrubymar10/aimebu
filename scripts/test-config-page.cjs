@@ -19,10 +19,9 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('#welcome-continue') || !document.querySelector('#app-view').hidden);
     if (await page.$('#welcome-continue')) { await page.waitForSelector('#welcome-continue:not([inert])'); await page.click('#welcome-continue'); }
     await page.waitForSelector('#app-view:not([hidden])');
-    // Hidden from the beta.7 nav and search; the direct route keeps the page testable until rc.1.
     await page.evaluate(() => document.querySelector('#settings-toggle').click());
     await page.waitForFunction(() => document.querySelector('#settings-dialog').open);
-    await page.evaluate(() => { location.hash = '#settings/server/config'; window.dispatchEvent(new PopStateEvent('popstate')); });
+    await page.evaluate(() => document.querySelector('#settings-config-tab').click());
     await page.waitForFunction(() => !document.querySelector('#settings-config').hidden && document.querySelector('#settings-config h3'));
     const tables = await page.$$eval('#settings-config h3', nodes => nodes.map(node => node.textContent.trim()));
     assert.ok(tables.includes('Server') && tables.includes('TLS') && tables.includes('Telemetry') && tables.includes('Client'), `the tables are grouped: ${tables.join(', ')}`);

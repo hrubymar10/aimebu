@@ -53,7 +53,7 @@ async function main() {
   const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 30)));
   const asOwner = async page => { await page.evaluate(() => { window.__shell.store.setUser('usr'); window.__shell.store.setRights({ owner: true, admin: false }); window.__users.value = 'shown'; }); await settle(page); };
   const rights = async (page, value) => { await page.evaluate(value => window.__shell.store.setRights(value), value); await settle(page); };
-  const everything = ['personal-title', 'appearance*', 'chat', 'notifications', 'account', 'server-title', 'users', 'network', 'usages', 'telemetry', 'storage', 'backup', 'agents-title', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'];
+  const everything = ['personal-title', 'appearance*', 'chat', 'notifications', 'account', 'server-title', 'users', 'network', 'usages', 'telemetry', 'config', 'storage', 'backup', 'agents-title', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'];
   const without = (list, ...ids) => list.filter(item => !ids.includes(item.replace('*', '')));
   try {
     // The sections in order with their categories, Appearance selected; the title, the category's head and the close button.
@@ -208,9 +208,6 @@ async function main() {
       const type = async text => { await page.$eval('#settings-search', (input, text) => { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); }, text); await settle(page); };
       await type('mentions');
       assert.deepEqual(await results(), [['Mentions', 'Agents \u203a Prompts \u203a Mentions']], 'a setting of a category nobody opened, with its path');
-      await type('config.toml');
-      assert.deepEqual(await results(), [], 'the Config file page is absent from search in beta.7');
-      await type('mentions');
       for (const theme of ['dark', 'light', 'high-contrast-dark', 'high-contrast-light', 'blue-dark', 'blue-light', 'green-dark', 'green-light', 'red-dark', 'red-light']) {
         const layout = await page.evaluate(theme => {
           document.documentElement.dataset.theme = theme;
