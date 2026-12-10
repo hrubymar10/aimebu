@@ -24,7 +24,7 @@ var environment = []envVar{
 	{[]string{"AIMEBU_ALLOW"}, []string{"Comma-separated IPs/CIDRs allowed to connect"}},
 	{[]string{"AIMEBU_TLS_CERT"}, []string{"TLS certificate PEM path; set with AIMEBU_TLS_KEY for HTTPS"}},
 	{[]string{"AIMEBU_TLS_KEY"}, []string{"TLS private key PEM path; set with AIMEBU_TLS_CERT for HTTPS"}},
-	{[]string{"AIMEBU_TLS_PORT"}, []string{"HTTPS listen port when TLS is configured (default: 9996)"}},
+	{[]string{"AIMEBU_TLS_PORT"}, []string{"HTTPS listen port, including with a generated certificate (default: 9996)"}},
 	{[]string{"AIMEBU_TRUSTED_PROXIES"}, []string{
 		"Comma-separated proxy IPs/CIDRs whose X-Forwarded-For separates clients",
 		"for login throttling only (default: none)"}},

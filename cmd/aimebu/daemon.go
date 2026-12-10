@@ -309,10 +309,12 @@ func daemonStart(config serverConfig, stdout, stderr io.Writer) int {
 		return 1
 	}
 	// What would make the server refuse to start is told here, in the foreground, where the person is looking, rather than found in a log.
-	tlsConfig, err := resolveServerTLSConfig(config.port)
+	tlsConfig, err := resolveServerTLSConfigMode(config.port, false)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+		if !strings.HasPrefix(err.Error(), "generate TLS certificate:") {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	publicURL, err := resolvePublicURL()
 	if err != nil {

@@ -3072,7 +3072,8 @@ async function main() {
           const tokenFile = path.join(setupTmp, '.setup_token');
           const setupToken = fs.readFileSync(tokenFile, 'utf8').trim();
           assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600, 'the token file is private');
-          assert.ok(setupLogs().includes(`${setupOrigin}/setup#token=${setupToken}`), `the startup message does not carry the link: ${setupLogs()}`);
+          const setupTLSPort = setupLogs().match(/HTTPS listening on 127\.0\.0\.1:(\d+)/)?.[1];
+          assert.ok(setupTLSPort && setupLogs().includes(`https://127.0.0.1:${setupTLSPort}/setup#token=${setupToken}`), `the startup message does not carry the HTTPS link: ${setupLogs()}`);
           assert.ok(setupLogs().includes(`\n  ${setupToken}\n`) && setupLogs().includes(`The token is also in ${tokenFile}`), `the startup message must print the token and name its file: ${setupLogs()}`);
           // Opening the plain address of a server with no owner asks for the setup token (there is no login that could work), tells where to
           // find it, refuses a wrong one with a clear error, and accepts the one in the file.
@@ -3691,7 +3692,7 @@ async function main() {
     }
     for (const audit of rowAudit) { assert.deepEqual(audit.unrowed, [], `${audit.id}: settings fields outside a settings row`); assert.deepEqual(audit.noDesc, [], `${audit.id}: settings rows without a description`); assert.deepEqual(audit.noLabel, [], `${audit.id}: settings rows whose label does not point at their control`); assert.equal(audit.grouped, true, `${audit.id}: rows must sit in a settings group`); }
     for (const id of ['settings-general', 'settings-usages', 'settings-notifications', 'settings-roles', 'settings-macros']) assert.equal(rowAudit.some(item => item.id === id && item.rows > 0), true, `${id} was not audited or has no settings rows`);
-    assert.deepEqual(rowAudit.filter(item => item.id === 'settings-general').flatMap(item => item.rowIds).sort(), ['theme-select', 'long-code-lines', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-join-agent-chats', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create'].sort(), 'General holds the theme, code lines, Winter mode, room-preview switch, chat switches (join agent chats included), message-expiry window, reviewer switch, docker-only and warm-agent settings, prompt-cache keep-alive settings, and settings backup and the owner\'s full backup as rows');
+    assert.deepEqual(rowAudit.filter(item => item.id === 'settings-general').flatMap(item => item.rowIds).sort(), ['theme-select', 'long-code-lines', 'sidebar-preview', 'winter-mode', 'pref-system-events', 'pref-debug-inspector', 'pref-join-agent-chats', 'pref-quick-reaction-1', 'message-expiry-amount', 'agent-reviewer-enabled', 'agent-docker-only', 'agent-warm-idle', 'agent-keepalive-enabled', 'agent-keepalive-claude-minutes', 'agent-keepalive-codex-minutes', 'agent-keepalive-stop-after-hours', 'settings-backup-export', 'settings-backup-file', 'full-backup-create', 'tls-redirect-other-machines'].sort(), 'General holds the theme, code lines, Winter mode, room-preview switch, chat switches (join agent chats included), message-expiry window, reviewer switch, docker-only and warm-agent settings, prompt-cache keep-alive settings, TLS redirect, and settings backup and the owner\'s full backup as rows');
     // One spacing system on every settings page, at desktop and phone width: each section label, card and action row ends before
     // the next one starts with a gap between them (no overlap, no touching), text inside a card keeps its padding from the card
     // edge, and row actions such as move, remove and delete are icon buttons with a tooltip and an accessible name.
@@ -3734,7 +3735,7 @@ async function main() {
         await showList();
         // The owner's full nav in both groups; on a phone the captions are gone but the gap before Machines stays.
         const nav = await settingsNav(settingsPage);
-        assert.deepEqual(nav.items, ['SETTINGS', 'PERSONAL', 'appearance', 'chat', 'notifications', 'account', 'SERVER', 'users', 'usages', 'telemetry', 'storage', 'backup', 'AGENTS', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'], `Settings nav order at ${width}px`);
+        assert.deepEqual(nav.items, ['SETTINGS', 'PERSONAL', 'appearance', 'chat', 'notifications', 'account', 'SERVER', 'users', 'network', 'usages', 'telemetry', 'storage', 'backup', 'AGENTS', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'], `Settings nav order at ${width}px`);
         assert.ok(!nav.focusable && nav.gap >= nav.tabGap + 14, `the AGENTS group is set apart at ${width}px: ${JSON.stringify(nav)}`);
         for (const tab of tabs) {
           await showList();
@@ -7728,7 +7729,7 @@ async function main() {
     // A reset link is one card too: it names the account, asks for a password and signs in with it.
     {
       // The target is a throwaway account: a reset ends its sessions, and the invitee's page below is still in use.
-      const origin = new URL(inviteLink).origin;
+      const inviteOrigin = new URL(inviteLink).origin;
       const mint = body => first.evaluate(async payload => {
         const csrf = (await (await fetch('/api/me')).json()).csrf_token;
         return (await (await fetch('/api/invites', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(payload) })).json()).token;
@@ -7739,7 +7740,7 @@ async function main() {
       assert.equal(made.status, 201);
       const resetToken = await mint({ kind: 'reset', target_user_id: (await made.json()).user_id });
       const resetContext = await browser.createBrowserContext(), resetPage = await resetContext.newPage();
-      await gotoPage(resetPage, `${origin}/#invite=${resetToken}`);
+      await gotoPage(resetPage, `${inviteOrigin}/#invite=${resetToken}`);
       await resetPage.waitForSelector('.invite-entry:not([hidden])');
       assert.deepEqual(await resetPage.evaluate(() => ({ lead: document.querySelector('.invite-lead').textContent, login: document.querySelector('.invite-entry [name=login]').value, readOnly: document.querySelector('.invite-entry [name=login]').readOnly,
         submit: document.querySelector('.invite-entry button[type=submit]').textContent, signIn: document.querySelector('#login-form').hidden })),

@@ -33,7 +33,7 @@ for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED
     if (owner) { serverEnv.AIMEBU_OWNER_LOGIN = owner.login; serverEnv.AIMEBU_OWNER_PASSWORD = owner.password; }
     return serverEnv;
   });
-  const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
+  const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--ignore-certificate-errors'] });
   const errors = [];
   const open = async ({ width = 1280, height = 900, reduced = true, context } = {}) => {
     const page = await (context || browser).newPage(); page.setDefaultTimeout(PAGE_DEFAULT_TIMEOUT_MS);

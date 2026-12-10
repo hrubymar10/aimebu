@@ -165,6 +165,9 @@ type Server struct {
 	cleanupAttempt    cleanupAttempts
 	diskCache         *diskReport
 	TLSPort           int
+	TLSGenerated      bool
+	TLSCertPath       string
+	RedirectToHTTPS   atomic.Int32 // 0 follows certificate source, 1 off, 2 on
 	// Setup is the first-run owner setup; nil, or closed, once an owner exists.
 	Setup                  *auth.OwnerSetup
 	maintenance            atomic.Bool
@@ -237,6 +240,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/login", s.hostChecked(s.login))
 	mux.Handle("GET /api/telemetry/settings", s.Auth.RequireUser(http.HandlerFunc(s.telemetrySettings)))
 	mux.Handle("PUT /api/telemetry/settings", s.Auth.RequireUser(http.HandlerFunc(s.telemetrySettings)))
+	mux.Handle("GET /api/tls/settings", s.Auth.RequireUser(http.HandlerFunc(s.tlsSettings)))
+	mux.Handle("PUT /api/tls/settings", s.Auth.RequireUser(http.HandlerFunc(s.tlsSettings)))
+	mux.Handle("GET /api/tls/certificate", s.Auth.RequireUser(http.HandlerFunc(s.tlsCertificate)))
 	mux.Handle("GET /api/me/telemetry", s.Auth.RequireUser(http.HandlerFunc(s.telemetryIdentity)))
 	mux.Handle("PUT /api/me/telemetry", s.Auth.RequireUser(http.HandlerFunc(s.telemetryIdentity)))
 	mux.Handle("POST /api/me/telemetry/fingerprint", s.Auth.RequireUser(http.HandlerFunc(s.telemetryIdentity)))

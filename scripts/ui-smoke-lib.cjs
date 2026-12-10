@@ -131,7 +131,7 @@ async function start() {
   try {
     supervisor = spawn(binary, ['supervisor'], { env: { ...isolatedEnv, AIMEBU_URL: origin }, stdio: ['ignore', 'pipe', 'pipe'] });
     let supervisorLogs = ''; supervisor.stderr.on('data', data => supervisorLogs += data);
-    browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
+    browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--ignore-certificate-errors'] });
     // A page wait that dies with "frame got detached" and no step in its trace means Chromium itself went away; say so.
     browser.process()?.once('exit', (code, signal) => { if (!browserClosing) console.error(`Chromium exited before the smoke finished (code ${code}, signal ${signal}); a pending wait fails as "frame got detached"`); });
     // The smoke exercises threads, copy and links through the compact toolbar (style C); style A, the product default, has
@@ -276,7 +276,7 @@ async function start() {
         { caption: 'Settings', captionFirst: true, title: 'Settings', selected: 'Appearance', closeGlyph: 'icon', closeQuiet: true, navWidth: 240, fullHeight: true, selectedTinted: true }, 'the Settings dialog follows v1: the selected tab is tinted with --accent-dim (outlined in high contrast)');
       const nav = await settingsNav(page);
       if (nav.items.includes('AGENTS')) { // the owner and admins: both groups, the AGENTS caption a group gap below Macros
-        assert.deepEqual(nav.items.filter(item => item !== 'usages' && item !== 'users'), ['SETTINGS', 'PERSONAL', 'appearance', 'chat', 'notifications', 'account', 'SERVER', 'telemetry', 'storage', 'backup', 'AGENTS', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'], 'Settings nav sections');
+        assert.deepEqual(nav.items.filter(item => item !== 'usages' && item !== 'users'), ['SETTINGS', 'PERSONAL', 'appearance', 'chat', 'notifications', 'account', 'SERVER', 'network', 'telemetry', 'storage', 'backup', 'AGENTS', 'roles', 'prompts', 'macros', 'harnesses', 'machines', 'isolation'], 'Settings nav sections');
         assert.ok(nav.sameStyle && !nav.focusable && nav.gap >= nav.tabGap + 14, `the AGENTS caption looks like SERVER, takes no focus and opens a gap: ${JSON.stringify(nav)}`);
       }
     }

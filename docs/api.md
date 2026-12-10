@@ -110,10 +110,17 @@ peer address (including IPv4-mapped IPv6 addresses) and ignores
 allowlist and warns if `AIMEBU_BIND` is non-loopback while the default
 loopback-only allowlist is active. For remote access, set both the bind and
 the allowed source network.
-When `AIMEBU_TLS_CERT` and `AIMEBU_TLS_KEY` are both set, the server also
-listens with HTTPS on `AIMEBU_TLS_PORT` (default `9996`). HTTP remains on its
+The aimebu-server listens with HTTPS on `AIMEBU_TLS_PORT` (default `9996`),
+using a generated certificate unless `AIMEBU_TLS_CERT` and `AIMEBU_TLS_KEY`
+are both set. HTTP remains on its
 configured port; both listeners apply the same allowlist. A missing or invalid
 certificate pair fails startup. See [HTTPS setup](tls.md).
+The owner may `GET` or `PUT /api/tls/settings`. A `PUT` body
+`{"redirect_other_machines":true|false}` stores the redirect choice and applies
+it at once. The response has `redirect_other_machines`, `certificate_source`
+(`generated`, `configured`, or `unavailable`) and `certificate_available`.
+`GET /api/tls/certificate` downloads only the public PEM certificate; all
+three routes require an owner session and have no agent route.
 The host machine credential is written to `server/host-machine.key` with
 0600 permissions; startup logs the path only.
 

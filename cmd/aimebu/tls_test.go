@@ -86,16 +86,23 @@ func TestResolveServerTLSConfig(t *testing.T) {
 	t.Setenv("AIMEBU_TLS_CERT", "")
 	t.Setenv("AIMEBU_TLS_KEY", "")
 	t.Setenv("AIMEBU_TLS_PORT", "")
-	if config, err := resolveServerTLSConfig(9897); err != nil || config != nil {
-		t.Fatalf("TLS off = (%v, %v)", config, err)
+	t.Setenv("AIMEBU_CONFIG_DIR", t.TempDir())
+	if config, err := resolveServerTLSConfig(9897); err != nil || config == nil || !config.generated {
+		t.Fatalf("generated TLS = (%v, %v)", config, err)
+	}
+	if check := checkTLS(9897); !strings.Contains(check.Description, "generated certificate") || !strings.Contains(check.Description, "SANs: ") {
+		t.Fatalf("doctor generated certificate: %+v", check)
 	}
 	t.Setenv("AIMEBU_TLS_CERT", cert)
 	if _, err := resolveServerTLSConfig(9897); err == nil {
 		t.Fatal("accepted certificate without key")
 	}
 	t.Setenv("AIMEBU_TLS_KEY", key)
-	if config, err := resolveServerTLSConfig(9897); err != nil || config.port != 9996 {
+	if config, err := resolveServerTLSConfig(9897); err != nil || config.port != 9996 || config.generated || config.certPath != cert {
 		t.Fatalf("TLS default = (%v, %v)", config, err)
+	}
+	if check := checkTLS(9897); !strings.Contains(check.Description, "configured certificate") || !strings.Contains(check.Description, "SANs: ") {
+		t.Fatalf("doctor configured certificate: %+v", check)
 	}
 	for _, value := range []string{"0", "65536", "invalid", "9897"} {
 		t.Setenv("AIMEBU_TLS_PORT", value)
@@ -115,6 +122,111 @@ func TestResolveServerTLSConfig(t *testing.T) {
 	t.Setenv("AIMEBU_TLS_KEY", invalid)
 	if _, err := resolveServerTLSConfig(9897); err == nil {
 		t.Fatal("accepted invalid certificate pair")
+	}
+}
+
+func TestGeneratedCertificateReuseAndRenewal(t *testing.T) {
+	root := t.TempDir()
+	certPath, keyPath := filepath.Join(root, "server/tls/cert.pem"), filepath.Join(root, "server/tls/key.pem")
+	if err := ensureGeneratedCertificate(certPath, keyPath); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.Stat(keyPath)
+	if err != nil || key.Mode().Perm() != 0o600 {
+		t.Fatalf("key mode: %v %v", key, err)
+	}
+	if err := ensureGeneratedCertificate(certPath, keyPath); err != nil {
+		t.Fatal(err)
+	}
+	reused, _ := os.ReadFile(certPath)
+	if !bytes.Equal(first, reused) {
+		t.Fatal("certificate not reused")
+	}
+	// An otherwise valid pair without the current SANs must be replaced.
+	oldCert, oldKey := testCertificate(t)
+	data, _ := os.ReadFile(oldCert)
+	private, _ := os.ReadFile(oldKey)
+	if err := os.WriteFile(keyPath, private, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureGeneratedCertificate(certPath, keyPath); err != nil {
+		t.Fatal(err)
+	}
+	changed, _ := os.ReadFile(certPath)
+	if bytes.Equal(changed, data) {
+		t.Fatal("SAN change did not regenerate")
+	}
+	// A pair whose expiration is inside the renewal window is replaced too.
+	soonCert, soonKey := writeCertificate(t, root, "soon-generated", time.Now().Add(10*24*time.Hour))
+	data, _ = os.ReadFile(soonCert)
+	private, _ = os.ReadFile(soonKey)
+	if err := os.WriteFile(keyPath, private, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureGeneratedCertificate(certPath, keyPath); err != nil {
+		t.Fatal(err)
+	}
+	renewed, _ := os.ReadFile(certPath)
+	if bytes.Equal(renewed, data) {
+		t.Fatal("near-expiry certificate did not renew")
+	}
+}
+
+func TestDoctorReportsGeneratedCertificatePathFailure(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AIMEBU_CONFIG_DIR", root)
+	t.Setenv("AIMEBU_TLS_CERT", "")
+	t.Setenv("AIMEBU_TLS_KEY", "")
+	t.Setenv("AIMEBU_TLS_PORT", "")
+	if err := os.MkdirAll(filepath.Join(root, "server"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "server", "tls"), []byte("blocked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkTLS(9897); check.Status != statusFail || !strings.Contains(check.Description, "not a directory") {
+		t.Fatalf("doctor should report a blocked generated-certificate directory: %+v", check)
+	}
+}
+
+func TestServerKeepsHTTPWhenCertificateGenerationFails(t *testing.T) {
+	root := t.TempDir()
+	useMigratedConfigDir(t, root)
+	if err := os.WriteFile(filepath.Join(root, "server", "tls"), []byte("blocked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	port := freeTCPPorts(t, 1)[0]
+	t.Setenv("AIMEBU_PORT", fmt.Sprint(port))
+	t.Setenv("AIMEBU_TLS_CERT", "")
+	t.Setenv("AIMEBU_TLS_KEY", "")
+	t.Setenv("AIMEBU_TLS_PORT", "")
+	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "0")
+	t.Setenv("AIMEBU_USAGES", "0")
+	t.Setenv("AIMEBU_OWNER_LOGIN", "owner")
+	t.Setenv("AIMEBU_OWNER_PASSWORD", "test-password-123")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	var stdout, stderr bytes.Buffer
+	ready := watchServing(t)
+	go func() { done <- serverCommand(ctx, &stdout, &stderr) }()
+	waitServerStatus(t, fmt.Sprintf("http://127.0.0.1:%d/api/me", port), testHTTP, http.StatusUnauthorized, ready, done, &stderr)
+	if !strings.Contains(stderr.String(), "warning: HTTPS unavailable: generate TLS certificate:") {
+		t.Fatalf("generation failure was not logged: %s", stderr.String())
+	}
+	cancel()
+	if code := receive(t, "the server stopping", done, serverStopLimit); code != 0 {
+		t.Fatalf("server exit=%d stderr=%s", code, stderr.String())
 	}
 }
 

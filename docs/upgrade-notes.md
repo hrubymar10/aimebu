@@ -1,5 +1,13 @@
 # Upgrade notes
 
+## Automatic HTTPS listener
+
+After this upgrade, every aimebu-server instance without an owner-provided
+certificate generates one under its config directory and starts an HTTPS
+listener on port 9996. Make sure that port is free. HTTP remains available;
+redirecting other machines to HTTPS defaults off for the generated certificate.
+The owner can change the redirect in Settings → Server → Network & HTTPS.
+
 What changes for a running install when it is upgraded to a build with the security hardening of this series, and what to do about it.
 Each item names the document that describes the behaviour in full.
 

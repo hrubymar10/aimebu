@@ -1,4 +1,5 @@
-// Starts an aimebu server on a port of its own, for the scripts that drive one (the page tests' scratch server, the smoke, the audits).
+// Starts an aimebu server on HTTP and HTTPS ports of its own, for the scripts
+// that drive one (the page tests' scratch server, the smoke, the audits).
 //
 // A free port is found by listening on :0 and closing, and the server binds it a moment later, in another process: something else on the
 // machine (another test run, the OS handing the port to an outgoing connection) can take it in between, and the server then says "already
@@ -15,14 +16,19 @@ const BIND_SETTLE_MS = 600;
 // True when the server's output says it could not bind its port (listenError in cmd/aimebu/main.go: "port N is already in use by another process").
 const bindFailed = logs => /already in use|address already in use|EADDRINUSE/i.test(logs);
 
-// Starts `binary server` and waits for it to answer. `envFor(port)` gives the environment of one attempt (AIMEBU_PORT among it). `label` names the
+// Starts `binary server` and waits for it to answer. `envFor(port)` gives the environment of one attempt (AIMEBU_PORT among it); an unset
+// AIMEBU_TLS_PORT gets a separate free port so parallel scratch servers do not all bind the production default. `label` names the
 // server in an error; `args` is what follows the binary (a test passes a stand-in script). Returns { child, port, origin, logs() } where logs() is what the server printed so far.
 async function startServer(binary, envFor, { label = 'server', attempts = 5, args = ['server'], cwd, stdio = ['ignore', 'pipe', 'pipe'], waitMs = 30000 } = {}) {
   let last = '';
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const port = await freePort(), origin = `http://127.0.0.1:${port}`;
+    let tlsPort = await freePort();
+    while (tlsPort === port) tlsPort = await freePort();
     const began = Date.now();
-    const child = spawn(binary, args, { env: envFor(port), cwd, stdio });
+    const env = envFor(port);
+    if (!env.AIMEBU_TLS_PORT) env.AIMEBU_TLS_PORT = String(tlsPort);
+    const child = spawn(binary, args, { env, cwd, stdio });
     let logs = '';
     child.stderr?.on('data', data => { logs += data; }); child.stdout?.on('data', data => { logs += data; });
     let exited = false; child.once('exit', () => { exited = true; });

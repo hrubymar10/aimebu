@@ -71,6 +71,7 @@ func init() {
 		"POST /api/projects", "POST /api/roles", "POST /api/cleanup", "GET /api/cleanup/log", "GET /api/cleanup/settings", "PUT /api/cleanup/settings",
 		"GET /api/disk", "GET /api/retention", "PUT /api/retention", "PUT /api/macros", "PUT /api/usage-limit-default",
 		"GET /api/agent-isolation", "PUT /api/agent-isolation", "GET /api/telemetry/settings", "PUT /api/telemetry/settings",
+		"GET /api/tls/settings", "PUT /api/tls/settings", "GET /api/tls/certificate",
 		"GET /api/settings-backup", "POST /api/settings-backup/apply", "POST /api/settings-backup/preview", "POST /api/local-supervisor/restart", "GET /api/backups", "POST /api/backups",
 		"POST /api/invites", "POST /api/sounds", "PUT /api/switcher", "POST /api/usages/refresh", "POST /api/usages/providers",
 		"POST /api/usages/settings", "POST /api/usages/mistral/config", "POST /api/usages/ollama/config", "POST /api/usages/copilot/login/start",

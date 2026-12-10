@@ -1265,6 +1265,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 :root:root #project-dialog h2 { font-size: 1.15rem; }
 
 .settings-group > .settings-facts { margin: 0; padding: var(--space-6) 14px; }
+#tls-settings .settings-group > .settings-intro { margin: 0; padding: var(--space-6) 14px; }
 
 /* An account that is not the active one says so in words, beside the name (the active one's green edge and ACTIVE pill are not the only difference). */
 
@@ -1332,6 +1333,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 #settings-general[data-cat="chat"] > .settings-subsection:not(#chat-preferences),
 #settings-general[data-cat="storage"] > .settings-subsection:not(#message-retention, #prompt-cache),
 #settings-general[data-cat="isolation"] > .settings-subsection:not(#agent-isolation),
+#settings-general[data-cat="network"] > .settings-subsection:not(#tls-settings),
 #settings-general[data-cat="backup"] > .settings-subsection:not(#settings-backup, #full-backups) { display: none; }
 /* The category head (icon, name, subcategory rows) is part of what scrolls: the dialog body scrolls as a whole and only its top bar stays, so the rows never sit pinned over the settings they lead to. */
 :is(#settings-dialog, #room-info-dialog) .settings-body { overflow-y: auto; }

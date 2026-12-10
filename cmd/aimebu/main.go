@@ -620,16 +620,7 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 		defer serverLogs.close()
 	}
 	warnIgnoredSupervisorMode(stderr)
-	tlsConfig, err := resolveServerTLSConfig(config.port)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	if tlsConfig != nil {
-		if warning := tlsKeyWarning(os.Getenv("AIMEBU_TLS_KEY")); warning != "" {
-			fmt.Fprintln(stderr, warning)
-		}
-	}
+	var tlsConfig *serverTLSConfig
 	publicURL, err := resolvePublicURL()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -658,14 +649,6 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 		(*hook)(listener)
 	}
 	var tlsListener net.Listener
-	if tlsConfig != nil {
-		tlsListener, err = listenTLS(config.bind, tlsConfig)
-		if err != nil {
-			fmt.Fprintln(stderr, listenError(config.bind, tlsConfig.port, err))
-			return 1
-		}
-		defer tlsListener.Close()
-	}
 	if err := checkV1CutoverPort(config.root, config.port, 9997, stderr); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -697,6 +680,25 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
+	}
+	tlsConfig, err = resolveServerTLSConfig(config.port)
+	if err != nil {
+		if !strings.HasPrefix(err.Error(), "generate TLS certificate:") {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintln(stderr, "warning: HTTPS unavailable:", err)
+	}
+	if tlsConfig != nil {
+		if warning := tlsKeyWarning(os.Getenv("AIMEBU_TLS_KEY")); warning != "" {
+			fmt.Fprintln(stderr, warning)
+		}
+		tlsListener, err = listenTLS(config.bind, tlsConfig)
+		if err != nil {
+			fmt.Fprintln(stderr, listenError(config.bind, tlsConfig.port, err))
+			return 1
+		}
+		defer tlsListener.Close()
 	}
 	if _, err := carryV1CredentialTargets(config.root); err != nil {
 		fmt.Fprintln(stderr, err)
@@ -917,6 +919,12 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 	service.Auth.PublicURL = publicURL
 	if tlsConfig != nil {
 		service.TLSPort = tlsConfig.port
+		service.TLSGenerated = tlsConfig.generated
+		service.TLSCertPath = tlsConfig.certPath
+	}
+	if err := service.LoadTLSRedirect(context.Background()); err != nil {
+		fmt.Fprintln(stderr, "TLS redirect setting:", err)
+		return 1
 	}
 	switcherRoot := filepath.Join(config.root, "switcher")
 	service.Switcher, err = switcher.New(switcherRoot)

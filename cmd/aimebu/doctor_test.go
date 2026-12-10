@@ -273,8 +273,8 @@ func TestCheckBindAllow(t *testing.T) {
 	}{
 		{"loopback bind", serverConfig{bind: "127.0.0.1", port: 9897, allow: allow, allowDefault: true}, false, statusOK},
 		{"ipv6 loopback bind", serverConfig{bind: "::1", port: 9897, allow: allow}, false, statusOK},
-		{"non-loopback without tls", serverConfig{bind: "0.0.0.0", port: 9897, allow: allow}, false, statusWarn},
-		{"non-loopback with tls", serverConfig{bind: "0.0.0.0", port: 9897, allow: allow}, true, statusOK},
+		{"non-loopback with generated tls", serverConfig{bind: "0.0.0.0", port: 9897, allow: allow}, false, statusOK},
+		{"non-loopback with invalid tls", serverConfig{bind: "0.0.0.0", port: 9897, allow: allow}, true, statusWarn},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

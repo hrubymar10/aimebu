@@ -243,7 +243,7 @@ people reach for most:
 | `AIMEBU_BIND` | `127.0.0.1` | Address the server listens on. |
 | `AIMEBU_PORT` | `9997` | HTTP port. |
 | `AIMEBU_ALLOW` | loopback | Comma-separated IPs or CIDRs allowed to connect. Add your network when binding to a non-loopback address. The local supervisor's loopback address is admitted even with a custom list. |
-| `AIMEBU_TLS_CERT` / `AIMEBU_TLS_KEY` | unset | PEM files; set both for HTTPS on `AIMEBU_TLS_PORT` (default `9996`). See [HTTPS](docs/tls.md). |
+| `AIMEBU_TLS_CERT` / `AIMEBU_TLS_KEY` | unset | PEM files; set both to replace the generated self-signed certificate. HTTPS listens on `AIMEBU_TLS_PORT` (default `9996`). See [HTTPS](docs/tls.md). |
 | `AIMEBU_PUBLIC_URL` | unset | The origin advertised behind a reverse proxy. |
 | `AIMEBU_ALLOWED_HOSTS` | unset | Extra host names that sign-in and setup answer to (needed for a LAN name). |
 | `AIMEBU_OWNER_LOGIN` / `AIMEBU_OWNER_PASSWORD` | unset | Create the owner on first start, for headless installs. Otherwise the server prints a one-time setup link. |

@@ -52,7 +52,8 @@ func (s *Server) RedirectPlainToHTTPS(next http.Handler) http.Handler {
 		return next
 	}
 	redirecting := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS != nil || fromThisMachine(r) || strings.HasPrefix(r.URL.Path, "/api/agent/") || strings.HasPrefix(r.URL.Path, "/api/machine") {
+		choice := s.RedirectToHTTPS.Load()
+		if choice == 1 || (choice == 0 && s.TLSGenerated) || r.TLS != nil || fromThisMachine(r) || strings.HasPrefix(r.URL.Path, "/api/agent/") || strings.HasPrefix(r.URL.Path, "/api/machine") {
 			next.ServeHTTP(w, r)
 			return
 		}

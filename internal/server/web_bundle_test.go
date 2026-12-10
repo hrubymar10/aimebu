@@ -412,7 +412,9 @@ func TestAcceptsGzip(t *testing.T) {
 // 1,238,373 across scripts; both ceilings go to the next 500 above.
 const entryCeiling = 611_500
 
-const allScriptsCeiling = 1_238_500
+// The Network & HTTPS settings add a lazy page: 1,240,603 bytes across scripts,
+// rounded to the next 500.
+const allScriptsCeiling = 1_241_000
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

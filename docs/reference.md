@@ -364,9 +364,13 @@ listener. `AIMEBU_ALLOW` limits client source IPs to comma-separated IPs or
 CIDRs; its default is `127.0.0.0/8,::1/128`. When binding to a non-loopback
 address, include the remote network explicitly, for example
 `AIMEBU_BIND=0.0.0.0 AIMEBU_ALLOW=127.0.0.0/8,::1/128,192.168.1.0/24`.
-Set `AIMEBU_TLS_CERT` and `AIMEBU_TLS_KEY` together to add HTTPS on
-`AIMEBU_TLS_PORT` (default `9996`) while retaining HTTP; the HTTP listener then
-redirects other machines to HTTPS. Both listeners use the same bind and allowlist.
+The aimebu-server serves HTTPS on `AIMEBU_TLS_PORT` (default `9996`) with a
+generated certificate when no certificate is configured. Set `AIMEBU_TLS_CERT`
+and `AIMEBU_TLS_KEY` together to use your own pair instead. HTTP remains on
+its port. The owner can save **Redirect other machines to HTTPS** in Settings →
+Server → Network & HTTPS; it defaults off for a generated certificate and on
+for an owner-provided one. The public certificate can be downloaded there.
+Both listeners use the same bind and allowlist.
 Sign-in, setup, invites and pairing answer only a `Host` of `localhost`, an IP address,
 the public URL's host or a name in `AIMEBU_ALLOWED_HOSTS` (comma-separated), which
 you set when you reach the server by a LAN name; when upgrading, read the [upgrade notes](upgrade-notes.md). See [HTTPS setup](tls.md) for certificates,

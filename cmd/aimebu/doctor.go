@@ -16,6 +16,7 @@ import (
 
 	"github.com/goccy/go-json"
 
+	"github.com/hrubymar10/aimebu/v2/internal/configroot"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
@@ -362,25 +363,44 @@ func checkServerHealth(ctx context.Context, bind string, port int) doctorCheck {
 // certificate expiring in less than 14 days warns.
 func checkTLS(httpPort int) doctorCheck {
 	const name = "tls"
-	config, err := resolveServerTLSConfig(httpPort)
+	config, err := resolveServerTLSConfigMode(httpPort, false)
 	if err != nil {
 		return doctorCheck{name, statusFail, err.Error(), "", ""}
 	}
 	if config == nil {
-		return doctorCheck{name, statusOK, "not configured (HTTP only)", "", ""}
+		root, err := configroot.FromEnv()
+		if err != nil {
+			return doctorCheck{name, statusFail, err.Error(), "", ""}
+		}
+		dir := filepath.Join(root, "server", "tls")
+		if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+			return doctorCheck{name, statusFail, dir + " is not a directory; certificate generation cannot write there", "", ""}
+		} else if err != nil && !os.IsNotExist(err) {
+			return doctorCheck{name, statusFail, fmt.Sprintf("%s: %v", dir, err), "", ""}
+		}
+		return doctorCheck{name, statusOK, "generated certificate pending first server start", "", ""}
 	}
 	cert := config.certificate.Leaf
 	if cert == nil {
 		return doctorCheck{name, statusFail, "certificate did not parse", "", ""}
 	}
+	source := "configured"
+	if config.generated {
+		source = "generated"
+	}
+	sans := append([]string{}, cert.DNSNames...)
+	for _, ip := range cert.IPAddresses {
+		sans = append(sans, ip.String())
+	}
+	description := fmt.Sprintf("%s certificate expires on %s; SANs: %s (HTTPS on port %d)", source, cert.NotAfter.Format("2006-01-02"), strings.Join(sans, ", "), config.port)
 	if time.Now().After(cert.NotAfter) {
-		return doctorCheck{name, statusFail, fmt.Sprintf("certificate expired on %s", cert.NotAfter.Format("2006-01-02")), "", ""}
+		return doctorCheck{name, statusFail, description, "", ""}
 	}
 	daysLeft := int(time.Until(cert.NotAfter).Hours() / 24)
 	if daysLeft < 14 {
-		return doctorCheck{name, statusWarn, fmt.Sprintf("certificate expires on %s (%d days left)", cert.NotAfter.Format("2006-01-02"), daysLeft), "", ""}
+		return doctorCheck{name, statusWarn, fmt.Sprintf("%s (%d days left)", description, daysLeft), "", ""}
 	}
-	return doctorCheck{name, statusOK, fmt.Sprintf("certificate expires on %s (HTTPS on port %d)", cert.NotAfter.Format("2006-01-02"), config.port), "", ""}
+	return doctorCheck{name, statusOK, description, "", ""}
 }
 
 // checkBindAllow reports the effective listener address and allowlist. Both
@@ -400,7 +420,7 @@ func checkBindAllow(config serverConfig) doctorCheck {
 	if config.allowDefault {
 		allowSummary += " (default)"
 	}
-	if !bindIP.IsLoopback() && !(os.Getenv("AIMEBU_TLS_CERT") != "" && os.Getenv("AIMEBU_TLS_KEY") != "") {
+	if !bindIP.IsLoopback() && checkTLS(config.port).Status == statusFail {
 		return doctorCheck{name, statusWarn, fmt.Sprintf("bind %s is non-loopback without TLS; allow %s", config.bind, allowSummary), "", ""}
 	}
 	return doctorCheck{name, statusOK, fmt.Sprintf("bind %s; allow %s", config.bind, allowSummary), "", ""}

@@ -1,6 +1,7 @@
 # HTTPS
 
-V2 can serve HTTPS with a certificate and key you supply. HTTP stays on
+The aimebu-server serves HTTPS with a generated self-signed certificate, or
+with a certificate and key you supply. HTTP stays on
 `AIMEBU_PORT` (default `9997`); HTTPS uses `AIMEBU_TLS_PORT` (default `9996`).
 Both listeners use the same `AIMEBU_BIND` address and `AIMEBU_ALLOW`
 allowlist. The local supervisor continues to use HTTP on loopback.
@@ -12,10 +13,18 @@ export AIMEBU_TLS_PORT=9996
 aimebu server
 ```
 
-Set both certificate variables or neither. Startup fails if only one is set,
+Set both certificate variables or neither. With neither set, the aimebu-server
+stores `server/tls/cert.pem` and `server/tls/key.pem` under its config directory,
+reuses them across restarts, and renews them within 30 days of expiry or when
+the host's names or interface addresses change. The key is mode `0600`; the
+certificate lasts 397 days and covers localhost, loopback addresses, the host
+name, its `.local` name and non-loopback interface addresses. If generation
+fails, startup logs one warning and continues with HTTP only; `aimebu doctor`
+reports the failure. A configured certificate takes priority.
+
+Startup fails if only one is set,
 either file is missing or unreadable, the pair cannot be loaded, the TLS port
-is invalid, or it equals the HTTP port. With neither set, the server uses HTTP
-only. If the key file is readable by any other user of the machine (the "other" read bit
+is invalid, or it equals the HTTP port. If the key file is readable by any other user of the machine (the "other" read bit
 is set, as in mode `0644`), the server starts and logs a warning naming the file; it never
 refuses, and group access (`0640`) is allowed without a warning. Keep the key at `0600` (or `0640`
 for a shared service group). Sessions set the `Secure` cookie attribute on HTTPS requests, and on
@@ -38,10 +47,12 @@ notification permission button.
 
 ## Plain HTTP next to HTTPS
 
-With a certificate configured, the plain-HTTP listener answers a request from
+With an owner-provided certificate, the plain-HTTP listener answers a request from
 another machine with a `308` redirect to the same address on `AIMEBU_TLS_PORT`
-(the method and the whole path and query are kept), so nothing a person types or
-a supervisor sends crosses the network in the clear by default. A request from
+(the method and the whole path and query are kept). With a generated certificate,
+redirecting is off by default because clients do not yet trust it. The owner
+can switch **Redirect other machines to HTTPS** in Settings → Server → Network
+& HTTPS; the saved choice applies to either certificate source. A request from
 this machine itself, from a loopback address or from the address the connection was
 accepted on, is served as before: that is how the local supervisor and the
 command line reach the server, and nothing there crosses a network. The agents'
@@ -89,6 +100,15 @@ to (see [telemetry](telemetry.md)); the event socket's own origin is named only 
 `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 
 ## Local certificate with mkcert
+
+Settings → Server → Network & HTTPS offers the public certificate as a download;
+the private key is never sent. On iPhone, open the downloaded certificate and
+enable trust in Settings → General → About → Certificate Trust Settings. On
+Mac, add it to Keychain Access and mark it Always Trust. Renewed certificates
+must be trusted again.
+
+For `aimebu doctor`, the TLS check names the certificate source, expiry date,
+and DNS and IP subject alternative names.
 
 ```bash
 mkcert -install
