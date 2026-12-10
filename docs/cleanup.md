@@ -76,7 +76,16 @@ one cause into one issue per room. A keep is not permanent: once at server
 start and then about hourly, the server offers every preserved worktree of a
 closed room to the removal again, so a refusal that has cleared — the stray
 branch switched back to the room branch or deleted — is removed by the
-ordinary removal, with nothing to telemetry. Any other sweep
+ordinary removal, with nothing to telemetry. The same re-check covers a
+room kept at closure because its branch was unmerged: once the branch's
+commits have landed in the base — the PR merged, the pin re-created — the
+next re-check removes the worktree, and while the branch is still unmerged
+it stays kept and silent. The removal judges against the base ref the local
+repository knows, and the re-check never fetches: a merge that happened on
+the remote is seen only after the local base ref is updated, which is the
+project folder's own Git — the owner's `git pull` (or any local merge) moves
+it; the sweep asks nothing of the network and no remote credentials. Any
+other sweep
 error still goes to telemetry, with the room id in a tag rather than in the
 message, so the same failure in many rooms groups into one issue. Only the
 worktree goes; the branch is kept, so reopening a room restores its worktree,

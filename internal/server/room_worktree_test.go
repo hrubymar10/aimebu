@@ -875,6 +875,72 @@ func TestCloseSweepKeepsAWorktreeOnAnotherBranchOutOfTelemetry(t *testing.T) {
 	}
 }
 
+// A room kept at closure because its branch was unmerged is re-offered too: the sweep records the removal's preserved
+// answer with the real path (internal/server/room_worktree.go), so the re-check's query (state preserved with a path)
+// covers it; when the branch's commits have landed in the base since, the next re-check removes it, with nothing to
+// telemetry. A room still unmerged stays kept and silent. Not parallel: the reporter is process-wide.
+func TestRecheckRemovesARoomClosedWhileUnmergedOnceItMerges(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/worktree", map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	// Unmerged work on the room branch, then the room closes: the first sweep pass records the removal's preserved answer.
+	if err := os.WriteFile(filepath.Join(item.Path, "wip.txt"), []byte("unmerged\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, item.Path, "add", "wip.txt")
+	gitTest(t, item.Path, "commit", "-qm", "unmerged work")
+	closeForSweep(t, f)
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("an unmerged worktree was removed: %v", err)
+	}
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "preserved" || recorded.Reason != "room branch has unmerged commits" {
+		t.Fatalf("at close: recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+	// Still unmerged: the re-check keeps it and stays silent.
+	f.srv.recheckPreservedClosedRoomWorktrees(t.Context())
+	telemetry.Current().Flush(time.Second)
+	if events := dispatcherErrors(sentEvents(transport)); len(events) != 0 {
+		t.Fatalf("the re-check reported an ordinary keep to telemetry: %+v", events)
+	}
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("a still-unmerged worktree was removed: %v", err)
+	}
+	// The branch's commits land in the base later (the PR is merged): the next re-check removes it.
+	pin := gitRevParse(t, item.Path, "rev-parse", "HEAD")
+	gitTest(t, root, "cherry-pick", pin)
+	f.srv.recheckPreservedClosedRoomWorktrees(t.Context())
+	telemetry.Current().Flush(time.Second)
+	if events := dispatcherErrors(sentEvents(transport)); len(events) != 0 {
+		t.Fatalf("the re-check reported the removal to telemetry: %+v", events)
+	}
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("the merged worktree survived the re-check: %v", err)
+	}
+	recorded, found, err = f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "removed" {
+		t.Fatalf("after merge: recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+}
+
 // A refusal is not permanent: the re-check offers the preserved worktree to the removal again, so a keep that has cleared
 // (here the stray branch switched back to the room branch) is removed on the next re-check, with nothing to telemetry. Not
 // parallel: the reporter is process-wide.
