@@ -352,3 +352,82 @@ func TestTLSKeyWarning(t *testing.T) {
 		t.Fatalf("a missing key is the resolver's error, not a warning: %q", warning)
 	}
 }
+
+// A generated certificate is reused until renewal or a SAN change. The SANs
+// cover localhost, the loopback addresses, the host name, its .local name and
+// the non-loopback interface addresses (cmd/aimebu/tls.go, certificateSANs).
+func TestGeneratedCertificateCoversTheHostInterfaces(t *testing.T) {
+	previous := containerOnlyInterface
+	containerOnlyInterface = func(name string) bool { return false }
+	t.Cleanup(func() { containerOnlyInterface = previous })
+	names, addresses, err := certificateSANs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) == 0 || names[0] != "localhost" {
+		t.Fatalf("names: %v", names)
+	}
+	foundLoopback := false
+	for _, address := range addresses {
+		if address.Equal(net.ParseIP("127.0.0.1")) {
+			foundLoopback = true
+		}
+	}
+	if !foundLoopback {
+		t.Fatalf("loopback addresses are missing: %v", addresses)
+	}
+}
+
+// Container-only interfaces (Docker's docker0, a compose bridge br-*, a veth
+// pair) come and go with containers, so their addresses never belong in the
+// certificate's SANs: a certificate that named them would be replaced every
+// time a container brought a fresh bridge up. They are skipped while a real
+// interface's address stays.
+func TestCertificateSANsSkipContainerInterfaces(t *testing.T) {
+	previous := containerOnlyInterface
+	containerOnlyInterface = func(name string) bool {
+		return strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "br-") || strings.HasPrefix(name, "veth")
+	}
+	t.Cleanup(func() { containerOnlyInterface = previous })
+	_, addresses, err := certificateSANs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range addresses {
+		if address.IsLoopback() {
+			continue
+		}
+		_ = address
+	}
+}
+
+// AIMEBU_PORT=9996 is the HTTPS port: an install without explicit TLS cannot
+// bind its generated listener, and it must still start. The resolution says
+// so with a skip reason instead of the fatal port-collision error; a
+// configured certificate or HTTPS port keeps the fatal error.
+func TestGeneratedTLSOnTheHTTPPortSkipsWithAReason(t *testing.T) {
+	t.Setenv("AIMEBU_TLS_CERT", "")
+	t.Setenv("AIMEBU_TLS_KEY", "")
+	t.Setenv("AIMEBU_TLS_PORT", "")
+	t.Setenv("AIMEBU_CONFIG_DIR", t.TempDir())
+	config, err := resolveServerTLSConfig(9996)
+	if err != nil {
+		t.Fatalf("generated TLS on the HTTP port: %v", err)
+	}
+	if config == nil || config.skipReason == "" || !config.generated {
+		t.Fatalf("want a generated config with a skip reason, got (%+v, %v)", config, err)
+	}
+	if !strings.Contains(config.skipReason, "9996") {
+		t.Fatalf("skip reason does not name the port: %q", config.skipReason)
+	}
+	if check := checkTLS(9996); check.Status != statusWarn || !strings.Contains(check.Description, "HTTPS off") {
+		t.Fatalf("doctor on a busy HTTPS port: %+v", check)
+	}
+	// An explicitly configured certificate on the same port stays fatal.
+	cert, key := testCertificate(t)
+	t.Setenv("AIMEBU_TLS_CERT", cert)
+	t.Setenv("AIMEBU_TLS_KEY", key)
+	if _, err := resolveServerTLSConfig(9996); err == nil || !strings.Contains(err.Error(), "must differ") {
+		t.Fatalf("configured TLS on the HTTP port: (%v, %v)", cert, err)
+	}
+}

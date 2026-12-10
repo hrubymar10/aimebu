@@ -18,7 +18,9 @@ stores `server/tls/cert.pem` and `server/tls/key.pem` under its config directory
 reuses them across restarts, and renews them within 30 days of expiry or when
 the host's names or interface addresses change. The key is mode `0600`; the
 certificate lasts 397 days and covers localhost, loopback addresses, the host
-name, its `.local` name and non-loopback interface addresses. If generation
+name, its `.local` name and non-loopback interface addresses (container
+interfaces — `docker*`, `br-*`, `veth*` — are left out, their addresses come
+and go with containers). If generation
 fails, startup logs one warning and continues with HTTP only; `aimebu doctor`
 reports the failure. A configured certificate takes priority.
 

@@ -28,6 +28,11 @@ type serverTLSConfig struct {
 	port        int
 	generated   bool
 	certPath    string
+	// skipReason says why the HTTPS listener is not served despite the
+	// configuration asking for it (the generated certificate's port is the
+	// HTTP port). The server logs it, serves HTTP only, and Health and
+	// `aimebu doctor` say so; an empty string means HTTPS is served.
+	skipReason string
 }
 
 func resolveServerTLSConfig(httpPort int) (*serverTLSConfig, error) {
@@ -44,14 +49,23 @@ func resolveServerTLSConfigMode(httpPort int, create bool) (*serverTLSConfig, er
 		}
 		port = parsed
 	}
-	if port == httpPort {
-		return nil, fmt.Errorf("AIMEBU_TLS_PORT must differ from AIMEBU_PORT")
-	}
 	generated := certPath == "" && keyPath == ""
 	if certPath == "" || keyPath == "" {
 		if !generated {
 			return nil, fmt.Errorf("AIMEBU_TLS_CERT and AIMEBU_TLS_KEY must be set together")
 		}
+	}
+	// The HTTPS port must differ from the HTTP port. With a generated
+	// certificate the server can do without HTTPS, so the collision is
+	// reported as a skip reason rather than a hard error (see
+	// serverTLSConfig.skipReason); with a configured certificate the
+	// owner chose the port and a wrong one is fatal, as before.
+	if port == httpPort {
+		if generated {
+			return &serverTLSConfig{port: port, generated: true,
+				skipReason: fmt.Sprintf("AIMEBU_PORT is %d, so the generated HTTPS listener has no port of its own (AIMEBU_TLS_PORT); the server serves HTTP only", httpPort)}, nil
+		}
+		return nil, fmt.Errorf("AIMEBU_TLS_PORT must differ from AIMEBU_PORT")
 	}
 	if generated {
 		root, err := configroot.FromEnv()
@@ -156,6 +170,14 @@ func writeTLSFile(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(f.Name(), path)
 }
 
+// containerOnlyInterface says whether an interface name belongs to a
+// container (Docker's docker0, a compose bridge br-*, a veth pair). Their
+// addresses come and go with containers, so they never belong in the
+// certificate's SANs; tests replace this to name a fake interface.
+var containerOnlyInterface = func(name string) bool {
+	return strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "br-") || strings.HasPrefix(name, "veth")
+}
+
 func certificateSANs() ([]string, []net.IP, error) {
 	host, err := os.Hostname()
 	if err != nil {
@@ -177,7 +199,7 @@ func certificateSANs() ([]string, []net.IP, error) {
 		return nil, nil, err
 	}
 	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || containerOnlyInterface(iface.Name) {
 			continue
 		}
 		addrs, err := iface.Addrs()
