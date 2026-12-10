@@ -2081,6 +2081,7 @@ compare-and-set on (state, rev) — an answer to an open item matches
   itself. It only removes the item
   from the Inbox listing and the unseen count — the ask is not closed, so the
   chat keeps its answer controls and an answer resolves it.
+  A person's ordinary reply never answers an open ask: only an answer-mode draft sent through `POST /api/inbox/{item}/answer` does. The agent receives that answer once, as a note whose `why` states whether the answer is one of its offered options (exact text, mention aside) or the person's own; the message view carries `answer_at` (the answer message's time).
 - Withdraw (requester or system): open → withdrawn. `resolved` stays final and
   rejects answers (`already_resolved`); so does `withdrawn` (`already_withdrawn`),
   except a card with structured choices in an open room whose agent exists: its

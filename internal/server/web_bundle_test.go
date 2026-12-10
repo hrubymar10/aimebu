@@ -342,8 +342,6 @@ func TestAcceptsGzip(t *testing.T) {
 	}
 }
 
-// The answer rules (docs/design/answers.md: answer mode, Own answer…, the receipt of a custom answer) took the tree to 611,545 entry bytes and 1,238,835 bytes across scripts; both
-// ceilings go up to the next 500 above that measure (612,000 and 1,239,000).
 // History of the measures. Every gzipped number below was a measure taken on one toolchain on the day, kept as history only: none of them is a ceiling, and
 // the test reads no gzip value to pass or fail (see bundleSizeFailure). Removing the sidebar layout experiment took the tree to 600,996 entry bytes, 1,184,890 bytes across scripts and 385,628 gzipped (from 604,283, 1,190,030 and
 // 387,336). Giving every script its debug id (the one-line banner and the `//# debugId=` comment: web_bundle.go, stampDebugID, and the debug_meta scrub in
@@ -421,6 +419,8 @@ func TestAcceptsGzip(t *testing.T) {
 // press) and the self-drawn checkbox (the shared checkbox style with its check
 // strips and the per-theme --on-accent tokens) measure 612,110 entry bytes and
 // 1,240,163 across scripts, under the ceilings above.
+// The answer rules (docs/design/answers.md: answer mode, Own answer…, the receipt of a custom answer) on top of it measure 612,690 entry bytes and 1,240,743 across
+// scripts, under the ceilings above too.
 const entryCeiling = 613_000
 
 const allScriptsCeiling = 1_248_000
