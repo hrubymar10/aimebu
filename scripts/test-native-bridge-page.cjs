@@ -85,6 +85,26 @@ async function main() {
     assert.ok(seen.posts.some(([name, body]) => name === 'sound' && body.sound_id === 'builtin:chime' && body.volume === 70), 'sound carries the chosen sound and volume');
     const target = await page.evaluate(() => { window.aimebuNativeOpenRoom('room_2', 'msg_9'); return window.aimebuNativePendingRoom; });
     assert.deepEqual(target, { roomID: 'room_2', messageID: 'msg_9' }, 'tap target waits until the web app is ready');
+    // An Inbox-item notification carries the item itself, so the tap can open the Inbox on it: a pool_change item has no card in its
+    // room to land on, and a usage alert has no room at all.
+    await page.evaluate(() => {
+      window.__store.arrived([
+        { id: 'inb_pool_1', kind: 'pool_change', room_id: 'room_9', project_id: 'prj_1', question: 'The pool changed' },
+        { id: 'inb_usage_1', kind: 'usage_alert', room_id: '', project_id: 'prj_1', question: 'Near the limit' },
+      ], new Map(), new Map());
+      return new Promise(resolve => setTimeout(resolve, 50));
+    });
+    const later = (await state(page)).posts.filter(([name]) => name === 'notify').map(([, body]) => body);
+    assert.deepEqual([later[3].room, later[3].inbox, later[3].tag], ['room_9', 'inb_pool_1', 'aimebu-inbox-inb_pool_1'], 'a pool_change notification carries its Inbox item');
+    assert.deepEqual([later[4].title, later[4].room, later[4].inbox], ['aimebu · Usages', '', 'inb_usage_1'], 'a usage alert carries its item next to its empty room');
+    const tap = await page.evaluate(() => {
+      let fired = 0;
+      document.addEventListener('aimebu:native-open-inbox', () => { fired++; }, { once: true });
+      window.aimebuNativeOpenInboxItem('inb_pool_1');
+      return [window.aimebuNativePendingInbox, fired];
+    });
+    assert.deepEqual(tap, [{ itemID: 'inb_pool_1' }, 1], 'an Inbox-item tap target waits until the web app is ready');
+    assert.deepEqual(await page.evaluate(() => { window.aimebuNativeOpenInboxItem(''); return window.aimebuNativePendingInbox; }), { itemID: 'inb_pool_1' }, 'an empty item id changes nothing');
     await page.close();
   }
   // Simulated insets exercise the actual responsive CSS without a device. The browser's layout and viewport stay unchanged.
@@ -169,6 +189,7 @@ async function main() {
     const plain = await mount();
     assert.equal(await plain.evaluate(() => typeof window.aimebuNativeCloseModal), 'undefined', 'no native hooks in a browser');
     assert.equal(await plain.evaluate(() => typeof window.aimebuNativeOpenRoom), 'undefined', 'no native room hook in a browser');
+    assert.equal(await plain.evaluate(() => typeof window.aimebuNativeOpenInboxItem), 'undefined', 'no native Inbox hook in a browser');
     assert.equal(await plain.evaluate(() => HTMLDialogElement.prototype.showModal.toString().includes('native code')), true, 'showModal is untouched in a browser');
     await plain.close();
   }

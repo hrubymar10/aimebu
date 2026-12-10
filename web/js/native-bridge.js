@@ -48,6 +48,12 @@ if (nativeMode) {
     window.aimebuNativePendingRoom = { roomID, messageID: typeof messageID === 'string' ? messageID : '' };
     document.dispatchEvent(new Event('aimebu:native-open-room'));
   };
+  // An Inbox-item tap: the app opens the Inbox on the item once the workspace is ready, as for rooms.
+  window.aimebuNativeOpenInboxItem = itemID => {
+    if (typeof itemID !== 'string' || !itemID) return;
+    window.aimebuNativePendingInbox = { itemID };
+    document.dispatchEvent(new Event('aimebu:native-open-inbox'));
+  };
   const showModal = HTMLDialogElement.prototype.showModal;
   HTMLDialogElement.prototype.showModal = function () { shownAt.set(this, ++shownCount); return showModal.apply(this, arguments); };
   // The shell's Cmd+W: closes the open dialog and says so, so the shell closes its window only when nothing was open. (Cmd+, is the page's own

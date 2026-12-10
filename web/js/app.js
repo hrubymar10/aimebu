@@ -96,6 +96,15 @@ async function openPendingNativeRoom() {
   else showToast('That room is no longer available.');
 }
 if (nativeMode) document.addEventListener('aimebu:native-open-room', () => { void openPendingNativeRoom(); });
+// The shell's tap on an Inbox-item notification: it waits for the workspace, then opens the Inbox on the item.
+async function openPendingNativeInboxItem() {
+  if (!nativeRoomReady) return;
+  const pending = window.aimebuNativePendingInbox;
+  if (!pending) return;
+  window.aimebuNativePendingInbox = null;
+  openInboxItemNotification(pending.itemID);
+}
+if (nativeMode) document.addEventListener('aimebu:native-open-inbox', () => { void openPendingNativeInboxItem(); });
 sidebar.watchPreview();
 chat.onOpenRoomRef = id => openReferencedRoom(id, true);
 // Pin and hide are set from the room settings; the room lists keep the per-user state.
@@ -186,10 +195,14 @@ onChunkFailure(async () => {
   if (current && pageBuild && current !== pageBuild) { updateBar.stale(); return; }
   showToast(current ? 'Could not load that part of the page. Try again.' : 'Could not load that part of the page: the server did not answer.');
 });
-const notifications = new InboxNotifications(item => {
+// A notification for an Inbox item opens the Inbox on that item, whatever its room: a pool_change, recovery, usage or delivery item has no card
+// in its room to land on. The browser's desktop note and the native shell's tap both end here; the card scrolls into view and flashes, as the
+// recovery and health jumps do. The startup has read the items already.
+function openInboxItemNotification(itemID) {
   inbox.show();
-  requestAnimationFrame(() => document.querySelector(`[data-inbox-id="${CSS.escape(item.id)}"]`)?.scrollIntoView({ block: 'center' }));
-}, (room, messageID) => { void selectByPerson(sidebar.rooms.get(room.id) || room, messageID); });
+  requestAnimationFrame(() => inbox.focusItem(itemID));
+}
+const notifications = new InboxNotifications(item => openInboxItemNotification(item.id), (room, messageID) => { void selectByPerson(sidebar.rooms.get(room.id) || room, messageID); });
 // What the server's own update check concluded, as the update banner's adapter reports it: the Health popover counts it as the server's
 // warning, so its verdict never says "all fine" while the banner is up.
 const serverBinaryState = signal('');
@@ -761,7 +774,7 @@ async function signedIn(session) {
   } finally {
     clearTimeout(preStreamDeadline);
     clearTimeout(startupDeadline);
-    if (startupSucceeded && startupActive()) { setStartupState('ready'); nativeRoomReady = true; void openPendingNativeRoom(); }
+    if (startupSucceeded && startupActive()) { setStartupState('ready'); nativeRoomReady = true; void openPendingNativeRoom(); void openPendingNativeInboxItem(); }
     // The page is ready before the Harnesses offer is decided (it asks the server, then the step's chunk is fetched): data-harness-offer="settled" says that
     // the card, if there is one, is on screen by now, so a script that clears the card on sign-in (the UI tests) does not race its arrival.
     if (startupSucceeded && startupActive()) void harnessOffer.finally(() => { if (active()) appView.dataset.harnessOffer = 'settled'; });

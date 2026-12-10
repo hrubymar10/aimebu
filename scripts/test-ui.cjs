@@ -2873,6 +2873,16 @@ async function main() {
     assert.deepEqual(await first.$$eval(`${recoveryCard} .inbox-decisions button`, els => els.map(el => [el.textContent, el.disabled])), [['Continue', false], ['Abandon', false], ['Abandon and stop', false]]);
     assert.equal(await first.$eval(`${deliveryCard} .inbox-evidence`, el => el.textContent.includes('reply was held')), true);
     assert.equal(await first.$$eval(`${deliveryCard} .inbox-decisions button`, els => els.length), 0);
+    // An Inbox-item notification tap (the native shell calls the hook with the item's id) opens the Inbox scrolled to and flashing
+    // that item, whatever its room: a delivery_failed item has no card in its room to land on.
+    const nativePage = await a.newPage();
+    await gotoPage(nativePage, `${origin}/?native=macos`);
+    await appReady(nativePage);
+    await nativePage.waitForFunction(() => document.querySelector('#inbox-count')?.textContent === '2');
+    await nativePage.evaluate(() => window.aimebuNativeOpenInboxItem('inb_smoke_delivery'));
+    await nativePage.waitForFunction(() => !document.querySelector('#inbox-view').hidden && document.querySelector('.chat').hidden);
+    await nativePage.waitForFunction(() => document.querySelector('[data-inbox-id="inb_smoke_delivery"]')?.classList.contains('message-flash'), { timeout: 10000 });
+    await nativePage.close();
     const heldPage = await a.newPage();
     await gotoPage(heldPage, `${origin}/?mock_delivery=1`);
     await appReady(heldPage);

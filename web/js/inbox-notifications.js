@@ -112,7 +112,8 @@ export class InboxNotifications {
     for (const item of items) {
       const room = item.kind === 'usage_alert' ? 'Usages' : rooms.get(item.room_id)?.title || 'a room';
       const project = projects.get(item.project_id)?.name;
-      if (nativeMode) { postNative('notify', { title: `aimebu · ${room}`, body: `${project ? `${project} · ` : ''}${item.question || 'New inbox item'}`.slice(0, 180), room: item.room_id, tag: `aimebu-inbox-${item.id}` }); continue; }
+      // The tap carries the item itself, not just its room: a pool_change or delivery item has no card in its room to land on, and a usage alert has no room at all.
+      if (nativeMode) { postNative('notify', { title: `aimebu · ${room}`, body: `${project ? `${project} · ` : ''}${item.question || 'New inbox item'}`.slice(0, 180), room: item.room_id, inbox: item.id, tag: `aimebu-inbox-${item.id}` }); continue; }
       try {
         const note = new Notification(`aimebu · ${room}`, {
           body: `${project ? `${project} · ` : ''}${item.question || 'New inbox item'}`.slice(0, 180),

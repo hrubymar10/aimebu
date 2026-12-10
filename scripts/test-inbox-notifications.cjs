@@ -12,8 +12,8 @@ const source = read('room-notify.js').replace(/^export /gm, '') + '\n' +
   read('inbox-notifications.js').replace(/^import .*$/gm, '').replace(/^export /gm, '') +
   '\nglobalThis.api = { InboxNotifications, notificationSnippet };';
 
-function setup({ muted = false, permission = 'granted', hidden = true } = {}) {
-  const log = { plays: 0, notes: [] };
+function setup({ muted = false, permission = 'granted', hidden = true, native = false } = {}) {
+  const log = { plays: 0, notes: [], posts: [] };
   let clock = Date.parse('2026-10-21T12:00:00Z');
   class FakeDate extends Date { static now() { return clock; } }
   class FakeAudio {
@@ -35,7 +35,7 @@ function setup({ muted = false, permission = 'granted', hidden = true } = {}) {
     document: { addEventListener() {}, hidden },
     window: { isSecureContext: true, Notification: FakeNotification, focus() {} },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
-    currentUser: 'me', savePreference() {}, nativeMode: false, postNative() { return false; },
+    currentUser: 'me', savePreference() {}, nativeMode: native, postNative(name, body) { log.posts.push([name, body]); return true; },
   };
   context.window.Notification = FakeNotification;
   vm.createContext(context);
@@ -141,6 +141,23 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   t.notifier.message(plain, room(), t.projects, 'me', false);
   t.notifier.message({ ...mention, author_kind: 'user', author_id: 'me' }, room({ notify: 'all' }), t.projects, 'me', false);
   assert.equal(attention.length, 3, 'a quiet room, an unaddressed message and their own message are not attention');
+}
+
+{ // In the app the note goes to the shell, and it carries the item itself so the tap can open the Inbox on the item: a pool_change item
+  // has no card in its room to land on, and a usage alert has no room at all. The browser's onclick path stays `onOpen(item)`.
+  const t = setup({ native: true });
+  t.notifier.arrived([{ id: 'inb_pool_1', kind: 'pool_change', room_id: 'r9', project_id: 'p1', question: 'The pool changed' }], t.projects, new Map([['r9', room()]]));
+  const note = t.log.posts.find(([name]) => name === 'notify')[1];
+  assert.deepEqual([note.title, note.room, note.inbox, note.tag], ['aimebu · general', 'r9', 'inb_pool_1', 'aimebu-inbox-inb_pool_1']);
+  const alert = setup({ native: true });
+  alert.notifier.arrived([{ id: 'inb_usage_1', kind: 'usage_alert', room_id: '', project_id: 'p1', question: 'Near the limit' }], alert.projects, new Map());
+  const posted = alert.log.posts.find(([name]) => name === 'notify')[1];
+  assert.deepEqual([posted.title, posted.room, posted.inbox, posted.tag], ['aimebu · Usages', '', 'inb_usage_1', 'aimebu-inbox-inb_usage_1']);
+  // A message notification keeps carrying only its room and message.
+  const message = setup({ native: true });
+  message.notifier.message(mention, room(), message.projects, 'me', false);
+  const said = message.log.posts.find(([name]) => name === 'notify')[1];
+  assert.deepEqual([said.room, said.msg_id, said.inbox], ['r1', 'm1', undefined]);
 }
 
 { // The snippet is one line and short: whitespace flattened, cut with an ellipsis, nothing for nothing.

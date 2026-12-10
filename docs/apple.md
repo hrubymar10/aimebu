@@ -192,13 +192,13 @@ The app loads `https://host/?native=ios|ipados|macos`. In that mode (`web/js/nat
 
 | Handler | Body | The app |
 | --- | --- | --- |
-| `notify` | `{title, body, room, msg_id?, tag?}` | shows a local notification, in the foreground too; tapping it opens its room and jumps to the message when present |
+| `notify` | `{title, body, room, msg_id?, inbox?, tag?}` | shows a local notification, in the foreground too; tapping it opens the Inbox on the item when `inbox` is present (a pool_change, recovery, usage or delivery item has no card in its room), else its room and jumps to the message when present |
 | `sound` | `{sound_id, volume}` | plays the bundled sound (`builtin:chime/ding/beep/knock`; an upload plays the chime) |
 | `badge` | `{count}` | shows the number of open Inbox items on the Dock icon (macOS only); 0 clears it, and the shell clears it too whenever it loads a server anew |
 
 A missing handler does nothing and raises no JavaScript error. The badge count is the app-wide Inbox adapter's job (`web/js/pages/inbox/page.js`), so it updates wherever the person is, not only while the Inbox is open; a sign-out resets the adapter, which posts 0 and clears. WKWebView has no Badging API, so the page uses the `badge` handler in the app and the browser Badging API everywhere else (`web/js/app-badge.js`). The page's browser-notification bar and permission button never appear in the app. The app calls `window.aimebuNativeOpenSettings()` (it opens Settings only with a signed-in session) and
-`window.aimebuNativeCloseModal()` (it closes the dialog on top) for its menu items, `Cmd+,` being the page's own shortcut, and `window.aimebuNativeOpenRoom(roomID, messageID)` after a notification tap.
-The room request waits for the workspace to load on a cold start. Without `?native=` the page behaves exactly as in a browser.
+`window.aimebuNativeCloseModal()` (it closes the dialog on top) for its menu items, `Cmd+,` being the page's own shortcut, `window.aimebuNativeOpenRoom(roomID, messageID)` after a message-notification tap and `window.aimebuNativeOpenInboxItem(itemID)` after an Inbox-item notification tap (the page opens the Inbox on that item).
+The room request waits for the workspace to load on a cold start, and so does the Inbox item's. Without `?native=` the page behaves exactly as in a browser.
 On iOS and iPadOS the web view extends to the screen edges; native mode adds `viewport-fit=cover` and applies the system insets to the
 top bar, bottom tabs and side panels. Browser and macOS layout is unchanged. On every platform the page as a whole does not scroll or bounce (the web view's elasticity is switched off as well, as far as the API allows), so a scroll moves only the panes inside it.
 

@@ -20,6 +20,8 @@ struct NotificationPayload {
         var info: [String: String] = [:]
         if let room = dictionary["room"] as? String { info["room"] = room }
         if let message = dictionary["msg_id"] as? String { info["msg_id"] = message }
+        // The Inbox item a tap opens the Inbox on (inb_…): it wins over the room, whose card an inbox item may not have.
+        if let inbox = dictionary["inbox"] as? String { info["inbox"] = inbox }
         userInfo = info
     }
 }
