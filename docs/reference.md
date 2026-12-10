@@ -409,6 +409,58 @@ curl -s -b /tmp/aimebu-cookies \
 Read the result with `go tool pprof cpu.pprof`, and remove the cookie file
 afterwards.
 
+## The configuration file
+
+Most `AIMEBU_*` settings can also live in a file: `<config dir>/config.toml`,
+by default `~/.aimebu/config.toml` (`AIMEBU_CONFIG_DIR` moves the whole root,
+the file with it). One resolver decides every value everywhere — the server,
+the detached supervisor, the CLI — with the precedence **environment > file >
+default**: a variable that is set wins even when it is set empty, a key in the
+file applies when its variable is not set, and anything else keeps the
+documented default. `aimebu help env` shows, for each variable, its config-file
+key and its current value with the source that decided it (secrets are masked).
+
+`aimebu config init [--force]` writes a commented file with the current
+effective values and their documentation; it refuses to overwrite an existing
+file without `--force`. The keys are snake_case inside TOML tables: `[server]`
+(bind, port, allow, trusted_proxies, allowed_hosts, public_url, owner_login,
+embedded_supervisor, force_enable_remote_machines, allow_native, usages,
+debug_pprof), `[tls]` (cert, key, port — the auto-generated TLS and its
+redirect stay server settings in the database, see [HTTPS setup](tls.md)),
+`[telemetry]` (sentry_dsn, sentry_env, sentry_traces_sample_rate), `[update]`
+(channel, check, remote), `[supervisor]` (stuck_minutes, turn_idle, turn_max,
+warm_idle, warm_max_lifetime, warm_min_free_mb, warm_min_free_percent,
+quiet_hours_schedule, quiet_hours_tz, command_env_pass), `[debug]`
+(base_drift_min, log_lookups), `[tokens]` (token_lead_claude, token_lead_codex)
+and `[client]` (url). Durations are Go durations (`30m`, `90m`), booleans are
+`true`/`false`. What stays out of the file on purpose: `AIMEBU_CONFIG_DIR`
+(which names the file), `AIMEBU_OWNER_PASSWORD` (the server clears it after
+reading it; a file would keep it at rest), and the test-only, dev-only and
+per-agent variables the supervisor sets for its agents.
+
+An unknown key or a wrong type refuses the start with the file, line and key
+named; a missing file is fine. A secret in the file (`tls.key`,
+`telemetry.sentry_dsn`) is accepted only when the file is mode 0600 — the
+server refuses to start otherwise and says so.
+
+Settings → Config file in the web UI shows the same rows (grouped like the
+tables, each with its effective value and source; a row the environment decides
+is read-only and says so). Saving validates with the same resolver and rewrites
+the file atomically, mode 0600, in aimebu's commented format — hand-written
+comments are lost, the generated header says so too. Saving a security-sensitive
+key (bind, allow, allowed_hosts, trusted_proxies, allow_native,
+force_enable_remote_machines, debug_pprof and the `[tls]` keys) asks for the
+owner's password again. The answer marks which changed settings a running
+server reads only at its next start, and warns that a changed bind, allow or
+port may lock you out of a remote server. The routes are
+`GET/PUT /api/settings/config` (read for the owner and the admins, save for the
+owner only), documented in [the API guide](api.md).
+
+The detached supervisor reads the file once when it starts, like the server. A
+supervisor that has been running since before the file was written (or last
+changed) keeps its old values until it is restarted (`aimebu supervisor
+restart`); `aimebu doctor` warns when it sees that.
+
 ## Team flows and project setup
 
 A new project starts with its home room and a `general` task room beneath it.

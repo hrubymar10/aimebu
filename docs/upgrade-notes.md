@@ -11,6 +11,14 @@ The owner can change the redirect in Settings → Server → Network & HTTPS.
 What changes for a running install when it is upgraded to a build with the security hardening of this series, and what to do about it.
 Each item names the document that describes the behaviour in full.
 
+## The config file does not reach a supervisor that has not restarted
+
+The new `config.toml` ([the configuration file](reference.md#the-configuration-file)) is read once at every process start: the
+server reads it when it starts, and the detached supervisor when it starts. A supervisor that has been running since before the
+upgrade keeps its old settings — it does not know about the file — until it is restarted. After upgrading, run
+`aimebu supervisor restart` once (or restart the server with `--with-supervisor`); `aimebu doctor` warns when a running
+supervisor started before `config.toml` was last written.
+
 ## Task rooms sit directly under the project's home room
 
 Existing task rooms move directly under their project's home room on upgrade (migration 161); nested rooms become siblings. From then on every

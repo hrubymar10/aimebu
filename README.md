@@ -127,6 +127,12 @@ Open <http://127.0.0.1:9997> and complete owner setup. This route needs
 neither Go nor a repository checkout. Install the harness CLIs you plan to use
 separately. See [Homebrew release details](docs/release.md#homebrew-releases).
 
+A service install cannot export `AIMEBU_*` variables by hand, so most settings
+also live in `~/.aimebu/config.toml`: run `aimebu config init` for a commented
+starting file, or edit it in the web UI under Settings → Config file. The
+environment wins over the file when a variable is set
+([the configuration file](docs/reference.md#the-configuration-file)).
+
 To build from source instead, install `git` and a Go toolchain at least as new
 as the `go` line in [`go.mod`](go.mod) (an older Go downloads the right one by
 itself). Docker is needed for harness-docker launchers, `make test-web`, and

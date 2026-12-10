@@ -24,7 +24,13 @@ reports the failure. A configured certificate takes priority.
 
 Startup fails if only one is set,
 either file is missing or unreadable, the pair cannot be loaded, the TLS port
-is invalid, or it equals the HTTP port. If the key file is readable by any other user of the machine (the "other" read bit
+is invalid, or it equals the HTTP port. The three variables have config-file
+keys too — `[tls] cert`, `[tls] key` and `[tls] port` in `config.toml`
+(see [the configuration file](reference.md#the-configuration-file)); the
+environment wins when both name a value, and a key in the file needs the file
+at mode 0600. Auto-generated TLS and its HTTP redirect are a server setting in
+the database (Settings → HTTPS), not file keys; with neither set anywhere the
+server generates its own certificate as above. If the key file is readable by any other user of the machine (the "other" read bit
 is set, as in mode `0644`), the server starts and logs a warning naming the file; it never
 refuses, and group access (`0640`) is allowed without a warning. Keep the key at `0600` (or `0640`
 for a shared service group). Sessions set the `Secure` cookie attribute on HTTPS requests, and on

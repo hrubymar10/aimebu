@@ -43,6 +43,17 @@ an archive ever contains anything but the single `aimebu` entry. It creates a Gi
 uploads the archives and `checksums.txt`. For an existing release it replaces
 the assets. The `homebrew-tap` concurrency group allows one running tap update
 and one pending update. If a third arrives, it cancels the older pending run.
+
+A Homebrew install runs as a launchd service, where exporting `AIMEBU_*`
+variables by hand is awkward. Most of them have keys in
+`~/.aimebu/config.toml` instead (see [the configuration
+file](reference.md#the-configuration-file)): `aimebu config init` writes a
+commented starting file, Settings → Config file edits it in the browser, and
+`aimebu help env` shows each variable's file key. The environment still wins
+over the file when a variable is set. A detached supervisor that was running
+before the file appeared (or before its latest save) keeps its old values
+until it restarts (see the [upgrade notes](upgrade-notes.md)).
+
 Each run renders the formula for its own tag, so the tap ends on the newest
 tag. The second job downloads those assets, renders the tap formula,
 and commits it to `hrubymar10/homebrew-tap` through GitHub's
