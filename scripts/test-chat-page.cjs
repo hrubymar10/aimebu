@@ -1404,6 +1404,15 @@ async function main() {
     await typeDraft(page, '@zed what does Hold cost, and who pays?'); await submit(page); await page.evaluate(() => window.__sending); await settle(page);
     assert.deepEqual([(await posts(page)).at(-1), await page.evaluate(() => window.__answered)], [{ body: '@zed what does Hold cost, and who pays?', attachments: [], reply_to: 'rm_a_m120' }, []], 'the reply is a normal message and answers nothing');
     assert.deepEqual(await options(), open, 'after the reply the three options are still there, on and unmarked');
+    // a touch long press on an option goes to the same entry point: answer mode, the option's text, nothing sent
+    await page.$eval(`${row} .proposed-answer-btn:nth-of-type(3)`, button => button.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [new Touch({ identifier: 1, target: button, clientX: 5, clientY: 5 })] })));
+    await page.waitForFunction(() => document.querySelector('#reply-chip')?.dataset.answerMode === 'true', { timeout: 3000 });
+    assert.deepEqual([await draftText(page), await page.evaluate(() => window.__answered.length), await page.$eval('#reply-chip .reply-pending-label', label => label.textContent)], ['@zed Revise', 0, 'Answer:'], 'a long press starts answer mode with the option text and sends nothing');
+    // lifting the finger after the hold ends the touch and sends the click the hold swallows
+    await page.$eval(`${row} .proposed-answer-btn:nth-of-type(3)`, button => { button.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true })); button.click(); });
+    assert.equal(await page.evaluate(() => window.__answered.length), 0, 'the click after a hold sends nothing');
+    await page.$eval('#cancel-reply', button => button.click());
+    await typeDraft(page, '');
     // then Shift+click on an option: answer mode, labelled
     await page.$eval(`${row} .proposed-answer-btn:nth-of-type(2)`, button => button.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true, cancelable: true })));
     assert.deepEqual(await page.$eval('#reply-chip', chip => [chip.hidden, chip.dataset.answerMode, chip.querySelector('.reply-pending-label')?.textContent]), [false, 'true', 'Answer:'], 'Shift+click starts answer mode, with the "Answer:" label');
