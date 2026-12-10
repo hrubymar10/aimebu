@@ -421,9 +421,14 @@ func TestAcceptsGzip(t *testing.T) {
 // 1,240,163 across scripts, under the ceilings above.
 // The answer rules (docs/design/answers.md: answer mode, Own answer…, the receipt of a custom answer) on top of it measure 612,690 entry bytes and 1,240,743 across
 // scripts, under the ceilings above too.
-const entryCeiling = 613_000
+// The rc1 stack on top of those (the answers kind in the store, the sweep's
+// kept-worktree re-check, the resource-retry recovery, the adapter's named
+// start fields, and the web answer long press, flash and model-order fixes
+// already counted above) measures 614,573 entry bytes and 1,250,524 across
+// scripts; both ceilings go to the next 500 above.
+const entryCeiling = 615_000
 
-const allScriptsCeiling = 1_248_000
+const allScriptsCeiling = 1_251_000
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
