@@ -463,6 +463,53 @@ func TestCommandStallWakesTheAgentWithTheTail(t *testing.T) {
 	}
 }
 
+// A log tail that carries a fenced block of its own must not close the note's own fence: the stall note and the command-end note wrap the
+// tail in a fence longer than any backtick run in the tail, so the block survives the tail and the trailer after it stays outside it.
+func TestCommandNotesKeepAFencedTailInsideTheFence(t *testing.T) {
+	t.Parallel()
+	s, project, room, worker := commandFixture(t)
+	ctx := context.Background()
+	tail := "ok 1\n```go\nfmt.Println(\"hi\")\n```\nbuild exited"
+	job, _, err := s.CreateCommandJob(ctx, CommandJob{AgentID: worker.ID, Generation: 0, MachineID: "mch_fence",
+		ProjectID: project.ID, RoomID: room.ID, Label: "test gate", Cmd: "make gate", Cwd: ".",
+		CheckoutPath: "/tmp/fence", LogPath: "/tmp/fence/.aimebu/commands/x.log"},
+		RequestKey{ActorKind: "agent", ActorID: worker.ID, Kind: "command_run", Key: "k-fence", Digest: "d-fence"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CommandStalled(ctx, job.ID, 900, tail); err != nil {
+		t.Fatal(err)
+	}
+	stallBody := messageBody(t, s, lastMessageID(t, s, room.ID))
+	for _, want := range []string{"````text\n", tail, "\n````\n"} {
+		if !strings.Contains(stallBody, want) {
+			t.Fatalf("the stall note lost a fenced tail piece %q:\n%s", want, stallBody)
+		}
+	}
+	if strings.Contains(stallBody, "\n```text\n") {
+		t.Fatalf("the stall note still opens with a three-backtick fence the tail can close:\n%s", stallBody)
+	}
+	if before := strings.Index(stallBody, "\n````\n"); before < 0 || strings.Index(stallBody, "full log:") < before {
+		t.Fatalf("the stall note's trailer is not after the tail's closing fence:\n%s", stallBody)
+	}
+	code := 0
+	if _, err := s.FinishCommand(ctx, job.ID, CommandResult{State: "done", ExitCode: &code, Tail: tail}); err != nil {
+		t.Fatal(err)
+	}
+	endBody := messageBody(t, s, lastMessageID(t, s, room.ID))
+	for _, want := range []string{"````text\n", tail, "\n````\n"} {
+		if !strings.Contains(endBody, want) {
+			t.Fatalf("the end note lost a fenced tail piece %q:\n%s", want, endBody)
+		}
+	}
+	if strings.Contains(endBody, "\n```text\n") {
+		t.Fatalf("the end note still opens with a three-backtick fence the tail can close:\n%s", endBody)
+	}
+	if before := strings.Index(endBody, "\n````\n"); before < 0 || strings.Index(endBody, "full log:") < before {
+		t.Fatalf("the end note's trailer is not after the tail's closing fence:\n%s", endBody)
+	}
+}
+
 // A stall report for a job whose room closed is recorded, not posted.
 func TestCommandStallWithoutWakeWhenTheRoomIsClosed(t *testing.T) {
 	t.Parallel()

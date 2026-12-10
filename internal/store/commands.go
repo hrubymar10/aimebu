@@ -702,6 +702,28 @@ func commandStalled(tx *Tx, jobID string, stalledSeconds int, tail string) (Comm
 	return job, nil
 }
 
+// commandTailFence is the code fence for a note's output tail: one backtick longer than the longest run of backticks in the tail, and at
+// least three, so a tail that carries a fenced block of its own — a log quoting a diff, a make recipe — cannot close the note's block
+// early (CommonMark's fence rule: a closing fence must be at least as long as the opening one, so the opening fence has to be longer than
+// every backtick run the tail may put on a line of its own).
+func commandTailFence(tail string) string {
+	longest, run := 0, 0
+	for _, r := range tail {
+		if r == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	if longest < 2 {
+		longest = 2
+	}
+	return strings.Repeat("`", longest+1)
+}
+
 // commandStallNoteBody is the stall note itself: the job, how long the output has been silent, the last lines of what it printed, where
 // the whole log is, and what the owner can do about it. The tail arrives redacted; the note shows at most its last ten lines.
 func commandStallNoteBody(job CommandJob, stalledSeconds int, tail string) string {
@@ -717,9 +739,9 @@ func commandStallNoteBody(job CommandJob, stalledSeconds int, tail string) strin
 	fmt.Fprintf(&b, "Command %s (job %s): output has not changed for %d min; it may be stuck.\n", label, job.ID, minutes)
 	fmt.Fprintf(&b, "cmd: %s\ncwd: %s\n", job.Cmd, job.Cwd)
 	if tail = commandStallTailLines(tail); tail != "" {
-		b.WriteString("last lines of output:\n```text\n")
+		b.WriteString("last lines of output:\n" + commandTailFence(tail) + "text\n")
 		b.WriteString(tail)
-		b.WriteString("\n```\n")
+		b.WriteString("\n" + commandTailFence(tail) + "\n")
 	}
 	fmt.Fprintf(&b, "full log: %s", job.LogPath)
 	if job.VisibleLogPath != "" && job.VisibleLogPath != job.LogPath {
@@ -781,9 +803,10 @@ func commandNoteBody(job CommandJob, tail string) string {
 		fmt.Fprintf(&b, "error: %s\n", job.Error)
 	}
 	if tail != "" {
-		b.WriteString("last lines of output:\n```text\n")
-		b.WriteString(strings.TrimRight(tail, "\n"))
-		b.WriteString("\n```\n")
+		tail = strings.TrimRight(tail, "\n")
+		b.WriteString("last lines of output:\n" + commandTailFence(tail) + "text\n")
+		b.WriteString(tail)
+		b.WriteString("\n" + commandTailFence(tail) + "\n")
 	}
 	fmt.Fprintf(&b, "full log: %s", job.LogPath)
 	if job.VisibleLogPath != "" && job.VisibleLogPath != job.LogPath {
