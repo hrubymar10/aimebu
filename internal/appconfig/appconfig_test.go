@@ -1,0 +1,198 @@
+package appconfig
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+func writeFile(t *testing.T, body string, mode os.FileMode) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("AIMEBU_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrecedenceEnvOverFileOverDefault(t *testing.T) {
+	writeFile(t, "[server]\nport = 9998\n", 0o600)
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := Lookup("AIMEBU_PORT"); got != "9998" {
+		t.Fatalf("file value: got %q", got)
+	}
+	if got := SourceOf("AIMEBU_PORT"); got != SourceFile {
+		t.Fatalf("file source: got %v", got)
+	}
+	t.Setenv("AIMEBU_PORT", "1234")
+	if got := Lookup("AIMEBU_PORT"); got != "1234" {
+		t.Fatalf("env wins: got %q", got)
+	}
+	if got := SourceOf("AIMEBU_PORT"); got != SourceEnv {
+		t.Fatalf("env source: got %v", got)
+	}
+	if _, set := LookupSet("AIMEBU_UPDATE_REMOTE"); set {
+		t.Fatal("unset setting reports set")
+	}
+	if got := SourceOf("AIMEBU_UPDATE_REMOTE"); got != SourceDefault {
+		t.Fatalf("unset source: got %v", got)
+	}
+}
+
+func TestEnvPresentButEmptyWins(t *testing.T) {
+	writeFile(t, "[update]\nremote = \"upstream\"\n", 0o600)
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIMEBU_UPDATE_REMOTE", "")
+	value, set := LookupSet("AIMEBU_UPDATE_REMOTE")
+	if !set || value != "" {
+		t.Fatalf("present-but-empty env must win with an empty value, got %q set=%v", value, set)
+	}
+}
+
+func TestMissingFileIsFine(t *testing.T) {
+	t.Setenv("AIMEBU_CONFIG_DIR", t.TempDir())
+	if err := Load(); err != nil {
+		t.Fatalf("missing file: %v", err)
+	}
+	if got := Lookup("AIMEBU_PORT"); got != "" {
+		t.Fatalf("no file, no env: got %q", got)
+	}
+}
+
+func TestUnknownKeyNamesFileLineAndKey(t *testing.T) {
+	writeFile(t, "[server]\nprotocal = \"x\"\n", 0o600)
+	err := Load()
+	if err == nil {
+		t.Fatal("unknown key must fail")
+	}
+	for _, want := range []string{"config.toml", "protocal"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q misses %q", err, want)
+		}
+	}
+}
+
+func TestWrongTypeNamesFileAndKey(t *testing.T) {
+	writeFile(t, "[server]\nport = \"abc\"\n", 0o600)
+	err := Load()
+	if err == nil {
+		t.Fatal("wrong type must fail")
+	}
+	for _, want := range []string{"config.toml", "port"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q misses %q", err, want)
+		}
+	}
+}
+
+func TestSecretNeedsMode0600(t *testing.T) {
+	writeFile(t, "[telemetry]\nsentry_dsn = \"https://example@example.ingest.sentry.io/1\"\n", 0o644)
+	err := Load()
+	if err == nil || !strings.Contains(err.Error(), "0600") {
+		t.Fatalf("secret in a 0644 file must be refused, got %v", err)
+	}
+	writeFile(t, "[telemetry]\nsentry_dsn = \"https://example@example.ingest.sentry.io/1\"\n", 0o600)
+	if err := Load(); err != nil {
+		t.Fatalf("secret in a 0600 file is fine: %v", err)
+	}
+}
+
+func TestBoolRules(t *testing.T) {
+	writeFile(t, "[server]\nusages = false\ndebug_pprof = true\n[debug]\nlog_lookups = true\n", 0o600)
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if Bool("AIMEBU_USAGES") {
+		t.Fatal("file false must win over the true default")
+	}
+	if !Bool("AIMEBU_DEBUG_PPROF") {
+		t.Fatal("file true must enable")
+	}
+	if !Bool("AIMEBU_DEBUG") {
+		t.Fatal("file true must enable a present-rule bool")
+	}
+	t.Setenv("AIMEBU_DEBUG_PPROF", "0")
+	if Bool("AIMEBU_DEBUG_PPROF") {
+		t.Fatal("env 0 must disable an eq1 bool")
+	}
+	t.Setenv("AIMEBU_DEBUG", "yes")
+	if !Bool("AIMEBU_DEBUG") {
+		t.Fatal("any non-empty env value enables a present-rule bool")
+	}
+	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "")
+	if !Bool("AIMEBU_EMBEDDED_SUPERVISOR") {
+		t.Fatal("a present-but-empty env value counts as set and enables a ne0 bool")
+	}
+}
+
+func TestUnregisteredVariableStaysEnvironmentOnly(t *testing.T) {
+	t.Setenv("AIMEBU_AGENT_KEY", "k")
+	if got := Lookup("AIMEBU_AGENT_KEY"); got != "k" {
+		t.Fatalf("unregistered variable: got %q", got)
+	}
+}
+
+func TestRegistryMatchesFileShape(t *testing.T) {
+	// Every registry key must exist in the typed shape, and the shape must
+	// have no key the registry does not know.
+	var body strings.Builder
+	for _, table := range tableOrder {
+		body.WriteString("[" + table + "]\n")
+		for _, s := range registry {
+			if s.Table != table {
+				continue
+			}
+			switch s.Kind {
+			case KindBool:
+				body.WriteString(s.Key + " = false\n")
+			case KindInt:
+				body.WriteString(s.Key + " = 1\n")
+			case KindFloat:
+				body.WriteString(s.Key + " = 0.5\n")
+			default:
+				body.WriteString(s.Key + " = \"x\"\n")
+			}
+		}
+	}
+	var shape fileConfig
+	if err := decodeStrict(body.String(), &shape); err != nil {
+		t.Fatalf("registry keys do not match the file shape: %v", err)
+	}
+	var raw map[string]map[string]any
+	if err := decodeLoose(body.String(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for table, keys := range raw {
+		for key := range keys {
+			if _, ok := byTable[table+"."+key]; !ok {
+				t.Fatalf("file key %s.%s is decoded but not registered", table, key)
+			}
+		}
+	}
+	fields := 0
+	shapes := reflect.ValueOf(fileConfig{})
+	for i := 0; i < shapes.NumField(); i++ {
+		fields += shapes.Field(i).Type().NumField()
+	}
+	if fields != len(registry) {
+		t.Fatalf("the file shape has %d keys, the registry %d", fields, len(registry))
+	}
+}
+
+func decodeStrict(body string, into any) error {
+	return toml.NewDecoder(bytes.NewReader([]byte(body))).DisallowUnknownFields().Decode(into)
+}
+
+func decodeLoose(body string, into any) error {
+	return toml.NewDecoder(bytes.NewReader([]byte(body))).Decode(into)
+}

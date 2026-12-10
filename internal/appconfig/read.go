@@ -1,0 +1,182 @@
+package appconfig
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+// fileConfig is the typed shape of config.toml. It exists so a wrong type or
+// an unknown key fails the decode with the file position; the values
+// themselves are read from the raw map, rendered per kind. Keep its keys in
+// sync with the registry: TestRegistryMatchesFileShape proves they agree.
+type fileConfig struct {
+	Server struct {
+		Bind                      *string `toml:"bind"`
+		Port                      *int    `toml:"port"`
+		Allow                     *string `toml:"allow"`
+		TrustedProxies            *string `toml:"trusted_proxies"`
+		AllowedHosts              *string `toml:"allowed_hosts"`
+		PublicURL                 *string `toml:"public_url"`
+		OwnerLogin                *string `toml:"owner_login"`
+		EmbeddedSupervisor        *bool   `toml:"embedded_supervisor"`
+		ForceEnableRemoteMachines *bool   `toml:"force_enable_remote_machines"`
+		AllowNative               *bool   `toml:"allow_native"`
+		Usages                    *bool   `toml:"usages"`
+		DebugPprof                *bool   `toml:"debug_pprof"`
+	} `toml:"server"`
+	TLS struct {
+		Cert *string `toml:"cert"`
+		Key  *string `toml:"key"`
+		Port *int    `toml:"port"`
+	} `toml:"tls"`
+	Telemetry struct {
+		SentryDSN        *string  `toml:"sentry_dsn"`
+		SentryEnv        *string  `toml:"sentry_env"`
+		SentryTracesRate *float64 `toml:"sentry_traces_sample_rate"`
+	} `toml:"telemetry"`
+	Update struct {
+		Channel *string `toml:"channel"`
+		Check   *string `toml:"check"`
+		Remote  *string `toml:"remote"`
+	} `toml:"update"`
+	Supervisor struct {
+		StuckMinutes       *int     `toml:"stuck_minutes"`
+		TurnIdle           *string  `toml:"turn_idle"`
+		TurnMax            *string  `toml:"turn_max"`
+		WarmIdle           *string  `toml:"warm_idle"`
+		WarmMaxLifetime    *string  `toml:"warm_max_lifetime"`
+		WarmMinFreeMB      *int     `toml:"warm_min_free_mb"`
+		WarmMinFreePercent *float64 `toml:"warm_min_free_percent"`
+		QuietHoursSchedule *string  `toml:"quiet_hours_schedule"`
+		QuietHoursTZ       *string  `toml:"quiet_hours_tz"`
+		CommandEnvPass     *string  `toml:"command_env_pass"`
+	} `toml:"supervisor"`
+	Debug struct {
+		BaseDriftMin *int  `toml:"base_drift_min"`
+		LogLookups   *bool `toml:"log_lookups"`
+	} `toml:"debug"`
+	Tokens struct {
+		TokenLeadClaude *string `toml:"token_lead_claude"`
+		TokenLeadCodex  *string `toml:"token_lead_codex"`
+	} `toml:"tokens"`
+	Client struct {
+		URL *string `toml:"url"`
+	} `toml:"client"`
+}
+
+// read loads and validates the config file. A missing file is reported with
+// os.IsNotExist so Load can treat it as "no file source"; every other error
+// names the file and, where TOML can say so, the line and key.
+func read() (*state, error) {
+	path, err := Path()
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	var shape fileConfig
+	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&shape); err != nil {
+		return nil, decodeError(path, err)
+	}
+	var raw map[string]map[string]any
+	if err := toml.NewDecoder(bytes.NewReader(data)).Decode(&raw); err != nil {
+		return nil, decodeError(path, err)
+	}
+	if raw == nil {
+		raw = map[string]map[string]any{}
+	}
+
+	// A secret in the file is only acceptable when the file is private.
+	for _, s := range registry {
+		if !s.Secret {
+			continue
+		}
+		if _, set := raw[s.Table][s.Key]; !set {
+			continue
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			return nil, fmt.Errorf("%s: %s.%s is a secret and needs the file mode 0600 (it is %s): chmod 600 %s",
+				path, s.Table, s.Key, perm, path)
+		}
+	}
+
+	st := &state{path: path, present: map[string]map[string]bool{}, values: map[string]string{}}
+	for table, keys := range raw {
+		if st.present[table] == nil {
+			st.present[table] = map[string]bool{}
+		}
+		for key, value := range keys {
+			st.present[table][key] = true
+			s, ok := byTable[table+"."+key]
+			if !ok {
+				continue // rejected by the typed decode already
+			}
+			rendered, rerr := renderValue(s, value)
+			if rerr != nil {
+				return nil, fmt.Errorf("%s: %s.%s: %v", path, table, key, rerr)
+			}
+			st.values[table+"."+key] = rendered
+		}
+	}
+	return st, nil
+}
+
+func decodeError(path string, err error) error {
+	var de *toml.DecodeError
+	if errors.As(err, &de) {
+		return fmt.Errorf("%s: %s", path, de.String())
+	}
+	return fmt.Errorf("%s: %v", path, err)
+}
+
+// renderValue turns a decoded TOML value into the env-comparable string the
+// accessors answer: a bool renders as "1"/"0" so the environment-style
+// comparisons keep working, an integer and a float render canonically, a
+// string (and a duration, which is a string in the file) passes through.
+func renderValue(s Setting, value any) (string, error) {
+	switch s.Kind {
+	case KindBool:
+		b, ok := value.(bool)
+		if !ok {
+			return "", fmt.Errorf("want a boolean, got %T", value)
+		}
+		if b {
+			return "1", nil
+		}
+		return "0", nil
+	case KindInt:
+		n, ok := value.(int64)
+		if !ok {
+			return "", fmt.Errorf("want an integer, got %T", value)
+		}
+		return fmt.Sprintf("%d", n), nil
+	case KindFloat:
+		switch n := value.(type) {
+		case float64:
+			return strconv.FormatFloat(n, 'g', -1, 64), nil
+		case int64:
+			return fmt.Sprintf("%d", n), nil
+		default:
+			return "", fmt.Errorf("want a number, got %T", value)
+		}
+	case KindString, KindDuration:
+		str, ok := value.(string)
+		if !ok {
+			return "", fmt.Errorf("want a %s, got %T", s.Kind, value)
+		}
+		return str, nil
+	}
+	return "", fmt.Errorf("unknown kind")
+}
