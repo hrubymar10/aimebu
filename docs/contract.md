@@ -663,7 +663,10 @@ Roles, agents
   global, and for a global scope the capability flag is not consulted: any
   global role edit already needs the owner or an admin).
   `spawn_defaults_json` stores at most 32 ordered `{launcher_id,model}` pairs
-  listed by detected harness models when saved. Empty means manual choice. A
+  listed by detected harness models when saved; an entry Auto-decide wrote
+  carries `recommended: true` until a person saves the pool again. Empty means
+  the role has no models: a spawn that needs the pool is refused (409
+  `empty_pool`), never silently defaulted. A
   removed model or unavailable launcher is skipped at spawn, as is an entry
   whose provider's active login the usage snapshot knows is rejected
   (`login_rejected`), one at a usage cap (`usage_limited`), or one whose
@@ -715,6 +718,20 @@ Roles, agents
   room-local unavailable-default warning to once per role per hour without
   scanning message bodies. These role tables and columns arrive in
   migration 77.
+- **The pool contract** (owner-approved spec, wording approved by the leader
+  with two additions): role spawn pools hold only explicit harness models;
+  there is no default model, and a harness model list carries no default flag.
+  A spawn naming a launcher but no model is refused. Leader and worker pools
+  must be non-empty; every other role's pool must be non-empty while an open
+  room of the project uses that role — a live agent of that role in an open
+  room of the project, or the room's active flow naming the role. A spawn into
+  a role whose effective pool is empty is refused with 409 `empty_pool` naming
+  the settings path that fixes it. A project cannot be created while its leader
+  or worker pool is empty. Auto-decide fills empty pools from the
+  recommended-models list, matched by name against the models harness detection
+  found, first match in list order. Migration 180 drops pool entries whose
+  model their launcher no longer lists and clears `is_default`; a pool left
+  with nothing counts as empty.
 - **prompt_override**(id, project_id?, key, value, rev, updated_at) — an
   owner-edited replacement for one shared prose sentence of an adapter's turn
   prompt (keys are the slots of `internal/adapter/prompt`: `identity`,
@@ -1023,15 +1040,20 @@ Machines and workspace
 - **harness_model**(launcher_id → machine_launcher ON DELETE CASCADE, slug,
   label, note, is_default, position, source, available) — PRIMARY KEY (launcher_id, slug); a
   partial unique index allows one default per harness. The slug is the exact model
-  id the harness is started with (never an alias). A non-empty list has exactly one
-  default. `source` is `manual` for old rows and hand-added models, or
+  id the harness is started with (never an alias). There is no default model:
+  `is_default` stays in the schema, unused and read as 0 (dropping the column
+  would rewrite every row for no behavior change; migration 180 clears it), and
+  an edit payload that still carries the retired `default` flag is accepted and
+  stored without it. `source` is `manual` for old rows and hand-added models, or
   `detected` for models found by a harness listing. The one-click reload detects and saves, removing missing detected
   models while retaining manual ones. A detected model still used by an
   agent remains as `available=0`: it stays in that agent's configuration and
-  is hidden from the harness list and new spawn choices. A manually removed
-  model still falls back to the default on next dispatch, updating the agent's
-  `model`. Spawn and switch accept only available models (an omitted model
-  with a harness means its default). The old global
+  is hidden from the harness list and new spawn choices. A model the owner
+  removes is never replaced: the agent keeps the model it has, and a harness
+  that refuses it fails the turn through the ordinary recovery path; the agent
+  card carries `model_unlisted` while its model is not on its harness's list.
+  Spawn and switch accept only available models, and every spawn and switch
+  names its model (an omitted model is refused, 400 `model_required`). The old global
   `spawn_model` table is gone. Migration 69 copies the old per-tool list into every
   kept harness (its first entry the default) and adds, after them at position 1000
   and up and never as the default, each model an existing agent or pending switch

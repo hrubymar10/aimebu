@@ -132,3 +132,30 @@ keys on disk and is sent none. Upgrade the server first. See [Supervisor](superv
 Settings → General → Agents has a new switch, off by default, that refuses native launchers: no agent is started or switched onto one, and an
 agent already on one gets no turns until it is moved to a Docker launcher. Turn it on for an install that others can spawn agents on. See
 [Supervisor](supervisor.md).
+
+## Role pools hold only explicit models
+
+The default model is gone. Every harness model list loses its default flag, every
+picker preselects an explicit choice (the role's pool in the Spawn dialog and the
+team wizard, the agent's own model in the Switch dialog), and every spawn and
+switch names its model: a request with a launcher but no model is refused
+(`model_required`).
+
+On upgrade, migration 180 clears `is_default` on every harness model and drops
+every role-pool entry — instance and project level — whose model its launcher no
+longer lists (such an entry could not start a spawn anyway). A pool left with
+nothing counts as empty: the leader and worker roles must have a non-empty pool
+(instance pool or project override), and so must every other role an open room of
+a project uses (a live agent of the role in an open room, or the project's active
+flow naming the role). A spawn into an empty pool is refused (`empty_pool`) with
+the settings paths that fix it, a project cannot be created while its leader or
+worker pool is empty, and a popup after login — and whenever a room starts using
+a role with an empty pool — lists the empty roles with a picker and an
+**Auto-decide** button that fills them from the recommended-models list
+(Settings → Harnesses & models, editable, with Reset to built-in).
+
+A model the owner removes from a harness is never replaced: the agent keeps the
+model it has (previously it silently switched to the harness default on its next
+turn, logged as `model_default`), and if the harness refuses it the turn fails
+through the ordinary recovery path. The agent card shows `model_unlisted` while
+its model is not on its harness's list.

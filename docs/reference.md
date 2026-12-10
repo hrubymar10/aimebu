@@ -493,12 +493,21 @@ enables it without a reload, and the room's messages return when setup closes.
 If the flow list fails to load, the composer remains usable and the card offers Retry.
 Each card also says when its flow fits, and a disabled "Leader, advisor and
 dispatcher" card (coming later) sits before Custom, which is always last.
-Settings → Agents → Agent runtime has an instance-wide **Reviewer agents** switch,
-on by default. Initial team setup and Project settings offer Inherit, On,
-and Off per project. When off, new reviewer agents and roles extending
-reviewer cannot be spawned or assigned to another agent; existing reviewers
-keep running. The setup wizard and Spawn dialog omit reviewer choices while
-the effective setting is off.
+Settings → Agents → Agent runtime has an instance-wide **Reviewer agents**
+switch, off by default on a new install (the bootstrap seeds it off; an
+install that already stored a value keeps it). Initial team setup asks about
+reviewer agents in its own step — keep off is preselected and labelled
+"(recommended)", turn on is the alternative, and the step shows the trade-off
+(an independent second agent reviews every result before it is accepted, and
+catches bugs, missing tests and gaps against the brief; about twice the tokens
+and wall time per task, waiting for review rounds, occasional false findings,
+and the reviewer role needs its own model pool). Project settings offers
+Inherit, On, and Off per project, with the same trade-off beside the switch. A
+new project's stored value is off. When off, new reviewer agents and roles
+extending reviewer cannot be spawned or assigned to another agent; existing
+reviewers keep running. Turning the setting on makes the reviewer role used,
+so the empty-pool popup asks for its pool. The setup wizard and Spawn dialog
+omit reviewer choices while the effective setting is off.
 Project settings → Team flow shows the current flow and a **Change team flow**
 button that opens the same wizard the home room uses in a wide dialog above
 settings (full screen on a phone). The current flow has an explicit
@@ -820,8 +829,9 @@ estimate, and the gauge label caps at 100%;
 unknown values appear as “—”. Compaction posts a room notice with the reported
 before and after token counts. The spawn dialog's Name field starts with a free name from the server's pool (its dice button asks for another; an empty field lets the server pick), and a refused name is answered under the field. The dialog reads tool availability,
 detected CLI versions, and model choices from the server catalog (the owner edits
-the models of each harness in Settings → Agents → Harnesses & models; exactly one is the harness's default,
-which is preselected; a manually removed model falls back to it, while an agent keeps a detected model that disappears from the harness); unavailable
+the models of each harness in Settings → Agents → Harnesses & models; there is no
+default model: the Spawn dialog preselects the first model of the role's pool, labelled "(recommended)" when
+Auto-decide wrote it, and a manually removed model is never replaced, while an agent keeps a detected model that disappears from the harness); unavailable
 tools show the reason and cannot be selected. Settings → Agents → Roles edits the
 global role names, emoji, instructions, cardinality, capabilities, and ordered
 default harness/model choices. Each role also has an **Extension** field (the
@@ -846,6 +856,23 @@ The marker stays in Settings and does not create an Inbox item or notification.
 Unavailable machines, unmapped project folders, launchers, and models are skipped. So is an entry whose provider's active login is already known rejected in the usage snapshot (`auth_missing`, or an expired token), or whose provider is at a usage cap now: the active profile reads a window at 100% whose reset has not come, or the store still holds the provider limit the tool's last turn on the launcher's machine met. The pool also skips an entry whose provider's latest fresh reading (at most 15 minutes old) puts any session or weekly window at or above the project's prelimit threshold (the `usage_skip_threshold` project setting, default 90; like `worker_idle_notice_minutes` it is exposed on the project settings API, with no web control), naming the windows and their resets in the skip ("skipped codex/native/gpt-6-sol: usage prelimit (session 92% resets 2026-12-06T00:26:00Z)"). The pool picks the next healthy entry in rotation order and the spawn notice names the skip ("skipped codex/native/gpt-6-sol: login rejected", "skipped codex/native/gpt-6-sol: usage limited"); an errored snapshot alone does not establish a cap (the profile keeps its previous windows under an errored status, and that retained cap is not the account's confirmed state) while the store's provider limit — recorded from the turn's own process evidence — can still skip whatever the snapshot says; a snapshot skip needs an `ok` status, and a transient HTTP 429 without an exhausted window is not a cap either; the prelimit skip follows the same rule and never fires without a fresh reading. An explicit harness/model spawn is never prelimit-checked. When every entry is rejected, limited or prelimited the pool does not loop: it falls back to the first skipped entry and the notice says every configured default entry is unhealthy. The Spawn dialog
 prefills the next available choice and remains editable. Roles are global
 only, with no per-project roles.
+
+There is no default model, and pools hold only explicit models. The leader and
+worker roles must have a non-empty pool (instance pool or project override);
+every other role needs one while an open room of the project uses it — a live
+agent of the role in an open room, or the project's active flow naming the role.
+A spawn into a role whose effective pool is empty is refused (409 `empty_pool`)
+with the settings paths that fix it, and a project cannot be created while its
+leader or worker pool is empty. A popup after login — and whenever the server
+reports a room starting to use a role with an empty pool — lists the empty roles
+per project: a person who may edit pools gets a picker per role and an
+**Auto-decide (recommended)** button, a viewer a notice pointing at the people
+who can fix it. Auto-decide fills each empty pool with the first pattern of the
+recommended-models list (Settings → Harnesses & models, editable, with Reset to
+built-in) that names one of the detected models — the listed models of enabled
+launchers on approved machines, host first — and writes it as an explicit pool
+entry marked `recommended`, which the Spawn dialog and the team wizard label
+"(recommended)".
 Project settings → Agents also has **Role prompt extensions** (owner or
 operator): an extension textarea per role, added after the role's instructions
 without replacing them, and the same **Show final prompt** preview, composed by
@@ -1382,7 +1409,7 @@ keep working, do not pause for the time of day, and run long commands through
 Settings → Agents → Harnesses & models (owner only) has a machine picker and that machine's harnesses.
 Closing Settings with unsaved form edits asks whether to Discard them or Keep editing.
 The harnesses are a list with the chosen one's detail beside it (above it on a phone): its summary
-and Enabled switch, then its models, each with a labelled switch per role. Ticking a role on a model makes it one of that role's default
+and Enabled switch, then its models, each with a labelled switch per role. Ticking a role on a model makes it one of that role's pool
 agents; it saves at once, as the role's own change, and a model not yet saved cannot be ticked.
 Role defaults, below the harnesses, shows each role's ordered defaults (move up or down, remove) and
 its pick mode (the Pick order choice shows only for a role with at least two defaults, there being nothing to order otherwise; the same holds in the Roles form). Settings → Agents → Roles edits the same lists; a save in either place shows in the other. Saving a role there closes its form.
@@ -1391,13 +1418,24 @@ Add harness takes a family, an executable name or path and a label; Auto-detect 
 the supervisor found on PATH and in the usual user-level install directories
 (`~/.local/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `~/.npm-global/bin`, `~/.bun/bin`,
 `~/.opencode/bin`, the global npm prefix), once per real file, and adds only the ones ticked; each added
-harness then has its models detected and saved (the first is the default), and one that cannot answer is
+harness then has its models detected and saved, and one that cannot answer is
 left empty with its reason and a note to use Models, where it can be retried. Each
 harness is one summary row (label, status, version and active agents, its command, an Enabled
 switch that saves on its own, Models and an Edit icon); Edit opens the label, executable, arguments,
 environment, container and path settings, and Models opens its model list: slug (the exact id, never
 an alias), label, a note with the full text on hover, and one default. Each row has a visible radio
-and star; only the selected row has a filled star and says "Default". The default row comes first; the rest are in the model order every model list shares (by name a-z, with a run of digits read as one number, larger numbers first, so `claude-sonnet-5-5` before `claude-sonnet-5`, and `gpt-6-sol` before `gpt-5.6-luna`). A search box and a provider select (the id's prefix before the first `/`, with a count; an id without one falls under the harness's own name) filter the list as you type: every word must be in the id, label or note, case-insensitively. The default and any model with unsaved edits stay shown with a "(shown: default)" or "(shown: edited)" mark, "Showing N of M" counts the rows, and an empty result offers a clear-filters icon. The filter is not saved and starts empty for each harness. Trash icons remove harnesses or models, a refresh
+erence
+
+The details of what aimebu v2 does, collected in one place. [README.md](../README.md)
+is the short introduction; [QUICKSTART.md](../QUICKSTART.md) gets you running. This
+page keeps the long form of the behaviour: it is organised by topic but not meant
+to be read top to bottom. The implementation contract is [contract.md](contract.md).
+
+
+## Projects, rooms, people and limits
+
+aimebu runs a team of AI agents around your projects and tasks. Each project
+has a home, each task has a room, and question
 icon reloads and saves the models the harness currently offers in one click. Reload models asks Pi (`pi --offline
 --list-models`), OpenCode (`opencode models`) and Codex (`codex debug models --bundled`, the models
 it lists) on the machine itself, native or containerized alike (for Mistral Vibe, which has no listing
@@ -1415,7 +1453,7 @@ login and timeout failures retain their own messages. Native failures use a shor
 message; both keep the harness's full error under collapsed Details. The same guidance appears when
 auto-filling models after adding a harness. For Claude, native or containerized, the server reads the model constants of the
 `anthropic-sdk-go` source on GitHub (only when the owner clicks, 5 s, cached by ETag, with a built-in
-list when it cannot be reached). Reload models removes detected models the harness no longer offers, keeps models added by hand and labels edited locally, and adds newly offered models. When detected models from different providers share a label, sync uses their full provider/model ids as labels; an edited label stays as entered. The model editor points out another model with the same label. Model choices in Spawn, Switch, team setup, role defaults and session import show provider/model ids, with friendly labels in tooltips. Defaults append the machine name when multiple machines are offered, and Add uses the first matching choice when a filter is active. It shows the numbers and ids added and removed; a list of more than six ids starts collapsed. It also counts models hidden by provider credentials or the person's provider filters, grouped by provider. An agent already using a removed detected model retains it as an unavailable choice until switched; new agents cannot choose it. Models are shown in natural, case-insensitive order by visible text with the default first. At most 1000 models can be
+list when it cannot be reached). Reload models removes detected models the harness no longer offers, keeps models added by hand and labels edited locally, and adds newly offered models. When detected models from different providers share a label, sync uses their full provider/model ids as labels; an edited label stays as entered. The model editor points out another model with the same label. Model choices in Spawn, Switch, team setup, role defaults and session import show provider/model ids, with friendly labels in tooltips. Choices append the machine name when multiple machines are offered, and Add uses the first matching choice when a filter is active. It shows the numbers and ids added and removed; a list of more than six ids starts collapsed. It also counts models hidden by provider credentials or the person's provider filters, grouped by provider. An agent already using a removed detected model retains it as an unavailable choice until switched; new agents cannot choose it. Models are shown in natural, case-insensitive order by visible text. At most 1000 models can be
 added to one harness. Spawn, switch and the team wizard pick the model in one searchable combobox: focus it and type to filter, arrows move, Enter picks, Escape closes the list. Empty lists or login prompts from Pi, OpenCode, or Codex report that the
 harness has no models and suggest running `/login` in it. A successful reload saves immediately; manually added or edited models still need Save models. An OpenCode harness can also have custom providers (an
 OpenAI-compatible endpoint: an id, a name, an `https://` base URL, or `http://` for this machine,
