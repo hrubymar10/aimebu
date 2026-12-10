@@ -77,6 +77,38 @@ func TestClassifyTakesOutTimesEmailsRequestIdsAndWindowsPaths(t *testing.T) {
 	}
 }
 
+func TestReportErrorWithTagsCarriesTheRoomOutsideTheMessage(t *testing.T) {
+	ResetCaptured()
+	_, transport := startTest(t)
+	ctx := context.Background()
+	err := errors.New("removal refused: worktree path does not use the room branch")
+	ReportErrorWithTags(ctx, "dispatcher", err, map[string]string{"room_id": "room_AAAAAAAAAAAA"})
+	first := transport.sent()
+	if len(first) != 1 {
+		t.Fatalf("want 1 event, got %d", len(first))
+	}
+	if first[0].Tags["area"] != "dispatcher" || first[0].Tags["room_id"] != "room_AAAAAAAAAAAA" {
+		t.Fatalf("tags = %v", first[0].Tags)
+	}
+	if strings.Contains(first[0].Exception[0].Value, "room_AAAAAAAAAAAA") || strings.Contains(first[0].Fingerprint[0], "room_AAAAAAAAAAAA") {
+		t.Fatalf("the room id is in the message or key: %q / %q", first[0].Exception[0].Value, first[0].Fingerprint[0])
+	}
+	// Another room with the same failure is the same message and the same key: the room id lives in the tag alone.
+	ResetCaptured()
+	ReportErrorWithTags(ctx, "dispatcher", err, map[string]string{"room_id": "room_BBBBBBBBBBBB"})
+	all := transport.sent()
+	if len(all) != 2 {
+		t.Fatalf("want 2 events, got %d", len(all))
+	}
+	second := all[1]
+	if second.Exception[0].Value != first[0].Exception[0].Value || second.Fingerprint[0] != first[0].Fingerprint[0] {
+		t.Fatalf("two rooms with the same error gave two messages:\n%q / %q\n%q / %q", first[0].Exception[0].Value, first[0].Fingerprint[0], second.Exception[0].Value, second.Fingerprint[0])
+	}
+	if second.Tags["room_id"] != "room_BBBBBBBBBBBB" {
+		t.Fatalf("tags = %v", second.Tags)
+	}
+}
+
 func TestReportCauseSendsOnlyTheFixedPhrase(t *testing.T) {
 	_, transport := startTest(t)
 	ResetCaptured()

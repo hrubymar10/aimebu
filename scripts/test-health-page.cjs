@@ -255,6 +255,18 @@ async function main() {
         [['task', null], ['task · ada', false], ['task · bert', true]]);
       await page.close();
     }
+    // A worktree the machine could not inspect (the close sweep kept it for a person) shows why instead of a state word.
+    {
+      const trees = [{ room: 'task', room_id: 'r9', state: 'unknown', bytes: 10, path: '/tmp/w/task', error: 'worktree path does not use the room branch' }];
+      const page = await mount({ auto: answerAll({ 'GET /api/disk': disk({ worktrees: trees }) }) });
+      await page.evaluate(() => window.__refreshed);
+      await page.waitForFunction(() => document.querySelector('#health-popover .health-item') || true);
+      await open(page);
+      await page.waitForFunction(() => !document.querySelector('#health-disk').hidden);
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.health-disk-worktrees li .health-disk-state')].map(span => span.textContent)),
+        ['worktree path does not use the room branch']);
+      await page.close();
+    }
     // The disk reads race: the newer answer is drawn even when the older arrives last.
     {
       const page = await mount({ auto: { 'GET /api/health': { agents: [] }, 'GET /api/limit-guard': guard('ok') } });

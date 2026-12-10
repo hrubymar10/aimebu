@@ -64,9 +64,18 @@ patch-equivalent commit in the base (`git cherry` prints no `+` line), so a
 cherry-picked or re-created pin counts and a squash of several commits does
 not. What the removal cannot prove clean, or cannot decide (a machine away, a
 supervisor too old for worktree operations), stays for a later pass, recorded
-as `preserved` with its reason or left `ready`. Only the worktree goes; the
-branch is kept, so reopening a room restores its worktree, and branch pruning
-stays with `aimebu prune-branches`.
+as `preserved` with its reason or left `ready`. A worktree the removal refuses
+because it cannot prove it safe at all — another branch checked out at the
+path, the path occupied by something the worktree is not, the path in another
+repository — is left for a person the same way: it is recorded as `preserved`
+with the refusal as its reason, the reason shows where the worktree state is
+shown (the room's settings and Health's worktree list), and the refusal is
+never reported to telemetry, because an expected keep is not a failure and a
+report per room would turn one cause into one issue per room. Any other sweep
+error still goes to telemetry, with the room id in a tag rather than in the
+message, so the same failure in many rooms groups into one issue. Only the
+worktree goes; the branch is kept, so reopening a room restores its worktree,
+and branch pruning stays with `aimebu prune-branches`.
 
 Health lists each worktree with its
 size and state (*in use*, *uncommitted work*, *merged*, *room closed,

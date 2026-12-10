@@ -458,6 +458,45 @@ func treeDigest(t *testing.T, root string) string {
 	return out.String()
 }
 
+func TestCheckClosedRoomWorktrees(t *testing.T) {
+	seedKept := func(f *doctorFixture, id, title, reason string) {
+		f.exec(`INSERT INTO project(id,name,folder,created_at) VALUES (?,?,?,?)`, "prj_"+id, "P", "/p", stamp(doctorNow))
+		f.exec(`INSERT INTO room(id,project_id,depth,kind,lifecycle,title,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+			"rm_"+id, "prj_"+id, 0, "task", "closed", title, "u", stamp(doctorNow))
+		f.exec(`INSERT INTO room_worktree(room_id,base_ref,branch_name,relative_path,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`,
+			"rm_"+id, "main", "aimebu/room_"+id, ".aimebu/worktrees/room_"+id, "preserved", stamp(doctorNow), stamp(doctorNow))
+		f.exec(`INSERT INTO room_worktree_instance(room_id,machine_id,canonical_path,state,reason,updated_at) VALUES (?,?,?,?,?,?)`,
+			"rm_"+id, "mch", "/p/.aimebu/worktrees/room_"+id, "preserved", reason, stamp(doctorNow))
+	}
+	t.Run("none", func(t *testing.T) {
+		f := newDoctorFixture(t)
+		if got := only(t, f.run(true), "closed-room worktrees"); got.Status != statusOK {
+			t.Fatalf("%+v", got)
+		}
+	})
+	t.Run("kept for a person", func(t *testing.T) {
+		f := newDoctorFixture(t)
+		seedKept(f, "A", "Kept", "worktree path does not use the room branch")
+		got := only(t, f.run(true), "closed-room worktrees")
+		if got.Status != statusWarn || !strings.Contains(got.Description, "Kept: worktree path does not use the room branch") || got.Hint == "" {
+			t.Fatalf("%+v", got)
+		}
+	})
+	t.Run("open rooms and removed worktrees are not kept", func(t *testing.T) {
+		f := newDoctorFixture(t)
+		seedKept(f, "A", "Kept", "worktree path does not use the room branch")
+		f.exec(`UPDATE room SET lifecycle='open' WHERE id='rm_A'`)
+		if got := only(t, f.run(true), "closed-room worktrees"); got.Status != statusOK {
+			t.Fatalf("%+v", got)
+		}
+		f.exec(`UPDATE room SET lifecycle='closed' WHERE id='rm_A'`)
+		f.exec(`UPDATE room_worktree_instance SET state='removed',reason='' WHERE room_id='rm_A'`)
+		if got := only(t, f.run(true), "closed-room worktrees"); got.Status != statusOK {
+			t.Fatalf("%+v", got)
+		}
+	})
+}
+
 func TestDoctorNeverWrites(t *testing.T) {
 	f := newDoctorFixture(t)
 	f.machine("m1", true, false, doctorNow.Add(-time.Minute))

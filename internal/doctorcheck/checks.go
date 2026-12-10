@@ -27,7 +27,51 @@ func Checks(db *sql.DB, now time.Time, serverUp bool) []protocol.DoctorCheck {
 	checks = append(checks, checkLaunchers(db)...)
 	checks = append(checks, checkNameCollisions(db)...)
 	checks = append(checks, checkProviderLimits(db, now)...)
+	checks = append(checks, checkClosedRoomWorktrees(db)...)
 	return checks
+}
+
+// checkClosedRoomWorktrees lists the closed task rooms whose worktree is kept for a person (state preserved, the close
+// sweep's keep), with the reason it was kept: a worktree the sweep could not prove safe to remove — another branch
+// checked out at the path, the path occupied, the path in another repository — shows here, where a person looks when
+// something needs a hand.
+func checkClosedRoomWorktrees(db *sql.DB) []protocol.DoctorCheck {
+	const name = "closed-room worktrees"
+	if !tableExists(db, "room") || !tableExists(db, "room_worktree_instance") {
+		return nil
+	}
+	var kept []string
+	err := sqliteutil.Retry(func() error {
+		kept = kept[:0]
+		rows, err := db.Query(`SELECT r.title,i.reason FROM room r JOIN room_worktree_instance i ON i.room_id=r.id
+			WHERE r.kind='task' AND r.lifecycle='closed' AND i.state='preserved' AND i.canonical_path!=''
+			ORDER BY r.title,r.id`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var title, reason string
+			if err := rows.Scan(&title, &reason); err != nil {
+				return err
+			}
+			if reason != "" {
+				kept = append(kept, fmt.Sprintf("%s: %s", title, reason))
+			} else {
+				kept = append(kept, title)
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return []protocol.DoctorCheck{{Name: name, Status: statusWarn, Description: fmt.Sprintf("cannot read closed rooms' worktrees: %v", err)}}
+	}
+	if len(kept) == 0 {
+		return []protocol.DoctorCheck{{Name: name, Status: statusOK, Description: "none kept for a person"}}
+	}
+	return []protocol.DoctorCheck{{Name: name, Status: statusWarn,
+		Description: "a closed room's worktree is kept for a person: " + strings.Join(kept, "; "),
+		Hint:        "Open the room's settings to remove the worktree, or run `aimebu prune-branches` to see what is kept and why."}}
 }
 
 // checkForeignKeys runs PRAGMA foreign_key_check, which lists rows that point

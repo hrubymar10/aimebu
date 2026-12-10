@@ -432,6 +432,8 @@ func (s *Server) worktreeSweep() *worktreeSweepState {
 
 // sweepRoomError reports one room's removal error at most once per server run, with the error text in the key so a room whose failure
 // changes its cause can be reported again; the log line stays every time, so the host log still shows a repeating failure.
+// The room id is not in the Sentry message (a message per room would make every room its own issue): it travels in an
+// extra, so the same failure in many rooms groups into one.
 func (state *worktreeSweepState) sweepRoomError(ctx context.Context, roomID string, err error) {
 	log.Printf("closed-room worktree sweep %s: %v", roomID, err)
 	text := err.Error()
@@ -445,7 +447,22 @@ func (state *worktreeSweepState) sweepRoomError(ctx context.Context, roomID stri
 		return
 	}
 	state.reportedErrors[key] = true
-	telemetry.ReportError(ctx, "dispatcher", fmt.Errorf("closed-room worktree sweep %s: %w", roomID, err))
+	telemetry.ReportErrorWithTags(ctx, "dispatcher", fmt.Errorf("closed-room worktree sweep: %w", err), map[string]string{"room_id": roomID})
+}
+
+// removalRefusal names the removal errors that say the worktree is not provably safe to remove (another branch checked
+// out at the path, the path occupied by something the worktree is not, the path in another repository): expected
+// refusals the removal keeps for a person, not failures of the sweep.
+func removalRefusal(err error) *worktree.Error {
+	var problem *worktree.Error
+	if !errors.As(err, &problem) {
+		return nil
+	}
+	switch problem.Code {
+	case "branch_conflict", "path_exists", "unsafe_path":
+		return problem
+	}
+	return nil
 }
 
 // removeMergedClosedRoomWorktrees removes the worktrees of closed rooms that the ordinary removal accepts: no agent checkout uses the
@@ -499,9 +516,22 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 		if err != nil {
 			// An old supervisor keeps its worktree ready without being asked again with a frame; a machine that is merely away is
 			// equally unremarkable. Anything else is logged here and reported to telemetry once per server run, not once a minute.
-			if !errors.Is(err, errWorktreeUnsupported) && !errors.Is(err, ErrMachineUnavailable) && !errors.Is(err, ErrSlowMachine) {
-				state.sweepRoomError(ctx, item.RoomID, err)
+			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) {
+				continue
 			}
+			// A refusal that says the worktree is not provably safe to remove (another branch at the path, the path occupied,
+			// the path in another repository) is an expected keep, not a failure: it is recorded as the room's worktree state
+			// with its reason, so the cleanup views show what is left for a person, and nothing goes to telemetry — one issue
+			// per room for one expected cause would be noise. The room leaves the rotation with the state, so a refusal does
+			// not starve the later rooms either.
+			if refusal := removalRefusal(err); refusal != nil {
+				log.Printf("closed-room worktree sweep %s: %v", item.RoomID, err)
+				if recordErr := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, "", item.BaseRef, item.BaseCommit, "preserved", refusal.Error(), item.DirtyBase); recordErr != nil {
+					state.sweepRoomError(ctx, item.RoomID, recordErr)
+				}
+				continue
+			}
+			state.sweepRoomError(ctx, item.RoomID, err)
 			continue
 		}
 		// A preserved answer records its reason and posts the room's usual preserved notice; a removed one frees the directory.

@@ -56,12 +56,19 @@ func Classify(area string, err error) (string, error) {
 // as an error, once per cause per day. `area` is a fixed name of the place ("supervisor", "machine", "dispatcher", "credentials"); it is the issue's
 // `area` tag and the start of its key. Nothing happens while telemetry is off, and the event carries no id, path or count.
 func ReportError(ctx context.Context, area string, err error) {
-	report(ctx, area, sentry.LevelError, err)
+	report(ctx, area, sentry.LevelError, err, nil)
 }
 
 // ReportWarning is ReportError for a degraded state the program recovers from by itself (a fallback, a retry that will succeed).
 func ReportWarning(ctx context.Context, area string, err error) {
-	report(ctx, area, sentry.LevelWarning, err)
+	report(ctx, area, sentry.LevelWarning, err, nil)
+}
+
+// ReportErrorWithTags is ReportError with named context that must not shape the message or the key: each entry goes
+// into the event's tags unchanged, so an occurrence-specific name (a room id) travels with the event while the message
+// stays the one cause's text and the events of many occurrences group into one issue.
+func ReportErrorWithTags(ctx context.Context, area string, err error, tags map[string]string) {
+	report(ctx, area, sentry.LevelError, err, tags)
 }
 
 // ReportCause is ReportError for an error whose text may carry what must not leave: an account or profile name, a person's file, a harness's own output.
@@ -75,23 +82,23 @@ func WarnCause(ctx context.Context, area, cause string) {
 	reportCause(ctx, area, cause, sentry.LevelWarning)
 }
 
-func report(ctx context.Context, area string, level sentry.Level, err error) {
+func report(ctx context.Context, area string, level sentry.Level, err error, tags map[string]string) {
 	// A connection that went away (the request or the process context was cancelled) is not a failure of ours.
 	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return
 	}
 	key, redacted := Classify(area, err)
-	send(ctx, area, key, level, redacted)
+	send(ctx, area, key, level, redacted, tags)
 }
 
 func reportCause(ctx context.Context, area, cause string, level sentry.Level) {
 	if cause == "" || ctx.Err() != nil {
 		return
 	}
-	send(ctx, area, area+": "+cause, level, errors.New(cause))
+	send(ctx, area, area+": "+cause, level, errors.New(cause), nil)
 }
 
-func send(ctx context.Context, area, key string, level sentry.Level, err error) {
+func send(ctx context.Context, area, key string, level sentry.Level, err error, tags map[string]string) {
 	t := Current()
 	if t == nil || area == "" || err == nil {
 		return
@@ -102,6 +109,9 @@ func send(ctx context.Context, area, key string, level sentry.Level, err error) 
 	scope := scopeFor(ctx)
 	scope.SetLevel(level)
 	scope.SetTag("area", area)
+	for name, value := range tags {
+		scope.SetTag(name, value)
+	}
 	scope.SetFingerprint([]string{key})
 	t.hub.Client().CaptureException(err, &sentry.EventHint{Context: ctx}, scope)
 }

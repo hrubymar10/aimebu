@@ -87,6 +87,10 @@ server) or `machine` (a supervisor host).
   stay and a bare `@name` addresses both. Nothing is renamed or removed.
 - **provider limits** — warns while agents are held by a provider usage limit
   that has not reset (with the latest reset time per tool).
+- **closed-room worktrees** — warns for each closed task room whose worktree is
+  kept for a person (`preserved`, with the reason the close sweep kept it: a
+  dirty or unmerged worktree, or a path it could not prove safe to remove, such
+  as one on another branch), with where to remove it.
 
   All of the above read the database, so they run only when the sqlite check
   passed its integrity check; an empty or new install answers ok or warn, never

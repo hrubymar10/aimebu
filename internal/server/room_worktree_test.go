@@ -12,10 +12,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/getsentry/sentry-go"
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
+	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
 
@@ -793,6 +796,116 @@ func TestCloseSweepReportsAFailingRoomOnce(t *testing.T) {
 	state.sweepRoomError(t.Context(), roomID, fmt.Errorf("changed cause"))
 	if len(state.reportedErrors) != 2 || !state.reportedErrors[roomID+"\x00changed cause"] {
 		t.Fatalf("changed cause not reported or more than two reports: %v", state.reportedErrors)
+	}
+}
+
+// sentEvents copies a capture transport's events under its lock, the way the telemetry tests read theirs.
+func sentEvents(transport *captureTransport) []*sentry.Event {
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	return append([]*sentry.Event(nil), transport.events...)
+}
+
+// dispatcherErrors keeps the error events of one area from a capture transport's events: the transport also carries
+// the HTTP transactions the fixture's requests sampled, and only error events say what was reported.
+func dispatcherErrors(events []*sentry.Event) []*sentry.Event {
+	var out []*sentry.Event
+	for _, event := range events {
+		if len(event.Exception) > 0 && event.Tags["area"] == "dispatcher" {
+			out = append(out, event)
+		}
+	}
+	return out
+}
+
+// A worktree the removal cannot prove safe to remove (another branch checked out at the path) is an expected keep, not a
+// failure: the sweep records it as the room's worktree state with its reason, so the cleanup views show what is left for a
+// person, and sends nothing to Sentry — a message per room for one expected cause would be one issue per room. Not
+// parallel: the reporter is process-wide.
+func TestCloseSweepKeepsAWorktreeOnAnotherBranchOutOfTelemetry(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/worktree", map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	// A worker made its own branch in the room's worktree: the path no longer uses the room branch, and the removal refuses.
+	gitTest(t, item.Path, "checkout", "-qb", "rogue")
+	closeForSweep(t, f)
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	telemetry.Current().Flush(time.Second)
+	if errors := dispatcherErrors(sentEvents(transport)); len(errors) != 0 {
+		t.Fatalf("an expected refusal went to telemetry: %+v", errors)
+	}
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("a worktree on another branch was removed: %v", err)
+	}
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "preserved" || recorded.Reason != "worktree path does not use the room branch" {
+		t.Fatalf("recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+}
+
+// Any other sweep error goes to Sentry with a message that does not name the room (a message per room would make every
+// room its own issue): the room id travels in a tag, so the same failure in many rooms groups into one. Not parallel: the
+// reporter is process-wide.
+func TestCloseSweepReportsTwoRoomsWithTheSameErrorUnderOneMessage(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	roomA := makeClosedRoomWithWorktree(t, f, "Sweep A", filepath.Join(root, ".aimebu", "worktrees", "nowhere-a"), "main")
+	roomB := makeClosedRoomWithWorktree(t, f, "Sweep B", filepath.Join(root, ".aimebu", "worktrees", "nowhere-b"), "main")
+	state := f.srv.worktreeSweep()
+	failure := fmt.Errorf("git rev-parse: exit status 128: fatal: not a git repository")
+	state.sweepRoomError(t.Context(), roomA, failure)
+	telemetry.Current().Flush(time.Second)
+	first := dispatcherErrors(sentEvents(transport))
+	if len(first) != 1 {
+		t.Fatalf("want 1 event, got %d", len(first))
+	}
+	before := len(first)
+	telemetry.ResetCaptured()
+	state.sweepRoomError(t.Context(), roomB, failure)
+	telemetry.Current().Flush(time.Second)
+	all := dispatcherErrors(sentEvents(transport))
+	if len(all) <= before {
+		t.Fatalf("the second room's report is missing: %d event(s)", len(all))
+	}
+	second := all[before:]
+	if len(second) != 1 {
+		t.Fatalf("want 1 new event, got %d", len(second))
+	}
+	a, b := first[0], second[0]
+	if a.Exception[0].Value != b.Exception[0].Value || a.Fingerprint[0] != b.Fingerprint[0] {
+		t.Fatalf("two rooms with the same error gave two messages:\n%q / %q\n%q / %q", a.Exception[0].Value, a.Fingerprint[0], b.Exception[0].Value, b.Fingerprint[0])
+	}
+	if strings.Contains(a.Exception[0].Value, roomA) || strings.Contains(a.Fingerprint[0], roomA) {
+		t.Fatalf("the room id is in the message or key: %q / %q", a.Exception[0].Value, a.Fingerprint[0])
+	}
+	if a.Tags["room_id"] != roomA || b.Tags["room_id"] != roomB {
+		t.Fatalf("tags = %v / %v", a.Tags, b.Tags)
 	}
 }
 
