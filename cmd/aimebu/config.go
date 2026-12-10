@@ -33,6 +33,18 @@ func configCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	// A malformed file is exactly what this command repairs: report the parse
+	// error with its line, then refuse without --force, since overwriting
+	// would silently drop whatever the person wrote. With --force the file is
+	// regenerated from the environment and the defaults.
+	if err := appconfig.Load(); err != nil {
+		fmt.Fprintln(stderr, err)
+		if !force {
+			fmt.Fprintln(stderr, "pass --force to overwrite the file with the effective values")
+			return 1
+		}
+		fmt.Fprintln(stderr, "overwriting it with the effective values")
+	}
 	if _, err := os.Stat(path); err == nil && !force {
 		fmt.Fprintf(stderr, "%s exists; pass --force to overwrite it\n", path)
 		return 1

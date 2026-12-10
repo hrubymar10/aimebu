@@ -122,3 +122,60 @@ func TestDoctorReportsTheConfigFile(t *testing.T) {
 		t.Fatalf("with a broken file: %+v", check)
 	}
 }
+
+// A malformed config.toml is what `aimebu config` repairs: the command runs
+// on it (the hard load refusal in runWithContext names doctor and config as
+// the exceptions) and reports the parse error with its line. Without --force
+// it refuses to overwrite; with --force it regenerates the file.
+func TestConfigInitRunsOnAMalformedFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AIMEBU_CONFIG_DIR", dir)
+	broken := "[server]\nport = \"not a number\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := configCommand([]string{"init"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("config init on a malformed file: %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "config.toml") || !strings.Contains(stderr.String(), "Port") || !strings.Contains(stderr.String(), "--force") {
+		t.Fatalf("the refusal names the file, the key and the fix: %q", stderr.String())
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != broken {
+		t.Fatalf("the file was overwritten: %q", body)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := configCommand([]string{"init", "--force"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("config init --force on a malformed file: %d: %s", code, stderr.String())
+	}
+	body, err = os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "port = 9997") || strings.Contains(string(body), "not a number") {
+		t.Fatalf("the regenerated file: %s", body)
+	}
+}
+
+// `aimebu doctor` runs on a malformed config.toml and its config-file check
+// reports the parse error with the file, line and key, instead of the run
+// dying before the checks start.
+func TestDoctorRunsOnAMalformedFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AIMEBU_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[server]\nport = \"not a number\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := doctorCommand(context.Background(), []string{}, &stdout, &stderr); code == 1 && strings.Contains(stderr.String(), "config.toml") && !strings.Contains(stdout.String(), "config file") {
+		t.Fatalf("doctor died on the malformed file: stderr=%q stdout=%q", stderr.String(), stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "config file") {
+		t.Fatalf("the doctor output has no config-file check: %s", stdout.String())
+	}
+}

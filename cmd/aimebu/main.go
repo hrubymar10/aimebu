@@ -131,10 +131,15 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 		fmt.Fprintln(stderr, "usage: aimebu <server|supervisor|agent-tools|switcher|prune|backup|restore|doctor|config|self-test|sessions|usages|fe|update|version|help>")
 		return 2
 	}
-	if args[0] != "help" && args[0] != "-h" && args[0] != "--help" && args[0] != "version" {
+	if args[0] != "help" && args[0] != "-h" && args[0] != "--help" && args[0] != "version" && args[0] != "doctor" && args[0] != "config" {
 		// One resolver for every setting: the environment, then the config
 		// file, then the built-in defaults (internal/appconfig). A malformed
-		// file refuses the start; a missing one is fine.
+		// file refuses the start; a missing one is fine. doctor and config
+		// are the exceptions: they are how a person reads and repairs the
+		// file, so a malformed one must not lock them out — both report the
+		// parse error themselves (checkConfigFile names the file, line and
+		// key; config init refuses to build on it), and the resolver falls
+		// back to the environment and the defaults meanwhile.
 		if err := appconfig.Load(); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
