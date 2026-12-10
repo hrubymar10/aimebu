@@ -2120,6 +2120,43 @@ html.col-grips .col-resizer-thread:not(:hover, :focus-visible, .dragging)::after
 
 /* Settings pages: one checkbox style in the theme accent (the pages had taken the browser's own fill, which read differently per page). */
 :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); }
+/* The shared checkbox draws itself: the native accent fill showed no mark, so a checked box read as a plain filled square (Winter mode made it
+   obvious). The check is two gradient strips (the arms of a ✓) in --on-accent, the colour each theme picks to read over its own accent fill
+   (the better-contrasting of black and white, always 3:1 or better — see themes.css); a box that is off draws the muted one, and an
+   indeterminate box (no page sets one today) a dash. Radios keep the native accent fill. */
+:is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="checkbox"] {
+  appearance: none;
+  box-sizing: border-box;
+  width: 16px; height: 16px; min-height: 16px;
+  margin: 0; padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-primary);
+  --check: var(--on-accent);
+}
+:is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="checkbox"]:disabled { --check: var(--text-muted); }
+:root:root :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="checkbox"]:checked,
+:root:root :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="checkbox"]:indeterminate {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-repeat: no-repeat;
+}
+:root:root :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="checkbox"]:checked {
+  background-image:
+    linear-gradient(45deg, transparent calc(50% - 1px), var(--check) calc(50% - 1px), var(--check) calc(50% + 1px), transparent calc(50% + 1px)),
+    linear-gradient(135deg, transparent calc(50% - 1px), var(--check) calc(50% - 1px), var(--check) calc(50% + 1px), transparent calc(50% + 1px));
+  background-size: 18.75% 18.75%, 37.5% 37.5%;
+  background-position: 23.08% 61.54%, 60% 50%;
+}
+:root:root :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="checkbox"]:indeterminate {
+  background-image: linear-gradient(0deg, transparent calc(50% - 1px), var(--check) calc(50% - 1px), var(--check) calc(50% + 1px), transparent calc(50% + 1px));
+  background-size: 62% 100%;
+  background-position: center;
+}
+/* High contrast keeps the strong border the native box had (the cyan border colour is not enough there). */
+:root:root[data-theme^="high-contrast"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="checkbox"] { border: 2px solid var(--text-primary); }
+:root:root[data-theme^="high-contrast"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="checkbox"]:checked,
+:root:root[data-theme^="high-contrast"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="checkbox"]:indeterminate { border-color: var(--text-primary); }
 /* A read-only page says so once, at the top, in a banner: the notes it replaces sat at the bottom or under the controls. */
 .settings-readonly { display: flex; align-items: baseline; gap: var(--space-3); margin: 0 0 var(--space-5); padding: var(--space-4) var(--space-5); border: 1px solid var(--accent-border); border-radius: var(--radius); background: var(--accent-dim); color: var(--text-primary); font-size: 0.85rem; }
 /* A control the General page keeps off says so in its look: greyed, with a not-allowed cursor, whatever the browser paints on its own; every kind dims alike.
@@ -2130,9 +2167,10 @@ html.col-grips .col-resizer-thread:not(:hover, :focus-visible, .dragging)::after
 [data-theme$="light"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) :is(input, select, textarea, .btn):disabled { opacity: 1; background: var(--bg-tertiary); border-color: var(--border-hover); color: var(--text-secondary); cursor: not-allowed; }
 /* High contrast keeps full opacity: the muted text and a visible border carry the off state (the cyan border left a black-on-black icon button). */
 :root:root[data-theme^="high-contrast"] #settings-general :is(input, select, textarea, button):disabled { opacity: 1; background: var(--bg-primary); border-color: var(--text-muted); color: var(--text-muted); }
-/* High contrast dark: the unchecked box was a borderless grey square; it takes the input look — a black box with the input border — and the checked one the theme accent. */
-:root:root[data-theme="high-contrast-dark"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input:is([type="checkbox"], [type="radio"]) { appearance: none; box-sizing: border-box; width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; background: var(--bg-primary); border: 2px solid var(--text-primary); }
+/* High contrast dark: the unchecked radio was a borderless grey square; it takes the input look — a black box with the input border — and the checked one the theme accent.
+   (The checkbox draws itself with a check mark above, so it is not part of this rule.) */
+:root:root[data-theme="high-contrast-dark"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="radio"] { appearance: none; box-sizing: border-box; width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; background: var(--bg-primary); border: 2px solid var(--text-primary); }
 :root:root[data-theme="high-contrast-dark"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="radio"] { border-radius: 50%; }
-:root:root[data-theme="high-contrast-dark"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input:is([type="checkbox"], [type="radio"]):checked { background: var(--accent); border-color: var(--text-primary); }
+:root:root[data-theme="high-contrast-dark"] :is(#settings-dialog, #room-info-dialog, #onboarding-harnesses) input[type="radio"]:checked { background: var(--accent); border-color: var(--text-primary); }
 
 }

@@ -13,6 +13,9 @@
   --text-secondary: #57606a;
   --text-muted: #848d97;
   --accent: #0969da;
+  /* A mark drawn on the accent fill (the shared checkbox's check): the better-contrasting of black and white over this
+     theme's accent, so it always reads (white on #0969da, 5.2:1; neither colour can ever fall below 3:1 over any fill). */
+  --on-accent: #ffffff;
   --accent-hover: #0860ca;
   --accent-dim: rgba(9, 105, 218, 0.1);
   --accent-border: rgba(9, 105, 218, 0.2);
@@ -41,6 +44,9 @@
   --text-secondary: #c9a0a0;
   --text-muted: #b08080;
   --accent: #ff5555;
+  /* A mark drawn on the accent fill (the shared checkbox's check): the better-contrasting of black and white over this
+     theme's accent, so it always reads (black on #ff5555, 6.7:1; neither colour can ever fall below 3:1 over any fill). */
+  --on-accent: #000000;
   --accent-hover: #ff7777;
   --accent-dim: rgba(255, 85, 85, 0.12);
   --accent-border: rgba(255, 85, 85, 0.25);
@@ -67,6 +73,9 @@
   --text-secondary: #5a4a4a;
   --text-muted: #785f5f;
   --accent: #d1242f;
+  /* A mark drawn on the accent fill (the shared checkbox's check): the better-contrasting of black and white over this
+     theme's accent, so it always reads (white on #d1242f, 5.2:1; neither colour can ever fall below 3:1 over any fill). */
+  --on-accent: #ffffff;
   --accent-hover: #b91c25;
   --accent-dim: rgba(209, 36, 47, 0.10);
   --accent-border: rgba(209, 36, 47, 0.22);
@@ -93,6 +102,9 @@
   --text-secondary: #a0b0c9;
   --text-muted: #7a88a3;
   --accent: #5599ff;
+  /* A mark drawn on the accent fill (the shared checkbox's check): the better-contrasting of black and white over this
+     theme's accent, so it always reads (black on #5599ff, 7.4:1; neither colour can ever fall below 3:1 over any fill). */
+  --on-accent: #000000;
   --accent-hover: #77adff;
   --accent-dim: rgba(85, 153, 255, 0.12);
   --accent-border: rgba(85, 153, 255, 0.25);
@@ -119,6 +131,9 @@
   --text-secondary: #4a5468;
   --text-muted: #5c6a7d;
   --accent: #0969da;
+  /* A mark drawn on the accent fill (the shared checkbox's check): the better-contrasting of black and white over this
+     theme's accent, so it always reads (white on #0969da, 5.2:1; neither colour can ever fall below 3:1 over any fill). */
+  --on-accent: #ffffff;
   --accent-hover: #0860ca;
   --accent-dim: rgba(9, 105, 218, 0.10);
   --accent-border: rgba(9, 105, 218, 0.22);
@@ -145,6 +160,9 @@
   --text-secondary: #a0c9a8;
   --text-muted: #80a08c;
   --accent: #4dc575;
+  /* A mark drawn on the accent fill (the shared checkbox's check): the better-contrasting of black and white over this
+     theme's accent, so it always reads (black on #4dc575, 9.6:1; neither colour can ever fall below 3:1 over any fill). */
+  --on-accent: #000000;
   --accent-hover: #5fd585;
   --accent-dim: rgba(77, 197, 117, 0.12);
   --accent-border: rgba(77, 197, 117, 0.25);
@@ -171,6 +189,9 @@
   --text-secondary: #4a5a4f;
   --text-muted: #5c725f;
   --accent: #1a7f37;
+  /* A mark drawn on the accent fill (the shared checkbox's check): the better-contrasting of black and white over this
+     theme's accent, so it always reads (white on #1a7f37, 5.1:1; neither colour can ever fall below 3:1 over any fill). */
+  --on-accent: #ffffff;
   --accent-hover: #196f30;
   --accent-dim: rgba(26, 127, 55, 0.10);
   --accent-border: rgba(26, 127, 55, 0.22);
@@ -197,6 +218,9 @@
   --text-secondary: #ffffff;
   --text-muted: #d6d6d6;
   --accent: #f38518;
+  /* A mark drawn on the accent fill (the shared checkbox's check): the better-contrasting of black and white over this
+     theme's accent, so it always reads (black on #f38518, 8.2:1; neither colour can ever fall below 3:1 over any fill). */
+  --on-accent: #000000;
   --accent-hover: #ffaa44;
   --accent-dim: rgba(243, 133, 24, 0.18);
   --accent-border: rgba(243, 133, 24, 0.6);
@@ -224,6 +248,9 @@
   /* Near-black: hierarchy comes from weight and size, not from a grey (the mid-grey muted read as washed-out secondary text). */
   --text-muted: #333333;
   --accent: #0f4a85;
+  /* A mark drawn on the accent fill (the shared checkbox's check): the better-contrasting of black and white over this
+     theme's accent, so it always reads (white on #0f4a85, 9.0:1; neither colour can ever fall below 3:1 over any fill). */
+  --on-accent: #ffffff;
   --accent-hover: #06335c;
   --accent-dim: rgba(15, 74, 133, 0.15);
   --accent-border: rgba(15, 74, 133, 0.6);

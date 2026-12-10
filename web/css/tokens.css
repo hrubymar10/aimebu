@@ -13,6 +13,9 @@
   --text-secondary: #8b949e;
   --text-muted: #6e7681;
   --accent: #58a6ff;
+  /* A mark drawn on the accent fill (the shared checkbox's check): the better-contrasting of black and white over this theme's
+     accent, so it always reads (8.3:1 here; neither colour can ever fall below 3:1 over any fill). */
+  --on-accent: #000000;
   --accent-hover: #79c0ff;
   --accent-dim: rgba(88, 166, 255, 0.1);
   --accent-border: rgba(88, 166, 255, 0.2);
