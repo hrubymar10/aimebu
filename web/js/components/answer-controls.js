@@ -1,6 +1,7 @@
 import { html, render, useState, useRef, useLayoutEffect } from '../ui.js';
 import { IconButton } from './icon-button.js';
 import { renderMarkdown } from '../markdown.js';
+import { setTouchGestureBusy } from '../swipe-panels.js';
 
 const plainAnswer = body => String(body || '').replace(/^@[a-z0-9][a-z0-9_-]*(?:@[a-z0-9_.-]+)?\s+/i, '').trim();
 const answerLabel = (item, body) => item.open_questions?.length
@@ -36,7 +37,9 @@ function AnsweredChoices({ item, answered, author, replyNo }) {
 // A touch long press on a proposed answer edits it in the composer, the way Shift+click does on the desktop: the hold fires `compose`, the tap
 // that ends early (or moves — that is a scroll) still sends. The message's context menu keeps off these buttons on such a press (chat.js hands
 // the long press over here), and the browser's own callout is kept off by the button's CSS. `fired` swallows the one click the lift after the
-// hold would still send, and the next touch starts fresh.
+// hold would still send, and the next touch starts fresh. While a press is down it holds the swipe gesture off: setTouchGestureBusy(true) when
+// the press starts and false when it ends (a lift, a cancel, or a move that turns the press into a scroll), so the phone's panel swipe never
+// takes the touch the long press owns (web/js/swipe-panels.js, the long press hook).
 const LONG_PRESS_MS = 500, LONG_PRESS_SLOP_PX = 10;
 
 export function AnswerControls({ item, submit = null, mention = '', compose = null, freeAnswer = false, disabled = false, answered = null, answerAuthor = '', answerReplyNo = null, className = '', ...rest }) {
@@ -69,14 +72,15 @@ export function AnswerControls({ item, submit = null, mention = '', compose = nu
         const at = event.touches[0], state = { x: at.clientX, y: at.clientY, timer: 0 };
         press.current.fired = false;
         press.current.active = state;
+        setTouchGestureBusy(true);
         state.timer = setTimeout(() => { press.current.fired = true; compose(text); }, LONG_PRESS_MS);
       },
       onTouchMove: event => {
         const state = press.current.active, at = event.touches[0];
-        if (state && at && Math.hypot(at.clientX - state.x, at.clientY - state.y) > LONG_PRESS_SLOP_PX) { clearTimeout(state.timer); press.current.active = null; }
+        if (state && at && Math.hypot(at.clientX - state.x, at.clientY - state.y) > LONG_PRESS_SLOP_PX) { clearTimeout(state.timer); press.current.active = null; setTouchGestureBusy(false); }
       },
-      onTouchEnd: () => { if (press.current.active) clearTimeout(press.current.active.timer); press.current.active = null; },
-      onTouchCancel: () => { if (press.current.active) clearTimeout(press.current.active.timer); press.current.active = null; },
+      onTouchEnd: () => { if (press.current.active) clearTimeout(press.current.active.timer); press.current.active = null; setTouchGestureBusy(false); },
+      onTouchCancel: () => { if (press.current.active) clearTimeout(press.current.active.timer); press.current.active = null; setTouchGestureBusy(false); },
       onContextMenu: event => { if (press.current.active) { event.preventDefault(); event.stopPropagation(); } },
     };
   };

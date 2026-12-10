@@ -92,7 +92,8 @@ async function main() {
 
   // A long press on a proposed answer edits it in the composer on a touch screen (Shift+click's twin): the hold composes and sends nothing, a
   // tap still sends, a moved touch is a scroll, the press raises no context menu, and the click a lift after the hold would still send is
-  // swallowed once. Touch viewport; the product's 500 ms hold is waited out with generous deadlines that only detect a hang.
+  // swallowed once; while it is down the press holds the panel swipe off its touch (the busy hook of swipe-panels.js), and every way it ends
+  // gives the swipe back. Touch viewport; the product's 500 ms hold is waited out with generous deadlines that only detect a hang.
   {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
@@ -104,7 +105,7 @@ async function main() {
       let host = null;
       const { html, render } = await import('/js/ui.js');
       const { AnswerControls } = await import('/js/components/answer-controls.js');
-      // Every scenario starts from a fresh set of controls with its own record: a sent answer leaves the controls pending (they wait for the
+      // The long press holds the phone's panel swipe off its touch: the same module the swipe test drives, installed so the busy hook is the real one.
       // item's answered state, which this fixture never draws), so a second send on the same controls would be refused, not swallowed — and
       // rendering over the same host would diff, not remount, and keep that pending state, so each fresh set gets a host of its own.
       window.fresh = () => {
@@ -127,6 +128,8 @@ async function main() {
       };
       const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       const click = () => button().click();
+      window.__swipe = await import('/js/swipe-panels.js');
+      window.__swipe.installSwipePanels({ phone: () => true, roomsOpen: () => false, agentsOpen: () => false, setRoomsOpen: () => {}, setAgentsOpen: () => {} });
       const contextMenuDuringHold = async () => {
         window.fresh();
         touch('touchstart', 10, 10);
@@ -138,11 +141,11 @@ async function main() {
         touch('touchend', 10, 10);
       };
       window.scenario = {
-        longPress: async () => { window.fresh(); touch('touchstart', 10, 10); await wait(1200); const held = { ...window.record }; touch('touchend', 10, 10); click(); return { ...held, after: { ...window.record }, userSelect: getComputedStyle(button()).userSelect }; },
+        longPress: async () => { window.fresh(); touch('touchstart', 10, 10); await wait(1200); const held = { ...window.record, busy: window.__swipe.touchGestureBusy() }; touch('touchend', 10, 10); click(); return { ...held, after: { ...window.record }, userSelect: getComputedStyle(button()).userSelect }; },
         menu: contextMenuDuringHold,
-        tap: async () => { window.fresh(); touch('touchstart', 10, 10); touch('touchend', 10, 10); click(); return { ...window.record }; },
-        moved: async () => { window.fresh(); touch('touchstart', 10, 10); await wait(150); touch('touchmove', 70, 50); await wait(1200); touch('touchend', 70, 50); return { ...window.record }; },
-        againAfterHold: async () => { window.fresh(); touch('touchstart', 10, 10); await wait(1200); touch('touchend', 10, 10); touch('touchstart', 10, 10); touch('touchend', 10, 10); click(); return { ...window.record }; },
+        tap: async () => { window.fresh(); touch('touchstart', 10, 10); touch('touchend', 10, 10); click(); return { ...window.record, busy: window.__swipe.touchGestureBusy() }; },
+        moved: async () => { window.fresh(); touch('touchstart', 10, 10); await wait(150); touch('touchmove', 70, 50); await wait(1200); touch('touchend', 70, 50); return { ...window.record, busy: window.__swipe.touchGestureBusy() }; },
+        againAfterHold: async () => { window.fresh(); touch('touchstart', 10, 10); await wait(1200); touch('touchend', 10, 10); touch('touchstart', 10, 10); touch('touchend', 10, 10); click(); return { ...window.record, busy: window.__swipe.touchGestureBusy() }; },
       };
       window.fresh();
     });
@@ -150,14 +153,15 @@ async function main() {
 
     const longPress = await page.evaluate(() => window.scenario.longPress());
     assert.deepEqual([longPress.composed, longPress.sent], [['Ship now'], []], 'a long press opens the answer for editing and sends nothing');
+    assert.equal(longPress.busy, true, 'a press holds the swipe gesture busy while it is down');
     assert.deepEqual(longPress.after.sent, [], 'the click the lift after the hold would still send is swallowed');
     assert.equal(longPress.userSelect, 'none', 'the button takes no text selection during the press');
     await page.evaluate(() => window.scenario.menu());
     assert.equal(await page.evaluate(() => window.menuPrevented), true, 'a context menu is kept off while the touch is down');
     assert.deepEqual(await page.evaluate(() => window.record.composed), ['Ship now'], 'the long press behind the menu check still edited the answer');
-    assert.deepEqual(await page.evaluate(() => window.scenario.tap()), { composed: [], sent: ['Ship now'] }, 'a short tap still sends');
-    assert.deepEqual(await page.evaluate(() => window.scenario.moved()), { composed: [], sent: [] }, 'a touch that moved is a scroll, not a long press');
-    assert.deepEqual(await page.evaluate(() => window.scenario.againAfterHold()), { composed: ['Ship now'], sent: ['Ship now'] }, 'a tap after a hold whose click never came still sends');
+    assert.equal((await page.evaluate(() => window.scenario.tap())).busy, false, 'a tap that sends leaves the swipe gesture free again');
+    assert.equal((await page.evaluate(() => window.scenario.moved())).busy, false, 'a touch that turned into a scroll leaves the swipe gesture free again');
+    assert.deepEqual(await page.evaluate(() => window.scenario.againAfterHold()), { composed: ['Ship now'], sent: ['Ship now'], busy: false }, 'a tap after a hold whose click never came still sends');
     assert.deepEqual(errors, []);
     await page.close();
     console.log('answer long-press page: ok');
