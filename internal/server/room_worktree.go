@@ -416,10 +416,12 @@ const closedWorktreeSweepLimit = 4
 
 // worktreeSweepState is the close sweep's memory between passes: the cursor keeps the rotation fair (a room that stays ready on purpose is
 // not offered again before every other candidate has had its turn), and reportedErrors keeps a failing room's telemetry to one report per
-// server run, so a removal error that never heals does not call Sentry once a minute for ever.
+// server run, so a removal error that never heals does not call Sentry once a minute for ever. The cursor is a (room, machine) pair: a
+// room id alone offers one machine of a room with several and leaves the others waiting behind the rest of the rotation.
 type worktreeSweepState struct {
 	mu             sync.Mutex
 	afterRoomID    string
+	afterMachineID string
 	reportedErrors map[string]bool
 }
 
@@ -462,23 +464,23 @@ func (s *Server) removeMergedClosedRoomWorktrees(ctx context.Context) {
 func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int) {
 	state := s.worktreeSweep()
 	state.mu.Lock()
-	after := state.afterRoomID
+	after, afterMachine := state.afterRoomID, state.afterMachineID
 	state.mu.Unlock()
-	items, err := s.Store.ClosedRoomWorktrees(ctx, after, limit)
+	items, err := s.Store.ClosedRoomWorktrees(ctx, after, afterMachine, limit)
 	if err != nil {
 		log.Printf("closed-room worktree sweep: %v", err)
 		telemetry.ReportError(ctx, "dispatcher", fmt.Errorf("closed-room worktree sweep: %w", err))
 		return
 	}
-	// The cursor advances to the last room this pass offered, whatever became of it, so the next pass starts behind it. A pass that
+	// The cursor advances to the last pair this pass offered, whatever became of it, so the next pass starts behind it. A pass that
 	// came back with fewer candidates than the limit after the cursor had moved has wrapped through the whole candidate set (the store
-	// back-fills the page from the start), so the rotation is complete: the cursor resets to the start, and a room whose id sits below
+	// back-fills the page from the start), so the rotation is complete: the cursor resets to the start, and a pair whose id sits below
 	// the old cursor but became removable later — closed after a younger room, machine back online, agent stopped — is offered again.
 	state.mu.Lock()
 	if len(items) == 0 || len(items) < limit && after != "" {
-		state.afterRoomID = ""
+		state.afterRoomID, state.afterMachineID = "", ""
 	} else if len(items) > 0 {
-		state.afterRoomID = items[len(items)-1].RoomID
+		state.afterRoomID, state.afterMachineID = items[len(items)-1].RoomID, items[len(items)-1].MachineID
 	}
 	state.mu.Unlock()
 	for _, item := range items {
