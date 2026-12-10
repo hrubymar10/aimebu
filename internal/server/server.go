@@ -366,6 +366,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/settings-backup", s.Auth.RequireUser(http.HandlerFunc(s.settingsBackupExport)))
 	mux.Handle("POST /api/settings-backup/preview", s.Auth.RequireUser(http.HandlerFunc(s.settingsBackupPreview)))
 	mux.Handle("POST /api/settings-backup/apply", s.Auth.RequireUser(http.HandlerFunc(s.settingsBackupApply)))
+	mux.Handle("GET /api/settings/config", s.Auth.RequireUser(http.HandlerFunc(s.settingsConfigGet)))
+	mux.Handle("PUT /api/settings/config", s.Auth.RequireUser(http.HandlerFunc(s.settingsConfigPut)))
 	mux.Handle("PUT /api/macros", s.Auth.RequireUser(http.HandlerFunc(s.macros)))
 	mux.Handle("GET /api/projects", s.Auth.RequireUser(http.HandlerFunc(s.projects)))
 	mux.Handle("GET /api/health", s.Auth.RequireUser(http.HandlerFunc(s.health)))

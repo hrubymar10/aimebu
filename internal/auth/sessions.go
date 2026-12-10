@@ -144,6 +144,49 @@ func (service *Service) ChangePassword(ctx context.Context, userID, currentID, c
 	return revoked, err
 }
 
+// CheckCurrentPassword verifies one password against the account's stored
+// hash, with the same throttle a sign-in and a password change answer to:
+// ErrRateLimited when the retries are spent, ErrInvalidCredentials when it
+// is wrong. A dangerous save (the config file's security-sensitive keys)
+// asks for the password again, and this is the check it gets.
+func (service *Service) CheckCurrentPassword(ctx context.Context, userID, current, remoteIP string) error {
+	user, err := service.Store.UserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	key := strings.ToLower(strings.TrimSpace(user.Login))
+	now := service.Now().UTC()
+	if !service.Throttle.reserve(key, remoteIP, now) {
+		return ErrRateLimited
+	}
+	defer service.Throttle.release(key, remoteIP)
+	if current == "" {
+		service.Throttle.fail(key, remoteIP, service.Now().UTC())
+		return ErrInvalidCredentials
+	}
+	maxIterations, err := service.Store.MaxPasswordIterations(ctx)
+	if err != nil {
+		return err
+	}
+	if maxIterations < service.Policy.Iterations {
+		maxIterations = service.Policy.Iterations
+	}
+	if maxIterations > 10_000_000 {
+		maxIterations = 10_000_000
+	}
+	stored, err := service.Store.UserByLogin(ctx, user.Login)
+	if err != nil {
+		return err
+	}
+	matched, _, err := verifyPasswordAtCost(current, stored.PWHash, stored.PWParams, service.Policy, maxIterations)
+	if err != nil || !matched || stored.DisabledAt.Valid {
+		service.Throttle.fail(key, remoteIP, service.Now().UTC())
+		return ErrInvalidCredentials
+	}
+	service.Throttle.reset(key, remoteIP)
+	return nil
+}
+
 // SummarizeUserAgent reduces a User-Agent header to "Browser on System" ("Chrome on macOS"), or "Unknown device" when it says nothing usable.
 // It looks only for the common names, in the order that tells browsers apart (Edge and Opera carry Chrome's name, Chrome carries Safari's).
 func SummarizeUserAgent(agent string) string {
