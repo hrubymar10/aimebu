@@ -63,6 +63,10 @@ async function main() {
     await page.click('#onboarding-harnesses-skip');
     await page.waitForSelector('#app-dialog[open]'); await page.click('#app-dialog .app-dialog-ok');
     await page.waitForSelector('[data-step="how"]:not([hidden])');
+    // The step shows before the store's readiness answer lands (offerSpawn asks the server, then applies the buttons): wait for one of
+    // the two outcomes to be applied, so the read below never sees the initial state where Spawn shows and the note is hidden. Under
+    // the gate's parallel load the two requests are slow enough that an immediate read raced them (the gate's onboarding-page red).
+    await page.waitForFunction(() => { const spawn = document.querySelector('#onboarding-spawn'), setup = document.querySelector('#onboarding-setup-harness'); return (spawn && !spawn.hidden) || (setup && !setup.hidden); }, { timeout: 15000 });
     const how = await page.evaluate(() => ({ note: document.querySelector('#onboarding-harness-note').textContent, noteShown: !document.querySelector('#onboarding-harness-note').hidden, spawn: !document.querySelector('#onboarding-spawn').hidden, setup: !document.querySelector('#onboarding-setup-harness').hidden, principles: document.querySelectorAll('.onboarding-principles li').length, focus: document.activeElement?.id }));
     assert.deepEqual(how, { note: 'No harness with a model is set up yet, so there is nothing for an agent to run on. Set one up, then spawn your first agent.', noteShown: true, spawn: false, setup: true, principles: 7, focus: 'onboarding-setup-harness' }, 'the last step offers to set a harness up, not to spawn');
     assert.equal(String((await prefs(owner)).harness_setup_skipped || ''), '1', 'the skip is kept on the account');
