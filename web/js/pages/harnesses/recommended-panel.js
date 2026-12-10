@@ -42,7 +42,7 @@ export function RecommendedPanel() {
       ${groups.map((group, index) => html`<div class="harness-recommended-group" key=${index}>
         <label class="settings-label">Roles<input class="settings-input" aria-label="Roles of group ${index + 1}" value=${roleText(group)} onChange=${event => setGroup(index, { roles: readRoles(event.currentTarget.value) })} /></label>
         <label class="settings-label">Patterns, first match wins<input class="settings-input" aria-label="Patterns of group ${index + 1}" value=${group.patterns.join(', ')} onChange=${event => setGroup(index, { patterns: event.currentTarget.value.split(',').map(pattern => pattern.trim()).filter(Boolean) })} /></label>
-        <button type="button" class="btn" disabled=${busy} onClick=${() => save(groups.filter((_, at) => at !== index))}>Remove</button>
+        <button type="button" class="btn btn-icon btn-danger harness-recommended-remove" disabled=${busy} title="Remove this group" aria-label="Remove this group" onClick=${() => save(groups.filter((_, at) => at !== index))}><span class="icon-mask icon-mask-trash" aria-hidden="true"></span></button>
       </div>`)}
       <div class="harness-recommended-actions">
         <button type="button" class="btn" disabled=${busy} onClick=${() => save([...groups, { roles: ['worker'], patterns: ['sonnet'] }])}>Add a group</button>
