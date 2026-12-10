@@ -764,7 +764,7 @@ next usage refresh.
 Project responses set `repo_url` to `null` when absent. Message responses
 expose `targets` as a JSON array and omit the raw `targets_json` column.
 For a resolved question, the message view includes `answer_state: "resolved"`,
-`answer_body`, `answer_message_no` (the reply's `#N`), and
+`answer_body`, `answer_message_no` (the reply's `#N`), `answer_at` (when it was sent), and
 `answer_author_name` (the answering person's login); the message view keeps `answer_state` for an unanswered one too (`open`, `superseded`, `withdrawn`), and the chat draws the choices of a message off, with the chosen one marked, from `resolved`. An explicit ask withdrawn by its author also carries `answer_withdraw_reason`, which the chat shows beside its closed controls. `GET /api/inbox` also lists, next to the superseded asks, a `withdrawn` question or approval that has structured choices (proposed answers or open questions, no explicit `ask`), while its room is open and its agent exists; `POST /api/inbox/{item}/answer` resolves it like a superseded one (a withdrawn item of any other kind, a closed room or a removed agent still answers `already_withdrawn` or `invalid_transition`). The Inbox view lists open items only, as before.
 Project room lists and single-room details include read-only `member_count`
 (active project humans, or a private chat's own people, plus room agents; a disabled

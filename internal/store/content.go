@@ -588,6 +588,7 @@ type Message struct {
 	AnswerState          string       `json:"answer_state,omitempty"`
 	AnswerBody           string       `json:"answer_body,omitempty"`
 	AnswerMessageNo      int64        `json:"answer_message_no,omitempty"`
+	AnswerAt             string       `json:"answer_at,omitempty"`
 	AnswerAuthorName     string       `json:"answer_author_name,omitempty"`
 	AnswerWithdrawReason string       `json:"answer_withdraw_reason,omitempty"`
 	VisualPlanJSON       string       `json:"-"`
@@ -897,7 +898,7 @@ func (s *Store) answerStateForMessages(ctx context.Context, messages []Message) 
 	if len(ids) == 0 {
 		return nil
 	}
-	query := `SELECT item.message_id,item.state,COALESCE(answer.body,''),COALESCE(answer.no,0),COALESCE(answerer.login,''),COALESCE(json_extract(item.options_json,'$.withdraw_reason'),'') FROM inbox_item item
+	query := `SELECT item.message_id,item.state,COALESCE(answer.body,''),COALESCE(answer.no,0),COALESCE(answer.created_at,''),COALESCE(answerer.login,''),COALESCE(json_extract(item.options_json,'$.withdraw_reason'),'') FROM inbox_item item
 		LEFT JOIN message answer ON answer.id=item.answer_message_id
 		LEFT JOIN user answerer ON answer.author_kind='user' AND answerer.id=answer.author_id
 		WHERE item.kind IN ('question','approval') AND item.message_id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + `)`
@@ -906,14 +907,14 @@ func (s *Store) answerStateForMessages(ctx context.Context, messages []Message) 
 		return err
 	}
 	type answerState struct {
-		state, body, authorName, withdrawReason string
-		messageNo                               int64
+		state, body, authorName, withdrawReason, at string
+		messageNo                                   int64
 	}
 	states := make(map[string]answerState)
 	for rows.Next() {
 		var id string
 		var answer answerState
-		if err := rows.Scan(&id, &answer.state, &answer.body, &answer.messageNo, &answer.authorName, &answer.withdrawReason); err != nil {
+		if err := rows.Scan(&id, &answer.state, &answer.body, &answer.messageNo, &answer.at, &answer.authorName, &answer.withdrawReason); err != nil {
 			rows.Close()
 			return err
 		}
@@ -931,6 +932,7 @@ func (s *Store) answerStateForMessages(ctx context.Context, messages []Message) 
 		messages[i].AnswerState = answer.state
 		messages[i].AnswerBody = answer.body
 		messages[i].AnswerMessageNo = answer.messageNo
+		messages[i].AnswerAt = answer.at
 		messages[i].AnswerAuthorName = answer.authorName
 		messages[i].AnswerWithdrawReason = answer.withdrawReason
 	}

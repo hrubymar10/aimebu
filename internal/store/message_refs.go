@@ -362,6 +362,15 @@ func (tx *Tx) noteContext(agentID string, notes []protocol.DeliveryNote, reasons
 		}
 		if i < len(reasons) {
 			note.Why = noteWhy(reasons[i], replyParent)
+			if reasons[i] == "inbox_answer" {
+				kind, err := tx.answerKindNote(note.MessageID, note.Body)
+				if err != nil {
+					return err
+				}
+				if kind != "" {
+					note.Why += ": " + kind
+				}
+			}
 			note.FYI = reasons[i] == "broadcast"
 		}
 		// The entities table names the ids the note's body (and its quoted

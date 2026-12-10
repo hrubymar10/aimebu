@@ -926,6 +926,9 @@ func messageView(m store.Message) map[string]any {
 		if m.AnswerState == "resolved" {
 			view["answer_body"] = m.AnswerBody
 			view["answer_message_no"] = m.AnswerMessageNo
+			if m.AnswerAt != "" {
+				view["answer_at"] = m.AnswerAt
+			}
 			view["answer_author_name"] = m.AnswerAuthorName
 		}
 	}
