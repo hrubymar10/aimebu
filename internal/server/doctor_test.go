@@ -414,6 +414,9 @@ func TestDoctorLiveReportsCapabilitiesAndLaunchers(t *testing.T) {
 			t.Errorf("%s says nothing of what degrades", support.Flag)
 		}
 	}
+	if supported["supports_tool_catalog_rev"] {
+		t.Fatalf("capability flags: %v", supported)
+	}
 	if len(supported) != len(doctorCapabilities) || !supported["supports_launchers"] || !supported["supports_detect"] || supported["supports_worktree"] || supported["supports_stop_replay"] {
 		t.Fatalf("capability flags: %v", supported)
 	}
