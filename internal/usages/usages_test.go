@@ -228,7 +228,7 @@ func TestRefreshPublishesScopedLimitsCreditsAndSparkWindows(t *testing.T) {
 	if c := claudeProfile.Credits; c == nil || c.Balance != 12.34 || c.SpendLimit != 50 {
 		t.Fatalf("claude credits = %+v", c)
 	}
-	if codexProfile.Status != "ok" || keys(codexProfile) != "session,codex_spark" || codexProfile.Plan != "Pro 5x" {
+	if codexProfile.Status != "ok" || keys(codexProfile) != "session,codex_spark" || codexProfile.Plan != "Pro Lite" {
 		t.Fatalf("codex = %+v (%s)", codexProfile, keys(codexProfile))
 	}
 	if c := codexProfile.Credits; c == nil || c.Balance != 7.5 {

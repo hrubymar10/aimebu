@@ -99,7 +99,7 @@ func TestCodexProviderFetchesAndNormalizesUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fetch error: %v", err)
 	}
-	if snap.Status != StatusOK || snap.Plan != "Pro 20x" {
+	if snap.Status != StatusOK || snap.Plan != "Pro" {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 	if len(snap.Windows) != 2 || snap.Windows[0].Key != "session" || snap.Windows[1].Key != "weekly" {
@@ -119,10 +119,10 @@ func TestCodexPlanDisplayName(t *testing.T) {
 		raw  string
 		want string
 	}{
-		{name: "pro", raw: "pro", want: "Pro 20x"},
-		{name: "prolite", raw: "prolite", want: "Pro 5x"},
-		{name: "pro lite underscore", raw: "pro_lite", want: "Pro 5x"},
-		{name: "pro lite hyphen", raw: " pro-lite ", want: "Pro 5x"},
+		{name: "pro", raw: "pro", want: "Pro"},
+		{name: "prolite", raw: "prolite", want: "Pro Lite"},
+		{name: "pro lite underscore", raw: "pro_lite", want: "Pro Lite"},
+		{name: "pro lite hyphen", raw: " pro-lite ", want: "Pro Lite"},
 		{name: "humanize identifier", raw: "self_serve_business_prolite", want: "Self Serve Business Prolite"},
 		{name: "empty", raw: " \t ", want: ""},
 		{name: "already clean", raw: "Business Team", want: "Business Team"},
@@ -223,7 +223,7 @@ func TestNormalizeCodexUsageAllowsCreditsWithoutWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Status != StatusOK || snap.Plan != "Pro 20x" {
+	if snap.Status != StatusOK || snap.Plan != "Pro" {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 	if len(snap.Windows) != 0 {

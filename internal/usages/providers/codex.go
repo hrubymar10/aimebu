@@ -385,10 +385,8 @@ func codexPlanDisplayName(raw string) string {
 	}
 	normalized := strings.Join(words, " ")
 	switch normalized {
-	case "pro":
-		return "Pro 20x"
 	case "prolite", "pro lite":
-		return "Pro 5x"
+		return "Pro Lite"
 	}
 	for i, word := range words {
 		runes := []rune(word)
