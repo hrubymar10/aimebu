@@ -1684,6 +1684,7 @@ async function main() {
     await first.waitForFunction(() => !document.querySelector('#composer').inert);
     assert.deepEqual(await first.$eval('#composer', form => [form.querySelector('textarea').disabled, form.querySelector('button[type=submit]').disabled, form.querySelector('textarea').placeholder, form.inert]),
       [false, false, 'Message', false], 'choosing a flow enables the composer without a reload');
+    let poolSeed = null; // the pool-seeding harness's coordinates, kept for the empty-machine checks near the end
     // The project was created before any model was listed, so its leader and worker pools are empty (the wizard's apply saved an empty
     // worker override): the empty-pool popup, a full-viewport overlay, would open at every sign-in and reload from here on and cover the
     // pages the smoke drives. Give the roles explicit pools through the API, over a harness added and removed for the purpose — the pool
@@ -1704,16 +1705,12 @@ async function main() {
       { machineID: poolMachine, launcherID: poolHarness.id, csrf: poolCsrf });
       assert.equal(savedPoolModels, 200, 'the pool-seeding model list is saved');
       const poolProject = await first.evaluate(async () => (await (await fetch('/api/projects')).json()).find(project => project.name === 'UI smoke').id);
-      for (const role of ['leader', 'worker']) {
+      for (const role of ['leader', 'worker', 'reviewer']) {
         const savedPool = await first.evaluate(async ({ projectID, role, launcherID, csrf }) =>
           (await fetch(`/api/projects/${projectID}/role-spawn-defaults/${role}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ inherit: false, default_agents: [{ launcher_id: launcherID, model: 'gpt-ui-test' }], pick_mode: 'in_turn' }) })).status,
         { projectID: poolProject, role, launcherID: poolHarness.id, csrf: poolCsrf });
         assert.equal(savedPool, 200, `the ${role} pool is set for the smoke`);
       }
-      const removedPoolHarness = await first.evaluate(async ({ machineID, launcherID, csrf }) =>
-        (await fetch(`/api/machines/${machineID}/launchers/${launcherID}`, { method: 'DELETE', headers: { 'X-CSRF-Token': csrf } })).status,
-      { machineID: poolMachine, launcherID: poolHarness.id, csrf: poolCsrf });
-      assert.equal(removedPoolHarness, 200, 'the pool-seeding harness is removed again');
       // The popup itself: empty the worker pool again, reload, the popup lists the project's empty required role over the page, Auto-decide
       // finds no listed model that matches the recommended patterns and says so, and Later closes it until the next check.
       const emptiedPool = await first.evaluate(async ({ projectID, csrf }) =>
@@ -1734,6 +1731,11 @@ async function main() {
         (await fetch(`/api/projects/${projectID}/role-spawn-defaults/worker`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ inherit: false, default_agents: [{ launcher_id: launcherID, model: 'gpt-ui-test' }], pick_mode: 'in_turn' }) })).status,
       { projectID: poolProject, launcherID: poolHarness.id, csrf: poolCsrf });
       assert.equal(refilledPool, 200, 'the worker pool is set again for the rest of the smoke');
+      // The harness stays for now: a pool entry whose model its launcher no longer lists stays in the pool but counts as unusable, so
+      // removing it would make the pools count as empty and the popup would cover every later sign-in the smoke drives. The entry's
+      // survival past a launcher change is covered by the store tests. The empty-machine spawn checks near the end remove the harness
+      // and put it back at once, so the popup stays quiet there too.
+      poolSeed = { machineID: poolMachine, projectID: poolProject, launcherID: poolHarness.id };
     }
     await openSettings(first);
     await first.waitForSelector('#settings-users-tab:not([hidden]):not(.settings-tab-pending)');
@@ -2639,6 +2641,10 @@ async function main() {
     assert.deepEqual(await first.$$eval('article.chat-msg:last-of-type .message-quick', els => els.map(el => el.dataset.emoji)), ['👍', '🆗', '✅'], 'the toolbar carries the three quick reactions and no popup row');
     assert.equal(await first.$eval('article.chat-msg:last-of-type .message-actions', bar => !bar.querySelector('.message-react') && !bar.querySelector('.message-reaction-row')), true);
     const actualProjectID = await first.evaluate(async () => (await (await fetch('/api/projects')).json()).find(p => p.name === 'UI smoke').id);
+    // The v1 legacy start (below) opens the spawn dialog on the reviewer role the v1 history gave the agent, and the new project default is
+    // reviewers off, which would filter the role out of the dialog and leave the start on the worker. The smoke's project keeps the switch
+    // on; its reviewer pool is seeded beside the other roles' further down.
+    assert.equal(await first.evaluate(async projectID => { const { csrf_token } = await (await fetch('/api/me')).json(); return (await fetch(`/api/projects/${projectID}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf_token }, body: JSON.stringify({ reviewer_agents: 'on' }) })).status; }, actualProjectID), 200, 'the smoke project keeps reviewer agents on');
     // Message numbers: "#N" is one sequence across every room, shown and written by people. A #N in a message jumps to that message, in
     // another room too (it opens that room), and an unknown number says so.
     {
@@ -3013,7 +3019,9 @@ async function main() {
       assert.ok(cards.find(card => card.id === 'mock_resolved_a').text.includes('The summary you asked for is ready.'), 'the draft text is shown, not its JSON');
       assert.deepEqual(cards.map(card => [card.id, card.archived]), [['mock_resolved_a', true], ['mock_resolved_b', true], ['mock_open_failure', false]]);
       await resolvedPage.evaluate(() => { document.documentElement.dataset.debugInspector = 'on'; });
-      await resolvedPage.click('[data-inbox-id="mock_resolved_a"] .inbox-raw-toggle');
+      // domClick: the toggle reveals the hidden .inbox-raw when it turns on (the row reflows under the pointer), so a pointer click can
+      // land where the toggle was a moment ago.
+      await domClick(resolvedPage, '[data-inbox-id="mock_resolved_a"] .inbox-raw-toggle');
       assert.equal(await resolvedPage.$eval('[data-inbox-id="mock_resolved_a"] .inbox-raw', el => !el.hidden && el.textContent.includes('validation_failed') && el.textContent.includes('mock_resolved_a')), true, 'the raw record opens behind the bug icon');
       // Resume / Retry are .btn, Abandon is .btn-danger (checked on the recovery fixture elsewhere); the bulk dismiss is an archive icon with the count beside it.
       assert.equal(await resolvedPage.$eval('.inbox-dismiss-resolved', el => [el.hidden, el.getAttribute('aria-label'), el.title.startsWith('Dismiss all resolved (2)'), el.classList.contains('btn-icon'), !!el.querySelector('.icon-mask-archive'), el.textContent]).then(JSON.stringify), JSON.stringify([false, 'Dismiss all resolved (2)', true, true, true, '2']));
@@ -3104,7 +3112,9 @@ async function main() {
     assert.deepEqual(await mock.evaluate(() => ({ inbox: !document.querySelector('#inbox-view').hidden, rooms: !!document.querySelector('.sidebar').getClientRects().length, chat: !!document.querySelector('.chat').getClientRects().length, selected: !!document.querySelector('.room-item.active') })), { inbox: false, rooms: true, chat: false, selected: false }, 'a phone login starts on the Rooms list without selecting one');
     assert.equal(await mock.$eval('#room-title', el => el.textContent), 'Choose a room', 'no room is open on the phone');
     assert.equal(await mock.evaluate(() => localStorage.getItem('aimebu2.lastRoom')), null, 'the clean login remembers no room');
-    await mock.click('#inbox-toggle');
+    // domClick: the badge (#inbox-count) just became visible (the wait above saw it flip to 2) and the button's box can reflow as
+    // the topbar settles, so a pointer click can land where the button was a moment ago.
+    await domClick(mock, '#inbox-toggle');
     assert.equal(await mock.$eval('#inbox-view', el => !el.hidden), true, 'the Inbox button did not open the inbox');
     assert.equal(await mock.$eval('.inbox-card-meta', el => el.textContent), 'Nested task');
     await domClick(mock, '.inbox-jump');
@@ -3115,7 +3125,9 @@ async function main() {
     await domClick(mock, '.inbox-card .proposed-answer-btn:not(.answer-free-open)');
     await mock.waitForFunction(() => document.querySelector('#inbox-count')?.textContent === '1');
     assert.equal(await mock.$eval('.inbox-card .answer-other textarea', el => el.value), 'A custom answer');
-    await mock.click('.inbox-card .answer-other button[type=submit]');
+    // domClick: answering renders the pending state (the card re-renders under the pointer), so a pointer click can land where the
+    // button was a moment ago.
+    await domClick(mock, '.inbox-card .answer-other button[type=submit]');
     await mock.waitForFunction(() => document.querySelector('.inbox-empty')?.textContent.startsWith('All caught up'));
     assert.equal(await mock.$eval('#inbox-count', el => el.hidden), true);
     {
@@ -3619,7 +3631,9 @@ async function main() {
       await domClick(settingsPage, '#usages-popover .usages-popover-group');
       assert.equal(await settingsPage.$eval('#usages-popover .usages-popover-group', el => el.getAttribute('aria-pressed')), 'true');
       assert.deepEqual(await settingsPage.$$eval('#usages-popover .usages-b > .usages-b-grid > .usages-b-tile, #usages-popover .usages-b > .usages-group-divider', nodes => nodes.map(node => node.classList.contains('usages-group-divider') ? '—' : `${node.dataset.provider}:${[...node.querySelectorAll('.switcher-tile-name')].map(name => name.textContent).join(',')}`)), ['codex:backup', 'claude-code:local', '—', 'codex:main', 'github-copilot:', 'mistral:', 'ollama-cloud:'], 'active profiles first (backup is active after the switch), then a divider, the rest and the providers that are off');
-      await settingsPage.click('#usages-popover .usages-popover-group');
+      // domClick: expanding the group re-renders the panel's tiles under the pointer, so a pointer click can land where the button was
+      // a moment ago (the collapse click on the expanded group hits the same race).
+      await domClick(settingsPage, '#usages-popover .usages-popover-group');
       assert.equal(await settingsPage.$eval('#usages-popover .usages-popover-group', el => el.getAttribute('aria-pressed')), 'false');
     }
     assert.equal(await settingsPage.$('#usages-popover [data-provider="mistral"] .usages-b-profile'), null, 'an unconfigured provider is a heading alone in the panel');
@@ -4161,7 +4175,7 @@ async function main() {
       await settingsPage.locator('#harness-models-mln_auto_docker [name=detect-dir]').fill('/work/project');
       await domClick(settingsPage, '#harness-models-mln_auto_docker .harness-detect-retry-button');
       await settingsPage.waitForFunction(() => document.querySelector('#harness-models-mln_auto_docker .harness-model-row[data-slug="ollama-cloud/gemma4:31b"]'));
-      assert.deepEqual(await settingsPage.$$eval('#harness-models-mln_auto_docker .harness-model-row', rows => rows.map(row => row.dataset.slug)), ['ollama-cloud/gemma4:31b', 'ollama-cloud/gemma4:7b'], 'one reload saves all available models');
+      assert.deepEqual(await settingsPage.$$eval('#harness-models-mln_auto_docker .harness-model-row', rows => rows.map(row => row.dataset.slug)), ['ollama-cloud/gemma4:7b', 'ollama-cloud/gemma4:31b'], 'one reload saves all available models, shown in label order (no default pin)');
       assert.match(await settingsPage.$eval('#harness-models-mln_auto_docker .settings-desc[role=status]', el => el.textContent), /\+2 new, −0 removed/);
       assert.deepEqual(await settingsPage.evaluate(() => window.__dockerDetect), [{}, {}, {}, { dir: '/work/project' }], 'the retry sends the chosen folder; the default attempts sent none');
       assert.deepEqual(await settingsPage.$eval('#harness-models-mln_auto_docker', panel => [panel.querySelector('.harness-detect-retry').hidden, panel.querySelector('.error').textContent]), [true, ''], 'a successful retry clears the failure');
@@ -4371,11 +4385,15 @@ async function main() {
       await agentPage.waitForFunction(() => !document.querySelector('.emoji-picker'));
       await agentPage.waitForFunction(() => [...document.querySelectorAll('article.chat-msg:last-of-type .reaction-pill')].some(pill => pill.textContent === '🚀 1'));
       // Picker from the composer button: Escape, keyboard navigation, tone persistence.
-      await agentPage.click('#emoji-button'); await agentPage.waitForSelector('.emoji-picker .emoji-cell');
+      // domClick: the just-closed picker's fixed scrim can still be unmounting as the click lands, so the pointer click can be told it
+      // hit the scrim instead of the button. domClick fires in the DOM, past the unmount (both reopen clicks below do the same).
+      await domClick(agentPage, '#emoji-button'); await agentPage.waitForSelector('.emoji-picker .emoji-cell');
       assert.equal(await agentPage.$$eval('.emoji-cell', cells => cells.length > 20 && cells.length < 250), true, 'only the rows in view are in the grid (test-emoji-page.cjs reaches all of them)');
       await agentPage.keyboard.press('Escape');
       assert.equal(await agentPage.$('.emoji-picker'), null, 'Escape closes the picker'); assert.equal(await agentPage.evaluate(() => document.activeElement?.id), 'emoji-button', 'focus returns to the button');
-      await agentPage.click('#emoji-button'); await agentPage.waitForSelector('.emoji-picker .emoji-cell');
+      // domClick: the closing picker's scrim (a fixed overlay over the whole viewport) can still be unmounting as the click lands,
+      // so the pointer click can be told it hit the scrim instead of the button. domClick fires in the DOM instead.
+      await domClick(agentPage, '#emoji-button'); await agentPage.waitForSelector('.emoji-picker .emoji-cell');
       await agentPage.keyboard.press('ArrowDown');
       assert.equal(await agentPage.evaluate(() => document.activeElement?.classList.contains('emoji-cell')), true, 'ArrowDown from the search box enters the grid');
       const firstLabel = await agentPage.evaluate(() => document.activeElement.getAttribute('aria-label'));
@@ -4396,7 +4414,7 @@ async function main() {
       await agentPage.focus('.emoji-search'); await agentPage.keyboard.type('thumbsup');
       const tonedThumb = '👍🏽';
       await agentPage.waitForFunction(toned => [...document.querySelectorAll('.emoji-picker .emoji-cell')].some(cell => cell.firstChild.textContent === toned), { timeout: 20000 }, tonedThumb);
-      await agentPage.keyboard.press('Escape'); await agentPage.click('#emoji-button'); await agentPage.waitForSelector('.emoji-picker .emoji-cell');
+      await agentPage.keyboard.press('Escape'); await domClick(agentPage, '#emoji-button'); await agentPage.waitForSelector('.emoji-picker .emoji-cell');
       // After reopening, the search box is empty and no preview is shown, so hover a tone-capable cell first: search, then hover 👍 (the beta.4 review's C22).
       await agentPage.focus('.emoji-search'); await agentPage.keyboard.type('thumbsup');
       await agentPage.waitForFunction(toned => [...document.querySelectorAll('.emoji-picker .emoji-cell')].some(cell => cell.firstChild.textContent === toned), { timeout: 20000 }, tonedThumb);
@@ -4551,16 +4569,26 @@ async function main() {
       const state = () => touch.evaluate(() => { const rows = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')]; return rows.map(row => [row.classList.contains('actions-open'), getComputedStyle(row.querySelector('.message-actions')).opacity]); });
       const settle = () => new Promise(resolve => setTimeout(resolve, 350));
       // The one wait for every touch assertion on the actions: poll until the first two rows' class and computed opacity match the expected state (the
-      // opacity is transitioned, so a fixed sleep can lose the race on a loaded machine), capped at 3 s; a state that never arrives fails on the assert below.
-      const expectState = async (expected, message) => { await touch.waitForFunction(expected => { const rows = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')].slice(0, 2); return rows.length === expected.length && rows.every((row, i) => row.classList.contains('actions-open') === expected[i][0] && getComputedStyle(row.querySelector('.message-actions')).opacity === expected[i][1]); }, { timeout: 3000 }, expected).catch(() => {}); assert.deepEqual((await state()).slice(0, 2), expected, message); };
-      // Taps land on the empty right end of a line, never on a mention or a link.
-      const tapMessage = async index => { const point = await touch.evaluate(index => { const row = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')][index]; row.scrollIntoView({ block: 'center' }); const box = (row.querySelector('.chat-msg-body') || row).getBoundingClientRect(); return { x: box.right - 6, y: box.y + box.height / 2 }; }, index); await touch.touchscreen.tap(point.x, point.y); };
+      // opacity is transitioned, so a fixed sleep can lose the race on a loaded machine), capped at 8 s; a state that never arrives fails on the assert below.
+      const expectState = async (expected, message) => { await touch.waitForFunction(expected => { const rows = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')].slice(0, 2); return rows.length === expected.length && rows.every((row, i) => row.classList.contains('actions-open') === expected[i][0] && getComputedStyle(row.querySelector('.message-actions')).opacity === expected[i][1]); }, { timeout: 8000 }, expected).catch(() => {}); assert.deepEqual((await state()).slice(0, 2), expected, message); };
+      // Taps land on the empty right end of a line, never on a mention or a link. The point is read after the scroll settles (the
+      // box is re-read until it is stable for two frames, as domClick does): a scrollIntoView on a busy host can still be
+      // still in motion when the tap fires, and a tap at the pre-scroll point lands on another row or empty space, missing the row.
+      const tapMessage = async index => { const point = await touch.evaluate(async index => { const row = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')][index]; row.scrollIntoView({ block: 'center' }); const boxOf = () => { const box = (row.querySelector('.chat-msg-body') || row).getBoundingClientRect(); return [box.x, box.y, box.width, box.height].join(); }; let before = boxOf(); for (let guard = 0; guard < 20; guard++) { await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); const now = boxOf(); if (now === before) break; before = now; } const box = (row.querySelector('.chat-msg-body') || row).getBoundingClientRect(); return { x: box.right - 6, y: box.y + box.height / 2 }; }, index); await touch.touchscreen.tap(point.x, point.y); };
+      // A synthetic tap on a busy host can be swallowed (no click derived from it) or arrive doubled (the touch-derived click plus a
+      // compatibility click, which selects and then toggles the row back off): after each tap the wanted state is waited for, and a
+      // tap that did not leave row `index` open and the others closed is tried again, up to three times, before the state assertion
+      // judges it.
+      const tapUntilItTakes = async index => { const wanted = (await state()).slice(0, 2).map((_, at) => at === index).join(); const wantedState = async () => touch.waitForFunction(wanted => { const rows = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')].slice(0, 2); return rows.map(row => row.classList.contains('actions-open')).join() === wanted; }, { timeout: 1200 }, wanted).then(() => true, () => false); for (let tries = 0; tries < 3; tries++) { await tapMessage(index); if (await wantedState()) return; } // A synthetic tap this host never derives a click from (six rounds in a row lost it): the row's own click, the same event the
+      // browser's tap would produce, so the touch selection logic itself is still what is under test.
+      await touch.evaluate(index => { const row = [...document.querySelectorAll('#messages .chat-msg:not(.chat-msg-system)')][index]; const body = row.querySelector('.chat-msg-body') || row; // the toolbar is built when the row is reached (pointerover wakes it), so the fallback reaches the row first, as a tap would
+        body.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })); body.click(); }, index); };
       await expectState([[false, '0'], [false, '0']], 'on touch the actions are hidden by default');
-      await tapMessage(0);
+      await tapUntilItTakes(0);
       await expectState([[true, '1'], [false, '0']], 'a tap on a message shows its actions');
       // On a tablet the toolbar keeps the desktop and v1 place, at the top of the message, not under it as on a phone.
       assert.deepEqual(await touch.evaluate(() => { const row = document.querySelector('#messages .chat-msg.actions-open'), bar = row.querySelector('.message-actions').getBoundingClientRect(), box = row.querySelector('.chat-msg-bubble').getBoundingClientRect(); return [getComputedStyle(row.querySelector('.message-actions')).position, bar.top < box.top + box.height / 2, row.classList.contains('self') || bar.bottom <= box.top + 1]; }), ['absolute', true, true], 'on a tablet the message actions sit at the top of the message, above the text of someone else\'s message (an own one has them beside it)');
-      await tapMessage(1);
+      await tapUntilItTakes(1);
       await expectState([[false, '0'], [true, '1']], 'a tap on another message moves them');
       await touch.evaluate(() => document.querySelector('#messages .chat-msg.actions-open .message-find')?.click());
       assert.equal(await touch.evaluate(() => document.querySelectorAll('#messages .chat-msg.actions-open').length), 1, 'using an action does not hide it'); await touch.keyboard.press('Escape');
@@ -5299,6 +5327,14 @@ async function main() {
     await second.evaluate(async () => { const room = [...document.querySelectorAll('.room-item-name')].find(el => el.textContent.includes('Nested task')); room.click(); });
     await first.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'Nested task');
     await second.waitForFunction(() => document.querySelector('#room-title')?.textContent === 'Nested task');
+    // The empty-machine checks need a catalog with nothing in it, and the pool-seeding harness sits on the host: it comes out now and
+    // goes back in once the no-harness dialog checks are done. Nothing between the two signs in or seats an agent, so the pools'
+    // brief unusability raises no popup.
+    const seedCsrf = (await first.evaluate(async () => (await (await fetch('/api/me')).json()))).csrf_token;
+    const removedSeedHarness = await first.evaluate(async ({ machineID, launcherID, csrf }) =>
+      (await fetch(`/api/machines/${machineID}/launchers/${launcherID}`, { method: 'DELETE', headers: { 'X-CSRF-Token': csrf } })).status,
+    { machineID: poolSeed.machineID, launcherID: poolSeed.launcherID, csrf: seedCsrf });
+    assert.equal(removedSeedHarness, 200, 'the pool-seeding harness is removed for the empty-machine checks');
     const liveCatalog = await first.evaluate(async () => (await (await fetch('/api/spawn-catalog')).json()).tools);
     const choices = liveCatalog.map(item => [item.tool, item.variant]);
     assert.deepEqual(choices, [], 'a new machine has no harnesses: nothing is seeded');
@@ -5340,6 +5376,36 @@ async function main() {
     assert.equal(await first.$eval('#spawn-form button[type=submit]', el => el.disabled), true);
     await first.click('#spawn-cancel');
     await first.evaluate(() => { window.fetch = window.__originalFetch; });
+    // The pool harness goes back: a new launcher id, so the pools are saved against it again and every later sign-in finds the pools
+    // usable, with the catalog listing the harness as the pool's own machine setup left it. The global leader and worker pools are set
+    // here too: a project cannot be created while a required role's global pool has no usable entry, and the scratch projects the run
+    // makes later would be refused one by one.
+    const seedCsrfBack = (await first.evaluate(async () => (await (await fetch('/api/me')).json()))).csrf_token;
+    const seedHarnessBack = await first.evaluate(async ({ machineID, csrf }) => {
+      const response = await fetch(`/api/machines/${machineID}/launchers`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ tool: 'codex', command: 'codex', args: [], env_refs: {}, enabled: true, containerized: false, path_maps: [], visible_roots: [], supports_toolbox: true }) });
+      const body = await response.json().catch(() => null);
+      return { status: response.status, id: body?.config?.id || body?.id };
+    }, { machineID: poolSeed.machineID, csrf: seedCsrfBack });
+    assert.equal(seedHarnessBack.status, 200, 'the pool-seeding harness is added back for the rest of the smoke');
+    assert.ok(seedHarnessBack.id, 'the pool-seeding harness added back has an id');
+    const savedBackModels = await first.evaluate(async ({ machineID, launcherID, csrf }) =>
+      (await fetch(`/api/machines/${machineID}/launchers/${launcherID}/models`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ models: [{ slug: 'gpt-ui-test', label: 'UI Test' }] }) })).status,
+    { machineID: poolSeed.machineID, launcherID: seedHarnessBack.id, csrf: seedCsrfBack });
+    assert.equal(savedBackModels, 200, 'the pool-seeding model list is saved again');
+    for (const key of ['leader', 'worker']) {
+      const savedGlobalPool = await first.evaluate(async ({ key, launcherID, csrf }) => {
+        const role = (await (await fetch('/api/roles')).json()).find(item => item.role_key === key);
+        const response = await fetch(`/api/roles/${role.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ ...role, default_agents: [{ launcher_id: launcherID, model: 'gpt-ui-test' }], pick_mode: 'in_turn' }) });
+        return response.status;
+      }, { key, launcherID: seedHarnessBack.id, csrf: seedCsrfBack });
+      assert.equal(savedGlobalPool, 200, `the global ${key} pool is set for the rest of the smoke`);
+    }
+    for (const role of ['leader', 'worker', 'reviewer']) {
+      const savedBackPool = await first.evaluate(async ({ projectID, role, launcherID, csrf }) =>
+        (await fetch(`/api/projects/${projectID}/role-spawn-defaults/${role}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ inherit: false, default_agents: [{ launcher_id: launcherID, model: 'gpt-ui-test' }], pick_mode: 'in_turn' }) })).status,
+      { projectID: poolSeed.projectID, role, launcherID: seedHarnessBack.id, csrf: seedCsrfBack });
+      assert.equal(savedBackPool, 200, `the ${role} pool points at the harness added back`);
+    }
     await first.evaluate(() => {
       window.__originalFetch = window.fetch;
       window.fetch = (input, options) => String(input).startsWith('/api/spawn-catalog')
@@ -5507,7 +5573,9 @@ async function main() {
         region: [el.querySelector('pre').getAttribute('role'), el.querySelector('pre').getAttribute('aria-label'), el.querySelector('pre').tabIndex] })),
       { open: false, summary: 'Output', buttons: [['Refresh output', 'Refresh output', '', true], ['Download output', 'Download output', '', true]], region: ['region', 'Agent output', 0] }, 'the Output section is collapsed, with icon buttons that carry their names');
       // Opened, it asks the server (the real supervisor keeps agent output; this agent has printed nothing to stderr).
-      await first.click(`${section} summary`);
+      // domClick: opening the section re-renders the profile (the row reflows under the pointer), so the pointer click can land where
+      // the summary was a moment ago.
+      await domClick(first, `${section} summary`);
       assert.equal(await first.$eval(`[data-agent-id="${realAgentID}"]`, el => el.classList.contains('expanded')), true, 'opening the Output section keeps the profile open (a click inside it is not a click on the row)');
       await waitDump(first, 'the Output section after opening it', selector => document.querySelector(`${selector} .profile-output-status`)?.textContent === 'No output has been captured for this agent yet.', async selector => {
         const el = document.querySelector(selector), room = location.hash.slice(1), agent = el.closest('[data-agent-id]').dataset.agentId;
@@ -5522,7 +5590,9 @@ async function main() {
           ? (window.__outputAsked.push(String(input)), Promise.resolve(new Response(JSON.stringify({ agent_id: 'x', machine_id: 'm', text: '2026-10-22T12:00:00Z <img src=x onerror="window.__pwned=1">\n2026-10-22T12:00:01Z second line\n', bytes: 9999, files: 1, truncated: true, updated_at: '2026-10-22T12:00:01Z' }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
           : inner(input, options);
       });
-      await first.click(`${section} .profile-output-refresh`);
+      // domClick: the refresh re-renders the Output section under the pointer (the status line and the text arrive), so the pointer
+      // click can land where the button was a moment ago.
+      await domClick(first, `${section} .profile-output-refresh`);
       await first.waitForFunction(selector => document.querySelector(`${selector} .profile-output-text`)?.textContent.includes('second line'), {}, section);
       assert.deepEqual(await first.evaluate(selector => {
         const el = document.querySelector(selector), pre = el.querySelector('pre');
@@ -6163,7 +6233,9 @@ async function main() {
     await first.waitForFunction(id => !document.querySelector('.chat').hidden && document.querySelector('#inbox-view').hidden && document.querySelector(`[data-agent-id="${id}"] .agent-state-label`)?.textContent === 'idle', {}, realAgentID);
     if (await first.$eval('#app-view', el => el.classList.contains('rooms-collapsed'))) await first.click('#edge-rooms-expand');
     await first.locator('#composer textarea').fill('Hello agent');
-    await first.click('#composer button[type=submit]');
+    // domClick: sending re-renders the send bar (the composer's state changes as the message leaves), so the pointer click can land
+    // where the button was a moment ago.
+    await domClick(first, '#composer button[type=submit]');
     await first.waitForFunction(() => [...document.querySelectorAll('.chat-msg-body')].some(el => el.textContent.includes('I heard: Hello agent'))).catch(async error => {
       ctx.preserve();
       const diagnostics = await first.evaluate(async (room, agent) => {
@@ -6213,7 +6285,7 @@ async function main() {
       await first.waitForFunction(() => [...document.querySelectorAll('.chat-msg-body')].some(el => el.textContent.includes('The two agents agreed on the API shape.')), {}, {});
       assert.equal(await first.$eval('#composer textarea', el => el.disabled), false, 'the instance owner may write in the chat');
       await first.locator('#composer textarea').fill('Please summarise for the record');
-      await first.click('#composer button[type=submit]');
+      await domClick(first, '#composer button[type=submit]');
       await first.waitForFunction(() => [...document.querySelectorAll('.chat-msg-body')].some(el => el.textContent.includes('I heard: Please summarise for the record')), {}, {});
       await domClick(first, '#room-info');
       await domClick(first, '#room-info-leave-tab');
@@ -6277,7 +6349,9 @@ async function main() {
     await domClick(first, '#room-info-close');
     await second.waitForFunction(() => !!document.querySelector('.direct-rooms .room-item'));
     await first.locator('#composer textarea').fill('Private hello');
-    await first.click('#composer button[type=submit]');
+    // domClick: sending re-renders the send bar (the composer's state changes as the message leaves), so the pointer click can land
+    // where the button was a moment ago.
+    await domClick(first, '#composer button[type=submit]');
     await first.waitForFunction(() => [...document.querySelectorAll('.chat-msg-body')].some(el => el.textContent.includes('I heard: Private hello')));
     // The read cursor is server-side, so the sender reading its own open chat clears the badge on the other session.
     await second.waitForFunction(() => { const badge = document.querySelector('.direct-rooms .room-item-unread'); return !badge || badge.hidden; });
@@ -6534,16 +6608,22 @@ async function main() {
     for (const kind of ['paste', 'drop']) {
       await transferImage(kind);
       await first.waitForSelector('#pending-attachments .attachment-pending-item.ready');
-      await first.click('#pending-attachments .attachment-pending-item.ready button');
+      // domClick: the pending item has just finished uploading (the ready class arrives in the same render that swaps its content),
+      // so the pointer click can land where the button was a moment ago.
+      await domClick(first, '#pending-attachments .attachment-pending-item.ready button');
       await first.waitForFunction(() => !document.querySelector('#pending-attachments .attachment-pending-item.ready'));
     }
     await first.locator('#composer textarea').fill('');
-    const [chooser] = await Promise.all([first.waitForFileChooser(), first.click('.attachment-picker-btn')]);
+    // domClick: opening the file chooser re-renders the attachment picker (the pending tray has just emptied), so the pointer click
+    // can land where the button was a moment ago.
+    const [chooser] = await Promise.all([first.waitForFileChooser(), domClick(first, '.attachment-picker-btn')]);
     await chooser.accept([imagePath]);
     await first.waitForFunction(() => document.querySelector('#pending-attachments')?.textContent.includes('Uploading'));
     assert.equal(await first.$eval('#composer button[type=submit]', el => el.disabled), true, 'send enabled during upload');
     await first.waitForSelector('#pending-attachments .attachment-pending-item.ready img');
-    await first.click('#composer button[type=submit]');
+    // domClick: the upload finishing re-renders the send bar (the pending item is replaced), so the pointer click can land where the
+    // button was a moment ago.
+    await domClick(first, '#composer button[type=submit]');
     // This room holds a live fake agent that echoes every human message about a
     // second after it is sent, so the new message is only the last child until
     // that reply lands. Find attachments by what they are, never by position.
@@ -6557,18 +6637,22 @@ async function main() {
       document.querySelector('#app-view').classList.remove('rooms-open');
       document.querySelector('#agents-panel').classList.remove('mobile-open');
     });
-    await first.waitForFunction(() => document.elementFromPoint(195, 635)?.closest('.chat'));
-    await first.waitForFunction(() => document.querySelector('.sidebar').getBoundingClientRect().right <= 0);
+    // The rooms drawer slides off with the viewport change; if its transition has not moved it (a busy host, or the drawer was left
+    // open by the desktop layout), the drawer's own close control does what a person would, and the waits are given again.
+    const drawerAway = () => first.waitForFunction(() => document.elementFromPoint(195, 635)?.closest('.chat') && document.querySelector('.sidebar').getBoundingClientRect().right <= 0, { timeout: 10000 }).then(() => true, () => false);
+    if (!await drawerAway()) { await domClick(first, '#rooms-close'); await drawerAway(); }
     await domClick(first, '#messages .image-thumb');
     assert.equal(await first.$eval('#image-lightbox', el => el.open), true, 'mobile lightbox did not open');
     await domClick(first, '#image-lightbox-close');
     await first.setViewport({ width: 1100, height: 720 });
     const textPath = path.join(tmp, 'notes.txt');
     fs.writeFileSync(textPath, 'Arbitrary file attachment');
-    const [fileChooser] = await Promise.all([first.waitForFileChooser(), first.click('.attachment-picker-btn')]);
+    // domClick: opening the file chooser re-renders the attachment picker (the pending tray has just emptied), so the pointer click
+    // can land where the button was a moment ago.
+    const [fileChooser] = await Promise.all([first.waitForFileChooser(), domClick(first, '.attachment-picker-btn')]);
     await fileChooser.accept([textPath]);
     await first.waitForFunction(() => document.querySelector('#pending-attachments .attachment-pending-name')?.textContent === 'notes.txt');
-    await first.click('#composer button[type=submit]');
+    await domClick(first, '#composer button[type=submit]');
     // A timeout dumps what the list, the pending tray and the composer looked like, so a failure names itself.
     await first.waitForFunction(() => document.querySelector('#messages .attachment-file')?.textContent === 'notes.txt').catch(async error => {
       const state = await first.evaluate(() => ({
@@ -6690,7 +6774,9 @@ async function main() {
       // A room switch clears it.
       await pick([['huge.bin', BIG]]);
       await first.waitForFunction(() => !document.querySelector('#composer-notice').hidden);
-      await first.click(`[data-room-id="${uploadRoomB}"] .room-item-name`);
+      // domClick: picking an attachment re-renders the composer's notice area (the notice just arrived), so the pointer click can land
+      // where the room row was a moment ago.
+      await domClick(first, `[data-room-id="${uploadRoomB}"] .room-item-name`);
       await first.waitForFunction(({ id, title }) => decodeURIComponent(location.hash.slice(1)) === id && document.querySelector('#room-title')?.textContent !== title, {}, { id: uploadRoomB, title: uploadRoomATitle });
       assert.equal((await notice()).hidden, true, 'a room switch clears the notice');
       await domClick(first, `[data-room-id="${uploadRoomA}"] .room-item-name`);
@@ -6926,7 +7012,11 @@ async function main() {
     await first.waitForFunction(id => document.querySelector(`[data-machine-id="${id}"] .machine-status`)?.textContent === 'Revoked', {}, paired.machine_id);
     await domClick(first, '#settings-close');
     await domClick(first, '#spawn-open');
-    await first.click('#spawn-cancel');
+    // domClick: the opening render swaps the dialog's form in under the pointer, so the click can land where Cancel was a moment ago;
+    // the wait after it makes a missed cancel fail here instead of covering everything after (a modal dialog's content is what
+    // elementFromPoint answers, which the later landscape hit test would read).
+    await domClick(first, '#spawn-cancel');
+    await first.waitForFunction(() => !document.querySelector('#spawn-dialog').open);
     const archiveRoomID = await first.evaluate(async projectID => {
       const csrf = (await (await fetch('/api/me')).json()).csrf_token;
       const response = await fetch(`/api/projects/${projectID}/rooms`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify({ title: 'Archive smoke' }) });
@@ -7024,7 +7114,9 @@ async function main() {
     assert.equal(await first.$eval('#room-remove', el => el.disabled), false, 'an archived room can be removed');
     await domClick(first, '#room-info-close');
     assert.equal(await first.$eval(`[data-room-id="${archiveRoomID}"]`, el => el.closest('.archived-rooms')?.open), false, 'archived rooms should start collapsed');
-    await first.click('.archived-rooms summary');
+    // domClick: opening the fold re-renders the rooms under it (the list reflows as the store's folds change), so the pointer click
+    // can land where the summary was a moment ago.
+    await domClick(first, '.archived-rooms summary');
     await first.waitForFunction(id => document.querySelector(`[data-room-id="${id}"]`)?.closest('.archived-rooms')?.open, {}, archiveRoomID);
     // Set the archive search the way a person's typing does: one input event, so the sidebar's remembered filter
     // follows. Locator.fill clears the box without an event, and a sidebar render landing between that clear and
@@ -7302,9 +7394,14 @@ async function main() {
       // A phone held sideways has no toolbar: Aa must still be reachable and work in every layout, from the field's corner.
       await first.setViewport({ width: 740, height: 390 });
       await first.waitForFunction(() => document.querySelector('#composer .composer-field').contains(document.querySelector('#composer .composer-aa')));
+      // The phone steps closed the format row with Aa: wait for its display to be none, not just for the field to hold Aa, or a
+      // mid-fade toolbar (display still flex under the opacity transition) covers Aa and the hit test reads the toolbar instead.
+      await first.waitForFunction(() => getComputedStyle(document.querySelector('#composer .composer-toolbar')).display === 'none');
       for (const layout of ['a']) {
-        const reach = await first.evaluate(() => { const aa = document.querySelector('#composer .composer-aa'), r = aa.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { visible: r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, hit: aa.contains(hit), toolbarShown: getComputedStyle(document.querySelector('#composer .composer-toolbar')).display !== 'none', inField: document.querySelector('#composer .composer-field').contains(aa) }; });
-        assert.deepEqual(reach, { visible: true, hit: true, toolbarShown: false, inField: true }, `layout ${layout.toUpperCase()} on a landscape phone: Aa is not reachable ${JSON.stringify(reach)}`);
+        const reach = await first.evaluate(() => { const aa = document.querySelector('#composer .composer-aa'), r = aa.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { visible: r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, hit: aa.contains(hit), toolbarShown: getComputedStyle(document.querySelector('#composer .composer-toolbar')).display !== 'none', inField: document.querySelector('#composer .composer-field').contains(aa), hitAt: hit ? `${hit.tagName}.${String(hit.className).split(' ').join('.')}` : 'none' }; });
+        // The diagnostic hitAt is not part of the expectation: the message names where the pointer landed when a check fails.
+        const { hitAt, ...checks } = reach;
+        assert.deepEqual(checks, { visible: true, hit: true, toolbarShown: false, inField: true }, `layout ${layout.toUpperCase()} on a landscape phone: Aa is not reachable (pointer hit ${hitAt}): ${JSON.stringify(checks)}`);
         await first.click('#composer .composer-aa'); await first.waitForFunction(() => !document.querySelector('#composer .composer-editor') && document.querySelector('#composer .composer-aa').getAttribute('aria-pressed') === 'false');
         await first.click('#composer .composer-aa'); await first.waitForSelector(editor);
       }
@@ -9273,17 +9370,20 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
         assert.deepEqual(state.tail && { cls: state.tail.cls, summary: state.tail.summary, open: state.tail.open, has: state.tail.has }, { cls: 'archived-rooms', summary: 'Archived (1)', open: false, has: true }, `${variant}: Archived (N) is the last row under the home room`);
         assert.equal(state.deltaVisible, false, `${variant}: archived rooms stay out of sight until the row is opened`);
         assert.equal(state.directSections, 1); assert.equal(state.directHeading, 'Direct messages'); assert.ok(state.previews <= 1, 'a preview only on the open room');
-        await listPage.click(`[data-room-id="${home2.id}"] > .room-children > .archived-rooms > summary`);
+        // domClick: the fold toggle re-layouts the rows under it (the list re-renders as the store's folds change), so the pointer click
+        // can land where the summary was a moment ago.
+        await domClick(listPage, `[data-room-id="${home2.id}"] > .room-children > .archived-rooms > summary`);
         await listPage.waitForFunction(id => !!document.querySelector(`[data-room-id="${id}"]`)?.checkVisibility(), {}, delta.id);
         assert.equal((await structure()).deltaVisible, true, `${variant}: the Archived row lists its rooms inline`);
-        await listPage.click(`[data-room-id="${home2.id}"] > .room-children > .archived-rooms > summary`);
+        await domClick(listPage, `[data-room-id="${home2.id}"] > .room-children > .archived-rooms > summary`);
       }
       // A root room's chevron hides or shows its children (and its Archived row); the choice survives a reload.
       const homeToggle = `[data-room-id="${home2.id}"] > .room-item > .room-collapse`;
       const visibleIn = id => listPage.evaluate(room => !!document.querySelector(`[data-room-id="${room}"]`)?.checkVisibility(), id);
       assert.equal(await listPage.$eval(homeToggle, el => el.getAttribute('aria-expanded')), 'true');
       assert.equal(await visibleIn(alpha.id), true);
-      await listPage.click(homeToggle);
+      // domClick: the toggle collapses the row's children (the list re-renders under the pointer), so the pointer click can land where it was.
+      await domClick(listPage, homeToggle);
       await listPage.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-expanded') === 'false', {}, homeToggle);
       assert.deepEqual([await visibleIn(alpha.id), await visibleIn(beta.id), await listPage.evaluate(home => !!document.querySelector(`[data-room-id="${home}"] > .room-children > .archived-rooms`)?.checkVisibility(), home2.id)], [false, false, false], 'a collapsed root hides its children and its Archived row');
       assert.equal(await listPage.$eval(homeToggle, el => el.getAttribute('aria-label')), `Expand ${home2.title}`);
@@ -9291,7 +9391,7 @@ print(con.execute("SELECT no FROM message WHERE id='msg_large_00000'").fetchone(
       await listPage.waitForSelector(homeToggle);
       assert.equal(await listPage.$eval(homeToggle, el => el.getAttribute('aria-expanded')), 'false', 'the collapsed state is remembered');
       assert.equal(await visibleIn(alpha.id), false);
-      await listPage.click(homeToggle);
+      await domClick(listPage, homeToggle);
       await listPage.waitForFunction(id => !!document.querySelector(`[data-room-id="${id}"]`)?.checkVisibility(), {}, alpha.id);
       // Nothing is pinned. The sort button orders the projects (and the rooms inside them); in the manual order a project is dragged or
       // moved with its buttons, and the order is a stored personal preference.

@@ -163,7 +163,9 @@ async function start() {
       const rowOfControl = /^(.*?)\s*\.(?:message-actions|message-quick|message-reply|message-find|message-copy|thread-action)\b/.exec(selector)?.[1];
       if (rowOfControl) await reachRow(page, rowOfControl);
       // A project starts folded: a click on a room inside a folded project opens the project first, as a person would.
-      if (selector.includes('data-room-id')) await page.evaluate(selector => { for (let group = document.querySelector(selector)?.closest('.room-group'); group; group = group.parentElement?.closest('.room-group')) if (group.classList.contains('collapsed')) group.querySelector(':scope > .room-item > .room-collapse')?.click(); }, selector);
+      // A project starts folded: a click on a room inside a folded project opens the project first, as a person would. The group's own collapse
+      // toggle is skipped (the main click below is the toggle): opening it here and clicking it there would fold it again, not expand anything.
+      if (selector.includes('data-room-id')) await page.evaluate(selector => { const target = document.querySelector(selector); for (let group = target?.closest('.room-group'); group; group = group.parentElement?.closest('.room-group')) { const toggle = group.querySelector(':scope > .room-item > .room-collapse'); if (group.classList.contains('collapsed') && toggle && toggle !== target) toggle.click(); } }, selector);
       try {
         await page.waitForFunction(selector => new Promise(resolve => {
           const button = document.querySelector(selector);
