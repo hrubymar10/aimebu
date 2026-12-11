@@ -6,7 +6,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -25,13 +24,13 @@ func TestCleanEnvDropsTheGitShimFromPath(t *testing.T) {
 	namedShim := t.TempDir()
 	markedShim := t.TempDir()
 	plain := t.TempDir()
-	if err := os.WriteFile(filepath.Join(namedShim, "git"), []byte(shimScript), 0o755); err != nil {
+	if err := testenv.WriteExecutable(filepath.Join(namedShim, "git"), []byte(shimScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(markedShim, "git"), []byte(shimScript), 0o755); err != nil {
+	if err := testenv.WriteExecutable(filepath.Join(markedShim, "git"), []byte(shimScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(plain, "git"), []byte("#!/bin/sh\nexec /usr/bin/git \"$@\"\n"), 0o755); err != nil {
+	if err := testenv.WriteExecutable(filepath.Join(plain, "git"), []byte("#!/bin/sh\nexec /usr/bin/git \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", strings.Join([]string{namedShim, plain, markedShim}, string(filepath.ListSeparator)))
