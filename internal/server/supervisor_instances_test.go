@@ -58,6 +58,110 @@ func waitForActiveInstance(t *testing.T, f *fixture, activeJournal, retiringJour
 	}
 }
 
+// A replacement may connect before the old supervisor's first warm report.
+// Until the old instance reports the process gone, its harness can still make
+// toolbox calls with the key it was given at launch.
+func TestSupervisorSwapKeepsWarmToolboxUntilOldProcessEnds(t *testing.T) {
+	f := newFixture(t)
+	f.srv.Version = "first"
+	agent, _, _, delivery := f.execution(t)
+	oldKey, err := f.srv.Auth.IssueAgentKey(t.Context(), agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := dialInstance(t, f, "first-journal", "first", []string{agent.ID}, nil)
+	f.srv.Version = "second"
+	current, ack := dialInstance(t, f, "second-journal", "second", nil, nil)
+	if len(ack.AgentKeys) != 0 {
+		t.Fatalf("replacement rotated a warm agent's key before its first warm report: %d grants", len(ack.AgentKeys))
+	}
+	response := f.toolRequest(t, "/api/agent/rooms", oldKey)
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("warm process toolbox call after replacement connected: HTTP %d", response.StatusCode)
+	}
+	readCommandFrame(t, old, func(frame protocol.Frame) bool { return frame.Type == protocol.RetireAtIdle })
+	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Processes: 0}})
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		blocked, err := f.srv.handoverBlocked(t.Context(), f.machineID, agent.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("old process end was not observed")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := f.srv.Dispatch(t.Context(), delivery); err != nil {
+		t.Fatalf("delivery after old process ended: %v", err)
+	}
+	grant := readCommandFrame(t, current, func(frame protocol.Frame) bool { return frame.Type == protocol.AgentKeys })
+	if len(grant.AgentKeys) != 1 || grant.AgentKeys[0].AgentID != agent.ID {
+		t.Fatalf("replacement received %d key grants after old process ended", len(grant.AgentKeys))
+	}
+	readCommandFrame(t, current, func(frame protocol.Frame) bool {
+		return frame.Type == protocol.Deliver && frame.TurnID == delivery.TurnID
+	})
+	newResponse := f.toolRequest(t, "/api/agent/rooms", grant.AgentKeys[0].Key)
+	defer newResponse.Body.Close()
+	if newResponse.StatusCode != http.StatusOK {
+		t.Fatalf("replacement process toolbox call after delivery: HTTP %d", newResponse.StatusCode)
+	}
+}
+
+// A restart can close the old machine connection before its warm process
+// exits. The replacement must not revoke that process's toolbox key in hello.
+func TestSupervisorRestartKeepsWarmToolboxUntilNextDelivery(t *testing.T) {
+	f := newFixture(t)
+	f.srv.Version = "first"
+	agent, _, _, delivery := f.execution(t)
+	oldKey, err := f.srv.Auth.IssueAgentKey(t.Context(), agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := dialInstance(t, f, "first-journal", "first", []string{agent.ID}, nil)
+	_ = old.CloseNow()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := f.srv.machineForOwner(f.machineID, "first-journal"); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("old connection did not close")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	f.srv.Version = "second"
+	current, ack := dialInstance(t, f, "second-journal", "second", nil, nil)
+	if len(ack.AgentKeys) != 0 {
+		t.Fatalf("restart rotated a live process's key in hello: %d grants", len(ack.AgentKeys))
+	}
+	response := f.toolRequest(t, "/api/agent/rooms", oldKey)
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("warm process toolbox call after restart: HTTP %d", response.StatusCode)
+	}
+	if err := f.srv.Dispatch(t.Context(), delivery); err != nil {
+		t.Fatalf("replacement delivery: %v", err)
+	}
+	grant := readCommandFrame(t, current, func(frame protocol.Frame) bool { return frame.Type == protocol.AgentKeys })
+	if len(grant.AgentKeys) != 1 || grant.AgentKeys[0].AgentID != agent.ID {
+		t.Fatalf("replacement received %d key grants", len(grant.AgentKeys))
+	}
+	readCommandFrame(t, current, func(frame protocol.Frame) bool {
+		return frame.Type == protocol.Deliver && frame.TurnID == delivery.TurnID
+	})
+	newResponse := f.toolRequest(t, "/api/agent/rooms", grant.AgentKeys[0].Key)
+	defer newResponse.Body.Close()
+	if newResponse.StatusCode != http.StatusOK {
+		t.Fatalf("replacement process toolbox call: HTTP %d", newResponse.StatusCode)
+	}
+}
+
 func TestRemoteSupervisorInstancePrefersNewestMatchingBuild(t *testing.T) {
 	f := newFixture(t)
 	f.srv.Version = "wanted"

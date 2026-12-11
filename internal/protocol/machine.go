@@ -266,7 +266,7 @@ type Frame struct {
 	CommandExits []CommandExit `json:"command_exits,omitempty"`
 	// HeldKeys, in hello, is the agents whose key the supervisor holds. A restarted supervisor holds none: it lost them with its memory.
 	HeldKeys []string `json:"held_keys,omitempty"`
-	// AgentKeys, in hello_ack, is a new key for each agent the supervisor should run but holds no key for. Granting one revokes the old key.
+	// AgentKeys, in hello_ack or a pre-delivery frame, grants a key to an agent this supervisor should run but holds no key for. Granting one revokes the old key.
 	AgentKeys []AgentKeyGrant `json:"agent_keys,omitempty"`
 	// Telemetry is the effective telemetry configuration of the server, in hello_ack and in a telemetry_config frame.
 	Telemetry           *TelemetrySettings   `json:"telemetry,omitempty"`

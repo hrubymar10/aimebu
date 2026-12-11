@@ -9,7 +9,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/tlsclient"
 )
 
-// An agent's key lives in this process's memory and nowhere else: the server hands it over in a spawn (or, after a restart, in hello_ack), a turn
+// An agent's key lives in this process's memory and nowhere else: the server hands it over in a spawn, hello_ack, or before a delivery; a turn
 // gets its own agent's key and no other (adapter.AgentToolsAccess, which is never journaled), and it is dropped when the agent stops. No file holds
 // it, so an agent that reads the supervisor's directories finds no key, its own or another's.
 
@@ -40,7 +40,7 @@ func (c *Client) SweepLegacyKeys() {
 }
 
 // SetAgentKey holds a key the server issued for an agent, as a spawn or hello_ack does: for a caller that embeds a supervisor and already has the
-// key. Without one, a supervisor that says it takes keys is given a new key for every agent it should run, which replaces the key the caller has.
+// key. Without one, a supervisor that says it takes keys is given one in hello_ack or before its next delivery, which replaces the key the caller has.
 func (c *Client) SetAgentKey(agentID, key string) error { return c.setAgentKey(agentID, key) }
 
 // setAgentKey holds the key of an agent in memory.

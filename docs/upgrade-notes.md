@@ -123,8 +123,9 @@ The Go toolchain names (`GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOFLAGS`, `GOTOOLCHA
 
 A supervisor no longer writes an agent's key to disk. The `supervisor/agent-tools/` folder an older supervisor wrote (one config per agent, each
 holding a key), and the keys in Codex's `config.toml` and Pi's `mcp.json` under the runtime directories, are deleted when the new supervisor
-starts. A supervisor that restarts is sent a **new** key for each agent it should run when it reconnects, and the old key stops working, so the
-agents keep running across a restart with rotated keys. This needs the server and the supervisor both upgraded: an older supervisor keeps its
+starts. A supervisor that restarts gets a **new** key before each agent's next delivery. The old key keeps working
+while a process from the previous instance may still be finishing; issuing the new key then replaces it. This
+needs the server and the supervisor both upgraded: an older supervisor keeps its
 keys on disk and is sent none. Upgrade the server first. See [Supervisor](supervisor.md).
 
 ## "Only run agents in Docker" (opt-in)

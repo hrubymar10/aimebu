@@ -8,10 +8,11 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
-// grantAgentKeys is the new keys a supervisor gets in hello_ack: one for each agent it should be running and holds no key for. A supervisor keeps
-// keys in memory only, so one that restarted holds none, and its agents would stop being able to reach the bus; issuing a key replaces the agent's
-// stored hash, so the key the old process held no longer authenticates. A supervisor that does not say it takes keys (an older one, which keeps
-// them on disk) gets none.
+// grantAgentKeys gives a supervisor the missing keys it needs in hello_ack.
+// A frame-capable instance leaves an existing valid key with the old process
+// until its first delivery; issuing a key here would revoke that process's
+// toolbox while it may still be alive after a connection loss. An older
+// supervisor cannot read the pre-delivery frame, so it gets its key here.
 func (s *Server) grantAgentKeys(ctx context.Context, machine *machineConn, held []string) ([]protocol.AgentKeyGrant, error) {
 	if !machine.supportsAgentKeys {
 		return nil, nil
@@ -43,6 +44,21 @@ func (s *Server) grantAgentKeys(ctx context.Context, machine *machineConn, held 
 		}
 		if blocked {
 			continue
+		}
+		// A disconnected supervisor may still be draining a warm harness.
+		// Its process holds the old key even though no connection can report
+		// it now. A frame-capable replacement can wait until its first
+		// delivery to take a new key, leaving the old toolbox usable meanwhile.
+		// Older supervisors need the grant in hello_ack: they cannot read the
+		// standalone agent_keys frame used before delivery.
+		if machine.supportsAgentKeysFrame {
+			valid, err := s.Store.AgentKeyValidFor(ctx, candidate.AgentID)
+			if err != nil {
+				return nil, err
+			}
+			if valid {
+				continue
+			}
 		}
 		key, err := s.Auth.IssueAgentKey(ctx, candidate.AgentID)
 		if err != nil {

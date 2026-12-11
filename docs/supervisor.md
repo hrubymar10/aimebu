@@ -480,15 +480,23 @@ their next issuance or generation change replaces them, so an upgrade asks nothi
 agent or the person.
 
 A supervisor that restarts has lost its keys, and a confirmed spawn is not sent again. It says
-`supports_agent_keys=true` in `hello` and lists the agents whose key it holds (`held_keys`); the server
-answers in `hello_ack` with `agent_keys` (agent id, generation, a **new** key) for every agent the
-supervisor should run and holds no key for. Issuing the key replaces the stored hash, so the key
-the old process held stops authenticating (keys rotate on a supervisor restart). A supervisor that does not
-say so (an older one, which keeps keys on disk) is sent none. Before the first delivery to an agent a newer instance takes over from a
+`supports_agent_keys=true` in `hello` and lists the agents whose key it holds (`held_keys`). If an agent's
+stored key still authenticates, the aimebu-server leaves it working for a process that may still be alive after
+the old connection closes. A frame-capable replacement gets its new key just before its first delivery. If no valid key remains, the replacement gets
+one in `hello_ack`. Issuing a new key replaces the stored hash. A supervisor that does not say it takes keys
+(an older one, which keeps keys on disk) is sent none. Before the first delivery to an agent a newer instance takes over from a
 retiring one, the server sends the key in a standalone `agent_keys` frame, but only to an instance whose hello says
 `supports_agent_keys_frame=true`: the previous build advertises `supports_agent_keys` without handling that frame (its read loop would
 drop the connection). For that build, the server closes the connection with WebSocket code 1013 (`try again later`) and reason
 `agent key requires reconnect`, then grants the key in its next `hello_ack` before delivering the turn.
+During a swap, the aimebu-server does not replace a retiring instance's held key before that instance's first
+`warm_state` report arrives. The old harness can therefore finish its turn and use its toolbox while it still
+holds the key; after its warm process ends, the aimebu-server grants the replacement a new key before delivery.
+The next turn resumes the session in a new process with that key.
+The same deferred grant covers a restart or crash whose old connection closed before its first warm report:
+the warm process's toolbox key stays valid until the replacement's first delivery. The aimebu-supervisor ends
+warm processes when it shuts down. A later instance opening a crashed supervisor's journal sweeps the warm
+processes recorded there before connecting to the aimebu-server.
 
 Claude, Codex and Pi Docker adapters build the HTTP toolbox entry from the same in-memory access; nothing key-bearing is copied into the shared checkout. The key is not in the harness's
 argument list: the MCP entry names a variable
