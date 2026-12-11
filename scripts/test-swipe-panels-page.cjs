@@ -1,7 +1,8 @@
-// Swipe gestures on a phone in Chromium: a horizontal swipe on the chat opens the rooms panel (left to right) or the agents panel (right to left), the
-// opposite swipe closes an open panel, and a swipe from the left edge, a vertical scroll, a short drag, a swipe over a dialog, a focused field, a
-// sideways-scrolling element or a busy long press, and any swipe on a wide window, do nothing. web/ is served as is with synthetic touch events;
-// no Go server. Part of `make test-ui`.
+// Swipe gestures on a phone in Chromium: a horizontal swipe that starts within 20px of the left edge and moves right opens the rooms panel, one that
+// starts within 20px of the right edge and moves left opens the agents panel (the safe-area insets move the zones inward), and the opposite swipe
+// closes an open panel from anywhere. A swipe from the middle of the chat, a vertical scroll, a short or diagonal drag, a swipe over a dialog, a
+// focused field, a sideways-scrolling element or a busy long press, and any swipe on a wide window, do nothing. web/ is served as is with synthetic
+// touch events; no Go server. Part of `make test-ui`.
 'use strict';
 const { gotoPage } = require('./page-goto.cjs');
 const assert = require('node:assert/strict');
@@ -59,52 +60,97 @@ async function main() {
   }, from, to, selector);
   const state = page => page.evaluate(() => [document.querySelector('#app-view').classList.contains('rooms-open'), document.querySelector('#agents-panel').classList.contains('mobile-open')]);
 
-  // Left to right opens the rooms panel and right to left closes it; right to left opens the agents panel and left to right closes it.
+  // A swipe from the left edge opens the rooms panel; from the right edge it opens the agents panel; the opposite swipe closes either one from anywhere.
   {
     const page = await mount();
     assert.deepEqual(await state(page), [false, false]);
-    await swipe(page, [100, 300], [220, 310]);
-    assert.deepEqual(await state(page), [true, false], 'left to right opens the rooms panel');
+    await swipe(page, [100, 300], [250, 300]);
+    assert.deepEqual(await state(page), [false, false], 'a swipe from the middle of the chat does not open the rooms panel');
+    await swipe(page, [300, 300], [150, 300]);
+    assert.deepEqual(await state(page), [false, false], 'a swipe from the middle of the chat does not open the agents panel');
+    await swipe(page, [10, 300], [220, 310]);
+    assert.deepEqual(await state(page), [true, false], 'a swipe from the left edge to the right opens the rooms panel');
     await swipe(page, [300, 300], [150, 305]);
-    assert.deepEqual(await state(page), [false, false], 'right to left closes it');
-    await swipe(page, [300, 300], [150, 305]);
-    assert.deepEqual(await state(page), [false, true], 'right to left opens the agents panel');
+    assert.deepEqual(await state(page), [false, false], 'a swipe from the middle to the left closes it');
+    await swipe(page, [380, 300], [240, 300]);
+    assert.deepEqual(await state(page), [false, true], 'a swipe from the right edge to the left opens the agents panel');
     await swipe(page, [100, 300], [240, 300]);
-    assert.deepEqual(await state(page), [false, false], 'left to right closes it');
+    assert.deepEqual(await state(page), [false, false], 'a swipe from the middle to the right closes it');
     await page.close();
   }
 
-  // What is not a swipe.
+  // The zone edges: 20px counts, 21px does not (a 390px window with no inset).
+  {
+    const page = await mount();
+    await swipe(page, [20, 300], [150, 300]);
+    assert.deepEqual(await state(page), [true, false], 'a swipe starting 20px from the left edge counts');
+    await page.close();
+    const right = await mount();
+    await swipe(right, [370, 300], [220, 300]);
+    assert.deepEqual(await state(right), [false, true], 'a swipe starting 20px from the right edge counts');
+    await right.close();
+  }
+
+  // What does not open a panel.
   {
     const page = await mount();
     const none = async (why, action) => { await action(); assert.deepEqual(await state(page), [false, false], why); };
-    await none('a swipe from the left edge is the browser\'s Back', () => swipe(page, [10, 300], [200, 300]));
-    await none('a swipe just inside the edge zone from 23px is still ignored', () => swipe(page, [23, 300], [200, 300]));
-    await none('a vertical scroll is not a swipe', () => swipe(page, [200, 200], [260, 500]));
-    await none('a diagonal drag (dx under twice dy) is not a swipe', () => swipe(page, [100, 300], [190, 240]));
-    await none('a drag under 60px is not a swipe', () => swipe(page, [100, 300], [150, 300]));
-    await none('a sideways-scrolling element keeps its touch', () => swipe(page, [100, 300], [250, 300], '#strip'));
+    await none('a swipe from the middle of the chat does not open the rooms panel', () => swipe(page, [100, 300], [250, 300]));
+    await none('a swipe from the middle of the chat does not open the agents panel', () => swipe(page, [300, 300], [150, 300]));
+    await none('a swipe starting 21px from the left edge does not open', () => swipe(page, [21, 300], [200, 300]));
+    await none('a swipe starting 369px into a 390px window does not open agents', () => swipe(page, [369, 300], [200, 300]));
+    await none('a mostly vertical swipe from the left edge does not open', () => swipe(page, [10, 100], [70, 260]));
+    await none('a vertical scroll in the middle is not a swipe', () => swipe(page, [200, 200], [260, 500]));
+    await none('a diagonal drag from the edge (dx under twice dy) does not open', () => swipe(page, [10, 300], [90, 240]));
+    await none('a drag under 60px from the edge does not open', () => swipe(page, [10, 300], [50, 300]));
+    await none('a drag under 60px from the right edge does not open', () => swipe(page, [385, 300], [335, 300]));
+    await none('a sideways-scrolling element keeps its touch', () => swipe(page, [10, 300], [250, 300], '#strip'));
     await page.evaluate(() => { document.querySelector('#spawn-dialog').showModal(); });
-    await none('no swipe while a dialog is open', () => swipe(page, [100, 300], [250, 300]));
+    await none('no swipe while a dialog is open', () => swipe(page, [10, 300], [250, 300]));
     await page.evaluate(() => { document.querySelector('#spawn-dialog').close(); const box = document.createElement('textarea'); box.id = 'box'; document.body.append(box); box.focus(); });
-    await none('no swipe while the composer is focused', () => swipe(page, [100, 300], [250, 300]));
+    await none('no swipe while the composer is focused', () => swipe(page, [10, 300], [250, 300]));
     await page.evaluate(() => { document.querySelector('#box').blur(); window.__swipe.setTouchGestureBusy(true); });
-    await none('no swipe while a long press holds the touch', () => swipe(page, [100, 300], [250, 300]));
+    await none('no swipe while a long press holds the touch', () => swipe(page, [10, 300], [250, 300]));
     await page.evaluate(() => window.__swipe.setTouchGestureBusy(false));
-    await swipe(page, [100, 300], [250, 300]);
-    assert.deepEqual(await state(page), [true, false], 'the same swipe works once the long press is over');
+    await swipe(page, [10, 300], [250, 300]);
+    assert.deepEqual(await state(page), [true, false], 'the same edge swipe works once the long press is over');
     await page.close();
   }
 
-  // A swipe 24px or more from the edge counts; a wide window does not change.
+  // The closing swipe works from anywhere on the open panel, including the middle of the screen.
   {
     const page = await mount();
-    await swipe(page, [24, 300], [150, 300]);
-    assert.deepEqual(await state(page), [true, false], 'a swipe from 24px counts');
+    await swipe(page, [10, 300], [220, 310]);
+    assert.deepEqual(await state(page), [true, false], 'rooms open');
+    await swipe(page, [200, 500], [60, 505]);
+    assert.deepEqual(await state(page), [false, false], 'a swipe to the left closes the rooms panel from the middle of the screen');
     await page.close();
+  }
+
+  // The safe-area insets move the zones inward: the rooms zone is 20px + the left inset, the agents zone 20px + the right inset. The property
+  // resolves to 0px with no inset, and a test sets it to emulate a notch.
+  {
+    const page = await mount();
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--swipe-inset-left').trim()), '0px', 'the left inset resolves to 0px without a notch');
+    await page.evaluate(() => { document.documentElement.style.setProperty('--swipe-inset-left', '44px'); document.documentElement.style.setProperty('--swipe-inset-right', '34px'); });
+    await swipe(page, [70, 300], [200, 300]);
+    assert.deepEqual(await state(page), [false, false], 'a start 70px in is outside the rooms zone of a 44px left inset');
+    await swipe(page, [60, 300], [200, 300]);
+    assert.deepEqual(await state(page), [true, false], 'a start 60px in is inside the rooms zone of a 44px left inset');
+    await swipe(page, [200, 300], [100, 300]);
+    assert.deepEqual(await state(page), [false, false], 'a right-to-left swipe closes the rooms panel');
+    await swipe(page, [330, 300], [200, 300]);
+    assert.deepEqual(await state(page), [false, false], 'a start 60px from the right edge is outside the agents zone of a 34px right inset');
+    await swipe(page, [340, 300], [200, 300]);
+    assert.deepEqual(await state(page), [false, true], 'a start 50px from the right edge is inside the agents zone of a 34px right inset');
+    await page.close();
+  }
+
+  // Any swipe on a wide window does nothing, from either edge.
+  {
     const wide = await mount(1000);
-    await swipe(wide, [100, 300], [250, 300]);
-    await swipe(wide, [300, 300], [150, 300]);
+    await swipe(wide, [10, 300], [250, 300]);
+    await swipe(wide, [990, 300], [150, 300]);
     assert.deepEqual(await state(wide), [false, false], 'a wide window is unchanged');
     await wide.close();
   }
