@@ -35,7 +35,23 @@ func (s *Server) emptySetupPools(ctx context.Context, projectID string, input st
 
 // poolGaps answers the roles whose effective pool is empty while their project requires them, for every project the person belongs
 // to (or only the named one). The web client shows the empty-pool popup from this and from the pool_gap_detected event.
+type projectGaps struct {
+	ProjectID   string          `json:"project_id"`
+	ProjectName string          `json:"project_name"`
+	Gaps        []store.PoolGap `json:"gaps"`
+}
+
 func (s *Server) poolGaps(w http.ResponseWriter, r *http.Request) {
+	// A server with no listed model at all has nothing a pool could name and nothing Auto-decide could fill: its first-run path is the
+	// onboarding, which creates the first project before any harness exists (the same rule the project-creation refusal follows), so the
+	// login-time popup stays quiet there too. One listed model is enough for the popup to ask again.
+	if models, err := s.Store.HasDetectedModels(r.Context()); err != nil {
+		fail(w, err)
+		return
+	} else if !models {
+		writeJSON(w, http.StatusOK, []projectGaps{})
+		return
+	}
 	projects, err := s.Store.ProjectsForUser(r.Context(), userID(r))
 	if err != nil {
 		fail(w, err)
@@ -51,11 +67,6 @@ func (s *Server) poolGaps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		projects = []store.Project{{ID: wanted}}
-	}
-	type projectGaps struct {
-		ProjectID   string          `json:"project_id"`
-		ProjectName string          `json:"project_name"`
-		Gaps        []store.PoolGap `json:"gaps"`
 	}
 	answer := []projectGaps{}
 	for _, project := range projects {
