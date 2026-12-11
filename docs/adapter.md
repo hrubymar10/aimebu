@@ -1464,7 +1464,8 @@ first delivery here: the reviewer's hook refuses only ref moves outside the agen
 
 Leads are exempt from this guard (a lead fast-forwards master in the main checkout; the commit guard below still applies to them): the
 delivery carries the lead capability its role row names (`cap_is_lead`, as `agent_is_lead` on the S→M `deliver`, which the supervisor puts
-on the turn spec), and a context that names the `lead` role key is exempt too, which a supervisor that gets no field falls back to; an older
+on the turn spec). `DeliverFrame` and `Frame.Delivery` carry that flag and `agent_is_reviewer` across the wire, including a resumed or warm
+turn; a context that names the `lead` role key is exempt too, which a supervisor that gets no field falls back to; an older
 supervisor ignores the field. Dispatchers and every other role are guarded. A turn with no
 agent (a probe) and a diagnostic turn get no guard. A git older than 2.54 ignores the variables, so the adapter runs
 `git --version` once per machine (native) or per launcher (`HARNESS_DOCKER_RUN_COMMAND`, Docker); the probe runs synchronously
