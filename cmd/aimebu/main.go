@@ -760,7 +760,15 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	defer unlockServerDirectory(serverLock)
+	// This process is the one server of the directory now: keep the owner
+	// record's heartbeat fresh for as long as the lock is held (another
+	// host reads it to refuse its own start), and clear the record before
+	// the lock is released (see writerlock.go).
+	stopWriterLockHeartbeat := startWriterLockHeartbeat(serverLock)
+	defer func() {
+		stopWriterLockHeartbeat()
+		unlockServerDirectory(serverLock)
+	}()
 	// This process is the one server of the directory now: cap its log, and record its own pid (the one the lock belongs to) for
 	// `aimebu server stop|status`. The pid file goes before the lock does.
 	if serverLogs.enableRotation != nil {
@@ -1216,6 +1224,13 @@ type serverConfig struct {
 }
 
 func resolveServerConfig() (serverConfig, error) {
+	// Every command that resolves the data root comes through here: the
+	// agent-environment guard refuses the default root before anything
+	// opens it (server, supervisor, doctor, backup, restore, prune, and
+	// the rest — see agentroot_guard.go).
+	if err := refuseAgentDefaultRoot(); err != nil {
+		return serverConfig{}, err
+	}
 	root, err := configroot.FromEnv()
 	if err != nil {
 		return serverConfig{}, err

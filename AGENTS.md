@@ -117,7 +117,12 @@ isolated temporary `HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and
 preserve `GOPATH`, `GOCACHE`, and `GOMODCACHE` from the host environment.
 Every Go test package calls `testenv.Main` or `testenv.Isolate` from TestMain.
 That helper redirects HOME, all XDG homes, and harness and server config homes
-to a fresh temporary root. It removes inherited names ending in `_KEY`,
+to a fresh temporary root; the agent-environment data-root guard (see
+docs/doctor.md, Configuration) never trips in it: the helper strips the guard
+markers (an inherited `AIMEBU_AGENT_KEY` stays, but every
+test sets its own temporary `AIMEBU_CONFIG_DIR`, which is the escape hatch the
+refusal names, and a test that needs the markers sets them itself). It removes
+inherited names ending in `_KEY`,
 `_TOKEN`, `_SECRET`, `_PASSWORD`, or `_CREDENTIALS`, plus names
 starting with `OLLAMA_`, `OPENAI_`, `ANTHROPIC_`, `MISTRAL_`, `GEMINI_`,
 `XAI_`, `OPENROUTER_`, `OPENCODE_`, `AZURE_`, `AWS_`, `GOOGLE_`, or `GCP_`.

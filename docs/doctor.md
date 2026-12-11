@@ -277,3 +277,20 @@ Doctor reads the same environment as `aimebu server`: `AIMEBU_CONFIG_DIR`
 `AIMEBU_TRUSTED_PROXIES`, `AIMEBU_PUBLIC_URL`,
 `AIMEBU_TLS_CERT`/`AIMEBU_TLS_KEY`, and `AIMEBU_TLS_PORT`. An invalid
 value is reported on stderr and exits 1.
+
+Commands that open the data root — `server`, `supervisor`, `doctor`,
+`backup`, `restore`, `import-v1`, `prune`, `prune-branches`,
+`sessions`, `usages`, `self-test`, `fe` — refuse the default root
+inside an agent environment: when an agent marker (`AIMEBU_AGENT_KEY`
+or `AIMEBU_GUARD_CHECKOUT`) is set and `AIMEBU_CONFIG_DIR`
+is unset or resolves to the default `~/.aimebu`, the command exits 1
+with a refusal that names the cause and the fix. This is the guard
+against a second server on the machine's real data root from an agent
+checkout (a second server corrupts the live database). An explicit
+non-default `AIMEBU_CONFIG_DIR` — the escape hatch — runs the command
+as usual: tests and scripts that need the markers, `internal/testenv`
+among them, set their own `AIMEBU_CONFIG_DIR`, and
+`scripts/scratch-server.cjs` sets a temporary one; agent values are
+never read beyond whether a marker is non-empty, and never printed.
+`AIMEBU_URL` is not a marker on purpose: the server starts its
+detached local supervisor with `AIMEBU_URL` set on the default root.

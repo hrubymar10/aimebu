@@ -67,6 +67,12 @@ func sessionsCommand(ctx context.Context, args []string, stdout, stderr io.Write
 }
 
 func sessionsConfigRoot() (string, error) {
+	// sessions and usages read the server store and the supervisor journal
+	// read-only, straight from the data root: the agent-environment guard
+	// applies to them too (see agentroot_guard.go).
+	if err := refuseAgentDefaultRoot(); err != nil {
+		return "", err
+	}
 	return configroot.FromEnv()
 }
 

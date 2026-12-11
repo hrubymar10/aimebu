@@ -41,6 +41,13 @@ func openServerLock(dir string, create bool) (*os.File, error) {
 	var err2 error
 	for attempt := 0; attempt < 10; attempt++ {
 		if err2 = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err2 == nil {
+			// The flock is held: record this process as the owner (and
+			// refuse a lock whose record another host still holds fresh,
+			// see writerlock.go), so a filesystem that cannot lock across
+			// hosts refuses a second server too.
+			if err := acquireWriterLock(file, writerLockFreshLimit); err != nil {
+				return nil, err
+			}
 			return file, nil
 		}
 		if !errors.Is(err2, syscall.EWOULDBLOCK) {
@@ -56,6 +63,10 @@ func unlockServerDirectory(file *os.File) {
 	if file == nil {
 		return
 	}
+	// The owner record goes before the flock: a record never outlives its
+	// holder, and another host's fresh record was never this file's to
+	// clear (a refused acquisition never reaches here).
+	clearWriterLockRecord(file)
 	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 	_ = file.Close()
 }
@@ -93,6 +104,12 @@ func importV1Command(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 	root := *targetRoot
 	if root == "" {
+		// The default root is refused in an agent environment, like every
+		// command that opens the data root (see agentroot_guard.go).
+		if err := refuseAgentDefaultRoot(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 		var err error
 		root, err = configroot.FromEnv()
 		if err != nil {

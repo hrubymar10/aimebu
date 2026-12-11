@@ -69,6 +69,15 @@ func withServerLockFree(root string, fn func()) (bool, error) {
 		return false, err
 	}
 	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	// A lock whose owner record another host still holds fresh is refused
+	// even where the flock cannot see across hosts (see writerlock.go).
+	// The probe writes no record of its own: it holds the lock for an
+	// instant, and what fn sees under it is nobody's current state.
+	if record, ok := readWriterLockRecord(file); ok {
+		if err := writerLockRefusal(record, writerLockFreshLimit); err != nil {
+			return false, err
+		}
+	}
 	if fn != nil {
 		fn()
 	}

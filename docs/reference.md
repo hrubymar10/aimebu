@@ -336,7 +336,12 @@ lock. `aimebu prune -a` keeps the log and its backups.
 `aimebu server` runs in the foreground; `aimebu server start` runs the same server in the background (the way v1's `server start`
 did), `aimebu server status` says whether one is running (exit status 0 or 1) and `aimebu server stop` shuts it down cleanly. A
 server is "running" while it holds the lock on `server/.writer.lock`, so these also see a server started in the foreground or by a
-service manager. The server writes its own pid file, `server/aimebu.pid`, once it holds the lock (in every mode) and removes it when
+service manager. The lock file also carries an owner record — the host id, PID and boot id of the process that holds the lock, with the
+time it was taken and a heartbeat the server refreshes every 30 seconds — written under the lock and cleared when it is released, so a
+filesystem that cannot lock across hosts (a shared folder a container host also mounts, say) refuses a second server while the first
+lives: a lock whose record names another host and beats refuses, on this host the flock stays the authority, and a cross-host lockout
+ends when the record's heartbeat is more than two minutes stale. `aimebu prune` and the supervisor journal lock take the same owner
+record. The server writes its own pid file, `server/aimebu.pid`, once it holds the lock (in every mode) and removes it when
 it exits; `stop` signals only the process that file names, only while the lock is held, and only if that process can be inspected and
 is an aimebu server (otherwise nothing is signalled and the message says what to do by hand), so a stale file does not get an unrelated
 process killed (use the service manager's own stop for a managed server, or it restarts it). `start` succeeds only when its server holds
@@ -358,7 +363,12 @@ before the first run instead. Either way the server writes the host machine key 
 prints that path. Its database defaults to
 `~/.aimebu/server/aimebu.sqlite`; `AIMEBU_CONFIG_DIR` selects another
 absolute root. A leading `~` or `~/` expands to the home directory; relative
-paths are rejected before the server opens data. The server listens on `127.0.0.1:9997` after bootstrap. Set
+paths are rejected before the server opens data. Commands that open the data
+root refuse the default root inside an agent environment (an agent key or
+checkout guard set): the refusal names the fix, an explicit
+non-default `AIMEBU_CONFIG_DIR` or a scratch server through
+`scripts/scratch-server.cjs`; see [doctor](doctor.md#configuration) for the
+list of commands. The server listens on `127.0.0.1:9997` after bootstrap. Set
 `AIMEBU_BIND` to an IP literal and `AIMEBU_PORT` to a TCP port to change the
 listener. `AIMEBU_ALLOW` limits client source IPs to comma-separated IPs or
 CIDRs; its default is `127.0.0.0/8,::1/128`. When binding to a non-loopback
