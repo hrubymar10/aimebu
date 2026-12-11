@@ -27,6 +27,8 @@ To run on a real iPhone or iPad, choose your own team in the target's Signing se
 
 The web view is inspectable in every build, Release included (`xcode/aimebu/WebView/WebShell.swift`): in Safari, open Develop, pick the Mac or the device, then the app's web view. On a device, turn on Settings > Safari > Advanced > Web Inspector first.
 
+On aimebu-app-mac, **Download logs** opens a save panel for the web page's blob download. The sandbox grants read-write access to the file the person chooses (`com.apple.security.files.user-selected.read-write` in `xcode/aimebu/Aimebu.entitlements`). Cancelling or losing the panel gives WebKit a nil destination. On aimebu-app-ios, the download continues through the temporary file and share sheet.
+
 ## First connection and the fingerprint
 
 The first run asks for the server address (`https://host:9996`; a bare `host:9996` means https). The app then asks the server

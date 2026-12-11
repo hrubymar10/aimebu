@@ -194,9 +194,10 @@ final class WebShellCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, W
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
         #if os(macOS)
+        let answer = DownloadDestinationHandler(completionHandler)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggestedFilename
-        panel.begin { result in completionHandler(result == .OK ? panel.url : nil) }
+        panel.begin { [panel, answer] result in answer.resolve(result == .OK ? panel.url : nil) }
         #else
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
