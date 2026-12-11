@@ -278,6 +278,96 @@ func (t *streamingTurn) Wait() (adapter.ExitInfo, error) {
 	return adapter.ExitInfo{ExitCode: 137}, nil
 }
 
+// fakeTurnClock is the clock the turn watchdog of one test waits by (Client.turnClockNow and Client.turnClockAfter). The test moves it
+// by hand, so the deadlines are checked against times the test chose, not against whatever spacing the scheduler left between real
+// writes; it is the same clock-injection pattern the fake warm harness and the server's HandoverClock use.
+type fakeTurnClock struct {
+	mu      sync.Mutex
+	now     time.Time
+	waiters []fakeClockWaiter
+}
+
+type fakeClockWaiter struct {
+	at time.Time
+	ch chan time.Time
+}
+
+func newFakeTurnClock() *fakeTurnClock { return &fakeTurnClock{now: time.Unix(1000, 0)} }
+
+func (c *fakeTurnClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+// After arms one deadline like time.After: a channel that receives once when the clock reaches it. A past or zero duration fires at
+// once, as a timer reset into the past does.
+func (c *fakeTurnClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	at := c.now.Add(d)
+	if !at.After(c.now) {
+		ch <- c.now
+		return ch
+	}
+	c.waiters = append(c.waiters, fakeClockWaiter{at: at, ch: ch})
+	return ch
+}
+
+// waitArmed blocks until the watchdog has armed its first deadline. The turn goroutine must be inside its wait before the clock
+// moves: a watchdog that reads the clock only after the last advance would take its start time from the clock's end and wait for a
+// deadline no further advance ever fires.
+func (c *fakeTurnClock) waitArmed(within time.Duration) bool {
+	deadline := time.Now().Add(within)
+	for {
+		c.mu.Lock()
+		armed := len(c.waiters) > 0
+		c.mu.Unlock()
+		if armed {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// advance moves the clock and fires every waiter whose deadline it reached or passed.
+func (c *fakeTurnClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.step(d, nil)
+}
+
+// advanceWriting moves the clock, fires the reached waiters and records one output write while it holds the clock: a watchdog that
+// reads the clock cannot do so without the write that belongs to it, so no wake order can make the turn look quieter than the test
+// made it.
+func (c *fakeTurnClock) advanceWriting(d time.Duration, write func(now time.Time)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.step(d, write)
+}
+
+// step moves the clock under the held mutex, fires the reached waiters and runs the write, if one is given.
+func (c *fakeTurnClock) step(d time.Duration, write func(now time.Time)) {
+	c.now = c.now.Add(d)
+	now := c.now
+	var keep []fakeClockWaiter
+	for _, w := range c.waiters {
+		if !w.at.After(now) {
+			w.ch <- now
+		} else {
+			keep = append(keep, w)
+		}
+	}
+	c.waiters = keep
+	if write != nil {
+		write(now)
+	}
+}
+
 func TestRunTurnRawOutputCountsAsIdleLiveness(t *testing.T) {
 	ctx := context.Background()
 	journal, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
@@ -288,8 +378,11 @@ func TestRunTurnRawOutputCountsAsIdleLiveness(t *testing.T) {
 	if _, err := journal.RecordStart(ctx, StartRecord{TurnID: "turn-stream", AgentID: "agent", Mode: "normal", SpecJSON: []byte(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
+	clock := newFakeTurnClock()
 	client := NewClient("machine", "key", "http://127.0.0.1:1", journal, adapter.NewFake())
-	client.TurnLimits = TurnLimitOverrides{Idle: durationPtr(120 * time.Millisecond), Max: durationPtr(0)}
+	client.TurnLimits = TurnLimitOverrides{Idle: durationPtr(time.Second), Max: durationPtr(0)}
+	client.turnClockNow = clock.Now
+	client.turnClockAfter = clock.After
 	turn := &streamingTurn{events: make(chan adapter.Event), done: make(chan struct{})}
 	client.active["agent"] = "turn-stream"
 	client.running["agent"] = turn
@@ -297,16 +390,22 @@ func TestRunTurnRawOutputCountsAsIdleLiveness(t *testing.T) {
 	go client.runTurn(ctx, protocol.Delivery{AgentID: "agent", TurnID: "turn-stream"}, turn)
 	finished := make(chan struct{})
 	go func() { client.turns.Wait(); close(finished) }()
-	// Keep writing for several idle periods: the turn must survive.
+	if !clock.waitArmed(5 * time.Second) {
+		t.Fatal("the turn's watchdog never armed its first deadline")
+	}
+	// Keep writing for several idle periods: the turn must survive. The writes ride the clock's own advance (one mutex), so no wake
+	// order can make the turn look quieter than the test made it: a deadline the watchdog reads is always at least half a period
+	// ahead of the clock, whatever the scheduler does between the goroutines.
 	for i := 0; i < 12; i++ {
-		turn.last.Store(time.Now().UnixNano())
+		clock.advanceWriting(500*time.Millisecond, func(now time.Time) { turn.last.Store(now.UnixNano()) })
 		select {
 		case <-finished:
 			t.Fatal("a turn that is still writing output was killed as idle")
-		case <-time.After(40 * time.Millisecond):
+		default:
 		}
 	}
 	// Output stops: now it is a stall.
+	clock.advance(time.Second)
 	select {
 	case <-finished:
 	case <-time.After(5 * time.Second):

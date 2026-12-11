@@ -217,9 +217,13 @@ type Client struct {
 	kaLiftRequeueWait    time.Duration                                          // how long a start waits after its lift tries ran out, before it tries once more; zero is the default (protocol.KeepAliveScopeTTL)
 	warmNow              func() time.Time
 	warmAfter            func(time.Duration, func()) *time.Timer
-	warmStuckWait        time.Duration        // tests shorten warmStuckWaitLimit here; zero is the default
-	warmStuckPoll        time.Duration        // tests shorten warmStuckPollEvery here; zero is the default
-	backgroundEnded      func(agentID string) // tests see a harness's own background query that ended between turns here (see noteBackgroundEnded)
+	// turnClockNow and turnClockAfter are the time a running turn's watchdog waits by; tests set them, nil means real time (the same
+	// pattern as warmNow and warmAfter).
+	turnClockNow    func() time.Time
+	turnClockAfter  func(time.Duration) <-chan time.Time
+	warmStuckWait   time.Duration        // tests shorten warmStuckWaitLimit here; zero is the default
+	warmStuckPoll   time.Duration        // tests shorten warmStuckPollEvery here; zero is the default
+	backgroundEnded func(agentID string) // tests see a harness's own background query that ended between turns here (see noteBackgroundEnded)
 }
 
 func NewClient(machineID, machineKey, serverURL string, journal *Journal, implementation adapter.Adapter) *Client {
@@ -1692,29 +1696,34 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 	}
 	defer release()
 	limits := c.TurnLimits.For(delivery.Agent.Tool)
-	watch := newTurnWatch(limits, time.Now())
+	// The watchdog waits by this clock: real time in production, a clock the tests drive (the same pattern as warmNow and warmAfter).
+	now := c.turnClockNow
+	if now == nil {
+		now = time.Now
+	}
+	after := c.turnClockAfter
+	if after == nil {
+		after = time.After
+	}
+	watch := newTurnWatch(limits, now())
 	var stall turnStall
-	timer := time.NewTimer(time.Hour)
-	defer timer.Stop()
+	// The wake channel of the pending deadline. rearm replaces it, so a deadline that fell due while the loop was busy elsewhere is
+	// dropped with its channel and the next one is armed from the watch's own state; with no deadline the nil channel never wakes.
+	var deadlineC <-chan time.Time
 	rearm := func() {
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
+		deadlineC = nil
 		if stall != "" {
 			return
 		}
 		deadline, _, ok := watch.next()
 		if watch.busy {
 			// A tool process holds the idle deadline off: look at it again soon, not at the (suspended) deadline.
-			if poll := time.Now().Add(min(toolProbePoll, max(limits.Idle, time.Millisecond))); !ok || poll.Before(deadline) {
+			if poll := now().Add(min(toolProbePoll, max(limits.Idle, time.Millisecond))); !ok || poll.Before(deadline) {
 				deadline, ok = poll, true
 			}
 		}
 		if ok {
-			timer.Reset(time.Until(deadline))
+			deadlineC = after(deadline.Sub(now()))
 		}
 	}
 	rearm()
@@ -1794,14 +1803,14 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				}
 				event = e
 				worked = worked || event.Kind != adapter.EventProcessExit
-				watch.observe(event.Tools, time.Now())
+				watch.observe(event.Tools, now())
 				if event.Kind == adapter.EventFinalAnswer {
 					// The answer is in; whatever the harness does while exiting is
 					// no longer a stall of the work itself.
-					watch = newTurnWatch(TurnLimits{}, time.Now())
+					watch = newTurnWatch(TurnLimits{}, now())
 				}
 				rearm()
-			case <-timer.C:
+			case <-deadlineC:
 				// Partial streaming output is not an adapter event, but it proves
 				// the harness is alive.
 				if lo, ok := turn.(interface{ LastOutput() time.Time }); ok {
@@ -1809,11 +1818,11 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 				}
 				// A harness that announces no tool start (OpenCode, Vibe) shows a long command only as a process under it: ask when the
 				// idle deadline is due, and again while one runs, so that an end is noticed.
-				if prober, ok := turn.(toolProber); ok && (watch.busy || watch.idleDue(time.Now())) {
-					watch.setBusy(prober.ToolProcessSince(watch.last), time.Now())
+				if prober, ok := turn.(toolProber); ok && (watch.busy || watch.idleDue(now())) {
+					watch.setBusy(prober.ToolProcessSince(watch.last), now())
 				}
 				deadline, reason, ok := watch.next()
-				if !ok || time.Now().Before(deadline) {
+				if !ok || now().Before(deadline) {
 					rearm()
 					continue
 				}
@@ -1863,7 +1872,7 @@ func (c *Client) runTurnRestartable(ctx context.Context, delivery protocol.Deliv
 		}
 		// The attempt that runs now is a new process: its own identity is what the journal must carry.
 		c.recordTurnProcess(journalCtx, delivery.TurnID, turn)
-		watch = newTurnWatch(limits, time.Now())
+		watch = newTurnWatch(limits, now())
 		rearm()
 	}
 	// A turn the supervisor ended on purpose without the agent being stopped (the owner's restart of the local supervisor, or the server's
