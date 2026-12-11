@@ -28,6 +28,7 @@ export function LogDialog({ store, host }) {
   const [query, setQuery] = useState(''), [applied, setApplied] = useState('');
   const [current, setCurrent] = useState(-1), [pinned, setPinned] = useState(true);
   const textRef = useRef(null), throttle = useRef({ timer: 0, last: 0 });
+  const opened = useRef();
   const agentID = state?.agentID || '';
   // A new agent starts with an empty highlight and the default lines.
   useEffect(() => { setLinesDraft(null); setQuery(''); setApplied(''); setCurrent(-1); setPinned(true); }, [agentID]);
@@ -37,8 +38,15 @@ export function LogDialog({ store, host }) {
   const stream = state?.stream ? streamOf(state.stream) : 'stderr';
   const found = useMemo(() => highlightBlocks(logBlocks(state?.text || '', stream), applied), [state?.text, applied, stream]);
   useEffect(() => { setCurrent(-1); }, [applied, stream]);
-  // Follow keeps the end in view, unless the person scrolled up.
-  useLayoutEffect(() => { const text = textRef.current; if (text && state?.follow && pinned) text.scrollTop = text.scrollHeight; }, [state?.text, state?.follow, pinned]);
+  // A new answer opens at its end; later reads only follow when the person left Follow on.
+  useLayoutEffect(() => {
+    const text = textRef.current;
+    const key = agentID + stream + state?.lines;
+    if (text && !state.loading && ((state.raw && opened.current !== key) || (state.follow && pinned))) {
+      text.scrollTop = text.scrollHeight;
+      opened.current = key;
+    }
+  }, [state?.readAt, pinned]);
   useLayoutEffect(() => { if (current >= 0) textRef.current?.querySelectorAll('mark')[current]?.scrollIntoView({ block: 'nearest' }); }, [current]);
   if (!state) return null;
   const name = host.agentName(state.agentID);

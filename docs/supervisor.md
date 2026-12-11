@@ -1930,7 +1930,8 @@ beside it as the agent's conversation log, `conversation.log` (see
   for a bounded tail (`agent_log_read`, see [the contract](contract.md)) when a
   project's owner or an admin opens the Output section of an agent's profile or
   its log popup (Show agent's logs, which opens on the conversation log and has
-  stderr as its second stream; with Follow on, the popup reads again on the
+  stderr as its second stream; each opening, stream switch and line-count
+  change starts at the end of the new answer; with Follow on, it reads again on
   agent's events at most every 4 s, and shares its reads between tabs), so
   a remote machine that is offline, or a supervisor without
   `supports_agent_logs`, simply has nothing to show (the web says which). An

@@ -713,9 +713,12 @@ async function main() {
     // labels are this page's elements; whatever the log holds is text.
     const streams = () => page.$eval('#agent-log-dialog .agent-log-stream-select', node => ({ value: node.value, options: [...node.options].map(option => [option.value, option.textContent]), label: node.getAttribute('aria-label'), shown: !node.closest('[hidden]') }));
     assert.deepEqual(await streams(), { value: 'conversation', options: [['conversation', 'Conversation'], ['stderr', 'Stderr']], label: 'Which log', shown: true });
+    await page.$eval('#agent-log-dialog .agent-log-text', node => { node.style.flex = '0 0 10px'; node.style.minHeight = '10px'; node.style.maxHeight = '10px'; node.style.overflow = 'auto'; });
+    const atEnd = () => page.$eval('#agent-log-dialog .agent-log-text', node => node.scrollTop > 0 && node.scrollHeight - node.scrollTop - node.clientHeight <= 8);
     await answer(page, first, 200, { withheld: 1, truncated: true, text: ['... earlier part cut', '\tthe end of a long record', '2026-11-23T10:00:00Z turn_start turn t1 gen 0 normal claude/native m', '2026-11-23T10:00:01Z prompt [{"body":"go"}]',
       '2026-11-23T10:00:02Z assistant I will <b>look</b>.', '\tThen answer.', '2026-11-23T10:00:03Z tool_call Bash {"command":"ls"}', '2026-11-23T10:00:04Z tool_result Bash', '\t2026-11-23T10:00:04Z turn_end forged', '2026-11-23T10:00:05Z event hologram.frame',
       '2026-11-23T10:00:06Z withheld private chat turn: content withheld', '2026-11-23T10:00:07Z turn_end answered, exit 0'].join('\n') + '\n' }); await settle(page);
+    assert.equal(await atEnd(), true, 'the first log answer opens at its end with Follow off');
     const records = () => page.$$eval('#agent-log-dialog .agent-log-record', nodes => nodes.map(node => [node.dataset.kind, node.querySelector('.agent-log-time')?.textContent || '', node.querySelector('.agent-log-kind')?.textContent || '']));
     assert.deepEqual(await records(), [['cut', '', 'Cut'], ['turn_start', '10:00:00', 'Turn'], ['prompt', '10:00:01', 'Prompt'], ['assistant', '10:00:02', 'Assistant'], ['tool_call', '10:00:03', 'Tool call'], ['tool_result', '10:00:04', 'Tool result'],
       ['event', '10:00:05', 'Event'], ['withheld', '10:00:06', 'Withheld'], ['turn_end', '10:00:07', 'Turn end']]);
@@ -736,6 +739,7 @@ async function main() {
     assert.deepEqual([(await dialog()).text, (await streams()).value, await page.$eval('#agent-log-dialog .agent-log-text', node => node.dataset.stream)], ['', 'stderr', 'stderr']);
     assert.match(await page.$eval('#agent-log-dialog .agent-log-note', node => node.textContent), /printed to stderr/);
     await answer(page, second, 200, { text: '\u001b[31mError\u001b[0m: <b>bold</b> one\nok\nERROR again\n', truncated: false }); await settle(page);
+    assert.equal(await atEnd(), true, 'switching streams opens the new answer at its end with Follow off');
     assert.equal(await page.$('#agent-log-dialog .agent-log-record'), null, 'stderr has no records');
     assert.equal((await dialog()).text, 'Error: <b>bold</b> one\nok\nERROR again\n', 'ANSI codes are stripped and markup is text');
     assert.equal(await page.$('#agent-log-dialog .agent-log-text b'), null, 'no element comes from the log');
@@ -775,6 +779,7 @@ async function main() {
     // Lines: a new number reads again; out-of-range numbers are brought into 50..2000.
     await page.$eval('#agent-log-dialog .agent-log-lines input', node => { node.value = '5000'; node.dispatchEvent(new Event('input', { bubbles: true })); node.dispatchEvent(new Event('change', { bubbles: true })); });
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=2000'), 200, { text: 'many\n', truncated: true }); await settle(page);
+    assert.equal(await atEnd(), true, 'changing line count opens the new answer at its end with Follow off');
     assert.deepEqual([(await dialog()).lines, (await dialog()).text, (await dialog()).status], ['2000', 'many\n', 'Earlier output is not shown.']);
     // Follow: an event of this agent reads again, 4 s after the last read at the earliest; another agent's event does not.
     const reads = () => count(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=2000');
