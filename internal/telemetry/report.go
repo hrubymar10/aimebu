@@ -82,6 +82,33 @@ func WarnCause(ctx context.Context, area, cause string) {
 	reportCause(ctx, area, cause, sentry.LevelWarning)
 }
 
+// maxCrumbs bounds the process's breadcrumb trail, like the client's MaxBreadcrumbs.
+const maxCrumbs = 20
+
+// Breadcrumb notes a state the app shows itself (a login to redo, an account whose token expired) on the process's breadcrumb
+// trail: it never sends an event by itself, and the next error that goes out carries the trail as context. Only fixed words go
+// in: never a detail that names an account, a path or a token.
+func Breadcrumb(category, message string) {
+	t := Current()
+	if t == nil || message == "" {
+		return
+	}
+	crumb := &sentry.Breadcrumb{Category: category, Message: message, Level: sentry.LevelInfo, Timestamp: time.Now()}
+	t.crumbMu.Lock()
+	t.crumbs = append(t.crumbs, crumb)
+	if len(t.crumbs) > maxCrumbs {
+		t.crumbs = t.crumbs[1 : maxCrumbs+1]
+	}
+	t.crumbMu.Unlock()
+}
+
+// crumbSnapshot copies the trail, so the events sent later carry what happened before them.
+func (t *Telemetry) crumbSnapshot() []*sentry.Breadcrumb {
+	t.crumbMu.Lock()
+	defer t.crumbMu.Unlock()
+	return append([]*sentry.Breadcrumb(nil), t.crumbs...)
+}
+
 func report(ctx context.Context, area string, level sentry.Level, err error, tags map[string]string) {
 	// A connection that went away (the request or the process context was cancelled) is not a failure of ours.
 	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) {
@@ -107,6 +134,10 @@ func send(ctx context.Context, area, key string, level sentry.Level, err error, 
 		return
 	}
 	scope := scopeFor(ctx)
+	// The trail is the process's, not the request scope's: a cause reported from context.Background() must still carry what happened before it.
+	for _, crumb := range t.crumbSnapshot() {
+		scope.AddBreadcrumb(crumb, maxCrumbs)
+	}
 	scope.SetLevel(level)
 	scope.SetTag("area", area)
 	for name, value := range tags {

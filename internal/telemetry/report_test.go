@@ -157,3 +157,61 @@ func TestTheDedupeSetExpiresAndIsBounded(t *testing.T) {
 		t.Fatalf("the set grew to %d, over its cap of %d", size, dedupeKeys)
 	}
 }
+
+// A breadcrumb never sends by itself and rides the next error that goes out, the kind alone (the caller's detail names accounts
+// and paths and stays behind).
+func TestBreadcrumbRidesTheNextErrorAndNeverSendsByItself(t *testing.T) {
+	ResetCaptured()
+	tel, transport := startTest(t)
+	Breadcrumb("credentials", "credential alert: reauth_required")
+	Breadcrumb("credentials", "credential alert: expired")
+	Breadcrumb("credentials", "") // nothing to say: no crumb
+	ReportCause(context.Background(), "credentials", "credential alert: refresh_failed")
+	tel.Flush(time.Second)
+	events := transport.sent()
+	if len(events) != 1 {
+		t.Fatalf("the breadcrumbs must not send by themselves: want 1 event, got %d", len(events))
+	}
+	var got []string
+	for _, crumb := range events[0].Breadcrumbs {
+		if crumb.Category == "console" {
+			t.Fatalf("a console crumb is dropped, not kept: %+v", crumb)
+		}
+		got = append(got, crumb.Message)
+	}
+	want := []string{"credential alert: reauth_required", "credential alert: expired"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("breadcrumbs: got %v, want %v", got, want)
+	}
+}
+
+// The trail stays bounded at maxCrumbs: the oldest notes fall off, so a long quiet stretch cannot bury the recent ones.
+func TestBreadcrumbTrailStaysBounded(t *testing.T) {
+	ResetCaptured()
+	tel, transport := startTest(t)
+	for i := 0; i < 25; i++ {
+		Breadcrumb("credentials", fmt.Sprintf("crumb %d", i))
+	}
+	ReportError(context.Background(), "machine", errors.New("event poll failed"))
+	tel.Flush(time.Second)
+	events := transport.sent()
+	if len(events) != 1 || len(events[0].Breadcrumbs) != maxCrumbs {
+		t.Fatalf("want 1 event with %d crumbs, got %+v", maxCrumbs, events)
+	}
+	first, last := events[0].Breadcrumbs[0], events[0].Breadcrumbs[maxCrumbs-1]
+	if first.Message != "crumb 5" || last.Message != "crumb 24" {
+		t.Fatalf("the trail kept the wrong end: %q .. %q", first.Message, last.Message)
+	}
+}
+
+// With telemetry off, Breadcrumb is the disabled reporter's method: it does nothing and does not panic.
+func TestBreadcrumbWithoutTelemetryDoesNothing(t *testing.T) {
+	if Current() != nil {
+		t.Skip("another test's reporter is still running")
+	}
+	ResetCaptured()
+	Breadcrumb("credentials", "credential alert: expired")
+	if len(capturedKeys.at) != 0 {
+		t.Fatal("a breadcrumb marked a dedupe key")
+	}
+}

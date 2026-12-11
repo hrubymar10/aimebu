@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ type Telemetry struct {
 	hub      *sentry.Hub
 	provider *sdktrace.TracerProvider
 	tracer   trace.Tracer
+	crumbMu  sync.Mutex
+	crumbs   []*sentry.Breadcrumb
 }
 
 var current atomic.Pointer[Telemetry]

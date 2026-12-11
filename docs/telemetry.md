@@ -125,8 +125,10 @@ telemetry. Child processes started by tests need local endpoint fixtures because
   - `dispatcher`: any failure of a pass (it runs when work wakes it, and at a two-second fallback tick), a room that failed to close, a team-flow migration or agent switch whose spawn could not be sent,
     the checks that hold an agent's turn, the scheduled cleanup.
   - `credentials` (the credential alerts, the refresher, the reconcile pass and the corrupt state files; fixed phrases): a credential alert goes by its kind
-    alone: a refresh, fan-out, state-save, login-import, login-strip or commit that failed is an error, a login to redo (`reauth_required`, `expired`) a warning,
-    and the information (expiring soon, a login imported, another refresher present) nothing. Also a refresh or warm-up pass that fails as a whole, the start-up
+    alone: a refresh, fan-out, state-save, login-import, login-strip or commit that failed is an error. A login to redo (`reauth_required`, `expired`) is a
+    state of the person's account the app shows itself, not a defect in aimebu, so it sends nothing at any level and only leaves a breadcrumb
+    (`telemetry.Breadcrumb`, the kind alone), which the next error sent carries as context. The information (expiring soon, a login imported, another
+    refresher present) nothing. Also a refresh or warm-up pass that fails as a whole, the start-up
     reconcile, a refresh that could not journal that the token may be spent, rotated credentials not saved first, the aborted refresh whose rescue file holds the
     new login, a switch refused because the maintenance lock could not be taken, and a corrupt `removed.json`, refresh state, usage-alert state or
     `switched_away.json` that was set aside.

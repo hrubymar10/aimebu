@@ -421,13 +421,15 @@ func (s *Server) credentialAlertSink(dedupe bool) func(kind, detail string) {
 		}
 		detail = usages.RedactDetail(detail)
 		log.Printf("credential alert: %s: %s", kind, detail)
-		// What needs a person is a warning (a login to redo), what failed is an error; the rest (expiring soon, a login imported, another refresher present) is
-		// information. The detail names accounts and paths: only the kind goes out.
+		// What failed is an error. reauth_required and expired are states of the person's account the app shows itself (a login
+		// to redo), not defects in aimebu, so they send nothing and only leave a breadcrumb: a real error reported later carries
+		// it as context. The rest (expiring soon, a login imported, another refresher present) is information and leaves nothing.
+		// The detail names accounts and paths: only the kind goes out.
 		switch kind {
 		case "refresh_failed", "fanout_failed", "state_save_failed", "login_strip_failed", "login_import_failed", "commit_failed":
 			telemetry.ReportCause(context.Background(), "credentials", "credential alert: "+kind)
 		case "reauth_required", "expired":
-			telemetry.WarnCause(context.Background(), "credentials", "credential alert: "+kind)
+			telemetry.Breadcrumb("credentials", "credential alert: "+kind)
 		}
 		if err := s.Store.RecordCredentialAlert(context.Background(), kind, detail); err != nil {
 			log.Printf("credential alert: record event: %v", err)

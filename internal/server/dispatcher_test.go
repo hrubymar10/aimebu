@@ -364,8 +364,10 @@ func TestDispatcherRunReportsAFailingPassOnce(t *testing.T) {
 	}
 }
 
-// The credential alerts go to Sentry by kind alone (their detail names accounts and paths): what failed is an error, what needs a person a warning, and the
-// information (expiring soon, a login imported, another refresher present) nothing. Not parallel: the reporter is process-wide.
+// The credential alerts go to Sentry by kind alone (their detail names accounts and paths): what failed is an error. A login
+// to redo (reauth_required, expired) is a state of the person's account the app shows itself, not a defect in aimebu, so it
+// sends nothing at any level and only leaves a breadcrumb, which the next real error carries. The information (expiring soon,
+// a login imported, another refresher present) sends nothing too. Not parallel: the reporter is process-wide.
 func TestCredentialAlertsReachSentryByKindOnly(t *testing.T) {
 	telemetry.ResetCaptured()
 	transport := &captureTransport{}
@@ -379,6 +381,8 @@ func TestCredentialAlertsReachSentryByKindOnly(t *testing.T) {
 	sink("commit_failed", "claude/main: could not write /Users/alice/.claude/.credentials.json")
 	sink("commit_failed", "codex/bkp: another detail") // the same kind again
 	sink("reauth_required", "claude/main: sign in again")
+	sink("expired", "codex/bkp: the token expired")
+	sink("refresh_failed", "claude/main: the CLI failed to refresh")
 	for _, quiet := range []string{"expiring", "login_imported", "refresher_conflict"} {
 		sink(quiet, "claude/main: fine")
 	}
@@ -386,6 +390,7 @@ func TestCredentialAlertsReachSentryByKindOnly(t *testing.T) {
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
 	var got []string
+	var crumbs []string
 	for _, event := range transport.events {
 		if len(event.Exception) == 0 || event.Tags["area"] != "credentials" {
 			continue
@@ -394,10 +399,19 @@ func TestCredentialAlertsReachSentryByKindOnly(t *testing.T) {
 			t.Fatalf("the detail must not leave: %q", event.Exception[0].Value)
 		}
 		got = append(got, string(event.Level)+": "+event.Exception[0].Value)
+		if event.Exception[0].Value == "credential alert: refresh_failed" {
+			for _, crumb := range event.Breadcrumbs {
+				crumbs = append(crumbs, crumb.Message)
+			}
+		}
 	}
-	want := []string{"error: credential alert: commit_failed", "warning: credential alert: reauth_required"}
+	want := []string{"error: credential alert: commit_failed", "error: credential alert: refresh_failed"}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+	wantCrumbs := []string{"credential alert: reauth_required", "credential alert: expired"}
+	if len(crumbs) != len(wantCrumbs) || crumbs[0] != wantCrumbs[0] || crumbs[1] != wantCrumbs[1] {
+		t.Fatalf("the refresh_failed event's breadcrumbs: got %v, want %v", crumbs, wantCrumbs)
 	}
 }
 
