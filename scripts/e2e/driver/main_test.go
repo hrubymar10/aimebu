@@ -6,6 +6,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,37 @@ import (
 )
 
 func TestMain(m *testing.M) { testenv.Main(m) }
+
+// The e2e build inherits PATH. An agent's git shim directory on it makes the build's VCS stamping fail (the shim
+// refuses without its guard environment), so cleanEnv must drop every shim directory and keep a plain git.
+func TestCleanEnvDropsTheGitShimFromPath(t *testing.T) {
+	shimScript := "#!/bin/sh\naimebu_git_shim() {\necho 'fake shim refused' >&2\nexit 97\n}\naimebu_git_shim \"$@\"\n"
+	namedShim := t.TempDir()
+	markedShim := t.TempDir()
+	plain := t.TempDir()
+	if err := os.WriteFile(filepath.Join(namedShim, "git"), []byte(shimScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(markedShim, "git"), []byte(shimScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plain, "git"), []byte("#!/bin/sh\nexec /usr/bin/git \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join([]string{namedShim, plain, markedShim}, string(filepath.ListSeparator)))
+	t.Setenv("AIMEBU_GUARD_SHIMDIR", namedShim)
+
+	var path string
+	for _, item := range cleanEnv() {
+		if value, ok := strings.CutPrefix(item, "PATH="); ok {
+			path = value
+		}
+	}
+	want := plain
+	if path != want {
+		t.Fatalf("cleanEnv must drop every git shim directory from PATH and keep the plain git's: got %q, want %q", path, want)
+	}
+}
 
 func TestDeriveDockerHost(t *testing.T) {
 	for _, tc := range []struct {

@@ -331,7 +331,13 @@ func waitServer(port string) error {
 	return fmt.Errorf("scratch server did not answer on verified-free port %s", port)
 }
 
+// cleanEnv is the environment of the scratch server build and run. It drops the AIMEBU_* variables and the agent's
+// home and temporary directories, and it drops the agent's git shim directories from PATH. An agent process has the
+// shim first on PATH (internal/adapter/checkoutguard.go); the shim fails closed without the guard environment that
+// was just dropped, so the build's VCS stamping would die with "error obtaining VCS status". This mirrors
+// internal/testenv's dropGitShimFromPath, which this non-test package cannot import (testenv imports testing).
 func cleanEnv() []string {
+	shimDir := os.Getenv("AIMEBU_GUARD_SHIMDIR")
 	var env []string
 	for _, item := range os.Environ() {
 		if strings.HasPrefix(item, "AIMEBU_") || strings.HasPrefix(item, "AIMEBU2_") ||
@@ -339,9 +345,49 @@ func cleanEnv() []string {
 			strings.HasPrefix(item, "CLAUDE_CONFIG_DIR=") || strings.HasPrefix(item, "TMPDIR=") {
 			continue
 		}
+		if path, ok := strings.CutPrefix(item, "PATH="); ok {
+			item = "PATH=" + dropGitShimFromPath(path, shimDir)
+		}
 		env = append(env, item)
 	}
 	return env
+}
+
+// dropGitShimFromPath removes every PATH entry that is a git shim directory: the one AIMEBU_GUARD_SHIMDIR named, and
+// any directory whose git script carries the shim's aimebu_git_shim() marker line.
+func dropGitShimFromPath(path, shimDir string) string {
+	if resolved, err := filepath.EvalSymlinks(shimDir); err == nil {
+		shimDir = resolved
+	}
+	var kept []string
+	for _, dir := range filepath.SplitList(path) {
+		if isGitShimDir(dir, shimDir) {
+			continue
+		}
+		kept = append(kept, dir)
+	}
+	return strings.Join(kept, string(filepath.ListSeparator))
+}
+
+// isGitShimDir says whether dir is a git shim directory. A directory with no git, or with a real git binary (not a
+// script carrying the marker), is not one.
+func isGitShimDir(dir, shimDir string) bool {
+	if dir == "" {
+		return false
+	}
+	if shimDir != "" {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
+		if filepath.Clean(dir) == filepath.Clean(shimDir) {
+			return true
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "git"))
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(data), "aimebu_git_shim()")
 }
 
 // runDocker is every docker command the driver's wait and diagnostics run through, swappable in tests so
