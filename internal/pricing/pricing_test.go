@@ -25,6 +25,11 @@ func TestPriceListAndEstimate(t *testing.T) {
 	if got == nil || math.Abs(*got-want) > 1e-12 {
 		t.Fatalf("estimate = %v, want %g", got, want)
 	}
+	got = Estimate("gpt-6.1-terra", &input, &output, &read, &write)
+	want = (20*1.0 + 7*5.0 + 80*0.05 + 5*1.25) / 1_000_000
+	if got == nil || math.Abs(*got-want) > 1e-12 {
+		t.Fatalf("estimate = %v, want %g", got, want)
+	}
 	if Estimate("unlisted-model", &input, &output, &read, &write) != nil || Estimate("gpt-6-sol", nil, &output, nil, nil) != nil {
 		t.Fatal("an unlisted model or incomplete usage was priced")
 	}
