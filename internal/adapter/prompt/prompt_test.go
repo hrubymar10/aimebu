@@ -36,7 +36,7 @@ func TestBuildOrdersSharedSentencesAroundTheDeltas(t *testing.T) {
 func TestEveryPromptTellsAnAgentToAnswerHumans(t *testing.T) {
 	t.Parallel()
 	got := Build(Deltas{Opening: "O", Attachments: "A", Output: "U", Ack: "K", Closing: "C"})
-	for _, want := range []string{"Toward people: don't narrate.", "When a person addresses you directly (mention, a reply to your message, a DM), always respond: answer if there is anything to say, otherwise react."} {
+	for _, want := range []string{"Toward people: don't narrate.", "give commands for a person ready to paste into their shell;", "When a person addresses you directly (mention, a reply to your message, a DM), always respond: answer if there is anything to say, otherwise react."} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("the shared prompt lost %q", want)
 		}

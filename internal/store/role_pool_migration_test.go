@@ -17,7 +17,7 @@ func TestDispatcherPoolRuleIsInTheDefaultAndTheFlowText(t *testing.T) {
 	if !strings.Contains(bodies["dispatcher"], dispatcherPoolRule) {
 		t.Error("a fresh dispatcher role lacks the pool rule")
 	}
-	if bodies["dispatcher"] != reachDispatcherRoleBody {
+	if bodies["dispatcher"] != councilDispatcherRoleBody {
 		t.Error("the fresh dispatcher body differs from the shipped definition")
 	}
 	for _, flow := range TeamFlowTemplates() {
@@ -69,7 +69,7 @@ func TestDispatcherPoolMigrationRewritesOnlyTheUneditedDefault(t *testing.T) {
 			}
 			want := tc.body
 			if tc.wantRewrite {
-				want = reachDispatcherRoleBody
+				want = councilDispatcherRoleBody
 			}
 			if got != want {
 				t.Fatalf("after migration the dispatcher body is %q, want %q", got, want)

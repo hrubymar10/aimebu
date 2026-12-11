@@ -2495,7 +2495,7 @@ CREATE INDEX IF NOT EXISTS inbox_ask_manager_due ON inbox_item(lead_due_at) WHER
 -- Routine room notices remain in history but do not add to a person's unread count.
 -- ensureMessageCountsUnreadColumn adds the default-true column on first apply
 -- and skips it when migration version rows are replayed over a newer schema.
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {184, roleCouncilDefaultsMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

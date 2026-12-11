@@ -28,7 +28,7 @@ func TestFreshProjectRolesCarryTheApprovalRule(t *testing.T) {
 	if strings.Contains(bodies["leader"], "dispatcher") {
 		t.Error("the base leader body mentions the dispatcher")
 	}
-	if bodies["leader"] != reachLeadRoleBody || bodies["dispatcher"] != reachDispatcherRoleBody {
+	if bodies["leader"] != councilLeadRoleBody || bodies["dispatcher"] != councilDispatcherRoleBody {
 		t.Error("fresh built-in bodies differ from the shipped definitions")
 	}
 	for _, flow := range TeamFlowTemplates() {
@@ -101,9 +101,9 @@ func TestRoleResumeMigrationChainsAfterCloseout(t *testing.T) {
 		name, oldLead, oldDispatcher, afterCloseout, wantLead, wantDispatcher string
 		leadRev                                                               int
 	}{
-		{"unchanged", currentLeadRoleBody, priorResumeDispatcherRoleBody, shippedLeadRoleBody, reachLeadRoleBody, reachDispatcherRoleBody, 1},
-		{"edited leader", currentLeadRoleBody + " owner edit", priorResumeDispatcherRoleBody, currentLeadRoleBody + " owner edit", currentLeadRoleBody + " owner edit", reachDispatcherRoleBody, 2},
-		{"edited dispatcher", currentLeadRoleBody, "owner dispatcher text", shippedLeadRoleBody, reachLeadRoleBody, "owner dispatcher text", 1},
+		{"unchanged", currentLeadRoleBody, priorResumeDispatcherRoleBody, shippedLeadRoleBody, councilLeadRoleBody, councilDispatcherRoleBody, 1},
+		{"edited leader", currentLeadRoleBody + " owner edit", priorResumeDispatcherRoleBody, currentLeadRoleBody + " owner edit", currentLeadRoleBody + " owner edit", councilDispatcherRoleBody, 2},
+		{"edited dispatcher", currentLeadRoleBody, "owner dispatcher text", shippedLeadRoleBody, councilLeadRoleBody, "owner dispatcher text", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(t.TempDir(), "before-resume.sqlite")))
@@ -292,6 +292,7 @@ func TestDispatcherDutiesAreInTheDefaultAndTheFlowText(t *testing.T) {
 			"list_recoveries and resolve_recovery", "more than about 30 minutes", "replace it right away",
 			"through its own shell tool", "run_command only for long jobs",
 			"as file:line", "check those citations before you pass it on", "when a citation does not hold",
+			"accept test evidence only for the exact commit being accepted", "suite summary, not just the tail",
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s lacks %q", name, want)

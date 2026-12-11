@@ -297,7 +297,7 @@ func TestFreshLeaderGetsCloseoutRule(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})
 	bodies := resolvedRoleBodies(t, s)
-	if bodies["leader"] != reachLeadRoleBody || !strings.Contains(bodies["leader"], "At close-out and after each release") {
+	if bodies["leader"] != councilLeadRoleBody || !strings.Contains(bodies["leader"], "At close-out and after each release") {
 		t.Fatalf("fresh leader body lacks close-out rule")
 	}
 }

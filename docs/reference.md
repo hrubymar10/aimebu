@@ -919,7 +919,11 @@ leader as a proposal first, never to a worker and never through one. Evidence:
 every brief requires each causal claim in a commit body ("X happens because Y")
 to cite the code line as `file:line`, and when a handoff arrives the dispatcher
 opens the cited lines before it passes the handoff on, saying in its relay to
-the leader when a citation does not hold. Quick reads: every brief tells the
+the leader when a citation does not hold; it never claims a gate passed on a
+worker's assertion alone, accepts test evidence only for the exact commit being
+accepted, checks the regression proof or its stated reason, and checks the
+reported SHA against the pin and reads the suite summary, not just the tail.
+Quick reads: every brief tells the
 worker to read with `rg`, `cat` and `git show` through its own shell tool and to
 keep `run_command` for long jobs such as tests and builds. The dispatcher also
 takes whoever the role's pool gives it and briefs it normally: it replaces a

@@ -115,15 +115,17 @@ func TestDMAgentSharedRoomRefusalFollowsTheGate(t *testing.T) {
 	}
 }
 
-// Migration 175 rewrites only the exact unedited stored leader and dispatcher bodies of migration 174.
+// Migration 175 rewrites only the exact unedited stored leader and dispatcher bodies of migration 174. The migration that
+// follows it on the current stack rewrites the same unedited body again onto the shipped default with the council's lessons,
+// so the full-stack upgrade ends there; the replays of 175 alone must not move the body back.
 func TestMigration175UpdatesOnlyUneditedSpawningRoles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, id, old, want string
 		rev                 int
 	}{
-		{"leader", "role_leader_default", structuredApprovalLeadRoleBody, reachLeadRoleBody, 1},
-		{"dispatcher", "role_dispatcher_default", structuredApprovalDispatcherRoleBody, reachDispatcherRoleBody, 1},
+		{"leader", "role_leader_default", structuredApprovalLeadRoleBody, councilLeadRoleBody, 1},
+		{"dispatcher", "role_dispatcher_default", structuredApprovalDispatcherRoleBody, councilDispatcherRoleBody, 1},
 		{"edited leader", "role_leader_default", structuredApprovalLeadRoleBody + " owner edit", structuredApprovalLeadRoleBody + " owner edit", 2},
 		{"edited dispatcher", "role_dispatcher_default", structuredApprovalDispatcherRoleBody + " owner edit", structuredApprovalDispatcherRoleBody + " owner edit", 2},
 	} {
@@ -145,7 +147,10 @@ func TestMigration175UpdatesOnlyUneditedSpawningRoles(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i := 0; i < 2; i++ {
-				if _, err := db.Exec(roleSharedRoomMigration()); err != nil {
+				if _, err := db.Exec(`DELETE FROM schema_version WHERE version=175`); err != nil {
+					t.Fatal(err)
+				}
+				if err := migrate(ctx, db); err != nil {
 					t.Fatal(err)
 				}
 			}

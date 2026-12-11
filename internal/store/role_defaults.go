@@ -26,6 +26,36 @@ const roleCommunication = `Your final answer delivers room messages. Put substan
 // ask-to-manager migration moves a stored built-in body that still carries exactly it onto the current one.
 const priorRoleCommunication = `Your final answer delivers room messages. Put substantive decisions, evidence, blockers, and next actions in each message body. Set ask on a message to a human when a question or approval must enter the inbox; prose alone does not create an inbox item. Use handoff on a completed worker report to wake the lead. Use visual_plan for structure when it helps, and appendix_pages for long detail; neither replaces the body. Use memory_recall to check relevant history and memory_add, memory_update, or memory_remove for durable curated knowledge when enabled. Keep acknowledgements brief; use a reaction tool when the current toolbox offers one.`
 
+// councilEvidenceRule, councilRegressionRule and councilFinalRecheckRule are the council's worker lessons: what a reported test
+// must carry, when a regression or acceptance proof is owed, and the last recheck before a handoff.
+const councilEvidenceRule = `For each reported test give the exact command, its exit code, the suite summary or a log reference, and the commit SHA whose tree was tested; if the commit changed afterwards, rerun the affected checks or say plainly that the final SHA is untested.`
+const councilRegressionRule = `For a behaviour fix, show a test failing on the parent and passing on your commit when practical; for new behaviour, name an acceptance test that fails without the change; otherwise explain why neither proof is practical.`
+const councilFinalRecheckRule = `Just before handing off, recheck cited lines and test evidence against the final commit.`
+
+// councilAcceptEvidenceRule extends the "never claim a gate passed on a worker's assertion alone" sentence in the lead and
+// dispatcher bodies; councilPinCheckRule is the dispatcher-only addition to it. councilUnverifiedRule, councilExistingFixRule and
+// councilIntegrationRule are the council's lead lessons; councilSimplifyRule is the council's reviewer lesson.
+const councilAcceptEvidenceRule = `accept test evidence only for the exact commit being accepted, and check the regression proof or its stated reason`
+const councilPinCheckRule = `Check the reported SHA against the pin and read the suite summary, not just the tail.`
+const councilUnverifiedRule = `Before accepting a material causal claim, measurement or claim about the environment, check it against evidence you can see (logs, environment, processes, configuration, a reproduction), yourself or through a delegated check; if none is available, label it unverified.`
+const councilExistingFixRule = `Before specifying work, check the current base, its history, and the open branches or rooms you can access for an existing fix or work in progress; when one exists, cite it and close or re-scope.`
+const councilIntegrationRule = `When integrating several pinned commits, keep a reviewable mapping from each accepted pin to the result and verify the combined tree against the agreed reference when one exists.`
+const councilSimplifyRule = `When fixes keep adding mechanism (locks, timeouts, fallbacks), propose simplifying instead of patching each finding.`
+
+// councilLeadParagraphEdits merges the council's lead lessons into the paragraphs the default lead body and the flow lead
+// overrides share. The bodies those paragraphs were frozen into stay untouched: they are what the earlier migrations match.
+func councilLeadParagraphEdits(body string) string {
+	return strings.Replace(strings.Replace(strings.Replace(strings.Replace(body,
+		"Then write your own independent plan before asking others to plan. ",
+		"Then write your own independent plan before asking others to plan. "+councilExistingFixRule+" ", 1),
+		"Keep task ownership, branch bases, and acceptance checks explicit. ",
+		"Keep task ownership, branch bases, and acceptance checks explicit. "+councilIntegrationRule+" ", 1),
+		"Verify branch and parent SHAs, actual test output, and docs before calling the work complete. ",
+		"Verify branch and parent SHAs, actual test output, and docs before calling the work complete. "+councilUnverifiedRule+" ", 1),
+		"Never claim a gate passed on a worker's assertion alone when evidence is missing.",
+		"Never claim a gate passed on a worker's assertion alone when evidence is missing; "+councilAcceptEvidenceRule+".", 1)
+}
+
 // priorRoomMentionGuidance is the text through migration 174; the frozen prior role bodies (and so the migrations that match them) keep it.
 const priorRoomMentionGuidance = `A mention only reaches members of the message's room; for a worker use their task room or dm_agent. A final-answer message with a live mention of a project agent outside that room is held unless you set force:true on that message.`
 const roomMentionGuidance = `A mention only reaches members of the message's room; reach an agent in a room you share with it; use dm_agent only when you share none. A final-answer message with a live mention of a project agent outside that room is held unless you set force:true on that message.`
@@ -186,11 +216,11 @@ type builtinRole struct {
 // agent receives are the resolved body (the parent's, a blank line, then the role's own).
 func builtinRoles() map[string]builtinRole {
 	roles := map[string]builtinRole{
-		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: reachLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
-		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: reachDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
+		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: councilLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
+		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: councilDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
-		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: currentWorkerRoleBody, Cardinality: "multi", Writer: true},
-		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: currentReviewerRoleBody, Cardinality: "multi"},
+		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: councilWorkerRoleBody, Cardinality: "multi", Writer: true},
+		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: councilReviewerRoleBody, Cardinality: "multi"},
 		"role_researcher_default": {ID: "role_researcher_default", Key: "researcher", Label: "Researcher", Emoji: "🔬", Body: researcherRoleBody, Cardinality: "multi"},
 	}
 	for _, focus := range reviewerFocus {
@@ -262,12 +292,53 @@ var reachLeadRoleBody = strings.Replace(structuredApprovalLeadRoleBody, priorRoo
 var reachFinalLeadRoleBody = strings.Replace(finalLeadRoleBody, priorRoomMentionGuidance, roomMentionGuidance, 1)
 var reachDispatcherRoleBody = structuredApprovalDispatcherRoleBody + "\n\n" + dispatcherReachRule
 
+// councilDispatcherDuties merges the council's acceptance lesson into the dispatcher's evidence duty. The shipped dispatcher
+// body and the leader-dispatcher flow's dispatcher text both carry the duties paragraph.
+var councilDispatcherDuties = strings.Replace(dispatcherRuleDuties,
+	"open the cited lines, and say in your relay to the leader when a citation does not hold.",
+	"open the cited lines, and say in your relay to the leader when a citation does not hold. Never claim a gate passed on a worker's assertion alone when evidence is missing; "+councilAcceptEvidenceRule+". "+councilPinCheckRule, 1)
+
+// councilLeadRoleBody, councilFinalLeadRoleBody, councilDispatcherRoleBody, councilWorkerRoleBody and councilReviewerRoleBody
+// are the shipped bodies with the council's lessons merged into their existing paragraphs. The bodies they are built from stay
+// as the earlier migrations wrote them: those migrations match the exact prior texts.
+var councilLeadRoleBody = councilLeadParagraphEdits(reachLeadRoleBody)
+var councilFinalLeadRoleBody = councilLeadParagraphEdits(reachFinalLeadRoleBody)
+var councilDispatcherRoleBody = strings.Replace(reachDispatcherRoleBody, dispatcherRuleDuties, councilDispatcherDuties, 1)
+var councilWorkerRoleBody = strings.Replace(strings.Replace(strings.Replace(currentWorkerRoleBody,
+	"Keep the change and tests focused on the failure mode. ",
+	"Keep the change and tests focused on the failure mode. "+councilRegressionRule+" ", 1),
+	"actual test commands and results, and any remaining risk. ",
+	"actual test commands and results, and any remaining risk. "+councilEvidenceRule+" ", 1),
+	"rerun affected gates before a final handoff. ",
+	"rerun affected gates before a final handoff. "+councilFinalRecheckRule+" ", 1)
+var councilReviewerRoleBody = strings.Replace(currentReviewerRoleBody,
+	"Check correctness, regressions, tests, docs, integration, and the approved approach. ",
+	"Check correctness, regressions, tests, docs, integration, and the approved approach. "+councilSimplifyRule+" ", 1)
+
 // roleSharedRoomMigration changes only the exact unedited stored bodies written by migration 174; an owner edit stays.
 func roleSharedRoomMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_leader_default' AND project_id IS NULL AND deleted_at IS NULL AND rev=1 AND body=%s;\n"+
 		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND rev=1 AND body=%s;\n",
 		quote(reachLeadRoleBody), quote(structuredApprovalLeadRoleBody), quote(reachDispatcherRoleBody), quote(structuredApprovalDispatcherRoleBody))
+}
+
+// roleCouncilDefaultsMigration moves a stored built-in body that still carries exactly the previously shipped default onto the
+// body with the council's lessons (the worker's evidence rules, the lead and dispatcher acceptance checks, the reviewer's
+// simplification finding): an owner's edit, however small, stays untouched. An unmodified role stores no body and resolves from
+// the code, and the lead and dispatcher flow overrides resolve from the code too, so neither needs a row here.
+func roleCouncilDefaultsMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	var sql strings.Builder
+	for _, item := range []struct{ id, prior, current string }{
+		{"role_leader_default", reachLeadRoleBody, councilLeadRoleBody},
+		{"role_dispatcher_default", reachDispatcherRoleBody, councilDispatcherRoleBody},
+		{"role_worker_default", currentWorkerRoleBody, councilWorkerRoleBody},
+		{"role_reviewer_default", currentReviewerRoleBody, councilReviewerRoleBody},
+	} {
+		fmt.Fprintf(&sql, "UPDATE role SET body=%s WHERE id=%s AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n", quote(item.current), quote(item.id), quote(item.prior))
+	}
+	return sql.String()
 }
 
 // Only replace untouched stored built-in bodies. Empty bodies already resolve

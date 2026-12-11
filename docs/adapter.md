@@ -354,7 +354,8 @@ prompts state this rule and direct agents to avoid
 acknowledgement-only turns and to publish a completed lead summary promptly.
 They also carry the etiquette toward people (the `human_reply` sentence): don't narrate;
 message a person only for a decision, an answer, an approval, or a result they asked for;
-batch questions into one numbered message; acknowledge with a reaction (👍 seen, ✅ done)
+batch questions into one numbered message; give commands for a person ready to paste into
+their shell; acknowledge with a reaction (👍 seen, ✅ done)
 instead of a text ack; and when a person addresses the agent directly (a mention, a reply to
 its message, a DM), always respond, with an answer if there is anything to say and otherwise
 a reaction, never with no sign at all. Each adapter's acknowledgement instruction names its

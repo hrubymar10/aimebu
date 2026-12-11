@@ -697,3 +697,29 @@ func TestCatalogRevisionTracksTheServedCatalogue(t *testing.T) {
 		t.Fatal("a changed tool schema left the revision as it was")
 	}
 }
+
+// The run_command timeout covers the wait, not only the run: a job that queues
+// through a quiet window needs the wait allowed for inside the maximum.
+func TestRunCommandTimeoutDescriptionCountsTheWait(t *testing.T) {
+	for _, entry := range catalog {
+		if entry.Name != "run_command" {
+			continue
+		}
+		properties, ok := entry.InputSchema["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("schema=%v", entry.InputSchema)
+		}
+		timeout, ok := properties["timeout_seconds"].(map[string]string)
+		if !ok {
+			t.Fatalf("timeout_seconds property=%v", properties["timeout_seconds"])
+		}
+		description := timeout["description"]
+		for _, want := range []string{"Hard timeout in seconds", "waiting for a queue or lock", "quiet window", "allow for the wait plus the run within the maximum"} {
+			if !strings.Contains(description, want) {
+				t.Fatalf("timeout_seconds description lost %q: %s", want, description)
+			}
+		}
+		return
+	}
+	t.Fatal("run_command is not in the tool catalog")
+}

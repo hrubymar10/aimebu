@@ -179,12 +179,22 @@ func TestRoleDefaultsFreshAndUpgradeMatch(t *testing.T) {
 		}
 	}
 	for key, needle := range map[string]string{
-		"leader": "frame the problem", "worker": "parent SHA", "reviewer": "ordered by severity",
+		"leader": "frame the problem", "dispatcher": "suite summary, not just the tail", "worker": "parent SHA", "reviewer": "ordered by severity",
 		"sec-reviewer": "authorization boundaries", "test-reviewer": "regression coverage", "ux-reviewer": "accessibility",
 		"researcher": "strictly read-only",
 	} {
 		if !strings.Contains(want[key], needle) {
 			t.Errorf("%s missing %q", key, needle)
+		}
+	}
+	for key, needle := range map[string]string{
+		"leader":     "accept test evidence only for the exact commit being accepted",
+		"dispatcher": "accept test evidence only for the exact commit being accepted",
+		"worker":     "its exit code",
+		"reviewer":   "propose simplifying instead of patching each finding",
+	} {
+		if !strings.Contains(want[key], needle) {
+			t.Errorf("%s missing the council lesson %q", key, needle)
 		}
 	}
 	db, path := priorRoleDatabase(t)
@@ -368,6 +378,47 @@ func TestRoomMentionMigrationUpdatesOnlyUneditedBuiltins(t *testing.T) {
 		if err := s.db.QueryRow(`SELECT body FROM role WHERE id=?`, item.id).Scan(&got); err != nil || got != item.want {
 			t.Fatalf("%s body changed unexpectedly: %v", item.id, err)
 		}
+	}
+}
+
+// TestCouncilDefaultsMigrationRewritesOnlyTheUneditedDefault pins the migration that moves the stored built-in bodies onto the
+// ones with the council's lessons, through the real migration path: a body that still carries exactly the previously shipped
+// default is rewritten during the upgrade, an owner's edit however small stays, and a body already carrying the new default is
+// left alone (the rewrite condition does not match it again).
+func TestCouncilDefaultsMigrationRewritesOnlyTheUneditedDefault(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, role := range map[string]struct{ id, prior, current string }{
+		"leader":     {"role_leader_default", reachLeadRoleBody, councilLeadRoleBody},
+		"dispatcher": {"role_dispatcher_default", reachDispatcherRoleBody, councilDispatcherRoleBody},
+		"worker":     {"role_worker_default", currentWorkerRoleBody, councilWorkerRoleBody},
+		"reviewer":   {"role_reviewer_default", currentReviewerRoleBody, councilReviewerRoleBody},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for name, step := range map[string]struct {
+				body string
+				want string
+			}{
+				"unedited":    {role.prior, role.current},
+				"edited body": {role.prior + " edit", role.prior + " edit"},
+				"already new": {role.current, role.current},
+			} {
+				t.Run(name, func(t *testing.T) {
+					db := databaseAtVersion(t, filepath.Join(t.TempDir(), "council.sqlite"), 179)
+					defer db.Close()
+					if _, err := db.Exec(`UPDATE role SET body=?,rev=1 WHERE id=?`, step.body, role.id); err != nil {
+						t.Fatal(err)
+					}
+					if err := migrateUpTo(ctx, db, 0); err != nil {
+						t.Fatal(err)
+					}
+					var got string
+					if err := db.QueryRow(`SELECT body FROM role WHERE id=?`, role.id).Scan(&got); err != nil || got != step.want {
+						t.Errorf("body=%q err=%v", got, err)
+					}
+				})
+			}
+		})
 	}
 }
 
