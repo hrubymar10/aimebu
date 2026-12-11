@@ -743,6 +743,7 @@ async function main() {
       assert.equal(await page.$eval('#team-flow-home .team-setup-hint', node => node.textContent), "Pick a stronger model than the leader's.");
       await next('Workers and reviewers');
       assert.deepEqual(await page.$$eval('#team-flow-home .team-setup-defaults .spawn-default-controls > select:first-child option', nodes => nodes.slice(0, 2).map(node => node.textContent)), ['Claude · anthropic/strong — Box', 'Claude · anthropic/fast — Box'], 'two machines stay visible in default option text');
+      // A pool's own order is the person's priority: the options keep the catalog's order (Box's strong, then fast; Remote last), not a sort.
       await next('Project settings');
       assert.equal(await page.$eval('#team-flow-home .team-setup-limit-hint', node => node.textContent), 'Leader and advisor are not counted.');
       await page.evaluate(() => { delete window.__auto['POST /api/projects/p1/team-setup/preview']; });

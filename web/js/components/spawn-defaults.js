@@ -2,7 +2,6 @@ import { html, useState, useRef, useLayoutEffect } from '../ui.js';
 import { IconButton } from './icon-button.js';
 import { effortOptions, keepEffort, poolItem } from '../effort.js';
 import { modelChoice } from '../model-choice.js';
-import { compareModelNames } from '../model-order.js';
 
 let counter = 0;
 const keyOf = item => `${item.launcher_id}:${item.model}`;
@@ -11,8 +10,8 @@ const keyOf = item => `${item.launcher_id}:${item.model}`;
 export function SpawnDefaults({ items, mode, options, onChange }) {
   const [id] = useState(() => `spawn-defaults-${++counter}`);
   const [query, setQuery] = useState('');
-  // The choices in the shared model order (web/js/model-order.js), by the label the row shows (harness first, then the model name).
-  const ordered = [...options].sort((one, other) => compareModelNames(one.label, other.label));
+  // The choices in the pool's own order (the person's priority order, unchanged): the a-z model order belongs to the model picker, not here.
+  const ordered = options;
   const needle = query.trim().toLocaleLowerCase();
   const matches = needle ? ordered.filter(choice => [choice.label, choice.title, choice.model].some(text => String(text || '').toLocaleLowerCase().includes(needle))) : ordered;
   const root = useRef(null);

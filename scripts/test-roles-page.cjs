@@ -305,6 +305,17 @@ async function main() {
       await page.close();
     }
     {
+      // A pool's own order is the person's priority: the default-agent choices keep the catalog's order, however it sorts by name.
+      const auto = { ...AUTO, 'GET /api/spawn-catalog?machine_id=m1': { tools: [{ tool: 'pi', launcher_id: 'l1', label: 'Pi',
+        models: [{ id: 'zulu', label: 'Zulu' }, { id: 'alpha', label: 'Alpha' }] }] } };
+      const page = await mount({ auto });
+      await click(page, '#roles-cards [data-role-key=worker] .role-card-edit');
+      await page.waitForFunction(() => document.querySelector('#role-editor .spawn-default-controls'));
+      assert.deepEqual(await page.$$eval('#role-editor .spawn-default-controls > select:first-child option', rows => rows.map(row => row.textContent)),
+        ['l1 · unknown/a (unavailable)', 'Pi · ollama-cloud/zulu', 'Pi · ollama-cloud/alpha'], 'the pool order stays in the default-agent choices');
+      await page.close();
+    }
+    {
       const page = await mount();
       await click(page, '#roles-cards [data-role-key=leader] .role-card-edit');
       const rows = () => page.$$eval('#role-editor .spawn-default-controls > select:first-child', selects => selects.map(select => select.value));
