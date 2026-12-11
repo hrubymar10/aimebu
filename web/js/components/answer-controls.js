@@ -23,15 +23,15 @@ function AnsweredChoices({ item, answered, author, replyNo, at, closed = false }
   // One reply answers every question of a set, so a set of questions is always answered in full.
   const total = item.open_questions?.length || 0;
   const count = total ? html`<span class="answer-choice-count">(${total}/${total})</span>` : null;
-  const options = item.proposed_answers || item.options || [], pick = options.length && !total ? chosenOption(options, answered) : '';
+  const options = total ? [] : item.proposed_answers || item.options || [], pick = options.length ? chosenOption(options, answered) : '';
   const receipt = text ? `Answered by ${person}${total ? ` (${total}/${total})` : ''}: ${text}` : `${label}${total ? ` (${total}/${total})` : ''}`;
   const link = !closed && replyNo && html`<a class="msg-ref answer-choice-reply answer-history-link" href=${`#${replyNo}`} data-no=${String(replyNo)} aria-label=${`Go to ${person}'s answer`} title="Go to answer"><span class="icon-mask icon-mask-external-link" aria-hidden="true"></span></a>`;
   const custom = text && !pick && options.length > 0;
   return html`<div class="answer-choice-row" aria-label=${closed ? undefined : receipt}>
     ${closed ? options.map(option => html`<button type="button" class="answer-choice-pill" key=${option} disabled>${option}</button>`)
-      : text && pick ? options.map(option => html`<button type="button" class=${`answer-choice-pill${option === pick ? ' chosen' : ''}`} key=${option} disabled aria-label=${option === pick ? `${option}, chosen by ${person}` : `${option}, not chosen`}>${option === pick && html`<${Check} />`}${option}</button>`)
+      : options.length ? options.map(option => html`<button type="button" class=${`answer-choice-pill${option === pick ? ' chosen' : ''}`} key=${option} disabled aria-label=${option === pick ? `${option}, chosen by ${person}` : `${option}, not chosen`}>${option === pick && html`<${Check} />`}${option}</button>`)
       : html`<button type="button" class="answer-choice-pill chosen" disabled aria-label=${receipt}><${Check} />${label}</button>`}
-    ${!closed && count}${!closed && text && !custom && html`<${ByLine} person=${person} at=${at} />`}${!closed && !custom && link}
+    ${!closed && count}${!closed && text && !custom && html`<${ByLine} person=${person} at=${at} />`}${!closed && !text && options.length > 0 && html`<span class="answer-choice-by">${label}</span>`}${!closed && !custom && link}
   </div>
   ${!closed && custom ? html`<p class="answer-custom-line" data-custom-answer="true">Answered by ${person}: “${plainAnswer(answered).replace(/\s+/g, ' ')}”${at ? html` · <time dateTime=${at} data-time-tip=${absoluteTime(at)}>${relativeTime(at)}</time>` : ''} ${link}</p>` : null}
   ${!closed && !custom && html`<div class="answer-history"><span class="answer-history-status">${receipt}</span></div>`}`;
