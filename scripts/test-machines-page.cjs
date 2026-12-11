@@ -351,6 +351,7 @@ async function main() {
       const scoped = { ...host, scope_mode: 'all', allowed_project_ids: [], disabled: false };
       const page = await mount({ auto: { [MACHINES]: { machines: [scoped] }, 'GET /api/users': { projects: [{ id: 'p1', name: 'Alpha' }, { id: 'p2', name: 'Beta' }] } } });
       await cards(page);
+      assert.equal(await page.$eval('.machine-scope-edit', el => el.textContent.trim()), 'Projects & availability', 'the section heading renders one ampersand');
       await page.$eval('.machine-scope-edit', el => el.click());
       await page.waitForSelector('.machine-scope-editor');
       await page.$eval('.machine-scope-all', el => el.click());
