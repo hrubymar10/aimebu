@@ -467,3 +467,85 @@ func TestResearcherRoleMigrationIsFrozenAndKeepsOwnersRow(t *testing.T) {
 		t.Fatalf("owner row = %q %q %v", label, body, err)
 	}
 }
+
+// The council lessons ride into the shipped bodies through strings.Replace on
+// anchor sentences. If an anchor drifts, the Replace silently matches nothing
+// and the lesson vanishes without a compile error; these assertions pin both
+// the delivered text and that every replace actually changed something.
+func TestCouncilLessonsAreInTheShippedBodies(t *testing.T) {
+	t.Parallel()
+	// (1) every rule appears in the body it belongs to. The leader-dispatcher
+	// flow's leader text is its own specification-focused body, not the shared
+	// lead paragraphs, so the shared rules live only in the leader-workers and
+	// leader-advisor flows and the leader default.
+	for _, flow := range TeamFlowTemplates() {
+		leader, ok := flow.RoleTextOverrides["leader"]
+		if !ok || flow.Key == "leader-dispatcher" || flow.Key == "custom" {
+			continue
+		}
+		for _, rule := range []string{councilExistingFixRule, councilIntegrationRule, councilUnverifiedRule} {
+			if !strings.Contains(leader, rule) {
+				t.Errorf("the %s flow lead text lacks %q", flow.Key, rule)
+			}
+		}
+		if !strings.Contains(leader, councilAcceptEvidenceRule) {
+			t.Errorf("the %s flow lead text lacks the acceptance rule", flow.Key)
+		}
+	}
+	if !strings.Contains(councilLeadRoleBody, councilExistingFixRule) || !strings.Contains(councilLeadRoleBody, councilIntegrationRule) ||
+		!strings.Contains(councilLeadRoleBody, councilUnverifiedRule) || !strings.Contains(councilLeadRoleBody, councilAcceptEvidenceRule) {
+		t.Error("the leader default lacks a council rule")
+	}
+	if !strings.Contains(councilFinalLeadRoleBody, councilExistingFixRule) || !strings.Contains(councilFinalLeadRoleBody, councilIntegrationRule) ||
+		!strings.Contains(councilFinalLeadRoleBody, councilUnverifiedRule) || !strings.Contains(councilFinalLeadRoleBody, councilAcceptEvidenceRule) {
+		t.Error("the close-out leader body lacks a council rule")
+	}
+	if !strings.Contains(councilDispatcherRoleBody, councilAcceptEvidenceRule) || !strings.Contains(councilDispatcherRoleBody, councilPinCheckRule) {
+		t.Error("the dispatcher default lacks the acceptance or pin-check rule")
+	}
+	if flow, ok := teamFlowTemplate("leader-dispatcher"); ok {
+		dispatcher := flow.RoleTextOverrides["dispatcher"]
+		if !strings.Contains(dispatcher, councilAcceptEvidenceRule) || !strings.Contains(dispatcher, councilPinCheckRule) {
+			t.Error("the leader-dispatcher flow dispatcher text lacks the acceptance or pin-check rule")
+		}
+	}
+	if !strings.Contains(councilWorkerRoleBody, councilEvidenceRule) || !strings.Contains(councilWorkerRoleBody, councilRegressionRule) ||
+		!strings.Contains(councilWorkerRoleBody, councilFinalRecheckRule) {
+		t.Error("the worker default lacks a council rule")
+	}
+	if !strings.Contains(councilReviewerRoleBody, councilSimplifyRule) {
+		t.Error("the reviewer default lacks the simplification rule")
+	}
+	// (2) each replace changed the text: a drifted anchor leaves the body untouched.
+	if got := councilLeadParagraphEdits(reachLeadRoleBody); got == reachLeadRoleBody {
+		t.Error("councilLeadParagraphEdits changed nothing on the leader body: an anchor no longer matches")
+	}
+	if got := strings.Replace(reachDispatcherRoleBody, dispatcherRuleDuties, councilDispatcherDuties, 1); got == reachDispatcherRoleBody {
+		t.Error("the dispatcher duties replace changed nothing: an anchor no longer matches")
+	}
+	if got := strings.Replace(currentWorkerRoleBody,
+		"Keep the change and tests focused on the failure mode. ",
+		"Keep the change and tests focused on the failure mode. "+councilRegressionRule+" ", 1); got == currentWorkerRoleBody {
+		t.Error("the worker regression replace changed nothing: an anchor no longer matches")
+	}
+	if got := strings.Replace(currentReviewerRoleBody,
+		"Check correctness, regressions, tests, docs, integration, and the approved approach. ",
+		"Check correctness, regressions, tests, docs, integration, and the approved approach. "+councilSimplifyRule+" ", 1); got == currentReviewerRoleBody {
+		t.Error("the reviewer simplification replace changed nothing: an anchor no longer matches")
+	}
+	if got := strings.Replace(dispatcherRuleDuties,
+		"open the cited lines, and say in your relay to the leader when a citation does not hold.",
+		"open the cited lines, and say in your relay to the leader when a citation does not hold. Never claim a gate passed on a worker's assertion alone when evidence is missing; "+councilAcceptEvidenceRule+". "+councilPinCheckRule, 1); got == dispatcherRuleDuties {
+		t.Error("councilDispatcherDuties' replace changed nothing: an anchor no longer matches")
+	}
+	if got := strings.Replace(currentWorkerRoleBody,
+		"actual test commands and results, and any remaining risk. ",
+		"actual test commands and results, and any remaining risk. "+councilEvidenceRule+" ", 1); got == currentWorkerRoleBody {
+		t.Error("the worker evidence replace changed nothing: an anchor no longer matches")
+	}
+	if got := strings.Replace(currentWorkerRoleBody,
+		"rerun affected gates before a final handoff. ",
+		"rerun affected gates before a final handoff. "+councilFinalRecheckRule+" ", 1); got == currentWorkerRoleBody {
+		t.Error("the worker recheck replace changed nothing: an anchor no longer matches")
+	}
+}
