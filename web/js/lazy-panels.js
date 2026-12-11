@@ -1,6 +1,7 @@
 import { html, render } from './ui.js';
 import { IconButton } from './components/icon-button.js';
 import { Lazy, bridgeClick, whenIdle, lazySession, reportChunkFailure } from './lazy.js';
+import { request } from './api.js';
 
 // What app.js holds in place of the screens that are lazily fetched chunks: Knowledge, the project handbook, Health, and Onboarding. (The sign-in page is in the entry: a signed-out page must always be able to draw.)
 // Each keeps the few things that must be there at once (a button, its visibility, a flag the app reads) and queues the calls made before the chunk
@@ -63,11 +64,21 @@ export class LazyHealth {
   setOpen(open) { if (this.lazy.instance) this.lazy.instance.setOpen(open); }
 }
 
-// The empty-pool popup (pages/pool-gaps/): a body-level Preact root opened by the login-time check and the pool_gap_detected event.
+// The empty-pool popup (pages/pool-gaps/): a body-level Preact root opened by the login-time check and the pool_gap_detected event. The
+// login-time check asks the server first and imports the panel only when there is something to show, so a sign-in on a server with no gap
+// fetches no pool-gaps chunk.
 export class LazyPoolGaps {
   constructor(mayEdit, blocked) { this.lazy = new Lazy(() => import('./pages/pool-gaps/page.js').then(module => new module.PoolGaps({ mayEdit, blocked })), 'pool-gaps'); }
-  check() { this.lazy.run(panel => panel.check()); }
-  yield() { this.lazy.run(panel => panel.yield()); }
+  async check() {
+    const ticket = ++this.checkTicket;
+    let gaps = 0;
+    try { gaps = ((await request('/api/pool-gaps')) || []).length; } catch { return; }
+    if (ticket !== this.checkTicket || !gaps) return;
+    this.lazy.run(panel => panel.check());
+  }
+  // Closing what was never opened is nothing to do: the offer's card only ever needs to put an open popup off, so the chunk is not
+  // fetched for a yield alone.
+  yield() { if (this.lazy.instance) this.lazy.run(panel => panel.yield()); }
   preload() { void this.lazy.load().catch(() => {}); }
 }
 
