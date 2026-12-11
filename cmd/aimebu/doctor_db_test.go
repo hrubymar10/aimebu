@@ -458,6 +458,25 @@ func treeDigest(t *testing.T, root string) string {
 	return out.String()
 }
 
+func TestCheckSeqCounter(t *testing.T) {
+	f := newDoctorFixture(t)
+	if got := only(t, f.run(false), "seq counter"); got.Status != statusOK {
+		t.Fatalf("consistent database: %+v", got)
+	}
+	// The rollback: the counter sits behind the highest stored event seq.
+	f.exec(`INSERT INTO event(id,seq,kind,payload_json,created_at) VALUES ('evt_seq', 42, 'test', '{}', ?)`, stamp(doctorNow))
+	f.exec(`UPDATE seq_counter SET value=10 WHERE id=1`)
+	got := only(t, f.run(false), "seq counter")
+	if got.Status != statusFail {
+		t.Fatalf("counter behind the stored events: %+v", got)
+	}
+	for _, want := range []string{"10", "42", "event"} {
+		if !strings.Contains(got.Description, want) {
+			t.Fatalf("description %q does not name %q", got.Description, want)
+		}
+	}
+}
+
 func TestCheckClosedRoomWorktrees(t *testing.T) {
 	seedKept := func(f *doctorFixture, id, title, reason string) {
 		f.exec(`INSERT INTO project(id,name,folder,created_at) VALUES (?,?,?,?)`, "prj_"+id, "P", "/p", stamp(doctorNow))

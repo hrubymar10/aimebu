@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
+	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 	sqlite "modernc.org/sqlite"
 )
 
@@ -152,6 +153,15 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	if err := openStoreWithBusyRetry(ctx, db, path); err != nil {
 		_ = db.Close()
+		return nil, err
+	}
+	// A rolled-back or restored database would hand out sequence numbers its
+	// stored rows already use; refuse it before anything reads or writes (see
+	// CheckSeqCounter). The report goes out before the caller sees the error,
+	// because the process is about to die with it.
+	if err := CheckSeqCounter(ctx, db); err != nil {
+		_ = db.Close()
+		telemetry.ReportError(ctx, "store", err)
 		return nil, err
 	}
 	readDB, err := sql.Open(driverName, readOnlyDSN(path))

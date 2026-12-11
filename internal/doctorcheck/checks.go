@@ -1,6 +1,7 @@
 package doctorcheck
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"sort"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
+	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
 const (
@@ -22,6 +24,7 @@ const (
 // Checks reads the database through the connection owned by the caller.
 func Checks(db *sql.DB, now time.Time, serverUp bool) []protocol.DoctorCheck {
 	checks := []protocol.DoctorCheck{checkForeignKeys(db)}
+	checks = append(checks, checkSeqCounter(db))
 	checks = append(checks, checkMachines(db, now, serverUp)...)
 	checks = append(checks, checkPendingStops(db, now, serverUp)...)
 	checks = append(checks, checkLaunchers(db)...)
@@ -117,6 +120,23 @@ func checkForeignKeys(db *sql.DB) protocol.DoctorCheck {
 	}
 	return protocol.DoctorCheck{Name: name, Status: statusFail, Description: fmt.Sprintf("%d dangling references: %s", len(violations), strings.Join(parts, ", ")),
 		Hint: "Stop the server and restore the newest backup in server/backups, or ask for help before deleting rows by hand."}
+}
+
+// checkSeqCounter fails when the seq counter sits behind the highest sequence
+// number stored in event or message: a rolled-back or restored database would
+// hand out sequence numbers the stored rows already use, so the server refuses
+// to start on it. The description is the store's own refusal text (the same
+// comparison and message; see store.CheckSeqCounter).
+func checkSeqCounter(db *sql.DB) protocol.DoctorCheck {
+	const name = "seq counter"
+	if !tableExists(db, "seq_counter") {
+		return protocol.DoctorCheck{Name: name, Status: statusOK, Description: "no seq counter (database is empty or an older schema)"}
+	}
+	if err := store.CheckSeqCounter(context.Background(), db); err != nil {
+		return protocol.DoctorCheck{Name: name, Status: statusFail, Description: err.Error(),
+			Hint: "Stop the server, then restore the newest backup in server/backups, or align seq_counter with the highest stored seq by hand."}
+	}
+	return protocol.DoctorCheck{Name: name, Status: statusOK, Description: "the counter is not behind the stored events"}
 }
 
 // tableExists reports whether the database has the table; an older schema

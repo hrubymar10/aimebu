@@ -71,6 +71,7 @@ func seedBackupDatabase(t *testing.T, root string) backupSeed {
 		{`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('checkout_backup','prj_backup','machine_backup',?)`, []any{root}},
 		{`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at) VALUES ('agent_backup','backup agent','prj_backup',?,'fake','test','test','fake','machine_backup','checkout_backup','hash','owner','2026-11-27T00:00:00Z')`, []any{roleID}},
 		{`INSERT INTO message(id,seq,room_id,author_kind,author_id,body,targets_json,created_at) VALUES ('message_backup',1,'room_backup','system','system','backup message','[]','2026-11-27T00:00:00Z')`, nil},
+		{`UPDATE seq_counter SET value=1 WHERE id=1`, nil},
 		{`INSERT INTO global_setting(key,value,updated_at) VALUES ('backup_probe_setting','kept setting','2026-11-27T00:00:00Z')`, nil},
 		// Credential metadata only: the store keeps secrets in live credential files outside the data root, never in this table.
 		{`INSERT INTO provider_account(id,tool,machine_id,label,owner_user_id) VALUES ('pa_backup','codex','machine_backup','backup account','usr_owner')`, nil},

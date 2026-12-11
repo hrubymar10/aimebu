@@ -425,6 +425,7 @@ func TestMigrationFourteenBackfillsHomeAndScopeHold(t *testing.T) {
 		`INSERT INTO room_member(room_id,member_kind,member_id,joined_at) VALUES ('room_other','agent','agt_old','2026-10-13T00:00:00.000000000Z')`,
 		`INSERT INTO room_member(room_id,member_kind,member_id,joined_at) VALUES ('room_home','agent','agt_old','2026-10-13T00:00:01.000000000Z')`,
 		`INSERT INTO event(id,seq,kind,project_id,room_id,agent_id,payload_json,created_at) VALUES ('evt_spawn',1,'agent_spawn_requested','prj_old','room_home','agt_old','{}','2026-10-13T00:00:01.000000000Z')`,
+		`UPDATE seq_counter SET value=1 WHERE id=1`,
 		`INSERT INTO scope_control_agent(scope_kind,scope_id,agent_id,restore_desired,bulk_desired,bulk_rev) VALUES ('room','room_home','agt_old','active','not_accepting',1)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {

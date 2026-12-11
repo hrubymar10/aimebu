@@ -68,6 +68,11 @@ server) or `machine` (a supervisor host).
   directory readable by others, warn.
 - **foreign keys** — `PRAGMA foreign_key_check`; fails when rows point at rows
   that no longer exist, naming the child→parent relations.
+- **seq counter** — compares `seq_counter` with the highest sequence number
+  stored in `event` and `message`; fails when the counter sits behind them (a
+  rolled-back or restored database would hand out sequence numbers the stored
+  rows already use, so the server refuses to start on it), naming the counter
+  value, the highest stored seq and the table that holds it.
 - **machines** — approved, awaiting-approval and revoked counts. While the
   server answers, an approved machine not seen for 10 minutes (or never
   connected) warns. With the server down liveness is not judged. **revoked
