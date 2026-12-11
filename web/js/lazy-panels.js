@@ -68,6 +68,7 @@ export class LazyHealth {
 // login-time check asks the server first and imports the panel only when there is something to show, so a sign-in on a server with no gap
 // fetches no pool-gaps chunk.
 export class LazyPoolGaps {
+  checkTicket = 0;
   constructor(mayEdit, blocked) { this.lazy = new Lazy(() => import('./pages/pool-gaps/page.js').then(module => new module.PoolGaps({ mayEdit, blocked })), 'pool-gaps'); }
   async check() {
     const ticket = ++this.checkTicket;
