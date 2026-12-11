@@ -777,7 +777,7 @@ user counts nowhere), `message_count`, `user_message_count` (the messages that a
 `last_message_body` preview (at most 160 characters of the newest message that is not a system notice; absent when the room has only notices) and `last_activity_at` (the newest message's time, notices included, else the room's creation, which orders the room list). Both include the
 signed-in user's `hidden`, `notify` (`default` until they choose) and `muted_until` (omitted unless a mute is set; it may be in the past) preferences, plus per-user read state:
 `read_cursor` (highest read message `seq`), `unread_count` (messages after the
-cursor; posting a message advances the author's own cursor to it; in a room whose `notify` is `mentions`, only the messages that address the user, which `POST /api/rooms/{room}/read` answers the same way), and `attention_count` (open Inbox entries
+cursor whose stored `counts_unread` flag is true; routine room notices stay in history but set it false; posting a message advances the author's own cursor to it; in a room whose `notify` is `mentions`, only the messages that address the user, which `POST /api/rooms/{room}/read` answers the same way), and `attention_count` (open Inbox entries
 the user can see in that room and has not seen yet). A person's list also carries what the sidebar draws a room's
 status from: `unread_addressed` (the part of `unread_count` made of messages that name the user or reply to them, whatever the room's `notify` level),
 `attention_open` (open Inbox entries the user can see in the room, seen or not, so a room still reads as waiting for a person after they looked),

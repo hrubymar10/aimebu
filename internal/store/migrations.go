@@ -2491,7 +2491,11 @@ UPDATE harness_model SET is_default=0 WHERE is_default=1;
 -- An agent's ask routed to its manager waits on inbox_item the same way a worker recovery does (lead_due_at set, the people's
 -- Inbox hiding the row); the recovery index covers kind='recovery' rows only, so the ask sweep needs its own.
 CREATE INDEX IF NOT EXISTS inbox_ask_manager_due ON inbox_item(lead_due_at) WHERE kind IN ('question','approval') AND state='open' AND lead_due_at IS NOT NULL;
-`}, {182, roleAskManagerMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {182, roleAskManagerMigration()}, {183, `
+-- Routine room notices remain in history but do not add to a person's unread count.
+-- ensureMessageCountsUnreadColumn adds the default-true column on first apply
+-- and skips it when migration version rows are replayed over a newer schema.
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2914,6 +2918,18 @@ func ensureMessageSummaryColumns(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+func ensureMessageCountsUnreadColumn(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('message') WHERE name='counts_unread'`).Scan(&present); err != nil {
+		return err
+	}
+	if present != 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE message ADD COLUMN counts_unread INTEGER NOT NULL DEFAULT 1 CHECK (counts_unread IN (0,1))`)
+	return err
+}
+
 func ensureMessageEditedAtColumn(ctx context.Context, tx *sql.Tx) error {
 	var present int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('message') WHERE name='edited_at'`).Scan(&present); err != nil {
@@ -3067,6 +3083,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 177 {
 			err = ensureMessageSummaryColumns(ctx, tx)
+		}
+		if err == nil && m.version == 183 {
+			err = ensureMessageCountsUnreadColumn(ctx, tx)
 		}
 		if err == nil && m.version == 169 {
 			err = ensureGlobalMemoryReviewColumns(ctx, tx)

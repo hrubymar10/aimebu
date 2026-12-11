@@ -87,7 +87,7 @@ func (s *Store) AddExistingAgentToTaskRoom(ctx context.Context, actorID, roomID,
 			if err := tx.AddMember(roomID, "agent", agentID); err != nil {
 				return err
 			}
-			if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: actorSlug + " added " + agentSlug + " to this task room.", OnlyTargets: []string{}}); err != nil {
+			if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: actorSlug + " added " + agentSlug + " to this task room.", OnlyTargets: []string{}, Routine: true}); err != nil {
 				return err
 			}
 			joined = true

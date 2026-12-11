@@ -599,7 +599,7 @@ func (tx *Tx) CreateTaskRoomAsTool(agentID, projectID, parentID, title, purpose 
 	// The notice names the creator and the new room by their stored tokens (an agent name or a title is reusable);
 	// the human view translates both.
 	if _, err := tx.InsertMessage(Message{RoomID: parentID, AuthorKind: "system", AuthorID: "system",
-		Body: fmt.Sprintf("@%s created task room #%s", agentID, room.ID)}); err != nil {
+		Body: fmt.Sprintf("@%s created task room #%s", agentID, room.ID), OnlyTargets: []string{}, Routine: true}); err != nil {
 		return Room{}, err
 	}
 	// The response carries the real member count, so the creator can see it

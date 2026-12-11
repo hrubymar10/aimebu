@@ -123,13 +123,13 @@ func (tx *Tx) appendReadEvents(projectID, roomID, userID string) error {
 // readCounts fills the unread and attention counts of state from its ReadCursor.
 func (tx *Tx) readCounts(userID, roomID string, state *ReadState) error {
 	// A room set to mentions only counts the messages that address this person, as the room list does.
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM message WHERE room_id=? AND seq>?
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM message WHERE room_id=? AND seq>? AND counts_unread=1
 		AND (COALESCE((SELECT notify FROM room_view_preference WHERE user_id=? AND room_id=?),'default')<>'mentions'
 		OR EXISTS (SELECT 1 FROM json_each(message.targets_json) WHERE value=?))`,
 		roomID, state.ReadCursor, userID, roomID, userID).Scan(&state.UnreadCount); err != nil {
 		return err
 	}
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM message WHERE room_id=? AND seq>?
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM message WHERE room_id=? AND seq>? AND counts_unread=1
 		AND EXISTS (SELECT 1 FROM json_each(message.targets_json) WHERE value=?)`,
 		roomID, state.ReadCursor, userID).Scan(&state.UnreadAddressed); err != nil {
 		return err

@@ -584,42 +584,44 @@ type Message struct {
 	Seq int64  `json:"seq"`
 	// No is the message's number, "#N" to people and agents: one sequence across every room, counted by messages alone. Seq is the
 	// internal order shared with events (paging, read cursors, the event stream).
-	No                       int64        `json:"no"`
-	RoomID                   string       `json:"room_id"`
-	AuthorKind               string       `json:"author_kind"`
-	AuthorID                 string       `json:"author_id"`
-	Body                     string       `json:"body"`
-	ReplyTo                  string       `json:"reply_to,omitempty"`
-	ThreadRoot               string       `json:"thread_root,omitempty"`
-	TargetsJSON              string       `json:"targets_json"`
-	AskJSON                  string       `json:"ask_json,omitempty"`
-	NeedsAttention           bool         `json:"needs_attention,omitempty"`
-	ProposedAnswersJSON      string       `json:"-"`
-	OpenQuestionsJSON        string       `json:"-"`
-	AnswerState              string       `json:"answer_state,omitempty"`
-	AnswerBody               string       `json:"answer_body,omitempty"`
-	AnswerMessageNo          int64        `json:"answer_message_no,omitempty"`
-	AnswerAt                 string       `json:"answer_at,omitempty"`
-	AnswerAuthorName         string       `json:"answer_author_name,omitempty"`
-	AnswerWithdrawReason     string       `json:"answer_withdraw_reason,omitempty"`
-	AnswerWithdrawAuthorName string       `json:"answer_withdraw_author_name,omitempty"`
-	AnswerManagerSlug        string       `json:"answer_manager_slug,omitempty"`
-	AnswerManagerLead        bool         `json:"answer_manager_lead,omitempty"`
-	AnswerDueAt              string       `json:"answer_due_at,omitempty"`
-	VisualPlanJSON           string       `json:"-"`
-	AppendixPagesJSON        string       `json:"-"`
-	SourceOutID              string       `json:"source_out_id,omitempty"`
-	CreatedAt                string       `json:"created_at"`
-	EditedAt                 string       `json:"edited_at,omitempty"`
-	ApprovalScope            string       `json:"approval_scope,omitempty"`
-	ApprovalRevokedAt        string       `json:"approval_revoked_at,omitempty"`
-	Handoff                  bool         `json:"-"`
-	OnlyTargets              []string     `json:"-"`
-	AttachmentIDs            []string     `json:"-"`
-	Attachments              []Attachment `json:"attachments,omitempty"`
-	AuthorHarness            string       `json:"author_harness,omitempty"`
-	AuthorModel              string       `json:"author_model,omitempty"`
-	SwitchHandoffJSON        string       `json:"-"`
+	No                       int64  `json:"no"`
+	RoomID                   string `json:"room_id"`
+	AuthorKind               string `json:"author_kind"`
+	AuthorID                 string `json:"author_id"`
+	Body                     string `json:"body"`
+	ReplyTo                  string `json:"reply_to,omitempty"`
+	ThreadRoot               string `json:"thread_root,omitempty"`
+	TargetsJSON              string `json:"targets_json"`
+	AskJSON                  string `json:"ask_json,omitempty"`
+	NeedsAttention           bool   `json:"needs_attention,omitempty"`
+	ProposedAnswersJSON      string `json:"-"`
+	OpenQuestionsJSON        string `json:"-"`
+	AnswerState              string `json:"answer_state,omitempty"`
+	AnswerBody               string `json:"answer_body,omitempty"`
+	AnswerMessageNo          int64  `json:"answer_message_no,omitempty"`
+	AnswerAt                 string `json:"answer_at,omitempty"`
+	AnswerAuthorName         string `json:"answer_author_name,omitempty"`
+	AnswerWithdrawReason     string `json:"answer_withdraw_reason,omitempty"`
+	AnswerWithdrawAuthorName string `json:"answer_withdraw_author_name,omitempty"`
+	AnswerManagerSlug        string `json:"answer_manager_slug,omitempty"`
+	AnswerManagerLead        bool   `json:"answer_manager_lead,omitempty"`
+	AnswerDueAt              string `json:"answer_due_at,omitempty"`
+	VisualPlanJSON           string `json:"-"`
+	AppendixPagesJSON        string `json:"-"`
+	SourceOutID              string `json:"source_out_id,omitempty"`
+	CreatedAt                string `json:"created_at"`
+	EditedAt                 string `json:"edited_at,omitempty"`
+	ApprovalScope            string `json:"approval_scope,omitempty"`
+	ApprovalRevokedAt        string `json:"approval_revoked_at,omitempty"`
+	Handoff                  bool   `json:"-"`
+	// Routine is set only by server-written system notices that stay in history without counting as unread.
+	Routine           bool         `json:"-"`
+	OnlyTargets       []string     `json:"-"`
+	AttachmentIDs     []string     `json:"-"`
+	Attachments       []Attachment `json:"attachments,omitempty"`
+	AuthorHarness     string       `json:"author_harness,omitempty"`
+	AuthorModel       string       `json:"author_model,omitempty"`
+	SwitchHandoffJSON string       `json:"-"`
 	// AuthorName is the login of a person author, or the slug of an agent author that was removed, read with the message so a client can show a name
 	// instead of the account or agent id; AuthorProjectID is the removed agent's project, which names it (slug@project).
 	AuthorName      string `json:"-"`
@@ -656,6 +658,9 @@ func (s *Store) InsertMessage(ctx context.Context, message Message) (Message, er
 }
 
 func (tx *Tx) InsertMessage(message Message) (Message, error) {
+	if message.Routine && message.AuthorKind != "system" {
+		return Message{}, ErrForbidden
+	}
 	// One concept, the reply: a writer chooses only reply_to, and thread_root is the first message of the conversation, derived from the reply
 	// chain (the parent's thread_root, or the parent itself when it starts one); one a caller passes in is dropped. The parent is looked up in
 	// the message's own room: a reply_to in another room, or missing, derives nothing, and every caller (the POST route, an answer's validation,
@@ -715,15 +720,15 @@ func (tx *Tx) InsertMessage(message Message) (Message, error) {
 		(id, seq, room_id, author_kind, author_id, body, reply_to,
 		 thread_root, targets_json, ask_json, source_out_id, created_at,
 		 visual_plan_json, appendix_pages_json, needs_attention, proposed_answers_json, open_questions_json,
-		 author_harness, author_model, switch_handoff_json, outcome, approval_scope, summary, summary_link)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 author_harness, author_model, switch_handoff_json, outcome, approval_scope, summary, summary_link, counts_unread)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		message.ID, message.Seq, message.RoomID, message.AuthorKind, message.AuthorID,
 		message.Body, nullable(message.ReplyTo), nullable(message.ThreadRoot),
 		message.TargetsJSON, nullable(message.AskJSON), nullable(message.SourceOutID),
 		message.CreatedAt, nullable(message.VisualPlanJSON), nullable(message.AppendixPagesJSON),
 		message.NeedsAttention, nullable(message.ProposedAnswersJSON), nullable(message.OpenQuestionsJSON),
 		message.AuthorHarness, message.AuthorModel, nullable(message.SwitchHandoffJSON), nullable(message.Outcome), message.ApprovalScope,
-		nullable(message.Summary), nullable(message.SummaryLink))
+		nullable(message.Summary), nullable(message.SummaryLink), !message.Routine)
 	if err != nil {
 		return Message{}, err
 	}

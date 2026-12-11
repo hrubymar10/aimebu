@@ -245,9 +245,9 @@ func (s *Store) roomsForUserProject(ctx context.Context, projectID, userID, room
 		COALESCE((SELECT substr(m.body,1,160) FROM message m WHERE m.room_id=r.id AND m.author_kind!='system' ORDER BY m.seq DESC LIMIT 1),''),
 		COALESCE((SELECT m.created_at FROM message m WHERE m.room_id=r.id ORDER BY m.seq DESC LIMIT 1),r.created_at),
 		COALESCE(v.hidden,0),COALESCE(v.notify,'default'),COALESCE(v.muted_until,''),COALESCE(c.last_read_seq,0),
-		(SELECT COUNT(*) FROM message um WHERE um.room_id=r.id AND um.seq>COALESCE(c.last_read_seq,0)
+		(SELECT COUNT(*) FROM message um WHERE um.room_id=r.id AND um.seq>COALESCE(c.last_read_seq,0) AND um.counts_unread=1
 			AND (COALESCE(v.notify,'default')<>'mentions' OR EXISTS (SELECT 1 FROM json_each(um.targets_json) WHERE value=?))),
-		(SELECT COUNT(*) FROM message am WHERE am.room_id=r.id AND am.seq>COALESCE(c.last_read_seq,0)
+		(SELECT COUNT(*) FROM message am WHERE am.room_id=r.id AND am.seq>COALESCE(c.last_read_seq,0) AND am.counts_unread=1
 			AND EXISTS (SELECT 1 FROM json_each(am.targets_json) WHERE value=?)),
 		(SELECT COUNT(DISTINCT w.agent_id) FROM (SELECT t.agent_id FROM turn t WHERE t.room_id=r.id AND t.exec IN ('pending','running')
 			UNION SELECT c.agent_id FROM command_job c WHERE c.room_id=r.id AND c.state='running') w),

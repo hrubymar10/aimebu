@@ -1399,6 +1399,13 @@ Inbox, usage, events, settings
   A move emits `room_read_changed` (room-wide) and `read_cursor_moved`, which the
   event stream sends only to the person named in its payload, so their other
   tabs and devices update live.
+  Unread counts include messages after the person's read cursor except messages
+  whose stored `counts_unread` flag is false. The flag is true by default and
+  only routine room notices that wake nobody set it false; those notices remain
+  in the room history, and reading advances the cursor past them normally.
+  A room set to `notify=mentions` counts only addressed messages that also
+  count as unread. `unread_addressed` uses the same flag. Inbox attention and
+  `finished_unseen` remain derived from their own addressed-message rules.
   A room's agent list and the person's room list report `finished_unseen`: an agent
   with no running turn has written a message for the asking person after their read
   cursor. It is derived from the cursor and stored nowhere.
