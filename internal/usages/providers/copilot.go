@@ -141,6 +141,8 @@ type copilotUsageRaw struct {
 	QuotaResetDate    string                    `json:"quota_reset_date"`
 	MonthlyQuotas     *copilotQuotaCountsRaw    `json:"monthly_quotas"`
 	LimitedUserQuotas *copilotQuotaCountsRaw    `json:"limited_user_quotas"`
+	TokenBasedBilling *bool                     `json:"token_based_billing"`
+	OverageCount      *float64                  `json:"overage_count"`
 }
 
 type copilotQuotaSnapshotsRaw struct {
@@ -327,6 +329,7 @@ func normalizeCopilotUsage(raw copilotUsageRaw) (Snapshot, *ErrorDetail, error) 
 		detail.Fields["quota_reset_date"] = "string"
 	}
 	premium, chat := copilotQuotaWindows(raw)
+	premiumUnavailable := copilotPremiumUnavailable(raw, premium)
 	windows := make([]Window, 0, 2)
 	add := func(key string, q *copilotQuotaSnapshotRaw) {
 		if q == nil || q.PercentRemaining == nil || !q.HasPercentRemaining {
@@ -340,7 +343,9 @@ func normalizeCopilotUsage(raw copilotUsageRaw) (Snapshot, *ErrorDetail, error) 
 		}
 		windows = append(windows, window)
 	}
-	add("premium", premium)
+	if !premiumUnavailable {
+		add("premium", premium)
+	}
 	add("chat", chat)
 	var rawPremium, rawChat *copilotQuotaSnapshotRaw
 	if raw.QuotaSnapshots != nil {
@@ -348,7 +353,10 @@ func normalizeCopilotUsage(raw copilotUsageRaw) (Snapshot, *ErrorDetail, error) 
 		rawChat = raw.QuotaSnapshots.Chat
 	}
 	creditsUsed := firstCopilotCreditsUsed(rawPremium, rawChat, premium, chat)
-	if len(windows) == 0 && !copilotHasUnlimitedQuota(raw) && creditsUsed == nil {
+	if premiumUnavailable {
+		creditsUsed = firstCopilotCreditsUsed(rawChat, chat)
+	}
+	if len(windows) == 0 && !copilotHasUnlimitedQuota(raw) && !premiumUnavailable && creditsUsed == nil {
 		data, err := json.Marshal(raw)
 		if err != nil {
 			return Snapshot{}, fieldDetail("usage", "marshal_error"), errors.New("GitHub Copilot usage response could not be inspected.")
@@ -364,6 +372,27 @@ func normalizeCopilotUsage(raw copilotUsageRaw) (Snapshot, *ErrorDetail, error) 
 		snapshot.Credits = &Credits{Label: "Premium requests used", Balance: *creditsUsed}
 	}
 	return snapshot, detailOrNil(detail), nil
+}
+
+// copilotPremiumUnavailable reports that the premium quota snapshot carries no
+// usable meter: with token-based billing on, the premium snapshot always
+// reports a full remaining share and zero used credits, and the paid overage
+// shows up in overage_count instead. A zero-percent window and a zero credits
+// row would contradict that overage, so the premium meter is dropped.
+func copilotPremiumUnavailable(raw copilotUsageRaw, premium *copilotQuotaSnapshotRaw) bool {
+	if raw.TokenBasedBilling == nil || !*raw.TokenBasedBilling {
+		return false
+	}
+	if raw.OverageCount == nil || *raw.OverageCount <= 0 {
+		return false
+	}
+	if premium == nil || !premium.HasPercentRemaining || premium.PercentRemaining == nil {
+		return false
+	}
+	if *premium.PercentRemaining != 100 {
+		return false
+	}
+	return premium.CreditsUsed == nil || *premium.CreditsUsed == 0
 }
 
 var copilotNow = time.Now

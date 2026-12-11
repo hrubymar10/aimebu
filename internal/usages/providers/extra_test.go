@@ -145,6 +145,46 @@ func TestNullConfigIsInvalidAndCannotBeSavedOver(t *testing.T) {
 	}
 }
 
+func TestCopilotTokenBillingOverageHidesTheZeroedPremiumMeters(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		payload string
+		want    func(t *testing.T, snap Snapshot)
+	}{
+		{name: "premium only", payload: `{"copilot_plan":"business","token_based_billing":true,"overage_count":37,"quota_snapshots":{"premium_interactions":{"entitlement":300,"remaining":300,"percent_remaining":100,"credits_used":0,"quota_id":"premium"}}}`, want: func(t *testing.T, snap Snapshot) {
+			if len(snap.Windows) != 0 {
+				t.Fatalf("windows = %+v, want no zero-percent premium window", snap.Windows)
+			}
+			if snap.Credits != nil {
+				t.Fatalf("credits = %+v, want none", snap.Credits)
+			}
+		}},
+		{name: "chat meter stays", payload: `{"copilot_plan":"business","token_based_billing":true,"overage_count":37,"quota_snapshots":{"premium_interactions":{"entitlement":300,"remaining":300,"percent_remaining":100,"credits_used":0,"quota_id":"premium"},"chat":{"entitlement":100,"remaining":50,"percent_remaining":50,"credits_used":3,"quota_id":"chat"}}}`, want: func(t *testing.T, snap Snapshot) {
+			if len(snap.Windows) != 1 || snap.Windows[0].Key != "chat" || snap.Windows[0].PercentUsed != 50 {
+				t.Fatalf("windows = %+v, want only the chat window", snap.Windows)
+			}
+			if snap.Credits == nil || snap.Credits.Balance != 3 {
+				t.Fatalf("credits = %+v, want the chat-reported count", snap.Credits)
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var raw copilotUsageRaw
+			if err := json.Unmarshal([]byte(tt.payload), &raw); err != nil {
+				t.Fatal(err)
+			}
+			snap, detail, err := normalizeCopilotUsage(raw)
+			if err != nil || snap.Status != StatusOK {
+				t.Fatalf("snapshot %+v detail %+v err %v", snap, detail, err)
+			}
+			if snap.Plan != "business" {
+				t.Fatalf("plan = %q, want business", snap.Plan)
+			}
+			tt.want(t, snap)
+		})
+	}
+}
+
 func TestPortedProviderShapes(t *testing.T) {
 	var raw copilotUsageRaw
 	if err := json.Unmarshal([]byte(`{"copilot_plan":"business","quota_reset_date":"2030-01-01T00:00:00Z","quota_snapshots":{"premium_interactions":{"entitlement":100,"remaining":73,"percent_remaining":73,"quota_id":"premium"}}}`), &raw); err != nil {

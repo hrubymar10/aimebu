@@ -177,7 +177,12 @@ Codex windows: `session`, `weekly` and `monthly` by their reported duration,
 plus `codex_spark` and `codex_spark_weekly` from the additional Spark limits,
 the credit balance when the account has one, and a plan name derived from
 `plan_type` or the id token, humanized as reported (`pro` shows as "Pro", `prolite` as "Pro Lite"; no usage multiplier is inferred from
-the plan name). GitHub Copilot, Mistral, and Ollama Cloud use a
+the plan name). A GitHub Copilot account billed per token reports a
+premium snapshot that always shows a full remaining share and zero used
+credits while its `overage_count` is positive; aimebu then drops the
+zero-percent premium window and the premium credits row, which would
+contradict the reported overage, and keeps the chat window and the plan.
+GitHub Copilot, Mistral, and Ollama Cloud use a
 single `local` profile. Their credentials are stored under the v2 config root
 in `usages/config.json` with mode 0600. This uses the v1 JSON shape, including
 `providers.<name>.token`, `cookie`, `api_key`, `auth_mode`, and
