@@ -31,7 +31,7 @@ function AnsweredChoices({ item, answered, author, replyNo, at, closed = false }
     ${closed ? options.map(option => html`<button type="button" class="answer-choice-pill" key=${option} disabled>${option}</button>`)
       : text && pick ? options.map(option => html`<button type="button" class=${`answer-choice-pill${option === pick ? ' chosen' : ''}`} key=${option} disabled aria-label=${option === pick ? `${option}, chosen by ${person}` : `${option}, not chosen`}>${option === pick && html`<${Check} />`}${option}</button>`)
       : html`<button type="button" class="answer-choice-pill chosen" disabled aria-label=${receipt}><${Check} />${label}</button>`}
-    ${!closed && count}${!closed && text && !custom && html`<${ByLine} person=${person} at=${at} />`}${!closed && !text && options.length > 0 && html`<span class="answer-choice-by">${label}</span>`}${!closed && !custom && link}
+    ${!closed && count}${!closed && text && !custom && html`<${ByLine} person=${person} at=${at} />`}${!closed && !custom && link}
   </div>
   ${!closed && custom ? html`<p class="answer-custom-line" data-custom-answer="true">Answered by ${person}: “${plainAnswer(answered).replace(/\s+/g, ' ')}”${at ? html` · <time dateTime=${at} data-time-tip=${absoluteTime(at)}>${relativeTime(at)}</time>` : ''} ${link}</p>` : null}
   ${!closed && !custom && html`<div class="answer-history"><span class="answer-history-status">${receipt}</span></div>`}`;
