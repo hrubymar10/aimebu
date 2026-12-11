@@ -4175,7 +4175,7 @@ async function main() {
       await settingsPage.locator('#harness-models-mln_auto_docker [name=detect-dir]').fill('/work/project');
       await domClick(settingsPage, '#harness-models-mln_auto_docker .harness-detect-retry-button');
       await settingsPage.waitForFunction(() => document.querySelector('#harness-models-mln_auto_docker .harness-model-row[data-slug="ollama-cloud/gemma4:31b"]'));
-      assert.deepEqual(await settingsPage.$$eval('#harness-models-mln_auto_docker .harness-model-row', rows => rows.map(row => row.dataset.slug)), ['ollama-cloud/gemma4:7b', 'ollama-cloud/gemma4:31b'], 'one reload saves all available models, shown in label order (no default pin)');
+      assert.deepEqual(await settingsPage.$$eval('#harness-models-mln_auto_docker .harness-model-row', rows => rows.map(row => row.dataset.slug)), ['ollama-cloud/gemma4:31b', 'ollama-cloud/gemma4:7b'], 'one reload saves all available models, in the shared model order (numeric runs larger-first, so 31b before 7b)');
       assert.match(await settingsPage.$eval('#harness-models-mln_auto_docker .settings-desc[role=status]', el => el.textContent), /\+2 new, −0 removed/);
       assert.deepEqual(await settingsPage.evaluate(() => window.__dockerDetect), [{}, {}, {}, { dir: '/work/project' }], 'the retry sends the chosen folder; the default attempts sent none');
       assert.deepEqual(await settingsPage.$eval('#harness-models-mln_auto_docker', panel => [panel.querySelector('.harness-detect-retry').hidden, panel.querySelector('.error').textContent]), [true, ''], 'a successful retry clears the failure');
