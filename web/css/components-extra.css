@@ -1466,7 +1466,6 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 @media (max-width: 700px) { .room-action-btn { width: auto; gap: var(--space-3); padding-inline: var(--space-5); } .room-action-btn .room-action-text { display: inline; } }
 .inbox-usage-now { display: block; margin: var(--space-4) 0 var(--space-2); color: var(--text-muted); }
 
-}
 /* The config page: a row the environment decides looks disabled (greyed, no pointer), and a long value or doc wraps instead of running under the control. */
 #settings-config .settings-desc { overflow-wrap: anywhere; }
 #settings-config .config-row-locked .settings-label { color: var(--text-muted); }
@@ -1485,3 +1484,5 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .config-small { font-size: 0.7rem; color: var(--text-muted); margin-top: var(--space-2); }
 .config-savebar button.btn-primary:disabled { background: var(--bg-tertiary); border-color: var(--border); color: var(--text-muted); }
 #config-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+
+}
