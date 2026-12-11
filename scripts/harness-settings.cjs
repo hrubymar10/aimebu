@@ -71,7 +71,7 @@ for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED
         }
         const id = created.config?.id || created.id;
         if (!id) throw new Error(`launcher ${tool} not created: ${response.status} ${JSON.stringify(created)}`);
-        const saved = await fetch(`/api/machines/${machine}/launchers/${id}/models`, { method: 'PUT', headers, body: JSON.stringify({ models: models.map(([slug, name, note], index) => ({ slug, label: name, note: note || '', default: index === 0 })) }) });
+        const saved = await fetch(`/api/machines/${machine}/launchers/${id}/models`, { method: 'PUT', headers, body: JSON.stringify({ models: models.map(([slug, name, note]) => ({ slug, label: name, note: note || '' })) }) });
         return { id, status: saved.status };
       };
       const claude = await make('claude', 'Claude Code', 'claude', [['opus', 'Opus', 'Deep work'], ['sonnet', 'Sonnet', 'Everyday'], ['haiku', 'Haiku', 'Fast and cheap']]);
@@ -176,19 +176,16 @@ for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED
     assert.equal(await page.$eval(claudeSave, save => save.disabled), true, 'nothing to save before an edit');
     await editField('haiku', 'label', 'Haiku edited'); await editField('haiku', 'note', 'edited note');
     assert.equal(await page.$eval(claudeSave, save => save.disabled), false, 'an edit asks to be saved');
-    await page.$eval(`${row('sonnet')} input[type=radio]`, el => el.click());
     await page.$eval(claudeSave, save => save.click());
     await saved('Haiku edited');
-    assert.deepEqual(await claudeModels(), [['opus', 'Opus', 'Deep work', false], ['sonnet', 'Sonnet', 'Everyday', true], ['haiku', 'Haiku edited', 'edited note', false]], 'the edited labels, notes and default are saved');
-    // The default model's trash is off while others exist (make another one the default first); a model that is not the default is removed.
-    assert.equal(await page.$eval(`${row('sonnet')} .harness-model-remove`, button => button.disabled), true, 'the default model cannot be removed while others exist');
+    assert.deepEqual(await claudeModels(), [['opus', 'Opus', 'Deep work', false], ['sonnet', 'Sonnet', 'Everyday', false], ['haiku', 'Haiku edited', 'edited note', false]], 'the edited labels and notes are saved, and no model is a default');
+    // Every model is removable: a pool holds only explicit models, and no default pin protects a row (migration 180).
     await page.$eval(`${row('haiku')} .harness-model-remove`, button => button.click());
-    assert.deepEqual(await page.$$eval(`#harnesses-list .machine-harness[data-harness-id="${seed.claude.id}"] .harness-detail-row`, rows => rows.map(item => item.dataset.slug)), ['sonnet', 'opus'], 'removing a model drops its row');
-    assert.equal(await page.$eval(`${row('sonnet')} input[type=radio]`, el => el.checked), true, 'the default stays the default');
+    assert.deepEqual(await page.$$eval(`#harnesses-list .machine-harness[data-harness-id="${seed.claude.id}"] .harness-detail-row`, rows => rows.map(item => item.dataset.slug)), ['opus', 'sonnet'], 'removing a model drops its row (the rows follow the shared model order)');
     // An unsaved removal is not stored: after a reload the model is back. Then put the labels back as they were.
     await page.reload(); await page.waitForSelector('#app-view:not([hidden]):not([aria-busy])', { timeout: 90000 });
     await openHarnesses();
-    assert.deepEqual(await claudeModels(), [['opus', 'Opus', 'Deep work', false], ['sonnet', 'Sonnet', 'Everyday', true], ['haiku', 'Haiku edited', 'edited note', false]], 'an unsaved removal is not stored');
+    assert.deepEqual(await claudeModels(), [['opus', 'Opus', 'Deep work', false], ['sonnet', 'Sonnet', 'Everyday', false], ['haiku', 'Haiku edited', 'edited note', false]], 'an unsaved removal is not stored');
     await editField('haiku', 'label', 'Haiku'); await editField('haiku', 'note', 'Fast and cheap');
     await page.$eval(claudeSave, save => save.click());
     await saved('Haiku');
@@ -214,8 +211,8 @@ for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED
       return { dialog: dialog.scrollWidth <= dialog.clientWidth + 1, split: split.scrollWidth <= split.clientWidth + 1, tabs: getComputedStyle(master).display, select: getComputedStyle(picker).display, tall: Math.round(picker.getBoundingClientRect().height) >= 44, selectTop: picker.getBoundingClientRect().bottom <= document.querySelector('.harness-detail').getBoundingClientRect().top + 1 };
     });
     assert.deepEqual(await fits(), { dialog: true, split: true, tabs: 'none', select: 'block', tall: true, selectTop: true }, 'the harness select sits above the detail and fits at 390 px');
-    // A model row is one line at 390 px too: the default radio, the id and the remove button share it.
-    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#harnesses-list .machine-harness:not([hidden]) .harness-detail-top')].map(top => { const radio = top.querySelector('input[type=radio]').getBoundingClientRect(), slug = top.querySelector('.harness-model-slug').getBoundingClientRect(), trash = top.querySelector('.harness-model-remove').getBoundingClientRect(); return [Math.abs(radio.top + radio.height / 2 - (trash.top + trash.height / 2)) < 4, Math.abs(slug.top + slug.height / 2 - (trash.top + trash.height / 2)) < 4]; }).every(row => row.every(Boolean))), true, 'the model rows are one line on a phone');
+    // A model row is one line at 390 px too: the id and the remove button share it.
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#harnesses-list .machine-harness:not([hidden]) .harness-detail-top')].map(top => { const slug = top.querySelector('.harness-model-slug').getBoundingClientRect(), trash = top.querySelector('.harness-model-remove').getBoundingClientRect(); return Math.abs(slug.top + slug.height / 2 - (trash.top + trash.height / 2)) < 4; }).every(Boolean)), true, 'the model rows are one line on a phone');
     await shot('phone', PHONE);
     await page.setViewport(DESKTOP);
 
