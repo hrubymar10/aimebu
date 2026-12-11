@@ -965,6 +965,11 @@ func TestLeadToolCannotEscalateOrActAfterStop(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
+	// The spawns use explicit reviewer/leader choices: the model gate must not preempt the behavior under test, and the reviewer
+	// role needs the project's switch on (the new project default is off).
+	seedFakePool(t, f, "reviewer")
+	seedFakePool(t, f, "leader")
+	f.enableReviewers("reviewer")
 	lead, key := f.createToolAgent(t, "role_leader_default")
 	other, _ := f.createToolAgentNamed(t, "role_leader_default", "otherlead")
 	journal, err := supervisor.OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
@@ -1245,6 +1250,11 @@ func TestLeadToolSpawnStopAndUsageHeadroom(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.seed()
+	// The spawns use explicit reviewer/leader choices: the model gate must not preempt the behavior under test, and the reviewer
+	// role needs the project's switch on (the new project default is off).
+	seedFakePool(t, f, "reviewer")
+	seedFakePool(t, f, "leader")
+	f.enableReviewers("reviewer")
 	lead, key := f.createToolAgent(t, "role_leader_default")
 	journal, err := supervisor.OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
