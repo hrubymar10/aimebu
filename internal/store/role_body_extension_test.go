@@ -7,12 +7,45 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/goccy/go-json"
 )
 
 func extensionFixture(t *testing.T) (*Store, Project) {
 	t.Helper()
 	s, project, _, _, _ := promptFixture(t)
 	return s, project
+}
+
+func TestProjectLeaderExtensionKeepsDeliveryLeadFlag(t *testing.T) {
+	t.Parallel()
+	s, project, room, _, lead := promptFixture(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE agent SET role_id='role_leader_default' WHERE id=?`, lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetRoleBodyExtension(ctx, "usr_owner", project.ID, "role_leader_default", "project leader rules", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "usr_owner", Body: "@lead plan"}); err != nil {
+		t.Fatal(err)
+	}
+	delivery, ready, err := s.PrepareDispatch(ctx, lead.ID, "")
+	if err != nil || !ready {
+		t.Fatalf("dispatch: ready=%t err=%v", ready, err)
+	}
+	if !delivery.AgentIsLead {
+		t.Fatal("project extension removed the leader capability from delivery")
+	}
+	var contextData struct {
+		RoleBody string `json:"role_body"`
+	}
+	if err := json.Unmarshal(delivery.Context, &contextData); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(contextData.RoleBody, "project leader rules") {
+		t.Fatalf("project extension missing from delivery: %q", contextData.RoleBody)
+	}
 }
 
 func TestSetRoleBodyExtensionPermissions(t *testing.T) {
