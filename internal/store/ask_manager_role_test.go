@@ -28,9 +28,11 @@ func askManagerRoleTestCases() []struct {
 } {
 	priorLeader := strings.Replace(reachLeadRoleBody, roleCommunication, priorRoleCommunication, 1)
 	priorWorker := strings.Replace(currentWorkerRoleBody, roleCommunication, priorRoleCommunication, 1)
+	// The replay runs the whole list, so the council-defaults migration after the ask one rewrites the restored shipped default again;
+	// the unedited cases expect that council body, the owner edits stay as they are.
 	return []struct{ name, id, planted, want string }{
-		{"unedited leader", "role_leader_default", priorLeader, reachLeadRoleBody},
-		{"unedited worker", "role_worker_default", priorWorker, currentWorkerRoleBody},
+		{"unedited leader", "role_leader_default", priorLeader, councilLeadRoleBody},
+		{"unedited worker", "role_worker_default", priorWorker, councilWorkerRoleBody},
 		{"edited leader keeps its text", "role_leader_default", priorLeader + " (owner edit)", priorLeader + " (owner edit)"},
 		{"an edit that contains the old paragraph still stays", "role_leader_default", "owner intro\n\n" + priorLeader, "owner intro\n\n" + priorLeader},
 	}
@@ -93,7 +95,7 @@ func TestAskManagerRoleMigrationReplaysHarmlessly(t *testing.T) {
 	if err := db.QueryRow(`SELECT body FROM role WHERE id='role_leader_default'`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
-	if got != reachLeadRoleBody {
+	if got != councilLeadRoleBody {
 		t.Fatalf("replay changed the body: %q", got)
 	}
 }
