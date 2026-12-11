@@ -304,6 +304,39 @@ func TestClaudeUsageClassifiesChallengeAndLoginLoss(t *testing.T) {
 	})
 }
 
+func TestNormalizeClaudeUsageSpendOnlyWithoutMonthlyCap(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		payload string
+		balance float64
+	}{
+		{name: "amount", payload: `"used_credits": 1234`, balance: 12.34},
+		{name: "zero amount", payload: `"used_credits": 0`, balance: 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var raw claudeUsageRaw
+			if err := json.Unmarshal([]byte(`{
+  "extra_usage": {"is_enabled": true, `+tt.payload+`, "monthly_limit": null, "currency": "USD"}
+}`), &raw); err != nil {
+				t.Fatal(err)
+			}
+			snap, detail, err := normalizeClaudeUsage(raw, claudeCredentials{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if detail != nil && len(detail.Fields) != 0 {
+				t.Fatalf("detail = %+v", detail)
+			}
+			if len(snap.Windows) != 0 {
+				t.Fatalf("windows = %+v, want no monthly_spend window without a cap", snap.Windows)
+			}
+			if snap.Credits == nil || snap.Credits.Label != "This month" || snap.Credits.Balance != tt.balance || snap.Credits.SpendLimit != 0 {
+				t.Fatalf("credits = %+v, want a This month row with balance %g and no limit", snap.Credits, tt.balance)
+			}
+		})
+	}
+}
+
 func TestNormalizeClaudeUsageKeepsPercentScale(t *testing.T) {
 	value := 47.5
 	snap, detail, err := normalizeClaudeUsage(claudeUsageRaw{

@@ -536,15 +536,21 @@ func normalizeClaudeUsage(raw claudeUsageRaw, creds claudeCredentials) (Snapshot
 		Windows: ordered,
 	}
 	if raw.ExtraUsage != nil && raw.ExtraUsage.IsEnabled != nil && *raw.ExtraUsage.IsEnabled {
-		credits := &Credits{Label: "Extra usage monthly cap"}
-		if raw.ExtraUsage.UsedCredits != nil {
-			credits.Balance = claudeExtraUsageAmount(*raw.ExtraUsage.UsedCredits)
-		}
 		if raw.ExtraUsage.MonthlyLimit != nil {
+			credits := &Credits{Label: "Extra usage monthly cap"}
+			if raw.ExtraUsage.UsedCredits != nil {
+				credits.Balance = claudeExtraUsageAmount(*raw.ExtraUsage.UsedCredits)
+			}
 			credits.SpendLimit = claudeExtraUsageAmount(*raw.ExtraUsage.MonthlyLimit)
-		}
-		if raw.ExtraUsage.UsedCredits != nil || raw.ExtraUsage.MonthlyLimit != nil {
 			snap.Credits = credits
+		} else if raw.ExtraUsage.UsedCredits != nil {
+			// Spend-only reporting without a cap: no denominator exists, so the
+			// spend is a plain "This month" amount and never a cap row or a
+			// monthly_spend percentage.
+			snap.Credits = &Credits{
+				Label:   "This month",
+				Balance: claudeExtraUsageAmount(*raw.ExtraUsage.UsedCredits),
+			}
 		}
 	}
 	// A spend-only account (for example an Enterprise seat) reports no quota windows,

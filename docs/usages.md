@@ -164,9 +164,12 @@ pace and a reset at midnight UTC on the 1st. The limit guard and the account
 switcher read only the session and weekly windows and keep ignoring
 `monthly_spend`; remaining-quota alerts treat it like any other window. The
 cap keeps its credit row (used / limit) beside the window. Pace is computed for the
-session and weekly windows. When
-extra usage is enabled the monthly cap shows as credits (`Extra usage monthly
-cap`, used / limit). The plan is the subscription type, or the rate-limit tier.
+session and weekly windows. When extra usage is enabled the monthly cap shows
+as credits (`Extra usage monthly cap`, used / limit). When extra usage is
+enabled with no monthly cap, the spend shows as a `This month` credit row
+(amount, zero included, no limit) and no `monthly_spend` window, since there
+is no denominator for a percentage. The plan is the subscription type, or the
+rate-limit tier.
 The account e-mail is shown only in the plan label's tooltip, alongside the
 full plan name, never as visible text. An account with no plan has no e-mail
 tooltip. The server's masked e-mail is used as received.
