@@ -1487,6 +1487,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 #config-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 
 /* The empty-pool popup: a fixed overlay card listing the roles whose pool is empty, per project (pages/pool-gaps/). */
+@layer components.app {
 .pool-gaps-overlay { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: var(--space-5); background: color-mix(in srgb, var(--bg-primary) 65%, transparent); }
 .pool-gaps-card { width: min(640px, 100%); max-height: 85dvh; overflow-y: auto; padding: var(--space-5); display: grid; gap: var(--space-4); }
 .pool-gaps-project { display: grid; gap: var(--space-3); border-top: 1px solid var(--border); padding-top: var(--space-4); }
