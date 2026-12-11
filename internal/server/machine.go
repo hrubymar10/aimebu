@@ -173,11 +173,14 @@ func (c *machineConn) send(frame protocol.Frame) error {
 	}
 	select {
 	case c.sendQueue <- frame:
+		if depth := len(c.sendQueue); depth >= cap(c.sendQueue)*3/4 && c.queueNearFullLogged.CompareAndSwap(false, true) {
+			log.Printf("machine %s: writer queue near full: depth=%d capacity=%d frame=%s", c.id, depth, cap(c.sendQueue), frame.Type)
+		}
 		return nil
 	case <-c.done:
 		return ErrMachineUnavailable
 	default:
-		c.stop()
+		c.stopWithCause(fmt.Sprintf("writer queue full: depth=%d capacity=%d frame=%s", len(c.sendQueue), cap(c.sendQueue), frame.Type))
 		return ErrSlowMachine
 	}
 }
@@ -957,9 +960,6 @@ func (s *Server) machineWriter(ctx context.Context, c *machineConn) {
 			c.stop()
 			return
 		case frame := <-c.sendQueue:
-			if depth := len(c.sendQueue); depth >= cap(c.sendQueue)*3/4 && c.queueNearFullLogged.CompareAndSwap(false, true) {
-				log.Printf("machine %s: near-full writer queue: depth=%d capacity=%d", c.id, depth, cap(c.sendQueue))
-			}
 			if err := s.writeFrame(ctx, c.conn, frame); err != nil {
 				c.stop()
 				return
