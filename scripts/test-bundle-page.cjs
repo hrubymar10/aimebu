@@ -59,7 +59,10 @@ async function main() {
     const scripts = requests.filter(pathname => pathname.endsWith('.js') || pathname.endsWith('.mjs'));
     assert.deepEqual(modules, [], `the page fetched modules of the app: ${modules.slice(0, 5)}`);
     assert.deepEqual(requests.filter(pathname => pathname === '/bundle/app.js'), ['/bundle/app.js'], 'the bundle is fetched once');
-    assert.ok(requests.length <= 100, `a page load is ${requests.length} requests (it was about 290 with the modules): ${requests.join(' ')}`);
+    // The empty-pool popup's login-time check (web/js/app.js, setSession: void poolGaps.check(), commit 8bfca4e1) adds
+    // GET /api/pool-gaps to every signed-in load; with it the count sits at the old ceiling and races the page's own
+    // duplicate fetches (the gate's failing run on 7841e656 counted 101, a scratch run of the same tree 100).
+    assert.ok(requests.length <= 102, `a page load is ${requests.length} requests (it was about 290 with the modules): ${requests.join(' ')}`);
     // 26 shared chunks and the entry are hinted (and the settings-nav-page asserts the hint count); the lazy chunks fetched on a settled home
     // room are the four the idle prefetch asks for (Settings, Memory, the handbook, the team setup) plus the six a mount draws at once
     // (the usages panel, the health disk, the agent log, the project page's commit guard, command env and live agents) and their shared
