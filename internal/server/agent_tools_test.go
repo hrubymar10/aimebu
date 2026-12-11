@@ -971,6 +971,7 @@ func TestLeadToolCannotEscalateOrActAfterStop(t *testing.T) {
 	seedFakePool(t, f, "leader")
 	f.enableReviewers("reviewer")
 	lead, key := f.createToolAgent(t, "role_leader_default")
+
 	other, _ := f.createToolAgentNamed(t, "role_leader_default", "otherlead")
 	journal, err := supervisor.OpenJournal(t.Context(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
@@ -1275,7 +1276,9 @@ func TestLeadToolSpawnStopAndUsageHeadroom(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- client.RunOnce(ctx) }()
-	waitFor(t, func() bool { _, err := f.srv.machineForID(f.machineID); return err == nil })
+	// The machine's hello needs the ready handshake before the spawn's model is listed on it; machineWaitGuard bounds it like the other
+	// supervisor connections.
+	waitForGuard(t, machineWaitGuard, func() bool { _, err := f.srv.machineForID(f.machineID); return err == nil })
 	spawnBody := map[string]string{"room_id": f.room.ID, "role_key": "reviewer", "tool": "fake", "variant": "test", "model": "test"}
 	resp := f.toolPost(t, "/api/agent/agents", key, "lead-spawn-1", spawnBody)
 	var spawned store.AgentCard
@@ -1349,11 +1352,14 @@ func TestLeadToolSpawnStopAndUsageHeadroom(t *testing.T) {
 		if message.AuthorKind != "system" {
 			continue
 		}
-		// The read path translates the stored @agt_<id> tokens to display names; the roles stay plain text.
-		if message.Body == "@"+lead.Slug+" spawned @"+spawned.Slug+" (reviewer)" {
+		// The read path translates the stored @agt_<id> tokens to display names; the roles stay plain text. A spawn from the pool carries
+		// the pool notice ("spawned per role default: …") beside the spawn line, and a spawn the lead named itself only the spawn line.
+		body := message.Body
+		if strings.HasPrefix(body, "@"+lead.Slug+" spawned @"+spawned.Slug+" (reviewer)") {
 			spawnNotices++
+			continue
 		}
-		if message.Body == "@"+lead.Slug+" (leader) stopped @"+spawned.Slug+" (reviewer)" {
+		if body == "@"+lead.Slug+" (leader) stopped @"+spawned.Slug+" (reviewer)" {
 			stopNotices++
 		}
 	}
