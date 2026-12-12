@@ -65,6 +65,9 @@ type DoctorMachine struct {
 	RestartPending          bool   `json:"restart_pending,omitempty"`
 	ResourceRetriesLastHour int    `json:"resource_retries_last_hour"`
 	UpgradeRequired         bool   `json:"upgrade_required,omitempty"`
+	// MultipleActive names instances the server still records active that have not connected for the supervisor liveness bound while another
+	// instance of the machine is active too. A local manager resolves its own host; this names a leftover a person may need to write off.
+	MultipleActive []string `json:"multiple_active,omitempty"`
 	// Supports has one entry per capability flag of the hello, in a fixed order; it is empty for a machine that is not connected.
 	Supports  []DoctorSupport  `json:"supports,omitempty"`
 	Launchers []DoctorLauncher `json:"launchers"`

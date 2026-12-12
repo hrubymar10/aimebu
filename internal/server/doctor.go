@@ -148,6 +148,15 @@ func (s *Server) doctorLive(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	leftovers, err := s.supervisorLeftovers(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	multipleActive := map[string][]string{}
+	for _, item := range leftovers {
+		multipleActive[item.MachineID] = append(multipleActive[item.MachineID], item.JournalID)
+	}
 	answer := protocol.DoctorLive{Machines: []protocol.DoctorMachine{}, Database: &database}
 	for _, machine := range machines {
 		if machine.RevokedAt.Valid {
@@ -155,7 +164,8 @@ func (s *Server) doctorLive(w http.ResponseWriter, r *http.Request) {
 		}
 		item := protocol.DoctorMachine{ID: machine.ID, Name: machine.Name, Approved: machine.Approved,
 			SupervisorVersion: machine.SupervisorVersion.String, ServerVersion: s.Version,
-			OlderBuild: buildversion.Older(machine.SupervisorVersion.String, s.Version), Launchers: []protocol.DoctorLauncher{}}
+			OlderBuild: buildversion.Older(machine.SupervisorVersion.String, s.Version), Launchers: []protocol.DoctorLauncher{},
+			MultipleActive: multipleActive[machine.ID]}
 		item.ResourceRetriesLastHour, err = s.Store.ResourceRetriesLastHour(r.Context(), machine.ID, time.Now())
 		if err != nil {
 			fail(w, err)

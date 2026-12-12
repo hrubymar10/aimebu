@@ -276,6 +276,11 @@ environment or launcher arguments.
   machine that is not connected right now is ok here; the offline `machines`
   check judges how long it has been gone.
 - **connected machines** — warns when no approved machine is connected.
+- **machine \<name\> multiple active instances** — warns when the server still
+  records more than one active supervisor instance for the machine and one of
+  them has not connected for about ten minutes. The warning names the leftover
+  journal ids: such an instance keeps the journal and the turns it owns, and a
+  remote one can be marked gone under Settings → Machines.
 - **machine \<name\> resource retries** — counts the resource-exhaustion
   retries scheduled on that machine during the previous hour.
 - **launcher \<label\> on \<machine\>** — for each *enabled* launcher of a

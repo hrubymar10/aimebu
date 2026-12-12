@@ -122,6 +122,11 @@ func liveMachineChecks(live protocol.DoctorLive) []doctorCheck {
 			label = machine.ID
 		}
 		name := "machine " + label
+		if len(machine.MultipleActive) > 0 {
+			checks = append(checks, doctorCheck{Name: name + " multiple active instances", Status: statusWarn,
+				Description: "the server still records these instances active, and they have not connected for about ten minutes: " + strings.Join(machine.MultipleActive, ", "),
+				Hint:        "A leftover instance holds a journal and the turns it owns. Restart or stop the supervisor on that machine; a remote instance can be marked gone under Settings → Machines."})
+		}
 		checks = append(checks, doctorCheck{Name: name + " resource retries", Status: statusOK,
 			Description: fmt.Sprintf("%d resource retries in the last hour", machine.ResourceRetriesLastHour)})
 		if machine.OlderBuild {

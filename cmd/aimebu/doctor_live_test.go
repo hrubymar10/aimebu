@@ -122,6 +122,18 @@ func TestLiveMachineChecks(t *testing.T) {
 	if got := byName["launcher codex/docker on current"]; !strings.Contains(got.Hint, "Start the container") || !strings.Contains(got.Hint, "update harness-docker") {
 		t.Errorf("missing Codex home hint: %+v", got)
 	}
+	// Two active instances where one has not connected for the liveness bound warn with the leftover's journal id.
+	multiple := liveMachineChecks(protocol.DoctorLive{Machines: []protocol.DoctorMachine{{ID: "m", Name: "host", Approved: true,
+		Connected: true, MultipleActive: []string{"journal-old"}}}})
+	warned := false
+	for _, check := range multiple {
+		if check.Name == "machine host multiple active instances" {
+			warned = check.Status == statusWarn && strings.Contains(check.Description, "journal-old")
+		}
+	}
+	if !warned {
+		t.Errorf("a leftover active instance must warn: %+v", multiple)
+	}
 	// With nothing connected no agent can run.
 	none := liveMachineChecks(protocol.DoctorLive{Machines: []protocol.DoctorMachine{{ID: "m", Name: "x", Approved: true}}})
 	found := false

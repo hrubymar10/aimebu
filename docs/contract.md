@@ -971,7 +971,10 @@ Machines and workspace
   host and remote instances, including each instance's `server_version` and
   `older_build`. The badge is informational: it does not change dispatch,
   drain, or an instance's open turns. Only a remote instance can be marked
-  gone by hand.
+  gone by hand. When two instances of a machine are recorded active and one has
+  had no server connection for about ten minutes, the server emits one
+  `supervisor_multiple_active` event per machine and instance until only one is
+  active again.
 - **machine_harness_setting**(machine_id, tool, variant, enabled,
   override_path) and **machine_harness_activity**(machine_id, tool, variant,
   actor, old/new enabled and path, created_at) — owner settings and their

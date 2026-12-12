@@ -174,6 +174,51 @@ func (s *Store) RecordSupervisorJournalStuck(ctx context.Context, machineID, jou
 	})
 }
 
+// SupervisorActiveConflicts lists every instance the server still records active on a machine that has more than one active instance. A
+// machine that dropped an instance without retiring it (a server restart before it reconnected, or a hello that never arrived) leaves two
+// active rows; the local manager bounds the local one, and the periodic sweep makes any leftover visible.
+func (s *Store) SupervisorActiveConflicts(ctx context.Context) ([]SupervisorInstance, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT i.machine_id,i.journal_id,i.build,i.environment,i.state,i.first_seen_at,i.last_seen_at,COALESCE(i.gone_at,'')
+		FROM supervisor_instance i
+		WHERE i.state='active' AND EXISTS(
+			SELECT 1 FROM supervisor_instance other
+			WHERE other.machine_id=i.machine_id AND other.journal_id<>i.journal_id AND other.state='active')
+		ORDER BY i.machine_id,i.journal_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SupervisorInstance{}
+	for rows.Next() {
+		var item SupervisorInstance
+		if err := rows.Scan(&item.MachineID, &item.JournalID, &item.Build, &item.Environment, &item.State, &item.FirstSeenAt, &item.LastSeenAt, &item.GoneAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// RecordSupervisorMultipleActive records the one system event a person sees for an instance the server still records active on a machine
+// that also has another active instance, once per episode: an event newer than the instance's last sighting means this episode was already
+// reported (a hello or a disconnect moves last_seen_at, so a later episode reports again).
+func (s *Store) RecordSupervisorMultipleActive(ctx context.Context, machineID, journalID, lastSeenAt string) error {
+	return s.Tx(ctx, func(tx *Tx) error {
+		var reported bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE kind='supervisor_multiple_active'
+			AND json_extract(payload_json,'$.machine_id')=? AND json_extract(payload_json,'$.journal_id')=? AND created_at>=?)`,
+			machineID, journalID, lastSeenAt).Scan(&reported); err != nil {
+			return err
+		}
+		if reported {
+			return nil
+		}
+		_, err := tx.AppendEvent(Event{Kind: "supervisor_multiple_active",
+			PayloadJSON: payloadJSON(map[string]string{"machine_id": machineID, "journal_id": journalID})})
+		return err
+	})
+}
+
 // MarkSupervisorInstanceGone records that an instance is finished for good (its journal is gone or replaced) and loses what it still holds:
 // every open turn it owns becomes lost, with the recovery path and the supervisor_journal_changed event a journal change always had, and every
 // open command job ends (failed when it never started, lost otherwise). Other instances of the machine are untouched. It returns the number

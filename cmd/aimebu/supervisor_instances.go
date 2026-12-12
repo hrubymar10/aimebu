@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/server"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/supervisor"
 )
@@ -38,7 +39,7 @@ const (
 // reconnects every five seconds), whether or not the server records it as retiring; a retiring instance the server sees nothing it runs for
 // retireEmptyLimit and that still has not exited is cut too. Variables so tests shrink them.
 var (
-	retireDisconnectLimit = 10 * time.Minute
+	retireDisconnectLimit = server.SupervisorDisconnectLimit
 	retireEmptyLimit      = time.Minute
 	// drainBackoff is how long the manager waits before it starts another drain for a debt a previous drain did not change: a drain that
 	// leaves the journal exactly as it found it is not making progress, and an endless round of them spins at the drain's own pace.

@@ -222,8 +222,11 @@ to the one that matches its build and environment (see above). The local manager
   manager writes the instance off, and what it still owned is lost with the usual
   recovery, so the connected instance can carry the agent again. A holder that
   cannot be inspected (EPERM or any read error) is left alone, because nothing is
-  proved. The owner's Restart now still interrupts: it asks every instance to
-  stop.
+  proved. When two instances of a machine are recorded active and one has had no
+  server connection for about ten minutes, the server emits one
+  `supervisor_multiple_active` event per machine and instance until only one is
+  active again; `aimebu doctor --live` warns about the same condition. The
+  owner's Restart now still interrupts: it asks every instance to stop.
 - **Remote hosts.** `aimebu supervisor` started while another instance holds the
   default journal's lock picks a fresh `journals/<name>.sqlite` by itself. To
   upgrade a remote host, install the new build and start `aimebu supervisor`
