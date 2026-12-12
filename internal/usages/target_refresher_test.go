@@ -373,6 +373,45 @@ func TestTokenRefresherKeychainSkipMatchesTheAccount(t *testing.T) {
 	}
 }
 
+// The Keychain platform seam stays pinned off for every test of this package:
+// production answers runtime.GOOS there (target_commit.go:276), so on a darwin
+// host an unpinned binary takes the Keychain branch everywhere and skips the
+// active Claude profile — the isolated test home has no live credentials
+// file — as a Keychain-sourced login of unknown account
+// (target_refresher.go:613). TestMain pins the seam off; the Keychain tests
+// re-enable it and restore it. This test keeps both halves honest on any host:
+// the pin holds, and with the seam forced on the refresher reproduces that
+// darwin skip on Linux.
+func TestTokenRefresherKeychainPlatformSeamStaysPinnedOffInTests(t *testing.T) {
+	if keychainPlatform() {
+		t.Fatal("keychainPlatform is true by default in this test binary; TestMain must pin it off so a darwin host does not take the Keychain branch in every refresher test")
+	}
+	now := time.Unix(1_800_000_000, 0)
+	runner := &scriptedRunner{fn: rotateClaudeRunner("new-access", "new-refresh", now.Add(8*time.Hour))}
+	h := newRefreshHarness(t, runner)
+	active := h.addProfile("claude", "main", true, claudeFull("old-a", "refresh-a", now.Add(time.Minute)))
+	live, err := testLivePath("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(live); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("the live Claude credentials file exists in the isolated home (%v); the Keychain-sourced state this test reproduces needs it missing", statErr)
+	}
+	previous := keychainPlatform
+	keychainPlatform = func() bool { return true }
+	t.Cleanup(func() { keychainPlatform = previous })
+
+	if err := h.r.RefreshDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(h.stored(active), "new-refresh") {
+		t.Fatal("the active profile's stored token was spent although the seam forced the Keychain state on")
+	}
+	if got := runner.callCount(); got != 0 {
+		t.Fatalf("executor calls = %d, want 0: with the Keychain platform on and the live file missing, the active profile is skipped, which is the darwin default every other test must be spared", got)
+	}
+}
+
 func TestTokenRefresherRefreshesEveryDueProfileIncludingTheActiveOne(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	runner := &scriptedRunner{fn: rotateClaudeRunner("new-access", "new-refresh", now.Add(8*time.Hour))}
@@ -481,11 +520,20 @@ func TestTokenRefresherShutdownStopsTheImageBuildAndDrainReturns(t *testing.T) {
 		},
 	}}
 	h.addProfile("claude", "main", true, claudeFull("a", "r1", now.Add(10*time.Minute)))
-	ctx, shutdown := context.WithCancel(context.Background())
+	// Every wait below is bounded, so a regression fails with its own message
+	// instead of hanging until the go test timeout kills the binary: with the
+	// profile skipped before its executor ran, the build never started and the
+	// unbounded <-building once waited out the whole package timeout.
+	passCtx, cancelPass := context.WithTimeout(context.Background(), time.Minute)
+	defer cancelPass()
 	done := make(chan error, 1)
-	go func() { done <- h.r.RefreshDue(ctx) }()
-	<-building
-	shutdown()
+	go func() { done <- h.r.RefreshDue(passCtx) }()
+	select {
+	case <-building:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the image build never started; the profile was skipped before its executor ran")
+	}
+	cancelPass()
 	drained := make(chan struct{})
 	go func() { h.r.Drain(); close(drained) }()
 	select {
@@ -496,6 +544,7 @@ func TestTokenRefresherShutdownStopsTheImageBuildAndDrainReturns(t *testing.T) {
 	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("pass error = %v, want none or a cancellation", err)
 	}
+
 	if got := h.stateAlertKinds(); len(got) != 0 {
 		t.Fatalf("alerts = %v, a stopped build is not an account failure", got)
 	}
