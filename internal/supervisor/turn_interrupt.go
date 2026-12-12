@@ -96,6 +96,10 @@ func (c *Client) handleTurnInterrupt(frame protocol.Frame) string {
 // signalTurnInterrupt tells the process of an interrupted turn to end, once. A process in a container whose launcher confirms the end is
 // told to terminate (the launcher ends the session in the container and says so); anything else is cancelled like a stopped turn, and
 // killed if it has not gone after 30 seconds.
+// turnInterruptKillAfter is how long a cancelled turn's process is given to end before it is killed (the second Cancel the
+// killer falls back to for a turn without a Kill).
+const turnInterruptKillAfter = 30 * time.Second
+
 func (c *Client) signalTurnInterrupt(agentID, turnID string, turn adapter.Turn) {
 	c.mu.Lock()
 	interrupt := c.turnInterrupts[agentID]
@@ -105,32 +109,62 @@ func (c *Client) signalTurnInterrupt(agentID, turnID string, turn adapter.Turn) 
 	}
 	interrupt.signalled = true
 	info := c.activeTurns[agentID]
-	terminator, canTerminate := turn.(interface{ Terminate(time.Duration) bool })
-	if canTerminate && info.containerized && info.confirmsEnd {
-		interrupt.terminated = make(chan bool, 1)
+	terminated := turnInterruptChannel(turn, info)
+	if terminated != nil {
+		interrupt.terminated = terminated
 	}
-	terminated := interrupt.terminated
 	c.mu.Unlock()
 	if terminated != nil {
 		go func() {
 			defer telemetry.Recover(context.Background())
-			terminated <- terminator.Terminate(turnInterruptTerminateGrace)
+			terminated <- terminatorOf(turn).Terminate(turnInterruptTerminateGrace)
 		}()
 		return
 	}
 	_ = turn.Cancel()
-	time.AfterFunc(30*time.Second, func() {
-		c.mu.Lock()
-		stillRunning := c.active[agentID] == turnID
-		c.mu.Unlock()
-		if stillRunning {
-			if killer, ok := turn.(interface{ Kill() error }); ok {
-				_ = killer.Kill()
-			} else {
-				_ = turn.Cancel()
-			}
-		}
+	time.AfterFunc(turnInterruptKillAfter, func() {
+		c.killTurnIfRunning(agentID, turnID, turn)
 	})
+}
+
+// turnInterruptChannel says whether the turn's process end is confirmed by its launcher: for a container launcher that confirms
+// the end it returns the channel the terminate's answer goes to, else nil. It is the shared test between a turn interrupt and
+// the hello_ack's unknown_turns settle (settleUnknownTurns), which uses canTerminate instead so no unread channel is made. The
+// caller holds c.mu.
+func turnInterruptChannel(turn adapter.Turn, info activeTurn) chan bool {
+	if canTerminate(turn, info) {
+		return make(chan bool, 1)
+	}
+	return nil
+}
+
+// canTerminate is the shared half of turnInterruptChannel without the channel: the turn is a container launcher whose end its
+// launcher confirms, so asking it to Terminate is the way its process ends. The caller holds c.mu.
+func canTerminate(turn adapter.Turn, info activeTurn) bool {
+	_, canTerminate := turn.(interface{ Terminate(time.Duration) bool })
+	return canTerminate && info.containerized && info.confirmsEnd
+}
+
+// terminatorOf reads the turn's Terminate; call it only when turnInterruptChannel returned a channel.
+func terminatorOf(turn adapter.Turn) interface{ Terminate(time.Duration) bool } {
+	terminator, _ := turn.(interface{ Terminate(time.Duration) bool })
+	return terminator
+}
+
+// killTurnIfRunning kills (or cancels again) a turn whose process was still running turnInterruptKillAfter the cancel: the
+// fallback signalTurnInterrupt schedules and the unknown-turn settle reuses. The turn is killed only while the agent's admission
+// still names it.
+func (c *Client) killTurnIfRunning(agentID, turnID string, turn adapter.Turn) {
+	c.mu.Lock()
+	stillRunning := c.active[agentID] == turnID
+	c.mu.Unlock()
+	if stillRunning {
+		if killer, ok := turn.(interface{ Kill() error }); ok {
+			_ = killer.Kill()
+		} else {
+			_ = turn.Cancel()
+		}
+	}
 }
 
 // pendingTurnInterrupt is the interrupt asked for the turn, unless a stop of the agent cleared it since (a stop wins).

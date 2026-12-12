@@ -290,13 +290,19 @@ type Frame struct {
 	Desired             []DesiredAgent       `json:"desired,omitempty"`
 	Redeliver           []Delivery           `json:"redeliver,omitempty"`
 	ResendReceipts      []ReceiptBody        `json:"resend_receipts,omitempty"`
-	AgentID             string               `json:"agent_id,omitempty"`
-	LauncherID          string               `json:"launcher_id,omitempty"`
-	ReqID               string               `json:"req_id,omitempty"`
-	Generation          int                  `json:"generation,omitempty"`
-	DesiredRev          int64                `json:"desired_rev,omitempty"`
-	DesiredState        string               `json:"desired_state,omitempty"`
-	AgentKey            string               `json:"agent_key,omitempty"`
+	// UnknownTurns, in hello_ack, names the hello's open turns the server's store does not know, which it dropped (recording a
+	// supervisor_journal_unknown_turn event for each) instead of refusing the whole hello. A supervisor that receives the field settles
+	// every named turn in its journal (SettleUnknownTurns): a turn whose process is still alive is ended first, the way a stop's cancel
+	// ends one, its end is recorded like any other, and the row is then settled so it leaves the hello inventory, the pending exits and
+	// the pending answers. No capability flag: a supervisor that predates the field ignores the unknown ack field.
+	UnknownTurns []UnknownTurn `json:"unknown_turns,omitempty"`
+	AgentID      string        `json:"agent_id,omitempty"`
+	LauncherID   string        `json:"launcher_id,omitempty"`
+	ReqID        string        `json:"req_id,omitempty"`
+	Generation   int           `json:"generation,omitempty"`
+	DesiredRev   int64         `json:"desired_rev,omitempty"`
+	DesiredState string        `json:"desired_state,omitempty"`
+	AgentKey     string        `json:"agent_key,omitempty"`
 	// DockerOnly, on a spawn and a delivery, says the instance runs agents only in docker: a supervisor refuses an agent whose launcher is not
 	// containerized. An older supervisor ignores the field, which is why the server refuses it too.
 	DockerOnly bool `json:"docker_only,omitempty"`
@@ -620,6 +626,13 @@ type HelloAgent struct {
 	AgentID    string     `json:"agent_id"`
 	Generation int        `json:"generation"`
 	OpenTurns  []OpenTurn `json:"open_turns"`
+}
+
+// UnknownTurn is one hello_ack unknown_turns item: an open turn the supervisor's journal still holds that the server's store does not know.
+type UnknownTurn struct {
+	AgentID    string `json:"agent_id"`
+	Generation int    `json:"generation"`
+	TurnID     string `json:"turn_id"`
 }
 
 type OpenTurn struct {

@@ -666,6 +666,77 @@ func (j *Journal) SettleRefusedExit(ctx context.Context, agentID, turnID string)
 	return generation, true, nil
 }
 
+// SettleUnknownTurn settles one journal turn the server's store does not know, which its hello_ack named in unknown_turns: a turn
+// whose answer and exit the server refuses for ever (its turn row is gone, so RecordProcessInfo's lookup errors and the answer is
+// dropped), so resending either would keep the journal open for ever — Owes stays true (instance_journals.go reads OpenTurns,
+// PendingExits and PendingAnswers) and a drain never finishes. The row's exec decides the settle: a running row takes the recorded
+// end (the caller ends the live process first; the end is the stop's cancel, exit 130) and then acks as an exited row; a row that
+// is already exited and unacknowledged is acked; an answered row whose latest receipt is not terminal takes a terminal receipt so
+// OpenTurns' answered-turn clause stops holding it. A turn with no row at all settles nothing (the caller is told so with a nil
+// error, the way SettleRefusedExit does), and a row already settled by one of the older paths is left alone.
+func (j *Journal) SettleUnknownTurn(ctx context.Context, turnID string) (settled bool, err error) {
+	tx, err := j.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var exec string
+	err = tx.QueryRowContext(ctx, `SELECT exec FROM turn_start WHERE turn_id=?`, turnID).Scan(&exec)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch exec {
+	case "running":
+		if _, err := tx.ExecContext(ctx, `UPDATE turn_start SET exec='exited',exit_code=130,cancel_intent=1,exit_acked=1,settled_at=? WHERE turn_id=? AND exec='running'`, timestamp(), turnID); err != nil {
+			return false, err
+		}
+	case "exited":
+		if _, err := tx.ExecContext(ctx, `UPDATE turn_start SET exit_acked=1,settled_at=? WHERE turn_id=? AND exec='exited'`, timestamp(), turnID); err != nil {
+			return false, err
+		}
+	default:
+		return false, nil
+	}
+	// The exit is settled; an answer row still holds the turn in the hello inventory until its receipt is terminal, so give it one
+	// (the same rows the replay's RecordReceipt writes, with the digest the answer carries).
+	rows, err := tx.QueryContext(ctx, `SELECT a.answer_rev,a.digest FROM answer a WHERE a.turn_id=? AND NOT EXISTS(SELECT 1 FROM receipt r WHERE r.turn_id=a.turn_id AND r.answer_rev=a.answer_rev AND r.terminal=1)`, turnID)
+	if err != nil {
+		return false, err
+	}
+	type pending struct {
+		answerRev int
+		digest    string
+	}
+	var pendings []pending
+	for rows.Next() {
+		var item pending
+		if err := rows.Scan(&item.answerRev, &item.digest); err != nil {
+			rows.Close()
+			return false, err
+		}
+		pendings = append(pendings, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+	for _, item := range pendings {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO receipt(turn_id,answer_rev,digest,result,details,terminal,created_at) VALUES (?,?,?,'committed',NULL,1,?)`, turnID, item.answerRev, item.digest, timestamp()); err != nil {
+			return false, err
+		}
+		// The terminal receipt clears the answer's candidate the same way RecordReceipt does (internal/supervisor/journal.go:788, 806): PendingAnswers
+		// lists every answer whose candidate is still set, so leaving it would keep the turn in the replay for ever.
+		if _, err := tx.ExecContext(ctx, `UPDATE answer SET candidate=NULL WHERE turn_id=? AND answer_rev=?`, turnID, item.answerRev); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
+}
+
 func (j *Journal) RecordAnswer(ctx context.Context, turnID string, answerRev int, digest string, candidate json.RawMessage, answerTool bool) (already bool, err error) {
 	tx, err := j.db.BeginTx(ctx, nil)
 	if err != nil {

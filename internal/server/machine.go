@@ -120,6 +120,15 @@ type turnBinding struct {
 	generation int
 }
 
+// unknownTurn is one journal turn the store does not know: it is dropped from the hello (RecordSupervisorJournalUnknownTurns
+// records it) and named in the hello_ack's unknown_turns, so the supervisor settles it in its journal and its next hello
+// carries nothing for it.
+type unknownTurn struct {
+	agentID    string
+	generation int
+	turnID     string
+}
+
 type machineOutage struct {
 	since time.Time
 	cause string
@@ -380,7 +389,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	seenHello := map[string]bool{}
 	journaled := map[string]turnBinding{}
-	unknownTurns := map[string]bool{}
+	unknownTurns := map[string]unknownTurn{}
 	for _, item := range hello.Agents {
 		generation, ok := bound[item.AgentID]
 		if !ok || (generation != item.Generation && len(item.OpenTurns) == 0) {
@@ -404,7 +413,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 				// dropped by hand. The binding cannot be checked for a turn the store does not know, but one such turn must not
 				// reject the whole hello, or every turn the journal still carries behind it never drains. The turn is dropped and
 				// recorded for the system-events feed, the way ReconcileMachineHelloWithRole settles what the store does know.
-				unknownTurns[turn.TurnID] = true
+				unknownTurns[turn.TurnID] = unknownTurn{agentID: item.AgentID, generation: item.Generation, turnID: turn.TurnID}
 				continue
 			}
 			if err != nil || turnAgent != item.AgentID || turnGeneration != item.Generation {
@@ -425,8 +434,8 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(unknownTurns) > 0 {
 		ids := make([]string, 0, len(unknownTurns))
-		for turnID := range unknownTurns {
-			ids = append(ids, turnID)
+		for _, item := range unknownTurns {
+			ids = append(ids, item.turnID)
 		}
 		if err := s.Store.RecordSupervisorJournalUnknownTurns(ctx, machineID, hello.JournalID, ids); err != nil {
 			telemetry.ReportError(ctx, "machine", fmt.Errorf("connection setup: recording the unknown journal turns: %w", err))
@@ -650,7 +659,11 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 		// must not still be held then (a dispatch pass in between would skip it, and a replacement's first turn would wait for the next).
 		s.localSupervisorPending.Store(false)
 	}
-	if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, Telemetry: s.telemetryForMachine(ctx, c), QuietHours: s.quietHoursForMachine(ctx, c), AgentKeys: grants, Desired: desired, Redeliver: []protocol.Delivery{}, ResendReceipts: resend, HarnessSettings: settings, HarnessProbeDir: probeDir, HarnessProbeDirs: probeDirs, LauncherDefinitions: definitions}); err != nil {
+	unknown := make([]protocol.UnknownTurn, 0, len(unknownTurns))
+	for _, item := range unknownTurns {
+		unknown = append(unknown, protocol.UnknownTurn{AgentID: item.agentID, Generation: item.generation, TurnID: item.turnID})
+	}
+	if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, Telemetry: s.telemetryForMachine(ctx, c), QuietHours: s.quietHoursForMachine(ctx, c), AgentKeys: grants, Desired: desired, Redeliver: []protocol.Delivery{}, ResendReceipts: resend, UnknownTurns: unknown, HarnessSettings: settings, HarnessProbeDir: probeDir, HarnessProbeDirs: probeDirs, LauncherDefinitions: definitions}); err != nil {
 		return
 	}
 	c.helloAcked.Store(true)

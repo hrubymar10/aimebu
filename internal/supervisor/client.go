@@ -584,6 +584,9 @@ func (c *Client) RunOnce(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := c.settleUnknownTurns(ctx, ack); err != nil {
+		return err
+	}
 	sessions, err := c.Journal.NativeSessionEvents(ctx)
 	if err != nil {
 		c.replayReadFailed(ctx, err)

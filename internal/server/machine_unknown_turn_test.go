@@ -53,11 +53,15 @@ func TestHelloWithOneUnknownTurnDrainsTheValidOnes(t *testing.T) {
 		Generation: 0, DesiredRev: 0, NoteIDs: []string{note.ID}, JournalID: "journal-unknown"}); err != nil {
 		t.Fatal(err)
 	}
-	dialInstance(t, f, "journal-unknown", f.srv.Version, nil, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0,
+	_, ack := dialInstance(t, f, "journal-unknown", f.srv.Version, nil, []protocol.HelloAgent{{AgentID: agent.ID, Generation: 0,
 		OpenTurns: []protocol.OpenTurn{
 			{TurnID: turn.ID, Exec: "running", ProcessAlive: true},
 			{TurnID: "trn_the_store_never_recorded", Exec: "running", ProcessAlive: true},
 		}}})
+	// The ack names only the unknown turn: a turn the store knows is never settled by the supervisor's unknown_turns settle.
+	if len(ack.UnknownTurns) != 1 || ack.UnknownTurns[0].TurnID != "trn_the_store_never_recorded" || ack.UnknownTurns[0].AgentID != agent.ID {
+		t.Fatalf("the ack did not name exactly the unknown turn: %+v", ack.UnknownTurns)
+	}
 	var unknown []string
 	for _, event := range systemEvents(t, f) {
 		if event.Kind == "supervisor_journal_unknown_turn" {
