@@ -207,6 +207,9 @@ func TestLimitContinuationNamesDeadlineAndKeepsLegacyWording(t *testing.T) {
 	}{
 		{"wall clock", protocol.MaxTurnLimitReason(90 * time.Minute), "your previous turn was stopped by the 1h30m turn cap; check state and continue; keep commands short", "Stopped by the 1h30m turn cap"},
 		{"idle", protocol.IdleTurnLimitReason(30 * time.Minute), "your previous turn was stopped after 30m without output; check state and continue; keep commands short", "Stopped after 30m without output"},
+		{"ten seconds", protocol.IdleTurnLimitReason(10 * time.Second), "your previous turn was stopped after 10s without output; check state and continue; keep commands short", "Stopped after 10s without output"},
+		{"minutes and seconds", protocol.IdleTurnLimitReason(time.Minute + 50*time.Second), "your previous turn was stopped after 1m50s without output; check state and continue; keep commands short", "Stopped after 1m50s without output"},
+		{"hours and seconds", protocol.IdleTurnLimitReason(2*time.Hour + 10*time.Second), "your previous turn was stopped after 2h0m10s without output; check state and continue; keep commands short", "Stopped after 2h0m10s without output"},
 		{"old supervisor", "stalled", turnLimitContinuationNote, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -105,7 +105,11 @@ func turnLimitMessage(reason string) string {
 	if !ok {
 		return ""
 	}
-	value := strings.TrimSuffix(duration.String(), "0s")
+	// Drop the seconds only when they are exactly zero: a plain TrimSuffix("0s") turns 10s into 1 and 1m50s into 1m5.
+	value := duration.String()
+	if strings.HasSuffix(value, "m0s") || strings.HasSuffix(value, "h0s") {
+		value = strings.TrimSuffix(value, "0s")
+	}
 	if strings.HasSuffix(value, "h0m") {
 		value = strings.TrimSuffix(value, "0m")
 	}
