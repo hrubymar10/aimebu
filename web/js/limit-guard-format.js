@@ -1,7 +1,7 @@
 // Plain words for the limit guard's verdicts, shared by Settings and the Health list. Pure: no DOM.
+import { percentText } from './percent-text.js';
 export const GUARD_TOOLS = [['claude', 'Claude'], ['codex', 'Codex']];
 
-const percent = value => typeof value === 'number' ? `${Math.round(value)}%` : '-';
 
 const at = (display, full) => (display === 'left' ? `has ${full}` : `is at ${full}`);
 
@@ -10,7 +10,7 @@ const at = (display, full) => (display === 'left' ? `has ${full}` : `is at ${ful
 export function guardSentence(label, view, display = 'used') {
   const result = view?.result || {};
   const window = `its ${result.window || ''} window`.replace('  ', ' ');
-  const full = typeof result.percent !== 'number' ? '' : display === 'left' ? `${percent(100 - result.percent)} left of ${window}` : `${percent(result.percent)} of ${window}`;
+  const full = typeof result.percent !== 'number' ? '' : display === 'left' ? `${percentText(100 - result.percent)} left of ${window}` : `${percentText(result.percent)} of ${window}`;
   switch (result.state) {
     case 'limit': return `${label} (${result.profile}) ${at(display, full)}: new turns are held, running ones finish.`;
     case 'soft': return `${label} (${result.profile}) ${at(display, full)}: new turns are held, running ones finish.`;

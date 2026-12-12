@@ -8,6 +8,16 @@ owner and, redacted, to global admins; account details are visible only to the o
 owner explicitly clears them. `AIMEBU_USAGES=0` disables local credential
 reads and usage requests, and `/api/usages` returns 503.
 
+The usage and quota percentages the web UI writes (the cards, the popover, the
+pace text, the limit-guard sentences and the switcher's decisions) go through
+one formatter, `web/js/percent-text.js`: a whole value shows with no decimal
+(`42%`), any other value with one (`42.7%`). The value is rounded to the tenth
+first, so 42.04 shows `42%`. A value under 100 never shows `100%`: 99.96 shows
+`99.9%`, because `100%` reads as the limit being reached. 100 and above show
+their value (`100.4%`). The `aria-valuenow` of a
+bar keeps its whole number. The daily target (`≈ 9.96% / day`) is a rate and
+keeps its two decimals.
+
 ## Remaining-quota alerts
 
 Settings → Server → Accounts & usage sets global warning and critical thresholds (20% and 10%

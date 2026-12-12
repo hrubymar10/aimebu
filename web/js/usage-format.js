@@ -1,3 +1,5 @@
+import { percentText } from './percent-text.js';
+
 export function percent(value) {
   const number = Number(value);
   return Number.isFinite(number) ? Math.max(0, Math.min(100, number)) : 0;
@@ -62,7 +64,7 @@ export function countdown(value) {
   const sec = Math.max(0, Math.round((ms - Date.now()) / 1000)), days = Math.floor(sec / 86400), hours = Math.floor((sec % 86400) / 3600), mins = Math.floor((sec % 3600) / 60);
   return days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
 }
-export function shown(value) { const rounded = Math.max(0, Math.min(100, value)); return `${rounded.toFixed(rounded % 1 ? 1 : 0)}%`; }
+export function shown(value) { return percentText(Math.max(0, value)); }
 
 // A stale profile's reset, said as a fact about its last update instead of a countdown that looks live: the time it was due, or "Reset passed".
 export function staleResetText(value, now = Date.now()) {
@@ -96,14 +98,14 @@ export function sparkGeometry(window, usedDisplay, now = Date.now()) {
     const x = Math.max(0, Math.min(width, ((rejected * 1000 - (now - SPARK_SPAN_MS)) / SPARK_SPAN_MS) * width));
     marker = { x: x.toFixed(1), label: `Login rejected ${new Date(rejected * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` };
   }
-  return { viewBox: `0 0 ${width} ${height}`, label: `${windowLabel(window.key)} over the last 48 hours: ${Math.round(first)}% to ${Math.round(last)}% ${usedDisplay ? 'used' : 'left'}`, points: coords.join(' '), end: coords[coords.length - 1].split(','), marker };
+  return { viewBox: `0 0 ${width} ${height}`, label: `${windowLabel(window.key)} over the last 48 hours: ${percentText(first)} to ${percentText(last)} ${usedDisplay ? 'used' : 'left'}`, points: coords.join(' '), end: coords[coords.length - 1].split(','), marker };
 }
 
 // What the pace line means, in a sentence: pace compares the share used with the share an even spend would have used by
 // now. expected_percent is the even-spend share of the window that has passed.
 export function paceExplanation(pace, usedDisplay) {
   const expected = Number(pace?.expected_percent);
-  const evenShare = Number.isFinite(expected) ? ` An even spend would have used about ${Math.round(expected)}% by now${usedDisplay ? '' : ` and left ${Math.round(100 - expected)}%`}.` : '';
+  const evenShare = Number.isFinite(expected) ? ` An even spend would have used about ${percentText(expected)} by now${usedDisplay ? '' : ` and left ${percentText(100 - expected)}`}.` : '';
   const how = 'Pace compares what you have used with an even spend across the window.';
   if (pace?.state === 'reserve') return `${how}${evenShare} In reserve: you are behind that pace, so the limit should last until it resets.`;
   if (pace?.state === 'deficit') return `${how}${evenShare} In deficit: you are ahead of that pace, so at this rate the limit runs out before it resets.`;

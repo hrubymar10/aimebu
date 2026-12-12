@@ -1,4 +1,5 @@
-// Import-free: scripts/test-quota-model.cjs runs this module in a vm.
+// Imports only the percent formatter; scripts/test-quota-model.cjs runs this module in a vm with that import stripped.
+import { percentText } from '../../percent-text.js';
 
 export const TOOLS = [['claude', 'Claude'], ['codex', 'Codex']];
 export const RANGES = { session_max: [0, 100], weekly_max: [0, 100], new_profile_limit: [0, 100], drop_points: [1, 100], warmup_seconds: [0, 600], min_dwell_minutes: [0, 120] };
@@ -8,7 +9,6 @@ export const clone = value => JSON.parse(JSON.stringify(value));
 const canon = value => (Array.isArray(value) ? value.map(canon) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canon(value[key])])) : value);
 export const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 export const when = value => { const date = value ? new Date(value) : null; return !date ? 'never' : Number.isNaN(date.getTime()) ? 'unknown' : date.toLocaleString(); };
-export const percent = value => (typeof value === 'number' ? `${Math.round(value)}%` : '-');
 
 export function describeDecision(decision) {
   const route = decision.from && decision.to ? `${decision.from} → ${decision.to}` : decision.from || decision.to || '';
@@ -71,9 +71,9 @@ export function moveEntry(entries, index, delta) {
 }
 
 export const decisionText = decision => `${when(decision.at)}: ${describeDecision(decision)}`;
-export const decisionProfiles = decision => Object.entries(decision.profiles || {}).map(([name, value]) => `${name}: ${value?.status || '?'}, session ${percent(value?.session)}, weekly ${percent(value?.weekly)}`);
+export const decisionProfiles = decision => Object.entries(decision.profiles || {}).map(([name, value]) => `${name}: ${value?.status || '?'}, session ${percentText(value?.session)}, weekly ${percentText(value?.weekly)}`);
 export const decisionAction = decision => String(decision.action || '').replace(/[^a-z]/g, '');
-export const resetText = state => `A weekly reset was seen at ${when(state.reset_latched_at)}${typeof state.weekly_max_seen === 'number' ? ` (the weekly peak was ${percent(state.weekly_max_seen)})` : ''}; the order after the reset is in effect. Re-arm when the next week starts.`;
+export const resetText = state => `A weekly reset was seen at ${when(state.reset_latched_at)}${typeof state.weekly_max_seen === 'number' ? ` (the weekly peak was ${percentText(state.weekly_max_seen)})` : ''}; the order after the reset is in effect. Re-arm when the next week starts.`;
 export const trippedText = state => `Automatic switching is paused: it switched too often in one hour (${when(state.tripped_at)}). Check the order and the limits, then re-enable it.`;
 
 // The key of the control that should keep focus after a change, or its nearest sibling when that control is now disabled.

@@ -6,9 +6,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'usage-format.js'), 'utf8');
+// usage-format.js imports the percent formatter; both sources run in one scope with the import lines and export keywords stripped.
+const strip = text => text.replace(/^import .*\n/gm, '').replace(/^export /gm, '');
+const source = strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'percent-text.js'), 'utf8')) + strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'usage-format.js'), 'utf8'));
 const context = vm.createContext({ Date });
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { windowLabel, isMonthlyWindow, dailyTarget, dailyTargetText, sparkGeometry };', context);
+vm.runInContext(source + '\nglobalThis.api = { windowLabel, isMonthlyWindow, dailyTarget, dailyTargetText, sparkGeometry, shown, paceExplanation };', context);
 const f = context.api;
 
 assert.deepEqual([f.windowLabel('monthly_spend'), f.windowLabel('monthly'), f.windowLabel('weekly_scoped:team-research')], ['Monthly spend', 'Monthly', 'Weekly (team research)']);
@@ -27,6 +29,10 @@ assert.equal(f.dailyTarget(monthly(new Date(2026, 5, 15, 23, 0), 99), now), 1, '
 assert.deepEqual([f.dailyTarget(monthly(new Date(2026, 5, 15, 6, 0), 40), now), f.dailyTarget({ window_duration_seconds: 30 * DAY, percent_used: 40 }, now), f.dailyTarget(monthly(new Date(2026, 5, 20, 9, 0)), now), f.dailyTarget({ ...monthly(new Date(2026, 5, 20, 9, 0), 40), window_duration_seconds: 7 * DAY }, now)], [null, null, null, null], 'an expired reset, a missing reset, unknown usage, and a non-monthly window show no target');
 assert.equal(f.dailyTargetText(monthly(new Date(2026, 5, 20, 9, 0), 40), now), '≈ 10% / day to last until reset');
 assert.equal(f.dailyTargetText(monthly(new Date(2026, 5, 20, 9, 0), 40.25), now), '≈ 9.96% / day to last until reset', 'two decimals at most');
+
+// A usage percent: a whole value has no decimal; any other value has one, rounded to the tenth first, so 42.04 is 42% and 99.96 is 100%.
+assert.deepEqual([0, 0.04, 42, 42.04, 42.7, 99.9, 99.96, 99.99, 100, 100.4].map(f.shown), ['0%', '0%', '42%', '42%', '42.7%', '99.9%', '99.9%', '99.9%', '100%', '100.4%'], 'one decimal only when not whole after rounding to the tenth; a value under 100 never shows 100%');
+assert.equal(f.paceExplanation({ state: 'deficit', expected_percent: 42.04 }, true).includes('about 42% by now'), true, 'the pace sentence uses the same formatter');
 
 console.log('ok usage-format');
 
