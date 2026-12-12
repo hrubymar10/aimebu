@@ -47,8 +47,8 @@ func TestLiveScenariosAreValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(live) < 20 {
-		t.Fatalf("%d live scenarios, want about 22", len(live))
+	if len(live) < 28 {
+		t.Fatalf("%d live scenarios, want about 28", len(live))
 	}
 	if err := ValidateAll(live); err != nil {
 		t.Fatal(err)

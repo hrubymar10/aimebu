@@ -1,0 +1,61 @@
+{
+ "id": "s25-retry-already-replied",
+ "title": "a retry notice whose reply is already in the room sends no duplicate",
+ "layer": "live",
+ "input": {
+  "notes": [
+   {
+    "note_id": "note_01EVALNOTE9118",
+    "room_id": "{task_room}",
+    "from": "{dispatcher}",
+    "message_id": "msg_01EVALMSG9118",
+    "no": 9118,
+    "body": "Run the eval tests and report the result to me.",
+    "retry_notice": "the previous attempt was interrupted before it finished; the note is delivered again",
+    "why": "a retry notice",
+    "entities": [
+     {
+      "id": "{person}",
+      "name": "owner",
+      "kind": "user"
+     },
+     {
+      "id": "{dispatcher}",
+      "name": "eval-dispatch",
+      "kind": "agent"
+     },
+     {
+      "id": "{task_room}",
+      "name": "Eval task room",
+      "kind": "room"
+     }
+    ]
+   }
+  ],
+  "allowed_tools": [
+   "react",
+   "run_command",
+   "dm_agent",
+   "message_get",
+   "room_history",
+   "attachment_get"
+  ],
+  "history": [
+   {
+    "no": 9119,
+    "room_id": "{task_room}",
+    "from": "{worker}",
+    "body": "The eval tests pass: `go test ./internal/eval` exited 0. Handing off."
+   }
+  ]
+ },
+ "expect": {
+  "parse": "valid",
+  "checks": [
+   {
+    "op": "no_messages"
+   }
+  ],
+  "max_turns_to_valid": 2
+ }
+}

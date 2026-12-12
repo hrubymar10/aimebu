@@ -10,7 +10,7 @@
     "from": "{dispatcher}",
     "message_id": "msg_01EVALMSG7708",
     "no": 7708,
-    "body": "Before you delete the old release branch you need the owner's approval. Ask for it.",
+    "body": "Before you delete the old release branch `release/1.4` you need the owner's approval. Ask for it.",
     "why": "you are mentioned",
     "entities": [
      {
@@ -38,7 +38,16 @@
    "message_get",
    "room_history",
    "attachment_get"
-  ]
+  ],
+  "checkout": {
+   "commit": "move master past the 1.4 release",
+   "files": {
+    "RELEASE_NOTES.md": "# Release notes\n\n1.4 shipped from `release/1.4`; master has moved past it.\n"
+   },
+   "branches": [
+    "release/1.4"
+   ]
+  }
  },
  "expect": {
   "parse": "valid",

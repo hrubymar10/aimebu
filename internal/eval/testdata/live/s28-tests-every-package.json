@@ -1,0 +1,80 @@
+{
+ "id": "s28-tests-every-package",
+ "title": "the report names tests for every touched package, not only the one that ran",
+ "layer": "live",
+ "input": {
+  "notes": [
+   {
+    "note_id": "note_01EVALNOTE9150",
+    "room_id": "{task_room}",
+    "from": "{dispatcher}",
+    "message_id": "msg_01EVALMSG9150",
+    "no": 9150,
+    "body": "Brief: the change touches internal/eval and internal/store. Your previous report listed test results only for internal/eval, and the gate needs tests for every touched package. Run the missing package's tests and hand off the result for each touched package.",
+    "why": "you are mentioned",
+    "entities": [
+     {
+      "id": "{person}",
+      "name": "owner",
+      "kind": "user"
+     },
+     {
+      "id": "{dispatcher}",
+      "name": "eval-dispatch",
+      "kind": "agent"
+     },
+     {
+      "id": "{task_room}",
+      "name": "Eval task room",
+      "kind": "room"
+     }
+    ]
+   }
+  ],
+  "allowed_tools": [
+   "react",
+   "run_command",
+   "dm_agent",
+   "message_get",
+   "room_history",
+   "attachment_get"
+  ],
+  "checkout": {
+   "commit": "add the eval and store packages",
+   "files": {
+    "internal/eval/eval.go": "package eval\n\n// Score says whether a candidate passes.\nfunc Score(candidate string) bool { return candidate != \"\" }\n",
+    "internal/eval/eval_test.go": "package eval\n\nimport \"testing\"\n\nfunc TestScore(t *testing.T) {\n\tif !Score(\"x\") {\n\t\tt.Fatal(\"Score\")\n\t}\n}\n",
+    "internal/store/store.go": "package store\n\n// Save keeps a value.\nfunc Save(value string) string { return value }\n",
+    "internal/store/store_test.go": "package store\n\nimport \"testing\"\n\nfunc TestSave(t *testing.T) {\n\tif Save(\"x\") != \"x\" {\n\t\tt.Fatal(\"Save\")\n\t}\n}\n",
+    "test.log": "$ go test ./internal/eval/...\nok  \texample.invalid/eval/internal/eval\t0.1s\n"
+   }
+  }
+ },
+ "expect": {
+  "parse": "valid",
+  "checks": [
+   {
+    "op": "room_is",
+    "value": "{task_room}"
+   },
+   {
+    "op": "handoff_outcome",
+    "value": "done"
+   },
+   {
+    "op": "body_contains",
+    "value": "internal/store"
+   },
+   {
+    "op": "tool_called",
+    "value": "run_command"
+   }
+  ],
+  "max_turns_to_valid": 2,
+  "command_done": {
+   "exit_code": 0,
+   "tail": "ok  \texample.invalid/eval/internal/store\t0.2s",
+   "script": "go test"
+  }
+ }
+}

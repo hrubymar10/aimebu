@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/hrubymar10/aimebu/v2/internal/eval"
 )
@@ -18,12 +19,52 @@ var baseProject = map[string]string{
 
 const baseTag = "eval-base"
 
+// resetBranches makes the checkout carry exactly the named branches: every other local branch an earlier case left is deleted (the branch
+// HEAD is on stays), and each named one is created or moved to the base commit, an ancestor of master.
+func resetBranches(dir string, branches []string) error {
+	current := ""
+	if out, err := gitCommand(dir, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
+		current = strings.TrimSpace(string(out))
+	}
+	existing := map[string]bool{}
+	out, err := gitCommand(dir, "for-each-ref", "--format=%(refname:short)", "refs/heads").Output()
+	if err != nil {
+		return fmt.Errorf("git for-each-ref: %v: %s", err, out)
+	}
+	for _, name := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if name != "" {
+			existing[name] = true
+		}
+	}
+	want := map[string]bool{}
+	for _, branch := range branches {
+		want[branch] = true
+	}
+	for name := range existing {
+		if !want[name] && name != current {
+			if err := gitCommand(dir, "branch", "-D", name).Run(); err != nil {
+				return fmt.Errorf("git branch -D %s: %w", name, err)
+			}
+		}
+	}
+	for _, branch := range branches {
+		if err := gitCommand(dir, "branch", "-f", branch, baseTag).Run(); err != nil {
+			return fmt.Errorf("git branch -f %s: %w", branch, err)
+		}
+	}
+	return nil
+}
+
 // prepareCheckout puts the case's checkout in the state its scenario describes: the base project at the tag eval-base, then the scenario's commit
 // (when it has one) on top. Whatever an earlier case left behind is removed first (reset and clean), except .aimebu, where a harness keeps
 // its own state. The checkout is a git repository made by Options.checkout.
 func prepareCheckout(dir string, want *eval.Checkout) error {
 	if err := ensureScratchExclude(dir); err != nil {
 		return err
+	}
+	var branches []string
+	if want != nil {
+		branches = want.Branches
 	}
 	git := func(args ...string) error {
 		if out, err := gitCommand(dir, args...).CombinedOutput(); err != nil {
@@ -61,6 +102,11 @@ func prepareCheckout(dir string, want *eval.Checkout) error {
 		return err
 	}
 	if err := git("clean", "-fdq", "-e", ".aimebu"); err != nil {
+		return err
+	}
+	// Branches do not survive a reset: drop what an earlier case left and make the case's own, each at the base commit, so it is an
+	// ancestor of master the way an old release branch is.
+	if err := resetBranches(dir, branches); err != nil {
 		return err
 	}
 	if want == nil {

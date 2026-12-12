@@ -12,7 +12,7 @@ import (
 // Ops lists the check predicates. Each reads the parsed answer (and, for the tool ops, the names of the tools the model called).
 var checkOps = map[string]bool{
 	"messages_count": true, "no_messages": true, "room_is": true, "reply_to_is": true, "handoff_outcome": true, "no_handoff": true,
-	"ask_kind": true, "ask_options": true, "no_attention_controls": true, "proposed_answers": true, "open_questions": true,
+	"ask_kind": true, "ask_options": true, "no_ask": true, "no_attention_controls": true, "proposed_answers": true, "open_questions": true,
 	"body_contains": true, "body_not_contains": true, "mentions_id": true, "tool_called": true, "tool_not_called": true,
 	"needs_attention": true, "react_if_silent": true,
 }
@@ -21,13 +21,20 @@ func (c Check) validate() error {
 	if !checkOps[c.Op] {
 		return fmt.Errorf("unknown check op %q", c.Op)
 	}
-	need := map[string]string{"room_is": "value", "reply_to_is": "values", "handoff_outcome": "value", "ask_kind": "value", "body_contains": "value",
+	need := map[string]string{"room_is": "value", "reply_to_is": "values", "ask_kind": "value", "body_contains": "value",
 		"body_not_contains": "value", "mentions_id": "value", "tool_called": "value", "tool_not_called": "value"}[c.Op]
 	if need == "value" && c.Value == "" || need == "values" && len(c.Values) == 0 {
 		return fmt.Errorf("check %s needs %s", c.Op, need)
 	}
-	if c.Op == "handoff_outcome" && !answer.ValidOutcome(c.Value) {
-		return fmt.Errorf("check handoff_outcome: %q is not an outcome", c.Value)
+	if c.Op == "handoff_outcome" {
+		if c.Value == "" && len(c.Values) == 0 {
+			return fmt.Errorf("check handoff_outcome needs value or values")
+		}
+		for _, outcome := range append([]string{c.Value}, c.Values...) {
+			if outcome != "" && !answer.ValidOutcome(outcome) {
+				return fmt.Errorf("check handoff_outcome: %q is not an outcome", outcome)
+			}
+		}
 	}
 	if c.Op == "ask_kind" && c.Value != "question" && c.Value != "approval" {
 		return fmt.Errorf("check ask_kind: %q is not a kind", c.Value)
@@ -76,12 +83,19 @@ func (c Check) run(candidate answer.Candidate, tools []string) string {
 			}
 		}
 	case "handoff_outcome":
+		want := map[string]bool{value: true}
+		for _, outcome := range c.Values {
+			want[Expand(outcome)] = true
+		}
 		for _, m := range candidate.Messages {
-			if m.Handoff && m.Outcome == value {
+			if m.Handoff && want[m.Outcome] {
 				return ""
 			}
 		}
-		return fmt.Sprintf("handoff_outcome: no handoff with outcome %s", value)
+		if len(c.Values) == 0 {
+			return fmt.Sprintf("handoff_outcome: no handoff with outcome %s", value)
+		}
+		return fmt.Sprintf("handoff_outcome: no handoff with outcome in %v", c.Values)
 	case "no_handoff":
 		for i, m := range candidate.Messages {
 			if m.Handoff {
@@ -95,6 +109,12 @@ func (c Check) run(candidate answer.Candidate, tools []string) string {
 			}
 		}
 		return "ask_kind: no ask of kind " + value
+	case "no_ask":
+		for i, m := range candidate.Messages {
+			if m.Ask != nil {
+				return fmt.Sprintf("no_ask: message %d carries an ask; ask the manager with a mention instead", i)
+			}
+		}
 	case "ask_options":
 		for _, m := range candidate.Messages {
 			if m.Ask != nil {

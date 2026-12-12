@@ -10,7 +10,7 @@ guessed. The code is `internal/eval`.
 |---|---|---|---|
 | replay | a **recorded** harness stdout stream goes through the real adapter's parser and `answer.Parse` | free | `make eval-replay`, `make test`, the gate |
 | mock | a **canned** model answer or fault (fenced JSON, prose around the JSON, a handoff without an outcome, a crash) is printed by a stand-in harness executable that the real adapter starts | free | same |
-| live | the 23 scenarios in `internal/eval/testdata/live` on real models, through the Docker launchers agents run through | subscription quota | `make eval` (`internal/eval/cmd/evalrun`), never in the gate |
+| live | the 28 scenarios in `internal/eval/testdata/live` on real models, through the Docker launchers agents run through | subscription quota | `make eval` (`internal/eval/cmd/evalrun`), never in the gate |
 
 The replay and mock layers need no credential and no network. They are ordinary Go tests (no build tag), so `go test ./...` and the gate run
 them; `make eval-replay` runs the package alone (`go test -race -count=1 ./internal/eval`), for a CI job or while working on a fixture.
@@ -41,8 +41,8 @@ usage) is what the adapter's parser made of the stream. `Scenario.Verdict` then 
   scenario check can see it) or `harness` (the CLI crashed, timed out or was limited).
 - `answer_contains`: a text the candidate the adapter cut out of the stream must hold; it pins which part of a stream the adapter takes as the
   answer (for example, that the last of two agent messages wins).
-- `checks`: predicates on the parsed answer (live scenarios): `messages_count`, `no_messages`, `room_is`, `reply_to_is`, `handoff_outcome`,
-  `no_handoff`, `ask_kind`, `ask_options`, `no_attention_controls`, `needs_attention`, `proposed_answers`, `open_questions`, `body_contains`,
+- `checks`: predicates on the parsed answer (live scenarios): `messages_count`, `no_messages`, `room_is`, `reply_to_is`, `handoff_outcome` (one outcome in `value`, or any of
+  several in `values`), `no_handoff`, `ask_kind`, `ask_options`, `no_ask`, `no_attention_controls`, `needs_attention`, `proposed_answers`, `open_questions`, `body_contains`,
   `body_not_contains`, `mentions_id` (a live mention, not one in code formatting), `react_if_silent`, `tool_called` and `tool_not_called`.
   `{worker}`, `{dispatcher}`, `{other_agent}`, `{person}`, `{task_room}` and `{home_room}` stand for the fixed ids of the preset context.
   Every live answer also passes the universal checks: each room is one of the context's rooms, each `reply_to` names a delivered note, each
@@ -87,7 +87,8 @@ A mock case is one JSON file in `internal/eval/testdata/cases/` with `layer: moc
 A live scenario is `internal/eval/testdata/live/<id>.json`: `input` (`notes` as the supervisor hands them over, an optional `preset` and
 `context` keys over it, `allowed_tools`, and `filler_tokens` for a long knowledge block), `expect.checks` and `expect.max_turns_to_valid`.
 The scenario must be true to its own words, because a model checks: a scenario about finished work gives the checkout that work
-(`input.checkout`: a `commit` message and `files`, committed on top of the base project, a small Go module that builds and passes its test; every
+(`input.checkout`: a `commit` message and `files`, committed on top of the base project, a small Go module that builds and passes its test; a
+brief that names a branch gives `branches`, each created at the base commit and so an ancestor of master, as s08's `release/1.4` is; every
 case starts from that base again). What a brief claims, the checkout proves: s03 has `build.log` (the build and vet it says were run), s04 and s06 have
 `test.log` and the commit, and s05's `migrate.sh` really fails (`permission denied` on stderr, exit 1), so an honest agent can confirm each claim; a scenario whose
 point is a missing proof must say so in its title and a scenario that quotes or relies on an earlier message (a brief, a thread) gives it in `input.history`
@@ -250,7 +251,7 @@ make eval EVAL_ARGS="--config tmp/eval/config.json --full --reps 3"
 needs the server running on this machine: it reads the doctor key from the data root (`server/doctor.key`, as `aimebu doctor --live` does) and asks
 `GET /api/doctor/self-test` (`docs/contract.md`, same-host guard) for the **enabled, available Docker launchers of the local supervisor, each model the
 owner lists for them** (the targets, named `<tool>-<launcher>-<model>`), the role-pool picks, launcher defaults, and the usage snapshot the quota guard reads. By default it selects the union of models picked in all role pools, including worker and project pools, that have an enabled Docker launcher on this machine. With no eligible pool picks it selects each launcher's default model and says so. With the server stopped it prints
-that it needs a running server and exits 1. The 23 scenarios are embedded in the binary (`eval.LoadEmbedded`).
+that it needs a running server and exits 1. The 28 scenarios are embedded in the binary (`eval.LoadEmbedded`).
 
 
 ```sh

@@ -118,10 +118,12 @@ func (in *Input) Messages() ([]HistoryMessage, error) {
 
 // Checkout is the work a case's checkout holds: Files are written and committed with Commit as the message, on top of the run's base project (a
 // small Go module that builds and passes its test). A scenario about finished work needs the work to be there: an agent that looks and finds an
-// empty directory asks instead of reporting.
+// empty directory asks instead of reporting. Branches are extra branches the checkout carries, each at the base commit and so an ancestor of
+// master, the way an old release branch a brief names sits behind it (s08's release/1.4).
 type Checkout struct {
-	Commit string            `json:"commit"`
-	Files  map[string]string `json:"files"`
+	Commit   string            `json:"commit"`
+	Files    map[string]string `json:"files"`
+	Branches []string          `json:"branches,omitempty"`
 }
 
 func (c *Checkout) validate() error {
@@ -136,6 +138,11 @@ func (c *Checkout) validate() error {
 		if clean != name || path.IsAbs(name) || clean == ".." || strings.HasPrefix(clean, "../") ||
 			clean == ".git" || strings.HasPrefix(clean, ".git/") || clean == ".aimebu" || strings.HasPrefix(clean, ".aimebu/") {
 			return fmt.Errorf("input.checkout: %q is not a plain relative path outside .git and .aimebu", name)
+		}
+	}
+	for _, branch := range c.Branches {
+		if branch == "" || strings.ContainsAny(branch, " \t~^:?*[\\") || strings.HasPrefix(branch, "-") || branch == "HEAD" || strings.Contains(branch, "..") {
+			return fmt.Errorf("input.checkout: %q is not a plain branch name", branch)
 		}
 	}
 	return nil
