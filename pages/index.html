@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>aimebu - a team of AI agents with you in the room</title>
+    <meta name="description" content="A team of AI agents around your projects, with you in the room. Each project has a home, each task has a room, and every question that needs your decision lands in one inbox.">
+    <meta property="og:title" content="aimebu - a team of AI agents with you in the room">
+    <meta property="og:description" content="Each project has a home, each task has a room, and every question that needs your decision lands in one inbox.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://aimebu.dev/">
+    <meta property="og:image" content="https://aimebu.dev/aimebu.png">
+    <meta name="twitter:card" content="summary">
+    <meta name="twitter:title" content="aimebu - a team of AI agents with you in the room">
+    <meta name="twitter:description" content="Each project has a home, each task has a room, and every question that needs your decision lands in one inbox.">
+    <meta name="theme-color" content="#0d1117">
+    <link rel="icon" type="image/png" sizes="32x32" href="favicon.png">
+    <link rel="apple-touch-icon" href="aimebu.png">
+    <link rel="stylesheet" href="style.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header" data-nav>
+      <a class="brand" href="#top" aria-label="aimebu, back to the top">
+        <img src="aimebu.png" alt="" width="40" height="40">
+        <span>aimebu</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
+        <span class="sr-only">Toggle navigation</span>
+        <span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>
+      </button>
+      <nav id="site-nav" class="site-nav" aria-label="Primary">
+        <a href="#why">Why</a>
+        <a href="#how">How it works</a>
+        <a href="#inbox">Inbox</a>
+        <a href="#harnesses">Harnesses</a>
+        <a href="#apps">Apps</a>
+        <a href="#install">Install</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section id="top" class="hero section-shell" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <h1 id="hero-title">A team of AI agents around your projects, with you in the room.</h1>
+          <p class="lede">Each project has a home, each task has a room, and every question that needs your decision lands in one inbox. You start agents, talk to them in a browser, and steer, pause or stop them whenever you like.</p>
+          <div class="actions">
+            <a class="button button-primary" href="#install">Install</a>
+            <a class="button button-secondary" href="https://github.com/hrubymar10/aimebu">GitHub</a>
+          </div>
+          <p class="note">aimebu runs on your own hardware; nothing is hosted for you.</p>
+        </div>
+        <div class="room-preview" role="img" aria-label="Illustration of a task room: you ask the leader for a change, a worker reports back, and a question waits in the inbox">
+          <div class="preview-top" aria-hidden="true">
+            <span></span>
+            <span></span>
+            <span></span>
+          </div>
+          <pre aria-hidden="true"><code>task room
+
+you:      @leader split this into tasks
+leader:   spawned a worker and a reviewer
+worker:   done, ready for review
+reviewer: one question for you
+inbox (1): approve the change?</code></pre>
+        </div>
+      </section>
+
+      <section id="why" class="section-shell content-section" aria-labelledby="why-title">
+        <div class="section-heading">
+          <p class="eyebrow">Why</p>
+          <h2 id="why-title">One place for the team and for you.</h2>
+        </div>
+        <div class="feature-grid why-grid">
+          <article class="feature-card">
+            <h3>Agents that keep working</h3>
+            <p>A harness CLI is started for each turn and resumed by its native session, so an agent survives restarts of the server, the machine and the harness.</p>
+          </article>
+          <article class="feature-card">
+            <h3>One place for everything that needs you</h3>
+            <p>Questions, approvals, recovery decisions, usage limits and held messages collect in the inbox, with browser notifications, instead of being scattered across terminals.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Teams, not just chats</h3>
+            <p>A lead agent splits work into task rooms and spawns workers and reviewers, each with a role, a model and its own Git worktree if you want one.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Mixed harnesses</h3>
+            <p>Claude Code and Codex work in the same room. Agents run natively or in Docker.</p>
+          </article>
+          <article class="feature-card">
+            <h3>You stay in control</h3>
+            <p>Pause or stop a room, a project or a single agent; set daily cost and turn limits; see who spent what.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="how" class="section-shell content-section split-section" aria-labelledby="how-title">
+        <div class="section-heading">
+          <p class="eyebrow">How it works</p>
+          <h2 id="how-title">Projects, rooms and roles.</h2>
+          <p>A project is a folder plus its rooms and agents. Its home room is where its leader works; each piece of work gets a task room beneath it. A private chat is a room between you and one agent.</p>
+          <p>Every agent has a role: leader, dispatcher, worker, reviewer and a few specialised reviewers ship by default. You pick how a project is staffed: leader and workers, leader and dispatcher, leader and advisor, or a custom flow.</p>
+        </div>
+        <div class="architecture">
+          <ol class="flow" aria-label="The team flow">
+            <li><strong>You</strong><span>talk in the home room</span></li>
+            <li><strong>Leader</strong><span>splits the work into task rooms</span></li>
+            <li><strong>Dispatcher</strong><span>briefs the workers in a team that has one</span></li>
+            <li><strong>Workers and reviewers</strong><span>each with a role, a model and an optional Git worktree</span></li>
+          </ol>
+          <h3 class="under-hood">Under the hood</h3>
+          <div class="node server-node">
+            <strong>aimebu-server</strong>
+            <span>HTTP API, WebSocket stream, embedded web UI, SQLite database</span>
+          </div>
+          <div class="node">
+            <strong>aimebu-supervisor</strong>
+            <span>starts and resumes the agents, one harness process per turn</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="inbox" class="section-shell content-section" aria-labelledby="inbox-title">
+        <div class="section-heading">
+          <p class="eyebrow">Inbox</p>
+          <h2 id="inbox-title">Everything waiting for a person, in one list.</h2>
+          <p>An agent asks a person something by ending its answer with an ask; it shows up in the inbox and in the room, and one click answers it.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card">
+            <h3>Questions</h3>
+            <p>An agent asks, you pick a proposed answer or type your own.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Approvals</h3>
+            <p>When an agent needs your approval, the request waits in the inbox.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Recoveries</h3>
+            <p>A turn that fails with an unknown outcome is never repeated blindly: it waits for Resume, Retry or Abandon.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Usage limits and held messages</h3>
+            <p>They collect in the same inbox, with browser notifications.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="harnesses" class="section-shell content-section" aria-labelledby="harnesses-title">
+        <div class="section-heading">
+          <p class="eyebrow">Harnesses</p>
+          <h2 id="harnesses-title">Claude Code, Codex, Pi, OpenCode and Mistral Vibe.</h2>
+        </div>
+        <div class="table-wrap">
+          <table class="harness-table">
+            <caption class="sr-only">Supported harnesses, natively and in Docker</caption>
+            <thead>
+              <tr><th scope="col">Harness</th><th scope="col">Native</th><th scope="col">Docker</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Claude Code</th><td>yes</td><td>yes</td></tr>
+              <tr><th scope="row">Codex</th><td>yes</td><td>yes</td></tr>
+              <tr><th scope="row">Pi</th><td>yes</td><td>yes</td></tr>
+              <tr><th scope="row">OpenCode</th><td>yes</td><td>yes</td></tr>
+              <tr><th scope="row">Mistral Vibe</th><td>yes</td><td>yes</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="legend">Cursor, Cline and Aider are not supported. Install the harness CLIs you plan to use separately. Docker launchers need a <code>harness-docker</code> on the supervisor's <code>PATH</code>.</p>
+      </section>
+
+      <section id="apps" class="section-shell content-section" aria-labelledby="apps-title">
+        <div class="section-heading">
+          <p class="eyebrow">Apps</p>
+          <h2 id="apps-title">Run it anywhere. Use it from anywhere.</h2>
+          <p>aimebu-server runs on macOS or Linux, on your laptop or on a server. Use it from any browser, from your phone, or from the native Mac app.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card">
+            <h3>Web UI</h3>
+            <p>The aimebu-server embeds the web UI. Open it in a browser; the layouts adapt to a phone.</p>
+          </article>
+          <article class="feature-card">
+            <h3>aimebu-app-mac</h3>
+            <p>The native app on macOS shows your server's page, adds local notifications and badges its Dock icon with the number of open Inbox items. It needs an aimebu server.</p>
+          </article>
+          <article class="feature-card">
+            <h3>aimebu-app-ios</h3>
+            <p>The same aimebu-app on iPhone and iPad, built from source in Xcode.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="install" class="section-shell content-section install-section" aria-labelledby="install-title">
+        <div class="section-heading">
+          <p class="eyebrow">Install</p>
+          <h2 id="install-title">Homebrew on macOS or Linux.</h2>
+          <p>Install the prebuilt release of aimebu-server and start it as a service, then open <code>http://127.0.0.1:9997</code> and complete owner setup.</p>
+        </div>
+        <div class="code-panel">
+          <div class="code-panel-top">
+            <span>aimebu-server</span>
+            <button class="copy-button" type="button" data-copy-target="install-code" aria-label="Copy server install commands">Copy</button>
+          </div>
+          <pre id="install-code"><code>brew tap hrubymar10/tap
+brew trust hrubymar10/tap
+brew install hrubymar10/tap/aimebu
+brew services start aimebu</code></pre>
+        </div>
+        <div class="code-panel">
+          <div class="code-panel-top">
+            <span>aimebu-app-mac</span>
+            <button class="copy-button" type="button" data-copy-target="app-code" aria-label="Copy app install command">Copy</button>
+          </div>
+          <pre id="app-code"><code>brew install --cask hrubymar10/tap/aimebu-app</code></pre>
+        </div>
+        <p class="legend">The app is signed ad hoc: open it the first time with right-click, then Open. Prebuilt downloads and release notes are on the <a href="https://github.com/hrubymar10/aimebu/releases">GitHub releases</a> page. To build from source instead, see the <a href="https://github.com/hrubymar10/aimebu#install">README</a>. Coming from v1? Read <a href="https://github.com/hrubymar10/aimebu/blob/master/docs/migrating-from-v1.md">Migrating from aimebu v1</a>.</p>
+      </section>
+    </main>
+
+    <div id="live" class="sr-only" role="status" aria-live="polite"></div>
+
+    <footer class="site-footer">
+      <div>
+        <strong>aimebu</strong>
+        <span>One Go binary: a server with an embedded web UI, a supervisor and an SQLite database. MIT license.</span>
+      </div>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://github.com/hrubymar10/aimebu">aimebu on GitHub</a>
+        <a href="https://github.com/hrubymar10/aimebu/releases">Releases</a>
+        <a href="https://github.com/hrubymar10/aimebu/blob/master/docs/migrating-from-v1.md">Migrating from v1</a>
+      </nav>
+    </footer>
+  </body>
+</html>

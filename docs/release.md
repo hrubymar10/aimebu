@@ -1,5 +1,22 @@
 # Releasing aimebu 2.0.0
 
+## Public site
+
+The static site lives in `pages/`, separate from the aimebu-server web UI.
+`.github/workflows/pages.yml` publishes that directory to GitHub Pages when
+`pages/**` changes on `master`, or when run manually from `master`. The
+published root contains `CNAME` with `aimebu.dev`. Select **GitHub Actions**
+as the repository's Pages build and deployment source.
+
+For `aimebu.dev`, set the apex A records to `185.199.108.153`,
+`185.199.109.153`, `185.199.110.153`, and `185.199.111.153`. Optional apex
+AAAA records are `2606:50c0:8000::153`, `2606:50c0:8001::153`,
+`2606:50c0:8002::153`, and `2606:50c0:8003::153`. Point the `www` CNAME at
+the account's `github.io` host. Verify `aimebu.dev` under profile
+**Settings > Pages > Verified domains** using the TXT record GitHub supplies.
+Then set the repository **Settings > Pages** custom domain to `aimebu.dev`
+and enable **Enforce HTTPS** after the certificate is ready.
+
 ## aimebu-app-mac
 
 The macOS app is not part of the tag workflow: it needs Xcode, so it is built on a Mac after the tag exists. With the release already
