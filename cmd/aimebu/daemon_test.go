@@ -765,6 +765,9 @@ func TestDaemonStartDoesNotPassOnAnInheritedDescriptor(t *testing.T) {
 // A detached test server exits by itself when the test process that started it is gone, so a killed test run leaves no server behind.
 func TestTestServerExitsWhenItsTestProcessIsGone(t *testing.T) {
 	daemonFixture(t)
+	if os.Getenv("AIMEBU_TEST_DIAGNOSTIC_PROBE") == "1" {
+		t.Setenv("AIMEBU_PORT", "invalid")
+	}
 	watched := exec.Command("sleep", "3")
 	if err := watched.Start(); err != nil {
 		t.Fatal(err)
@@ -772,6 +775,8 @@ func TestTestServerExitsWhenItsTestProcessIsGone(t *testing.T) {
 	go watched.Wait()
 	server := exec.Command(aimebuCopy(t), "server")
 	server.Env = append(os.Environ(), daemonHelperEnv+"=1", daemonWatchEnv+"="+strconv.Itoa(watched.Process.Pid))
+	var serverStderr syncBuffer
+	server.Stderr = &serverStderr
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -780,8 +785,22 @@ func TestTestServerExitsWhenItsTestProcessIsGone(t *testing.T) {
 	go func() { exited <- server.Wait() }()
 	select {
 	case err := <-exited:
-		t.Fatalf("the server left while its test process was still there: %v", err)
+		t.Fatalf("the server left while its test process was still there: %v; stderr: %s", err, serverStderr.String())
 	case <-time.After(1500 * time.Millisecond):
 	}
-	receive(t, "the server leaving after its test process was gone", exited, serverStopLimit)
+	select {
+	case <-exited:
+	case <-time.After(serverStopLimit):
+		dumpGoroutines("the server did not leave after its test process was gone")
+		t.Fatalf("the server did not leave after its test process was gone; stderr: %s", serverStderr.String())
+	}
+}
+
+func TestTestServerEarlyExitReportsStderr(t *testing.T) {
+	command := exec.Command(os.Args[0], "-test.run=^TestTestServerExitsWhenItsTestProcessIsGone$")
+	command.Env = append(os.Environ(), "AIMEBU_TEST_DIAGNOSTIC_PROBE=1")
+	output, err := command.CombinedOutput()
+	if err == nil || !bytes.Contains(output, []byte("AIMEBU_PORT must be a TCP port")) || !bytes.Contains(output, []byte("stderr:")) {
+		t.Fatalf("early exit did not report the server's stderr: exit %v, output %q", err, output)
+	}
 }
