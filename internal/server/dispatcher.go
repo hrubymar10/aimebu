@@ -157,10 +157,12 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 		d.startWorktreeSweep(ctx)
 	}
 	// The re-check of the preserved closed-room worktrees (the keeps for a person, refusals included) runs at server start
-	// and then on its slow cadence: the field starts at zero, so the first pass finds it due, and each run re-arms it.
+	// and then on its slow cadence: the field starts at zero, so the first pass finds it due, and each run re-arms it. A run the
+	// close sweep's hold skipped re-arms nothing, so the next pass tries again rather than an hour later.
 	if time.Since(d.lastWorktreeRecheck) >= worktreeRecheckInterval {
-		d.lastWorktreeRecheck = time.Now()
-		d.startWorktreeRecheck(ctx)
+		if d.startWorktreeRecheck(ctx) {
+			d.lastWorktreeRecheck = time.Now()
+		}
 	}
 	d.scheduleCleanup(ctx)
 	// A team-flow change or the agents it left interrupted is the only step
@@ -443,10 +445,11 @@ var worktreeRecheckInterval = time.Hour
 
 // startWorktreeRecheck runs the re-check in a goroutine of its own, one at a time, under the maintenance read lock like
 // the close sweep: it asks machines about preserved worktrees, and a slow or silent machine must not hold the dispatch
-// pass. A pass that finds the last re-check still running starts none.
-func (d *Dispatcher) startWorktreeRecheck(ctx context.Context) {
+// pass. A pass that finds the close sweep (or another re-check) still running starts none and reports false, so the caller
+// arms the cadence only for a run that started.
+func (d *Dispatcher) startWorktreeRecheck(ctx context.Context) bool {
 	if !d.worktreeSweepRunning.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 	go func() {
 		defer telemetry.Recover(ctx)
@@ -463,6 +466,7 @@ func (d *Dispatcher) startWorktreeRecheck(ctx context.Context) {
 		defer cancel()
 		sweepPreservedWorktrees(d.Server, recheckCtx)
 	}()
+	return true
 }
 
 // startWorktreeSweep runs the close sweep in a goroutine of its own, one at a time, under the maintenance read lock like the scheduled

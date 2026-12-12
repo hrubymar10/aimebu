@@ -1060,6 +1060,45 @@ func TestPassStartsTheWorktreeRecheckOnceAtStartAndThenOnTheCadence(t *testing.T
 	}
 }
 
+// The hourly re-check shares the one-at-a-time guard with the every-minute close sweep, so a pass that falls due while the sweep
+// holds it starts none. It must not count as run then: the cadence is armed only for a run that started, and the next pass after the
+// hold lifts tries again instead of an hour later.
+func TestPassDoesNotArmTheWorktreeRecheckTheSweepSkipped(t *testing.T) {
+	f := newFixture(t)
+	d := NewDispatcher(f.srv)
+	original := sweepPreservedWorktrees
+	started := make(chan struct{}, 1)
+	sweepPreservedWorktrees = func(*Server, context.Context) { started <- struct{}{} }
+	t.Cleanup(func() { sweepPreservedWorktrees = original })
+	// The close sweep is running: it holds the guard the re-check needs.
+	d.worktreeSweepRunning.Store(true)
+	if _, err := d.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !d.lastWorktreeRecheck.IsZero() {
+		before := d.lastWorktreeRecheck
+		d.worktreeSweepRunning.Store(false)
+		if _, err := d.Pass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-started:
+			t.Fatalf("the re-check ran only after the hold lifted, %s after the pass that skipped it counted it as run", time.Since(before))
+		case <-time.After(300 * time.Millisecond):
+			t.Fatal("a re-check the sweep's hold skipped armed the cadence, so it is skipped for a whole interval")
+		}
+	}
+	d.worktreeSweepRunning.Store(false)
+	if _, err := d.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the re-check did not start once the close sweep's hold was released")
+	}
+}
+
 // Any other sweep error goes to Sentry with a message that does not name the room (a message per room would make every
 // room its own issue): the room id travels in a tag, so the same failure in many rooms groups into one. Not parallel: the
 // reporter is process-wide.
