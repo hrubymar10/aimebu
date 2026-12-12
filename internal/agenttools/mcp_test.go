@@ -260,6 +260,11 @@ func TestMCPListsNarrowToolsAndSendsAgentKey(t *testing.T) {
 	if !strings.Contains(spawn.Description, "idle_agent_exists") || !strings.Contains(spawn.Description, "reason") {
 		t.Fatalf("spawn description does not explain duplicate guard: %q", spawn.Description)
 	}
+	// usage_left's live_agents and live_slots_left count only the metered roles (store.meteredLiveAgents), so the description has to
+	// say that instead of leaving the count looking like every live agent (a worker with a dispatcher live reads live_agents 1).
+	if !strings.Contains(listed.Result.Tools[10].Description, "count only metered agents") {
+		t.Fatalf("usage_left description does not say what live_agents counts: %q", listed.Result.Tools[10].Description)
+	}
 	reason := spawn.InputSchema["properties"].(map[string]any)["reason"].(map[string]any)["description"].(string)
 	if !strings.Contains(reason, "second idle agent") {
 		t.Fatalf("reason parameter does not explain deliberate duplicate: %q", reason)

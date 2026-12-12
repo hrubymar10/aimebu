@@ -3507,11 +3507,14 @@ room-name reference ever did.
 
 Adapter-listed (tool, variant, model, provider) with provider pinned; actor
 authorised (owner/operator, or an agent whose role has `cap_can_spawn`);
-`max_live_agents` counts live workers and reviewers, excluding the template's
-core roles (leader for A, leader and dispatcher for B). Custom projects
-exclude singleton roles with lead capability; multi-instance lead roles use
-worker slots. The spawn rate still counts every new
-agent; depth cap and singleton role cardinality also apply.
+`max_live_agents` counts live workers and reviewers, excluding the
+template's core roles (leader for A, leader and dispatcher for B).
+`live_agents` and `live_slots_left` in the `usage_left` result count only
+metered agents (workers and reviewers), excluding the flow's core roles
+(lead, dispatcher), as `max_live_agents` does. Custom projects exclude
+singleton roles with lead capability; multi-instance lead roles use worker
+slots. The spawn rate still counts every new agent; depth cap and singleton
+role cardinality also apply.
 
 An ACTIVE project lead or dispatcher may add an existing agent to an open task
 room of the same project with `add_agent_to_room(room_id, agent_id)` (agent
