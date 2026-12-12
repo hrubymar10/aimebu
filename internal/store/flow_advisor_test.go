@@ -125,10 +125,10 @@ func TestAdvisorFlowTemplateAndSetup(t *testing.T) {
 		if err != nil || metered != 0 {
 			t.Fatalf("core agents count toward cap: %d %v", metered, err)
 		}
-		if err := tx.flowActorMayTarget(f.project.ID, leader, "advisor"); !errors.Is(err, ErrTeamFlowRule) {
+		if err := tx.flowActorMayTarget(f.project.ID, leader, "advisor", "spawn"); !errors.Is(err, ErrTeamFlowRule) {
 			t.Fatalf("leader spawned another advisor: %v", err)
 		}
-		if err := tx.flowActorMayTarget(f.project.ID, advisor, "worker"); !errors.Is(err, ErrTeamFlowRule) {
+		if err := tx.flowActorMayTarget(f.project.ID, advisor, "worker", "spawn"); !errors.Is(err, ErrTeamFlowRule) {
 			t.Fatalf("advisor spawned worker: %v", err)
 		}
 		return nil

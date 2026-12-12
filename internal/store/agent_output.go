@@ -46,7 +46,7 @@ func (s *Store) AuthorizeAgentOutputRead(ctx context.Context, readerID, targetID
 		if targetLead || targetID == readerID {
 			return ErrForbidden
 		}
-		return tx.flowActorMayTargetAgent(readerProject, readerID, targetID, roleKey)
+		return tx.flowActorMayTargetAgent(readerProject, readerID, targetID, roleKey, "read output from")
 	})
 	if errors.Is(err, ErrTeamFlowRule) {
 		err = ErrForbidden

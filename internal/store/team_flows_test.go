@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -558,12 +559,25 @@ func TestTeamFlowSpawnAuthority(t *testing.T) {
 		return err
 	}); !errors.Is(err, ErrTeamFlowRule) {
 		t.Fatalf("leader stopped worker in B: %v", err)
+	} else if !strings.Contains(err.Error(), "a leader may not stop workers; a dispatcher may stop workers") {
+		t.Fatalf("stop refusal names the wrong action: %v", err)
 	}
 	if err := f.s.Tx(ctx, func(tx *Tx) error {
 		_, err := tx.SetAgentDesiredByAgent(workerID, dispatcherID, "stopped", workerRev)
 		return err
 	}); err != nil {
 		t.Fatalf("dispatcher stopped worker in B: %v", err)
+	}
+	if err := f.s.db.QueryRow(`SELECT desired_rev FROM agent WHERE id=?`, workerID).Scan(&workerRev); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.SetAgentDesiredByAgent(workerID, leader.ID, "active", workerRev)
+		return err
+	}); !errors.Is(err, ErrTeamFlowRule) {
+		t.Fatalf("leader resumed worker in B: %v", err)
+	} else if !strings.Contains(err.Error(), "a leader may not resume workers; a dispatcher may resume workers") {
+		t.Fatalf("resume refusal names the wrong action: %v", err)
 	}
 	var keyHash string
 	if err := f.s.db.QueryRow(`SELECT key_hash FROM agent WHERE id=?`, dispatcherID).Scan(&keyHash); err != nil {

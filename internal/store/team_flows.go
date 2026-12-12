@@ -383,7 +383,31 @@ func (tx *Tx) flowAutoJoin(projectID, role string, lead bool, roomKind, roomKey 
 	return ok && flowAllows(t.AutoJoinRoles, role), nil
 }
 
-func (tx *Tx) flowActorMayTarget(projectID, actorID, targetRole string) error {
+// flowActionRuleDetail names the action refused by a non-spawn agent tool.
+// The same spawn rules govern who may manage an existing target.
+func flowActionRuleDetail(t TeamFlowTemplate, actorRole, targetRole, action string) string {
+	roles := targetRole + "s"
+	if targetRole == "" {
+		roles = "agents"
+	}
+	detail := fmt.Sprintf("in the %s flow a %s may not %s %s", t.Key, actorRole, action, roles)
+	var allowed []string
+	for _, rule := range t.SpawnRules {
+		if flowAllows(rule.AllowedRoles, targetRole) {
+			allowed = append(allowed, rule.ActorRole)
+		}
+	}
+	if len(allowed) == 0 {
+		return detail + "; this flow does not allow that action for " + roles
+	}
+	var alternatives []string
+	for _, role := range allowed {
+		alternatives = append(alternatives, fmt.Sprintf("a %s may %s %s", role, action, roles))
+	}
+	return detail + "; " + strings.Join(alternatives, ", ")
+}
+
+func (tx *Tx) flowActorMayTarget(projectID, actorID, targetRole, action string) error {
 	var key, actorRole string
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT p.team_flow_key,r.role_key FROM project p JOIN agent a ON a.project_id=p.id JOIN role r ON r.id=a.role_id WHERE p.id=? AND a.id=?`, projectID, actorID).Scan(&key, &actorRole); err != nil {
 		return err
@@ -400,7 +424,10 @@ func (tx *Tx) flowActorMayTarget(projectID, actorID, targetRole string) error {
 			return nil
 		}
 	}
-	return &TeamFlowRuleError{Detail: flowSpawnRuleDetail(t, actorRole, targetRole)}
+	if action == "spawn" {
+		return &TeamFlowRuleError{Detail: flowSpawnRuleDetail(t, actorRole, targetRole)}
+	}
+	return &TeamFlowRuleError{Detail: flowActionRuleDetail(t, actorRole, targetRole, action)}
 }
 
 // flowActorMayTargetAgent is flowActorMayTarget for an existing agent. An
@@ -409,8 +436,8 @@ func (tx *Tx) flowActorMayTarget(projectID, actorID, targetRole string) error {
 // flow's spawn rules would not let it target that role. This keeps a leader's
 // pre-switch workers stoppable after a switch to the dispatcher flow, and lets
 // a coordinator wind down the task rooms it opened.
-func (tx *Tx) flowActorMayTargetAgent(projectID, actorID, targetID, targetRole string) error {
-	err := tx.flowActorMayTarget(projectID, actorID, targetRole)
+func (tx *Tx) flowActorMayTargetAgent(projectID, actorID, targetID, targetRole, action string) error {
+	err := tx.flowActorMayTarget(projectID, actorID, targetRole, action)
 	if !errors.Is(err, ErrTeamFlowRule) {
 		return err
 	}

@@ -301,7 +301,7 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	}
 	if flowKey != "" && flowKey != "custom" {
 		if actorKind == "agent" {
-			if err := tx.flowActorMayTarget(projectID, in.ActorID, in.RoleKey); err != nil {
+			if err := tx.flowActorMayTarget(projectID, in.ActorID, in.RoleKey, "spawn"); err != nil {
 				return AgentCard{}, err
 			}
 		}
@@ -954,7 +954,16 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 			return AgentCard{}, err
 		}
 		if actorKind == "agent" && actorID != id {
-			if err := tx.flowActorMayTargetAgent(projectID, actorID, id, roleKey); err != nil {
+			action := "manage"
+			switch desired {
+			case "stopped":
+				action = "stop"
+			case "active":
+				action = "resume"
+			case "not_accepting":
+				action = "pause"
+			}
+			if err := tx.flowActorMayTargetAgent(projectID, actorID, id, roleKey, action); err != nil {
 				return AgentCard{}, err
 			}
 		}

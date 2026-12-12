@@ -227,11 +227,11 @@ func TestResumeAgentCancelsOnlyClosurePauses(t *testing.T) {
 	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
 		for _, item := range []struct{ id, role string }{{closurePaused.ID, "researcher"}, {unauthorizedPaused.ID, "worker"}} {
-			if err := tx.flowActorMayTargetAgent(f.project.ID, dispatcher.ID, item.id, item.role); err != nil {
+			if err := tx.flowActorMayTargetAgent(f.project.ID, dispatcher.ID, item.id, item.role, "stop"); err != nil {
 				return fmt.Errorf("dispatcher target %s: %w", item.role, err)
 			}
 		}
-		if err := tx.flowActorMayTargetAgent(f.project.ID, lead.ID, unauthorizedPaused.ID, "worker"); !errors.Is(err, ErrTeamFlowRule) {
+		if err := tx.flowActorMayTargetAgent(f.project.ID, lead.ID, unauthorizedPaused.ID, "worker", "stop"); !errors.Is(err, ErrTeamFlowRule) {
 			return fmt.Errorf("leader target worker: got %v, want team flow rule", err)
 		}
 		return tx.roomClosePermission(f.project.ID, task.ID, "task", dispatcher.ID)

@@ -1195,6 +1195,10 @@ room close makes) is allowed for a role the flow's spawn rules let the actor
 target, and also for an agent the actor spawned or whose home room it
 created, so a leader keeps control of its own pre-switch rooms and workers
 after a switch to the dispatcher flow; otherwise 409 `team_flow_rule`.
+For `stop_agent`, `resume_agent` and `set_role`, this refusal names the
+operation the caller tried and any role that may perform it in the current
+flow. For example, a leader refused a worker stop in the dispatcher flow is
+told that the dispatcher may stop workers.
 Closing a task room stops its active workers and posts a room system note.
 `resume_agent` reactivates a stopped worker in its task room, preserving the
 worktree and harness session. It reopens the room in the same call when the

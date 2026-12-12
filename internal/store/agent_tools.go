@@ -71,7 +71,7 @@ func (tx *Tx) ResumeAgentAsTool(agentID, actorID, reason string) (AgentCard, []A
 	if err := tx.authorizeSpawnActor(projectID, "agent", actorID, false); err != nil {
 		return AgentCard{}, nil, err
 	}
-	if err := tx.flowActorMayTargetAgent(projectID, actorID, agentID, roleKey); err != nil {
+	if err := tx.flowActorMayTargetAgent(projectID, actorID, agentID, roleKey, "resume"); err != nil {
 		return AgentCard{}, nil, err
 	}
 	var restored []AgentCard
@@ -193,7 +193,7 @@ func (tx *Tx) restoreRoomClosePausedAgents(projectID, roomID, actorID string) ([
 		if desired != "not_accepting" || rev != p.rev || homeRoomID != roomID {
 			continue
 		}
-		if err := tx.flowActorMayTargetAgent(projectID, actorID, p.agentID, roleKey); err != nil {
+		if err := tx.flowActorMayTargetAgent(projectID, actorID, p.agentID, roleKey, "resume"); err != nil {
 			if !errors.Is(err, ErrTeamFlowRule) {
 				return nil, err
 			}
@@ -398,11 +398,11 @@ func (tx *Tx) SetAgentRoleAsTool(agentID, actorID, roleKey string, rev int64) (A
 	if flowKey != "" && flowKey != "custom" {
 		flow, _ := teamFlowTemplate(flowKey)
 		if actorID != agentID {
-			if err := tx.flowActorMayTarget(projectID, actorID, oldRoleKey); err != nil {
+			if err := tx.flowActorMayTarget(projectID, actorID, oldRoleKey, "set the role of"); err != nil {
 				return AgentCard{}, err
 			}
 		}
-		if err := tx.flowActorMayTarget(projectID, actorID, roleKey); err != nil {
+		if err := tx.flowActorMayTarget(projectID, actorID, roleKey, "set the role of"); err != nil {
 			return AgentCard{}, err
 		}
 		rows, err := tx.tx.QueryContext(tx.ctx, `SELECT r.kind,r.team_flow_room_key,r.title,r.purpose FROM room_member m JOIN room r ON r.id=m.room_id WHERE m.member_kind='agent' AND m.member_id=? AND m.left_at IS NULL AND r.kind<>'dm'`, agentID)

@@ -30,6 +30,28 @@ func TestFlowSpawnRuleDetailNamesAllowedRolesAndRooms(t *testing.T) {
 	}
 }
 
+func TestFlowAgentToolRefusalsNameTheAction(t *testing.T) {
+	flow, _ := teamFlowTemplate("leader-dispatcher")
+	for _, action := range []string{
+		"stop", "resume", "pause", "set the role of", "message", "read output from",
+	} {
+		t.Run(action, func(t *testing.T) {
+			detail := flowActionRuleDetail(flow, "leader", "worker", action)
+			for _, want := range []string{
+				"leader-dispatcher", "a leader may not " + action + " workers",
+				"a dispatcher may " + action + " workers",
+			} {
+				if !strings.Contains(detail, want) {
+					t.Fatalf("%q misses %q", detail, want)
+				}
+			}
+			if strings.Contains(detail, "spawn") {
+				t.Fatalf("%q describes spawning instead of %s", detail, action)
+			}
+		})
+	}
+}
+
 func TestFlowJoinRuleDetailNamesTheRoomsAdmittedRoles(t *testing.T) {
 	dispatcher, _ := teamFlowTemplate("leader-dispatcher")
 	detail := flowJoinRuleDetail(dispatcher, "research", "worker")
@@ -94,10 +116,13 @@ func TestSetRoleRefusalNamesTheFlowRule(t *testing.T) {
 	if !errors.As(err, &flowRule) {
 		t.Fatalf("set_role to a role the flow does not offer: %v, want a TeamFlowRuleError", err)
 	}
-	for _, want := range []string{"leader-workers", "worker", "reviewer", "researcher is not available in this project's flow"} {
+	for _, want := range []string{"leader-workers", "a leader may not set the role of researchers", "this flow does not allow that action for researchers"} {
 		if !strings.Contains(flowRule.Detail, want) {
 			t.Fatalf("set_role refusal %q misses %q", flowRule.Detail, want)
 		}
+	}
+	if strings.Contains(flowRule.Detail, "spawn") {
+		t.Fatalf("set_role refusal describes spawning: %q", flowRule.Detail)
 	}
 	_ = card
 }

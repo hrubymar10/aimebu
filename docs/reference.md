@@ -1605,7 +1605,9 @@ message a person of its own project with `dm_human`. Reach an agent in a room yo
 `room_history` returns bounded message excerpts with `next_before` for paging;
 private chats require current membership. `set_role` changes an idle or
 stopped agent in the same project, updates its revision, and records the change
-in the room and system events.
+in the room and system events. A team-flow refusal for `stop_agent`,
+`resume_agent` or `set_role` names that operation and any role allowed to
+perform it for the target role.
 `spawn_agent` takes `role_key` and uses the next available role default when
 the tool and model are omitted. An explicit machine limits defaults to that
 machine; a matching default supplies the machine when none was named. A

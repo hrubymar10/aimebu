@@ -279,7 +279,7 @@ func (tx *Tx) agentDMGateForTurn(c agentDMCaller, targetID, answeringTurnID stri
 		if targetProject != c.project {
 			return "", ErrForbidden
 		}
-		if err := tx.flowActorMayTargetAgent(c.project, c.id, targetID, targetRole); err != nil {
+		if err := tx.flowActorMayTargetAgent(c.project, c.id, targetID, targetRole, "message"); err != nil {
 			if errors.Is(err, ErrTeamFlowRule) {
 				return "", ErrForbidden
 			}
