@@ -729,6 +729,16 @@ The owner or an admin can also mark a remote machine's disconnected instance
 gone by hand (see "Remote hosts" under Side by side); the effect on its turns
 and jobs is the one above.
 
+A hello that names a turn the store does not know is not refused: a journal
+can outlive the turn rows it holds (a database restored beside a journal that
+survived, an import, a turn dropped by hand), and one such turn must not
+reject the whole hello, or every turn the journal still carries behind it
+never drains. The unknown turn is dropped and recorded as a
+`supervisor_journal_unknown_turn` event for the system-events feed, naming
+the machine, the journal and the turn; the turns the store does know drain as
+usual. A turn the store knows but another agent or generation claims, and a
+turn frame with no turn id, are still refused with a policy-violation close.
+
 The journal uses SQLite WAL with `synchronous=FULL`. On `deliver`, the
 supervisor sends `ack persisted`, commits `turn_start`, sends `ack accepted`,
 then starts the adapter process. If the adapter cannot launch it (for

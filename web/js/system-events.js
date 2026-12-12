@@ -30,7 +30,7 @@ const labels = {
   usage_limit_threshold: 'Usage limit threshold reached', usage_limit_reset: 'Usage limit reset', usage_limit_decided: 'Usage limit decision',
   usage_login_rejected: 'Usage login rejected',
   scope_control_requested: 'Scope control requested', notes_dropped: 'Queued notes dropped',
-  machine_created: 'Machine added', machine_approved: 'Machine approved', machine_revoked: 'Machine revoked', machine_key_rotated: 'Machine key rotated', machine_pairing_created: 'Machine pairing created', machine_scope_updated: 'Machine scope changed', supervisor_instance_gone: 'Supervisor instance written off',
+  machine_created: 'Machine added', machine_approved: 'Machine approved', machine_revoked: 'Machine revoked', machine_key_rotated: 'Machine key rotated', machine_pairing_created: 'Machine pairing created', machine_scope_updated: 'Machine scope changed', supervisor_instance_gone: 'Supervisor instance written off', supervisor_journal_unknown_turn: 'Journal named a turn the server does not know',
   user_created: 'User created', user_deactivated: 'User deactivated', user_admin_changed: 'Admin changed', user_invite_created: 'Invite created', user_invite_redeemed: 'Invite redeemed',
   credential_alert: 'Credential alert', update_status: 'Update status', full_backup: 'Full backup',
   db_check_failed: 'Database check failed',

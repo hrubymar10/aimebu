@@ -219,6 +219,25 @@ func (s *Store) RecordSupervisorMultipleActive(ctx context.Context, machineID, j
 	})
 }
 
+// RecordSupervisorJournalUnknownTurns records the system events a person sees when a supervisor's hello named turns the store
+// does not know (supervisor_journal_unknown_turn, one per turn, in the system-events feed): a journal can outlive the turn rows
+// it holds, and the server drops such a turn instead of refusing the whole hello. The payload names the machine, the journal
+// and the turn, so the open work of the journal can be compared with the store's own.
+func (s *Store) RecordSupervisorJournalUnknownTurns(ctx context.Context, machineID, journalID string, turnIDs []string) error {
+	if len(turnIDs) == 0 {
+		return nil
+	}
+	return s.Tx(ctx, func(tx *Tx) error {
+		for _, turnID := range turnIDs {
+			if _, err := tx.AppendEvent(Event{Kind: "supervisor_journal_unknown_turn",
+				PayloadJSON: payloadJSON(map[string]string{"machine_id": machineID, "journal": journalID, "turn_id": turnID})}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // MarkSupervisorInstanceGone records that an instance is finished for good (its journal is gone or replaced) and loses what it still holds:
 // every open turn it owns becomes lost, with the recovery path and the supervisor_journal_changed event a journal change always had, and every
 // open command job ends (failed when it never started, lost otherwise). Other instances of the machine are untouched. It returns the number

@@ -380,6 +380,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	seenHello := map[string]bool{}
 	journaled := map[string]turnBinding{}
+	unknownTurns := map[string]bool{}
 	for _, item := range hello.Agents {
 		generation, ok := bound[item.AgentID]
 		if !ok || (generation != item.Generation && len(item.OpenTurns) == 0) {
@@ -393,7 +394,19 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		seenHello[key] = true
 		for _, turn := range item.OpenTurns {
+			if turn.TurnID == "" {
+				conn.Close(websocket.StatusPolicyViolation, "empty journal turn id")
+				return
+			}
 			turnAgent, turnGeneration, err := s.Store.TurnBinding(ctx, turn.TurnID)
+			if errors.Is(err, sql.ErrNoRows) {
+				// A journal can outlive the turns it holds: a database restored beside a journal that survived, an import, or a turn
+				// dropped by hand. The binding cannot be checked for a turn the store does not know, but one such turn must not
+				// reject the whole hello, or every turn the journal still carries behind it never drains. The turn is dropped and
+				// recorded for the system-events feed, the way ReconcileMachineHelloWithRole settles what the store does know.
+				unknownTurns[turn.TurnID] = true
+				continue
+			}
 			if err != nil || turnAgent != item.AgentID || turnGeneration != item.Generation {
 				conn.Close(websocket.StatusPolicyViolation, "invalid journal turn binding")
 				return
@@ -408,6 +421,17 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			journaled[turn.TurnID] = turnBinding{item.AgentID, item.Generation}
+		}
+	}
+	if len(unknownTurns) > 0 {
+		ids := make([]string, 0, len(unknownTurns))
+		for turnID := range unknownTurns {
+			ids = append(ids, turnID)
+		}
+		if err := s.Store.RecordSupervisorJournalUnknownTurns(ctx, machineID, hello.JournalID, ids); err != nil {
+			telemetry.ReportError(ctx, "machine", fmt.Errorf("connection setup: recording the unknown journal turns: %w", err))
+			conn.Close(websocket.StatusInternalError, "machine state error")
+			return
 		}
 	}
 	if !restartPending {
