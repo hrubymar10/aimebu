@@ -104,19 +104,19 @@ func (tx *Tx) PoolGaps(projectID string) ([]PoolGap, error) {
 		if !used[roleKey] {
 			continue
 		}
-		if len(usablePoolEntries(globalJSON, usable)) > 0 {
-			continue
-		}
-		override := false
+		// The pool in force is the project's override when it has a row for the role, and the role's own otherwise: the spawn path
+		// takes exactly that pool (RoleSpawnDefaults, nextRoleSpawnDefault), so a global pool of usable entries does not close a gap
+		// an override leaves open.
+		effectiveJSON, override := globalJSON, false
 		var overrideJSON string
 		err := tx.tx.QueryRowContext(tx.ctx, `SELECT items_json FROM project_role_spawn_default WHERE project_id=? AND role_id=?`, projectID, roleID).Scan(&overrideJSON)
 		if err == nil {
-			override = true
-			if len(usablePoolEntries(overrideJSON, usable)) > 0 {
-				continue
-			}
+			effectiveJSON, override = overrideJSON, true
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
+		}
+		if len(usablePoolEntries(effectiveJSON, usable)) > 0 {
+			continue
 		}
 		gaps = append(gaps, PoolGap{RoleID: roleID, RoleKey: roleKey, RoleLabel: label, Override: override})
 	}
@@ -187,23 +187,23 @@ func (tx *Tx) notifyPoolGap(projectID, roomID, roleID string) error {
 	if err != nil {
 		return err
 	}
-	var globalJSON string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT spawn_defaults_json FROM role WHERE id=? AND deleted_at IS NULL`, roleID).Scan(&globalJSON); err != nil {
+	var effectiveJSON string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT spawn_defaults_json FROM role WHERE id=? AND deleted_at IS NULL`, roleID).Scan(&effectiveJSON); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		return err
 	}
-	if len(usablePoolEntries(globalJSON, usable)) > 0 {
-		return nil
-	}
+	// The pool in force is the project's override when it has a row for the role and the role's own otherwise, exactly as the spawn
+	// reads it: a usable global pool does not fill a project whose override is empty or unavailable, and that spawn would fail.
 	var overrideJSON string
 	err = tx.tx.QueryRowContext(tx.ctx, `SELECT items_json FROM project_role_spawn_default WHERE project_id=? AND role_id=?`, projectID, roleID).Scan(&overrideJSON)
-	if errors.Is(err, sql.ErrNoRows) {
-		// The global pool is the effective one and it has no usable entry.
-	} else if err != nil {
+	if err == nil {
+		effectiveJSON = overrideJSON
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
-	} else if len(usablePoolEntries(overrideJSON, usable)) > 0 {
+	}
+	if len(usablePoolEntries(effectiveJSON, usable)) > 0 {
 		return nil
 	}
 	var prior int

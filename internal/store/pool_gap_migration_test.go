@@ -107,3 +107,93 @@ func TestPoolGapCountsOnlyUsableEntries(t *testing.T) {
 		t.Fatalf("the entry is usable again once its model is listed, so the gap is gone: %+v", gaps)
 	}
 }
+
+// A project's override replaces the global pool in the spawn path (effectivePool, RoleSpawnDefaults), so the gap checks read the
+// pool in force: an override that is empty, or lists only models no launcher lists any more, is a gap while the global pool is
+// usable, because a spawn of that role in the project would fail on the override. A usable override closes a gap the global pool
+// would leave open.
+func TestPoolGapReadsThePoolInForceForProjectOverrides(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	project, err := s.CreateProject(ctx, Project{Name: "override-gaps", Folder: "/tmp/override-gaps"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO machine(id,name,key_hash,approved,is_host) VALUES ('mch_ovr','host','k',1,1)`,
+		`INSERT INTO machine_launcher(id,machine_id,tool,name,command,enabled) VALUES ('lnch_ovr','mch_ovr','codex','native','codex',1)`,
+		`INSERT INTO harness_model(launcher_id,slug,label,position,source,available) VALUES
+			('lnch_ovr','gpt-6-sol','Sol',0,'detected',1),('lnch_ovr','gpt-6-vale','Vale',1,'detected',1),('lnch_ovr','gpt-6-gone','Gone',2,'detected',0)`,
+		`UPDATE role SET spawn_defaults_json='[{"launcher_id":"lnch_ovr","model":"gpt-6-sol"}]' WHERE role_key='worker'`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workerGap := func() (PoolGap, bool) {
+		t.Helper()
+		gaps, err := s.PoolGaps(ctx, project.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, gap := range gaps {
+			if gap.RoleKey == "worker" {
+				return gap, true
+			}
+		}
+		return PoolGap{}, false
+	}
+	if gap, ok := workerGap(); ok {
+		t.Fatalf("a usable global pool with no override is no gap: %+v", gap)
+	}
+	// The project's override is empty: the spawn reads an empty pool although the global pool is usable, so the gap belongs to
+	// the override and the popup must ask for it.
+	if _, err := s.db.Exec(`INSERT INTO project_role_spawn_default(project_id,role_id,items_json,pick_mode)
+		SELECT ?,id,'[]','in_turn' FROM role WHERE role_key='worker'`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	gap, ok := workerGap()
+	if !ok {
+		t.Fatal("an empty project override is a gap while the global pool is usable")
+	}
+	if !gap.Override {
+		t.Fatalf("the gap must name the override it belongs to: %+v", gap)
+	}
+	// The same holds when the override lists only models no launcher lists any more.
+	if _, err := s.db.Exec(`UPDATE project_role_spawn_default SET items_json='[{"launcher_id":"lnch_ovr","model":"gpt-6-gone"}]'
+		WHERE project_id=?`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := workerGap(); !ok {
+		t.Fatal("an override whose every entry is unavailable is a gap while the global pool is usable")
+	}
+	// The event the popup opens on follows the same pool, so the seat that makes a role used reports the gap the spawn hits.
+	const roomID = "room_ovr"
+	if _, err := s.db.Exec(`INSERT INTO room(id,project_id,depth,kind,title,created_by,created_at)
+		VALUES (?,?,0,'home','Override gaps','usr_ovr','2026-01-01T00:00:00Z')`, roomID, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	var roleID string
+	if err := s.db.QueryRow(`SELECT id FROM role WHERE role_key='worker'`).Scan(&roleID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error { return tx.notifyPoolGap(project.ID, roomID, roleID) }); err != nil {
+		t.Fatal(err)
+	}
+	var reported int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE project_id=? AND room_id=? AND kind='pool_gap_detected'`, project.ID, roomID).Scan(&reported); err != nil {
+		t.Fatal(err)
+	}
+	if reported != 1 {
+		t.Fatalf("the unusable override reported %d gap events, want 1", reported)
+	}
+	// A usable override closes the gap even though the global pool is what it was.
+	if _, err := s.db.Exec(`UPDATE project_role_spawn_default SET items_json='[{"launcher_id":"lnch_ovr","model":"gpt-6-vale"}]'
+		WHERE project_id=?`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if gap, ok := workerGap(); ok {
+		t.Fatalf("a usable override closes the gap: %+v", gap)
+	}
+}
