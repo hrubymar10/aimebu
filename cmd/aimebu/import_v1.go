@@ -44,8 +44,9 @@ func openServerLock(dir string, create bool) (*os.File, error) {
 			// The flock is held: record this process as the owner (and
 			// refuse a lock whose record another host still holds fresh,
 			// see writerlock.go), so a filesystem that cannot lock across
-			// hosts refuses a second server too.
-			if err := acquireWriterLock(file, writerLockFreshLimit); err != nil {
+			// hosts refuses a second server too. A probe (create=false)
+			// publishes no record of its own, so it claims none.
+			if err := acquireWriterLock(file, writerLockFreshLimit, create); err != nil {
 				return nil, err
 			}
 			return file, nil

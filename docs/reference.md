@@ -340,7 +340,12 @@ service manager. The lock file also carries an owner record — the host id, PID
 time it was taken and a heartbeat the server refreshes every 30 seconds — written under the lock and cleared when it is released, so a
 filesystem that cannot lock across hosts (a shared folder a container host also mounts, say) refuses a second server while the first
 lives: a lock whose record names another host and beats refuses, on this host the flock stays the authority, and a cross-host lockout
-ends when the record's heartbeat is more than two minutes stale. `aimebu prune` and the supervisor journal lock take the same owner
+ends when the record's heartbeat is more than two minutes stale. One read, judgement and write of that record runs under a short-lived claim file
+beside the lock (`server/.writer.lock.claim`, published as a hard link, so it appears complete or not at all): the flock cannot order two hosts, and the
+claim is what stops two of them from both reading an empty record before either writes one. A holder keeps the claim for the length of one decision — a
+heartbeat's record write included — and removes it after, so a reader never sees the truncate-before-write gap of a record being refreshed; a claim left
+by a process that died holding it is taken down by the next taker, and a filesystem that cannot hard-link keeps the record's heartbeat as the only
+decider. `aimebu prune` and the supervisor journal lock take the same owner
 record. The server writes its own pid file, `server/aimebu.pid`, once it holds the lock (in every mode) and removes it when
 it exits; `stop` signals only the process that file names, only while the lock is held, and only if that process can be inspected and
 is an aimebu server (otherwise nothing is signalled and the message says what to do by hand), so a stale file does not get an unrelated

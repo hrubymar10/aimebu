@@ -207,9 +207,11 @@ func pruneLock(path, owner string) (*os.File, error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("%s is running; stop it before pruning: %w", owner, err)
 	}
-	// The owner record goes in under the flock, like the server's: a lock
-	// another host still holds fresh is refused here too (see writerlock.go).
-	if err := acquireWriterLock(file, writerLockFreshLimit); err != nil {
+	// The owner record goes in under the flock and the claim, like the server's:
+	// a lock another host still holds fresh is refused here too, and two hosts
+	// cannot both read an empty record before either writes one (see
+	// writerlock.go).
+	if err := acquireWriterLock(file, writerLockFreshLimit, true); err != nil {
 		return nil, err
 	}
 	return file, nil

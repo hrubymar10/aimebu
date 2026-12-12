@@ -273,3 +273,184 @@ func TestServerWritesWriterLockRecord(t *testing.T) {
 		t.Fatalf("the stopped server left its record behind: %q", string(data))
 	}
 }
+
+// writeTestWriterLockClaim puts a claim in place the way another process does:
+// a regular file holding one owner record.
+func writeTestWriterLockClaim(t *testing.T, claimPath, host string, pid int, beat time.Time) {
+	t.Helper()
+	record := map[string]string{
+		"host":  host,
+		"pid":   strconv.Itoa(pid),
+		"since": beat.Format(time.RFC3339),
+		"beat":  beat.Format(time.RFC3339),
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claimPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testClaimPath(dir string) string {
+	return filepath.Join(dir, ".writer.lock"+writerLockClaimSuffix)
+}
+
+func readTestWriterLockSince(t *testing.T, dir string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, ".writer.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatalf(".writer.lock does not hold an owner record: %v (%q)", err, string(data))
+	}
+	since, _ := record["since"].(string)
+	return since
+}
+
+// One read, judgement and write of the record runs under a claim beside the
+// lock, because the flock cannot order two hosts: a host that holds the claim is
+// the one deciding on the record, and an acquisition that finds the claim waits
+// for it rather than claiming the lock on the empty record the claimant has
+// already read.
+func TestWriterLockAcquisitionWaitsForAnotherHostsClaim(t *testing.T) {
+	dir := t.TempDir()
+	writeTestWriterLockClaim(t, testClaimPath(dir), writerLockTestOtherHost, 4321, time.Now())
+	// The lock file is empty: the state the other host's claimant read, and
+	// the state it is about to write over.
+	if err := os.WriteFile(filepath.Join(dir, ".writer.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		file *os.File
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		file, err := openServerLock(dir, true)
+		done <- result{file, err}
+	}()
+	select {
+	case got := <-done:
+		if got.file != nil {
+			unlockServerDirectory(got.file)
+		}
+		t.Fatalf("the lock was claimed while another host held the claim (err=%v)", got.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := os.Remove(testClaimPath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("the acquisition was refused after the claim went away: %v", got.err)
+		}
+		unlockServerDirectory(got.file)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the acquisition never finished once the claim went away")
+	}
+}
+
+// A claim another process holds only for its decision is taken down by the host
+// whose acquisition took it: nothing of it outlives the acquisition.
+func TestWriterLockClaimIsReleasedWithTheAcquisition(t *testing.T) {
+	dir := t.TempDir()
+	file, err := openServerLock(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(testClaimPath(dir)); !os.IsNotExist(err) {
+		unlockServerDirectory(file)
+		t.Fatalf("the acquisition left its claim in place: %v", err)
+	}
+	unlockServerDirectory(file)
+}
+
+// A claim of a process that died holding it does not keep the next acquisition
+// out: it is stale, taken down, and the record decides as it always did.
+func TestWriterLockAbandonedClaimIsTakenDown(t *testing.T) {
+	dir := t.TempDir()
+	writeTestWriterLockClaim(t, testClaimPath(dir), writerLockTestOtherHost, 4321, time.Now().Add(-writerLockClaimStale-time.Minute))
+	file, err := openServerLock(dir, true)
+	if err != nil {
+		t.Fatalf("an abandoned claim refused the acquisition: %v", err)
+	}
+	defer unlockServerDirectory(file)
+	if _, pid, _, _ := readTestWriterLockRecord(t, dir); pid != os.Getpid() {
+		t.Fatalf("the record names pid %d, want this process's %d", pid, os.Getpid())
+	}
+}
+
+// The heartbeat keeps the time the lock was taken and stops writing once
+// another host's record has replaced its own: it never overwrites a record that
+// is no longer its own.
+func TestWriterLockHeartbeatKeepsSinceAndYieldsToANewOwner(t *testing.T) {
+	dir := t.TempDir()
+	file, err := openServerLock(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlockServerDirectory(file)
+	since := readTestWriterLockSince(t, dir)
+	if since == "" {
+		t.Fatal("the acquired record names no time it was taken")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".writer.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, ok := decodeWriterLockRecord(data)
+	if !ok {
+		t.Fatalf(".writer.lock does not hold a record: %q", string(data))
+	}
+	time.Sleep(1100 * time.Millisecond) // one beat is a second wide in the record
+	if !beatWriterLockRecord(file, &record) {
+		t.Fatal("this holder's own beat reported the lock as another's")
+	}
+	if sinceNow := readTestWriterLockSince(t, dir); sinceNow != since {
+		t.Fatalf("the beat moved the time the lock was taken from %s to %s", since, sinceNow)
+	}
+	// Another host took the lock after judging this holder stale: the next
+	// beat must leave that record alone and stop.
+	writeTestWriterLockRecord(t, dir, writerLockTestOtherHost, 4321, "other-boot", time.Now())
+	if beatWriterLockRecord(file, &record) {
+		t.Fatal("the beat reported the lock as this holder's although another host's record replaced it")
+	}
+	if host, _, _, _ := readTestWriterLockRecord(t, dir); host != writerLockTestOtherHost {
+		t.Fatalf("the beat overwrote another host's record with %q", host)
+	}
+}
+
+// Stopping the heartbeat waits for the loop to exit, so no beat can land after
+// the stop returns: the caller clears the record and releases the flock next,
+// and a late beat would leave a record behind for a lock nobody holds.
+func TestWriterLockHeartbeatStopWaitsForTheLoop(t *testing.T) {
+	dir := t.TempDir()
+	file, err := openServerLock(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlockServerDirectory(file)
+	previous := writerLockHeartbeat
+	writerLockHeartbeat = time.Millisecond
+	defer func() { writerLockHeartbeat = previous }()
+	stop := startWriterLockHeartbeat(file)
+	time.Sleep(50 * time.Millisecond)
+	stop()
+	stopped, err := os.ReadFile(filepath.Join(dir, ".writer.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	after, err := os.ReadFile(filepath.Join(dir, ".writer.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stopped) != string(after) {
+		t.Fatalf("a beat landed after the stop returned:\n%s\n%s", stopped, after)
+	}
+}
