@@ -435,10 +435,13 @@ func TestAcceptsGzip(t *testing.T) {
 // with its empty-pool popup and Recommended models panel, the reviewer-off
 // setup step, the routine-unread column, the app-mac and swipe-edge fixes,
 // and the inbox-flash test gate) measure 618,237 entry bytes and 1,268,188
-// across scripts; both ceilings again go to the next 500 above.
+// across scripts; both ceilings again go to the next 500 above. The percent
+// formatter (web/js/percent-text.js and its call sites) adds 332 bytes: the
+// all-scripts build measures 1,268,520, so that ceiling goes to 1,268,700.
+// The leader re-measures once at the end and may drop or adjust this raise.
 const entryCeiling = 618_500
 
-const allScriptsCeiling = 1_268_500
+const allScriptsCeiling = 1_268_700
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
