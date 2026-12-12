@@ -74,6 +74,16 @@ async function main() {
   const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
   const type = (page, selector, value) => page.$eval(selector, (el, value) => { el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); }, value);
   const click = (page, selector) => page.$eval(selector, el => el.click());
+  // A row's model: its choice is a button that opens the Spawn dialog's picker, and an option in the list picks it; the hidden native select
+  // carries the picked value, so the tests read what the form would save.
+  const models = page => page.$$eval('#role-editor .spawn-default-row .model-combobox-native', selects => selects.map(select => select.value));
+  const pick = async (page, index, text) => {
+    const row = (await page.$$('#role-editor .spawn-default-row'))[index];
+    await (await row.$('.model-combobox-value')).click();
+    await row.waitForSelector('.model-combobox-list:not([hidden])');
+    for (const option of await row.$$('.model-combobox-option')) if (await option.evaluate(node => node.textContent) === text) { await option.click(); return; }
+    throw new Error(`no model option "${text}"`);
+  };
   const count = (page, method, requestPath = '') => page.evaluate((method, requestPath) => window.__requests.filter(request => request.method === method && request.path.startsWith(requestPath)).length, method, requestPath);
   const shown = page => page.evaluate(() => {
     const form = document.querySelector('#role-editor');
@@ -270,11 +280,11 @@ async function main() {
       assert.equal((await effort()).value, 'high');
       assert.equal(await page.evaluate(() => window.__page.hasUnsavedChanges()), true, 'an effort pick is an edit');
       // A model that also offers the level keeps it; one with no levels drops it and disables the select.
-      await page.select('#role-editor .spawn-default-controls > select:first-child', 'l1:c');
+      await pick(page, 0, 'Codex · openai/c');
       assert.deepEqual(await effort(), { options: [['', 'Harness default'], ['high', 'High'], ['max', 'Max']], value: 'high', disabled: false, name: true });
-      await page.select('#role-editor .spawn-default-controls > select:first-child', 'l1:b');
+      await pick(page, 0, 'Codex · openai/b');
       assert.deepEqual(await effort(), { options: [['', 'No effort control']], value: '', disabled: true, name: true });
-      await page.select('#role-editor .spawn-default-controls > select:first-child', 'l1:a');
+      await pick(page, 0, 'Codex · openai/a');
       assert.equal((await effort()).value, '', 'the level dropped with model B does not come back with model A');
       await page.select('#role-editor [aria-label="Default agent 1 reasoning effort"]', 'low');
       await page.evaluate(() => { delete window.__auto['GET /api/roles']; document.querySelector('#role-editor').requestSubmit(); });
@@ -288,7 +298,7 @@ async function main() {
       await click(page, '#roles-cards [data-role-key=leader] .role-card-edit');
       await type(page, '#role-editor [aria-label="Filter default agent models"]', 'openai/b');
       await click(page, '#role-editor [aria-label="Add default agent"]');
-      assert.deepEqual(await page.$$eval('#role-editor .spawn-default-controls > select:first-child', nodes => nodes.map(node => node.value)), ['l1:b'], 'Add uses the visible filtered choice');
+      assert.deepEqual(await models(page), ['l1:b'], 'Add uses the visible filtered choice');
       await page.evaluate(() => { delete window.__auto['GET /api/roles']; document.querySelector('#role-editor').requestSubmit(); });
       const put = await pending(page, 'PUT', '/api/roles/role_leader');
       assert.deepEqual(await page.evaluate(index => window.__requests[index].body.default_agents, put), [{ launcher_id: 'l1', model: 'b' }], 'the filtered choice is saved');
@@ -300,29 +310,32 @@ async function main() {
       const page = await mount({ auto });
       await click(page, '#roles-cards [data-role-key=worker] .role-card-edit');
       await page.waitForFunction(() => document.querySelector('#role-editor .spawn-default-controls'));
-      assert.deepEqual(await page.$$eval('#role-editor .spawn-default-controls > select:first-child option', rows => rows.map(row => [row.textContent, row.title])),
-        [['l1 · unknown/a (unavailable)', ''], ['Pi · cloud/flash', 'Flash · Host'], ['Pi · local/flash', 'Flash · Host']], 'role defaults distinguish providers');
+      assert.deepEqual(await page.$$eval('#role-editor .spawn-default-row .model-combobox-native option', rows => rows.map(row => [row.textContent, row.title])),
+        [['l1 · unknown/a (unavailable)', 'No longer offered by this harness'], ['Pi · cloud/flash', 'Flash · Host'], ['Pi · local/flash', 'Flash · Host']], 'role defaults distinguish providers');
       await page.close();
     }
     {
-      // A pool's own order is the person's priority: the default-agent choices keep the catalog's order, however it sorts by name.
+      // The picker's choices are sorted with compareModelNames inside a group, while a pool's own order is the person's priority: the rows keep
+      // the order the person picked (zulu before alpha), and the list offers alpha before zulu.
       const auto = { ...AUTO, 'GET /api/spawn-catalog?machine_id=m1': { tools: [{ tool: 'pi', launcher_id: 'l1', label: 'Pi',
         models: [{ id: 'zulu', label: 'Zulu' }, { id: 'alpha', label: 'Alpha' }] }] } };
-      const page = await mount({ auto });
+      const pooled = { ...AUTO, ...auto, [READ]: ROLES.map(item => item.role_key === 'worker' ? { ...item, default_agents: [{ launcher_id: 'l1', model: 'a' }, { launcher_id: 'l1', model: 'zulu' }, { launcher_id: 'l1', model: 'alpha' }] } : item) };
+      const page = await mount({ auto: pooled });
       await click(page, '#roles-cards [data-role-key=worker] .role-card-edit');
       await page.waitForFunction(() => document.querySelector('#role-editor .spawn-default-controls'));
-      assert.deepEqual(await page.$$eval('#role-editor .spawn-default-controls > select:first-child option', rows => rows.map(row => row.textContent)),
-        ['l1 · unknown/a (unavailable)', 'Pi · ollama-cloud/zulu', 'Pi · ollama-cloud/alpha'], 'the pool order stays in the default-agent choices');
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#role-editor .spawn-default-row')[0].querySelectorAll('.model-combobox-native option')].map(option => option.textContent)),
+        ['l1 · unknown/a (unavailable)', 'Pi · ollama-cloud/alpha', 'Pi · ollama-cloud/zulu'], 'the picker\'s choices are sorted by name, the model it no longer offers stays listed');
+      assert.deepEqual(await models(page), ['l1:a', 'l1:zulu', 'l1:alpha'], 'the pool entries keep the person\'s own order');
       await page.close();
     }
     {
       const page = await mount();
       await click(page, '#roles-cards [data-role-key=leader] .role-card-edit');
-      const rows = () => page.$$eval('#role-editor .spawn-default-controls > select:first-child', selects => selects.map(select => select.value));
+      const rows = () => models(page);
       assert.deepEqual([await rows(), await page.$('#role-editor select[aria-label="Default agent selection mode"]')], [[], null]);
       await click(page, '#role-editor [aria-label="Add default agent"]');
       assert.deepEqual([await rows(), await page.evaluate(() => document.activeElement.getAttribute('aria-label'))], [['l1:a'], 'Default agent 1 harness and model'], 'Add picks the first choice and focuses it');
-      await page.select('#role-editor .spawn-default-controls > select:first-child', 'l1:b');
+      await pick(page, 0, 'Codex · openai/b');
       await click(page, '#role-editor [aria-label="Add default agent"]');
       assert.deepEqual(await rows(), ['l1:b', 'l1:a']);
       assert.notEqual(await page.$('#role-editor select[aria-label="Default agent selection mode"]'), null, 'with several defaults the form offers Pick order');
@@ -337,7 +350,7 @@ async function main() {
       await page.close();
       const gone = await mount({ auto: { ...AUTO, 'GET /api/spawn-catalog?machine_id=m1': { tools: [] } } });
       await click(gone, '#roles-cards [data-role-key=worker] .role-card-edit');
-      assert.deepEqual(await gone.$$eval('#role-editor .spawn-default-controls > select:first-child option', options => options.map(option => option.textContent)), ['l1 · unknown/a (unavailable)'], 'a default that is no longer offered stays visible, named as unavailable');
+      assert.deepEqual(await gone.$$eval('#role-editor .spawn-default-row .model-combobox-native option', options => options.map(option => option.textContent)), ['l1 · unknown/a (unavailable)'], 'a default that is no longer offered stays visible, named as unavailable');
       assert.equal(await gone.$eval('#role-editor [aria-label="Add default agent"]', el => el.disabled), true, 'nothing to add when nothing is offered');
       await gone.close();
     }

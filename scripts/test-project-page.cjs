@@ -824,8 +824,8 @@ async function main() {
       assert.equal(await page.$eval('#team-flow-home select[name=model]', node => node.value), 'strong', 'the advisor preselects its role default');
       assert.equal(await page.$eval('#team-flow-home .team-setup-hint', node => node.textContent), "Pick a stronger model than the leader's.");
       await next('Workers and reviewers');
-      assert.deepEqual(await page.$$eval('#team-flow-home .team-setup-defaults .spawn-default-controls > select:first-child option', nodes => nodes.slice(0, 2).map(node => node.textContent)), ['Claude · anthropic/strong — Box', 'Claude · anthropic/fast — Box'], 'two machines stay visible in default option text');
-      // A pool's own order is the person's priority: the options keep the catalog's order (Box's strong, then fast; Remote last), not a sort.
+      assert.deepEqual(await page.$$eval('#team-flow-home .team-setup-defaults .spawn-default-row .model-combobox-native option', nodes => nodes.slice(0, 3).map(node => { const [harness, model] = node.textContent.split(' · '); return [harness, model.split('/').at(-1)]; })),
+        [['Claude', 'fast — Box'], ['Claude', 'strong — Box'], ['Claude', 'fast — Remote']], 'two machines stay visible in the picker, each harness and machine a group with its choices sorted by name');
       await next('Reviewer agents');
       await next('Project settings');
       assert.equal(await page.$eval('#team-flow-home .team-setup-limit-hint', node => node.textContent), 'Leader and advisor are not counted.');
@@ -1167,7 +1167,42 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#room-scope-control .scope-control-status').textContent, document.querySelector('#room-scope-control .scope-control-bridge').dataset.desired]), ['', '']);
       await page.close();
     }
-    // Default agents per role: choosing Custom shows the picker, saving sends the list, and a failed save says why.
+    // Default agents per role: each row shows its whole choice as text, its picker is grouped by harness and searched, the picked choice is
+    // saved, and up/down keep the person's order. The picker's choices sort by compareModelNames; the rows keep the person's order.
+    {
+      const long = 'acme/claude-sonnet-5-5-20260214-experimental-thinking-preview';
+      const auto = { ...base(),
+        'GET /api/spawn-catalog?machine_id=m1': { tools: [
+          { tool: 'pi', variant: 'native', launcher_id: 'l1', label: 'Pi', available: true, models: [{ id: 'zulu', label: 'Zulu' }, { id: long, label: 'Long' }] },
+          { tool: 'pi', variant: 'docker', launcher_id: 'l2', label: 'Together', available: true, models: [{ id: 'acme/alpha', label: 'Alpha' }] }] },
+        'GET /api/projects/p1/role-spawn-defaults': [{ role_key: 'worker', inherited: false, global_agents: [], default_agents: [{ launcher_id: 'l1', model: 'zulu' }, { launcher_id: 'l1', model: long }], pick_mode: 'in_turn' },
+          { role_key: 'leader', inherited: true, global_agents: [], default_agents: [], pick_mode: 'in_turn' }] };
+      const page = await mount({ auto });
+      await ready(page);
+      const card = '.project-role-default:nth-child(1)', first = `${card} .spawn-default-row:nth-child(3)`;
+      // The row shows the whole choice, the long model id included, and wraps it rather than cutting it off.
+      assert.deepEqual(await page.$$eval(`${card} .model-combobox-value`, nodes => nodes.map(node => node.textContent)),
+        ['Pi · ollama-cloud/zulu', `Pi · ${long}`], 'each row shows its whole choice as text, a long model id included');
+      assert.deepEqual(await page.$$eval(`${card} .model-combobox-value`, nodes => nodes.map(node => node.scrollWidth <= node.clientWidth)), [true, true], 'a long choice wraps instead of being cut off');
+      // The picker: one caption per harness, the choices sorted inside a group, and the search narrows the list.
+      await page.$eval(`${first} .model-combobox-value`, el => el.click());
+      await page.waitForFunction(selector => !!document.querySelector(`${selector} .model-combobox-list:not([hidden])`), {}, first);
+      const listed = () => page.$$eval(`${first} .model-combobox-list > *`, nodes => nodes.map(node => [node.className.startsWith('model-combobox-group') ? 'group' : 'choice', node.textContent]));
+      assert.deepEqual(await listed(), [['group', 'Pi'], ['choice', `Pi · ${long}`], ['choice', 'Pi · ollama-cloud/zulu'], ['group', 'Together'], ['choice', 'Together · acme/alpha']], 'the picker groups by harness and sorts the choices by name');
+      await page.type(`${first} [role=combobox]`, 'alpha');
+      assert.deepEqual(await listed(), [['group', 'Together'], ['choice', 'Together · acme/alpha']], 'typing in the picker narrows it to the matching models');
+      await page.$eval(`${first} .model-combobox-option`, el => el.click());
+      assert.deepEqual(await page.$$eval(`${card} .model-combobox-value`, nodes => nodes.map(node => node.textContent)), ['Together · acme/alpha', `Pi · ${long}`], 'the picked choice is the row\'s new choice, in its place');
+      // Up/down keep the person's order in the rows and in the body the save sends.
+      await page.$eval(`${card} [aria-label="Move default agent 2 up"]`, el => el.click());
+      assert.deepEqual(await page.$$eval(`${card} .model-combobox-native`, nodes => nodes.map(node => node.value)), [`l1:${long}`, 'l2:acme/alpha'], 'the move reorders the rows');
+      await page.$eval('#project-role-defaults-save', el => el.click());
+      const saved = await waitRequest(page, 'PUT', '/api/projects/p1/role-spawn-defaults/worker');
+      assert.deepEqual(await page.evaluate(index => window.__requests[index].body, saved), { inherit: false, default_agents: [{ launcher_id: 'l1', model: long }, { launcher_id: 'l2', model: 'acme/alpha' }], pick_mode: 'in_turn' }, 'the save sends the choices in the rows\' order');
+      await answer(page, saved, 200, { inherited: false });
+      await page.waitForFunction(() => document.querySelector('#project-role-defaults .settings-desc[role=status]').textContent === 'Saved.');
+      await page.close();
+    }
     {
       const auto = { ...base(), 'GET /api/spawn-catalog?machine_id=m1': { tools: [{ tool: 'pi', variant: 'native', launcher_id: 'l1', label: 'Pi', available: true,
         models: [{ id: 'cloud/flash', label: 'Flash', default: true }, { id: 'local/flash', label: 'Flash' }] }] } };
@@ -1175,7 +1210,7 @@ async function main() {
       await ready(page);
       await page.select('.project-role-default:nth-child(1) select', 'custom');
       await page.$eval('.project-role-default:nth-child(1) [aria-label="Add default agent"]', el => el.click());
-      assert.deepEqual(await page.$$eval('.project-role-default:nth-child(1) .spawn-default-controls > select:first-child option', rows => rows.map(row => [row.textContent, row.title])),
+      assert.deepEqual(await page.$$eval('.project-role-default:nth-child(1) .model-combobox-native option', rows => rows.map(row => [row.textContent, row.title])),
         [['Pi · cloud/flash', 'Flash · Box'], ['Pi · local/flash', 'Flash · Box']], 'project defaults distinguish providers');
       await page.close();
     }
@@ -1186,7 +1221,13 @@ async function main() {
       await page.select(`${card(1)} select`, 'custom');
       assert.equal(await page.$eval(`${card(1)} > div:last-child`, el => el.hidden), false);
       await page.$eval(`${card(1)} [aria-label="Add default agent"]`, el => el.click());
-      // The entry's effort select offers the model's levels (the saved body carries one only when picked); a model with none disables it.
+      // Add takes the first choice the picker sorts to the top; m2 offers no effort control, so the select says so and is disabled.
+      assert.deepEqual(await page.$eval(`${card(1)} [aria-label="Default agent 1 reasoning effort"]`, select => [[...select.options].map(option => option.textContent), select.disabled]), [['No effort control'], true]);
+      // The entry's effort select offers the model's levels (the saved body carries one only when picked).
+      const row = (await page.$$(`${card(1)} .spawn-default-row`))[0];
+      await (await row.$('.model-combobox-value')).click();
+      await row.waitForSelector('.model-combobox-list:not([hidden])');
+      for (const option of await row.$$('.model-combobox-option')) if ((await option.evaluate(node => node.textContent)).endsWith('/m1')) { await option.click(); break; }
       assert.deepEqual(await page.$eval(`${card(1)} [aria-label="Default agent 1 reasoning effort"]`, select => [[...select.options].map(option => option.textContent), select.disabled]), [['Harness default', 'Low', 'High'], false]);
       await page.select(`${card(1)} [aria-label="Default agent 1 reasoning effort"]`, 'high');
       await page.$eval('#project-role-defaults-save', el => el.click());

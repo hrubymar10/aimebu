@@ -16,6 +16,8 @@ export async function loadSpawnOptions(projectID = '') {
         launcher_id: tool.launcher_id, model: model.id, effort_levels: levelsOf(model),
         label: `${tool.label} · ${modelChoiceForMachine(model.id, model.label, tool.tool || tool.label, model.note, machine.name, machines.length).text}`,
         title: modelChoiceForMachine(model.id, model.label, tool.tool || tool.label, model.note, machine.name, machines.length).title,
+        // The caption the default-agent picker groups this harness's models under (pool-choices.js); two machines' launchers are told apart.
+        group: `${tool.label}${machines.length > 1 ? ` — ${machine.name}` : ''}`,
       })));
     } catch { return []; }
   }));

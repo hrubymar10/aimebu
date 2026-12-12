@@ -284,7 +284,8 @@ Every migrated page follows the same lifecycle, so the settings shell (and later
   save keeps the editor and its text; closing with edits asks first and Escape closes only the editor; delete and reset ask
   and send the stored revision; the Harnesses page's role-defaults event is read while no editor is open and ignored while one
   is; a write answered after destroy draws, reads and announces nothing; the default-agents picker's add, order, pick order,
-  remove and unavailable choice) and `scripts/test-roles-model.cjs` (the pure rules, in `make test-web`).
+  remove and unavailable choice, and each row's whole choice as text opening the Spawn dialog's picker, grouped by harness and searched)
+  and `scripts/test-roles-model.cjs` (the pure rules, in `make test-web`).
 - `make test-ui` also runs `scripts/test-general-page.cjs` (Settings → General with requests held: the sections in their order; a
   person's saved theme, code-line choice and room-preview choice shown and applied, a retired theme falling back to dark, choosing writing the
   page, the browser's storage and the account's preferences; the chat switches driving the bell and the debug button and read
@@ -333,7 +334,8 @@ Every migrated page follows the same lifecycle, so the settings shell (and later
   control and usage, with requests held or answered by rule: the blocks in order with their values; who may change what (the project's
   owner, an admin, anyone else, an archived project); the details save sending only what changed; the switches saving at once and going
   back when refused; the daily limits (a value box only for Custom, a bad value refused, a stale revision refreshing, a save that did not
-  take putting the form back); the agent control asking before it stops and retrying a resume; the default agents of each role; archive,
+  take putting the form back); the agent control asking before it stops and retrying a resume; the default agents of each role (each row's
+  whole choice as text, its picker grouped by harness and searched, the pick saved, and up/down keeping the person's order); archive,
   reopen and delete with their confirmations; reads answered out of order; and a destroy while a read or an archive is held) and
   `scripts/test-project-model.cjs` (the pure rules, in `make test-web`).
 - `make test-ui` also runs `scripts/test-shell-page.cjs` (the settings dialog's header and nav in Chromium: the tabs in order under their two

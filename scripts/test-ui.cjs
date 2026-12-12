@@ -7700,7 +7700,7 @@ async function main() {
     await first.select(`.project-role-default:nth-child(${analystIndex + 1}) select[aria-label="Analyst default source"]`, 'custom');
     assert.equal(await first.$(`.project-role-default:nth-child(${analystIndex + 1}) select[aria-label="Default agent selection mode"]`), null, 'a role with no default agents has nothing to order, so no Pick order');
     await domClick(first, '#project-role-defaults-save');
-    await first.waitForFunction(() => document.querySelector('#project-role-defaults [role=status]')?.textContent === 'Saved.');
+    await first.waitForFunction(() => document.querySelector('#project-role-defaults .settings-desc[role=status]')?.textContent === 'Saved.');
     assert.deepEqual(await first.evaluate(async id => { const rows = await (await fetch(`/api/projects/${id}/role-spawn-defaults`)).json(); const item = rows.find(row => row.role_key === 'analyst'); return [item.inherited, item.pick_mode, item.default_agents.length]; }, actualProjectID), [false, 'in_turn', 0]);
     await first.select(`.project-role-default:nth-child(${analystIndex + 1}) select[aria-label="Analyst default source"]`, 'inherit');
     await domClick(first, '#project-role-defaults-save');

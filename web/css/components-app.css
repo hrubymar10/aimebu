@@ -1449,18 +1449,24 @@ button.composer-aa[aria-pressed="true"]:hover, button.composer-aa[aria-pressed="
 .spawn-defaults { margin-block: 1rem; }
 .spawn-defaults h4, .project-role-default h4 { margin: 0 0 .5rem; }
 .spawn-default-list { margin-block: .75rem; }
-.spawn-default-row { display: flex; align-items: center; gap: .35rem; min-width: 0; }
-.spawn-default-row select { flex: 1; min-width: 0; }
-.spawn-default-controls { display: flex; flex: 1; gap: .35rem; min-width: 0; }
+/* A pool entry: its number, the choice as wrapping text (the picker's button) with the effort beside it, then the order controls. */
+.spawn-default-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: .35rem; min-width: 0; }
+.spawn-default-row > .settings-row-info { flex: 0 0 auto; }
+.spawn-default-controls { display: flex; flex: 1 1 18rem; flex-wrap: wrap; gap: .35rem; min-width: 0; }
+.spawn-default-controls > .model-picker { flex: 1 1 14rem; min-width: 0; }
 .spawn-default-controls .spawn-default-effort { flex: 0 1 11rem; }
+.spawn-default-actions { display: flex; gap: .35rem; }
+/* The picker's button shows the whole choice and wraps where the width is short; the list is the Spawn dialog's, with one caption per harness. */
+.model-combobox-value { display: block; box-sizing: border-box; width: 100%; min-height: 40px; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-primary); color: var(--text-primary); font: inherit; text-align: left; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+.model-combobox-value:disabled { color: var(--text-muted); cursor: not-allowed; }
+.model-combobox-group { padding: var(--space-2) var(--space-3) var(--space-1); color: var(--text-muted); font-size: var(--font-sm); font-weight: 600; }
 .effort-select { display: grid; gap: var(--space-2); }
 .effort-select > .effort-note { color: var(--text-secondary); }
 .project-role-default { margin-block: .75rem; }
 @media (max-width: 600px) {
-  .spawn-default-row { flex-wrap: wrap; }
-  .spawn-default-row select { flex-basis: 100%; }
-  .spawn-default-controls { flex-basis: 100%; flex-wrap: wrap; }
-  .spawn-default-controls .spawn-default-effort { flex-basis: 100%; }
+  .spawn-default-controls { flex-direction: column; align-items: stretch; }
+  .spawn-default-controls > .model-picker, .spawn-default-controls .spawn-default-effort { flex-basis: auto; }
+  .spawn-default-actions { flex-basis: 100%; justify-content: flex-end; }
 }
 .icon-mask-external-link { -webkit-mask-image: url("/icons/external-link.svg"); mask-image: url("/icons/external-link.svg"); }
 .icon-mask-switch { -webkit-mask-image: url("/icons/switch.svg"); mask-image: url("/icons/switch.svg"); }
