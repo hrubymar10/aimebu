@@ -317,7 +317,7 @@ func TestRoleMarkerApprovalMigrationMovesOnlyUneditedBodies(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(t.TempDir(), "marker185.sqlite")))
+			db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(t.TempDir(), "marker186.sqlite")))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -331,7 +331,7 @@ func TestRoleMarkerApprovalMigrationMovesOnlyUneditedBodies(t *testing.T) {
 			if _, err := db.Exec(`UPDATE role SET body=? WHERE id='role_dispatcher_default'`, tc.dispatcher); err != nil {
 				t.Fatal(err)
 			}
-			if err := migrateUpTo(ctx, db, 185); err != nil {
+			if err := migrateUpTo(ctx, db, 186); err != nil {
 				t.Fatal(err)
 			}
 			check := func(stage string) {
@@ -346,7 +346,7 @@ func TestRoleMarkerApprovalMigrationMovesOnlyUneditedBodies(t *testing.T) {
 					}
 				}
 			}
-			check("after migration 185")
+			check("after migration 186")
 			if _, err := db.Exec(roleMarkerApprovalMigration()); err != nil {
 				t.Fatal(err)
 			}
