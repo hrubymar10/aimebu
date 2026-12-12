@@ -23,6 +23,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/ccsessions"
 	"github.com/hrubymar10/aimebu/v2/internal/pricing"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/quota"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
@@ -761,7 +762,7 @@ func (s *Server) toolHold(ctx context.Context, tool string) *agentHold {
 	if err != nil || view.Result.Percent == nil {
 		return hold
 	}
-	percent := fmt.Sprintf("%.0f%%", *view.Result.Percent)
+	percent := quota.PercentText(*view.Result.Percent)
 	hold.Text = tool + " " + view.Result.Window + " " + percent
 	hold.Detail = fmt.Sprintf("The active account reached its %s limit of %.0f%% (%s used). New %s turns wait until usage falls or the account switches; a running turn finishes.",
 		view.Result.Window, view.Result.Limit, percent, tool)

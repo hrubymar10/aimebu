@@ -18,6 +18,12 @@ their value (`100.4%`). The `aria-valuenow` of a
 bar keeps its whole number. The daily target (`≈ 9.96% / day`) is a rate and
 keeps its two decimals.
 
+The server writes the same rule into the Inbox usage alert (`remaining`), the
+limit-guard hold text and the limit-guard event's `percent` field, from
+`internal/quota/percent_text.go` (`PercentText`, `PercentNumber`). The event
+field keeps the number without the sign (`42.7`), and the web adds the `%`.
+Thresholds set by the owner (the limit a hold is measured against) stay whole.
+
 ## Remaining-quota alerts
 
 Settings → Server → Accounts & usage sets global warning and critical thresholds (20% and 10%

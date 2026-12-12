@@ -357,7 +357,7 @@ func (g *Guard) applyUnified(ctx context.Context, tool string, res GuardResult) 
 	if first && g.ev != nil {
 		percent := ""
 		if res.Percent != nil {
-			percent = fmt.Sprintf("%.0f", *res.Percent)
+			percent = PercentNumber(*res.Percent)
 		}
 		g.ev.Event("limit_guard_reached", map[string]string{"tool": tool, "profile": res.Profile, "window": res.Window, "percent": percent})
 	}
@@ -412,7 +412,7 @@ func (g *Guard) apply(ctx context.Context, tool string, cfg GuardConfig, res Gua
 func (g *Guard) announce(ctx context.Context, tool, prev string, res GuardResult, obs Observation, cfg GuardConfig) {
 	percent := ""
 	if res.Percent != nil {
-		percent = fmt.Sprintf("%.0f", *res.Percent)
+		percent = PercentNumber(*res.Percent)
 	}
 	payload := map[string]string{"tool": tool, "profile": res.Profile, "percent": percent, "window": res.Window,
 		"soft": fmt.Sprintf("%.0f", res.Soft), "hard": fmt.Sprintf("%.0f", res.Hard)}

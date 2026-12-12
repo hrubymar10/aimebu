@@ -86,7 +86,7 @@ func TestUsageAlertInboxIsGlobalButUsagesChangesStayOwnerOnly(t *testing.T) {
 		csrf   string
 	}{{f.cookie, f.csrf}, {adminCookie, adminCSRF}} {
 		items := read(identity.cookie, identity.csrf)
-		if len(items) != 1 || items[0].Kind != "usage_alert" || !strings.Contains(items[0].Question, "Codex · work · session: 19.0% remaining") || strings.Contains(items[0].Question, "private@example.test") {
+		if len(items) != 1 || items[0].Kind != "usage_alert" || !strings.Contains(items[0].Question, "Codex · work · session: 19% remaining") || strings.Contains(items[0].Question, "private@example.test") {
 			t.Fatalf("global alert: %+v", items)
 		}
 		// The row names its window, as the Usages view keys it, so the card can draw that window's chart.
@@ -505,7 +505,7 @@ func TestUsageResetNoticeIsNoOpenInboxItem(t *testing.T) {
 			switch {
 			case strings.Contains(item.Question, "projected to run out"):
 				open["pace"]++
-			case strings.Contains(item.Question, "15.0% remaining"):
+			case strings.Contains(item.Question, "15% remaining"):
 				open["warning"]++
 			default:
 				t.Fatalf("unexpected open alert: %+v", item)

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/quota"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/usages"
 	"github.com/hrubymar10/aimebu/v2/internal/usages/providers"
@@ -74,7 +75,7 @@ func usageAlertQuestion(alert usages.UsageAlert) string {
 		if alert.ResetAt != nil {
 			eta = " before its " + alert.ResetAt.UTC().Format("2 Jan 2006 15:04 MST") + " reset"
 		}
-		return fmt.Sprintf("%s · %s: projected to run out%s; %.1f%% remaining.", who, alert.Window, eta, alert.Remaining)
+		return fmt.Sprintf("%s · %s: projected to run out%s; %s remaining.", who, alert.Window, eta, quota.PercentText(alert.Remaining))
 	case "reset":
 		return fmt.Sprintf("%s · %s: the window reset; a fresh allowance is available.", who, alert.Window)
 	case "expiry", "expiring", "expired":
@@ -111,7 +112,7 @@ func usageAlertQuestion(alert usages.UsageAlert) string {
 		}
 		return text
 	default:
-		return fmt.Sprintf("%s · %s: %.1f%% remaining; %s.", who, alert.Window, alert.Remaining, reset)
+		return fmt.Sprintf("%s · %s: %s remaining; %s.", who, alert.Window, quota.PercentText(alert.Remaining), reset)
 	}
 }
 
