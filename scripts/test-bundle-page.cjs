@@ -70,9 +70,10 @@ async function main() {
     // (the usages panel, the health disk, the agent log, the project page's commit guard, command env and live agents) and their shared
     // chunks. The count that does not race the idle work is the number of distinct scripts, like the URL count above: the answer
     // long-press work (39a280e4) had answer-controls.js draw time.js into its chunk, so a repeat fetch of an in-flight chunk can add a line
-    // while the chain finishes (46 entries, 45 distinct on the failing run 3 on 9e1fd4d8). 48 holds with a margin over the 45 the build
-    // makes (the chunk sets at 60132f92 and this tip are identical, 53 chunks each).
-    assert.ok(scripts.length <= 48, `scripts fetched: ${scripts}`);
+    // while the chain finishes (46 entries, 45 distinct on the failing run 3 on 9e1fd4d8). A chunk fetched twice never moves a ceiling, so the
+    // scripts are counted distinct, the way `unique` counts the request URLs above.
+    const uniqueScripts = [...new Set(scripts)];
+    assert.ok(uniqueScripts.length <= 45, `scripts fetched: ${scripts}`);
     assert.ok(!scripts.some(pathname => /import-v1/.test(pathname)), `the import wizard was fetched with nothing to import: ${scripts}`);
     const bundle = responses.get('/bundle/app.js');
     assert.equal(bundle.headers()['content-encoding'], 'gzip', 'the bundle is gzipped');
