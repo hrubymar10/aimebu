@@ -1,10 +1,10 @@
 // Import-free: scripts/test-shell-model.cjs runs this module in a vm.
 
 // 'agents' is the caption that starts the second group.
-export const TABS = [['general', 'General'], ['usages', 'Usages'], ['notifications', 'Notifications'], ['account', 'Account'], ['telemetry', 'Telemetry'], ['config', 'Config file'], ['roles', 'Roles'], ['users', 'Users'],
+export const TABS = [['general', 'General'], ['usages', 'Usages'], ['usage', 'Usage'], ['notifications', 'Notifications'], ['account', 'Account'], ['telemetry', 'Telemetry'], ['config', 'Config file'], ['roles', 'Roles'], ['users', 'Users'],
   ['prompts', 'Prompts'], ['macros', 'Macros'], ['agents'], ['machines', 'Machines'], ['harnesses', 'Harnesses & models']];
 
-const INSTANCE = new Set(['roles', 'prompts', 'macros', 'machines', 'harnesses']);
+const INSTANCE = new Set(['roles', 'prompts', 'macros', 'machines', 'harnesses', 'usage']);
 
 // usages: the tab is the owner's and the admins' (an admin reads, only the owner changes), and a 403 on the usage reads takes it away. users: 'pending' until the access check answers.
 export function tabHidden(key, { owner, admin, usagesHidden, users }) {

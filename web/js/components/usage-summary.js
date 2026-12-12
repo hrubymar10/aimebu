@@ -40,7 +40,9 @@ function Groups({ title, groups, roles = false }) {
   return html`<h4>${title}</h4><ul class="usage-summary-groups" aria-label=${title}>${groups.map(group => html`<li><span class="usage-summary-group-name">${group.label || group.key}${roles ? ' · ' : ''}</span>${roles ? '' : ' '}<span class="usage-summary-group-figures" title=${inputTooltip(group)}>${groupLine(group)}</span></li>`)}</ul>`;
 }
 
-export function UsageSummary({ store, title = 'Usage' }) {
+// UsageSummary draws a totals view: the range select, the sums and their notes, and the breakdowns. `extraGroups` names more breakdowns
+// (as {title, groups, roles?}) drawn after By model, for a totals shape that carries them (the instance usage route does).
+export function UsageSummary({ store, title = 'Usage', extraGroups = [] }) {
   const totals = store.totals.value;
   return html`<h3>${title}</h3>
     <${SettingsGroup}><${SettingsRow} label="Range" desc="Today is the server's local day.">
@@ -48,5 +50,6 @@ export function UsageSummary({ store, title = 'Usage' }) {
     <p class="usage-summary-status" role="status">${store.status.value}</p>
     <div class="usage-summary-body">${totals && html`<dl class="usage-popover-rows">${totalsRows(totals).map(([label, value]) => html`<dt>${label}</dt><dd title=${label === 'Input' ? inputTooltip(totals) : ''}>${value}</dd>`)}</dl>
       ${totalsNotes(totals).map(note => html`<p class="usage-popover-note">${note}</p>`)}
-      <${Groups} title="By role" groups=${totals.by_role} roles=${true} /><${Groups} title="By model" groups=${totals.by_model} />`}</div>`;
+      <${Groups} title="By role" groups=${totals.by_role} roles=${true} /><${Groups} title="By model" groups=${totals.by_model} />
+      ${extraGroups.map(extra => html`<${Groups} key=${extra.title} title=${extra.title} groups=${extra.groups} roles=${extra.roles === true} />`)}`}</div>`;
 }

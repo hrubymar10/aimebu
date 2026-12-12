@@ -72,6 +72,7 @@ func init() {
 		"GET /api/disk", "GET /api/retention", "PUT /api/retention", "PUT /api/macros", "PUT /api/usage-limit-default",
 		"GET /api/agent-isolation", "PUT /api/agent-isolation", "GET /api/telemetry/settings", "PUT /api/telemetry/settings",
 		"GET /api/tls/settings", "PUT /api/tls/settings", "GET /api/tls/certificate",
+		"GET /api/usage",
 		"GET /api/settings-backup", "POST /api/settings-backup/apply", "POST /api/settings-backup/preview", "POST /api/local-supervisor/restart", "GET /api/backups", "POST /api/backups",
 		"GET /api/settings/config", "PUT /api/settings/config",
 		"POST /api/invites", "POST /api/sounds", "PUT /api/switcher", "POST /api/usages/refresh", "POST /api/usages/providers",

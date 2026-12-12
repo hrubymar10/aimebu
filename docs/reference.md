@@ -707,7 +707,7 @@ shows the chosen category: its icon, name and a line about it, its subcategories
 categories, then one category under a ← button and a centred title.
 
 - **Personal:** Appearance (theme, room preview), Chat (system events, debug inspector, join agent chats automatically: joins you to every agent chat you may join, now and as new ones start, and leaves your existing joins alone when turned off), Notifications.
-- **Server:** Users & invites, Accounts & usage, Telemetry, Storage & performance (message expiry, prompt cache), Backup & restore (owner or admin).
+- **Server:** Users & invites, Accounts & usage, Usage (owner or admin), Telemetry, Storage & performance (message expiry, prompt cache), Backup & restore (owner or admin).
 - **Agents** (owner or admin, except Agent runtime, which everyone can read): Roles, Prompts, Macros, Harnesses & models, Machines, Agent runtime.
 
 The box above the sections searches every setting by name, description and keywords, in categories you have not opened. A result shows its path (Agents ›

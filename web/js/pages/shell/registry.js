@@ -24,6 +24,7 @@ export const CATEGORIES = [
   { id: 'network', section: 'server', title: 'Network & HTTPS', icon: 'globe-lock', page: 'general', rights: 'owner', blocks: ['tls-settings'], description: 'HTTPS certificate and network redirects' },
   { id: 'usages', section: 'server', title: 'Accounts & usage', icon: 'chart', page: 'usages', description: 'Tool accounts, usage limits and automatic switching',
     subs: [{ id: 'refresh', title: 'Refresh and alerts', group: 'Refresh and alerts', anchor: 'usage-refresh-interval' }, { id: 'daily-limits', title: 'Daily limits per project', group: 'Daily limits per project', anchor: 'default-cost-cap' }] },
+  { id: 'usage', section: 'server', title: 'Usage', icon: 'coins', page: 'usage', description: 'What every project\u2019s turns spent on the whole instance' },
   { id: 'telemetry', section: 'server', title: 'Telemetry', icon: 'activity', page: 'telemetry', description: 'What error and performance data is sent, and where' },
   { id: 'config', section: 'server', title: 'Config file', icon: 'scroll-text', page: 'config', rights: 'config', description: 'The settings file at ~/.aimebu/config.toml: every value, where it came from, and saving' },
   { id: 'storage', section: 'server', title: 'Storage & performance', icon: 'database', page: 'general', rights: 'general', blocks: ['message-retention', 'prompt-cache'],
@@ -112,7 +113,7 @@ export const SETTINGS = [
 
 // Settings.open(section) took one of the ten page names; they keep working and land on the category that now holds the page.
 export const ALIASES = {
-  general: 'personal/appearance', usages: 'server/usages', notifications: 'personal/notifications', telemetry: 'server/telemetry', account: 'personal/account', roles: 'agents/roles',
+  general: 'personal/appearance', usages: 'server/usages', usage: 'server/usage', notifications: 'personal/notifications', telemetry: 'server/telemetry', account: 'personal/account', roles: 'agents/roles',
   users: 'server/users', prompts: 'agents/prompts', macros: 'agents/macros', machines: 'agents/machines', harnesses: 'agents/harnesses', config: 'server/config',
 };
 

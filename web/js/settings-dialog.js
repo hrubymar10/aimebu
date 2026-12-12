@@ -16,6 +16,7 @@ import { PromptSettings } from './pages/prompts/page.js';
 import { TelemetrySettings } from './pages/telemetry/page.js';
 import { ConfigSettings } from './pages/config/page.js';
 import { AccountSettings } from './pages/account/page.js';
+import { UsageSettings } from './pages/usage/page.js';
 import { HttpQuotaSource } from './quota-source.js';
 import { captureError } from './telemetry.js';
 
@@ -36,6 +37,7 @@ export class SettingsDialog {
     this.telemetrySettings = new TelemetrySettings(this.dialog);
     this.configSettings = new ConfigSettings(this.dialog);
     this.accountSettings = new AccountSettings(this.dialog);
+    this.usageSettings = new UsageSettings(this.dialog);
     this.usagesSection = document.querySelector('#settings-usages');
     this.usages = new UsagesSettings({ source, quotaSource: new HttpQuotaSource(), dialog: this.dialog, section: this.usagesSection });
     this.generalSection = document.querySelector('#settings-general');
@@ -48,7 +50,7 @@ export class SettingsDialog {
     this.notificationSettings = new NotificationSettings(this.notificationsSection, notifications);
     this.shell = new SettingsShell(this.dialog, {
       general: this.generalSection, usages: this.usagesSection, notifications: this.notificationsSection, roles: this.rolesSection, users: this.usersSettings.section,
-      prompts: this.promptSettings.section, macros: this.macroSettings.section, telemetry: this.telemetrySettings.section, config: this.configSettings.section, account: this.accountSettings.section, machines: this.machinesSection, harnesses: this.harnessSettings.section,
+      prompts: this.promptSettings.section, macros: this.macroSettings.section, telemetry: this.telemetrySettings.section, config: this.configSettings.section, account: this.accountSettings.section, usage: this.usageSettings.section, machines: this.machinesSection, harnesses: this.harnessSettings.section,
     }, { users: this.usersSettings.store.tab, onSelect: path => this.navigate(path), onClose: () => this.requestClose(), onBack: () => this.back(), onSubBack: () => this.navigate(this.pathOf({ section: this.shell.store.route.value.section, category: this.shell.store.category.value, sub: '' })), onResult: result => this.openResult(result) });
     // The address: each level has its own (#settings/<section>/<category>[/<sub>]), so Back, Forward and a copied link work (see shell/address.js).
     this.address = new SettingsAddress({
@@ -59,7 +61,7 @@ export class SettingsDialog {
     // Each section's page is drawn when the section is selected and taken out of the page when the dialog closes (a page holding unsaved edits keeps
     // them): the sections are about a thousand nodes together, which stay in the page for nothing otherwise.
     this.pages = { general: this.general.page, usages: this.usages.page, notifications: this.notificationSettings.page, roles: this.roleSettings.page, users: this.usersSettings.page,
-      prompts: this.promptSettings.page, macros: this.macroSettings.page, telemetry: this.telemetrySettings.page, config: this.configSettings.page, account: this.accountSettings.page, machines: this.machinesSettings.page, harnesses: this.harnessSettings.page };
+      prompts: this.promptSettings.page, macros: this.macroSettings.page, telemetry: this.telemetrySettings.page, config: this.configSettings.page, account: this.accountSettings.page, usage: this.usageSettings.page, machines: this.machinesSettings.page, harnesses: this.harnessSettings.page };
     // Closing hands the address back at once (requestClose calls afterClose itself): the close event is a task later, and a Settings opened in between must not be
     // taken for the one that closed. The event stays for a close that did not come through requestClose.
     this.dialog.addEventListener('close', () => { if (!this.dialog.open) this.afterClose(); });
@@ -170,6 +172,7 @@ export class SettingsDialog {
     if (section === 'telemetry') this.telemetrySettings.open();
     if (section === 'config') this.configSettings.open();
     if (section === 'account') this.accountSettings.open();
+    if (section === 'usage') this.usageSettings.open();
   }
   // A search result: its sub page opens when the setting has one (a new entry, as a click in the navigation) and the setting is brought into view and marked;
   // one that never draws (a page that failed to load) marks the category's head instead.

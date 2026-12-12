@@ -24,6 +24,22 @@ limit-guard hold text and the limit-guard event's `percent` field, from
 field keeps the number without the sign (`42.7`), and the web adds the `%`.
 Thresholds set by the owner (the limit a hold is measured against) stay whole.
 
+## Instance-wide usage
+
+Settings → Server → Usage shows what every project's turns spent on the whole
+instance, over the same ranges as a project's usage view (`today` is the
+server's local day, `7d` the last 168 hours, `all` everything). It is the
+owner's and the global admins' view; anyone else gets no tab and a 403 from
+`GET /api/usage`. The totals and the `cost_coverage` and `partial` wording are
+the ones the room and project usage views use (each turn is counted once,
+`usage_record` holds it once; a figure nobody reported is absent, never 0).
+
+Beside the totals the page breaks the spend down by project, role, model and
+harness, lists the twenty agents that cost the most, and shows the uncached
+input (`tokens_in`) per model over the last 15 minutes and the last 60
+minutes — the figures the provider's per-key limit counts, so a spike there is
+what a rate limit would feel like before the cost shows up.
+
 ## Remaining-quota alerts
 
 Settings → Server → Accounts & usage sets global warning and critical thresholds (20% and 10%

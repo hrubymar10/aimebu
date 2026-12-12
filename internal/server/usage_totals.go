@@ -55,3 +55,37 @@ func (s *Server) projectUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, totals)
 }
+
+// instanceUsageGuard answers 403 unless the signed-in person is the owner or a global admin (IsGlobalAdmin covers both), and reports whether
+// the request may go on.
+func (s *Server) instanceUsageGuard(w http.ResponseWriter, r *http.Request) bool {
+	admin, err := s.Store.IsGlobalAdmin(r.Context(), userID(r))
+	if err != nil {
+		fail(w, err)
+		return false
+	}
+	if !admin {
+		apiError(w, 403, "forbidden", "owner or admin required")
+		return false
+	}
+	return true
+}
+
+// GET /api/usage?range=today|7d|all: what every project's turns spent over the range, instance-wide, with the same sums as the project
+// route plus breakdowns by project, role, model and harness, the top agents by cost, and the recent uncached input per model. The owner and
+// the global admins may read it; anyone else gets 403.
+func (s *Server) instanceUsage(w http.ResponseWriter, r *http.Request) {
+	if !s.instanceUsageGuard(w, r) {
+		return
+	}
+	rng, ok := usageRange(w, r)
+	if !ok {
+		return
+	}
+	totals, err := s.Store.UsageInstanceTotals(r.Context(), rng)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, totals)
+}
