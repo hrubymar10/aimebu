@@ -1486,11 +1486,14 @@ evidence (`work tree at the kill: …`) and in the exit's `work_tree`, which
 the journal keeps for a replay. It is left out when the folder is not a git
 checkout or git does not answer.
 The server then continues the turn once on its own: the turn's notes are
-re-queued on a continuation turn with a note that says the previous turn was
-stopped by the turn limit (with the work tree at the kill, when there is one:
-`your previous turn was stopped by the turn limit (work tree at the kill: tip
-ab31772 …, tree clean); check state and continue; keep commands short`), and
-the room gets a system event saying so (its payload carries `work_tree`), so a
+re-queued on a continuation turn with a note that names the deadline and its
+value, for example `your previous turn was stopped by the 1h30m turn cap`
+or `your previous turn was stopped after 30m without output`. The note keeps
+the work tree at the kill when there is one, followed by `check state and
+continue; keep commands short`. The room's system event names the same
+deadline and value; its payload carries `limit_message` and `work_tree` when
+available. An older supervisor with no recognizable deadline evidence keeps
+the previous generic wording. This means a
 long but legitimate turn does not wait for a person. Only when that
 continuation turn is limit-killed too does the agent fall back to the
 ordinary failure path: the turn's notes become `unknown`, the agent is

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
 func (tx *Tx) refreshRecoveryItemsAfterEvidence(evidence Event) error {
@@ -95,17 +96,36 @@ func (tx *Tx) ensureRecoveryPath(turnID string) error {
 	return tx.ensureRecoveryItem(turnID, exec)
 }
 
-// turnLimitContinuationNote is what the agent is told with an automatic continuation turn: the previous turn was killed by the
-// supervisor's turn-limit watchdog, not by a failure of the work.
+// turnLimitContinuationNote is the fallback for an older supervisor that marked a limit kill without naming its deadline.
 const turnLimitContinuationNote = "your previous turn was stopped by the turn limit; check state and continue; keep commands short"
 
-// turnLimitNote is that note with what the supervisor saw of the checkout at the kill (its tip and how many files were dirty), when it could
-// tell: the agent, and anyone reading the room, see at once whether the killed turn had committed its work.
-func turnLimitNote(workTree string) string {
-	if workTree == "" {
-		return turnLimitContinuationNote
+// turnLimitMessage uses the watchdog's exit evidence. Unknown evidence keeps the old wording for older supervisors.
+func turnLimitMessage(reason string) string {
+	kind, duration, ok := protocol.ParseTurnLimitReason(reason)
+	if !ok {
+		return ""
 	}
-	return "your previous turn was stopped by the turn limit (work tree at the kill: " + workTree + "); check state and continue; keep commands short"
+	value := strings.TrimSuffix(duration.String(), "0s")
+	if strings.HasSuffix(value, "h0m") {
+		value = strings.TrimSuffix(value, "0m")
+	}
+	if kind == "max" {
+		return "stopped by the " + value + " turn cap"
+	}
+	return "stopped after " + value + " without output"
+}
+
+// turnLimitNote includes the deadline and what the supervisor saw of the checkout, when either was available.
+func turnLimitNote(reason, workTree string) string {
+	message := turnLimitMessage(reason)
+	if message == "" {
+		message = "stopped by the turn limit"
+	}
+	note := "your previous turn was " + message
+	if workTree != "" {
+		note += " (work tree at the kill: " + workTree + ")"
+	}
+	return note + "; check state and continue; keep commands short"
 }
 
 // turnInterruptedNote is the same for a turn whose harness process was cut off (killed, session restarted, container stopped);
@@ -182,10 +202,13 @@ func (tx *Tx) createResourceContinuation(originID, detail string, exitCode int) 
 // the note and the event's payload (work_tree).
 func (tx *Tx) createLimitContinuation(originID, reason, workTree string) (bool, error) {
 	payload := map[string]string{"reason": reason}
+	if message := turnLimitMessage(reason); message != "" {
+		payload["limit_message"] = strings.ToUpper(message[:1]) + message[1:]
+	}
 	if workTree != "" {
 		payload["work_tree"] = workTree
 	}
-	return tx.createAutoContinuation(originID, eventLimitContinuation, "turn_limit", turnLimitNote(workTree), payload, false)
+	return tx.createAutoContinuation(originID, eventLimitContinuation, "turn_limit", turnLimitNote(reason, workTree), payload, false)
 }
 
 // createInterruptedContinuation is the same for a turn the supervisor marked interrupted: reason is how the process ended, and the

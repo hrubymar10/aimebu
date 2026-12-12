@@ -50,6 +50,7 @@ export function describeEvent(event, names = {}) {
   const agent = event.agent_id && (event.names?.[event.agent_id] || names.agentName?.(event.agent_id) || event.agent_id);
   const room = event.room_id && names.roomTitle?.(event.room_id);
   const where = [agent, room].filter(Boolean).join(' · ');
+  if (event.kind === 'turn_limit_continuation' && payload.limit_message) return { text: `${payload.limit_message}: continuing on its own`, where, details: payload.work_tree || '' };
   if (event.kind.startsWith('turn_resource_')) return { text: parts[0], where, details: `${payload.detail} · next ${absoluteTime(payload.next_attempt_at)}` };
   const person = id => (id && event.names?.[id]) || '';
   if (event.kind.startsWith('user_')) {

@@ -98,9 +98,13 @@ func TestTurnLimitReasonText(t *testing.T) {
 	limits := TurnLimits{Idle: 30 * time.Minute, Max: 2 * time.Hour}
 	if got := turnStallMax.describe(limits); got != "turn exceeded the 2h0m0s turn limit" {
 		t.Fatalf("max reason = %q", got)
+	} else if kind, duration, ok := protocol.ParseTurnLimitReason(got); !ok || kind != "max" || duration != limits.Max {
+		t.Fatalf("max watchdog reason does not parse: %q, %s, %t", kind, duration, ok)
 	}
 	if got := turnStallIdle.describe(limits); got != "turn produced no output for 30m0s (AIMEBU_TURN_IDLE)" {
 		t.Fatalf("idle reason = %q", got)
+	} else if kind, duration, ok := protocol.ParseTurnLimitReason(got); !ok || kind != "idle" || duration != limits.Idle {
+		t.Fatalf("idle watchdog reason does not parse: %q, %s, %t", kind, duration, ok)
 	}
 }
 

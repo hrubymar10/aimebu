@@ -31,6 +31,12 @@ const describe = (event, names) => context.describeEvent(event, names);
 
 const alert = (payload, extra = {}) => ({ kind: 'credential_alert', payload_json: JSON.stringify(payload), ...extra });
 
+const limit = payload => describe({ kind: 'turn_limit_continuation', payload_json: JSON.stringify(payload) });
+assert.equal(limit({ reason: 'turn exceeded the 1h30m0s turn limit', limit_message: 'Stopped by the 1h30m turn cap' }).text, 'Stopped by the 1h30m turn cap: continuing on its own');
+assert.equal(limit({ reason: 'turn produced no output for 30m0s (AIMEBU_TURN_IDLE)', limit_message: 'Stopped after 30m without output' }).text, 'Stopped after 30m without output: continuing on its own');
+assert.equal(limit({ reason: 'stalled' }).text, 'Turn limit reached: continuing on its own');
+assert.equal(limit({ limit_message: 'Stopped by the 1h30m turn cap', work_tree: 'tip abc, tree clean' }).details, 'tip abc, tree clean');
+
 // The label and the payload's own kind + detail are shown.
 let view = describe(alert({ kind: 'reauth_required', detail: 'claude/main: the provider rejected the refresh token' }));
 assert.equal(view.text, 'Credential alert');

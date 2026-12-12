@@ -6,12 +6,13 @@ import (
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
 const (
 	// TurnIdleEnv bounds silence from a running harness turn: no adapter
 	// event, and no tool call in flight, for this long.
-	TurnIdleEnv = "AIMEBU_TURN_IDLE"
+	TurnIdleEnv = protocol.TurnIdleEnv
 	// TurnMaxEnv is the wall-clock cap for one turn, tools included.
 	TurnMaxEnv = "AIMEBU_TURN_MAX"
 
@@ -84,9 +85,9 @@ const (
 
 func (s turnStall) describe(limits TurnLimits) string {
 	if s == turnStallMax {
-		return fmt.Sprintf("turn exceeded the %s turn limit", limits.Max)
+		return protocol.MaxTurnLimitReason(limits.Max)
 	}
-	return fmt.Sprintf("turn produced no output for %s (%s)", limits.Idle, TurnIdleEnv)
+	return protocol.IdleTurnLimitReason(limits.Idle)
 }
 
 // turnWatch tracks when a turn's idle deadline falls due. Tool executions in

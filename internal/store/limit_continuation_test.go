@@ -4,9 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
 // The stall evidence the supervisor sends for a turn its own watchdog killed: marked, and its evidence names the deadline.
@@ -48,7 +50,7 @@ func TestLimitStallContinuesOnceOnItsOwn(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT n.state,m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='turn_limit'`, f.agent.ID).Scan(&noteState, &messageBody); err != nil {
 		t.Fatalf("no continuation note: %v", err)
 	}
-	if noteState != "queued" || !strings.Contains(messageBody, "your previous turn was stopped by the turn limit") {
+	if noteState != "queued" || !strings.Contains(messageBody, "your previous turn was stopped by the 30m turn cap") {
 		t.Fatalf("continuation note=%s body=%q", noteState, messageBody)
 	}
 	// The original note was re-queued on the child, not left unknown.
@@ -194,7 +196,40 @@ func TestLimitStallContinuationWithoutAWorkTree(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='turn_limit'`, f.agent.ID).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body != turnLimitContinuationNote {
+	if body != "your previous turn was stopped by the 30m turn cap; check state and continue; keep commands short" {
 		t.Fatalf("note body=%q", body)
+	}
+}
+
+func TestLimitContinuationNamesDeadlineAndKeepsLegacyWording(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, want, event string
+	}{
+		{"wall clock", protocol.MaxTurnLimitReason(90 * time.Minute), "your previous turn was stopped by the 1h30m turn cap; check state and continue; keep commands short", "Stopped by the 1h30m turn cap"},
+		{"idle", protocol.IdleTurnLimitReason(30 * time.Minute), "your previous turn was stopped after 30m without output; check state and continue; keep commands short", "Stopped after 30m without output"},
+		{"old supervisor", "stalled", turnLimitContinuationNote, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _ := recoveryFixture(t, false)
+			exit := limitStallExit
+			exit.ErrorEvent = tc.reason
+			if err := s.RecordProcessInfo(context.Background(), f.turn.ID, f.agent.ID, 0, exit); err != nil {
+				t.Fatal(err)
+			}
+			var body, payload string
+			if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND n.wake_reason='turn_limit'`, f.agent.ID).Scan(&body); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.db.QueryRow(`SELECT payload_json FROM event WHERE kind='turn_limit_continuation'`).Scan(&payload); err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]string
+			if err := json.Unmarshal([]byte(payload), &fields); err != nil {
+				t.Fatal(err)
+			}
+			if body != tc.want || fields["limit_message"] != tc.event || fields["reason"] != tc.reason {
+				t.Fatalf("body=%q payload=%s", body, payload)
+			}
+		})
 	}
 }
