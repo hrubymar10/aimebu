@@ -439,9 +439,15 @@ func TestAcceptsGzip(t *testing.T) {
 // formatter (web/js/percent-text.js and its call sites) adds 332 bytes: the
 // all-scripts build measures 1,268,520, so that ceiling goes to 1,268,700.
 // The leader re-measures once at the end and may drop or adjust this raise.
-const entryCeiling = 618_500
+// The rc.2 assembly (the accepted rc.2 pins on master 92ddbfd4, with the
+// resizer, pool picker, By priority, sidebar tooltip and the rest of their
+// bundle changes) measures 619,986 entry bytes and 1,272,775 across scripts,
+// so the entry ceiling goes to 620,500 and the all-scripts ceiling to
+// 1,273,500: the entry margin is about 514 bytes and the all-scripts margin
+// about 725 bytes, so one small web change does not fail the ceiling.
+const entryCeiling = 620_500
 
-const allScriptsCeiling = 1_268_700
+const allScriptsCeiling = 1_273_500
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
