@@ -13,7 +13,7 @@ import (
 // for the port through listenTCP, is handed that very listener (listenOverride). The port is never released.
 //
 // Only an in-process server (serverCommand, run) can be handed a listener. A detached server that a test starts as a process (daemonFixture)
-// binds on its own, so that fixture still has a short gap.
+// binds on its own; its start helper retries a candidate taken in that gap.
 
 var held struct {
 	sync.Mutex

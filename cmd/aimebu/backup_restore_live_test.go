@@ -189,18 +189,17 @@ func ownerClient(t *testing.T, base string) *http.Client {
 // server runs (the doctor-key HTTP snapshot), a wipe, a restore, and a server that starts on the restored data,
 // passes doctor and serves the same rows. Everything runs in the test's isolated root (see daemonFixture).
 func TestRestoreFromLiveServerBackupEndToEnd(t *testing.T) {
-	home, port := daemonFixture(t)
+	home, _ := daemonFixture(t)
 	// The config root sits below the test's temporary directory, so the .pre-restore sibling restore leaves behind
 	// is cleaned with it.
 	root := filepath.Join(home, "data")
 	t.Setenv("AIMEBU_CONFIG_DIR", root)
-	base := "http://127.0.0.1:" + strconv.Itoa(port)
-
 	want := seedBackupDatabase(t, root)
 
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("first start: %d %q %q", code, out, errOut)
 	}
+	base := "http://127.0.0.1:" + strconv.Itoa(daemonPort(t))
 	waitForServerAnswer(t, base)
 
 	// Backup through the real command while the server runs: the snapshot must come over the doctor-key channel, which
@@ -250,9 +249,10 @@ func TestRestoreFromLiveServerBackupEndToEnd(t *testing.T) {
 	}
 
 	// The restored install starts, answers, and passes doctor.
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("restored start: %d %q %q", code, out, errOut)
 	}
+	base = "http://127.0.0.1:" + strconv.Itoa(daemonPort(t))
 	waitForServerAnswer(t, base)
 
 	var doctorOut, doctorErr bytes.Buffer

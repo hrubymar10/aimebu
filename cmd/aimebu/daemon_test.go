@@ -88,21 +88,11 @@ func daemonFixture(t *testing.T) (root string, port int) {
 	root = t.TempDir()
 	t.Setenv("AIMEBU_CONFIG_DIR", root)
 	t.Setenv("AIMEBU_BIND", "127.0.0.1")
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port = listener.Addr().(*net.TCPAddr).Port
-	listener.Close()
+	port = daemonFreePort(t)
 	t.Setenv("AIMEBU_PORT", strconv.Itoa(port))
 	// A detached server binds its own listeners, so it cannot be handed a held socket: give it a free HTTPS port so the generated
 	// certificate never collides with another test server on the fixed 9996.
-	tlsListener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tlsPort := tlsListener.Addr().(*net.TCPAddr).Port
-	tlsListener.Close()
+	tlsPort := daemonFreePort(t)
 	t.Setenv("AIMEBU_TLS_PORT", strconv.Itoa(tlsPort))
 	// Whatever a test leaves running is killed by pid, whether it passed, failed or never got a pid file written: every server `start`
 	// launches is recorded as it is spawned, and the pid file is looked at too. If the test binary itself dies (a timeout, a signal), no
@@ -124,6 +114,21 @@ func daemonFixture(t *testing.T) (root string, port int) {
 		}
 	})
 	return root, port
+}
+
+// daemonFreePort chooses a candidate for a detached child. The child cannot
+// receive an in-process held listener, so starts retry a lost candidate.
+func daemonFreePort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return port
 }
 
 // useLocalSupervisor lets a server this test starts in its own process start the local supervisor. The supervisor runs a copy of the test
@@ -165,6 +170,55 @@ func runServerAction(action string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
+func daemonPort(t *testing.T) int {
+	t.Helper()
+	port, err := strconv.Atoi(os.Getenv("AIMEBU_PORT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+func daemonPortCollision(stderr string, port int) bool {
+	return strings.Contains(stderr, fmt.Sprintf("port %d is already in use", port)) &&
+		strings.Contains(stderr, "cannot listen on 127.0.0.1:")
+}
+
+// runServerStart retries only when another process takes the candidate HTTP
+// port between daemonFreePort and the detached child's bind. Other startup
+// failures stay visible to the caller.
+func runServerStart(t *testing.T) (int, string, string) {
+	t.Helper()
+	for attempt := 0; attempt < 3; attempt++ {
+		port := daemonPort(t)
+		code, out, errOut := runServerAction("start")
+		if code == 0 || !daemonPortCollision(errOut, port) || attempt == 2 {
+			return code, out, errOut
+		}
+		t.Setenv("AIMEBU_PORT", strconv.Itoa(daemonFreePort(t)))
+	}
+	panic("unreachable")
+}
+
+func TestDaemonRetriesAStolenFixturePort(t *testing.T) {
+	_, port := daemonFixture(t)
+	holder, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	previous := daemonStartLimit
+	daemonStartLimit = 90 * time.Second
+	t.Cleanup(func() { daemonStartLimit = previous })
+	code, out, errOut := runServerStart(t)
+	if code != 0 || daemonPort(t) == port || !strings.Contains(out, fmt.Sprintf("http://127.0.0.1:%d", daemonPort(t))) {
+		t.Fatalf("start after the fixture port was taken: %d %q %q", code, out, errOut)
+	}
+	if code, _, errOut := runServerAction("stop"); code != 0 {
+		t.Fatalf("stop: %d %q", code, errOut)
+	}
+}
+
 func TestServerDaemonStartStatusStop(t *testing.T) {
 	root, port := daemonFixture(t)
 	// The production 30 s limit is what an unloaded machine needs many times over (a fresh-DB start answers in well under a second
@@ -182,7 +236,8 @@ func TestServerDaemonStartStatusStop(t *testing.T) {
 		t.Fatalf("stop of nothing: %d %q", code, errOut)
 	}
 
-	code, out, errOut := runServerAction("start")
+	code, out, errOut := runServerStart(t)
+	port = daemonPort(t)
 	if code != 0 || !strings.Contains(out, "aimebu started (pid ") || !strings.Contains(out, fmt.Sprintf("http://127.0.0.1:%d", port)) || !strings.Contains(out, serverLogPath(root)) {
 		t.Fatalf("start: %d %q %q", code, out, errOut)
 	}
@@ -197,7 +252,7 @@ func TestServerDaemonStartStatusStop(t *testing.T) {
 	if code, out, _ := runServerAction("status"); code != 0 || !strings.Contains(out, fmt.Sprintf("running (pid %d", pid)) {
 		t.Fatalf("status of a running server: %d %q", code, out)
 	}
-	if code, _, errOut := runServerAction("start"); code != 1 || !strings.Contains(errOut, fmt.Sprintf("already running (pid %d)", pid)) {
+	if code, _, errOut := runServerStart(t); code != 1 || !strings.Contains(errOut, fmt.Sprintf("already running (pid %d)", pid)) {
 		t.Fatalf("a second start: %d %q", code, errOut)
 	}
 	// It writes its own log, with what it printed.
@@ -220,7 +275,7 @@ func TestServerDaemonStartStatusStop(t *testing.T) {
 		t.Fatalf("status after stop: %d %q", code, out)
 	}
 	// The port is free again, so it can be started once more.
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("restart: %d %q %q", code, out, errOut)
 	}
 	if code, _, errOut := runServerAction("stop"); code != 0 {
@@ -467,26 +522,34 @@ func TestServerConcurrentStartsRunOneServer(t *testing.T) {
 		out, errOut string
 	}
 	results := make([]result, 2)
-	var wg sync.WaitGroup
-	for i := range results {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			code, out, errOut := runServerAction("start")
-			results[i] = result{code, out, errOut}
-		}()
-	}
-	wg.Wait()
 	winners := 0
-	for _, r := range results {
-		if r.code == 0 {
-			winners++
-			if !strings.Contains(r.out, "aimebu started") {
-				t.Errorf("a successful start printed %q", r.out)
-			}
-		} else if !strings.Contains(r.errOut, "already running") && !strings.Contains(r.errOut, "exited during startup") {
-			t.Errorf("a refused start said %q", r.errOut)
+	for attempt := 0; attempt < 3; attempt++ {
+		port := daemonPort(t)
+		var wg sync.WaitGroup
+		for i := range results {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				code, out, errOut := runServerAction("start")
+				results[i] = result{code, out, errOut}
+			}()
 		}
+		wg.Wait()
+		winners = 0
+		for _, r := range results {
+			if r.code == 0 {
+				winners++
+				if !strings.Contains(r.out, "aimebu started") {
+					t.Errorf("a successful start printed %q", r.out)
+				}
+			} else if !strings.Contains(r.errOut, "already running") && !strings.Contains(r.errOut, "exited during startup") {
+				t.Errorf("a refused start said %q", r.errOut)
+			}
+		}
+		if winners != 0 || attempt == 2 || !daemonPortCollision(results[0].errOut, port) || !daemonPortCollision(results[1].errOut, port) {
+			break
+		}
+		t.Setenv("AIMEBU_PORT", strconv.Itoa(daemonFreePort(t)))
 	}
 	if winners != 1 {
 		t.Fatalf("%d starts succeeded, want 1: %+v", winners, results)
@@ -741,7 +804,7 @@ func TestDaemonStartDoesNotPassOnAnInheritedDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start: %d %q %q", code, out, errOut)
 	}
 	pid := readPID(root)
@@ -768,25 +831,40 @@ func TestTestServerExitsWhenItsTestProcessIsGone(t *testing.T) {
 	if os.Getenv("AIMEBU_TEST_DIAGNOSTIC_PROBE") == "1" {
 		t.Setenv("AIMEBU_PORT", "invalid")
 	}
-	watched := exec.Command("sleep", "3")
+	watched := exec.Command("sleep", "120")
 	if err := watched.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = watched.Process.Kill() })
 	go watched.Wait()
-	server := exec.Command(aimebuCopy(t), "server")
-	server.Env = append(os.Environ(), daemonHelperEnv+"=1", daemonWatchEnv+"="+strconv.Itoa(watched.Process.Pid))
-	var serverStderr syncBuffer
-	server.Stderr = &serverStderr
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
+	var exited chan error
+	var serverStderr *syncBuffer
+	for attempt := 0; attempt < 3; attempt++ {
+		port, _ := strconv.Atoi(os.Getenv("AIMEBU_PORT"))
+		server := exec.Command(aimebuCopy(t), "server")
+		server.Env = append(os.Environ(), daemonHelperEnv+"=1", daemonWatchEnv+"="+strconv.Itoa(watched.Process.Pid))
+		stderr := new(syncBuffer)
+		server.Stderr = stderr
+		if err := server.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = server.Process.Kill() })
+		done := make(chan error, 1)
+		go func() { done <- server.Wait() }()
+		select {
+		case err := <-done:
+			if attempt < 2 && port > 0 && daemonPortCollision(stderr.String(), port) {
+				t.Setenv("AIMEBU_PORT", strconv.Itoa(daemonFreePort(t)))
+				continue
+			}
+			t.Fatalf("the server left while its test process was still there: %v; stderr: %s", err, stderr.String())
+		case <-time.After(1500 * time.Millisecond):
+			exited, serverStderr = done, stderr
+		}
+		break
 	}
-	t.Cleanup(func() { _ = server.Process.Kill() })
-	exited := make(chan error, 1)
-	go func() { exited <- server.Wait() }()
-	select {
-	case err := <-exited:
-		t.Fatalf("the server left while its test process was still there: %v; stderr: %s", err, serverStderr.String())
-	case <-time.After(1500 * time.Millisecond):
+	if err := watched.Process.Kill(); err != nil {
+		t.Fatal(err)
 	}
 	select {
 	case <-exited:

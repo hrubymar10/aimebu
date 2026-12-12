@@ -236,9 +236,9 @@ func testHostname() string {
 // stops, end to end through the daemon commands.
 func TestServerWritesWriterLockRecord(t *testing.T) {
 	root, _ := daemonFixture(t)
-	var stdout, stderr strings.Builder
-	if code := run([]string{"server", "start"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("server start: exit %d, stderr %q", code, stderr.String())
+	code, _, startStderr := runServerStart(t)
+	if code != 0 {
+		t.Fatalf("server start: exit %d, stderr %q", code, startStderr)
 	}
 	deadline := time.Now().Add(daemonStartLimit)
 	for time.Now().Before(deadline) {
@@ -248,7 +248,7 @@ func TestServerWritesWriterLockRecord(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if running, err := serverRunning(root); err != nil || !running {
-		t.Fatalf("the started server never held its lock (running=%v, err=%v); start stderr %q", running, err, stderr.String())
+		t.Fatalf("the started server never held its lock (running=%v, err=%v); start stderr %q", running, err, startStderr)
 	}
 	host, pid, _, beat := readTestWriterLockRecord(t, filepath.Join(root, "server"))
 	if want, _ := os.Hostname(); host != want {
@@ -260,8 +260,7 @@ func TestServerWritesWriterLockRecord(t *testing.T) {
 	if age := time.Since(beat); age > time.Minute {
 		t.Fatalf("the running server's heartbeat is %s old", age)
 	}
-	stdout.Reset()
-	stderr.Reset()
+	var stdout, stderr strings.Builder
 	if code := run([]string{"server", "stop"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("server stop: exit %d, stderr %q", code, stderr.String())
 	}

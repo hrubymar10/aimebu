@@ -108,7 +108,7 @@ func startSideBySide(t *testing.T) *sideBySide {
 	s.turnGate, s.jobGate, s.newGate = filepath.Join(scratch, "turn-gate"), filepath.Join(scratch, "job-gate"), filepath.Join(scratch, "new-gate")
 	t.Setenv("AIMEBU_TEST_FAKE_GATE", s.turnGate)
 	t.Setenv("AIMEBU_TEST_VERSION", "build-A")
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start without a supervisor: %d %q %q", code, out, errOut)
 	}
 	if code, out, errOut := runServerAction("stop"); code != 0 {
@@ -164,9 +164,11 @@ func startSideBySide(t *testing.T) *sideBySide {
 	}
 	s.oldMessage = message.ID
 	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "1")
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start build A: %d %q %q", code, out, errOut)
 	}
+	port = daemonPort(t)
+	s.port = port
 	t.Cleanup(func() {
 		held, _ := heldSupervisors(root)
 		for _, v := range held {
@@ -218,9 +220,11 @@ func startSideBySide(t *testing.T) *sideBySide {
 	}
 	t.Setenv("AIMEBU_TEST_VERSION", "build-B")
 	t.Setenv("AIMEBU_TEST_FAKE_GATE", s.newGate)
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start build B: %d %q %q", code, out, errOut)
 	}
+	port = daemonPort(t)
+	s.port = port
 	s.waitFor("a second instance next to the first", 60*time.Second, func() bool { return len(s.instances()) == 2 })
 	if pid, held, err := journalHolderPID(s.oldJournal); err != nil || !held || pid != s.oldPID {
 		t.Fatalf("the old instance was replaced instead of left alone: pid=%d held=%t err=%v", pid, held, err)

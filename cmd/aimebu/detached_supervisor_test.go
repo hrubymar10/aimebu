@@ -394,7 +394,7 @@ func TestMatchingSupervisorCancelsLegacyDrain(t *testing.T) {
 func TestDetachedSupervisorRespawnsAfterCrash(t *testing.T) {
 	root, _ := daemonFixture(t)
 	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "1")
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start: %d %q %q", code, out, errOut)
 	}
 	t.Cleanup(func() {
@@ -465,7 +465,7 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 	// AIMEBU_EMBEDDED_SUPERVISOR=0), only creates the store and the host key;
 	// the seed is written while no supervisor can be connected, and the
 	// detached supervisor starts with the server after it.
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start without a supervisor: %d %q %q", code, out, errOut)
 	}
 	credential, err := readHostMachineKey(filepath.Join(root, "server", "host-machine.key"))
@@ -521,7 +521,7 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 		t.Fatalf("stop after seeding: %d %q %q", code, out, errOut)
 	}
 	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "1")
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start: %d %q %q", code, out, errOut)
 	}
 	var supervisorPIDAtStart int
@@ -603,7 +603,7 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 		if olderBuild {
 			t.Setenv("AIMEBU_TEST_OLD_SUPERVISOR", "")
 		}
-		if code, out, errOut := runServerAction("start"); code != 0 {
+		if code, out, errOut := runServerStart(t); code != 0 {
 			t.Fatalf("restart: %d %q %q", code, out, errOut)
 		}
 	}

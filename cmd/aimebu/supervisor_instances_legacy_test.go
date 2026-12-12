@@ -30,7 +30,7 @@ func TestIDLessOldBuildNextToTheCurrentBuildIsWaitedForThenHandedOver(t *testing
 	daemonStartLimit = 90 * time.Second
 	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
 	t.Setenv("AIMEBU_ALLOW", "192.0.2.0/24")
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start without a supervisor: %d %q %q", code, out, errOut)
 	}
 	credential, err := readHostMachineKey(filepath.Join(root, "server", "host-machine.key"))
@@ -132,7 +132,7 @@ func TestIDLessOldBuildNextToTheCurrentBuildIsWaitedForThenHandedOver(t *testing
 	// The new build: the server starts, whose manager sees a holder with no ID in its lock file.
 	t.Setenv("AIMEBU_TEST_VERSION", "build-B")
 	useLocalSupervisor(t, root)
-	if code, out, errOut := runServerAction("start"); code != 0 {
+	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start build B: %d %q %q", code, out, errOut)
 	}
 	serverLog := func() string { return tailOfFile(serverLogPath(root), 200) }
