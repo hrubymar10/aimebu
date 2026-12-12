@@ -8033,7 +8033,9 @@ async function main() {
       assert.deepEqual([ownerRow.badge, ownerRow.toggle, ownerRow.buttons.includes('Deactivate')], ['Owner', null, false], `the owner's row: ${JSON.stringify(ownerRow)}`);
       assert.deepEqual([inviteeRow.badge, inviteeRow.toggle], ['', false], `the invitee's row: ${JSON.stringify(inviteeRow)}`);
       await first.evaluate(() => [...document.querySelectorAll('#settings-users .user-accounts .user-row')].find(row => row.querySelector('strong').textContent === 'invitee').querySelector('.user-admin-toggle input').click());
-      await first.waitForFunction(() => [...document.querySelectorAll('#settings-users .user-accounts .user-row')].some(row => row.querySelector('strong').textContent === 'invitee' && row.querySelector('.user-admin-toggle input')?.checked === true && !row.querySelector('.user-badge')));
+      // The row's box flips the moment it is clicked, long before the toggle's PUT lands, so the row is no proof; the flag is
+      // only real when /api/users answers for it (the invitee reads the flags from their own page, admin or not).
+      await invitedPage.waitForFunction(async () => { const body = await (await fetch('/api/users')).json().catch(() => ({})); return body.global_admin === true; }, { timeout: 15000 });
       assert.deepEqual(await flagOf(invitedPage), [false, true], 'the flagged account is now an admin');
       // The admin sees the accounts, may act on ordinary ones, and is offered nothing to do to the owner or to the toggle.
       await invitedPage.evaluate(() => document.querySelector('#settings-toggle').click());
@@ -8048,7 +8050,7 @@ async function main() {
       await invitedPage.evaluate(() => document.querySelector('#settings-close').click());
       // Taking the flag away ends the reach at once.
       await first.evaluate(() => [...document.querySelectorAll('#settings-users .user-accounts .user-row')].find(row => row.querySelector('strong').textContent === 'invitee').querySelector('.user-admin-toggle input').click());
-      await first.waitForFunction(() => [...document.querySelectorAll('#settings-users .user-accounts .user-row')].some(row => row.querySelector('strong').textContent === 'invitee' && row.querySelector('.user-admin-toggle input')?.checked === false && !row.querySelector('.user-badge')));
+      await invitedPage.waitForFunction(async () => { const body = await (await fetch('/api/users')).json().catch(() => ({})); return body.global_admin !== true; }, { timeout: 15000 });
       assert.deepEqual(await flagOf(invitedPage), [false, false], 'with the flag gone the account is ordinary again');
       // An admin who is in no project still sees the accounts (they do not wait for a project to be chosen).
       const asOwner = (method, url, body) => first.evaluate(async (m, u, b) => {
