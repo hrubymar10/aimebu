@@ -8034,8 +8034,9 @@ async function main() {
       assert.deepEqual([inviteeRow.badge, inviteeRow.toggle], ['', false], `the invitee's row: ${JSON.stringify(inviteeRow)}`);
       await first.evaluate(() => [...document.querySelectorAll('#settings-users .user-accounts .user-row')].find(row => row.querySelector('strong').textContent === 'invitee').querySelector('.user-admin-toggle input').click());
       // The row's box flips the moment it is clicked, long before the toggle's PUT lands, so the row is no proof; the flag is
-      // only real when /api/users answers for it (the invitee reads the flags from their own page, admin or not).
-      await invitedPage.waitForFunction(async () => { const body = await (await fetch('/api/users')).json().catch(() => ({})); return body.global_admin === true; }, { timeout: 15000 });
+      // only real when /api/users answers for it (the invitee reads the flags from their own page, admin or not). A failed or
+      // non-ok read proves nothing either way, so both waits below take a successful read whose JSON carries the flag.
+      await invitedPage.waitForFunction(async () => { const response = await fetch('/api/users').catch(() => null); return !!response && response.ok && (await response.json().catch(() => ({}))).global_admin === true; }, { timeout: 15000 }).catch(error => { throw new Error(`the /api/users read never answered a successful global_admin === true for the new admin: ${error.message}`); });
       assert.deepEqual(await flagOf(invitedPage), [false, true], 'the flagged account is now an admin');
       // The admin sees the accounts, may act on ordinary ones, and is offered nothing to do to the owner or to the toggle.
       await invitedPage.evaluate(() => document.querySelector('#settings-toggle').click());
@@ -8050,7 +8051,10 @@ async function main() {
       await invitedPage.evaluate(() => document.querySelector('#settings-close').click());
       // Taking the flag away ends the reach at once.
       await first.evaluate(() => [...document.querySelectorAll('#settings-users .user-accounts .user-row')].find(row => row.querySelector('strong').textContent === 'invitee').querySelector('.user-admin-toggle input').click());
-      await invitedPage.waitForFunction(async () => { const body = await (await fetch('/api/users')).json().catch(() => ({})); return body.global_admin !== true; }, { timeout: 15000 });
+      // A failed or non-ok /api/users read (a 403 the moment the reach is gone, a network hiccup) proves nothing: the old wait passed on
+      // `body.global_admin !== true` with `.json().catch(() => ({}))`, so such a read satisfied it at once. Wait for a successful read
+      // whose JSON says the flag is off.
+      await invitedPage.waitForFunction(async () => { const response = await fetch('/api/users').catch(() => null); return !!response && response.ok && (await response.json().catch(() => ({}))).global_admin === false; }, { timeout: 15000 }).catch(error => { throw new Error(`the /api/users read never answered a successful global_admin === false after the revoke: ${error.message}`); });
       assert.deepEqual(await flagOf(invitedPage), [false, false], 'with the flag gone the account is ordinary again');
       // An admin who is in no project still sees the accounts (they do not wait for a project to be chosen).
       const asOwner = (method, url, body) => first.evaluate(async (m, u, b) => {
