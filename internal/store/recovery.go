@@ -149,6 +149,11 @@ const (
 	eventOverflowContinuation    = "turn_overflow_continuation"
 	eventResourceRetry           = "turn_resource_retry"
 	eventResourceContinuation    = "turn_resource_continuation"
+	// eventUncachedContinuation rides the continuation turn that follows the provider's uncached-tokens refusal. It is its own
+	// allowance: the chain's one-continuation rule does not apply, because the cool-down (uncachedLimitWindow) is what stops the
+	// loop — a second refusal inside the window takes the provider-limit gate instead of another continuation, and one after the
+	// window may continue again.
+	eventUncachedContinuation = "turn_uncached_limit_continuation"
 )
 
 var resourceRetryDelays = [...]time.Duration{time.Minute, 3 * time.Minute, 10 * time.Minute}
@@ -156,6 +161,14 @@ var resourceRetryDelays = [...]time.Duration{time.Minute, 3 * time.Minute, 10 * 
 func (s *Store) resourceNow() time.Time {
 	if s.resourceRetryNow != nil {
 		return s.resourceRetryNow().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// uncachedLimitClock is the clock the uncached-tokens cool-down is measured with; tests inject it.
+func (s *Store) uncachedLimitClock() time.Time {
+	if s.uncachedLimitNow != nil {
+		return s.uncachedLimitNow().UTC()
 	}
 	return time.Now().UTC()
 }
@@ -342,6 +355,124 @@ func (tx *Tx) createOverflowContinuation(originID, workTree string) (bool, error
 		return false, err
 	}
 	return true, nil
+}
+
+// uncachedContinuationNote is what the agent is told with the continuation that follows a Pi refusal: the session is compacted
+// before the turn starts, so the wake should not repeat the request that was refused unchanged.
+const uncachedContinuationNote = "your previous turn was refused by the provider (uncached token limit); your session is compacted before this turn starts; check state and continue"
+
+// createUncachedLimitContinuation continues once, on its own, a normal turn whose provider refused it with the uncached-tokens
+// refusal. The turn's notes move to a child turn: for Pi the child is marked compact_session, so the supervisor compacts the
+// native session before the turn starts and the session carries on; for OpenCode, which has no explicit compact operation, the
+// native session is forgotten and the child starts a fresh one with the overflow handoff and the re-orientation block, the way a
+// context overflow continues. It reports whether it continued; an agent that is not active, or a turn that already has a child,
+// falls back to the ordinary recovery path. The chain's one-continuation rule does not apply: the cool-down checked by the caller
+// (uncachedRefusalRecentlyContinued) is what bounds the repetition.
+func (tx *Tx) createUncachedLimitContinuation(originID string) (bool, error) {
+	var agentID, roomID, projectID, sessionID, tool, desired string
+	var attempt, generation int
+	var err error
+	if err = tx.tx.QueryRowContext(tx.ctx, `SELECT t.agent_id,t.room_id,a.project_id,t.session_id,t.attempt,t.generation,a.tool,a.desired
+		FROM turn t JOIN agent a ON a.id=t.agent_id WHERE t.id=?`, originID).
+		Scan(&agentID, &roomID, &projectID, &sessionID, &attempt, &generation, &tool, &desired); err != nil {
+		return false, err
+	}
+	if desired != "active" {
+		return false, nil
+	}
+	var existing int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM turn WHERE parent_turn_id=? AND mode='normal'`, originID).Scan(&existing); err != nil {
+		return false, err
+	}
+	if existing > 0 {
+		return false, nil
+	}
+	var compact bool
+	var noteBody string
+	var readRooms []string
+	if tool == "opencode" {
+		// The provider's own advice is to start a fresh session: forget the dead one, so the child starts anew with the room's
+		// history, and forget what the dead session had been delivered and spent.
+		if err := tx.resetNativeSessionState(originID, agentID, projectID, roomID, "uncached_tokens_limit"); err != nil {
+			return false, err
+		}
+		noteBody, readRooms, err = tx.overflowContinuationNote(agentID, "")
+		if err != nil {
+			return false, err
+		}
+	} else {
+		compact = true
+		noteBody = uncachedContinuationNote
+	}
+	turn, err := tx.RecordTurn(Turn{AgentID: agentID, SessionID: sessionID, Generation: generation,
+		RoomID: roomID, ParentTurnID: originID, Attempt: attempt + 1, Mode: "normal", Exec: "pending", CompactSession: compact})
+	if err != nil {
+		return false, err
+	}
+	for _, id := range readRooms {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO turn_room_read(turn_id,room_id) VALUES (?,?)`, turn.ID, id); err != nil {
+			return false, err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE note SET state='queued' WHERE id IN(SELECT note_id FROM turn_note WHERE turn_id=?) AND state IN ('in_turn','unknown')`, originID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO turn_note(turn_id,note_id) SELECT ?,note_id FROM turn_note WHERE turn_id=?`, turn.ID, originID); err != nil {
+		return false, err
+	}
+	message, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", OnlyTargets: []string{agentID},
+		Body: noteBody})
+	if err != nil {
+		return false, err
+	}
+	// A message addressed to the agent wakes it through the addressing machinery, which creates its note; this turn carries that note.
+	// (Should the machinery ever have skipped the agent, the note is made here instead.)
+	var noteID string
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM note WHERE agent_id=? AND message_id=?`, agentID, message.ID).Scan(&noteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		note, err := tx.InsertNote(Note{AgentID: agentID, MessageID: message.ID, RoomID: roomID, WakeReason: "turn_uncached_limit"})
+		if err != nil {
+			return false, err
+		}
+		noteID = note.ID
+	} else if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turn.ID, noteID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE agent SET recovery_block=0,observed='idle' WHERE id=?`, agentID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE turn SET settle='settled' WHERE id=? AND settle='pending'`, originID); err != nil {
+		return false, err
+	}
+	payload := map[string]string{"reason": "uncached_tokens_limit", "tool": tool, "origin_turn_id": originID}
+	if compact {
+		payload["compact_session"] = "1"
+	}
+	_, err = tx.AppendEvent(Event{Kind: eventUncachedContinuation, ProjectID: projectID, RoomID: roomID,
+		AgentID: agentID, TurnID: turn.ID, PayloadJSON: payloadJSON(payload)})
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// uncachedRefusalRecentlyContinued says the agent's latest uncached-tokens refusal was already continued within the cool-down
+// (uncachedLimitWindow): this refusal is the window's repeat, and it takes the provider-limit gate instead of another continuation.
+func (tx *Tx) uncachedRefusalRecentlyContinued(agentID string) (bool, error) {
+	var latest sql.NullString
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT created_at FROM event WHERE agent_id=? AND kind=? ORDER BY seq DESC LIMIT 1`,
+		agentID, eventUncachedContinuation).Scan(&latest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	cutoff := tx.store.uncachedLimitClock().Add(-uncachedLimitWindow).Format(timestampLayout)
+	return latest.String >= cutoff, nil
 }
 
 func (tx *Tx) createAutoContinuation(originID, eventKind, wakeReason, noteBody string, payload map[string]string, requested bool) (bool, error) {

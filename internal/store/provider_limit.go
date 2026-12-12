@@ -119,6 +119,27 @@ func providerCapWording(lower string) bool {
 	return false
 }
 
+// uncachedTokensLimitCode is the provider's refusal code for a prompt that would re-read too many uncached tokens within its window
+// (an HTTP 429 whose message carries the code). The advice it gives is to compact the session or start a fresh one, so it is its own
+// kind of refusal, neither a usage cap that gates the agent nor an ordinary failure.
+const uncachedTokensLimitCode = "uncached_tokens_limit"
+
+// uncachedLimitWindow is how long the provider remembers a key's uncached-token reads. A second refusal of the same agent within
+// the window means the session was not shrunk enough to matter: it is recorded as a provider limit that resets when the window
+// ends (a 15-minute cool-down that lifts on its own), while the first refusal of the window compacts or restarts the session.
+const uncachedLimitWindow = 15 * time.Minute
+
+// uncachedTokensLimitRefusal says whether a turn's exit evidence is the provider's uncached-tokens refusal. Only Pi and OpenCode
+// carry the provider's own error in their exit evidence (internal/adapter/pi/pi.go and internal/adapter/opencode/opencode.go put
+// it in ExitInfo.ErrorEvent), and only that error counts: their stderr is launcher noise, the same rule providerLimitEvidence
+// applies to the cap wording. A refusal the classifier does not know takes the ordinary recovery path.
+func uncachedTokensLimitRefusal(tool, errorEvent string) bool {
+	if tool != "pi" && tool != "opencode" {
+		return false
+	}
+	return strings.Contains(errorEvent, uncachedTokensLimitCode)
+}
+
 // loginGone says a provider limit met on login no longer concerns the agent: a switch has installed another login of the tool on the host since
 // (live names the one installed now). A limit with no login recorded, or with no live login known, is never gone this way.
 func loginGone(login string, live func() string) bool {

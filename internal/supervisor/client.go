@@ -1277,7 +1277,8 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	}
 	spec := adapter.TurnSpec{TurnID: delivery.TurnID, Agent: delivery.Agent, NativeSessionHandle: delivery.NativeSessionHandle,
 		NativeSessionStarted: delivery.NativeSessionStarted, ForkSession: delivery.ForkSession, CheckoutPath: delivery.CheckoutPath, LaunchPath: launchSpelling(delivery.LaunchPath, delivery.CheckoutPath),
-		Mode: delivery.Mode, ContextJSON: delivery.Context, AllowedTools: delivery.AllowedTools, Providers: delivery.Providers, AgentIsLead: delivery.AgentIsLead, AgentIsReviewer: delivery.AgentIsReviewer, ToolCatalogRev: delivery.ToolCatalogRev}
+		Mode: delivery.Mode, ContextJSON: delivery.Context, AllowedTools: delivery.AllowedTools, Providers: delivery.Providers, AgentIsLead: delivery.AgentIsLead, AgentIsReviewer: delivery.AgentIsReviewer, ToolCatalogRev: delivery.ToolCatalogRev,
+		CompactSession: delivery.CompactSession}
 	containerized := c.deliveryContainerized(delivery)
 	sharesHome := !containerized // a Docker launcher's login is the host's file only when it says it shares the host's Claude home
 	launcherConfirmsEnd := false // a Docker launcher's process is kept warm only when its wrapper confirms the end of the session in the container
@@ -1486,6 +1487,36 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		}
 		closeConversation(err)
 		return c.reportStartFailurePreflight(ctx, conn, delivery, err)
+	}
+	// A turn the store marked compact_session asks for the adapter's explicit Compact operation on the agent's native session before
+	// the turn starts (docs/contract.md, the deliver field compact_session): the provider refused the previous turn with 429
+	// uncached_tokens_limit, whose advice is to compact the session or start a fresh one. The refused turn ended its process, so no
+	// turn of the session runs while the compact's own process works. A compact that fails is reported and the turn starts anyway (the
+	// provider refuses it again, and the store's cool-down then gates the agent); the result is reported as the turn's compaction
+	// frame, the same frame an adapter's own compaction rides, and journaled so a reconnect replays it.
+	if spec.CompactSession {
+		if compacter, ok := c.Adapter.(adapter.Compacter); ok {
+			compaction, compactErr := compacter.Compact(ctx, spec)
+			sourceID := delivery.TurnID + ":compact"
+			if compactErr != nil {
+				c.report("session compaction before a turn failed", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, compactErr))
+			} else {
+				summary := fmt.Sprintf("session compacted before the turn (%d → %d tokens)", compaction.PreTokens, compaction.PostTokens)
+				payload, err := json.Marshal(adapter.Event{Kind: adapter.EventCompaction, SourceEventID: sourceID, Compaction: &compaction})
+				if err != nil {
+					c.report("session compaction result could not be journaled", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, err))
+				} else {
+					if err := c.Journal.RecordEvent(ctx, delivery.TurnID, sourceID, string(adapter.EventCompaction), summary, payload); err != nil {
+						c.report("session compaction result could not be journaled", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, err))
+					}
+					frame := protocol.Frame{V: protocol.Version, AgentID: delivery.AgentID, Generation: delivery.Generation, TurnID: delivery.TurnID,
+						SourceEventID: sourceID, Kind: string(adapter.EventCompaction), Summary: summary, Type: protocol.Compaction, Compaction: &compaction}
+					if err := c.send(ctx, conn, frame); err != nil {
+						c.unsent(err) // journaled before this send: the reconnect replays it
+					}
+				}
+			}
+		}
 	}
 	turn, err := c.startTurnRetried(ctx, delivery, spec, sinkWriter, cred)
 	if err != nil {

@@ -924,6 +924,15 @@ Pi reported in the exit evidence, so recovery shows the real cause rather than
 a clean exit code. Only that provider error counts, and only wording such as
 `usage limit`, `usage_limit` or a weekly, hourly, monthly or daily limit (never a
 plain `rate limit`) routes into the provider-limit gate.
+A provider refusal whose error carries the code `uncached_tokens_limit` (an
+HTTP 429 that says the prompt would re-read too many uncached tokens within
+the provider's window) is its own kind: it is neither a usage cap for the
+gate nor an ordinary failure. The store continues the turn once on its own
+and marks the continuation turn `compact_session`, so the supervisor runs the
+explicit `Compact` operation on the session before the turn starts; a second
+refusal of the same agent within 15 minutes is recorded as a provider limit
+that resets when that window ends. See docs/contract.md, the deliver field
+`compact_session`.
 Once `aimebu_submit_answer` returns its acceptance (`agenttools.AnswerAccepted`), the Pi adapter
 ends the turn itself: it takes the accepted arguments as the final answer, sends the process group
 SIGTERM without recording a cancel intent, ignores whatever Pi prints while it dies, and reports a
@@ -1091,6 +1100,13 @@ gets the incident-based 730,000-token trigger
 plus the shared reserved buffer as its window. A missing output limit uses
 OpenCode's 32,000-token default assumption, capped by the reduced context
 window. Turns without custom providers are unchanged.
+A provider refusal whose error carries the code `uncached_tokens_limit` is
+its own kind here too: the store continues the turn once on its own in a
+fresh native session, with the same handoff note and re-orientation block a
+context overflow gets (OpenCode has no explicit compact operation), and a
+second refusal of the same agent within 15 minutes is recorded as a provider
+limit that resets when that window ends. See docs/contract.md, the deliver
+field `compact_session`.
 When an imported v1 OpenCode session is continued natively, the supervisor
 snapshots the user's database read-only and keeps only the selected session,
 its project, and their related rows before placing the result at the agent's

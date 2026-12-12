@@ -2495,7 +2495,12 @@ CREATE INDEX IF NOT EXISTS inbox_ask_manager_due ON inbox_item(lead_due_at) WHER
 -- Routine room notices remain in history but do not add to a person's unread count.
 -- ensureMessageCountsUnreadColumn adds the default-true column on first apply
 -- and skips it when migration version rows are replayed over a newer schema.
-`}, {184, roleCouncilDefaultsMigration()}, {185, ``}, {186, roleMarkerApprovalMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {184, roleCouncilDefaultsMigration()}, {185, ``}, {186, roleMarkerApprovalMigration()}, {187, `
+-- A continuation turn that follows a provider's 429 uncached_tokens_limit refusal asks the supervisor to compact the agent's
+-- native session before the turn starts (Pi; OpenCode continues in a fresh session instead and never carries the mark).
+-- ensureCompactSessionColumn adds the column on first apply and skips it when migration version rows are replayed over a
+-- newer schema.
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2899,6 +2904,21 @@ func ensureMessageApprovalColumns(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// ensureCompactSessionColumn permits migration replays over a database whose
+// version rows were reset after the turn.compact_session column (migration 187)
+// had already been added.
+func ensureCompactSessionColumn(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('turn') WHERE name='compact_session'`).Scan(&present); err != nil {
+		return err
+	}
+	if present > 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE turn ADD COLUMN compact_session INTEGER NOT NULL DEFAULT 0`)
+	return err
+}
+
 func ensureMessageSummaryColumns(ctx context.Context, tx *sql.Tx) error {
 	for _, column := range []struct{ name, definition string }{
 		{"summary", "TEXT"},
@@ -3080,6 +3100,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 165 {
 			err = ensureMessageApprovalColumns(ctx, tx)
+		}
+		if err == nil && m.version == 187 {
+			err = ensureCompactSessionColumn(ctx, tx)
 		}
 		if err == nil && m.version == 177 {
 			err = ensureMessageSummaryColumns(ctx, tx)

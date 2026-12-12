@@ -44,6 +44,7 @@ type Options struct {
 
 type Store struct {
 	resourceRetryNow func() time.Time // injectable clock for delayed retry tests
+	uncachedLimitNow func() time.Time // injectable clock for the uncached-tokens cool-down tests
 	db               *sql.DB
 	readDB           *sql.DB
 	maxDepth         int
@@ -454,4 +455,12 @@ func nullable(value string) any {
 		return nil
 	}
 	return value
+}
+
+// compactSessionInt writes a turn's compact_session mark as its SQLite integer.
+func compactSessionInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }

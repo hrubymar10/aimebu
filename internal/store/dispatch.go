@@ -107,14 +107,14 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		var handoffTurn bool
 		var lifecycle, roomGate, projectGate string
 		var parentID sql.NullString
-		err = tx.tx.QueryRowContext(tx.ctx, `SELECT t.id,t.session_id,t.generation,t.room_id,t.parent_turn_id,t.attempt,t.mode,t.exec,
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT t.id,t.session_id,t.generation,t.room_id,t.parent_turn_id,t.attempt,t.mode,t.exec,t.compact_session,
 			r.lifecycle,r.gate,p.gate,EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id) FROM turn t JOIN room r ON r.id=t.room_id JOIN agent ag ON ag.id=t.agent_id JOIN project p ON p.id=ag.project_id
 			WHERE t.agent_id=? AND t.exec='pending' AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind='turn_dispatch_requested') AND (t.mode IN ('correction','diagnostic')
 			OR EXISTS(SELECT 1 FROM switch_handoff_turn ht WHERE ht.turn_id=t.id)
-			OR (t.mode='normal' AND t.parent_turn_id IS NOT NULL AND EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('recovery_decision','turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation','turn_resource_retry','turn_resource_continuation'))))
+			OR (t.mode='normal' AND t.parent_turn_id IS NOT NULL AND EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('recovery_decision','turn_limit_continuation','turn_interrupted_continuation','turn_overflow_continuation','turn_uncached_limit_continuation','turn_resource_retry','turn_resource_continuation'))))
 			AND COALESCE((SELECT json_extract(e.payload_json,'$.next_attempt_at') FROM event e WHERE e.turn_id=t.id AND e.kind IN ('turn_resource_retry','turn_resource_continuation') LIMIT 1),'')<=?
 			ORDER BY t.id LIMIT 1`, agentID, s.resourceNow().Format(timestampLayout)).
-			Scan(&special.ID, &special.SessionID, &special.Generation, &special.RoomID, &parentID, &special.Attempt, &special.Mode, &special.Exec, &lifecycle, &roomGate, &projectGate, &handoffTurn)
+			Scan(&special.ID, &special.SessionID, &special.Generation, &special.RoomID, &parentID, &special.Attempt, &special.Mode, &special.Exec, &special.CompactSession, &lifecycle, &roomGate, &projectGate, &handoffTurn)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -332,7 +332,7 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: special.ID, Providers: providers,
 				Mode: adapter.Mode(special.Mode), ParentTurnID: special.ParentTurnID, Notes: specialNotes,
 				Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference}, Context: contextJSON, AllowedTools: allowedTools,
-				NativeSessionHandle: handle, NativeSessionStarted: started, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer}
+				NativeSessionHandle: handle, NativeSessionStarted: started, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer, CompactSession: special.CompactSession}
 			ready = true
 			return nil
 		}

@@ -97,6 +97,10 @@ type Turn struct {
 	EffortEffective     *string `json:"effort_effective"`
 	EffortSource        string  `json:"effort_source"`
 	EffortProviderValue *string `json:"effort_provider_value"`
+	// CompactSession marks a continuation turn whose session the supervisor compacts before the turn starts: the store sets it on
+	// the continuation turn that follows a provider's 429 uncached_tokens_limit refusal of a Pi agent (docs/contract.md,
+	// the deliver field compact_session).
+	CompactSession bool
 }
 
 func (s *Store) RecordTurn(ctx context.Context, turn Turn) (Turn, error) {
@@ -141,6 +145,11 @@ func (tx *Tx) RecordTurn(turn Turn) (Turn, error) {
 	turn.EffortSource = "unknown"
 	if err != nil {
 		return Turn{}, err
+	}
+	if turn.CompactSession {
+		if _, err := tx.Exec(`UPDATE turn SET compact_session=? WHERE id=?`, compactSessionInt(turn.CompactSession), turn.ID); err != nil {
+			return Turn{}, err
+		}
 	}
 	if _, err := tx.AppendEvent(Event{Kind: "turn_recorded", ProjectID: projectID,
 		RoomID: turn.RoomID, AgentID: turn.AgentID, TurnID: turn.ID,

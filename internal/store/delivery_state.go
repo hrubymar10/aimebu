@@ -569,6 +569,21 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 			}
 			answeredThroughLimit = settled
 		}
+		// The provider's uncached-tokens refusal is its own kind: it matches no cap wording, so providerLimitEvidence does not see
+		// it, and a plain Retry would be refused the same way. The first refusal of a cool-down is continued once on its own (the
+		// session compacted for Pi, fresh for OpenCode, see createUncachedLimitContinuation); a repeat inside the cool-down takes the
+		// provider-limit gate with a reset when the cool-down ends, which lifts on its own.
+		uncachedRefused := !terminal && !cancel && mode == "normal" && uncachedTokensLimitRefusal(tool, errorEvent)
+		if uncachedRefused && !providerLimited {
+			recent, err := tx.uncachedRefusalRecentlyContinued(agentID)
+			if err != nil {
+				return err
+			}
+			if recent {
+				providerLimited = true
+				resetAt = tx.store.uncachedLimitClock().Add(uncachedLimitWindow).Format(timestampLayout)
+			}
+		}
 		// Pi can recreate a missing session and still finish the turn. Its adapter
 		// reports that separately from stderr, which is stripped for fresh turns.
 		sessionRecreated := info.SessionRecreated && tool == "pi" && mode == "normal" && !cancel
@@ -647,6 +662,16 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 			}
 			overflowContinued = continued
 		}
+		// The first refusal of the cool-down continues on its own (the session compacted for Pi, fresh for OpenCode); a refusal this
+		// path does not continue — the agent is not active, or the turn already has a child — falls to the ordinary recovery path.
+		uncachedContinued := false
+		if uncachedRefused && !providerLimited && !limitStall && !limitContinued && !requeued && !threadMissing && !overflowContinued {
+			continued, err := tx.createUncachedLimitContinuation(turnID)
+			if err != nil {
+				return err
+			}
+			uncachedContinued = continued
+		}
 		if sessionRecreated && terminal {
 			// The answer receipt may arrive after the process exit. Reset the
 			// lost native context now without changing that answer's outcome.
@@ -687,6 +712,13 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				return err
 			}
 		} else if overflowContinued {
+			if err := TurnOutcomeTransitions.Transition("none", "unknown"); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE turn SET outcome='unknown' WHERE id=?`, turnID); err != nil {
+				return err
+			}
+		} else if uncachedContinued {
 			if err := TurnOutcomeTransitions.Transition("none", "unknown"); err != nil {
 				return err
 			}
@@ -771,7 +803,7 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				return err
 			}
 		}
-		if limitContinued || requeued || overflowContinued {
+		if limitContinued || requeued || overflowContinued || uncachedContinued {
 			// The continuation turn carries the notes (or they are queued again) and the recovery path is not taken: there is no card to resolve.
 		} else if stoppedByStop {
 			// The deliberate stop cancelled the turn: no recovery item, no Inbox card, no lead note.

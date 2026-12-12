@@ -111,6 +111,11 @@ type TurnSpec struct {
 	AgentServerURL      string
 	// Providers are the custom providers the turn's model needs (OpenCode only): the one provider its model id names, or none.
 	Providers []CustomProvider
+	// CompactSession asks the supervisor to run the adapter's explicit Compact operation on the agent's native session before the turn
+	// starts (docs/contract.md, the deliver field compact_session): the store marks a continuation turn this way after the provider
+	// refused the previous turn with 429 uncached_tokens_limit. Journaled with the spec, so a replayed turn compacts again; a compact
+	// that fails starts the turn anyway.
+	CompactSession bool `json:"compact_session,omitempty"`
 	// AgentTools is how the turn reaches the bus: the agent's own key, never anyone else's. It is process-only like the capabilities below: it
 	// is never journaled and no file holds it; an adapter hands the key to the harness through the harness's environment.
 	AgentTools *AgentToolsAccess `json:"-"`
@@ -293,6 +298,13 @@ type Capabilities struct {
 // cached prefix), and a user turn that only asks the model to reply with nothing.
 type KeepAliver interface {
 	KeepAliveTool() string
+}
+
+// Compacter is implemented by an adapter that can compact a session on request, its explicit Compact operation (Pi only today): the
+// supervisor runs it before a turn whose spec asks for it (TurnSpec.CompactSession), in its own tool-free process, while no turn of the
+// session runs.
+type Compacter interface {
+	Compact(ctx context.Context, spec TurnSpec) (Compaction, error)
 }
 
 type Adapter interface {

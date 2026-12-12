@@ -2597,6 +2597,7 @@ CLI takes that same lock before opening the database to snapshot it.
   a branch in every checkout but its own, a worker's linked worktree included.
   When the field is absent, the supervisor also treats a role key `reviewer` or
   one ending in `-reviewer` as a reviewer, which covers an older server.
+- S→M `deliver` carries `compact_session` (a bool, omitted when false) for a turn that continues a Pi agent whose previous turn the provider refused with `429 uncached_tokens_limit` (it declined a prompt that would re-read too many uncached tokens within its window): the supervisor runs the adapter's explicit `Compact` operation on the agent's native session before starting the turn and reports the result as a `compaction` frame for the turn; a compact that fails is logged and the turn starts anyway, and an older supervisor ignores the field and starts the turn without compacting. An OpenCode agent refused the same way is continued in a fresh native session with a handoff note, as after a context overflow, and its deliver does not carry the field. A second such refusal for the same agent within 15 minutes is recorded as a provider limit that resets 15 minutes later.
 - S→M `deliver` carries `providers[{id,name,npm,base_url,key_env?,context_tokens?,output_tokens?,
   models[{id,name}]}]` for an OpenCode agent whose model id starts with `<id>/` of a custom
   provider of its harness: the one provider the turn's model names, with the harness's models of

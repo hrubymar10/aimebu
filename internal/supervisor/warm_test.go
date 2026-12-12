@@ -92,6 +92,9 @@ type warmFake struct {
 	// launcher end without having started anything in a container.
 	container        string
 	neverStartedNext bool
+	// compactSpecs are the specs of the explicit Compact operations the fake ran (adapter.Compacter); compactErr is what Compact answers.
+	compactSpecs []adapter.TurnSpec
+	compactErr   error
 }
 
 func (f *warmFake) Catalog() []adapter.CatalogEntry { return nil }

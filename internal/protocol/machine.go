@@ -667,7 +667,11 @@ type Delivery struct {
 	// AgentIsReviewer says the agent's role is the reviewer role or extends it (the role lineage the store reads), so the supervisor gives
 	// its git environment the reviewer's hook: no ref move in any checkout but its own. An older server sends none; the supervisor then falls
 	// back to the role key in the turn context.
-	AgentIsReviewer      bool   `json:"agent_is_reviewer,omitempty"`
+	AgentIsReviewer bool `json:"agent_is_reviewer,omitempty"`
+	// CompactSession asks the supervisor to run the adapter's explicit Compact operation on the agent's native session before the turn
+	// starts (docs/contract.md, the deliver field compact_session), and to report the result as a compaction frame for the turn. An
+	// older supervisor ignores the field and starts the turn without compacting.
+	CompactSession       bool   `json:"compact_session,omitempty"`
 	NativeSessionHandle  string `json:"native_session,omitempty"`
 	NativeSessionStarted bool   `json:"native_session_started,omitempty"`
 	ImportLegacySession  bool   `json:"import_legacy_session,omitempty"`
