@@ -44,6 +44,7 @@ type machineConn struct {
 	stopCause                  string
 	queueNearFullLogged        atomic.Bool
 	connectedAt                atomic.Int64 // unix nanoseconds when this connection replaced the last one: a request older than it went out on another one
+	closedAt                   atomic.Int64 // unix nanoseconds when the connection stopped; 0 while it is open
 	helloAcked                 atomic.Bool
 	pendingRetire              *machineConn   // guarded by machineMu; remains dispatchable until this connection is ready
 	workers                    sync.WaitGroup // helpers may read the store after the socket handler exits
@@ -155,6 +156,7 @@ func (c *machineConn) stopWithCause(cause string) {
 	c.stopOnce.Do(func() {
 		c.recordStopCause(cause)
 		close(c.done)
+		c.closedAt.Store(time.Now().UnixNano())
 		if c.conn != nil {
 			_ = c.conn.CloseNow()
 		}
@@ -1498,6 +1500,12 @@ func (s *Server) handoverBlocked(ctx context.Context, machineID, agentID string)
 		if owner == journalID {
 			return true, nil
 		}
+		// A closed connection's last warm report may still belong to a live process: a healthy instance reconnects every five seconds, so
+		// only a report older than the grace is stale. Past it the instance is dead or wedged and the connected replacement is the
+		// authority on the host's warm processes.
+		if connectionClosed(c) && !s.warmReportFresh(c) {
+			continue
+		}
 		c.warmMu.Lock()
 		warm := c.warm
 		if warm != nil {
@@ -1513,12 +1521,29 @@ func (s *Server) handoverBlocked(ctx context.Context, machineID, agentID string)
 	return false, nil
 }
 
-// dropClosedRetiringAfterWarm forgets a retiring instance whose connection is gone once the active instance has reported its own warm state.
-// The disconnect path removes a retiring instance only for itself, and it has already run by the time the entry is looked at (machine.go:587),
-// so one that dropped while it still had warm agents stays in retiringMachines with its last warm report frozen (machine.go:578). The
-// connected replacement is the authority on the host's warm processes, so with its report in hand the dead entry may no longer refuse
-// deliveries through handoverBlocked (machine.go:1497). A still-connected retiring instance keeps its entry: its harness may still run a turn
-// with the key it holds.
+// retiringWarmGraceDefault is how long a closed retiring connection's frozen warm report still gates a delivery. A healthy supervisor
+// reconnects within five seconds and its hello replaces the frozen entry before this passes; the local manager starts a sibling beside a
+// held journal only after thirty seconds without a connection. A shorter grace would let a live process's report be forgotten while a
+// second process starts; a longer one would hold a remote host's agents (no manager and no write-off runs there) far past the liveness
+// bound. Tests shrink it through Server.retiringWarmGrace.
+const retiringWarmGraceDefault = 30 * time.Second
+
+// warmReportFresh says the connection's last warm report might still describe live processes.
+func (s *Server) warmReportFresh(c *machineConn) bool {
+	grace := s.retiringWarmGrace
+	if grace == 0 {
+		grace = retiringWarmGraceDefault
+	}
+	closed := c.closedAt.Load()
+	return closed == 0 || time.Since(time.Unix(0, closed)) < grace
+}
+
+// dropClosedRetiringAfterWarm forgets a retiring instance whose connection has been gone past the warmth grace once the active instance has
+// reported its own warm state. The disconnect path removes a retiring instance only for itself, and it has already run by the time the entry
+// is looked at (machine.go:589), so one that dropped while it still had warm agents stays in retiringMachines with its last warm report
+// frozen (machine.go:585). The connected replacement is the authority on the host's warm processes, so with its report in hand a dead
+// entry may no longer refuse deliveries through handoverBlocked (machine.go:1499). A still-connected retiring instance keeps its entry:
+// its harness may still run a turn with the key it holds. A freshly closed one keeps it until the grace passes.
 func (s *Server) dropClosedRetiringAfterWarm(active *machineConn) {
 	s.machineMu.Lock()
 	defer s.machineMu.Unlock()
@@ -1526,7 +1551,7 @@ func (s *Server) dropClosedRetiringAfterWarm(active *machineConn) {
 		return
 	}
 	for journalID, c := range s.retiringMachines[active.id] {
-		if connectionClosed(c) {
+		if connectionClosed(c) && !s.warmReportFresh(c) {
 			delete(s.retiringMachines[active.id], journalID)
 		}
 	}

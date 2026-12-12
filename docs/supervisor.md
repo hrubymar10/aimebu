@@ -40,6 +40,12 @@ During a swap, dispatch keeps using the connected old instance until the new
 instance's `hello_ack` is queued; only then is the old one told to retire.
 For each agent, the server waits for the retiring instance's open turn and warm
 process to end before sending that agent's next turn to the new instance.
+A retiring instance whose connection dropped keeps its last warm report gating
+that agent for a 30-second grace: a healthy instance reconnects within five
+seconds and its hello takes the report back over before the grace ends, so past
+it the report is stale and the connected replacement's own warm report is the
+authority on the host's warm processes. An instance that stops cleanly reports
+its empty warm state before it closes, so it leaves no frozen report behind.
 There is no replacement grace or automatic interruption of a turn during a
 normal swap. Restart now remains an explicit interruption. A bounded handover
 is reserved for a disconnected or empty instance that does not exit. An

@@ -220,6 +220,7 @@ type Server struct {
 	kaSwitching            map[string]int                                     // tools whose account is being switched right now: their cache pings are held back
 	machines               map[string]*machineConn
 	retiringMachines       map[string]map[string]*machineConn
+	retiringWarmGrace      time.Duration // tests shrink the warmth grace; 0 uses retiringWarmGraceDefault
 	spawnMu                sync.Mutex
 	spawnKeys              map[string]string
 	usageWatchMu           sync.Mutex

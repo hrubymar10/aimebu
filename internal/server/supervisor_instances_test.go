@@ -382,9 +382,10 @@ func handoverKeyScenario(t *testing.T) {
 
 // An instance that drops while it still has warm agents is kept in retiringMachines with its last warm report frozen: the only removal for
 // it is its own disconnect path, and that path has already run. A replacement that has acked hello and reported its own warm state is the
-// authority on the host's warm processes, so the closed instance's frozen list must stop refusing deliveries.
+// authority on the host's warm processes, so the closed instance's frozen list must stop refusing deliveries once the warmth grace passes.
 func TestDeadRetiringInstanceStopsRefusingDeliveries(t *testing.T) {
 	f := newFixture(t)
+	f.srv.retiringWarmGrace = time.Nanosecond
 	f.srv.Version = "first"
 	agent, _, _, delivery := f.execution(t)
 	old, _ := dialInstance(t, f, "first-journal", "first", nil, nil)
@@ -427,6 +428,55 @@ func TestDeadRetiringInstanceStopsRefusingDeliveries(t *testing.T) {
 	}
 	if err := f.srv.Dispatch(t.Context(), delivery); err != nil {
 		t.Fatalf("delivery after the dead instance's warm list was superseded: %v", err)
+	}
+}
+
+// A retiring instance whose connection just dropped may still be alive: its last warm report keeps gating the agent through the warmth grace,
+// so a second process cannot start while the old exit is unknown (a healthy instance reconnects and replaces the entry before the grace ends).
+func TestFreshlyClosedRetiringInstanceStillRefusesDeliveries(t *testing.T) {
+	f := newFixture(t)
+	f.srv.Version = "first"
+	agent, _, _, delivery := f.execution(t)
+	old, _ := dialInstance(t, f, "first-journal", "first", nil, nil)
+	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame,
+		Warm: &protocol.WarmReport{Seq: 1, Agents: []protocol.WarmAgent{{AgentID: agent.ID, State: "idle"}}, Processes: 1}})
+	waitForGuard(t, 3*time.Second, func() bool {
+		f.srv.machineMu.Lock()
+		defer f.srv.machineMu.Unlock()
+		c := f.srv.machines[f.machineID]
+		if c == nil {
+			return false
+		}
+		c.warmMu.Lock()
+		defer c.warmMu.Unlock()
+		return c.warm != nil
+	})
+	_ = old.CloseNow()
+	waitForGuard(t, 3*time.Second, func() bool {
+		f.srv.machineMu.Lock()
+		defer f.srv.machineMu.Unlock()
+		return f.srv.machines[f.machineID] == nil && f.srv.retiringMachines[f.machineID]["first-journal"] != nil
+	})
+	f.srv.Version = "second"
+	current, _ := dialInstance(t, f, "second-journal", "second", nil, nil)
+	writeCommandFrame(t, current, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Processes: 0}})
+	waitForGuard(t, 3*time.Second, func() bool {
+		f.srv.machineMu.Lock()
+		defer f.srv.machineMu.Unlock()
+		c := f.srv.machines[f.machineID]
+		if c == nil {
+			return false
+		}
+		c.warmMu.Lock()
+		defer c.warmMu.Unlock()
+		return c.warm != nil
+	})
+	blocked, err := f.srv.handoverBlocked(t.Context(), f.machineID, agent.ID)
+	if err != nil || !blocked {
+		t.Fatalf("a freshly closed retiring instance's warm report no longer gates the handover: blocked=%v err=%v", blocked, err)
+	}
+	if err := f.srv.Dispatch(t.Context(), delivery); err != ErrMachineUnavailable {
+		t.Fatalf("delivery past a freshly closed retiring instance's warm report: %v", err)
 	}
 }
 
