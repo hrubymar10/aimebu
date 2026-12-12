@@ -704,7 +704,12 @@ frame for that new generation. A successful Stop or Reactivate clears a
 failed switch record; the same target can also be retried.
 
 The journal generates a random identity once and sends it in each `hello`.
-Each `hello` reconciles only the turns and jobs owned by that journal. A new
+Each `hello` reconciles only the turns and jobs owned by that journal. A `hello`
+also settles an agent the server holds as `interrupting` with
+`desired=stopped` when the hello does not report it and it has no open turn
+left: the stop's process-exit confirmation is a separate write from the exit,
+so a lost one would otherwise leave the agent in a state only a supervisor can
+end. It settles an `in_turn` left by an exit that raced the stop the same way. A new
 remote instance leaves an older one listed, even when it is disconnected;
 its open work stays with it until it reports, finishes, or its journal is
 marked gone. On the local machine, the manager marks a missing journal gone

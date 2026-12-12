@@ -1862,7 +1862,10 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
 - `stop` with no running **or pending** turn, after any dispatch/start
   uncertainty is reconciled with the supervisor → desired=stopped,
   observed=stopped immediately. With a running turn → interrupt sent, observed=interrupting
-  → stopped on M `process{exited}`; kill after timeout (default 30 s).
+  → stopped on M `process{exited}`; kill after timeout (default 30 s). If
+  that confirmation is lost after the turn is recorded as ended, the next
+  `hello` that does not report the agent settles it `stopped`, as it does an
+  `in_turn` left by an exit that raced the stop.
 - Admission (supervisor-side, serialised with control application): a new
   turn is admitted only when `deliver.desired_rev` **equals** the latest
   desired_rev the supervisor has applied, desired=active, and no other turn

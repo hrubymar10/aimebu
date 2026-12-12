@@ -183,6 +183,71 @@ func (s *Store) ReconcileMachineHelloWithRole(ctx context.Context, machineID, jo
 				}
 			}
 		}
+		// A stop that cut a running turn leaves observed 'interrupting' (or
+		// 'in_turn' when the exit raced it) and waits for the Process frame's
+		// ConfirmAgentProcessExit to settle it. That confirmation is a separate
+		// write from the exit itself: when it is lost, the turn is already over,
+		// so the turn loop above has nothing left to reconcile and the agent
+		// would stay in a state that only a supervisor can end (interrupting has
+		// no edge but stopped and lost). A hello that does not report the agent
+		// holds nothing open for it, so its stop is final; a reported agent, or
+		// one with an open turn of another instance, is left for its exit replay
+		// and confirmStoppedIfQuiescent.
+		reported := map[string]bool{}
+		if len(open) > 0 {
+			journalTurnIDs := make([]string, 0, len(open))
+			for id := range open {
+				journalTurnIDs = append(journalTurnIDs, id)
+			}
+			raw, err := json.Marshal(journalTurnIDs)
+			if err != nil {
+				return err
+			}
+			reportedRows, err := tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT agent_id FROM turn WHERE id IN (SELECT value FROM json_each(?))`, string(raw))
+			if err != nil {
+				return err
+			}
+			for reportedRows.Next() {
+				var agentID string
+				if err := reportedRows.Scan(&agentID); err != nil {
+					reportedRows.Close()
+					return err
+				}
+				reported[agentID] = true
+			}
+			err = reportedRows.Err()
+			reportedRows.Close()
+			if err != nil {
+				return err
+			}
+		}
+		waitingRows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM agent WHERE machine_id=? AND desired='stopped'
+			AND observed IN ('interrupting','in_turn') AND revoked_at IS NULL ORDER BY id`, machineID)
+		if err != nil {
+			return err
+		}
+		waitingIDs := []string{}
+		for waitingRows.Next() {
+			var id string
+			if err := waitingRows.Scan(&id); err != nil {
+				waitingRows.Close()
+				return err
+			}
+			waitingIDs = append(waitingIDs, id)
+		}
+		err = waitingRows.Err()
+		waitingRows.Close()
+		if err != nil {
+			return err
+		}
+		for _, id := range waitingIDs {
+			if reported[id] {
+				continue
+			}
+			if err := tx.confirmStoppedIfQuiescent(id); err != nil {
+				return err
+			}
+		}
 		if active {
 			if _, err := tx.Exec(`UPDATE machine SET journal_id=?,capabilities_json=? WHERE id=?`, journalID, string(capabilitiesJSON), machineID); err != nil {
 				return err

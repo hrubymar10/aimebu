@@ -1285,7 +1285,11 @@ the same key resumes delivery of the original agent when it reconnects.
 Control accepts `active`, `not_accepting`, or `stopped` with the current
 `desired_rev` as `rev`. Stopping a running agent reports `observed` as
 `interrupting` until its process exit is confirmed; an idle agent stops
-immediately. Reactivating a stopped agent starts a new generation.
+immediately. If that confirmation is lost after the turn itself is recorded as
+ended, the next `hello` that does not report the agent settles it `stopped`, as
+it does an `in_turn` left by an exit that raced the stop, since no later hello
+can report the already-settled turn. Reactivating a stopped
+agent starts a new generation.
 Control with an outdated `rev` returns `stale_rev` (409).
 Reactivating a paused agent, or resuming a held room or project, checks the
 saved launcher's enabled setting and Docker bind without requiring a connected
