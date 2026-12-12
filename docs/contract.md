@@ -227,7 +227,9 @@ Projects, rooms, people
   project that the requesting agent may read. The message must contain a line
   of its own (leading mentions are ignored): `approve-model tool=<tool> variant=<variant> model=<model>`.
   The keys are `tool`, `variant`, `model`, and optional `standing=true|false`.
-  An ask option that mixes an approve-model or approve-role marker with other text is refused when the reply is written; the option must be the marker alone.
+  An ask option that mixes an approve-model or approve-role marker with other
+  text is refused when the reply is written; the option must be the marker
+  alone.
   Values match exactly, case-insensitively; the model may be its ID or the
   launcher's label (quote a label containing spaces), and `docker` aliases
   `harness-docker`. Every key set by the request must appear and match; a key
@@ -355,15 +357,17 @@ Projects, rooms, people
   `approve-role role=<role_key> [standing=true|false]`. The `role` value is the
   spawned role's key, compared case-insensitively; `standing` follows the same
   rule as `approve-model`. One marker line must match in full; free text never
-  approves a role. An ask option that mixes an approve-model or approve-role marker with other text is refused when the reply is written; the option must be the marker alone. A message an agent or the system wrote, a message of another
-  project, an unreadable, expired or revoked one approves nothing, and the
-  refusal names the reason and the exact marker to ask the person for. The
-  approval opens that one spawn only: the project's reviewer setting stays as
-  it is, and the approval is scoped to the project of the message. The
-  validated message id is recorded on the agent (`agent.approved_by`, as for a
-  model approval); a spawn that needs both a model approval and a role approval
-  cites one message carrying both marker lines. A person's own spawn and
-  `set_role` are not covered by this approval: `set_role` still answers
+  approves a role. An ask option that mixes an approve-model or approve-role
+  marker with other text is refused when the reply is written; the option must
+  be the marker alone. A message an agent or the system wrote, a message of
+  another project, an unreadable, expired or revoked one approves nothing, and
+  the refusal names the reason and the exact marker to ask the person for. The
+  approval opens that one spawn only: the project's reviewer setting stays as it
+  is, and the approval is scoped to the project of the message. The validated
+  message id is recorded on the agent (`agent.approved_by`, as for a model
+  approval); a spawn that needs both a model approval and a role approval cites
+  one message carrying both marker lines. A person's own spawn and `set_role`
+  are not covered by this approval: `set_role` still answers
   `reviewer_agents_disabled`.
   Switching a configured flow uses the same role choices as initial setup:
   the leader is retained, workers and reviewers are retained, a missing core
