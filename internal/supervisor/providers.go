@@ -366,9 +366,9 @@ func askEndpoint(ctx context.Context, client *http.Client, p adapter.CustomProvi
 
 // opencodeListingEnv is the environment `opencode models` runs in: the same private config an agent turn gets (the person's own config
 // and project config are ignored, the custom providers are defined), so the listing is what an agent can use. The private config home is
-// a fresh folder that cleanup removes: natively under the system's temporary folder, and for a container below dir (the folder the
-// launcher runs in, which its container mounts), so nothing is left in a folder the owner chose and no test writes into its package
-// folder. A container is handed the document and the config home through the launcher's forward list, as a turn is. cleanup is never nil.
+// a fresh folder that cleanup removes: natively under the system's temporary folder, and for a container with a chosen directory below
+// dir (which its container mounts). A container using command mode creates its config home in its own temporary directory. The launcher
+// forwards the document and settings by name. cleanup is never nil.
 func opencodeListingEnv(dir string, containerized bool, providers []adapter.CustomProvider) (env []string, cleanup func(), err error) {
 	cleanup = func() {}
 	config := map[string]any{"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled"}
@@ -382,6 +382,10 @@ func opencodeListingEnv(dir string, containerized bool, providers []adapter.Cust
 	raw, err := json.Marshal(config)
 	if err != nil {
 		return nil, cleanup, err
+	}
+	if containerized && dir == "" {
+		return []string{"OPENCODE_CONFIG_CONTENT=" + string(raw), "OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_DISABLE_CLAUDE_CODE=1",
+			"HARNESS_DOCKER_FORWARD_ENV=OPENCODE_CONFIG_CONTENT,OPENCODE_DISABLE_AUTOUPDATE,OPENCODE_DISABLE_PROJECT_CONFIG,OPENCODE_DISABLE_CLAUDE_CODE"}, cleanup, nil
 	}
 	base := ""
 	if containerized {

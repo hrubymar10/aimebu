@@ -73,6 +73,7 @@ func (c *Client) detectResult(ctx context.Context, frame protocol.Frame) protoco
 	case "models":
 		dir := frame.Detect.Dir
 		temporary := dir == ""
+		containerTemporary := temporary && frame.Detect.Containerized && frame.Detect.Family != "vibe"
 		if dir != "" {
 			if err := usableDetectDir(dir); err != nil {
 				result.Code, result.Message = "invalid_dir", err.Error()
@@ -82,7 +83,7 @@ func (c *Client) detectResult(ctx context.Context, frame protocol.Frame) protoco
 				result.Code, result.Message = "invalid_dir", err.Error()
 				return result
 			}
-		} else {
+		} else if !containerTemporary {
 			var err error
 			dir, err = c.detectDefaultDir()
 			if err != nil {
@@ -91,14 +92,30 @@ func (c *Client) detectResult(ctx context.Context, frame protocol.Frame) protoco
 			}
 		}
 		var remove func(string) error
-		if temporary {
+		if containerTemporary {
+			dirs := c.probeDirs()
+			if len(dirs) == 0 {
+				result.Code, result.Message = "detect_failed", "the Docker launcher cannot run model detection in a container-local temporary folder: no mounted project folder is known on this machine; use Run the command in this folder"
+				return result
+			}
+			dir = dirs[0]
+		} else if temporary {
 			result.DetectDir = filepath.Dir(dir)
 			remove = os.RemoveAll
 		} else {
 			result.DetectDir = dir
 		}
 		extras := detectExtras{providers: frame.Detect.Providers, refs: c.launcherRow(frame.Detect.LauncherID).EnvRefs}
-		models, err := detectModelsInRunWith(ctx, frame.Detect.Family, frame.Detect.Command, frame.Detect.Args, dir, frame.Detect.Containerized, remove, &extras)
+		var models []protocol.ModelCandidate
+		var err error
+		if containerTemporary {
+			models, err = detectModelsWithMode(ctx, frame.Detect.Family, frame.Detect.Command, frame.Detect.Args, dir, true, true, &extras)
+			if err != nil {
+				err = fmt.Errorf("the Docker launcher could not run model detection in a container-local temporary folder; try Run the command in this folder: %w", err)
+			}
+		} else {
+			models, err = detectModelsInRunWith(ctx, frame.Detect.Family, frame.Detect.Command, frame.Detect.Args, dir, frame.Detect.Containerized, remove, &extras)
+		}
 		// The endpoints that could not be asked are reported with a failure as much as with an answer: when the listing found nothing and every
 		// endpoint failed, they are the owner's only clue.
 		if len(extras.problems) > 0 || len(extras.hidden) > 0 {
@@ -353,6 +370,10 @@ func detectModelsFor(ctx context.Context, family, command string, launcherArgs [
 }
 
 func detectModelsWith(ctx context.Context, family, command string, launcherArgs []string, dir string, containerized bool, extras *detectExtras) ([]protocol.ModelCandidate, error) {
+	return detectModelsWithMode(ctx, family, command, launcherArgs, dir, containerized, false, extras)
+}
+
+func detectModelsWithMode(ctx context.Context, family, command string, launcherArgs []string, dir string, containerized, containerTemporary bool, extras *detectExtras) ([]protocol.ModelCandidate, error) {
 	if err := executablePath(command); err != nil {
 		return nil, fmt.Errorf("the harness command is not usable: %w", err)
 	}
@@ -380,10 +401,20 @@ func detectModelsWith(ctx context.Context, family, command string, launcherArgs 
 	args := append(append([]string{}, launcherArgs...), listArgs...)
 	run, cancel := context.WithTimeout(ctx, detectModelsTimeout)
 	defer cancel()
+	if containerTemporary {
+		args = launcherArgs
+	}
 	cmd := exec.CommandContext(run, command, args...)
 	cmd.Dir = dir
 	// A Docker launcher puts its built-in flags (OpenCode's --auto, for one) before the arguments; the listing command must see none of them.
 	cmd.Env = append(os.Environ(), strings.ToUpper(family)+"_LAUNCH_FLAGS=")
+	if containerTemporary {
+		var refs map[string]string
+		if extras != nil {
+			refs = extras.refs
+		}
+		cmd.Env = adapter.DockerControlEnv(refs)
+	}
 	if family == "opencode" {
 		// The listing runs in the private config an agent turn gets, so it shows what an agent can use, not what the person's own OpenCode
 		// config happens to define.
@@ -391,12 +422,37 @@ func detectModelsWith(ctx context.Context, family, command string, launcherArgs 
 		if extras != nil {
 			custom = extras.providers
 		}
-		private, cleanup, err := opencodeListingEnv(dir, containerized, custom)
+		listingDir := dir
+		if containerTemporary {
+			listingDir = ""
+		}
+		private, cleanup, err := opencodeListingEnv(listingDir, containerized, custom)
 		defer cleanup()
 		if err != nil {
 			return nil, fmt.Errorf("the harness's private configuration could not be prepared: %w", err)
 		}
 		cmd.Env = append(cmd.Env, private...)
+	}
+	if containerTemporary {
+		features, err := adapter.CachedDockerFeatures(run, command, launcherArgs, dir, cmd.Env)
+		if err != nil {
+			return nil, fmt.Errorf("probe Docker launcher features: %w", err)
+		}
+		if err := adapter.CheckDockerFeature(features, "model detection", command, adapter.FeatureRunCommand); err != nil {
+			return nil, err
+		}
+		if family == "opencode" && !features["run_command_forward_env"] {
+			return nil, errors.New("the Docker launcher does not support run_command_forward_env; update harness-docker")
+		}
+		line := `aimebu_run=$(mktemp -d) || { echo 'cannot create a container-local temporary folder' >&2; exit 1; }; trap 'rm -rf "$aimebu_run"' EXIT; trap 'exit 1' HUP INT TERM; cd "$aimebu_run" || exit 1; `
+		if family == "opencode" {
+			line += `XDG_CONFIG_HOME="$aimebu_run/config"; export XDG_CONFIG_HOME; `
+		}
+		line += shellQuote(family)
+		for _, arg := range listArgs {
+			line += " " + shellQuote(arg)
+		}
+		cmd.Env = append(cmd.Env, "HARNESS_DOCKER_RUN_COMMAND="+line, "HARNESS_DOCKER_CWD=", "HARNESS_DOCKER_TIMEOUT_SECONDS=20")
 	}
 	var out bytes.Buffer
 	stderr := &tailWriter{keep: detectStderrKeep}

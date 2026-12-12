@@ -395,12 +395,18 @@ global npm prefix, once per real file, with `--version`; the test helpers set `A
 OpenCode, Codex or Vibe harness lists, native or containerized (run with the harness's
 own arguments first, a 20-second limit and an 8 MiB output limit). That command
 runs in a fresh private `detect/run-*` subfolder of the supervisor's aimebu
-config directory, removed after the command, unless the request names another
-existing absolute folder on the machine. A removal error is logged without failing a successful
+config directory for native harnesses. For Docker launchers, the supervisor
+starts the launcher from a known project folder and uses its `run_command`
+mode to create and remove a temporary working directory inside the container.
+OpenCode also needs the launcher's `run_command_forward_env` feature for its
+private listing configuration. A request that names another existing absolute
+folder on the machine still runs there. If the launcher cannot use a container
+temporary directory, the error names the "Run the command in this folder" field.
+A removal error for a native run is logged without failing a successful
 listing, and the next detection removes leftover `run-*` folders older than one hour. Other files
 and recent run folders are left alone. The owner can enter another folder in the Models
 panel when a harness refuses to answer from the default one. When the command
-fails, the run path and the end of its stderr are in the error shown. It never saves what it finds.
+fails, its working folder and the end of its stderr are in the error shown. It never saves what it finds.
 Docker discovery uses `PATH` without probing from an unmounted supervisor cwd.
 A version probe uses a known mirrored directory when available; spawn preflights
 the selected checkout through the launcher before admitting the agent. A

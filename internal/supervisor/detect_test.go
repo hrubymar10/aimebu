@@ -696,6 +696,123 @@ func TestDetectModelsClearsTheLaunchersBuiltInFlags(t *testing.T) {
 	}
 }
 
+func TestDetectContainerDefaultUsesContainerTemporaryFolder(t *testing.T) {
+	for _, mode := range []string{"unmounted", "read-only"} {
+		t.Run(mode, func(t *testing.T) {
+			config := t.TempDir()
+			if mode == "read-only" {
+				if err := os.Chmod(config, 0500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(config, 0700) })
+			}
+			project := t.TempDir()
+			seen := filepath.Join(t.TempDir(), "seen")
+			bin := t.TempDir()
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			writeScript(t, bin, "codex", `pwd -P > "`+seen+`"
+echo '{"models":[{"slug":"gpt-6-astra","display_name":"GPT-6-Astra","visibility":"list"}]}'`)
+			launcher := writeScript(t, bin, "codex-docker", `
+if [ "${HARNESS_DOCKER_PRINT_FEATURES:-}" = 1 ]; then
+  printf 'run_command\nrun_command_forward_env\n'
+  exit 0
+fi
+case "$PWD" in
+  "`+project+`") ;;
+  *) echo "host folder is not mounted or is read-only: $PWD" >&2; exit 8 ;;
+esac
+[ -n "${HARNESS_DOCKER_RUN_COMMAND+x}" ] || { echo 'command mode required' >&2; exit 9; }
+exec sh -c "$HARNESS_DOCKER_RUN_COMMAND"`)
+			client := &Client{ConfigDir: config, harnessProbeDir: project}
+			answer := client.detectResult(t.Context(), protocol.Frame{Detect: &protocol.DetectRequest{Kind: "models", Family: "codex", Command: launcher, Containerized: true}})
+			if answer.Code != "" || len(answer.ModelCandidates) != 1 || answer.ModelCandidates[0].Slug != "gpt-6-astra" {
+				t.Fatalf("default listing: %+v", answer)
+			}
+			run, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(string(run), config) || strings.HasPrefix(string(run), project) {
+				t.Fatalf("listing used a host folder: %q", run)
+			}
+			if _, err := os.Stat(strings.TrimSpace(string(run))); !os.IsNotExist(err) {
+				t.Fatalf("container temporary folder survived: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(config, "detect")); !os.IsNotExist(err) {
+				t.Fatalf("host detection folder created: %v", err)
+			}
+		})
+	}
+}
+
+func TestDetectContainerOpenCodeKeepsConfigurationInsideContainer(t *testing.T) {
+	config := t.TempDir()
+	project := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("OLLAMA_API_KEY", "fixture")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeScript(t, bin, "opencode", `
+[ "$1" = models ] || exit 4
+[ -n "$OPENCODE_CONFIG_CONTENT" ] || exit 5
+[ "$XDG_CONFIG_HOME" = "$PWD/config" ] || exit 6
+mkdir -p "$XDG_CONFIG_HOME" || exit 7
+printf 'ollama-cloud/a\n'`)
+	launcher := writeScript(t, bin, "opencode-docker", `
+if [ "${HARNESS_DOCKER_PRINT_FEATURES:-}" = 1 ]; then
+  printf 'run_command\nrun_command_forward_env\n'
+  exit 0
+fi
+[ "$PWD" = "`+project+`" ] || { echo 'not mounted' >&2; exit 8; }
+[ -n "${HARNESS_DOCKER_RUN_COMMAND+x}" ] || exit 9
+exec sh -c "$HARNESS_DOCKER_RUN_COMMAND"`)
+	client := &Client{ConfigDir: config, harnessProbeDir: project}
+	answer := client.detectResult(t.Context(), protocol.Frame{Detect: &protocol.DetectRequest{Kind: "models", Family: "opencode", Command: launcher, Containerized: true}})
+	if answer.Code != "" || len(answer.ModelCandidates) != 1 || answer.ModelCandidates[0].Slug != "ollama-cloud/a" {
+		t.Fatalf("OpenCode listing: %+v", answer)
+	}
+	if _, err := os.Stat(filepath.Join(config, "detect")); !os.IsNotExist(err) {
+		t.Fatalf("host detection folder created: %v", err)
+	}
+}
+
+func TestDetectContainerDefaultExplainsMissingMount(t *testing.T) {
+	client := &Client{ConfigDir: t.TempDir()}
+	answer := client.detectResult(t.Context(), protocol.Frame{Detect: &protocol.DetectRequest{Kind: "models", Family: "codex", Command: "codex-docker", Containerized: true}})
+	if answer.Code != "detect_failed" || !strings.Contains(answer.Message, "container-local temporary folder") || !strings.Contains(answer.Message, "Run the command in this folder") {
+		t.Fatalf("missing mounted folder: %+v", answer)
+	}
+}
+
+func TestDetectContainerChosenFolderKeepsLauncherInvocation(t *testing.T) {
+	chosen := t.TempDir()
+	launcher := writeScript(t, t.TempDir(), "codex-docker", `
+[ -z "${HARNESS_DOCKER_RUN_COMMAND+x}" ] || { echo 'unexpected command mode' >&2; exit 8; }
+[ "$PWD" = "`+chosen+`" ] || exit 9
+[ "$*" = 'debug models --bundled' ] || exit 10
+echo '{"models":[{"slug":"gpt-6-astra","display_name":"GPT-6-Astra","visibility":"list"}]}'`)
+	client := &Client{ConfigDir: t.TempDir()}
+	answer := client.detectResult(t.Context(), protocol.Frame{Detect: &protocol.DetectRequest{Kind: "models", Family: "codex", Command: launcher, Dir: chosen, Containerized: true}})
+	if answer.Code != "" || len(answer.ModelCandidates) != 1 || answer.DetectDir != chosen {
+		t.Fatalf("chosen folder listing: %+v", answer)
+	}
+}
+
+func TestDetectContainerDefaultExplainsMissingCommandMode(t *testing.T) {
+	project := t.TempDir()
+	launcher := writeScript(t, t.TempDir(), "codex-docker", `
+if [ "${HARNESS_DOCKER_PRINT_FEATURES:-}" = 1 ]; then
+  printf 'forward_env\n'
+  exit 0
+fi
+echo 'listing should not run' >&2
+exit 9`)
+	client := &Client{ConfigDir: t.TempDir(), harnessProbeDir: project}
+	answer := client.detectResult(t.Context(), protocol.Frame{Detect: &protocol.DetectRequest{Kind: "models", Family: "codex", Command: launcher, Containerized: true}})
+	if answer.Code != "detect_failed" || !strings.Contains(answer.Message, "run_command") || !strings.Contains(answer.Message, "Run the command in this folder") || strings.Contains(answer.Message, "listing should not run") {
+		t.Fatalf("launcher without command mode: %+v", answer)
+	}
+}
+
 // A model with no display name is labelled by its model and provider; a container cannot reach a provider on the machine's own loopback
 // address, which detection says so the model is not added by accident.
 func TestDetectModelsOfVibeLabelsByProviderAndFlagsLoopbackForContainers(t *testing.T) {
