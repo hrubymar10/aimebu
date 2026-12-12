@@ -47,9 +47,14 @@ export function ProjectStatus({ counts, id, projectName, folded, onOpen }) {
   const label = working ? `Open ${projectName} room — ${counts.workingAgents} ${counts.workingAgents === 1 ? 'agent' : 'agents'} working`
     : folded ? `Expand ${projectName}: ${rooms}.` : `${projectName}: ${rooms}. Click to open.`;
   const pillRef = useRef(null), tooltipRef = useRef(null), [shown, setShown] = useState(false), [place, setPlace] = useState(null);
+  // Opening a room re-renders the list and can slide the pill under a still pointer, which delivers a
+  // mouseenter the pointer never made (and Safari fires no mouseleave when the element moves, not the
+  // pointer). A click disarms hover until a real pointermove over the pill.
+  const armed = useRef(true), lastActive = useRef(undefined), pointerAt = useRef(0), shownAt = useRef(0);
+  const show = () => { shownAt.current = performance.now(); setShown(true); };
   // The tooltip's coordinates are the component's state, drawn through Preact; the layout effect only measures and stores them.
   useLayoutEffect(() => {
-    if (!shown) return;
+    if (!shown) return undefined;
     const place = () => {
       const pill = pillRef.current?.getBoundingClientRect(), tooltip = tooltipRef.current;
       if (!pill || !tooltip) return;
@@ -60,9 +65,33 @@ export function ProjectStatus({ counts, id, projectName, folded, onOpen }) {
       });
     };
     place();
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+    const hide = () => setShown(false);
+    const check = () => { const pill = pillRef.current; if (pill && !pill.matches(':hover') && document.activeElement !== pill) setShown(false); };
+    // A scroll just after the tooltip appears is the reveal scroll of a hover or a focus, not a person scrolling it away.
+    const onScroll = () => { if (performance.now() - shownAt.current > 250) setShown(false); };
+    const watched = pillRef.current?.closest('#projects') || pillRef.current;
+    const observer = typeof ResizeObserver === 'function' && watched ? new ResizeObserver(check) : null;
+    observer?.observe(watched);
+    window.addEventListener('resize', hide);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('popstate', hide);
+    window.addEventListener('hashchange', hide);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', hide);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('popstate', hide);
+      window.removeEventListener('hashchange', hide);
+    };
   }, [shown, rooms, label]);
-  return html`<span class="project-status-wrap"><button ref=${pillRef} type="button" class="row-btn project-status" aria-label=${label} aria-describedby=${id} onClick=${() => { setShown(false); onOpen?.(statusFocus(counts)); }} onMouseEnter=${() => setShown(true)} onMouseLeave=${() => setShown(false)} onFocus=${() => setShown(true)} onBlur=${() => setShown(false)}><${VariantA} counts=${counts} /></button><span class="sr-only" id=${id}>${summary}</span>${shown && createPortal(html`<span ref=${tooltipRef} class="project-status-tooltip" role="tooltip" style=${place ? { left: `${place.left}px`, top: `${place.top}px` } : undefined}><span class="project-status-tooltip-rooms">${working ? label : rooms}</span><span class="project-status-tooltip-summary">${summary}</span></span>`, document.body)}</span>`;
+  // Walking to another room rewrites the list, and a moved pill may no longer be under the pointer; hide then.
+  useLayoutEffect(() => {
+    if (!shown) { lastActive.current = undefined; return; }
+    const active = document.querySelector('.room-item.active')?.closest('[data-room-id]')?.dataset.roomId || null;
+    if (lastActive.current === undefined) lastActive.current = active;
+    else if (lastActive.current !== active) { setShown(false); return; }
+    const pill = pillRef.current;
+    if (pill && !pill.matches(':hover') && document.activeElement !== pill) setShown(false);
+  });
+  return html`<span class="project-status-wrap"><button ref=${pillRef} type="button" class="row-btn project-status" aria-label=${label} aria-describedby=${id} onClick=${() => { armed.current = false; setShown(false); onOpen?.(statusFocus(counts)); }} onPointerDown=${() => { pointerAt.current = Date.now(); }} onPointerMove=${event => { if (event.pointerType === 'touch') return; armed.current = true; show(); }} onMouseEnter=${() => { if (armed.current) show(); }} onMouseLeave=${() => setShown(false)} onFocus=${event => { if (event.target.matches(':focus-visible') || Date.now() - pointerAt.current > 250) show(); }} onBlur=${() => setShown(false)}><${VariantA} counts=${counts} /></button><span class="sr-only" id=${id}>${summary}</span>${shown && createPortal(html`<span ref=${tooltipRef} class="project-status-tooltip" role="tooltip" style=${place ? { left: `${place.left}px`, top: `${place.top}px` } : undefined}><span class="project-status-tooltip-rooms">${working ? label : rooms}</span><span class="project-status-tooltip-summary">${summary}</span></span>`, document.body)}</span>`;
 }

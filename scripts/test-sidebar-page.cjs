@@ -2375,6 +2375,43 @@ async function main() {
     assert.equal(await page.$eval('.project-status-tooltip .project-status-tooltip-summary', node => node.textContent), '6 need you, 0 waiting, 0 working', 'the summary line keeps every count');
     await page.close();
   }
+  // Opening a room rewrites the list, which can slide the hovered pill under a still pointer: the browser then
+  // delivers a mouseenter the pointer never made and Safari never delivers the mouseleave that would hide it.
+  // A click disarms the hover until a real pointermove, and focus a click caused (:focus-visible is false)
+  // does not show it either; keyboard focus still does.
+  {
+    const working = rooms().prj_a.map(item => item.id === 'rm_mute' ? { ...item, purpose: 'task', working: true } : item);
+    const page = await mount({ auto: answerAll({ 'GET /api/projects/prj_a/rooms': working }) });
+    const pill = '[data-room-id=rm_ah] .project-status';
+    const shown = () => page.evaluate(() => !!document.querySelector('.project-status-tooltip'));
+    await settle(page);
+    await page.hover(pill);
+    await page.waitForFunction(() => !!document.querySelector('.project-status-tooltip'));
+    assert.equal(await shown(), true, 'hover shows the status tooltip');
+    await page.click(pill);
+    await page.waitForFunction(() => !document.querySelector('.project-status-tooltip'));
+    assert.equal(await shown(), false, 'the click opens the room and hides the tooltip');
+    // The moved list lands the pill under the still pointer (a mouseenter without a pointermove) and the
+    // button keeps the click focus; neither may bring the tooltip back.
+    await page.$eval(pill, node => { node.dispatchEvent(new MouseEvent('mouseenter')); node.focus(); });
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(await shown(), false, 'a pill that slid under a still pointer does not re-open the tooltip');
+    // A real pointer move over the pill arms it again.
+    await page.mouse.move(0, 0);
+    const box = await page.$eval(pill, node => { const r = node.getBoundingClientRect(); return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }; });
+    await page.mouse.move(box.x, box.y);
+    await page.waitForFunction(() => !!document.querySelector('.project-status-tooltip'));
+    assert.equal(await shown(), true, 'a real pointer move shows the tooltip again');
+    // Keyboard focus still opens it.
+    await page.mouse.move(0, 0);
+    await page.waitForFunction(() => !document.querySelector('.project-status-tooltip'));
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press('Tab');
+    await page.focus(pill);
+    await page.waitForFunction(() => !!document.querySelector('.project-status-tooltip'));
+    assert.equal(await shown(), true, 'keyboard focus still shows the tooltip');
+    await page.close();
+  }
   // A read of the chats between agents that fails is read again (twice, after a delay; the page test shortens the delays), not dropped: a list without
   // the chats would look complete. Chats are secondary, so a list that still fails never blocks the projects: the load finishes, and the chats section
   // alone shows an error row with a retry that reads just that list. An empty answer is an answer, and a 403 or a 404 means there are no chats for this
