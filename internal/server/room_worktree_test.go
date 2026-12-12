@@ -1066,10 +1066,14 @@ func TestPassStartsTheWorktreeRecheckOnceAtStartAndThenOnTheCadence(t *testing.T
 func TestPassDoesNotArmTheWorktreeRecheckTheSweepSkipped(t *testing.T) {
 	f := newFixture(t)
 	d := NewDispatcher(f.srv)
-	original := sweepPreservedWorktrees
+	// The daily cleanup is due on a fresh dispatcher: its goroutine outlives the test, and a store it reaches after the
+	// fixture closed would report into a later test's window. The re-check and the close sweep are what this test moves.
+	d.lastCleanup = time.Now().Add(time.Hour)
+	original, originalSweep := sweepPreservedWorktrees, sweepClosedWorktrees
 	started := make(chan struct{}, 1)
 	sweepPreservedWorktrees = func(*Server, context.Context) { started <- struct{}{} }
-	t.Cleanup(func() { sweepPreservedWorktrees = original })
+	sweepClosedWorktrees = func(*Server, context.Context) {}
+	t.Cleanup(func() { sweepPreservedWorktrees, sweepClosedWorktrees = original, originalSweep })
 	// The close sweep is running: it holds the guard the re-check needs.
 	d.worktreeSweepRunning.Store(true)
 	if _, err := d.Pass(context.Background()); err != nil {
