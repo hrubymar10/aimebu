@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/goccy/go-json"
 )
 
 func TestParseCanonicalCandidate(t *testing.T) {
@@ -513,5 +515,30 @@ func TestResponseSchemaExplainsVerifiedReplyTarget(t *testing.T) {
 	}
 	if len(ResponseSchema) > 4096 {
 		t.Fatalf("response schema grew to %d bytes", len(ResponseSchema))
+	}
+}
+
+// An ask option that carries an approval marker must be the marker alone: the person's click posts the option as the answer, and the
+// spawn gate reads only a line that is the whole marker. Prose beside the marker is refused here, when the ask is written, with the fix.
+func TestAskOptionMixingMarkerWithProseIsRefused(t *testing.T) {
+	for _, option := range []string{
+		"approve-model tool=claude variant=default model=claude-opus-5-5 — start now",
+		"Yes, approve-role role=reviewer",
+		"approve-model tool=claude variant=docker model=claude-opus-5-5\napprove-role role=reviewer",
+	} {
+		raw, _ := json.Marshal(map[string]any{"messages": []any{map[string]any{"room": "r", "body": "ask", "ask": map[string]any{
+			"kind": "question", "text": "Approve?", "options": []string{option, "Not now"}}}}})
+		_, err := Parse(raw, false)
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "put the marker alone in the option") {
+			t.Fatalf("option %q: err=%v, want ErrInvalid naming the fix", option, err)
+		}
+	}
+}
+
+// A bare marker option is accepted, quoted values included, and so is an option with no marker at all.
+func TestAskOptionBareMarkerIsAccepted(t *testing.T) {
+	raw := `{"messages":[{"room":"r","body":"ask","ask":{"kind":"question","text":"Approve?","options":["approve-model tool=claude variant=docker model=claude-opus-5-5","approve-model tool=claude variant=docker model=\"Opus 5.5\"","approve-role role=reviewer standing=true","Not now: approve later"]}}]}`
+	if _, err := Parse([]byte(raw), false); err != nil {
+		t.Fatalf("bare marker options refused: %v", err)
 	}
 }

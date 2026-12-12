@@ -227,6 +227,7 @@ Projects, rooms, people
   project that the requesting agent may read. The message must contain a line
   of its own (leading mentions are ignored): `approve-model tool=<tool> variant=<variant> model=<model>`.
   The keys are `tool`, `variant`, `model`, and optional `standing=true|false`.
+  An ask option that mixes an approve-model or approve-role marker with other text is refused when the reply is written; the option must be the marker alone.
   Values match exactly, case-insensitively; the model may be its ID or the
   launcher's label (quote a label containing spaces), and `docker` aliases
   `harness-docker`. Every key set by the request must appear and match; a key
@@ -354,7 +355,7 @@ Projects, rooms, people
   `approve-role role=<role_key> [standing=true|false]`. The `role` value is the
   spawned role's key, compared case-insensitively; `standing` follows the same
   rule as `approve-model`. One marker line must match in full; free text never
-  approves a role. A message an agent or the system wrote, a message of another
+  approves a role. An ask option that mixes an approve-model or approve-role marker with other text is refused when the reply is written; the option must be the marker alone. A message an agent or the system wrote, a message of another
   project, an unreadable, expired or revoked one approves nothing, and the
   refusal names the reason and the exact marker to ask the person for. The
   approval opens that one spawn only: the project's reviewer setting stays as

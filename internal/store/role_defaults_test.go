@@ -388,20 +388,21 @@ func TestRoomMentionMigrationUpdatesOnlyUneditedBuiltins(t *testing.T) {
 func TestCouncilDefaultsMigrationRewritesOnlyTheUneditedDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for name, role := range map[string]struct{ id, prior, current string }{
-		"leader":     {"role_leader_default", reachLeadRoleBody, councilLeadRoleBody},
-		"dispatcher": {"role_dispatcher_default", reachDispatcherRoleBody, councilDispatcherRoleBody},
-		"worker":     {"role_worker_default", currentWorkerRoleBody, councilWorkerRoleBody},
-		"reviewer":   {"role_reviewer_default", currentReviewerRoleBody, councilReviewerRoleBody},
+	// The full chain ends at migration 186, which moves the unedited leader and dispatcher on to the approval-marker bodies.
+	for name, role := range map[string]struct{ id, prior, current, final string }{
+		"leader":     {"role_leader_default", reachLeadRoleBody, councilLeadRoleBody, markerLeadRoleBody},
+		"dispatcher": {"role_dispatcher_default", reachDispatcherRoleBody, councilDispatcherRoleBody, markerDispatcherRoleBody},
+		"worker":     {"role_worker_default", currentWorkerRoleBody, councilWorkerRoleBody, councilWorkerRoleBody},
+		"reviewer":   {"role_reviewer_default", currentReviewerRoleBody, councilReviewerRoleBody, councilReviewerRoleBody},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for name, step := range map[string]struct {
 				body string
 				want string
 			}{
-				"unedited":    {role.prior, role.current},
+				"unedited":    {role.prior, role.final},
 				"edited body": {role.prior + " edit", role.prior + " edit"},
-				"already new": {role.current, role.current},
+				"already new": {role.current, role.final},
 			} {
 				t.Run(name, func(t *testing.T) {
 					db := databaseAtVersion(t, filepath.Join(t.TempDir(), "council.sqlite"), 179)

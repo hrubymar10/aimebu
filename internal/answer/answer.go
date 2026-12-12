@@ -167,12 +167,40 @@ func Parse(raw []byte, diagnostic bool) (Candidate, error) {
 			if strings.TrimSpace(message.Ask.Text) == "" {
 				return candidate, fmt.Errorf("%w: ask text required", ErrInvalid)
 			}
+			if problem := approvalOptionProblem(message.Ask.Options); problem != "" {
+				return candidate, fmt.Errorf("%w: message %d %s", ErrInvalid, i, problem)
+			}
 		}
 		// The answer controls, visual blocks and appendix pages are optional decorations: one that breaks its rule is dropped with a
 		// receipt warning and the message is posted without it, instead of costing the whole reply.
 		dropDecorations(&candidate, i)
 	}
 	return candidate, nil
+}
+
+// approvalMarkerWord finds an approve-model or approve-role marker word that starts a word of the option, so the option is checked for
+// a marker however it is written.
+var approvalMarkerWord = regexp.MustCompile(`(?i)(^|[\s@])approve-(model|role)(\s|$)`)
+
+// bareApprovalMarker is the whole option as one marker line: the marker word, then one or more key=value fields (a value may be quoted).
+// Prose cannot match it, because a prose word has no "=", and an option with a line break is never the marker alone.
+var bareApprovalMarker = regexp.MustCompile(`(?i)^approve-(model|role)(\s+[a-z]+=("[^"\r\n]*"|\S+))+$`)
+
+// approvalOptionProblem refuses an ask option that mixes an approval marker with prose. The person's click posts the option as the
+// answer, and the spawn gate reads only a line that is the whole marker, so the option must be the marker alone. The fix is named in the
+// refusal; the option is never rewritten, so what the person clicks is what the agent asked.
+func approvalOptionProblem(options []string) string {
+	for j, option := range options {
+		if !approvalMarkerWord.MatchString(option) {
+			continue
+		}
+		if !strings.ContainsAny(option, "\r\n") && bareApprovalMarker.MatchString(strings.TrimSpace(option)) {
+			continue
+		}
+		return fmt.Sprintf("ask option %d mixes an approval marker with prose: put the marker alone in the option, as the whole option "+
+			"(approve-model tool=<tool> variant=<variant> model=<model>, or approve-role role=<role_key>), with the reason in the body", j+1)
+	}
+	return ""
 }
 
 // placeholderWords are the content-free bodies a malformed multi-message reply has produced: a dispatcher published "x" and

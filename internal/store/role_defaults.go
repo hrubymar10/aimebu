@@ -216,8 +216,8 @@ type builtinRole struct {
 // agent receives are the resolved body (the parent's, a blank line, then the role's own).
 func builtinRoles() map[string]builtinRole {
 	roles := map[string]builtinRole{
-		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: councilLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
-		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: councilDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
+		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: markerLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
+		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: markerDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
 		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: councilWorkerRoleBody, Cardinality: "multi", Writer: true},
 		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: councilReviewerRoleBody, Cardinality: "multi"},
@@ -281,6 +281,12 @@ var poolDispatcherRoleBody = priorPoolDispatcherRoleBody + "\n\n" + dispatcherPo
 const structuredApprovalRuleLead = `Never ask for a model, tool or variant outside the role's pool unless a person approved it for that task. Ask the person to put approve-model tool=<tool> variant=<variant> model=<model> on its own line, using the exact requested values, then cite that message (its number, as #N) as approved_by. Free-text approval does not open the gate.`
 const structuredApprovalRuleDispatcher = `Spawn agents with role_key only, so they come from the role's default pool. Never pass tool, variant or model unless the leader's request cites a person's message with approve-model tool=<tool> variant=<variant> model=<model> on its own line for that exact choice (the approved_by field); without it, spawn from the pool and tell the leader you ignored the model. Free-text approval does not open the gate.`
 
+// The current approval rules. The shipped constants above stay as migrations 134 to 175 and 184 wrote them: those migrations match the
+// exact prior texts. Migration 186 moves the unedited stored leader and dispatcher bodies to the bodies built from these rules, the bare
+// marker as an option and the approve-role marker for a role the project has switched off.
+const markerApprovalRuleLead = `Never ask for a model, tool or variant outside the role's pool unless a person approved it for that task. Ask the person to put approve-model tool=<tool> variant=<variant> model=<model> on its own line, using the exact requested values, then cite that message (its number, as #N) as approved_by. To make that easy to answer, give the bare marker as one of the options of your structured ask, alone and with no prose beside it, so the person's click posts the marker line itself. A role the project has switched off is opened the same way with approve-role role=<role_key> on its own line. Free-text approval does not open the gate.`
+const markerApprovalRuleDispatcher = `Spawn agents with role_key only, so they come from the role's default pool. Never pass tool, variant or model unless the leader's request cites a person's message with approve-model tool=<tool> variant=<variant> model=<model> on its own line for that exact choice (the approved_by field); without it, spawn from the pool and tell the leader you ignored the model. A role the project has switched off is spawned only when the leader's request cites a person's message with approve-role role=<role_key> on its own line; if it does not, tell the leader and offer the bare marker as the option for the person's ask. Free-text approval does not open the gate.`
+
 var structuredApprovalLeadRoleBody = strings.Replace(resumeLeadRoleBody, spawnApprovalRuleLead, structuredApprovalRuleLead, 1)
 var structuredApprovalDispatcherRoleBody = strings.Replace(poolDispatcherRoleBody, spawnApprovalRuleDispatcher, structuredApprovalRuleDispatcher, 1)
 
@@ -304,6 +310,11 @@ var councilDispatcherDuties = strings.Replace(dispatcherRuleDuties,
 var councilLeadRoleBody = councilLeadParagraphEdits(reachLeadRoleBody)
 var councilFinalLeadRoleBody = councilLeadParagraphEdits(reachFinalLeadRoleBody)
 var councilDispatcherRoleBody = strings.Replace(reachDispatcherRoleBody, dispatcherRuleDuties, councilDispatcherDuties, 1)
+
+// markerLeadRoleBody and markerDispatcherRoleBody are the current shipped bodies (migration 186 and fresh projects): the council bodies with the
+// approval rules above in place of the shipped ones.
+var markerLeadRoleBody = strings.Replace(councilLeadRoleBody, structuredApprovalRuleLead, markerApprovalRuleLead, 1)
+var markerDispatcherRoleBody = strings.Replace(councilDispatcherRoleBody, structuredApprovalRuleDispatcher, markerApprovalRuleDispatcher, 1)
 var councilWorkerRoleBody = strings.Replace(strings.Replace(strings.Replace(currentWorkerRoleBody,
 	"Keep the change and tests focused on the failure mode. ",
 	"Keep the change and tests focused on the failure mode. "+councilRegressionRule+" ", 1),

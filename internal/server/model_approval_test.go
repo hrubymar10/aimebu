@@ -676,3 +676,14 @@ func TestModelApprovalStandingMarkerOnOrdinaryMessage(t *testing.T) {
 		}
 	}
 }
+
+// An ask option holding the bare marker is what the person clicks: the reply
+// is posted as "@agent" plus the option text. That answer must pass the spawn
+// gate, the same as a message the person typed with the marker on its own line.
+func TestAnswerFromBareMarkerOptionPassesTheSpawnGate(t *testing.T) {
+	option := "approve-model tool=claude variant=docker model=claude-opus-5-5"
+	request := agentSpawnRequest{Tool: "claude", Variant: "harness-docker", Model: "claude-opus-5-5"}
+	if got := modelApprovalMarkerMismatch("@zeno "+option, request, []string{"Opus 5.5"}, false); got != "" {
+		t.Fatalf("clicked marker option refused by the spawn gate: %s", got)
+	}
+}
