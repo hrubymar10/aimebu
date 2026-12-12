@@ -790,6 +790,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 						c.warmMu.Unlock()
 						s.applyWarmCount(c, frame.Warm.Seq, max(len(frame.Warm.Agents), frame.Warm.Processes)+frame.Warm.PingsActive, false)
 						s.notifyWarmWorking(ctx, c, previous, frame.Warm)
+						s.dropClosedRetiringAfterWarm(c)
 					}
 					return
 				}
@@ -1510,6 +1511,28 @@ func (s *Server) handoverBlocked(ctx context.Context, machineID, agentID string)
 		c.warmMu.Unlock()
 	}
 	return false, nil
+}
+
+// dropClosedRetiringAfterWarm forgets a retiring instance whose connection is gone once the active instance has reported its own warm state.
+// The disconnect path removes a retiring instance only for itself, and it has already run by the time the entry is looked at (machine.go:587),
+// so one that dropped while it still had warm agents stays in retiringMachines with its last warm report frozen (machine.go:578). The
+// connected replacement is the authority on the host's warm processes, so with its report in hand the dead entry may no longer refuse
+// deliveries through handoverBlocked (machine.go:1497). A still-connected retiring instance keeps its entry: its harness may still run a turn
+// with the key it holds.
+func (s *Server) dropClosedRetiringAfterWarm(active *machineConn) {
+	s.machineMu.Lock()
+	defer s.machineMu.Unlock()
+	if s.machines[active.id] != active || !active.helloAcked.Load() {
+		return
+	}
+	for journalID, c := range s.retiringMachines[active.id] {
+		if connectionClosed(c) {
+			delete(s.retiringMachines[active.id], journalID)
+		}
+	}
+	if len(s.retiringMachines[active.id]) == 0 {
+		delete(s.retiringMachines, active.id)
+	}
 }
 
 func (s *Server) machineForDispatch(id string) (*machineConn, error) {

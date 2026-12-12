@@ -380,6 +380,94 @@ func handoverKeyScenario(t *testing.T) {
 	}
 }
 
+// An instance that drops while it still has warm agents is kept in retiringMachines with its last warm report frozen: the only removal for
+// it is its own disconnect path, and that path has already run. A replacement that has acked hello and reported its own warm state is the
+// authority on the host's warm processes, so the closed instance's frozen list must stop refusing deliveries.
+func TestDeadRetiringInstanceStopsRefusingDeliveries(t *testing.T) {
+	f := newFixture(t)
+	f.srv.Version = "first"
+	agent, _, _, delivery := f.execution(t)
+	old, _ := dialInstance(t, f, "first-journal", "first", nil, nil)
+	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame,
+		Warm: &protocol.WarmReport{Seq: 1, Agents: []protocol.WarmAgent{{AgentID: agent.ID, State: "idle"}}, Processes: 1}})
+	waitForGuard(t, 3*time.Second, func() bool {
+		f.srv.machineMu.Lock()
+		defer f.srv.machineMu.Unlock()
+		c := f.srv.machines[f.machineID]
+		if c == nil {
+			return false
+		}
+		c.warmMu.Lock()
+		defer c.warmMu.Unlock()
+		return c.warm != nil
+	})
+	// The old instance dies hard: its connection closes without a clean report and is kept with the frozen warm list.
+	_ = old.CloseNow()
+	waitForGuard(t, 3*time.Second, func() bool {
+		f.srv.machineMu.Lock()
+		defer f.srv.machineMu.Unlock()
+		return f.srv.machines[f.machineID] == nil && f.srv.retiringMachines[f.machineID]["first-journal"] != nil
+	})
+	f.srv.Version = "second"
+	current, _ := dialInstance(t, f, "second-journal", "second", nil, nil)
+	writeCommandFrame(t, current, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Processes: 0}})
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		blocked, err := f.srv.handoverBlocked(t.Context(), f.machineID, agent.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a dead retiring instance still gated delivery after the replacement reported its own warm state: Dispatch=%v", f.srv.Dispatch(t.Context(), delivery))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := f.srv.Dispatch(t.Context(), delivery); err != nil {
+		t.Fatalf("delivery after the dead instance's warm list was superseded: %v", err)
+	}
+}
+
+// A retiring instance that is still connected keeps its warm list: its harness may still be running a turn with the key it holds, so a
+// delivery must still wait even after the replacement has reported its own warm state.
+func TestConnectedRetiringInstanceStillRefusesDeliveries(t *testing.T) {
+	f := newFixture(t)
+	f.srv.Version = "first"
+	agent, _, _, delivery := f.execution(t)
+	old, _ := dialInstance(t, f, "first-journal", "first", nil, nil)
+	writeCommandFrame(t, old, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame,
+		Warm: &protocol.WarmReport{Seq: 1, Agents: []protocol.WarmAgent{{AgentID: agent.ID, State: "busy"}}, Processes: 1}})
+	waitForGuard(t, 3*time.Second, func() bool {
+		f.srv.machineMu.Lock()
+		defer f.srv.machineMu.Unlock()
+		c := f.srv.machines[f.machineID]
+		if c == nil {
+			return false
+		}
+		c.warmMu.Lock()
+		defer c.warmMu.Unlock()
+		return c.warm != nil
+	})
+	f.srv.Version = "second"
+	current, _ := dialInstance(t, f, "second-journal", "second", nil, nil)
+	writeCommandFrame(t, current, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame, Warm: &protocol.WarmReport{Seq: 1, Processes: 0}})
+	waitForGuard(t, 3*time.Second, func() bool {
+		f.srv.machineMu.Lock()
+		defer f.srv.machineMu.Unlock()
+		return f.srv.machines[f.machineID] != nil && f.srv.machines[f.machineID].journalID == "second-journal" &&
+			f.srv.retiringMachines[f.machineID]["first-journal"] != nil
+	})
+	blocked, err := f.srv.handoverBlocked(t.Context(), f.machineID, agent.ID)
+	if err != nil || !blocked {
+		t.Fatalf("a connected retiring instance's warm list no longer gates the handover: blocked=%v err=%v", blocked, err)
+	}
+	if err := f.srv.Dispatch(t.Context(), delivery); err != ErrMachineUnavailable {
+		t.Fatalf("delivery to a connected retiring instance's warm agent: %v", err)
+	}
+}
+
 func TestSupervisorInstancesMachineWideStateComesFromActive(t *testing.T) {
 	f := newFixture(t)
 	f.srv.Version = "current"
