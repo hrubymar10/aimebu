@@ -94,6 +94,9 @@ telemetry. Child processes started by tests need local endpoint fixtures because
   e-mail addresses, hex digests, paths (Unix and Windows) and counts replaced (`telemetry.Classify`), its first line, bounded. Where an error can carry what has no
   recognisable shape (an account or profile name, a person's file, a harness's own output) only a **fixed phrase** is sent (`ReportCause` / `WarnCause`); the
   text stays in the local log. A cancelled context (a client that went away) is not a failure and is not reported. The local log lines are unchanged.
+  `ReportErrorWithTags` adds named context beside the message: each tag is sent **unchanged**, so it never carries text of that kind — today the one
+  caller, the closed-room worktree sweep, sends the room id (an opaque ULID) as `room_id`, which keeps one cause's failures in many rooms under a single
+  issue.
   An outcome of **normal operation** is a call site's own decision, made in code and not by matching text: the site that produces it declares it
   **expected** (`expected` in the supervisor) and it is only logged, never sent — an outcome the system anticipates and recovers from by design is
   nothing to triage, and every report of one is noise.
