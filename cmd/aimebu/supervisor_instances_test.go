@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -310,6 +312,98 @@ func TestDisconnectedActiveInstanceWithoutAConnectionForTenMinutesIsHandedOver(t
 	if !processGone(pid, 5*time.Second) {
 		t.Fatalf("an active instance without a connection for ten minutes was not cut; log: %s", r.stderr.String())
 	}
+}
+
+// A lock holder whose process cannot be verified as a live supervisor is never signalled: the server abandons what the instance owns after the
+// same bound without a connection, so the agent can recover on the connected instance.
+func TestPositivelyGoneLockHolderIsWrittenOffAfterTheGracePeriod(t *testing.T) {
+	r := newInstanceRig(t)
+	db := rigStore(t)
+	r.m.store, r.m.machineID = db, "mch_test"
+	recordInstance(t, db, "old", "build", "active")
+	r.active, r.conns["new"] = true, true
+	r.views = []instanceView{{path: r.legacy(), held: true, gone: true, journalID: "old"}}
+	r.states["old"] = "active"
+	r.pass(t, 0)
+	r.pass(t, 9*time.Minute)
+	if state := supervisorInstanceState(t, db, "old"); state != "active" {
+		t.Fatalf("written off before ten minutes: state=%q", state)
+	}
+	r.pass(t, 2*time.Minute)
+	if state := supervisorInstanceState(t, db, "old"); state != "gone" {
+		t.Fatalf("a verifiably gone holder without a connection for ten minutes was not written off: state=%q log: %s", state, r.stderr.String())
+	}
+}
+
+// EPERM or any read error proves nothing: an uninspectable holder is never written off, however long it has been unconnected.
+func TestUnknownLockHolderIsNotWrittenOff(t *testing.T) {
+	r := newInstanceRig(t)
+	db := rigStore(t)
+	r.m.store, r.m.machineID = db, "mch_test"
+	recordInstance(t, db, "old", "build", "active")
+	r.active, r.conns["new"] = true, true
+	r.views = []instanceView{{path: r.legacy(), held: true, journalID: "old"}}
+	r.states["old"] = "active"
+	r.pass(t, 0)
+	r.pass(t, 20*time.Minute)
+	if state := supervisorInstanceState(t, db, "old"); state != "active" {
+		t.Fatalf("an uninspectable holder was written off: state=%q log: %s", state, r.stderr.String())
+	}
+}
+
+// The manager tells a gone holder from an uninspectable one positively: ESRCH and a replaced process are gone; EPERM and a read error are
+// unknown.
+func TestJournalHolderClassifiesGoneAndUnknownPositively(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journals", "holder.sqlite")
+	journal, err := supervisor.OpenJournal(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	originalExists, originalInfo := processExists, processInfo
+	t.Cleanup(func() { processExists, processInfo = originalExists, originalInfo })
+
+	processExists = func(int) error { return nil }
+	processInfo = func(int) (string, string, error) { return "/usr/local/bin/aimebu", "aimebu supervisor --local", nil }
+	if pid, held, state, err := probeJournalHolder(path); err != nil || !held || state != holderVerified || pid != os.Getpid() {
+		t.Fatalf("verified holder pid=%d held=%t state=%v err=%v", pid, held, state, err)
+	}
+
+	processExists = func(int) error { return syscall.ESRCH }
+	if _, held, state, err := probeJournalHolder(path); err != nil || !held || state != holderGone {
+		t.Fatalf("ESRCH holder held=%t state=%v err=%v", held, state, err)
+	}
+
+	processExists = func(int) error { return syscall.EPERM }
+	if _, held, state, err := probeJournalHolder(path); err == nil || !held || state != holderUnknown {
+		t.Fatalf("EPERM holder held=%t state=%v err=%v", held, state, err)
+	}
+
+	processExists = func(int) error { return nil }
+	processInfo = func(int) (string, string, error) { return "/usr/bin/vim", "vim notes.txt", nil }
+	if _, held, state, err := probeJournalHolder(path); err != nil || !held || state != holderGone {
+		t.Fatalf("replaced holder held=%t state=%v err=%v", held, state, err)
+	}
+
+	processInfo = func(int) (string, string, error) { return "", "", errors.New("read error") }
+	if _, held, state, err := probeJournalHolder(path); err == nil || !held || state != holderUnknown {
+		t.Fatalf("unreadable holder held=%t state=%v err=%v", held, state, err)
+	}
+}
+
+func supervisorInstanceState(t *testing.T, db *store.Store, id string) string {
+	t.Helper()
+	items, err := db.SupervisorInstances(context.Background(), "mch_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.JournalID == id {
+			return item.State
+		}
+	}
+	t.Fatalf("instance %s is not listed", id)
+	return ""
 }
 
 // Liveness is the only bound on a retiring instance: one that holds its lock without a server connection for ten minutes is cut, but not before.

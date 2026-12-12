@@ -181,11 +181,23 @@ func supervisorPID(root string) (int, bool, error) {
 	return journalHolderPID(supervisorJournalPath(root))
 }
 
-// journalHolderPID is the verified pid of the supervisor that holds one journal's lock.
-func journalHolderPID(journal string) (int, bool, error) {
-	var held bool
+// holderState is what the manager could prove about the process that holds a journal's lock.
+type holderState int
+
+const (
+	holderUnknown  holderState = iota // the lock is held but its process cannot be inspected: nothing is proved
+	holderVerified                    // the recorded pid is a live aimebu supervisor
+	holderGone                        // the recorded pid is gone, or now belongs to an unrelated process
+)
+
+// processExists is syscall.Kill(pid, 0): nil when the process exists, ESRCH when it is gone, EPERM when it exists but cannot be signalled.
+// Tests replace it so the EPERM case needs no privileged process.
+var processExists = func(pid int) error { return syscall.Kill(pid, 0) }
+
+// probeJournalHolder classifies the holder of one journal's lock. Gone is positive proof only: the recorded pid is absent, or the live process on
+// it is not an aimebu supervisor. Any inspection failure, EPERM included, is unknown and must never be read as gone.
+func probeJournalHolder(journal string) (pid int, held bool, state holderState, err error) {
 	var owner string
-	var err error
 	for attempt := 0; attempt < 20; attempt++ {
 		held, owner, err = supervisor.JournalOwner(journal)
 		if err != nil || !held || owner != "" {
@@ -194,15 +206,40 @@ func journalHolderPID(journal string) (int, bool, error) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if err != nil || !held {
-		return 0, held, err
+		return 0, held, holderUnknown, err
 	}
-	pid, err := strconv.Atoi(owner)
-	if err != nil || pid <= 1 || !processAlive(pid) {
-		return 0, true, fmt.Errorf("supervisor lock is held but its pid %q cannot be verified", owner)
+	pid, convErr := strconv.Atoi(owner)
+	if convErr != nil || pid <= 1 {
+		return 0, true, holderUnknown, fmt.Errorf("supervisor lock is held but its pid %q cannot be verified", owner)
 	}
-	exe, command, err := processInfo(pid)
-	if err != nil || !looksLikeAimebuSupervisor(exe, command) {
-		return 0, true, fmt.Errorf("supervisor lock is held by pid %d but its command cannot be verified", pid)
+	if aliveErr := processExists(pid); aliveErr != nil {
+		if errors.Is(aliveErr, syscall.ESRCH) {
+			return 0, true, holderGone, nil
+		}
+		return 0, true, holderUnknown, fmt.Errorf("supervisor lock is held but its pid %d cannot be inspected: %w", pid, aliveErr)
+	}
+	exe, command, infoErr := processInfo(pid)
+	if infoErr != nil || command == "" {
+		return 0, true, holderUnknown, fmt.Errorf("supervisor lock is held by pid %d but its command cannot be read", pid)
+	}
+	if !looksLikeAimebuSupervisor(exe, command) {
+		return 0, true, holderGone, nil
+	}
+	return pid, true, holderVerified, nil
+}
+
+// journalHolderPID is the verified pid of the supervisor that holds one journal's lock; a free lock is (0, false, nil), and a gone or
+// uninspectable holder is an error.
+func journalHolderPID(journal string) (int, bool, error) {
+	pid, held, state, err := probeJournalHolder(journal)
+	if !held {
+		return 0, false, err
+	}
+	if err != nil {
+		return 0, true, err
+	}
+	if state != holderVerified {
+		return 0, true, fmt.Errorf("supervisor lock is held but its process cannot be verified")
 	}
 	return pid, true, nil
 }

@@ -2324,13 +2324,16 @@ turn for an agent waits until no retiring instance owns that agent's open turn
 or reports its warm process. New work for other agents proceeds on the active
 instance. There is no replacement grace or automatic turn interruption during
 normal retirement. The owner can choose Restart now to interrupt current work
-and trigger the ordinary auto-continue. A supervisor instance that holds its journal lock without a server connection
-for about ten minutes is handed over whether or not the server records it as
-retiring; a retiring instance the server sees as empty for about a minute and
-that does not exit is handed over too: the exit request, SIGTERM after 30
-seconds, SIGKILL of its process tree after 15 more, sparing verified detached
-jobs. An instance that is doing work
-is never cut. The local manager starts the next instance when none is active:
+and trigger the ordinary auto-continue. A supervisor instance that holds its
+journal lock without a server connection for about ten minutes is handed over
+whether or not the server records it as retiring; a retiring instance the
+server sees as empty for about a minute and that does not exit is handed over
+too: the exit request, SIGTERM after 30 seconds, SIGKILL of its process tree
+after 15 more, sparing verified detached jobs. A recorded instance whose
+process is verifiably gone (or replaced by an unrelated process) and that has
+had no server connection for about ten minutes is written off; its open turn
+ends through the normal recovery. An instance that is doing work is never cut.
+The local manager starts the next instance when none is active:
 on the legacy `supervisor/journal.sqlite` when its lock is free, otherwise on a
 fresh `supervisor/journals/<name>.sqlite` next to the old one (`aimebu
 supervisor --local --journal <path>`). A supervisor started while another

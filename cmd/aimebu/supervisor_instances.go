@@ -49,7 +49,8 @@ var (
 type instanceView struct {
 	path      string
 	held      bool
-	pid       int    // the verified holder, 0 when the lock is held by a process that cannot be verified as a supervisor
+	pid       int    // the verified holder, 0 when the lock is held but its process is gone or cannot be inspected
+	gone      bool   // the lock's process is verifiably gone or belongs to an unrelated process; unknown stays false
 	journalID string // "" for a holder from before instances wrote their ID in the lock file, and for a free journal not yet opened
 }
 
@@ -93,7 +94,9 @@ func (m *detachedSupervisorManager) scanInstances() []instanceView {
 		}
 		view := instanceView{path: path, held: held, journalID: id}
 		if held {
-			if pid, ok, err := journalHolderPID(path); err == nil && ok {
+			pid, _, state, err := probeJournalHolder(path)
+			view.gone = state == holderGone
+			if err == nil && state == holderVerified {
 				view.pid = pid
 			}
 		}
@@ -138,7 +141,8 @@ func (m *detachedSupervisorManager) startInstance(journal string, drain bool) er
 //
 //  1. an identified instance that holds its lock without a connection for retireDisconnectLimit, whether or not the server records it as retiring,
 //     or a retiring instance the server sees as empty for retireEmptyLimit and that has not exited, gets the bounded handover (exit request,
-//     SIGTERM, SIGKILL of its tree);
+//     SIGTERM, SIGKILL of its tree); a holder whose process is verifiably gone or replaced is written off instead, since nothing can be
+//     signalled (a holder that cannot be inspected is left alone: nothing is proved);
 //  2. a journal whose lock is free and that owes something is finished by a --drain process (a regular start when no instance is active, as
 //     that is what takes the machine's new work); one that owes nothing is removed, except the legacy path;
 //  3. when no instance is active and nothing is about to be, a new instance starts: on the legacy journal when it is free, on a fresh
@@ -231,11 +235,24 @@ func (m *detachedSupervisorManager) pass(ctx context.Context) {
 			}
 		}
 		retiring := id != "" && states[id] == "retiring"
-		if v.pid <= 1 || now.Sub(t.handoverAt) < instanceHandoverAgain && !t.handoverAt.IsZero() {
+		if now.Sub(t.handoverAt) < instanceHandoverAgain && !t.handoverAt.IsZero() {
 			continue
 		}
 		switch {
-		case id != "" && !connected && now.Sub(t.unconnectedSince) >= retireDisconnectLimit:
+		case v.gone:
+			// The lock's process is verifiably gone or now belongs to an unrelated process. Nothing can be signalled, so once the instance has
+			// had no connection for the same bound the server abandons what it still owns, and the agent can recover on the connected instance.
+			if id == "" || connected || m.store == nil || m.machineID == "" || now.Sub(t.unconnectedSince) < retireDisconnectLimit {
+				continue
+			}
+			t.handoverAt = now
+			turns, jobs, err := m.store.MarkSupervisorInstanceGone(ctx, m.machineID, id)
+			if err != nil {
+				fmt.Fprintln(m.stderr, "supervisor instance write-off:", err)
+				continue
+			}
+			log.Printf("supervisor swap: instance %s holds its journal but its process is gone or replaced; written off after %s without a connection, %d turn(s) and %d command(s) lost", id, retireDisconnectLimit, turns, jobs)
+		case v.pid > 1 && id != "" && !connected && now.Sub(t.unconnectedSince) >= retireDisconnectLimit:
 			// The bound is liveness, not the retiring state: a holder that lost its connection while the server still records it active (a server
 			// restart before it reconnected, or a hello that never arrived) still owns the turn on its journal, and no other instance can finish it.
 			t.handoverAt = now
@@ -243,7 +260,7 @@ func (m *detachedSupervisorManager) pass(ctx context.Context) {
 			if err := m.stopInstanceSignal(v, "liveness handover", v.journalID != ""); err != nil {
 				fmt.Fprintln(m.stderr, "supervisor handover:", err)
 			}
-		case retiring && connected && (m.busy != nil || m.store != nil && m.machineID != ""):
+		case retiring && connected && v.pid > 1 && (m.busy != nil || m.store != nil && m.machineID != ""):
 			active, err := m.instanceBusy(ctx, id)
 			switch {
 			case err != nil || active:

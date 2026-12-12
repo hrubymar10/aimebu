@@ -216,8 +216,14 @@ to the one that matches its build and environment (see above). The local manager
   for about a minute that does not exit is handed over too. The handover is an
   exit request (SIGUSR1), SIGTERM after 30 seconds, SIGKILL of its process tree
   15 seconds later, sparing verified detached jobs (below). A connected instance
-  that runs work is never cut, however long it takes. The owner's Restart now
-  still interrupts: it asks every instance to stop.
+  that runs work is never cut, however long it takes. A holder whose recorded
+  process is verifiably gone (the pid is absent, or now belongs to an unrelated
+  process) is never signalled: after the same 10 minutes without a connection the
+  manager writes the instance off, and what it still owned is lost with the usual
+  recovery, so the connected instance can carry the agent again. A holder that
+  cannot be inspected (EPERM or any read error) is left alone, because nothing is
+  proved. The owner's Restart now still interrupts: it asks every instance to
+  stop.
 - **Remote hosts.** `aimebu supervisor` started while another instance holds the
   default journal's lock picks a fresh `journals/<name>.sqlite` by itself. To
   upgrade a remote host, install the new build and start `aimebu supervisor`
