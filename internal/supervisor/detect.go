@@ -73,7 +73,11 @@ func (c *Client) detectResult(ctx context.Context, frame protocol.Frame) protoco
 	case "models":
 		dir := frame.Detect.Dir
 		temporary := dir == ""
-		containerTemporary := temporary && frame.Detect.Containerized && frame.Detect.Family != "vibe"
+		probeDirs := c.probeDirs()
+		// Command mode runs the listing inside the container from a mounted project folder; without one the
+		// detection falls back to the private run folder under the config directory like a native harness.
+		wantsContainerTemporary := temporary && frame.Detect.Containerized && frame.Detect.Family != "vibe"
+		containerTemporary := wantsContainerTemporary && len(probeDirs) > 0
 		if dir != "" {
 			if err := usableDetectDir(dir); err != nil {
 				result.Code, result.Message = "invalid_dir", err.Error()
@@ -87,18 +91,17 @@ func (c *Client) detectResult(ctx context.Context, frame protocol.Frame) protoco
 			var err error
 			dir, err = c.detectDefaultDir()
 			if err != nil {
-				result.Code, result.Message = "detect_failed", err.Error()
+				if wantsContainerTemporary {
+					result.Code, result.Message = "detect_failed", fmt.Sprintf("no mounted project folder is known on this machine and the fallback run folder could not be prepared: %v; use Run the command in this folder", err)
+				} else {
+					result.Code, result.Message = "detect_failed", err.Error()
+				}
 				return result
 			}
 		}
 		var remove func(string) error
 		if containerTemporary {
-			dirs := c.probeDirs()
-			if len(dirs) == 0 {
-				result.Code, result.Message = "detect_failed", "the Docker launcher cannot run model detection in a container-local temporary folder: no mounted project folder is known on this machine; use Run the command in this folder"
-				return result
-			}
-			dir = dirs[0]
+			dir = probeDirs[0]
 		} else if temporary {
 			result.DetectDir = filepath.Dir(dir)
 			remove = os.RemoveAll

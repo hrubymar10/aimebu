@@ -776,10 +776,38 @@ exec sh -c "$HARNESS_DOCKER_RUN_COMMAND"`)
 }
 
 func TestDetectContainerDefaultExplainsMissingMount(t *testing.T) {
-	client := &Client{ConfigDir: t.TempDir()}
+	client := &Client{}
 	answer := client.detectResult(t.Context(), protocol.Frame{Detect: &protocol.DetectRequest{Kind: "models", Family: "codex", Command: "codex-docker", Containerized: true}})
-	if answer.Code != "detect_failed" || !strings.Contains(answer.Message, "container-local temporary folder") || !strings.Contains(answer.Message, "Run the command in this folder") {
+	if answer.Code != "detect_failed" || !strings.Contains(answer.Message, "no mounted project folder") || !strings.Contains(answer.Message, "Run the command in this folder") {
 		t.Fatalf("missing mounted folder: %+v", answer)
+	}
+}
+
+// With no mounted project folder known, a containerized default detection falls back to the private run folder under the
+// config directory like a native harness: the launcher runs from there with its own arguments, and the folder is removed.
+func TestDetectContainerDefaultFallsBackToTheConfigRunFolder(t *testing.T) {
+	config := t.TempDir()
+	seen := filepath.Join(t.TempDir(), "seen")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	launcher := writeScript(t, bin, "codex-docker", `pwd -P > "`+seen+`"
+[ -z "${HARNESS_DOCKER_RUN_COMMAND+x}" ] || { echo 'unexpected command mode' >&2; exit 8; }
+[ "$*" = 'debug models --bundled' ] || exit 9
+echo '{"models":[{"slug":"gpt-6-astra","display_name":"GPT-6-Astra","visibility":"list"}]}'`)
+	client := &Client{ConfigDir: config}
+	answer := client.detectResult(t.Context(), protocol.Frame{Detect: &protocol.DetectRequest{Kind: "models", Family: "codex", Command: launcher, Containerized: true}})
+	if answer.Code != "" || len(answer.ModelCandidates) != 1 || answer.ModelCandidates[0].Slug != "gpt-6-astra" {
+		t.Fatalf("fallback listing: %+v", answer)
+	}
+	run, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(run), filepath.Join(config, "detect")+string(os.PathSeparator)+"run-") {
+		t.Fatalf("the fallback did not run in the config run folder: %q", run)
+	}
+	if _, err := os.Stat(strings.TrimSpace(string(run))); !os.IsNotExist(err) {
+		t.Fatalf("the fallback run folder survived: %v", err)
 	}
 }
 
