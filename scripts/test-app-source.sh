@@ -12,6 +12,9 @@
 #      CFBundleShortVersionString carries only the numeric core (scripts/app-build.sh).
 #   6. The read-only absolute-path entitlement lists exactly <root>/Caskroom/aimebu-app/ for each HomebrewCask.roots entry, each with a
 #      trailing slash: Apple treats an entry without one as a single file, so the sandbox would deny the cask directory.
+#   7. The View menu carries Reload on Cmd+R (AppCommands.reload) and its action calls AppModel.reload(); the menu key equivalent is
+#      matched before the responder chain, which is why the focused web view does not swallow it. A menu command's action needs the
+#      SwiftUI scene, so this is checked here; xcode/aimebuTests/AppCommandTests.swift checks the descriptor's title, key and modifier.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -50,6 +53,17 @@ hits="$(printf '%s\n' "$plays" | grep -v '^xcode/Shared/SoundPlayer.swift:' || [
 about="$(swift_grep 'orderFrontStandardAboutPanel\(options:[^)]*\.applicationVersion' xcode/aimebu)"
 [ -n "$about" ] || report "the About menu item must call orderFrontStandardAboutPanel(options: [.applicationVersion: ...]) with the full release name:" "(no such call under xcode/aimebu)"
 grep -q 'UpdateChecker.currentVersion' xcode/aimebu/aimebuApp.swift || report "the About panel must take its version from UpdateChecker.currentVersion:" "xcode/aimebu/aimebuApp.swift"
+
+# The Reload item is wired through the shared descriptor so its title and shortcut have one definition; the Cmd+R key equivalent is a
+# menu item's, so AppKit matches it before the web view's responder chain.
+grep -qE 'Button\(AppCommands\.reload\.title\) \{ model\.reload\(\) \}' xcode/aimebu/aimebuApp.swift \
+    || report "the View menu's Reload item must be Button(AppCommands.reload.title) { model.reload() }:" "xcode/aimebu/aimebuApp.swift"
+grep -qE 'keyboardShortcut\(AppCommands\.reload\.key, modifiers: AppCommands\.reload\.modifiers\)' xcode/aimebu/aimebuApp.swift \
+    || report "the Reload menu item must use AppCommands.reload's Cmd+R shortcut:" "xcode/aimebu/aimebuApp.swift"
+grep -qE 'CommandGroup\(after: \.sidebar\)' xcode/aimebu/aimebuApp.swift \
+    || report "the Reload item belongs in the View menu (CommandGroup(after: .sidebar)):" "xcode/aimebu/aimebuApp.swift"
+grep -qE 'static let reload = AppCommand\(title: "Reload", key: "r", modifiers: \.command\)' xcode/Shared/AppCommand.swift \
+    || report "AppCommands.reload must be Reload on Cmd+R:" "xcode/Shared/AppCommand.swift"
 
 ent=xcode/aimebu/Aimebu.entitlements
 key=com.apple.security.temporary-exception.files.absolute-path.read-only

@@ -186,6 +186,12 @@ audio device to start (an AudioQueue start). So:
 
 - Cmd+, opens the page's Settings (the shell's server settings while the page is not loaded). Cmd+Shift+, opens the shell's server
   settings (the macOS menu item **Server…**).
+- Cmd+R reloads the page through **View → Reload** on aimebu-app-mac (`AppCommands.reload`,
+  `xcode/aimebu/aimebuApp.swift`). AppKit matches a menu key equivalent before the responder chain, so the web view does not swallow it
+  while it has the keyboard; the page's own key handling takes Cmd+W (`web/js/native-bridge.js:57`) and Cmd+F/Cmd+G
+  (`web/js/scroll-anchor.js:59`), never Cmd+R. aimebu-app-ios does not receive this item from the same scene: the scene's `.commands`
+  block is macOS-only (`xcode/aimebu/aimebuApp.swift`), and its hardware-keyboard shortcuts are the hidden buttons in
+  `xcode/aimebu/UI/ContentView.swift`.
 - Cmd+W closes the open dialog or sheet; on macOS it closes the window only when nothing was open. Esc closes the topmost dialog.
 
 ## What the page tells the app (the bridge)

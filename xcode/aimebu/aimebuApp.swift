@@ -21,6 +21,10 @@ struct aimebuApp: App {
         }
         #if os(macOS)
         .commands {
+            CommandGroup(after: .sidebar) {
+                Button(AppCommands.reload.title) { model.reload() }
+                    .keyboardShortcut(AppCommands.reload.key, modifiers: AppCommands.reload.modifiers)
+            }
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") { model.openSettings() }.keyboardShortcut(",", modifiers: .command)
                 Button("Server…") { model.showSettings = true }.keyboardShortcut(",", modifiers: [.command, .shift])
