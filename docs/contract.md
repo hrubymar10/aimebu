@@ -336,7 +336,9 @@ Projects, rooms, people
   Migration 113 adds a durable team-flow migration and per-agent progress;
   migration 114 adds the consecutive drain-error counter.
   Migration 115 adds `settings_project.reviewer_agents` with the existing-data
-  default `inherit`. The global `reviewer_agents_enabled` value defaults on.
+  default `inherit`. The global `reviewer_agents_enabled` value defaults on for an
+  install that stores no value; a new install's bootstrap stores it off
+  (`SeedNewInstallReviewerDefault`, internal/store/reviewer_agents.go).
   Project `on` and `off` override it. When the effective value is off,
   `SpawnAgent` and `set_role` refuse reviewer and every role whose `extends`
   chain reaches reviewer with 409 `reviewer_agents_disabled`; running
