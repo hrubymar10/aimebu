@@ -259,7 +259,8 @@ func (s *Server) nextRoleSpawnDefault(ctx context.Context, projectID, roleKey, r
 		return roleSpawnSelection{Defaults: defaults}, false, nil
 	}
 	start := int(defaults.NextPosition % int64(n))
-	if defaults.PickMode == "randomly" {
+	// A priority pool always starts at its first entry: no cursor moves it, so the first entry that is not skipped wins.
+	if defaults.PickMode == "randomly" || defaults.PickMode == "priority" {
 		start = 0
 	}
 	available := []roleSpawnSelection{}

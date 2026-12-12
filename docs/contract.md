@@ -646,7 +646,7 @@ Roles, agents
   label, emoji, body (saved instructions; for a built-in role, an owner override), extends (role_key of a parent
   role, '' for none), cardinality[multi|singleton],
   cap_is_lead, cap_can_spawn, cap_singleton_writer, spawn_defaults_json,
-  spawn_pick_mode[in_turn|randomly], rev, deleted_at?) — active
+  spawn_pick_mode[in_turn|randomly|priority], rev, deleted_at?) — active
   public `role_key` is unique. `cap_singleton_writer` is a legacy field with no
   effect on checkout access and is hidden in the role editor. Roles are global only. Deletion preserves historical agent
   references and hides the role from new selection; stopped agents with a
@@ -692,7 +692,7 @@ Roles, agents
   admin and the current role revision. The marker is confined to Settings;
   it creates no Inbox item or notification.
 - **project_role_spawn_default**(project_id, role_id, items_json,
-  pick_mode[in_turn|randomly]) — a row replaces the role's global list and mode
+  pick_mode[in_turn|randomly|priority]) — a row replaces the role's global list and mode
   for one project; no row inherits both.
 - **role_body_extension**(role_id, project_id?, body, rev, updated_at) — a
   role's prompt extension: text added after the delivered instructions without

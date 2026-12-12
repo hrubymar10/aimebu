@@ -72,7 +72,7 @@ func (s *Store) ValidateSpawnDefaults(ctx context.Context, items []SpawnDefaultC
 }
 
 func (tx *Tx) validateSpawnDefaults(items []SpawnDefaultChoice, mode string) error {
-	if mode != "in_turn" && mode != "randomly" {
+	if mode != "in_turn" && mode != "randomly" && mode != "priority" {
 		return fmt.Errorf("%w: pick_mode", ErrInvalidSpawnDefaults)
 	}
 	if len(items) > 32 {

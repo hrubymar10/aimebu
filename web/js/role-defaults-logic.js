@@ -2,7 +2,7 @@
 // One entry as the API takes it; `effort` is kept only when set (import-free, so the vm test can run this file; effort.js has the same helper).
 const poolItem = item => ({ launcher_id: item.launcher_id, model: item.model, ...(item.effort ? { effort: item.effort } : {}) });
 export const MAX_ROLE_DEFAULTS = 32;
-export const PICK_MODES = [['in_turn', 'In turn'], ['randomly', 'Randomly']];
+export const PICK_MODES = [['in_turn', 'In turn'], ['randomly', 'Randomly'], ['priority', 'By priority']];
 
 const same = (item, launcherID, model) => item.launcher_id === launcherID && item.model === model;
 

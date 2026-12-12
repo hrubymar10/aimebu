@@ -3,6 +3,7 @@ import { IconButton } from './icon-button.js';
 import { effortOptions, keepEffort, poolItem } from '../effort.js';
 import { ModelPicker } from '../pages/agents/model-picker.js';
 import { choiceKey, choiceOf, rowChoices } from '../pool-choices.js';
+import { PICK_MODES } from '../role-defaults-logic.js';
 
 let counter = 0;
 
@@ -51,9 +52,9 @@ export function SpawnDefaults({ items, mode, options, onChange }) {
     <p class="settings-desc" id=${`${id}-list-desc`}>Harness, model and effort per choice. Pick a choice to open the model list. Effort is what the supervisor asks for, not proof of what the provider used.</p>
     <div class="settings-group spawn-default-list">
       ${labelRow('Filter models', 'Narrow the harness and model choices.', html`<div class="settings-control"><input class="settings-search-input" id=${`${id}-filter`} type="search" aria-label="Filter default agent models" aria-describedby=${`${id}-filter-desc`} placeholder="Filter models…" value=${query} onInput=${event => setQuery(event.currentTarget.value)} /></div>`, 'filter')}
-      ${items.length > 1 && labelRow('Pick order', 'Choose in turn or randomly from available agents.', html`
+      ${items.length > 1 && labelRow('Pick order', 'Choose in turn, randomly, or by priority: priority starts at the first agent that is available.', html`
         <select class="settings-select" id=${`${id}-mode`} aria-describedby=${`${id}-mode-desc`} aria-label="Default agent selection mode" value=${mode} onChange=${event => onChange({ items, mode: event.currentTarget.value })}>
-          <option value="in_turn">In turn</option><option value="randomly">Randomly</option>
+          ${PICK_MODES.map(([value, label]) => html`<option value=${value} key=${value}>${label}</option>`)}
         </select>`, 'mode')}
       ${items.map((item, index) => { const levels = choiceOf(options, item)?.effort_levels || [], effort = effortOptions(levels, item.effort || null); return choiceRow(`Default agent ${index + 1}`, html`
         <div class="spawn-default-controls">

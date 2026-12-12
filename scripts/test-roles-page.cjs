@@ -339,6 +339,11 @@ async function main() {
       await click(page, '#role-editor [aria-label="Add default agent"]');
       assert.deepEqual(await rows(), ['l1:b', 'l1:a']);
       assert.notEqual(await page.$('#role-editor select[aria-label="Default agent selection mode"]'), null, 'with several defaults the form offers Pick order');
+      // The pick order offers the three modes, the default being In turn; By priority is picked and kept by the select.
+      assert.deepEqual(await page.$$eval('#role-editor select[aria-label="Default agent selection mode"] option', options => options.map(option => [option.value, option.textContent.trim()])), [['in_turn', 'In turn'], ['randomly', 'Randomly'], ['priority', 'By priority']], 'the pick order offers In turn, Randomly and By priority');
+      assert.equal(await page.$eval('#role-editor select[aria-label="Default agent selection mode"]', select => select.value), 'in_turn', 'a role with no mode saved shows In turn');
+      await page.select('#role-editor select[aria-label="Default agent selection mode"]', 'priority');
+      assert.equal(await page.$eval('#role-editor select[aria-label="Default agent selection mode"]', select => select.value), 'priority', 'the pick order keeps By priority once picked');
       await click(page, '#role-editor [aria-label="Move default agent 1 down"]');
       assert.deepEqual([await rows(), await page.$eval('#role-editor [aria-label="Move default agent 1 down"]', el => el.disabled)], [['l1:a', 'l1:b'], false]);
       await click(page, '#role-editor [aria-label="Remove default agent 1"]');

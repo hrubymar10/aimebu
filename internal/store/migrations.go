@@ -2495,7 +2495,7 @@ CREATE INDEX IF NOT EXISTS inbox_ask_manager_due ON inbox_item(lead_due_at) WHER
 -- Routine room notices remain in history but do not add to a person's unread count.
 -- ensureMessageCountsUnreadColumn adds the default-true column on first apply
 -- and skips it when migration version rows are replayed over a newer schema.
-`}, {184, roleCouncilDefaultsMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {184, roleCouncilDefaultsMigration()}, {185, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -3025,7 +3025,7 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if limit > 0 && m.version > limit {
 			break
 		}
-		if m.version == 103 || m.version == 117 || m.version == 123 || m.version == 137 || m.version == 143 || m.version == 167 || m.version == 178 {
+		if m.version == 103 || m.version == 117 || m.version == 123 || m.version == 137 || m.version == 143 || m.version == 167 || m.version == 178 || m.version == 185 {
 			if err := migrateWithForeignKeysOff(ctx, db, m); err != nil {
 				return fmt.Errorf("migration %d: %w", m.version, err)
 			}
@@ -3303,6 +3303,11 @@ func migrateWithForeignKeysOff(ctx context.Context, db *sql.DB, m migration) (re
 	}
 	if m.version == 167 {
 		if err := removeReportChats(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if m.version == 185 {
+		if err := widenRolePickModes(ctx, tx); err != nil {
 			return err
 		}
 	}

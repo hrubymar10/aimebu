@@ -854,7 +854,11 @@ instance owner's alone): text added after the instructions without replacing
 them, so an update to a built-in default keeps flowing, and a **Show final
 prompt** preview of what an agent of the role is told, extension included, as
 last saved. Each role picks defaults in turn (with a durable
-cursor per project and role) or randomly. Project settings can inherit or
+cursor per project and role), randomly, or by priority (always the first
+entry that is not skipped: its login is rejected, its usage is at or above the
+project's prelimit threshold, or its launcher is unavailable; no cursor moves,
+so the first entry wins again once healthy). In turn stays the default for every
+role, and project settings can inherit or
 override each role's list and mode; an empty list leaves the choice manual.
 For built-in roles, the shipped instructions of the running build are used
 until the owner saves different text. Saving the shipped text or resetting the

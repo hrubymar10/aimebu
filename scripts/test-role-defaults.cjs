@@ -18,7 +18,7 @@ const role = { id: 'r1', rev: 4, role_key: 'worker', label: 'Worker', emoji: '�
 
 assert.equal(api.MAX_ROLE_DEFAULTS, 32);
 assert.deepEqual([{ emoji: '🛠️', label: 'Worker', role_key: 'worker' }, { label: 'Worker', role_key: 'worker' }, { role_key: 'ux-reviewer' }].map(api.roleMark), ['🛠️', 'Wo', 'ux'], 'a role is marked by its emoji, else the first two letters of its label or key');
-assert.deepEqual(plain(api.PICK_MODES), [['in_turn', 'In turn'], ['randomly', 'Randomly']]);
+assert.deepEqual(plain(api.PICK_MODES), [['in_turn', 'In turn'], ['randomly', 'Randomly'], ['priority', 'By priority']]);
 
 // positionOf matches the launcher and the model together: the same model id on another launcher is another entry.
 assert.equal(api.positionOf(role, 'l1', 'opus'), 0);
