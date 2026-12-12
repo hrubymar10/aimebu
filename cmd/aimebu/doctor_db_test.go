@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/dbcheck"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
@@ -715,6 +716,68 @@ func TestCheckNameCollisions(t *testing.T) {
 		agent(f, "a2", "alice", "p2")
 		got := only(t, f.run(true), "login and agent names")
 		if got.Status != statusWarn || !strings.Contains(got.Description, `"Alice" and the agent alice@one`) || !strings.Contains(got.Description, "alice@two") {
+			t.Fatalf("%+v", got)
+		}
+	})
+}
+
+// The periodic quick_check the server records: a fresh ok speaks for the
+// database, an unhealthy result fails, and a healthy record that has aged out
+// while the server answers means the check stopped running.
+func TestCheckDBCheckRecord(t *testing.T) {
+	f := newDoctorFixture(t)
+	serverDir := filepath.Join(f.root, "server")
+	write := func(result string, at time.Time) {
+		t.Helper()
+		if err := dbcheck.Write(serverDir, dbcheck.Record{At: at, Result: result, DurationMS: 42}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("no record is normal", func(t *testing.T) {
+		got := only(t, f.run(true), "db quick_check")
+		if got.Status != statusOK || !strings.Contains(got.Description, "none yet") {
+			t.Fatalf("%+v", got)
+		}
+	})
+
+	t.Run("ok and fresh", func(t *testing.T) {
+		write("ok", doctorNow.Add(-10*time.Minute))
+		got := only(t, f.run(true), "db quick_check")
+		if got.Status != statusOK || !strings.Contains(got.Description, "ok, 10m0s ago (42 ms)") {
+			t.Fatalf("%+v", got)
+		}
+	})
+
+	t.Run("ok and stale warns while the server runs", func(t *testing.T) {
+		write("ok", doctorNow.Add(-3*time.Hour))
+		got := only(t, f.run(true), "db quick_check")
+		if got.Status != statusWarn || !strings.Contains(got.Description, "no recent check") || got.Hint == "" {
+			t.Fatalf("%+v", got)
+		}
+		// With the server down there is nothing to check it against: the
+		// record is simply the last one.
+		if down := only(t, f.run(false), "db quick_check"); down.Status != statusOK {
+			t.Fatalf("stopped server: %+v", down)
+		}
+	})
+
+	t.Run("unhealthy fails", func(t *testing.T) {
+		write("*** in database main ***\nFreelist: size is 0 but should be 4294967295", doctorNow.Add(-time.Minute))
+		got := only(t, f.run(true), "db quick_check")
+		if got.Status != statusFail || !strings.Contains(got.Description, "Freelist: size is 0") || got.Hint == "" {
+			t.Fatalf("%+v", got)
+		}
+		if strings.Contains(got.Description, "\n") {
+			t.Fatalf("the finding must stay on one row: %q", got.Description)
+		}
+	})
+
+	t.Run("a damaged record warns", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(serverDir, dbcheck.FileName), []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := only(t, f.run(true), "db quick_check"); got.Status != statusWarn {
 			t.Fatalf("%+v", got)
 		}
 	})

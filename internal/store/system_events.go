@@ -38,7 +38,7 @@ var systemEventKinds = []string{
 	"machine_created", "machine_approved", "machine_revoked", "machine_key_rotated", "machine_pairing_created", "machine_scope_updated", "supervisor_instance_gone",
 	"supervisor_journal_stuck",
 	"user_created", "user_deactivated", "user_admin_changed", "user_invite_created", "user_invite_redeemed",
-	"credential_alert",
+	"credential_alert", "db_check_failed",
 	"update_status", "full_backup",
 	"quota_switch", "quota_switch_dry_run", "quota_dry_run_removed", "quota_hold", "quota_switch_failed", "quota_reset_seen", "quota_switcher_tripped",
 	"limit_guard_soft", "limit_guard_hard", "limit_guard_clear", "limit_guard_reached",

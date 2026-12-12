@@ -157,6 +157,14 @@ type Server struct {
 	localRestartTurns           map[string]time.Time
 	telemetryTransport          sentry.Transport // tests replace the network transport; nil is the real one
 	CleanupClock                func() time.Time // tests set the clock of the daily cleanup; nil is time.Now
+	// DBCheckNow is the clock of the periodic quick_check (its record's timestamp and the notice dedupe); nil is time.Now.
+	DBCheckNow func() time.Time
+	// DBCheckPath is the database file the periodic quick_check reads; empty is the store's own file (tests point it at a corrupt copy).
+	DBCheckPath string
+	// dbCheckAlert is the last failing result announced to the owner, and when, so the hourly check does not repeat it.
+	dbCheckMu      sync.Mutex
+	dbCheckAlert   string
+	dbCheckAlertAt time.Time
 	// claudeModelsFetch gets the Anthropic SDK source Claude's model list is read from; tests replace it. nil is the real fetch.
 	claudeModelsFetch func(ctx context.Context, etag string) (body []byte, newETag string, notModified bool, err error)
 	claudeModels      claudeModelCache

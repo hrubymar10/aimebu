@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/dbcheck"
 	"github.com/hrubymar10/aimebu/v2/internal/doctorcheck"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
@@ -70,6 +72,7 @@ func doctorServerChecks(root string, now time.Time, serverUp bool, db *sql.DB) [
 	var checks []doctorCheck
 	checks = append(checks, checkDiskSpace(root))
 	checks = append(checks, checkBackups(filepath.Join(root, "server", "backups"), now))
+	checks = append(checks, checkDBCheckRecord(root, now, serverUp))
 	if db == nil {
 		return scopeAll(checks, scopeServer)
 	}
@@ -260,6 +263,43 @@ func verifiedBackupCheck(path string) (string, string) {
 		return "the backup changed after the server verified it", statusFail
 	}
 	return fmt.Sprintf("verified by the server at %s (integrity_check ok)", at.UTC().Format(time.RFC3339)), statusOK
+}
+
+// checkDBCheckRecord reports the periodic quick_check the server itself runs,
+// from server/db-check.json (see internal/dbcheck). Doctor reads that record
+// rather than opening the live database: while the server runs, a second
+// process must not open it, and the server is the one holding the read
+// connections it trusts. No record is normal (the server writes the first one
+// two minutes after it starts); an unhealthy result fails, because SQLite's own
+// verdict is the finding; a healthy record older than dbcheck.FreshFor warns
+// while the server answers, since the check should have run again by then.
+func checkDBCheckRecord(root string, now time.Time, serverUp bool) doctorCheck {
+	const name = "db quick_check"
+	record, err := dbcheck.Read(filepath.Join(root, "server"))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return doctorCheck{Name: name, Status: statusOK, Description: "none yet (the server writes one two minutes after it starts)"}
+	case err != nil:
+		return doctorCheck{Name: name, Status: statusWarn, Description: fmt.Sprintf("cannot read the record: %v", err),
+			Hint: "The server writes server/db-check.json after every check; a damaged file is replaced at its next one."}
+	}
+	age := record.Age(now).Round(time.Minute)
+	if !record.Healthy() {
+		return doctorCheck{Name: name, Status: statusFail, Description: fmt.Sprintf("failed %s ago: %s", age, oneLine(record.Result)),
+			Hint: "Stop the server, then restore the newest verified backup in server/backups (see docs/backup.md) and check it with `aimebu doctor`."}
+	}
+	description := fmt.Sprintf("ok, %s ago (%d ms)", age, record.DurationMS)
+	if age > dbcheck.FreshFor && serverUp {
+		return doctorCheck{Name: name, Status: statusWarn, Description: "no recent check: " + description,
+			Hint: "The running server runs one every db_check_interval (default 1h); its log's `db quick_check` lines say why the check stopped."}
+	}
+	return doctorCheck{Name: name, Status: statusOK, Description: description}
+}
+
+// oneLine folds SQLite's multi-line verdict into one doctor row: doctor prints
+// a check as one line, so the newlines become a separator and the words stay.
+func oneLine(text string) string {
+	return strings.Join(strings.Split(strings.TrimSpace(text), "\n"), " · ")
 }
 
 // quickCheckBackup opens one backup read-only and runs PRAGMA quick_check. A

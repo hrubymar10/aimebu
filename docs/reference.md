@@ -286,6 +286,19 @@ skip the prompt. `aimebu prune -a` also clears all server and supervisor data.
 Both modes require the server and supervisor to be stopped, and both preserve
 `switcher/` and `usages/` under `AIMEBU_CONFIG_DIR`. See
 [pruning](prune.md) for the exact paths and retention effects. The server also cleans up after itself, safely (old attachment files after 90 days by default, orphaned uploads, a bloated database; never a message, a room or a worktree — a closed task room's merged worktree is the close sweep's, not the cleanup's) and shows disk usage in Health: see [cleanup](cleanup.md).
+The server also checks the database it depends on: `PRAGMA quick_check` on a
+read connection two minutes after start and then every
+`AIMEBU_DB_CHECK_INTERVAL` (a Go duration, default `1h`, `0` disables it). WAL
+mode keeps writers unblocked while the check runs, and one that outlives its
+ten-minute budget is a warning, not a failure. Every completed check writes
+`server/db-check.json` (`at`, `result`, `duration_ms`, mode 0600) beside the
+database, and `aimebu doctor` reads that record as its **db quick_check** row
+instead of opening the live database. A result other than `ok`, or the `PRAGMA`
+itself failing, is logged at error level, sent to Sentry as
+`db quick_check failed` with the first lines of SQLite's finding, and recorded
+as a `db_check_failed` system event in the owner's notices (once an hour for an
+unchanged finding). See [doctor](doctor.md).
+
 `aimebu prune-branches` removes the worktrees of closed rooms that have no
 uncommitted changes, and their branches (`aimebu/room_*`) when every commit is on
 master by SHA or `git patch-id` (pins are cherry-picked). It never touches a

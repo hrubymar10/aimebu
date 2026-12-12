@@ -29,6 +29,7 @@ type fileConfig struct {
 		AllowNative               *bool   `toml:"allow_native"`
 		Usages                    *bool   `toml:"usages"`
 		DebugPprof                *bool   `toml:"debug_pprof"`
+		DBCheckInterval           *string `toml:"db_check_interval"`
 	} `toml:"server"`
 	TLS struct {
 		Cert *string `toml:"cert"`

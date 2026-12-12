@@ -75,6 +75,18 @@ server) or `machine` (a supervisor host).
   512 MiB or one that takes over 10 seconds. A corrupt newest backup fails;
   leftover `.partial` files from an interrupted backup, or a backups directory
   readable by others, warn.
+- **db quick_check** — the server runs `PRAGMA quick_check` on a read
+  connection itself: two minutes after it starts, then every
+  `db_check_interval` (`AIMEBU_DB_CHECK_INTERVAL`, default `1h`, `0` turns it
+  off). Doctor reads the record it writes, `server/db-check.json` (`at`,
+  `result`, `duration_ms`, mode 0600), and never opens the live database for
+  this. No record yet is ok (the first check is two minutes away); a fresh `ok`
+  is ok; any other result fails, naming SQLite's own finding, and means the
+  database needs the newest verified backup restored; a healthy record older
+  than two hours warns "no recent check" while the server answers, because the
+  check should have run again by then. A failed check also reaches the owner:
+  an error to Sentry, an error line in the log, and a `db_check_failed` system
+  event in the notices; a check that outlives its ten-minute budget only warns.
 - **foreign keys** — `PRAGMA foreign_key_check`; fails when rows point at rows
   that no longer exist, naming the child→parent relations.
 - **seq counter** — compares `seq_counter` with the highest sequence number

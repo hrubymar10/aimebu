@@ -1027,6 +1027,9 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 		fmt.Fprintf(os.Stderr, "pool change detection: %v\n", err)
 	}
 	service.StartUpdateCheck(ctx)
+	// The database's own health: PRAGMA quick_check on a read connection, two minutes after start and then hourly. Like every other server loop
+	// it ends with ctx; a check in flight is cancelled with it.
+	service.StartDBCheck(ctx)
 	handler := service.Handler()
 	// With https configured the plain listener sends other machines to it; this machine's own clients (the local supervisor, the command
 	// line) keep using it.

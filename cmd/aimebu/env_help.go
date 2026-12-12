@@ -106,6 +106,10 @@ var environment = []envVar{
 	{[]string{"AIMEBU_STUCK_MINUTES"}, []string{"Minutes of silence (1-1440, default 10) before a running turn counts as stuck"}, "supervisor.stuck_minutes"},
 	{[]string{"AIMEBU_DEBUG"}, []string{"Set to log lookups the server could not answer (a worktree's base drift, for now)"}, "debug.log_lookups"},
 	{[]string{"AIMEBU_DEBUG_PPROF"}, []string{"Serve owner and admin profiling endpoints under /api/debug/pprof/ when set to 1"}, "server.debug_pprof"},
+	{[]string{"AIMEBU_DB_CHECK_INTERVAL"}, []string{
+		"How often the running server runs PRAGMA quick_check on its database (a Go",
+		"duration such as 30m; default 1h, 0 disables it); the first check runs two",
+		"minutes after start, and a failed one is reported to Sentry and the owner's notices"}, "server.db_check_interval"},
 	{[]string{"AIMEBU_EVAL"}, []string{
 		"Set to 1 to let `make eval` (the live answer-robustness eval) run; without it the",
 		"runner refuses, because a live run spends subscription quota. See docs/eval.md"}, ""},

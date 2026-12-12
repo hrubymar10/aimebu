@@ -122,6 +122,8 @@ var registry = []Setting{
 		Doc: "Set false to disable credential reads and provider usage requests"},
 	{Env: "AIMEBU_DEBUG_PPROF", Table: "server", Key: "debug_pprof", Kind: KindBool, Default: "false", boolRule: "eq1", Sensitive: true, Restart: true,
 		Doc: "Serve owner and admin profiling endpoints under /api/debug/pprof/ when true"},
+	{Env: "AIMEBU_DB_CHECK_INTERVAL", Table: "server", Key: "db_check_interval", Kind: KindDuration, Default: "1h", Restart: true,
+		Doc: "How often the server runs PRAGMA quick_check on its database (a Go duration such as 1h; 0 disables it)"},
 
 	{Env: "AIMEBU_TLS_CERT", Table: "tls", Key: "cert", Kind: KindString, Sensitive: true, Restart: true,
 		Doc: "TLS certificate PEM path; set with key for HTTPS"},
