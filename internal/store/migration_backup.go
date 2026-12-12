@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -13,12 +16,37 @@ import (
 	"strings"
 	"time"
 
+	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 	sqlite "modernc.org/sqlite"
 )
 
 const migrationBackupKeep = 5
+
+// verificationSuffix names the sidecar the server writes next to a backup it
+// has verified, and doctor reads to re-trust that backup without re-checking it.
+const verificationSuffix = ".verified"
+
+// MigrationVerification is the JSON record in a backup's .verified sidecar.
+// It says what the server checked and when, and pins the file's size and
+// SHA-256, so a later reader can tell whether the file is still the one the
+// verification covered.
+type MigrationVerification struct {
+	Version    int    `json:"version"`
+	File       string `json:"file"`
+	Size       int64  `json:"size"`
+	SHA256     string `json:"sha256"`
+	Check      string `json:"check"`
+	Result     string `json:"result"`
+	VerifiedAt string `json:"verified_at"`
+	SchemaFrom int    `json:"schema_from"`
+	SchemaTo   int    `json:"schema_to"`
+}
+
+// MigrationVerificationVersion is the schema version of the sidecar record;
+// a record with another version is not trusted.
+const MigrationVerificationVersion = 1
 
 var migrationBackupName = regexp.MustCompile(`^aimebu-pre-migrate-[0-9]+-to-[0-9]+-([0-9]{8}T[0-9]{6}\.[0-9]{9}Z)\.sqlite$`)
 
@@ -77,6 +105,7 @@ func backupBeforeMigration(ctx context.Context, db *sql.DB, path string, from, t
 			_ = os.Remove(partial + "-wal")
 			_ = os.Remove(partial + "-shm")
 			_ = os.Remove(dest)
+			_ = os.Remove(dest + verificationSuffix)
 			_ = os.Remove(dest + "-wal")
 			_ = os.Remove(dest + "-shm")
 		}
@@ -134,6 +163,9 @@ func backupBeforeMigration(ctx context.Context, db *sql.DB, path string, from, t
 		return err
 	}
 	if err = os.Remove(partial); err != nil {
+		return err
+	}
+	if err = writeMigrationVerification(dir, filepath.Base(dest), from, to); err != nil {
 		return err
 	}
 	if err = syncMigrationDirectory(dir); err != nil {
@@ -221,6 +253,59 @@ func syncMigrationDirectory(dir string) error {
 	return errors.Join(folder.Sync(), folder.Close())
 }
 
+// hashMigrationBackup reads the whole file once and returns its SHA-256 and
+// size. It runs on the just-written copy, so the pages are still warm in the
+// page cache and the pass costs little beyond the verification itself.
+func hashMigrationBackup(path string) (string, int64, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	hash := sha256.New()
+	size, err := io.Copy(hash, file)
+	err = errors.Join(err, file.Close())
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), size, nil
+}
+
+// writeMigrationVerification records, next to a published backup, that the
+// server verified it: file name, size, SHA-256, check and result, verification
+// time and the schema range the backup was taken across. The record is fsync'd
+// before the caller fsyncs the directory, so it never advertises a backup that
+// lost its verification.
+func writeMigrationVerification(dir, name string, from, to int) error {
+	path := filepath.Join(dir, name)
+	sum, size, err := hashMigrationBackup(path)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(MigrationVerification{
+		Version:    MigrationVerificationVersion,
+		File:       name,
+		Size:       size,
+		SHA256:     sum,
+		Check:      "integrity_check",
+		Result:     "ok",
+		VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		SchemaFrom: from,
+		SchemaTo:   to,
+	})
+	if err != nil {
+		return err
+	}
+	sidecar := path + verificationSuffix
+	if err = os.WriteFile(sidecar, append(raw, '\n'), 0600); err != nil {
+		return err
+	}
+	file, err := os.Open(sidecar)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close())
+}
+
 func rotateMigrationBackups(dir, fresh string) error {
 	return rotateMigrationBackupsWithRemove(dir, fresh, os.Remove)
 }
@@ -244,7 +329,7 @@ func rotateMigrationBackupsWithRemove(dir, fresh string, remove func(string) err
 	type backupFile struct{ name, stamp string }
 	var files []backupFile
 	for _, entry := range entries {
-		for _, suffix := range []string{"-wal", "-shm"} {
+		for _, suffix := range []string{"-wal", "-shm", verificationSuffix} {
 			if !strings.HasSuffix(entry.Name(), suffix) {
 				continue
 			}
@@ -302,7 +387,7 @@ func rotateMigrationBackupsWithRemove(dir, fresh string, remove func(string) err
 		if !removeFile(filepath.Join(dir, file.name), false) {
 			continue
 		}
-		for _, suffix := range []string{"-wal", "-shm"} {
+		for _, suffix := range []string{"-wal", "-shm", verificationSuffix} {
 			removeFile(filepath.Join(dir, file.name+suffix), true)
 		}
 	}

@@ -2,13 +2,18 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/goccy/go-json"
 )
 
 func databaseBeforeLatestMigration(t *testing.T, path string) *sql.DB {
@@ -36,6 +41,47 @@ func migrationBackupFiles(t *testing.T, dir string) []string {
 	return names
 }
 
+// checkBackupVerification parses the .verified sidecar next to a backup and
+// checks it against the file: version, file name, size, SHA-256, check and
+// result, verification time and the schema range.
+func checkBackupVerification(t *testing.T, backupPath string, from, to int) {
+	t.Helper()
+	raw, err := os.ReadFile(backupPath + verificationSuffix)
+	if err != nil {
+		t.Fatalf("verification sidecar: %v", err)
+	}
+	if info, err := os.Stat(backupPath + verificationSuffix); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("verification sidecar mode = %v, %v", info, err)
+	}
+	var record MigrationVerification
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatalf("verification sidecar is not JSON: %v", err)
+	}
+	data, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	want := MigrationVerification{
+		Version:    MigrationVerificationVersion,
+		File:       filepath.Base(backupPath),
+		Size:       int64(len(data)),
+		SHA256:     hex.EncodeToString(sum[:]),
+		Check:      "integrity_check",
+		Result:     "ok",
+		SchemaFrom: from,
+		SchemaTo:   to,
+	}
+	if record.Version != want.Version || record.File != want.File || record.Size != want.Size ||
+		record.SHA256 != want.SHA256 || record.Check != want.Check || record.Result != want.Result ||
+		record.SchemaFrom != want.SchemaFrom || record.SchemaTo != want.SchemaTo {
+		t.Fatalf("verification record = %+v, want %+v", record, want)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, record.VerifiedAt); err != nil {
+		t.Fatalf("verification time %q: %v", record.VerifiedAt, err)
+	}
+}
+
 func TestOpenBacksUpPendingMigrationAndIncludesWAL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server", "aimebu.sqlite")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -54,8 +100,16 @@ func TestOpenBacksUpPendingMigrationAndIncludesWAL(t *testing.T) {
 		t.Fatalf("backups = %v", names)
 	}
 	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 1 || entries[0].Name() != names[0] {
-		t.Fatalf("backup folder contains sidecars or incomplete files: %v, %v", entries, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("backup folder should hold the backup and its .verified sidecar: %v", entries)
+	}
+	for _, entry := range entries {
+		if entry.Name() != names[0] && entry.Name() != names[0]+verificationSuffix {
+			t.Fatalf("unexpected backup folder entry: %v", entry.Name())
+		}
 	}
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0700 {
 		t.Fatalf("backup directory mode = %v, %v", info, err)
@@ -67,6 +121,7 @@ func TestOpenBacksUpPendingMigrationAndIncludesWAL(t *testing.T) {
 	if err := verifyMigrationBackup(context.Background(), backupPath); err != nil {
 		t.Fatal(err)
 	}
+	checkBackupVerification(t, backupPath, migrations[len(migrations)-2].version, LatestSchemaVersion())
 	copy, err := sql.Open("sqlite", backupPath)
 	if err != nil {
 		t.Fatal(err)
@@ -194,6 +249,52 @@ func TestOpenKeepsFreshBackupWhenOlderNamesHaveFutureTimestamps(t *testing.T) {
 	}
 	if err := verifyMigrationBackup(context.Background(), filepath.Join(dir, fresh)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMigrationBackupRotationRemovesSidecarWithBackup(t *testing.T) {
+	dir := t.TempDir()
+	fresh := "aimebu-pre-migrate-1-to-2-20261020T000000.000000000Z.sqlite"
+	var keptSidecars []string
+	write := func(name string) {
+		t.Helper()
+		for _, path := range []string{filepath.Join(dir, name), filepath.Join(dir, name+verificationSuffix)} {
+			if err := os.WriteFile(path, []byte("backup"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for day := 1; day <= 6; day++ {
+		name := fmt.Sprintf("aimebu-pre-migrate-1-to-2-202610%02dT000000.000000000Z.sqlite", day)
+		write(name)
+		if day >= 3 {
+			keptSidecars = append(keptSidecars, name+verificationSuffix)
+		}
+	}
+	write(fresh)
+	// A sidecar whose backup is already gone is an orphan and is cleaned too.
+	orphan := "aimebu-pre-migrate-1-to-2-20260901T000000.000000000Z.sqlite.verified"
+	if err := os.WriteFile(filepath.Join(dir, orphan), []byte("orphan"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotateMigrationBackups(dir, fresh); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"aimebu-pre-migrate-1-to-2-20261001T000000.000000000Z.sqlite",
+		"aimebu-pre-migrate-1-to-2-20261002T000000.000000000Z.sqlite",
+		"aimebu-pre-migrate-1-to-2-20261001T000000.000000000Z.sqlite.verified",
+		"aimebu-pre-migrate-1-to-2-20261002T000000.000000000Z.sqlite.verified",
+		orphan,
+	} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s retained with its backup removed: %v", name, err)
+		}
+	}
+	for _, name := range append([]string{fresh, fresh + verificationSuffix}, keptSidecars...) {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("kept file missing: %s: %v", name, err)
+		}
 	}
 }
 

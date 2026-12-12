@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -180,6 +181,40 @@ func writeBackup(t *testing.T, dir string, at time.Time, from, to int) string {
 	return path
 }
 
+// writeVerification writes the sidecar the server leaves next to a backup it
+// has verified, with the real size and SHA-256 of the backup file.
+func writeVerification(t *testing.T, path string, from, to int) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	type verificationRecord struct {
+		Version    int    `json:"version"`
+		File       string `json:"file"`
+		Size       int64  `json:"size"`
+		SHA256     string `json:"sha256"`
+		Check      string `json:"check"`
+		Result     string `json:"result"`
+		VerifiedAt string `json:"verified_at"`
+		SchemaFrom int    `json:"schema_from"`
+		SchemaTo   int    `json:"schema_to"`
+	}
+	raw, err := json.Marshal(verificationRecord{
+		Version: 1, File: filepath.Base(path), Size: int64(len(data)),
+		SHA256: hex.EncodeToString(sum[:]), Check: "integrity_check", Result: "ok",
+		VerifiedAt: doctorNow.Add(-time.Minute).UTC().Format(time.RFC3339Nano),
+		SchemaFrom: from, SchemaTo: to,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".verified", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCheckBackups(t *testing.T) {
 	t.Run("no directory is ok", func(t *testing.T) {
 		check := checkBackups(filepath.Join(t.TempDir(), "backups"), doctorNow)
@@ -210,6 +245,65 @@ func TestCheckBackups(t *testing.T) {
 	t.Run("oversized backup is not verified", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "backups")
 		writeBackup(t, dir, doctorNow.Add(-time.Hour), 1, 2)
+		original := backupQuickCheckMaxBytes
+		backupQuickCheckMaxBytes = 1
+		t.Cleanup(func() { backupQuickCheckMaxBytes = original })
+		check := checkBackups(dir, doctorNow)
+		if check.Status != statusWarn || !strings.Contains(check.Description, "not verified") {
+			t.Fatalf("%+v", check)
+		}
+	})
+	t.Run("matching sidecar passes over the size cap", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "backups")
+		path := writeBackup(t, dir, doctorNow.Add(-time.Hour), 1, 2)
+		writeVerification(t, path, 1, 2)
+		original := backupQuickCheckMaxBytes
+		backupQuickCheckMaxBytes = 1
+		t.Cleanup(func() { backupQuickCheckMaxBytes = original })
+		check := checkBackups(dir, doctorNow)
+		if check.Status != statusOK || !strings.Contains(check.Description, "verified by the server at") || strings.Contains(check.Description, "quick_check") {
+			t.Fatalf("%+v", check)
+		}
+	})
+	t.Run("changed backup fails against its sidecar", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "backups")
+		path := writeBackup(t, dir, doctorNow.Add(-time.Hour), 1, 2)
+		writeVerification(t, path, 1, 2)
+		if err := os.WriteFile(path, []byte(strings.Repeat("tampered ", 100)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		check := checkBackups(dir, doctorNow)
+		if check.Status != statusFail || !strings.Contains(check.Description, "changed after the server verified it") || check.Hint == "" {
+			t.Fatalf("%+v", check)
+		}
+	})
+	t.Run("unreadable sidecar fails", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "backups")
+		path := writeBackup(t, dir, doctorNow.Add(-time.Hour), 1, 2)
+		if err := os.WriteFile(path+".verified", []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		check := checkBackups(dir, doctorNow)
+		if check.Status != statusFail || !strings.Contains(check.Description, "verification record") {
+			t.Fatalf("%+v", check)
+		}
+	})
+	t.Run("orphan sidecar is ignored", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "backups")
+		writeBackup(t, dir, doctorNow.Add(-time.Hour), 1, 2)
+		orphan := filepath.Join(dir, "aimebu-pre-migrate-1-to-2-20260101T000000.000000000Z.sqlite.verified")
+		if err := os.WriteFile(orphan, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		check := checkBackups(dir, doctorNow)
+		if check.Status != statusOK || !strings.Contains(check.Description, "quick_check ok") {
+			t.Fatalf("%+v", check)
+		}
+	})
+	t.Run("pre-sidecar backups keep the quick_check path", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "backups")
+		writeBackup(t, dir, doctorNow.Add(-72*time.Hour), 1, 2)
+		writeBackup(t, dir, doctorNow.Add(-time.Hour), 2, 3)
 		original := backupQuickCheckMaxBytes
 		backupQuickCheckMaxBytes = 1
 		t.Cleanup(func() { backupQuickCheckMaxBytes = original })

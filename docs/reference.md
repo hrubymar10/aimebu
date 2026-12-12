@@ -59,7 +59,10 @@ Auto-detect found. Spawn and switch use the selected harness's stable ID. Upgrad
 seeded ones and logs what it removed and moved.
 When an existing v2 database has pending migrations, startup saves and verifies an
 online SQLite snapshot in `server/backups/` before changing it. Each snapshot
-is one standalone `.sqlite` file. Startup keeps the new copy and the four
+is one standalone `.sqlite` file, and once its `integrity_check` has passed
+the server writes a matching `.verified` record next to it (size, SHA-256,
+check result, verification time), so doctor can trust a snapshot whose record
+still matches without checking it again. Startup keeps the new copy and the four
 newest older copies; if removal of an older copy fails, it logs a warning and
 continues with the verified new copy. An agent's model that the old list lacked
 is added to its harness

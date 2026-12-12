@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,8 +16,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/doctorcheck"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
+	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
 // The offline server checks read the config root and the server database
@@ -188,7 +193,7 @@ func checkBackups(dir string, now time.Time) doctorCheck {
 	sort.Slice(backups, func(i, j int) bool { return backups[i].stamp.After(backups[j].stamp) })
 	newest := backups[0]
 	desc := fmt.Sprintf("%d backup(s); newest %s (%s ago)", len(backups), newest.name, now.Sub(newest.stamp).Round(time.Minute))
-	quick, quickStatus := quickCheckBackup(filepath.Join(dir, newest.name))
+	quick, quickStatus := checkNewestBackup(filepath.Join(dir, newest.name))
 	if quickStatus != statusOK {
 		status = quickStatus
 		if hint == "" {
@@ -197,6 +202,64 @@ func checkBackups(dir string, now time.Time) doctorCheck {
 	}
 	notes = append([]string{quick}, notes...)
 	return doctorCheck{Name: name, Status: status, Description: desc + "; " + strings.Join(notes, "; "), Hint: hint}
+}
+
+// checkNewestBackup decides how to report the newest backup. When the server
+// left a .verified sidecar next to it, the record's size and SHA-256 are
+// checked against the file: a match re-trusts the server's own full
+// integrity_check at any size, without a second check; a mismatch means the
+// file changed after the verification and fails. Without a sidecar — backups
+// written by older builds — the backup gets today's read-only quick_check.
+func checkNewestBackup(path string) (string, string) {
+	if _, err := os.Lstat(path + ".verified"); err != nil {
+		if !os.IsNotExist(err) {
+			return fmt.Sprintf("verification record unreadable: %v", err), statusFail
+		}
+		return quickCheckBackup(path)
+	}
+	return verifiedBackupCheck(path)
+}
+
+// verifiedBackupCheck compares a backup with its .verified sidecar. The file
+// is hashed in one streaming pass so the check is read-only and bounded only
+// by the read itself.
+func verifiedBackupCheck(path string) (string, string) {
+	raw, err := os.ReadFile(path + ".verified")
+	if err != nil {
+		return fmt.Sprintf("verification record unreadable: %v", err), statusFail
+	}
+	var record store.MigrationVerification
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return fmt.Sprintf("verification record unreadable: %v", err), statusFail
+	}
+	if record.Version != store.MigrationVerificationVersion {
+		return fmt.Sprintf("verification record has unknown version %d", record.Version), statusFail
+	}
+	at, err := time.Parse(time.RFC3339Nano, record.VerifiedAt)
+	if err != nil {
+		return fmt.Sprintf("verification record unreadable: %v", err), statusFail
+	}
+	if record.Check != "integrity_check" || record.Result != "ok" {
+		return fmt.Sprintf("the server recorded %s %s, not an ok integrity_check", record.Check, record.Result), statusFail
+	}
+	size := fileSize(path)
+	if record.Size != int64(size) {
+		return "the backup changed after the server verified it", statusFail
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Sprintf("verification record unreadable: %v", err), statusFail
+	}
+	hash := sha256.New()
+	_, err = io.Copy(hash, file)
+	err = errors.Join(err, file.Close())
+	if err != nil {
+		return fmt.Sprintf("could not hash the backup: %v", err), statusFail
+	}
+	if record.SHA256 != hex.EncodeToString(hash.Sum(nil)) {
+		return "the backup changed after the server verified it", statusFail
+	}
+	return fmt.Sprintf("verified by the server at %s (integrity_check ok)", at.UTC().Format(time.RFC3339)), statusOK
 }
 
 // quickCheckBackup opens one backup read-only and runs PRAGMA quick_check. A

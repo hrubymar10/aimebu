@@ -60,12 +60,21 @@ server) or `machine` (a supervisor host).
   the database and WAL sizes. Warns under 2 GiB, fails under 200 MiB: SQLite
   writes start failing on a full disk.
 - **backups** — the server writes a verified copy to `server/backups/` before
-  every schema migration. No backups yet is ok (nothing has migrated). Doctor
-  counts them, shows the age of the newest, and runs `PRAGMA quick_check` on it
-  through a read-only open; the check is skipped (warn, "not verified") for a
-  file over 512 MiB or one that takes over 10 seconds. A corrupt newest backup
-  fails; leftover `.partial` files from an interrupted backup, or a backups
-  directory readable by others, warn.
+  every schema migration and, once its own `PRAGMA integrity_check` has
+  passed, records that verification in a `<backup>.verified` sidecar (file
+  name, size, SHA-256, check and result, verification time, schema range). No
+  backups yet is ok (nothing has migrated). Doctor counts them, shows the age
+  of the newest, and accepts the newest one without a re-check, at any size,
+  when its sidecar exists and still matches the file: it then reports
+  "verified by the server at <time> (integrity_check ok)". A sidecar whose
+  size or SHA-256 no longer matches fails ("the backup changed after the
+  server verified it"), as does an unreadable record; an orphan sidecar whose
+  backup is gone is ignored. Without a sidecar — backups written by older
+  builds — doctor runs `PRAGMA quick_check` on the newest backup through a
+  read-only open; the check is skipped (warn, "not verified") for a file over
+  512 MiB or one that takes over 10 seconds. A corrupt newest backup fails;
+  leftover `.partial` files from an interrupted backup, or a backups directory
+  readable by others, warn.
 - **foreign keys** — `PRAGMA foreign_key_check`; fails when rows point at rows
   that no longer exist, naming the child→parent relations.
 - **seq counter** — compares `seq_counter` with the highest sequence number
