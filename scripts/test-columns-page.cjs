@@ -1,5 +1,6 @@
 // The drag handles of the two side columns (web/js/column-resize.js) in Chromium against the real markup and styles of web/ (no app.js, no Go server):
-// dragging, the clamps (each column's range and the room the chat keeps), the keyboard, persistence across a reload, a double click that resets, the
+// dragging, the clamps (each column's range and the room the chat keeps), the keyboard, persistence across a reload, a double click that resets, a
+// touch double tap that resets the same way (a single tap, two taps too far apart, and a tap followed by a drag do not), the
 // handles' absence on a phone and beside a collapsed column, and a window that shrinks under a wide column. Part of `make test-ui`.
 'use strict';
 const { gotoPage } = require('./page-goto.cjs');
@@ -134,12 +135,73 @@ async function main() {
     await page.close();
     const again = await mount({ fresh: false });
     assert.deepEqual([(await widths(again)).rooms, (await widths(again)).agents], [280, 290], 'the widths survive a reload');
+    await again.evaluate(() => { const owner = window.__columns, reset = owner.resetWidth.bind(owner); owner.__resets = 0; owner.resetWidth = name => { owner.__resets += 1; reset(name); }; });
     await doubleClick(again, 'rooms');
     assert.deepEqual([(await widths(again)).rooms, (await widths(again)).agents], [240, 290], 'a double click puts one column back to its default');
+    assert.equal(await again.evaluate(() => window.__columns.__resets), 1, 'a mouse double click resets once, never twice');
     assert.equal(await stored(again), JSON.stringify({ agents: 290 }), 'and forgets only that column');
     await doubleClick(again, 'agents');
     assert.deepEqual([(await widths(again)).rooms, (await widths(again)).agents, await stored(again)], [240, 260, null], 'both defaults leave nothing stored');
     await again.close();
+  }
+
+  // A touch double tap resets like a double click; a single tap, two taps further apart than the double tap window, and a tap followed by a drag do not.
+  // On a touch display the browser delivers no dblclick for a double tap (the double-tap gesture is consumed, so the compatibility mouse events
+  // never arrive), so none is let through here either: the reset has to come from the pointer path, as it does there.
+  {
+    const wait = (page, ms) => page.evaluate(ms => new Promise(resolve => setTimeout(resolve, ms)), ms);
+    const noDoubleTapClick = page => page.evaluate(() => window.addEventListener('dblclick', event => { if (event.target.closest?.('.col-resizer')) event.stopPropagation(); }, true));
+    const countResets = page => page.evaluate(() => { const owner = window.__columns, reset = owner.resetWidth.bind(owner); owner.__resets = 0; owner.resetWidth = name => { owner.__resets += 1; reset(name); }; });
+    const tap = async (page, name) => {
+      const from = await centre(await handle(page, name));
+      const touch = await page.touchscreen.touchStart(from.x, from.y);
+      await touch.end();
+      await wait(page, 80);
+    };
+    const tapAndDrag = async (page, name, dx) => {
+      const from = await centre(await handle(page, name));
+      const touch = await page.touchscreen.touchStart(from.x, from.y);
+      await touch.move(from.x + dx / 2, from.y); await touch.move(from.x + dx, from.y); await touch.end();
+      await wait(page, 80);
+    };
+    const page = await mount();
+    await noDoubleTapClick(page);
+    await countResets(page);
+    await drag(page, 'rooms', 40); // 280
+    await tap(page, 'rooms');
+    assert.equal((await widths(page)).rooms, 280, 'a single tap does not reset');
+    await wait(page, 400); await tap(page, 'rooms');
+    assert.equal((await widths(page)).rooms, 280, 'two taps further apart than the double tap window do not reset');
+    await tap(page, 'rooms');
+    assert.deepEqual([(await widths(page)).rooms, await stored(page), await page.evaluate(() => window.__columns.__resets)], [240, null, 1], 'a double tap resets the column once and forgets it');
+    await page.close();
+  }
+  {
+    const wait = (page, ms) => page.evaluate(ms => new Promise(resolve => setTimeout(resolve, ms)), ms);
+    const noDoubleTapClick = page => page.evaluate(() => window.addEventListener('dblclick', event => { if (event.target.closest?.('.col-resizer')) event.stopPropagation(); }, true));
+    const tap = async (page, name) => {
+      const from = await centre(await handle(page, name));
+      const touch = await page.touchscreen.touchStart(from.x, from.y);
+      await touch.end();
+      await wait(page, 80);
+    };
+    const tapAndDrag = async (page, name, dx) => {
+      const from = await centre(await handle(page, name));
+      const touch = await page.touchscreen.touchStart(from.x, from.y);
+      await touch.move(from.x + dx / 2, from.y); await touch.move(from.x + dx, from.y); await touch.end();
+      await wait(page, 80);
+    };
+    const page = await mount();
+    await noDoubleTapClick(page);
+    await drag(page, 'agents', -30); // 290
+    await tap(page, 'agents');
+    await tapAndDrag(page, 'agents', -40); // 330
+    assert.equal((await widths(page)).agents, 330, 'a tap followed by a drag does not reset');
+    await tap(page, 'agents');
+    assert.equal((await widths(page)).agents, 330, 'and the drag cleared the tap memory: one tap after it does not reset');
+    await tap(page, 'agents'); await tap(page, 'agents');
+    assert.deepEqual([(await widths(page)).agents, await stored(page)], [260, null], 'a double tap after a drag still resets');
+    await page.close();
   }
 
   // An open thread: at 1280px and wider it sits beside the members column, and the chat keeps its minimum beside both; narrower it takes the members

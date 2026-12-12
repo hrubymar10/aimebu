@@ -3,7 +3,7 @@ import { html, render } from './ui.js';
 // Drag handles in the gaps between the panels: on the inner edge of the rooms column (left) and the members column (right). The widths are CSS variables on the app element
 // (--rooms-w, --agents-w), so neither a drag nor a window resize redraws anything: the browser only lays the page out again. They are kept per
 // browser in localStorage (screen sizes differ, so they are not an account preference), clamped to a range and so that the chat keeps a minimum
-// width, and reset by a double click. A handle is a keyboard control too: a focusable vertical separator with arrow, Home and End keys.
+// width, and reset by a double click or a double tap. A handle is a keyboard control too: a focusable vertical separator with arrow, Home and End keys.
 const STORAGE_KEY = 'aimebu2.ui.column-widths';
 export const COLUMNS = {
   rooms: { variable: '--rooms-w', label: 'Resize the rooms column', min: 180, max: 480, fallback: 240, side: 'left' },
@@ -14,6 +14,12 @@ export const THREAD = { variable: '--thread-w', label: 'Resize the thread column
 const SPECS = { ...COLUMNS, thread: THREAD };
 export const CHAT_MIN = 360;
 const STEP = 16;
+// A double tap resets like a double click. A touch pointer never gets a dblclick from two taps (the double-tap gesture is consumed, so the
+// compatibility mouse events never arrive), so the pointer path matches the taps itself: two touches of a touch or pen pointer, at most the one
+// slop apart, at most TAP_MS apart, and neither of them a drag (a press that moved further than the slop is a drag: it neither ends a tap nor
+// starts one). A mouse pointer is left to its own dblclick, and never records a tap, so it resets once.
+const TAP_MS = 300;
+const TAP_SLOP = 10;
 // How long the grips stay after the pointer stops moving over the window (the CSS fades them out over a quarter of a second).
 export const GRIP_HOLD_MS = 3000;
 // The window width from which the thread panel sits beside the members column (below that it takes the column's place).
@@ -26,7 +32,7 @@ export class ColumnResize {
   constructor({ app = document.querySelector('#app-view'), chat = document.querySelector('.chat'), thread = document.querySelector('#thread-panel'), storage = localStorage, gripHold = GRIP_HOLD_MS } = {}) {
     this.app = app; this.chat = chat; this.thread = thread; this.storage = storage;
     this.wanted = this.read();
-    this.handles = {}; this.hosts = {}; this.ends = []; this.starts = {}; this.dragging = {}; this.handleState = {}; this.popoverWatched = false;
+    this.handles = {}; this.hosts = {}; this.ends = []; this.starts = {}; this.dragging = {}; this.taps = {}; this.handleState = {}; this.popoverWatched = false;
     for (const name of Object.keys(SPECS)) this.build(name);
     window.addEventListener('resize', () => this.apply());
     // The grips show while the pointer moves over the window and for `gripHold` ms after it stops (html.col-grips; the CSS fades them).
@@ -124,12 +130,19 @@ export class ColumnResize {
   }
   end(name, event) {
     if (!this.starts[name]) return;
+    const start = this.starts[name], moved = event ? Math.abs(event.clientX - start.x) : 0, drag = !!event && moved > TAP_SLOP;
     delete this.starts[name]; this.dragging[name] = false;
     this.renderHandle(name);
     document.documentElement.classList.remove('col-resizing');
     const handle = this.handles[name];
     if (event?.pointerId !== undefined) { try { handle.releasePointerCapture(event.pointerId); } catch { /* already released */ } }
     this.write();
+    // Only a pointerup of a touch or pen pointer that did not drag is a tap; anything else (a cancel, a lost pointer, the window blurring) is not,
+    // and clears the memory of the previous tap so that an interrupted or dragged gesture cannot complete a double tap.
+    if (!event || event.type !== 'pointerup' || drag || (event.pointerType !== 'touch' && event.pointerType !== 'pen')) { this.taps[name] = null; return; }
+    const last = this.taps[name];
+    if (last && event.timeStamp - last.time <= TAP_MS && Math.abs(event.clientX - last.x) <= TAP_SLOP) { this.taps[name] = null; this.resetWidth(name); }
+    else this.taps[name] = { time: event.timeStamp, x: event.clientX };
   }
   resetWidth(name) { delete this.wanted[name]; this.write(); this.apply(); }
   key(name, event) {
