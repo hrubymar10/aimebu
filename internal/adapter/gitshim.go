@@ -33,6 +33,7 @@ if [ -z "$AIMEBU_GUARD_CHECKOUT" ]; then
   echo "aimebu: refused: AIMEBU_GUARD_CHECKOUT is not set, so this environment's git guard was stripped (the test helper internal/testenv removes the guard variables and the shim from PATH for tests); the shim never runs git unguarded." >&2
   exit 128
 fi
+AIMEBU_GUARD_CHECKOUT=@CHECKOUT@
 sq() { sqv=$(printf '%s' "$1" | sed -e "s/'/'\\\\''/g"); printf "'%s'" "$sqv"; }
 self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || self_dir=
 real=
@@ -128,6 +129,18 @@ const (
 	DockerPathPrependEnv = "HARNESS_DOCKER_PATH_PREPEND"
 )
 
+// gitShimScriptFor is the shim written for one agent's checkout: checkout, the path the agent's process sees, is baked into the script in
+// place of the @CHECKOUT@ placeholder (gitShimScript). The shim reads that copy and not AIMEBU_GUARD_CHECKOUT from the environment, because
+// the agent controls its environment: a variable set to the main checkout would otherwise make the main checkout look like the agent's own.
+func gitShimScriptFor(checkout string) string {
+	return strings.Replace(gitShimScript, "@CHECKOUT@", shellQuote(checkout), 1)
+}
+
+// shellQuote makes one word of a value for sh: single quotes, each quote inside it closed, escaped and reopened.
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
 func gitShimPath(checkout string) string {
 	return filepath.Join(checkout, filepath.FromSlash(gitShimRelDir), "git")
 }
@@ -135,19 +148,19 @@ func gitShimPath(checkout string) string {
 // writeGitShim writes the shim into the checkout and says whether it is there. A checkout that exists but cannot take the file logs why and
 // goes without it (the reference-transaction hook still guards); a checkout that does not exist (a spec built for a probe) is skipped
 // silently.
-func writeGitShim(checkout string) bool {
-	if checkout == "" {
+func writeGitShim(dir, checkout string) bool {
+	if dir == "" {
 		return false
 	}
-	if _, err := os.Stat(checkout); err != nil {
+	if _, err := os.Stat(dir); err != nil {
 		return false
 	}
-	path := gitShimPath(checkout)
+	path := gitShimPath(dir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		log.Printf("adapter: the git shim could not be written (%s): %s; going without it", path, err)
 		return false
 	}
-	if err := os.WriteFile(path, []byte(gitShimScript), 0o755); err != nil {
+	if err := os.WriteFile(path, []byte(gitShimScriptFor(checkout)), 0o755); err != nil {
 		log.Printf("adapter: the git shim could not be written (%s): %s; going without it", path, err)
 		return false
 	}

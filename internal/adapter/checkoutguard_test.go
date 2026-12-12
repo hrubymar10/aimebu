@@ -423,3 +423,23 @@ func TestCheckoutGuardFollowsTheDeliverysReviewerFlag(t *testing.T) {
 		t.Errorf("an unflagged custom key keeps the ordinary hook: %s", out)
 	}
 }
+
+// The hook takes the agent's own checkout from the copy CheckoutGuardEnv wrote into it, never from AIMEBU_GUARD_CHECKOUT in the process
+// environment, which the agent controls: an agent that sets the variable to the main checkout itself (the way a worker re-ran the leader's
+// gate script after a refusal) gets refused in the main checkout all the same, and its own worktree still takes its commits.
+func TestCheckoutGuardIgnoresTheCheckoutVariableAnAgentSets(t *testing.T) {
+	main, worktree := guardFixture(t)
+	env := append(CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, ""), checkoutGuardEnvName+"="+main)
+	for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", "forced"}, {"checkout", "-q", "--detach"}, {"branch", "stray"}} {
+		out, ok := gitIn(t, main, env, args...)
+		if ok || !strings.Contains(out, "Work in your task worktree: "+worktree) {
+			t.Errorf("git %v in main with the variable set to main: ok=%t out=%q", args, ok, out)
+		}
+	}
+	if out, _ := gitIn(t, main, nil, "rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(out) != "master" {
+		t.Fatalf("main moved: %q", out)
+	}
+	if out, ok := gitIn(t, worktree, env, "commit", "-q", "--allow-empty", "-m", "own worktree"); !ok {
+		t.Fatalf("the agent's own worktree refused a commit with the variable set to main: %s", out)
+	}
+}

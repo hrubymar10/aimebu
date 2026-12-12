@@ -81,6 +81,13 @@ const checkoutGuardHook = checkoutGuardHead + checkoutGuardOwnExit + checkoutGua
 // reviewerGuardTail in place of checkoutGuardOwnExit and checkoutGuardTail.
 const reviewerGuardHook = checkoutGuardHead + reviewerGuardOwnCheck + reviewerGuardTail
 
+// guardHookFor puts the agent's own checkout in front of a hook command as an assignment to the variable the hook reads. The assignment
+// overrides any AIMEBU_GUARD_CHECKOUT the agent's environment carries, so the hook compares against the checkout CheckoutGuardEnv chose
+// for this agent, never against a value the agent set (the hook text itself still arrives through GIT_CONFIG_VALUE_n, a slip guard).
+func guardHookFor(hook, checkout string) string {
+	return checkoutGuardEnvName + "=" + shellQuote(checkout) + "; " + hook
+}
+
 // checkoutGuardTail ends the hook of every agent but a reviewer: only a main working tree (its git directory is the common one) is refused;
 // a linked worktree is the agent's to add to and use.
 const checkoutGuardTail = `[ "$gd" -ef "$cd" ] || return 0; [ -n "$moves" ] || return 0; ` +
@@ -224,9 +231,9 @@ func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) 
 			checkout = spec.VisibleCheckoutPath
 		}
 		reviewer := spec.AgentIsReviewer || IsReviewerRole(RoleOf(spec))
-		hook := checkoutGuardHook
+		hook := guardHookFor(checkoutGuardHook, checkout)
 		if reviewer {
-			hook = reviewerGuardHook
+			hook = guardHookFor(reviewerGuardHook, checkout)
 		}
 		settings = append(settings, [2]string{"hook.aimebu-guard.event", "reference-transaction"}, [2]string{"hook.aimebu-guard.command", hook})
 		vars = append(vars, checkoutGuardEnvName+"="+checkout)
@@ -237,7 +244,7 @@ func CheckoutGuardEnv(spec TurnSpec, env []string, docker bool, command string) 
 		// reference-transaction hook above can only veto the ref move after git has already rewritten the files. A native process gets it
 		// first on PATH; a Docker job's command line gets the shim directory exported by the supervisor (exportForwardedEnv), because a
 		// launcher's session refuses to forward PATH (the gap that leaves a Docker turn's harness git unguarded by the shim).
-		if writeGitShim(spec.CheckoutPath) {
+		if writeGitShim(spec.CheckoutPath, checkout) {
 			shimDir := filepath.Join(checkout, filepath.FromSlash(gitShimRelDir))
 			if docker {
 				vars = append(vars, ShimDirEnvName+"="+shimDir)

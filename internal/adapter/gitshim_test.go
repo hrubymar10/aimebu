@@ -465,3 +465,18 @@ func TestGitShimRunsDirectlyAndKeepsGlobalOptions(t *testing.T) {
 		t.Fatalf("a chain of -C through the shim: %v: %q (want %s)", err, out, worktree)
 	}
 }
+
+// The shim takes the agent's own checkout from the copy written into it, not from AIMEBU_GUARD_CHECKOUT in the environment: an agent that
+// sets the variable to the main checkout gets its checkout refused before git runs, and the main checkout stays exactly what it was.
+func TestGitShimIgnoresTheCheckoutVariableAnAgentSets(t *testing.T) {
+	main, worktree := filesFixture(t)
+	env := append(shimmedEnv(t, worktree, "worker"), checkoutGuardEnvName+"="+main)
+	before := checkoutState(t, main)
+	out, ok := shGit(t, main, env, "git checkout -q HEAD~1")
+	if ok || !strings.Contains(out, "main checkout that is not yours") {
+		t.Fatalf("git checkout in main with the variable set to main: ok=%t out=%q", ok, out)
+	}
+	if after := checkoutState(t, main); after != before {
+		t.Fatalf("the main checkout changed through a shim the agent re-pointed:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}

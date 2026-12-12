@@ -1388,8 +1388,10 @@ checkout is the owner's, and a Docker launcher mounts folders at their host path
 main checkout is writable from a container; a native agent has no sandbox. Every adapter (claude, codex, pi,
 opencode, vibe; native, Docker, warm) therefore adds a guard to the agent's process environment
 (`adapter.CheckoutGuardEnv`, internal/adapter/checkoutguard.go): `GIT_CONFIG_COUNT/KEY/VALUE` define a config-based
-`reference-transaction` hook (`hook.aimebu-guard.*`, git 2.54+) and `AIMEBU_GUARD_CHECKOUT` holds the agent's checkout as its
-process sees it. In the `prepared` phase the hook refuses a transaction that moves `HEAD` or a `refs/heads/*` branch when the working tree git runs in is the main working
+`reference-transaction` hook (`hook.aimebu-guard.*`, git 2.54+) and `AIMEBU_GUARD_CHECKOUT` is set to the agent's checkout as its
+process sees it. The hook does not read that variable from the environment: `CheckoutGuardEnv` puts the checkout in front of the hook
+command (`guardHookFor`, internal/adapter/checkoutguard.go), so an `AIMEBU_GUARD_CHECKOUT` the agent sets itself (to the main checkout, say) changes nothing the hook
+guards. In the `prepared` phase the hook refuses a transaction that moves `HEAD` or a `refs/heads/*` branch when the working tree git runs in is the main working
 tree (its git directory is the common one) of the repository the agent's own checkout belongs to, and not the agent's own checkout; the hook compares
 directories by file identity (`test -ef`: same device and inode), never by path string, so one checkout reached through two paths (a firmlink, a bind mount, a symlinked
 parent) is one checkout:
@@ -1422,12 +1424,15 @@ stay exactly what they were. It resolves the subcommand through its aliases (com
 index named through `GIT_INDEX_FILE` is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot
 write the main checkout's index through the variable. The shim finds the real git by searching `PATH` with its own directory removed (never
 a baked-in host path: a Docker container has no `/opt/homebrew`) and fails closed with a clear message when it finds none. It fails closed
-too when `AIMEBU_GUARD_CHECKOUT` is unset or empty: the shim's classification is built on that variable (the checkout it must protect), and
+too when `AIMEBU_GUARD_CHECKOUT` is unset or empty: the shim's classification is built on the checkout it must protect, and
 `CheckoutGuardEnv` always sets it in the same environment that puts the shim on `PATH` (native `gitShimEnv`; a Docker job gets it in
 `HARNESS_DOCKER_FORWARD_ENV`, exported on the command line by `exportForwardedEnv`), so a missing value means the environment was stripped —
 the shim then refuses up front, naming the variable, instead of resolving the agent's checkout to the caller's own tree and running git
 unguarded (the test helper `internal/testenv` strips the guard variables and the shim's directory from `PATH` for tests; a process that
-keeps the shim but loses the variable gets the explicit refusal). A worker loses
+keeps the shim but loses the variable gets the explicit refusal). Past that check the shim does not read the variable: `gitShimScriptFor`
+(internal/adapter/gitshim.go) writes the agent's checkout into the script, which assigns it over any value the environment carries, so a
+value the agent sets to the main checkout is ignored. The shim is a slip guard: an agent that unsets its git config variables or drops the
+shim from `PATH` is past it, and so is one that edits `<checkout>/.aimebu/guard/git` in its own worktree. A worker loses
 only the main checkout: a linked worktree of the project, its own included, and every repository of its own go through, as does every
 read. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own, like the reviewer's hook. A
 Docker `run_command` job gets the shim as a `PATH` prefix the supervisor exports at the start of the job's command line
