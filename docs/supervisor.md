@@ -210,13 +210,14 @@ to the one that matches its build and environment (see above). The local manager
   activity frame changes nothing. An older server answers the mismatch with
   `invalid_transition` alone; that code settles nothing, so an exit an older
   server refuses this way stays journaled for the usual paths.
-- **Liveness is the only bound.** A retiring instance that holds its lock
-  without a server connection for about 10 minutes, or one the server sees as
-  empty for about a minute that does not exit, gets the bounded handover: an
+- **Liveness is the only bound.** An identified instance that holds its lock
+  without a server connection for about 10 minutes is handed over whether or not
+  the server records it as retiring; a retiring instance the server sees as empty
+  for about a minute that does not exit is handed over too. The handover is an
   exit request (SIGUSR1), SIGTERM after 30 seconds, SIGKILL of its process tree
-  15 seconds later, sparing verified detached jobs (below). A retiring instance
-  that is connected and runs work is never cut, however long it takes. The
-  owner's Restart now still interrupts: it asks every instance to stop.
+  15 seconds later, sparing verified detached jobs (below). A connected instance
+  that runs work is never cut, however long it takes. The owner's Restart now
+  still interrupts: it asks every instance to stop.
 - **Remote hosts.** `aimebu supervisor` started while another instance holds the
   default journal's lock picks a fresh `journals/<name>.sqlite` by itself. To
   upgrade a remote host, install the new build and start `aimebu supervisor`

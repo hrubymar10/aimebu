@@ -34,8 +34,9 @@ const (
 	instanceHandoverAgain = 5 * time.Minute
 )
 
-// A retiring instance is cut only when it is not alive: it holds its lock without a server connection for retireDisconnectLimit (a healthy one
-// reconnects every five seconds), or the server sees nothing it runs for retireEmptyLimit and it still has not exited. Variables so tests shrink them.
+// An identified instance is cut when it is not alive: it holds its lock without a server connection for retireDisconnectLimit (a healthy one
+// reconnects every five seconds), whether or not the server records it as retiring; a retiring instance the server sees nothing it runs for
+// retireEmptyLimit and that still has not exited is cut too. Variables so tests shrink them.
 var (
 	retireDisconnectLimit = 10 * time.Minute
 	retireEmptyLimit      = time.Minute
@@ -135,8 +136,9 @@ func (m *detachedSupervisorManager) startInstance(journal string, drain bool) er
 
 // pass is one look at the machine's instances. It is the whole of the manager's policy:
 //
-//  1. an instance the server knows as retiring that holds its lock without a connection for retireDisconnectLimit, or that the server sees as
-//     empty for retireEmptyLimit and that has not exited, gets the bounded handover (exit request, SIGTERM, SIGKILL of its tree);
+//  1. an identified instance that holds its lock without a connection for retireDisconnectLimit, whether or not the server records it as retiring,
+//     or a retiring instance the server sees as empty for retireEmptyLimit and that has not exited, gets the bounded handover (exit request,
+//     SIGTERM, SIGKILL of its tree);
 //  2. a journal whose lock is free and that owes something is finished by a --drain process (a regular start when no instance is active, as
 //     that is what takes the machine's new work); one that owes nothing is removed, except the legacy path;
 //  3. when no instance is active and nothing is about to be, a new instance starts: on the legacy journal when it is free, on a fresh
@@ -229,17 +231,19 @@ func (m *detachedSupervisorManager) pass(ctx context.Context) {
 			}
 		}
 		retiring := id != "" && states[id] == "retiring"
-		if v.pid <= 1 || !retiring || now.Sub(t.handoverAt) < instanceHandoverAgain && !t.handoverAt.IsZero() {
+		if v.pid <= 1 || now.Sub(t.handoverAt) < instanceHandoverAgain && !t.handoverAt.IsZero() {
 			continue
 		}
 		switch {
-		case !connected && now.Sub(t.unconnectedSince) >= retireDisconnectLimit:
+		case id != "" && !connected && now.Sub(t.unconnectedSince) >= retireDisconnectLimit:
+			// The bound is liveness, not the retiring state: a holder that lost its connection while the server still records it active (a server
+			// restart before it reconnected, or a hello that never arrived) still owns the turn on its journal, and no other instance can finish it.
 			t.handoverAt = now
-			log.Printf("supervisor swap: retiring instance pid %d holds its journal without a server connection for %s; handing over", v.pid, retireDisconnectLimit)
+			log.Printf("supervisor swap: instance pid %d holds its journal without a server connection for %s; handing over", v.pid, retireDisconnectLimit)
 			if err := m.stopInstanceSignal(v, "liveness handover", v.journalID != ""); err != nil {
 				fmt.Fprintln(m.stderr, "supervisor handover:", err)
 			}
-		case connected && id != "" && (m.busy != nil || m.store != nil && m.machineID != ""):
+		case retiring && connected && (m.busy != nil || m.store != nil && m.machineID != ""):
 			active, err := m.instanceBusy(ctx, id)
 			switch {
 			case err != nil || active:

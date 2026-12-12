@@ -292,6 +292,26 @@ func processGone(pid int, wait time.Duration) bool {
 	return gone(pid)
 }
 
+// The bound is liveness, not the server's retiring state: an instance the server still records active but that holds its lock without a
+// connection for ten minutes owns a turn nothing else can finish, so it is cut too.
+func TestDisconnectedActiveInstanceWithoutAConnectionForTenMinutesIsHandedOver(t *testing.T) {
+	r := newInstanceRig(t)
+	kill(t, r)
+	pid := sleeper(t)
+	r.active, r.conns["new"] = true, true
+	r.views = []instanceView{{path: r.legacy(), held: true, pid: pid, journalID: "old"}}
+	r.states["old"] = "active"
+	r.pass(t, 0)
+	r.pass(t, 9*time.Minute)
+	if gone(pid) {
+		t.Fatal("cut before ten minutes")
+	}
+	r.pass(t, 2*time.Minute)
+	if !processGone(pid, 5*time.Second) {
+		t.Fatalf("an active instance without a connection for ten minutes was not cut; log: %s", r.stderr.String())
+	}
+}
+
 // Liveness is the only bound on a retiring instance: one that holds its lock without a server connection for ten minutes is cut, but not before.
 func TestRetiringInstanceWithoutAConnectionForTenMinutesIsHandedOver(t *testing.T) {
 	r := newInstanceRig(t)
@@ -336,16 +356,17 @@ func TestRetiringInstanceIsCutOnlyWhenTheServerSeesItEmpty(t *testing.T) {
 	}
 }
 
-// The active instance is not retiring, so neither rule touches it, connected or not.
-func TestActiveInstanceIsNeverHandedOver(t *testing.T) {
+// The connected active instance is not retiring, so neither rule touches it: a healthy connection is never cut on age.
+func TestConnectedActiveInstanceIsNeverHandedOver(t *testing.T) {
 	r := newInstanceRig(t)
 	pid := sleeper(t)
 	r.views = []instanceView{{path: r.legacy(), held: true, pid: pid, journalID: "a"}}
+	r.conns["a"] = true
 	r.states["a"] = "active"
 	r.pass(t, 0)
 	r.pass(t, time.Hour)
 	if gone(pid) {
-		t.Fatal("the active instance was cut")
+		t.Fatal("the connected active instance was cut")
 	}
 }
 
