@@ -225,13 +225,9 @@ func (tx *Tx) settleAgentCompact(requestID, agentID, status, reason, turnID stri
 		PayloadJSON: payloadJSON(map[string]string{"request_id": requestID, "requested_by_kind": requesterKind, "requested_by_id": requesterID, "status": status, "error": reason})}); err != nil {
 		return err
 	}
-	if roomID == "" || requesterKind == "user" {
-		return nil
-	}
 	body := fmt.Sprintf("Compaction of @%s completed.", agentID)
 	if status == "failed" {
 		body = fmt.Sprintf("Compaction of @%s failed: %s", agentID, strings.TrimSpace(reason))
 	}
-	_, err = tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{requesterID}})
-	return err
+	return tx.postAgentContextNotice(agentID, body)
 }

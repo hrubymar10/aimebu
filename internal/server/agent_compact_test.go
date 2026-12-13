@@ -247,12 +247,12 @@ func TestCompactAgentFailedCompactionSettlesRequest(t *testing.T) {
 	}
 	notified := false
 	for _, message := range messages {
-		if message.AuthorKind == "system" && strings.Contains(message.Body, "compact failed") && strings.Contains(message.TargetsJSON, lead.ID) {
+		if message.AuthorKind == "system" && strings.Contains(message.Body, "compact failed") && message.TargetsJSON == "[]" {
 			notified = true
 		}
 	}
 	if !notified {
-		t.Fatal("requester did not receive a targeted failure notice")
+		t.Fatal("room did not receive a routine failure notice")
 	}
 }
 

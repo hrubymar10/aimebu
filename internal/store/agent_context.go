@@ -152,11 +152,9 @@ func (s *Store) AdvanceAgentContextClears(ctx context.Context) ([]AgentCard, err
 				PayloadJSON: payloadJSON(map[string]string{"actor_id": p.by, "actor_kind": "user"})}); err != nil {
 				return err
 			}
-			if roomID != "" {
-				// The notice names the agent by its stored @agt_<id> token (names are reusable); the human view translates it.
-				if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: "@" + p.id + "'s context was cleared"}); err != nil {
-					return err
-				}
+			// The notice names the agent by its stored @agt_<id> token (names are reusable); the human view translates it.
+			if err := tx.postAgentContextNotice(p.id, "@"+p.id+"'s context was cleared"); err != nil {
+				return err
 			}
 			if desired != "stopped" {
 				if _, err := tx.AppendEvent(Event{Kind: "agent_spawn_requested", ProjectID: projectID, RoomID: roomID, AgentID: p.id,

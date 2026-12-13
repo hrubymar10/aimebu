@@ -15,6 +15,9 @@ func TestUsageReadAndCompactionNoticeDedup(t *testing.T) {
 	s, _ := testStore(t, Options{})
 	f := seedExecution(t, s)
 	ctx := context.Background()
+	if err := s.AddMember(ctx, f.room.ID, "agent", f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
 	usageFrame, _ := json.Marshal(map[string]any{"type": "usage", "usage": map[string]any{
 		"tokens_in": 5000, "tokens_out": 1200, "tokens_cache_read": 9000, "tokens_cache_write": 1000,
 		"context_used": 180000, "context_window": 200000, "cost_estimate": 0.35,

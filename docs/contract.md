@@ -829,8 +829,7 @@ Roles, agents
   turn.
   A manual clear records a notable `agent_context_cleared` event with the
   requesting user; a harness-reported compaction records a notable
-  `agent_context_compacted` event. Each also posts a one-line system notice in
-  the agent's room.
+  `agent_context_compacted` event. Each also posts a one-line system notice in every non-archived room the agent is a member of.
 - **cost_reset_marker**(id PRIMARY KEY, session_id UNIQUE → session, turn_id,
   created_at) — written when a harness session's native thread is reset (the
   harness lost the session it was to resume; the event

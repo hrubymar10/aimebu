@@ -296,9 +296,8 @@ func (tx *Tx) recordUsageOrCompaction(turnID, agentID, projectID, roomID, source
 			return err
 		}
 		// The notice names the agent by its stored @agt_<id> token (names are reusable); the human view translates it.
-		_, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system",
-			Body: fmt.Sprintf("@%s's context was compacted (%s → %s tokens)", agentID, formatMeasuredTokenCount(frame.Compaction.PreTokens), formatMeasuredTokenCount(frame.Compaction.PostTokens))})
-		return err
+		return tx.postAgentContextNotice(agentID,
+			fmt.Sprintf("@%s's context was compacted (%s → %s tokens)", agentID, formatMeasuredTokenCount(frame.Compaction.PreTokens), formatMeasuredTokenCount(frame.Compaction.PostTokens)))
 	}
 	return nil
 }
