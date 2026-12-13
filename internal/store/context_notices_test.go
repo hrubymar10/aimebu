@@ -131,7 +131,7 @@ func TestContextClearNoticeReachesEveryCurrentRoom(t *testing.T) {
 	}
 }
 
-func TestManualCompactNoticeReachesEveryCurrentRoom(t *testing.T) {
+func TestFailedManualCompactNoticeReachesEveryCurrentRoom(t *testing.T) {
 	for _, requesterKind := range []string{"agent", "user"} {
 		t.Run(requesterKind, func(t *testing.T) {
 			s, f, owner := recoveryFixture(t, false)
@@ -144,17 +144,54 @@ func TestManualCompactNoticeReachesEveryCurrentRoom(t *testing.T) {
 			if _, err := s.db.Exec(`INSERT INTO agent_context_compact(id,agent_id,generation,requested_by_kind,requested_by_id,requested_at) VALUES (?,?,0,?,?,?)`, requestID, f.agent.ID, requesterKind, requesterID, timestamp()); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.SettleAgentCompact(context.Background(), requestID, f.agent.ID, "done", ""); err != nil {
+			if err := s.SettleAgentCompact(context.Background(), requestID, f.agent.ID, "failed", "no result"); err != nil {
 				t.Fatal(err)
 			}
-			checkContextNoticeRooms(t, s, rooms, fmt.Sprintf("Compaction of @%s completed.", f.agent.ID))
+			checkContextNoticeRooms(t, s, rooms, fmt.Sprintf("Compaction of @%s failed: no result", f.agent.ID))
+			kind := "agent_context_compact_result"
+			if requesterKind == "user" {
+				kind = "agent_compact_failed"
+			}
+			var events int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND agent_id=?`, kind, f.agent.ID).Scan(&events); err != nil || events != 1 {
+				t.Fatalf("manual events=%d err=%v", events, err)
+			}
+		})
+	}
+}
+
+func TestManualCompactSuccessPostsOneNoticePerCurrentRoom(t *testing.T) {
+	for _, requesterKind := range []string{"agent", "user"} {
+		t.Run(requesterKind, func(t *testing.T) {
+			s, f, owner := recoveryFixture(t, false)
+			rooms := addContextNoticeRooms(t, s, f)
+			requesterID := f.agent.ID
+			if requesterKind == "user" {
+				requesterID = owner
+			}
+			requestID := "cmp_one_notice_" + requesterKind
+			if _, err := s.db.Exec(`INSERT INTO agent_context_compact(id,agent_id,generation,requested_by_kind,requested_by_id,requested_at) VALUES (?,?,0,?,?,?)`, requestID, f.agent.ID, requesterKind, requesterID, timestamp()); err != nil {
+				t.Fatal(err)
+			}
+			frame := []byte(`{"type":"compaction","compaction":{"pre_tokens":1200,"post_tokens":150}}`)
+			if err := s.RecordTurnEvent(context.Background(), f.turn.ID, f.agent.ID, "manual-"+requestID, "compaction", "", frame); err != nil {
+				t.Fatal(err)
+			}
+			body := fmt.Sprintf("@%s's context was compacted (1.2k → 150 tokens)", f.agent.ID)
+			checkContextNoticeRooms(t, s, rooms, body)
+			for _, roomID := range rooms.live {
+				var count int
+				if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system' AND body LIKE '%Compaction of @%'`, roomID).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("room %s duplicate completion notice=%d err=%v", roomID, count, err)
+				}
+			}
 			kind := "agent_context_compact_result"
 			if requesterKind == "user" {
 				kind = "agent_compact_done"
 			}
 			var events int
-			if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND agent_id=?`, kind, f.agent.ID).Scan(&events); err != nil || events != 1 {
-				t.Fatalf("manual events=%d err=%v", events, err)
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind=? AND json_extract(payload_json,'$.request_id')=?`, kind, requestID).Scan(&events); err != nil || events != 1 {
+				t.Fatalf("result events=%d err=%v", events, err)
 			}
 		})
 	}
