@@ -91,9 +91,11 @@ export function ConfigPage({ onDirty = () => {} }) {
   return html`<${SettingsGroup} label="Config file">
     ${!view && html`<p class="settings-intro">Loading…</p>`}
     ${view && html`<p class="settings-intro" id="config-summary">Each value comes from the environment, then this file, then its default. ${sources.map(([source, text]) => html`<button type="button" key=${source} class=${`config-filter config-badge-${source}`} aria-pressed=${filter === source} onClick=${() => setFilter(filter === source ? '' : source)}>${text}</button>`)}</p>`}
-    ${view && view.tables.map(table => {
+    ${view && view.tables.flatMap(table => {
+      // The rows sit directly in the group (each row's parent is the .settings-group element, what the ui audit and the h3 style both
+      // expect), so a table contributes its heading and its rows as siblings instead of a wrapper around them.
       const rows = table.settings.filter(setting => !filter || setting.source === filter);
-      return rows.length > 0 && html`<div key=${table.table}><h3>${TABLE_TITLES[table.table] || table.table}</h3>${rows.map(drawRow)}</div>`;
+      return rows.length === 0 ? [] : [html`<h3 key=${table.table}>${TABLE_TITLES[table.table] || table.table}</h3>`, ...rows.map(drawRow)];
     })}
     ${view && !rights.owner && html`<p class="settings-intro" id="config-readonly-note">Only the owner saves this file; you are looking at it.</p>`}
   <//>

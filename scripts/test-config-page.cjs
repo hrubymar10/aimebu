@@ -25,6 +25,11 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector('#settings-config').hidden && document.querySelector('#settings-config h3'));
     const tables = await page.$$eval('#settings-config h3', nodes => nodes.map(node => node.textContent.trim()));
     assert.ok(tables.includes('Server') && tables.includes('TLS') && tables.includes('Telemetry') && tables.includes('Client'), `the tables are grouped: ${tables.join(', ')}`);
+    // Every row's parent is the group itself (no per-table wrapper between them), what the ui audit's grouped check requires. The wait above
+    // only proves an h3 exists, so the row count is asserted too: the check cannot pass vacuously before the config rows have loaded.
+    const ungrouped = await page.$$eval('#settings-config .settings-row', rows => rows.filter(row => !row.parentElement.classList.contains('settings-group')).length);
+    assert.equal(ungrouped, 0, 'every config row sits directly in its settings group');
+    assert.ok(await page.$$eval('#settings-config .settings-row', rows => rows.length) > 0, 'the config rows are loaded before the group check');
     // AIMEBU_PORT is the scratch server's own picked port, so that row is locked and says so.
     const portText = await page.$eval('#config-server-port-desc', node => node.textContent);
     assert.ok(portText.includes('The environment decides this value') && portText.includes('a change here has no effect'), `the locked row says so: ${portText}`);
