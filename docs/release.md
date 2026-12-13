@@ -5,8 +5,11 @@
 The static site lives in `pages/`, separate from the aimebu-server web UI.
 `.github/workflows/pages.yml` publishes that directory to GitHub Pages when
 `pages/**` changes on `master`, or when run manually from `master`. The
-published root contains `CNAME` with `aimebu.dev`. Select **GitHub Actions**
-as the repository's Pages build and deployment source.
+published root contains `CNAME` with `aimebu.dev`. It also serves
+`robots.txt`, `sitemap.xml` and a styled `404.html`, so crawlers read the
+sitemap and a missing path gets the site's own not-found page instead of
+GitHub's default one. Select **GitHub Actions** as the repository's Pages
+build and deployment source.
 
 For `aimebu.dev`, set the apex A records to `185.199.108.153`,
 `185.199.109.153`, `185.199.110.153`, and `185.199.111.153`. Optional apex
