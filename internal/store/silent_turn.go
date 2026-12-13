@@ -16,20 +16,22 @@ const silentTurnEvent = "silent_turn"
 // that addressed it is woken (reason silent_turn) to check whether it still owes something, unless it already answered that author after the
 // note or reacted to the message that woke it (answeredAfter; the reaction check in the loop). A turn that added a reaction has answered (the
 // prompt asks for a reaction instead of an acknowledgement message), so it is not announced. A lead has nobody above it to tell. A turn woken
-// only by system notes (a command's end, a scheduled note) owes nobody an answer from this turn — but a worker that still owes work from an
-// earlier address must not sit idle unnoticed either (a held reply settled quietly once left a worker idle for hours), so such a turn still
-// raises the notice when the worker owes work: it has been addressed since its last handoff, or since it was spawned when it never handed
-// off, and has not handed off since; it has no command of its own queued or running (the command's end will wake it); no note is queued
-// for it; and it has not answered the address since (after the address a message of its own in that room mentions the author or replies to
-// one of the author's messages). That notice goes to whoever addressed it last among the addresses it has not answered, in the room that
-// note came from. A turn that carried a broadcast or a group tag
+// only by system notes (a command's end, a scheduled note) owes nobody an answer from this turn — but an agent whose role owes work, one that
+// can neither spawn nor manage the flow (a worker, researcher or reviewer; not a dispatcher, coordinator or advisor, which never hand off, so
+// their window would reach back to their spawn and the lead's newest address would look owed forever), that still owes work from an earlier
+// address must not sit idle unnoticed either (a held reply settled quietly once left a worker idle for hours), so such a turn still raises
+// the notice when the agent owes work: it has been addressed since its last handoff, or since it was spawned when it never handed off, and
+// has not handed off since; it has no command of its own queued or running (the command's end will wake it); no note is queued for it; and
+// it has not answered or acknowledged the address since (after the address a message of its own in that room mentions the author or replies
+// to one of the author's messages, or it reacted to the address or to a later message of the author there). That notice goes to whoever
+// addressed it last among the addresses it has not answered, in the room that note came from. A turn that carried a broadcast or a group tag
 // stays excluded either way. It is said once until the agent next posts a message, so a worker that keeps answering nothing does not wake
-// its author again and again; the notice itself is a system note for the author, so the author's own silent answer to it never raises
-// another one.
+// its author again and again, and an address the owed path has announced is not announced again even after the agent posts elsewhere; the
+// notice itself is a system note for the author, so the author's own silent answer to it never raises another one.
 func (tx *Tx) silentTurnNotice(turn answerTurn) error {
-	var isLead bool
-	var projectID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead,a.project_id FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, turn.agentID).Scan(&isLead, &projectID); err != nil {
+	var isLead, spawn bool
+	var roleKey, cardinality, projectID, flowKey string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead,r.cap_can_spawn,r.role_key,r.cardinality,a.project_id,p.team_flow_key FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id WHERE a.id=?`, turn.agentID).Scan(&isLead, &spawn, &roleKey, &cardinality, &projectID, &flowKey); err != nil {
 		return err
 	}
 	if isLead {
@@ -96,9 +98,14 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 	woken := map[string]bool{}
 	var authors []string
 	if len(notes) == 0 {
-		// Woken only by system notes (or by nothing): the worker may still owe work from an earlier address.
-		if err := tx.silentTurnOwedNotice(turn, lines, woken, &authors); err != nil {
-			return err
+		// Woken only by system notes (or by nothing): the worker may still owe work from an earlier address. Only a role that owes work is
+		// judged: one that can neither spawn nor manage the flow (flowCoreRole is the same core-versus-worker split the metered-agent
+		// count uses). A dispatcher, coordinator or advisor never hands off, so its "since" would reach back to its spawn and its lead's
+		// newest address would look owed forever; the direct path above still holds such an agent to the address its current turn served.
+		if !spawn && !flowCoreRole(flowKey, roleKey, isLead, cardinality) {
+			if err := tx.silentTurnOwedNotice(turn, lines, woken, &authors); err != nil {
+				return err
+			}
 		}
 	}
 	for _, item := range notes {
@@ -184,14 +191,28 @@ func (tx *Tx) answeredAfter(agentID, roomID, waker string, seq int64) (bool, err
 	return answered, err
 }
 
-// silentTurnOwedNotice raises the silent-turn notice for a worker whose silent turn carried no note from an agent or a person at all — it was
-// woken only by system notes (a command's end, a scheduled note), or by nothing. Such a turn owes nobody an answer from itself, but a worker
-// that still owes work from an earlier address must not sit idle unnoticed. The worker owes work when all four hold: it has been addressed
-// by an agent or a person since its last handoff (or since it was spawned, when it never handed off) and has not handed off since; it has no
-// command of its own queued or running (the command's end will wake it); no note is queued for it; and it has not already answered the
-// address (after the address a message of its own in that room mentions the author or replies to one of the author's messages). The notice
-// goes to whoever addressed it last among the addresses it has not answered, in the room that note came from: the same line, wake reason and
-// debounce as the notice for an addressed turn; a person author reads the line, an agent author is woken only while still a live member there.
+// reactedAfter is whether the agent reacted, in the room, to the address or to any later message of the author that made it: the address and
+// whatever that author says after it are acknowledged together, the way the direct path reads a reaction to the message that woke it. The
+// filter is the address author's kind and id, so a reaction to another agent's message does not answer the address and a person's address
+// answered with a reaction counts.
+func (tx *Tx) reactedAfter(agentID, roomID, authorKind string, authorID string, seq int64) (bool, error) {
+	var reacted bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM reaction r JOIN message m ON m.id=r.message_id
+		WHERE m.room_id=? AND m.author_kind=? AND m.author_id=? AND m.seq>=? AND r.member_kind='agent' AND r.member_id=?)`,
+		roomID, authorKind, authorID, seq, agentID).Scan(&reacted)
+	return reacted, err
+}
+
+// silentTurnOwedNotice raises the silent-turn notice for an agent whose role owes work (it can neither spawn nor manage the flow; the caller
+// gates that) and whose silent turn carried no note from an agent or a person at all — it was woken only by system notes (a command's end, a
+// scheduled note), or by nothing. Such a turn owes nobody an answer from itself, but the agent must not sit idle with work owed from an
+// earlier address unnoticed. The agent owes work when all four hold: it has been addressed by an agent or a person since its last handoff
+// (or since it was spawned, when it never handed off) and has not handed off since; it has no command of its own queued or running (the
+// command's end will wake it); no note is queued for it; and it has not already answered or acknowledged the address (after the address a
+// message of its own in that room mentions the author or replies to one of the author's messages, or it reacted to the address or to a later
+// message of the author that made it — the reaction is the acknowledgement the prompt asks for). The notice goes to whoever addressed it last among
+// the addresses it has not answered, in the room that note came from: the same line, wake reason and debounce as the notice for an addressed
+// turn; a person author reads the line, an agent author is woken only while still a live member there.
 func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, woken map[string]bool, authors *[]string) error {
 	// The worker's last handoff: a handoff wake note (reason handoff, written for the lead or the coordinator the handoff reached) on a
 	// message the worker authored; before that, its spawn.
@@ -255,6 +276,27 @@ func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, wok
 			return err
 		}
 		if answered {
+			continue
+		}
+		// A reaction to the address, or to any later message of the author that made it, is the acknowledgement the prompt asks for: the
+		// address is answered the same way the direct path reads a reaction to the message that woke it.
+		reacted, err := tx.reactedAfter(turn.agentID, room, kind, id, seq)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		if reacted {
+			continue
+		}
+		// The notice is per address: once this address has been announced (a silent_turn event of this agent written after it — events and
+		// messages share one sequence), the agent's own unrelated messages elsewhere do not arm it again, and a fresh address from the
+		// author (a later message) is judged on its own.
+		var noticed bool
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE agent_id=? AND kind=? AND seq>?)`, turn.agentID, silentTurnEvent, seq).Scan(&noticed); err != nil {
+			rows.Close()
+			return err
+		}
+		if noticed {
 			continue
 		}
 		authorKind, authorID, roomID, owed = kind, id, room, true

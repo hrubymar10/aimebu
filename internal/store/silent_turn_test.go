@@ -490,6 +490,150 @@ func TestSilentTurnNoticeSkipsTheWakeWhenTheWakingMessageWasReacted(t *testing.T
 	}
 }
 
+// dispatcherFixture turns the fixture's worker into a dispatcher (a role that can spawn) and its boss into the lead, the shape of a
+// leader-dispatcher flow.
+func (sf silentFixture) dispatcherFixture(t *testing.T) {
+	t.Helper()
+	if _, err := sf.s.db.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,cap_is_lead,cap_can_spawn) VALUES ('role_lead_t','leader','Leader','body','leader',1,0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sf.s.db.Exec(`UPDATE agent SET role_id='role_lead_t' WHERE id=?`, sf.boss.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sf.s.db.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,cap_is_lead,cap_can_spawn) VALUES ('role_disp_t','dispatcher','Dispatcher','body','dispatcher',0,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sf.s.db.Exec(`UPDATE agent SET role_id='role_disp_t' WHERE id=?`, sf.f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// deliver marks the agent's notes delivered, as the real dispatch and answer flow leaves them: a note still queued means something is waiting
+// to wake the agent, which is its own exclusion.
+func (sf silentFixture) deliver(t *testing.T) {
+	t.Helper()
+	if _, err := sf.s.db.Exec(`UPDATE note SET state='done' WHERE agent_id=?`, sf.f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A dispatcher addressed by the lead that answered the address with a reaction owes nothing: a later silent turn woken only by a note about a
+// worker (system-authored, so it is no address of its own) must not wake the lead. The owed path used to run for every role that is not a
+// lead and counted no reaction, so the lead's last address stayed owed for good and every such turn woke the lead again.
+func TestSilentTurnNoticeForASystemTurnOfADispatcherThatReacted(t *testing.T) {
+	sf := newSilentFixture(t)
+	sf.dispatcherFixture(t)
+	leadTurn := sf.turnWith(t, "agent", sf.boss.ID, "mention")
+	sf.react(t, sf.noteMessage(t, leadTurn))
+	sf.deliver(t)
+	sf.answer(t, sf.turnWith(t, "system", "system", "worker_idle"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+		t.Fatalf("a dispatcher that reacted to the lead's address was announced: lines=%d wakes=%d", lines, wakes)
+	}
+}
+
+// A worker addressed by the lead that answered only with a reaction owes nothing either: the reaction is the acknowledgement the prompt asks
+// for, so a later silent turn woken only by system notes must not wake the lead for the address the reaction already answered.
+func TestSilentTurnNoticeForASystemTurnOfAWorkerThatReacted(t *testing.T) {
+	sf := newSilentFixture(t)
+	leadTurn := sf.turnWith(t, "agent", sf.boss.ID, "mention")
+	sf.react(t, sf.noteMessage(t, leadTurn))
+	sf.deliver(t)
+	sf.answer(t, sf.turnWith(t, "system", "system", "command_finished"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+		t.Fatalf("a worker that reacted to the address was announced: lines=%d wakes=%d", lines, wakes)
+	}
+}
+
+// A dispatcher whose role can spawn or manage is never owed work: it answers its lead in its own turns and never hands off, so its window
+// reaches back to its spawn and the lead's newest address would look owed forever. A silent turn woken only by system notes gives it no
+// notice even when its last address went unanswered by message.
+func TestSilentTurnNoticeForASystemTurnOfADispatcherThatNeverOwes(t *testing.T) {
+	sf := newSilentFixture(t)
+	sf.dispatcherFixture(t)
+	leadTurn := sf.turnWith(t, "agent", sf.boss.ID, "mention")
+	sf.answer(t, leadTurn, fmt.Sprintf(`{"messages":[{"room":%q,"body":"picked up"}]}`, sf.f.room.ID))
+	sf.deliver(t)
+	sf.answer(t, sf.turnWith(t, "system", "system", "worker_idle"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+		t.Fatalf("a dispatcher was announced for an address its role cannot owe: lines=%d wakes=%d", lines, wakes)
+	}
+}
+
+// The owed notice is said once per address: an unrelated message of the worker elsewhere resets the per-message debounce, but the same
+// unanswered address is not announced again.
+func TestSilentTurnOwedNoticeSaidOncePerAddress(t *testing.T) {
+	sf := newSilentFixture(t)
+	sf.turnWith(t, "agent", sf.boss.ID, "mention")
+	sf.deliver(t)
+	sf.answer(t, sf.turnWith(t, "system", "system", "command_finished"), emptyAnswer)
+	sf.deliver(t)
+	sf.workerPosts(t, "unrelated chatter elsewhere", nil, "")
+	sf.answer(t, sf.turnWith(t, "system", "system", "command_finished"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 1 || wakes != 1 {
+		t.Fatalf("the same address was noticed again after an unrelated post: lines=%d wakes=%d, want 1 and 1", lines, wakes)
+	}
+}
+
+// A reaction to another agent's message is not an answer to the lead's address: the owed path counts only a reaction to the address or to a
+// later message of the author that addressed it, so the lead's unanswered address still raises the notice.
+func TestSilentTurnOwedNoticeKeepsTheWakeForAReactionToAnotherAgent(t *testing.T) {
+	sf := newSilentFixture(t)
+	ctx := context.Background()
+	peer, err := sf.s.CreateAgent(ctx, Agent{Slug: "peer", ProjectID: sf.f.project.ID, RoleID: "role_test", Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test", CheckoutID: "chk_test", KeyHash: "hash_peer", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sf.s.AddMember(ctx, sf.f.room.ID, "agent", peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	sf.turnWith(t, "agent", sf.boss.ID, "mention")
+	peerMessage, err := sf.s.InsertMessage(ctx, Message{RoomID: sf.f.room.ID, AuthorKind: "agent", AuthorID: peer.ID, Body: "a peer's note", OnlyTargets: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sf.react(t, peerMessage.ID)
+	sf.deliver(t)
+	sf.answer(t, sf.turnWith(t, "system", "system", "command_finished"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 1 || wakes != 1 {
+		t.Fatalf("a reaction to another agent's message hid the lead's address: lines=%d wakes=%d, want 1 and 1", lines, wakes)
+	}
+}
+
+// A person's address answered with a reaction is answered: the reaction rule reads the author's kind, so a worker that reacted to the
+// person's message owes nothing when a later silent turn is woken only by system notes.
+func TestSilentTurnOwedNoticeSkipsWhenThePersonsAddressWasReacted(t *testing.T) {
+	sf := newSilentFixture(t)
+	userTurn := sf.turnWith(t, "user", "usr_answers", "mention")
+	sf.react(t, sf.noteMessage(t, userTurn))
+	sf.deliver(t)
+	sf.answer(t, sf.turnWith(t, "system", "system", "command_finished"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+		t.Fatalf("a person's address answered with a reaction was announced: lines=%d wakes=%d, want none", lines, wakes)
+	}
+}
+
+// An advisor is a core role of its flow (like a lead or a dispatcher): it never hands off, so it is never judged as owing work, even though
+// its role can neither spawn nor manage.
+func TestSilentTurnNoticeForASystemTurnOfAnAdvisorThatNeverOwes(t *testing.T) {
+	sf := newSilentFixture(t)
+	if _, err := sf.s.db.Exec(`UPDATE project SET team_flow_key='leader-advisor' WHERE id=?`, sf.f.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sf.s.db.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,cardinality,cap_is_lead,cap_can_spawn) VALUES ('role_adv_t','advisor','Advisor','body','advisor','singleton',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sf.s.db.Exec(`UPDATE agent SET role_id='role_adv_t' WHERE id=?`, sf.f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	sf.turnWith(t, "agent", sf.boss.ID, "mention")
+	sf.deliver(t)
+	sf.answer(t, sf.turnWith(t, "system", "system", "command_finished"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+		t.Fatalf("an advisor was announced for an address its role cannot owe: lines=%d wakes=%d", lines, wakes)
+	}
+}
+
 // A reaction to a different message than the one that woke the silent turn does not skip the wake.
 func TestSilentTurnNoticeKeepsTheWakeForAReactionToAnotherMessage(t *testing.T) {
 	sf := newSilentFixture(t)

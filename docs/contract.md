@@ -1693,13 +1693,18 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   author's message that woke it (the room line is still posted, and wakes
   nobody); a person author reads the line. A turn
   woken only by system notes (a command's end, a scheduled note) gives none —
-  unless the agent is a worker that still owes work: it has been addressed by
+  unless the agent still owes work and its role can neither spawn nor manage
+  the flow (a worker, researcher or reviewer; not a dispatcher, coordinator or
+  advisor, which never hand off, so their window would reach back to their
+  spawn): it has been addressed by
   an agent or a person since its last handoff (or since it was spawned, when
   it has never handed off) and has not handed off since, it has no command job
   of its own queued or running (the command's end will wake it), and no note
-  is queued for it; an address the agent already answered (after the address
-  it posted a message in that room that mentions the author or replies to one
-  of the author's messages) is not owed, and the notice then goes to whoever
+  is queued for it; an address the agent already answered or acknowledged
+  (after the address it posted a message in that room that mentions the
+  author or replies to one of the author's messages, or it reacted to the
+  address or to a later message of the author that made it) is not owed, and the
+  notice then goes to whoever
   addressed it last among the addresses it has not answered, in the room that
   note came from (a person author reads the line), with the same line, wake
   reason and debounce. A turn that carried a `broadcast` or `group`
@@ -1709,7 +1714,9 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   message, from when the turn started running) has answered, since the prompt
   asks for a reaction instead of an acknowledgement message: it gives none. It is said once until the agent next posts a
   message (event `silent_turn` with the agent and turn; a later one is skipped
-  while no message of the agent follows it), and the author's own silent
+  while no message of the agent follows it), and an address the owed path has
+  announced is not announced again even after the agent posts elsewhere; the
+  author's own silent
   answer to it never raises another, since that note is a system note.
   **Person switch and resume notice:** a person's successful switch of an
   agent's harness, variant or model, or resume, writes a system line in that
