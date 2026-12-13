@@ -37,9 +37,10 @@ func ensureSwitchHandoffCompletedAtColumn(ctx context.Context, tx *sql.Tx) error
 
 // switchStartedVisible reports whether a finished switch still says a new session started on the card: within
 // switchStartedVisibleWindow of the completion the completion pass recorded. A row that finished before migration 189 recorded no
-// time, and its switch ended before the window was measured, so one without a time is past it too.
+// time, and its switch ended before the window was measured, so one without a time is past it too. The parse accepts the trimmed
+// RFC3339Nano form too, so a completed_at written by another path (a test seed, an older build) cannot hide the line.
 func switchStartedVisible(completedAt string, now time.Time) bool {
-	completed, err := time.Parse(timestampLayout, completedAt)
+	completed, err := time.Parse(time.RFC3339Nano, completedAt)
 	return err == nil && now.Sub(completed) <= switchStartedVisibleWindow
 }
 

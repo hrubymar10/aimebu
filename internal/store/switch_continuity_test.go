@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
@@ -233,5 +234,30 @@ func TestSwitchContinuityHandoffDeadlineAndRetry(t *testing.T) {
 	var count int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM switch_handoff_turn WHERE agent_id=?`, agent.ID).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("handoff count %d %v", count, err)
+	}
+}
+
+// TestSwitchStartedVisibleAcceptsTrimmedRFC3339Nano pins the parse to a layout that also reads a completion time
+// with fewer than nine fractional digits: a writer on another path (a test seed, an older build) may stamp
+// completed_at with time.RFC3339Nano, which drops trailing zeros, and a microsecond clock makes every nanosecond
+// part end in 000, so the fixed nine-digit layout rejects it and a just-finished switch loses its started line.
+func TestSwitchStartedVisibleAcceptsTrimmedRFC3339Nano(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 0, 30, 0, time.UTC)
+	cases := []struct {
+		name        string
+		completedAt string
+		want        bool
+	}{
+		{"fixed nine digits", "2026-12-13T10:00:00.000000000Z", true},
+		{"microsecond trimmed", "2026-12-13T10:00:00.123456Z", true},
+		{"whole second trimmed", "2026-12-13T10:00:00Z", true},
+		{"offset form", "2026-12-13T12:00:00.5+02:00", true},
+		{"past the window", "2026-12-13T09:57:59.999999999Z", false},
+		{"empty", "", false},
+	}
+	for _, c := range cases {
+		if got := switchStartedVisible(c.completedAt, now); got != c.want {
+			t.Errorf("%s: switchStartedVisible(%q) = %v, want %v", c.name, c.completedAt, got, c.want)
+		}
 	}
 }

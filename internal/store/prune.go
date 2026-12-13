@@ -12,7 +12,7 @@ func (s *Store) PruneRuntime(ctx context.Context) error {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return err
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := time.Now().UTC().Format(timestampLayout)
 	cutoff := time.Now().UTC().Add(-2 * time.Minute).Format(timestampLayout)
 	var remoteCount int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM machine WHERE is_host=0 AND approved=1 AND revoked_at IS NULL AND last_seen>=?`, cutoff).Scan(&remoteCount); err != nil {

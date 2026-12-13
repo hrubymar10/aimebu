@@ -253,7 +253,9 @@ func seedRoomAgents(t *testing.T, f *fixture, n int) []string {
 		if n >= 8 {
 			// Once started, the switch row is gone but its completed handoff remains visible: the card keeps it for the two minutes from the
 			// completion time the store stamps when the switch finishes, so a just-finished switch carries one.
-			done := time.Now().UTC().Format(time.RFC3339Nano)
+			// The store's fixed nine-digit layout, the one switchStartedVisible's production writer (timestamp) uses; the trimmed
+			// time.RFC3339Nano form here is the macOS-only failure this test guards against.
+			done := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
 			if _, err := tx.Exec(`INSERT INTO switch_handoff(agent_id,room_id,status,source,body_json,requested_at,overall_deadline,completed_at) VALUES (?,?,'started','automatic',?,?,?,?)`, ids[7], f.room.ID, `{"summary":"started summary"}`, old, future, done); err != nil {
 				return err
 			}
