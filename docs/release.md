@@ -108,6 +108,11 @@ the previous and candidate binaries:
 The tracked script holds a turn and a command across replacement, then checks
 their results, the instance journals, and `doctor`.
 
+Before creating the tag, run `go run ./scripts/pricing-sync`, review the diff,
+run it again with `-write` and commit the result, so the release prices every
+model the role pools and the Codex catalog name; the script needs network access
+and is never part of the gate.
+
 Before creating the tag, run the upgrade test against the previous tag and the
 candidate checkout:
 
