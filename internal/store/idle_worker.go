@@ -11,12 +11,12 @@ import (
 const workerIdleWakeReason = "worker_idle"
 
 // SweepIdleWorkers notices idle workers structurally, so no dispatcher needs a scheduled check. A watched agent — one spawned by
-// another agent that is neither a lead nor a flow coordinator — whose latest settled normal turn ended with no handoff, with no
-// command job of its own queued or running, no open ask to a person, no queued note for it, and that has then stayed idle for the
-// project's worker_idle_notice_minutes, gets its manager one note: the agent that spawned it (a lead, or a role that can spawn,
-// such as a flow's dispatcher) while it is active and healthy, otherwise an active project lead. The notice is one system line in
-// the manager's room (the worker's room when the manager is seated there, else the project's home room), waking the manager with
-// reason worker_idle. Quiet states are respected: a stopped, not-accepting, recovery-blocked or revoked agent, one still in a turn
+// another agent that is neither a lead nor a flow coordinator — whose latest settled normal turn ended with no handoff or only a
+// partial one, with no command job of its own queued or running, no open ask to a person, no queued note for it, and that has then
+// stayed idle for the project's worker_idle_notice_minutes, gets its manager one note: the agent that spawned it (a lead, or a
+// role that can spawn, such as a flow's dispatcher) while it is active and healthy, otherwise an active project lead. The notice
+// is one system line in the manager's room (the worker's room when the manager is seated there, else the project's home room),
+// waking the manager with reason worker_idle. Quiet states are respected: a stopped, not-accepting, recovery-blocked or revoked agent, one still in a turn
 // or whose last turn has not settled, and a worker whose room is closing or closed give nothing. One notice per idle stretch: the
 // event names the turn the stretch ended with, so a new turn starts a new stretch. now is the clock; tests pass a pinned one.
 //
@@ -68,7 +68,9 @@ func (s *Store) SweepIdleWorkers(ctx context.Context, now time.Time) error {
 // noticeIdleWorker runs the whole trigger for one watched agent and posts the notice when every condition holds. It re-reads the
 // agent row inside its transaction, so an agent that stopped, started a turn or was revoked between the candidate read and this
 // turn is judged as it is now. The stretch is anchored to the agent's latest normal turn: one that has not finished or not settled
-// means the agent may still act, so nothing is said; a settled one that committed a handoff ended the work, so nothing is said either.
+// means the agent may still act, so nothing is said; a settled one that committed a handoff with outcome done or failed (or a
+// handoff from before outcomes, which has no outcome and drew a handoff wake note) ended the work, so nothing is said either; a
+// partial outcome leaves the work open and the notice names that handoff.
 func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int, now time.Time) error {
 	var flowKey, roleKey string
 	var lead, spawn bool
@@ -100,14 +102,21 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	if endedAt > cutoff {
 		return nil
 	}
-	// A handoff the turn committed (its outcome, or the handoff wake note a lead or coordinator got) says the work ended cleanly.
-	var handedOff bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM outbox o JOIN message m ON m.source_out_id=o.id
+	// A handoff the turn committed ends the work only when it reported done or failed. A partial handoff says by definition that work
+	// remains, so the normal idle window applies and the notice names it. A handoff from a supervisor that predates outcomes has no
+	// outcome and was delivered as a handoff wake note, so it still ends the work.
+	var handoffOutcome string
+	var handoffNo sql.NullInt64
+	var handoff bool
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(m.outcome,''),m.no FROM outbox o JOIN message m ON m.source_out_id=o.id
 		WHERE o.turn_id=? AND o.state='committed' AND (m.outcome<>''
-		OR EXISTS(SELECT 1 FROM note n WHERE n.message_id=m.id AND n.wake_reason='handoff')))`, turnID).Scan(&handedOff); err != nil {
+		OR EXISTS(SELECT 1 FROM note n WHERE n.message_id=m.id AND n.wake_reason='handoff'))
+		ORDER BY m.no DESC LIMIT 1`, turnID).Scan(&handoffOutcome, &handoffNo)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if handedOff {
+	handoff = err == nil
+	if handoff && handoffOutcome != "partial" {
 		return nil
 	}
 	var running bool
@@ -179,9 +188,14 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	if parsed, err := time.Parse(timestampLayout, endedAt); err == nil {
 		since = parsed.UTC().Format("15:04Z")
 	}
-	body := fmt.Sprintf("worker @%s managed by @%s idle since %s with no handoff", agentID, managerID, since)
-	if lastNo.Valid {
-		body += fmt.Sprintf(", last message #%d", lastNo.Int64)
+	var body string
+	if handoff {
+		body = fmt.Sprintf("worker @%s managed by @%s idle since %s after a partial handoff #%d", agentID, managerID, since, handoffNo.Int64)
+	} else {
+		body = fmt.Sprintf("worker @%s managed by @%s idle since %s with no handoff", agentID, managerID, since)
+		if lastNo.Valid {
+			body += fmt.Sprintf(", last message #%d", lastNo.Int64)
+		}
 	}
 	// Reuse the last line only while the worker has written nothing after it in that room. A later worker message puts the old line
 	// above the new output; a fresh line makes the next notice visible in its proper place.

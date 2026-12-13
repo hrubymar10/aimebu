@@ -1733,17 +1733,21 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   closed lead room. The system line of a `stop_agent` stop is unchanged.
   **Idle-worker notice:** an agent spawned by another agent that is neither a
   lead nor a flow coordinator, whose latest settled normal turn ended with no
-  handoff (the turn committed no message that carries an outcome or drew a
-  `handoff` wake note), with no command job of its own queued or running, no
-  open ask to a person (no open `question` or `approval` inbox item of its
-  own) and no queued note for it, and that has then stayed idle for
-  `worker_idle_notice_minutes` (project setting, default 20, 1–1440), gets its
-  manager — the agent that spawned it (a lead, or a role that can spawn, such
-  as a flow's dispatcher) while it is active and healthy (not stopped, not
-  lost — a spawner mid-turn still gets the notice), otherwise an active
-  project lead — one system line, "worker @<agent> managed by @<manager> idle
-  since HH:MMZ with no handoff, last message #N" (HH:MMZ in UTC; the #N clause
-  is dropped when the agent never posted), in a room the manager belongs to —
+  handoff or only a partial handoff (a committed handoff message whose outcome
+  is `partial`; outcome `done` or `failed`, and a handoff from before outcomes
+  — one with no outcome that drew a `handoff` wake note — end the work), with
+  no command job of its own queued or running, no open ask to a person (no
+  open `question` or `approval` inbox item of its own) and no queued note for
+  it, and that has then stayed idle for `worker_idle_notice_minutes` (project
+  setting, default 20, 1–1440), gets its manager — the agent that spawned it
+  (a lead, or a role that can spawn, such as a flow's dispatcher) while it is
+  active and healthy (not stopped, not lost — a spawner mid-turn still gets
+  the notice), otherwise an active project lead — one system line, "worker
+  @<agent> managed by @<manager> idle since HH:MMZ with no handoff, last
+  message #N" (HH:MMZ in UTC; the #N clause is dropped when the agent never
+  posted), or, after a partial handoff, "worker @<agent> managed by @<manager>
+  idle since HH:MMZ after a partial handoff #N" (#N is the handoff message's
+  number), in a room the manager belongs to —
   the worker's room when the manager is seated there, else the manager's
   home-room seat, else its oldest open seat in the project, else an active
   lead's seat — waking it (reason `worker_idle`). Each idle stretch queues one
@@ -3405,7 +3409,7 @@ Computed in the message-insert transaction; every decision → note or
   message and that it has not already answered or acknowledged in that room,
   reason `silent_turn`;
 - an idle worker past its project's `worker_idle_notice_minutes` with no
-  handoff (§3.3) → its manager, reason `worker_idle`;
+  handoff or only a partial one (§3.3) → its manager, reason `worker_idle`;
 - a command that ends (`command_job`) → its agent, reason `command_finished`,
   with the system message the end writes in the room the command was started
   from (exit code or how it ended, duration, the tail of its output and the

@@ -269,6 +269,92 @@ func TestIdleWorkerHandoffWakeNoteIsQuiet(t *testing.T) {
 	expectNoIdleNotice(t, s, one)
 }
 
+// idleHandoff records the turn's committed handoff: an outbox row its message points back at, carrying the outcome, plus the handoff
+// wake note the manager got. A partial outcome leaves the work open; done and failed end it.
+func idleHandoff(t *testing.T, s *Store, worker, manager Agent, roomID, turnID, outID, outcome string) Message {
+	t.Helper()
+	if _, err := s.db.Exec(`INSERT INTO outbox(id,turn_id,answer_rev,idx,agent_id,room_id,body,digest,state,dedupe_key)
+		VALUES (?,?,0,0,?,?,'report',?,'committed',?)`, outID, turnID, worker.ID, roomID, "d-"+outID, "dk-"+outID); err != nil {
+		t.Fatal(err)
+	}
+	message, err := s.InsertMessage(context.Background(), Message{RoomID: roomID, AuthorKind: "agent", AuthorID: worker.ID, Body: "report", SourceOutID: outID, Outcome: outcome, OnlyTargets: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO note(id,agent_id,message_id,room_id,state,wake_reason,created_at)
+		VALUES (?,?,?,?,'queued','handoff',?)`, "note_"+outID, manager.ID, message.ID, roomID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	return message
+}
+
+// A partial handoff says by definition that work remains: after the normal idle window the manager gets one notice that names the
+// handoff message, instead of hearing nothing as it did while any outcome counted as a clean end.
+func TestIdleWorkerPartialHandoffNoticesWithTheHandoffMessage(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	turn := settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	handoff := idleHandoff(t, s, one, lead, room.ID, turn.ID, "out_idle_partial", "partial")
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z after a partial handoff #"+strconv.Itoa(int(handoff.No)))
+}
+
+// done and failed handoffs ended the work: no notice, however long the silence (the handoff wake note does not change that either).
+func TestIdleWorkerDoneAndFailedHandoffsAreQuiet(t *testing.T) {
+	for _, outcome := range []string{"done", "failed"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			s, _, room, one, lead := wakeFixture(t)
+			idleSpawner(t, s, one, lead)
+			turn := settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+			idleHandoff(t, s, one, lead, room.ID, turn.ID, "out_idle_"+outcome, outcome)
+			expectNoIdleNotice(t, s, one)
+		})
+	}
+}
+
+// A partial handoff still waits the whole idle interval.
+func TestIdleWorkerPartialHandoffKeepsQuietBeforeTheInterval(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	turn := settleIdleTurn(t, s, one, "ses_one", room.ID, 19)
+	idleHandoff(t, s, one, lead, room.ID, turn.ID, "out_idle_partial_early", "partial")
+	expectNoIdleNotice(t, s, one)
+}
+
+// One notice per idle stretch: a repeat sweep stays quiet, and a new turn starts a new stretch whose notice names its own partial handoff.
+func TestIdleWorkerPartialHandoffNoticedOncePerStretch(t *testing.T) {
+	t.Parallel()
+	s, _, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	first := settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	firstHandoff := idleHandoff(t, s, one, lead, room.ID, first.ID, "out_idle_partial_1", "partial")
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z after a partial handoff #"+strconv.Itoa(int(firstHandoff.No)))
+	if err := s.SweepIdleWorkers(context.Background(), idleNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, one.ID); got != 1 {
+		t.Fatalf("idle notices after a repeat sweep = %d, want 1", got)
+	}
+	second := settleIdleTurn(t, s, one, "ses_one", room.ID, 24)
+	secondHandoff := idleHandoff(t, s, one, lead, room.ID, second.ID, "out_idle_partial_2", "partial")
+	if err := s.SweepIdleWorkers(context.Background(), idleNow); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleNoticeCount(t, s, one.ID); got != 2 {
+		t.Fatalf("idle notices after a new partial stretch = %d, want 2", got)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id
+		WHERE n.agent_id=? AND n.wake_reason='worker_idle' ORDER BY n.created_at DESC LIMIT 1`, lead.ID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if want := "worker @" + one.ID + " managed by @" + lead.ID + " idle since 10:31Z after a partial handoff #" + strconv.Itoa(int(secondHandoff.No)); body != want {
+		t.Fatalf("second stretch notice = %q, want %q", body, want)
+	}
+}
+
 // A worker with a run_command of its own queued or running is not idle: its completion will wake it.
 func TestIdleWorkerWithARunningCommandIsQuiet(t *testing.T) {
 	t.Parallel()
