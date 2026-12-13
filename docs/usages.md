@@ -44,6 +44,9 @@ When the [price list](pricing.md) gains a model after its turns were already
 stored, the server fills those historical costs once at startup, in the
 background, and marks them estimated: they count in the totals and in the
 `estimated` coverage like any other price-list cost.
+ A Codex or Vibe model in a role pool with no price raises a
+`pricing_missing` system event, so a gap that would leave turns uncosted is
+visible before it distorts the totals.
 
 ## Remaining-quota alerts
 

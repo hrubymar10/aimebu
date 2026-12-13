@@ -26,6 +26,10 @@ were measured, never overwrites an existing cost, and marks what it fills
 `estimated` (`source='estimated'` in `usage_record`). The usage totals and the
 lifetime cost add that cost like any other.
 
+A role pool whose Codex or Vibe model has no price raises a `pricing_missing`
+system event, so the gap is visible in the system-events feed before it
+distorts the totals.
+
 ## Updating the price list
 
 An AI updating prices should:

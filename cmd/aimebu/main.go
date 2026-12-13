@@ -1026,6 +1026,11 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 	if err := service.Store.DetectPoolChanges(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "pool change detection: %v\n", err)
 	}
+	// A codex or vibe model in a role pool that the price list does not price would leave its turns without a cost: record the
+	// notable system event once per project, so the missing price is visible.
+	if err := service.Store.DetectUnpricedPoolModels(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "pricing gap detection: %v\n", err)
+	}
 	service.StartUpdateCheck(ctx)
 	// The database's own health: PRAGMA quick_check on a read connection, two minutes after start and then hourly. Like every other server loop
 	// it ends with ctx; a check in flight is cancelled with it.

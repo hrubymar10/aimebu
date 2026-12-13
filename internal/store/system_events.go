@@ -33,7 +33,7 @@ var systemEventKinds = []string{
 	"recovery_decision", "recovery_override", "recovery_overlap_override", "recovery_quiescent",
 	"recovery_continuation_cancelled", "recovery_continuation_requeued",
 	"usage_limit_threshold", "usage_limit_reset", "usage_limit_decided",
-	"usage_login_rejected",
+	"usage_login_rejected", "pricing_missing",
 	"scope_control_requested", "notes_dropped",
 	"machine_created", "machine_approved", "machine_revoked", "machine_key_rotated", "machine_pairing_created", "machine_scope_updated", "supervisor_instance_gone",
 	"supervisor_journal_stuck", "supervisor_multiple_active", "supervisor_journal_unknown_turn",
