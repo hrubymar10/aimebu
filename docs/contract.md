@@ -1197,10 +1197,17 @@ Inbox, usage, events, settings
   resolved_by?, resolved_at?, created_at, lead_due_at?, recovery_lead_id?) — `assignee` returns in slice 4.
   A provider usage-limit exit holds the agent's new turns and leaves the failed
   turn's notes queued. It creates no recovery item while the limit holds. The
-  owner sees one open `usage_info` notice per machine, tool, account and limit
-  window; it names the account, reset time when known, and number of waiting
-  agents. The notice updates as agents join or leave and resolves when none
-  remain. Retry now and Abandon remain available by hand. A repeated limit
+  owner sees one open `usage_info` notice per machine, tool and account (the
+  login, or the tool when none was recorded), whatever reset time each paused
+  agent met; it names the account and the number of paused agents, and says
+  the paused turns continue on their own when the limit lifts (without a
+  reset time in the payload: once fresh usage shows headroom). The latest
+  reset time also rides in the payload (`reset_at`, ISO UTC, with the count
+  and account) and the client renders it in the viewer's own zone. The notice
+  updates in place as agents join or leave and resolves when none remain.
+  Retry now and Abandon remain available by hand. A card an older schema left
+  open (keyed by an exact reset time) is folded into the account card on the
+  next sync. A repeated limit
   after an automatic retry raises an ordinary recovery item instead of
   automatically retrying again in the same window. If it repeats within three
   minutes, that item explains that the automatic retry failed again within

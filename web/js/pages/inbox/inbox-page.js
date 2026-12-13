@@ -1,6 +1,6 @@
 import { html, useRef, useState } from '../../ui.js';
 import { rights } from '../../api.js';
-import { relativeTime, absoluteTime } from '../../time.js';
+import { relativeTime, absoluteTime, clockTime } from '../../time.js';
 import { IconButton } from '../../components/icon-button.js';
 import { AnswerControls } from '../../components/answer-controls.js';
 import { InlineMarkdown, Markdown } from '../../markdown-leaf.js';
@@ -86,8 +86,12 @@ function Card({ item, store, rooms, onJump, openUsages }) {
       ${item.can_decide ? html`<div class="inbox-decisions">${POOL_CHOICES.map(([label, choice, icon, classes]) => html`<button type="button" class=${classes} data-choice=${choice} title=${label} disabled=${pending} onClick=${() => store.decide(item, choice)}><span class=${`icon-mask icon-mask-${icon}`} aria-hidden="true"></span> ${label}</button>`)}</div>` : html`<p class="inbox-evidence">The project owner or an admin must decide this.</p>`}`);
   }
   if (kind === 'usage_limit' || kind === 'usage_info') {
+    // A provider-limit card also says its paused turns continue on their own when the limit lifts, naming the reset the payload
+    // carries in the viewer's zone (the clock time, with the full moment as the tooltip); without a reset time in the payload the sentence says so without one.
+    const at = kind === 'usage_info' && item.provider_limit_agents && item.provider_limit_reset_at;
+    const continuation = at && html`<p class="inbox-evidence">${item.provider_limit_agents === 1 ? 'It continues' : 'They continue'} on their own at <time dateTime=${at} data-time-tip=${absoluteTime(at)}>${clockTime(at)}</time>.</p>`;
     const warning = retryWarning(item);
-    return wrap(html`${jump}<div class="inbox-decisions">${decisionOptions(item).map(([label, choice]) => button(label, () => decide(choice), choice.startsWith('abandon') ? 'btn btn-danger' : 'btn btn-primary', { 'data-choice': choice }))}</div>${warning && html`<small class="inbox-retry-warning">${warning}</small>`}`);
+    return wrap(html`${jump}${continuation}<div class="inbox-decisions">${decisionOptions(item).map(([label, choice]) => button(label, () => decide(choice), choice.startsWith('abandon') ? 'btn btn-danger' : 'btn btn-primary', { 'data-choice': choice }))}</div>${warning && html`<small class="inbox-retry-warning">${warning}</small>`}`);
   }
   if (kind === 'delivery_failed' && item.recovery_phase === 'answer_held' && item.can_decide) return wrap(html`${jump}${evidence}<div class="inbox-decisions">${decisionOptions(item).map(([label, choice]) => button(label, () => decide(choice), choice.startsWith('abandon') ? 'btn btn-danger' : 'btn', { 'data-choice': choice }))}</div>`);
   if (kind === 'delivery_failed') return wrap(html`${jump}${evidence}${item.can_decide && html`<${IconButton} name="close" label="Dismiss" disabled=${pending} onClick=${() => store.dismiss(item)} />`}`);

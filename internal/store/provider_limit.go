@@ -192,7 +192,7 @@ func (tx *Tx) recordProviderLimit(turnID, agentID, projectID, roomID, tool, rese
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT machine_id FROM agent WHERE id=?`, agentID).Scan(&machineID); err != nil {
 		return err
 	}
-	if err := tx.syncProviderLimitNotice(machineID, tool, login, providerLimitWindow(resetAt), projectID, roomID, turnID, agentID); err != nil {
+	if err := tx.syncProviderLimitNotice(machineID, tool, login, projectID, roomID, turnID, agentID); err != nil {
 		return err
 	}
 	_, err = tx.AppendEvent(Event{Kind: "provider_limit_detected", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
@@ -200,13 +200,102 @@ func (tx *Tx) recordProviderLimit(turnID, agentID, projectID, roomID, tool, rese
 	return err
 }
 
-func (tx *Tx) syncProviderLimitNotice(machineID, tool, login, windowKey, projectID, roomID, turnID, agentID string) error {
-	var count int
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM provider_limit p JOIN agent a ON a.id=p.agent_id
-		WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=? AND COALESCE(p.reset_at,'unknown')=?`,
-		machineID, tool, login, windowKey).Scan(&count); err != nil {
+// providerLimitNoticeWindow is the notice's window_key: one open usage_info
+// card per account (a machine's agents of a tool on one login), whatever reset
+// time each paused agent met — every agent's own cool-down used to open its
+// own card, keyed by the exact reset timestamp (the per-window key the old
+// syncProviderLimitNotice matched on). Rows still carrying a reset timestamp
+// as their window_key are cards an older schema left open; the next sync
+// folds them into the account card.
+const providerLimitNoticeWindow = "account"
+
+// foldProviderLimitNotices reduces the account's notice rows to at most one,
+// the account card. A card an older schema left open (its window_key is the
+// exact reset time it was keyed by) is adopted as the account card when none
+// exists yet, or resolved and dropped when one does, so no old card stays open
+// forever beside the new one.
+func (tx *Tx) foldProviderLimitNotices(machineID, tool, login, projectID, roomID string) error {
+	type noticeRow struct{ itemID, window, state string }
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT pn.inbox_item_id,pn.window_key,i.state
+		FROM provider_limit_notice pn JOIN inbox_item i ON i.id=pn.inbox_item_id
+		WHERE pn.machine_id=? AND pn.tool=? AND pn.login=? ORDER BY pn.window_key`, machineID, tool, login)
+	if err != nil {
 		return err
 	}
+	notices := []noticeRow{}
+	for rows.Next() {
+		var n noticeRow
+		if err := rows.Scan(&n.itemID, &n.window, &n.state); err != nil {
+			rows.Close()
+			return err
+		}
+		notices = append(notices, n)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	account := -1
+	for i, n := range notices {
+		if n.window == providerLimitNoticeWindow {
+			account = i
+			break
+		}
+	}
+	if account < 0 && len(notices) > 0 {
+		// Adopt the newest legacy card (ISO timestamps order lexicographically;
+		// "unknown" sorts after them, so prefer a real timestamp when there is one).
+		account = len(notices) - 1
+		for i := len(notices) - 1; i >= 0; i-- {
+			if notices[i].window != "unknown" {
+				account = i
+				break
+			}
+		}
+		if _, err := tx.Exec(`UPDATE provider_limit_notice SET window_key=? WHERE machine_id=? AND tool=? AND login=? AND window_key=? AND inbox_item_id=?`,
+			providerLimitNoticeWindow, machineID, tool, login, notices[account].window, notices[account].itemID); err != nil {
+			return err
+		}
+	}
+	for i, n := range notices {
+		if i == account {
+			continue
+		}
+		if n.state == "open" {
+			if _, err := tx.Exec(`UPDATE inbox_item SET state='resolved',rev=rev+1,resolved_at=? WHERE id=?`, timestamp(), n.itemID); err != nil {
+				return err
+			}
+			if _, err := tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: projectID, RoomID: roomID,
+				PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": n.itemID})}); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM provider_limit_notice WHERE machine_id=? AND tool=? AND login=? AND window_key=? AND inbox_item_id=?`,
+			machineID, tool, login, n.window, n.itemID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (tx *Tx) syncProviderLimitNotice(machineID, tool, login, projectID, roomID, turnID, agentID string) error {
+	if err := tx.foldProviderLimitNotices(machineID, tool, login, projectID, roomID); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM provider_limit p JOIN agent a ON a.id=p.agent_id
+		WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=?`,
+		machineID, tool, login).Scan(&count); err != nil {
+		return err
+	}
+	var reset sql.NullString
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT MAX(p.reset_at) FROM provider_limit p JOIN agent a ON a.id=p.agent_id
+		WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=? AND p.reset_at IS NOT NULL AND p.reset_at<>''`,
+		machineID, tool, login).Scan(&reset); err != nil {
+		return err
+	}
+	windowKey := providerLimitNoticeWindow
 	var itemID string
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT inbox_item_id FROM provider_limit_notice
 		WHERE machine_id=? AND tool=? AND login=? AND window_key=?`, machineID, tool, login, windowKey).Scan(&itemID)
@@ -231,14 +320,26 @@ func (tx *Tx) syncProviderLimitNotice(machineID, tool, login, windowKey, project
 	if account == "" {
 		account = tool
 	}
-	message := fmt.Sprintf("account %s: limit", account)
-	if windowKey != "unknown" {
-		message += " until " + windowKey
-	} else {
-		message += " until fresh usage confirms headroom"
+	resetAt := reset.String
+	agents := "agents"
+	it := "they continue on their own"
+	if count == 1 {
+		agents = "agent"
+		it = "it continues on its own"
 	}
-	message += fmt.Sprintf(", %d agents waiting. Retry now or abandon the waiting turns by hand.", count)
-	options, err := json.Marshal(inboxAsk{Text: message, Options: []string{"Retry now", "Abandon"}})
+	// The text itself carries no clock time: the reset time rides in the
+	// payload (ResetAt, ISO UTC) and the client renders it in the viewer's
+	// local time. The sentence still says the limit lifts on its own and the
+	// paused turns continue — the native apps, which show only the text, read
+	// the continuation here; no "by hand" advice.
+	message := fmt.Sprintf("account %s: %d %s paused by the provider limit; %s", account, count, agents, it)
+	if resetAt != "" {
+		message += " when it lifts."
+	} else {
+		message += " once fresh usage shows headroom."
+	}
+	options, err := json.Marshal(inboxAsk{Text: message, Options: []string{"Retry now", "Abandon"},
+		Account: account, AgentsPaused: count, ResetAt: resetAt})
 	if err != nil {
 		return err
 	}
@@ -292,10 +393,10 @@ func (tx *Tx) clearProviderLimitAuto(agentID string) error {
 }
 
 func (tx *Tx) clearProviderLimit(agentID string) error {
-	var projectID, roomID, machineID, tool, login string
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,t.room_id,a.machine_id,p.tool,COALESCE(p.login,'') FROM provider_limit p
+	var projectID, roomID, machineID, tool, login, turnID string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,t.room_id,a.machine_id,p.tool,COALESCE(p.login,''),p.turn_id FROM provider_limit p
 		JOIN agent a ON a.id=p.agent_id JOIN turn t ON t.id=p.turn_id WHERE a.id=?`, agentID).
-		Scan(&projectID, &roomID, &machineID, &tool, &login)
+		Scan(&projectID, &roomID, &machineID, &tool, &login, &turnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -305,34 +406,14 @@ func (tx *Tx) clearProviderLimit(agentID string) error {
 	if _, err := tx.Exec(`DELETE FROM provider_limit WHERE agent_id=?`, agentID); err != nil {
 		return err
 	}
-	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT pn.window_key,i.project_id,i.room_id,COALESCE(i.turn_id,''),COALESCE(i.agent_id,'')
-		FROM provider_limit_notice pn JOIN inbox_item i ON i.id=pn.inbox_item_id
-		WHERE pn.machine_id=? AND pn.tool=? AND pn.login=? ORDER BY pn.window_key`, machineID, tool, login)
-	if err != nil {
+	// One card per account: the sync folds any card an older schema left open,
+	// updates the account card in place, and resolves it when this was the last
+	// agent of the account.
+	if err := tx.syncProviderLimitNotice(machineID, tool, login, projectID, roomID, turnID, agentID); err != nil {
 		return err
-	}
-	type notice struct{ window, project, room, turn, agent string }
-	notices := []notice{}
-	for rows.Next() {
-		var n notice
-		if err := rows.Scan(&n.window, &n.project, &n.room, &n.turn, &n.agent); err != nil {
-			rows.Close()
-			return err
-		}
-		notices = append(notices, n)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, n := range notices {
-		if err := tx.syncProviderLimitNotice(machineID, tool, login, n.window, n.project, n.room, n.turn, n.agent); err != nil {
-			return err
-		}
 	}
 	// Legacy per-agent notices can exist after an upgrade or in old fixtures.
-	rows, err = tx.tx.QueryContext(tx.ctx, `SELECT i.id FROM inbox_item i LEFT JOIN provider_limit_notice pn ON pn.inbox_item_id=i.id
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT i.id FROM inbox_item i LEFT JOIN provider_limit_notice pn ON pn.inbox_item_id=i.id
 		WHERE i.agent_id=? AND i.kind='usage_info' AND i.requester_kind='system' AND i.requester_id='provider_limit'
 		AND i.state='open' AND pn.inbox_item_id IS NULL`, agentID)
 	if err != nil {
@@ -449,9 +530,9 @@ func (s *Store) DecideProviderLimit(ctx context.Context, itemID, actorID, key, c
 		if state != "open" {
 			return "", ErrAlreadyResolved
 		}
-		var machineID, tool, login, windowKey string
-		err = tx.tx.QueryRowContext(tx.ctx, `SELECT machine_id,tool,login,window_key FROM provider_limit_notice WHERE inbox_item_id=?`, itemID).
-			Scan(&machineID, &tool, &login, &windowKey)
+		var machineID, tool, login string
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT machine_id,tool,login FROM provider_limit_notice WHERE inbox_item_id=?`, itemID).
+			Scan(&machineID, &tool, &login)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", err
 		}
@@ -459,8 +540,8 @@ func (s *Store) DecideProviderLimit(ctx context.Context, itemID, actorID, key, c
 		if err == nil {
 			ids = nil
 			rows, err := tx.tx.QueryContext(tx.ctx, `SELECT p.agent_id FROM provider_limit p JOIN agent a ON a.id=p.agent_id
-				WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=? AND COALESCE(p.reset_at,'unknown')=? ORDER BY p.agent_id`,
-				machineID, tool, login, windowKey)
+				WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=? ORDER BY p.agent_id`,
+				machineID, tool, login)
 			if err != nil {
 				return "", err
 			}

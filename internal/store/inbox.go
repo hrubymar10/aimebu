@@ -36,8 +36,13 @@ type InboxEntry struct {
 	FreeText         bool                  `json:"free_text"`
 	ProposedAnswers  []string              `json:"proposed_answers,omitempty"`
 	OpenQuestions    []answer.OpenQuestion `json:"open_questions,omitempty"`
-	State            string                `json:"state"`
-	Seen             bool                  `json:"seen"`
+	// ProviderLimit* carries a provider-limit usage_info card's structured description: the account, the number of paused agents and
+	// the limit's reset time in ISO UTC (empty when unknown); the client renders the reset in the viewer's local time.
+	ProviderLimitAccount string `json:"provider_limit_account,omitempty"`
+	ProviderLimitAgents  int    `json:"provider_limit_agents,omitempty"`
+	ProviderLimitResetAt string `json:"provider_limit_reset_at,omitempty"`
+	State                string `json:"state"`
+	Seen                 bool   `json:"seen"`
 	// InboxHidden marks an attention item outside the home room: the chat still shows its controls, the Inbox view and the counts leave it out.
 	InboxHidden       bool   `json:"inbox_hidden,omitempty"`
 	Rev               int64  `json:"rev"`
@@ -80,6 +85,12 @@ type inboxAsk struct {
 	RespawnFailures map[string]string `json:"respawn_failures,omitempty"`
 	// PoolFingerprint records the affected agent IDs and their role pools when the card revision was written.
 	PoolFingerprint string `json:"pool_fingerprint,omitempty"`
+	// Account, AgentsPaused and ResetAt describe a provider-limit usage_info card: the account (the login, or the tool when none was
+	// recorded), how many of its agents are paused, and the limit's reset time in ISO UTC (empty when the provider did not report
+	// one). The text itself stays time-free; the client renders the reset in the viewer's local time.
+	Account      string `json:"account,omitempty"`
+	AgentsPaused int    `json:"agents_paused,omitempty"`
+	ResetAt      string `json:"reset_at,omitempty"`
 }
 
 // inboxFromSQL and inboxVisibleSQL say which items a person can access. They are shared by the full
@@ -214,6 +225,9 @@ func (s *Store) inboxEntriesForUser(ctx context.Context, userID, where string) (
 			item.Options = []string{}
 		}
 		item.FreeText = ask.FreeText
+		item.ProviderLimitAccount = ask.Account
+		item.ProviderLimitAgents = ask.AgentsPaused
+		item.ProviderLimitResetAt = ask.ResetAt
 		if len(ask.RespawnFailures) > 0 {
 			if failures == nil {
 				failures = map[int]map[string]string{}

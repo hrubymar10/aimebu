@@ -1224,8 +1224,12 @@ answers and exits cleanly after the provider's 429 "session usage
 limit" errors does not count as answered — its notes go back to the queue,
 one usage-limit notice goes to the person, and the answer receipt itself is
 kept as what the harness said. The owner sees one
-informational Inbox item per account and limit window, with the reset time and
-number of waiting agents. A usable account switch or a fresh usage reading
+informational Inbox item per account (a machine's agents of a tool on one
+login, whatever reset time each paused agent met), naming the account and the
+number of paused agents and saying the paused turns continue on their own when
+the limit lifts (without a reset time: once fresh usage shows headroom); the
+latest reset time also rides in the payload and the client
+renders it in the viewer's own zone. A usable account switch or a fresh usage reading
 confirming headroom releases the hold and retries each agent once. A repeated
 limit after that retry waits for a manual recovery decision; a repeat within
 three minutes says why. Retry now and Abandon remain available on the notice.

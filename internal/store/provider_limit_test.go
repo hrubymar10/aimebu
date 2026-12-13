@@ -36,7 +36,8 @@ func TestProviderLimitKnownFailureGatesWithoutRecovery(t *testing.T) {
 		t.Fatalf("turn=%s/%s note=%s recovery=%t", outcome, settle, noteState, blocked)
 	}
 	items, err := s.InboxForUser(ctx, owner)
-	if err != nil || len(items) != 1 || items[0].Kind != "usage_info" || !strings.Contains(items[0].Question, future.Format("2006-01-02T15:04:05")) {
+	if err != nil || len(items) != 1 || items[0].Kind != "usage_info" || items[0].ProviderLimitResetAt != future.Format("2006-01-02T15:04:05.000000000Z") ||
+		!strings.Contains(items[0].Question, "; it continues on its own when it lifts.") || strings.Contains(items[0].Question, "by hand") {
 		t.Fatalf("inbox=%+v error=%v", items, err)
 	}
 	flags, err := s.AgentHealth(ctx, f.agent.ID, time.Now(), 10*time.Minute)
@@ -184,7 +185,7 @@ func TestProviderLimitGroupsAccountNoticeAndRetriesFIFO(t *testing.T) {
 		}
 	}
 	items, err := s.InboxForUser(ctx, owner)
-	if err != nil || len(items) != 1 || items[0].Kind != "usage_info" || !strings.Contains(items[0].Question, "2 agents waiting") {
+	if err != nil || len(items) != 1 || items[0].Kind != "usage_info" || !strings.Contains(items[0].Question, "2 agents paused by the provider limit; they continue on their own when it lifts.") {
 		t.Fatalf("grouped notice=%+v error=%v", items, err)
 	}
 	if _, err := s.db.Exec(`UPDATE note SET created_at=? WHERE id=?`, time.Now().Add(-time.Hour).UTC().Format(timestampLayout), peerNote.ID); err != nil {
@@ -200,6 +201,135 @@ func TestProviderLimitGroupsAccountNoticeAndRetriesFIFO(t *testing.T) {
 	items, err = s.InboxForUser(ctx, owner)
 	if err != nil || len(items) != 0 {
 		t.Fatalf("resolved notice=%+v error=%v", items, err)
+	}
+}
+
+// One card per account (a machine's agents of a tool on one login), whatever
+// reset time each paused agent met: every agent's own cool-down used to open
+// its own card, because the notice was keyed by the exact reset time.
+func TestProviderLimitNoticeGroupsAccountCardsAcrossResetTimes(t *testing.T) {
+	t.Parallel()
+	s, f, owner := recoveryFixture(t, false)
+	ctx := context.Background()
+	peer, err := s.CreateAgent(ctx, Agent{Slug: "peerlimit", ProjectID: f.project.ID, RoleID: f.agent.RoleID,
+		Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: f.agent.MachineID,
+		CheckoutID: f.agent.CheckoutID, KeyHash: "peer-key", CreatedBy: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, f.room.ID, "agent", peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_peerlimit',?,0,'fresh_with_history',?)`, peer.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	peerNote, err := s.InsertNote(ctx, Note{AgentID: peer.ID, MessageID: f.message.ID, RoomID: f.room.ID, WakeReason: "human_message"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerTurn, err := s.RecordTurn(ctx, Turn{AgentID: peer.ID, SessionID: "ses_peerlimit", Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, peerTurn.ID, peerNote.ID); err != nil {
+		t.Fatal(err)
+	}
+	earlier := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
+	later := time.Now().Add(45 * time.Minute).UTC().Truncate(time.Second)
+	for _, limit := range []struct {
+		turn, agent string
+		reset       time.Time
+	}{
+		{f.turn.ID, f.agent.ID, earlier},
+		{peerTurn.ID, peer.ID, later},
+	} {
+		info := adapter.ExitInfo{ExitCode: 1, ErrorEvent: fmt.Sprintf(`{"type":"turn.failed","message":"usage limit reached; resets at %s"}`, limit.reset.Format(time.RFC3339))}
+		if err := s.RecordProcessInfo(ctx, limit.turn, limit.agent, 0, info); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 || items[0].Kind != "usage_info" {
+		t.Fatalf("one card per account, not per reset time: %+v error=%v", items, err)
+	}
+	card := items[0].ID
+	if question := items[0].Question; !strings.Contains(question, "2 agents paused by the provider limit") ||
+		items[0].ProviderLimitAgents != 2 || items[0].ProviderLimitAccount != "codex" ||
+		items[0].ProviderLimitResetAt != later.Format(timestampLayout) ||
+		strings.Contains(question, "by hand") {
+		t.Fatalf("the card shows the account, the count and the latest reset in the payload, not each reset: %q %+v", question, items[0])
+	}
+	third, err := s.CreateAgent(ctx, Agent{Slug: "thirdlimit", ProjectID: f.project.ID, RoleID: f.agent.RoleID,
+		Tool: "codex", Variant: "native", Model: "test", Provider: "test", MachineID: f.agent.MachineID,
+		CheckoutID: f.agent.CheckoutID, KeyHash: "third-key", CreatedBy: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, f.room.ID, "agent", third.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_thirdlimit',?,0,'fresh_with_history',?)`, third.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	thirdNote, err := s.InsertNote(ctx, Note{AgentID: third.ID, MessageID: f.message.ID, RoomID: f.room.ID, WakeReason: "human_message"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdTurn, err := s.RecordTurn(ctx, Turn{AgentID: third.ID, SessionID: "ses_thirdlimit", Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, thirdTurn.ID, thirdNote.ID); err != nil {
+		t.Fatal(err)
+	}
+	thirdReset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	info := adapter.ExitInfo{ExitCode: 1, ErrorEvent: fmt.Sprintf(`{"type":"turn.failed","message":"usage limit reached; resets at %s"}`, thirdReset.Format(time.RFC3339))}
+	if err := s.RecordProcessInfo(ctx, thirdTurn.ID, third.ID, 0, info); err != nil {
+		t.Fatal(err)
+	}
+	items, err = s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 || items[0].ID != card || !strings.Contains(items[0].Question, "3 agents paused by the provider limit; they continue on their own when it lifts.") ||
+		items[0].ProviderLimitResetAt != thirdReset.Format(timestampLayout) {
+		t.Fatalf("the card updates in place as agents join: %+v error=%v", items, err)
+	}
+	if n, err := s.ClearToolProviderLimits(ctx, f.agent.MachineID, "codex"); err != nil || n != 3 {
+		t.Fatalf("switch cleared=%d error=%v", n, err)
+	}
+	items, err = s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("the card resolves when the last agent is released: %+v error=%v", items, err)
+	}
+}
+
+// A card an older schema left open (one per exact reset time) folds into the
+// account card on the next sync, instead of staying open forever.
+func TestProviderLimitNoticeFoldsLegacyResetTimeCards(t *testing.T) {
+	t.Parallel()
+	s, f, owner := recoveryFixture(t, false)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,turn_id,agent_id,requester_kind,requester_id,kind,created_at)
+		VALUES ('inb_legacylimit',?,?,?,?,'system','provider_limit','usage_info',?)`, f.project.ID, f.room.ID, f.turn.ID, f.agent.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO provider_limit_notice(machine_id,tool,login,window_key,inbox_item_id) VALUES (?,?,?,?,?)`,
+		f.agent.MachineID, "codex", "", "2026-12-13T18:11:50.013933000Z", "inb_legacylimit"); err != nil {
+		t.Fatal(err)
+	}
+	reset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	info := adapter.ExitInfo{ExitCode: 1, ErrorEvent: fmt.Sprintf(`{"type":"turn.failed","message":"usage limit reached; resets at %s"}`, reset.Format(time.RFC3339))}
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, info); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 || items[0].ID != "inb_legacylimit" {
+		t.Fatalf("the legacy card is adopted as the account card, not left open beside a new one: %+v error=%v", items, err)
+	}
+	if !strings.Contains(items[0].Question, "1 agent paused by the provider limit; it continues on its own when it lifts.") || strings.Contains(items[0].Question, "by hand") {
+		t.Fatalf("the adopted card is reworded: %q", items[0].Question)
+	}
+	var legacyState string
+	if err := s.db.QueryRow(`SELECT state FROM inbox_item WHERE id='inb_legacylimit'`).Scan(&legacyState); err != nil || legacyState != "open" {
+		t.Fatalf("the adopted legacy card stays open as the account card: state=%q error=%v", legacyState, err)
 	}
 }
 
@@ -313,10 +443,17 @@ func TestProviderLimitAbandonAbortsQueuedNotesAndLiftsHold(t *testing.T) {
 
 func TestProviderLimitUnknownResetClearsOnReactivate(t *testing.T) {
 	t.Parallel()
-	s, f, _ := recoveryFixture(t, false)
+	s, f, owner := recoveryFixture(t, false)
 	ctx := context.Background()
 	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0, adapter.ExitInfo{ExitCode: 1, StderrTail: "Codex usage limit"}); err != nil {
 		t.Fatal(err)
+	}
+	// No reset time in the payload: the text still says the wait ends on its
+	// own, on headroom rather than at a time (singular: one agent).
+	items, err := s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 || !strings.Contains(items[0].Question, "; it continues on its own once fresh usage shows headroom.") ||
+		strings.Contains(items[0].Question, "by hand") || items[0].ProviderLimitResetAt != "" {
+		t.Fatalf("unknown-window wording=%q error=%v", items[0].Question, err)
 	}
 	flags, err := s.AgentHealth(ctx, f.agent.ID, time.Now(), 10*time.Minute)
 	if err != nil || len(flags) != 1 || flags[0].Code != "out_of_quota" || flags[0].ResetAt != "" {

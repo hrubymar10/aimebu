@@ -44,7 +44,8 @@ const items = () => [
   { ...base, id: 'bnd1', kind: 'approval', boundary_pending: true, boundary_machine: 'Remote', boundary_path: '/work', boundary_requester: 'lead', question: 'Approve agent on remote machine?' },
   { ...base, id: 'bnd2', kind: 'approval', boundary_pending: true, boundary_machine: 'Remote', boundary_path: '/work', boundary_requester: 'lead', question: 'Another request', can_decide: false },
   { id: 'ua1', project_id: '', room_id: '', kind: 'usage_alert', question: 'Codex session: 19.0% remaining', rev: 0, state: 'open' },
-  { ...base, id: 'ul1', kind: 'usage_info', question: 'Account reached its provider limit; 2 agents waiting.', options: ['Retry now', 'Abandon'] },
+  { ...base, id: 'ul1', kind: 'usage_info', question: 'account pi: 2 agents paused by the provider limit; they continue on their own when it lifts.', options: ['Retry now', 'Abandon'], provider_limit_account: 'pi', provider_limit_agents: 2, provider_limit_reset_at: '2027-01-20T19:14:00Z' },
+  { ...base, id: 'ul2', kind: 'usage_info', question: 'account codex: 1 agent paused by the provider limit; it continues on its own once fresh usage shows headroom.', options: ['Retry now', 'Abandon'], provider_limit_account: 'codex', provider_limit_agents: 1 },
   { id: 'q2', project_id: 'p2', room_id: 'r2', kind: 'question', question: 'In another room', options: ['Fine'], rev: 1, state: 'open', can_decide: true },
 ];
 
@@ -210,8 +211,8 @@ async function main() {
     {
       const page = await mount();
       await waitList(page);
-      assert.deepEqual(await page.$$eval('.inbox-group', groups => groups.map(group => group.querySelectorAll('.inbox-card').length)), [12, 1, 1]);
-      assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-count').textContent, document.querySelector('#inbox-count').hidden, document.querySelector('#inbox-toggle').title, document.title]), ['14', false, 'Inbox, 14 waiting', '(14) aimebu']);
+      assert.deepEqual(await page.$$eval('.inbox-group', groups => groups.map(group => group.querySelectorAll('.inbox-card').length)), [13, 1, 1]);
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#inbox-count').textContent, document.querySelector('#inbox-count').hidden, document.querySelector('#inbox-toggle').title, document.title]), ['15', false, 'Inbox, 15 waiting', '(15) aimebu']);
       const cards = await summary(page);
       const by = id => cards.find(card => card.id === id);
       assert.deepEqual([by('q1').kind, by('q1').buttons, by('q1').extra[5]], ['Question', ['Open in room', 'Option A', 'Option B', 'Own answer…', 'Send answer', 'Dismiss'], true]);
@@ -228,6 +229,10 @@ async function main() {
       assert.deepEqual([by('ua1').kind, by('ua1').buttons], ['Usage alert', ['Open Usages', 'Dismiss usage alert']]);
       assert.deepEqual(await page.$eval('[data-inbox-id=ua1]', card => [...card.querySelectorAll('button')].map(b => b.textContent.trim()).filter(Boolean)), ['Open Usages', 'Dismiss'], 'Dismiss is a word, and the chart is marked as the state now, the headline being the one sent with the alert');
       assert.deepEqual([by('ul1').kind, by('ul1').buttons], ['Usage notice', ['Open in room', 'Retry now', 'Abandon']]);
+      assert.deepEqual(by('ul1').evidence, ['They continue on their own at ' + await page.$eval('[data-inbox-id=ul1] time', el => el.textContent) + '.'], 'the card promises the held turns continue on their own, at the reset in the viewer\'s zone');
+      assert.deepEqual(await page.$eval('[data-inbox-id=ul1] time', el => [el.getAttribute('dateTime'), el.getAttribute('data-time-tip') !== '']), ['2027-01-20T19:14:00Z', true]);
+      assert.equal(await page.$eval('[data-inbox-id=ul1] time', el => { const at = new Date(el.getAttribute('dateTime')); return el.textContent === new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(at); }), true, 'the shown time is the viewer\'s local clock rendering of the payload instant');
+      assert.deepEqual(by('ul2').evidence, [], 'no reset time in the payload: the card shows the server text, whose own continuation sentence keeps the promise on screen');
       assert.deepEqual([by('q2').buttons], [['Open in room', 'Fine', 'Dismiss']]);
       assert.deepEqual(await page.evaluate(() => window.__onItems.length), 1);
       await page.close();
@@ -351,7 +356,7 @@ async function main() {
       await page.evaluate(() => { window.__items = window.__items.filter(item => item.id !== 'q2').map(item => (item.id === 'rec1' ? { ...item, rev: 2 } : item)); window.__items.push({ project_id: 'p1', room_id: 'r1', id: 'new1', kind: 'question', question: 'Brand new', options: ['Ok'], rev: 1, state: 'open', can_decide: true }); return window.__inbox.refresh(); });
       assert.deepEqual(await page.evaluate(() => ({ kept: ['q1', 'ap1', 'ro1'].every(id => document.querySelector(`[data-inbox-id=${id}]`).__marked), typed: document.querySelector('[data-inbox-id=q1] .answer-other textarea').value, replaced: !document.querySelector('[data-inbox-id=rec1]').__marked,
         gone: !document.querySelector('[data-inbox-id=q2]'), groups: [...document.querySelectorAll('.inbox-group')].map(g => g.querySelectorAll('.inbox-card').length), arrived: window.__arrived, count: document.querySelector('#inbox-count').textContent })),
-        { kept: true, typed: 'half an answer', replaced: true, gone: true, groups: [13, 1], arrived: [['new1']], count: '14' });
+        { kept: true, typed: 'half an answer', replaced: true, gone: true, groups: [14, 1], arrived: [['new1']], count: '15' });
       await page.close();
     }
     // The resolved event from an agent withdrawal removes its open ask without a page reload.
