@@ -1164,6 +1164,15 @@ async function main() {
     await answer(page, held, 200, { unread_count: 1, read_cursor: 40 }); await settle(page);
     assert.equal(await count(page, 'POST', '/api/rooms/rm_api/read'), 1, 'a reset sends no follow-up for the old room');
     await page.close();
+    // A routine notice (a compaction notice, say) as the room's newest message counts as nothing unread, so a room left with only that notice after the
+    // cursor still moves the cursor onto it: opening the room must not leave the reader's marker above the notice.
+    page = await mount({ auto: answerAll({ 'GET /api/projects/prj_a/rooms': rooms().prj_a.map(item => item.id === 'rm_api' ? { ...item, unread_count: 0, attention_count: 0, read_cursor: 39 } : item) }) });
+    await page.evaluate(() => { window.__shown = { rm_api: 40 }; window.__sidebar.markSeen(window.__sidebar.rooms.get('rm_api')); });
+    const routine = await waitRequest(page, 'POST', '/api/rooms/rm_api/read');
+    assert.deepEqual(await page.evaluate(index => window.__requests[index].body, routine), { seq: 40 }, 'a routine notice past the cursor still moves it');
+    await answer(page, routine, 200, { unread_count: 0, read_cursor: 40, attention_count: 0 }); await settle(page);
+    assert.equal(await page.evaluate(() => window.__sidebar.rooms.get('rm_api').read_cursor), 40, 'the cursor rests on the routine notice');
+    await page.close();
   }
 
   // The archive search: a query asks after a short wait, a newer query ends the older, an older answer does nothing, hits open their room at the
