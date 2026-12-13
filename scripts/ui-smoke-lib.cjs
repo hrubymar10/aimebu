@@ -32,7 +32,7 @@ for (const args of [['add', 'README.md'], ['commit', '-qm', 'base']]) {
 }
 const testHome = path.join(tmp, 'home');
 fs.mkdirSync(testHome, { recursive: true });
-const isolatedEnv = { ...process.env, HOME: testHome, CODEX_HOME: path.join(testHome, '.codex'), CLAUDE_CONFIG_DIR: path.join(testHome, '.claude'), AIMEBU_CONFIG_DIR: tmp, AIMEBU_SENTRY_DSN: 'off' };
+const isolatedEnv = { ...process.env, HOME: testHome, CODEX_HOME: path.join(testHome, '.codex'), CLAUDE_CONFIG_DIR: path.join(testHome, '.claude'), AIMEBU_CONFIG_DIR: tmp, AIMEBU_SENTRY_DSN: 'off', AIMEBU_EFFORT: '1' };
 for (const name of ['AIMEBU_URL', 'AIMEBU_BIND', 'AIMEBU_ALLOW', 'AIMEBU_ALLOWED_HOSTS', 'AIMEBU_TLS_CERT', 'AIMEBU_TLS_KEY', 'AIMEBU_TLS_PORT', 'AIMEBU_OWNER_LOGIN', 'AIMEBU_OWNER_PASSWORD']) delete isolatedEnv[name];
 const binary = path.join(tmp, 'aimebu');
 const build = spawnSync('go', ['build', '-o', binary, './cmd/aimebu'], { stdio: 'inherit' });

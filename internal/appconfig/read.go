@@ -28,6 +28,7 @@ type fileConfig struct {
 		ForceEnableRemoteMachines *bool   `toml:"force_enable_remote_machines"`
 		AllowNative               *bool   `toml:"allow_native"`
 		Usages                    *bool   `toml:"usages"`
+		EffortEnabled             *bool   `toml:"effort_enabled"`
 		DebugPprof                *bool   `toml:"debug_pprof"`
 		DBCheckInterval           *string `toml:"db_check_interval"`
 	} `toml:"server"`

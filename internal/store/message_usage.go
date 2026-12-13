@@ -10,20 +10,23 @@ import (
 // carries the turn's figures: they are the turn's, not the message's, so nothing may add them up across messages (the totals sum
 // usage_record, which holds each turn once). A figure the harness did not report is nil, never zero.
 type MessageUsage struct {
-	EffortRequested     *string  `json:"effort_requested"`
-	EffortEffective     *string  `json:"effort_effective"`
-	EffortSource        string   `json:"effort_source"`
-	EffortProviderValue *string  `json:"effort_provider_value"`
-	TurnID              string   `json:"turn_id"`
-	Index               int      `json:"index"`
-	Count               int      `json:"count"`
-	TokensIn            *int64   `json:"tokens_in,omitempty"`
-	TokensOut           *int64   `json:"tokens_out,omitempty"`
-	CacheRead           *int64   `json:"tokens_cache_read,omitempty"`
-	CacheWrite          *int64   `json:"tokens_cache_write,omitempty"`
-	Cost                *float64 `json:"cost,omitempty"`
-	CostSource          string   `json:"cost_source,omitempty"`
-	Model               string   `json:"model,omitempty"`
+	EffortRequested     *string `json:"effort_requested"`
+	EffortEffective     *string `json:"effort_effective"`
+	EffortSource        string  `json:"effort_source"`
+	EffortProviderValue *string `json:"effort_provider_value"`
+	// EffortEnabled reports the server's effort switch (AIMEBU_EFFORT): a
+	// client that sees false hides the usage line's effort snapshot.
+	EffortEnabled bool     `json:"effort_enabled"`
+	TurnID        string   `json:"turn_id"`
+	Index         int      `json:"index"`
+	Count         int      `json:"count"`
+	TokensIn      *int64   `json:"tokens_in,omitempty"`
+	TokensOut     *int64   `json:"tokens_out,omitempty"`
+	CacheRead     *int64   `json:"tokens_cache_read,omitempty"`
+	CacheWrite    *int64   `json:"tokens_cache_write,omitempty"`
+	Cost          *float64 `json:"cost,omitempty"`
+	CostSource    string   `json:"cost_source,omitempty"`
+	Model         string   `json:"model,omitempty"`
 	// Partial is true when part of the turn's spend was not seen (it ended without a report), so the figures are a floor.
 	Partial bool `json:"partial,omitempty"`
 }
@@ -176,6 +179,7 @@ func (s *Store) UsageForMessages(ctx context.Context, messages []Message) (map[s
 		}
 		usage.Count = max(len(order[turnID]), 1)
 		usage.Index = max(position[message.SourceOutID], 1)
+		usage.EffortEnabled = EffortEnabled()
 		out[message.ID] = usage
 	}
 	return out, nil

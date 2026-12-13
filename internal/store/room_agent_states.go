@@ -106,6 +106,7 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 			return RoomAgentStates{}, err
 		}
 		c.MachineIsHost = st.MachineIsHost
+		c.EffortEnabled = EffortEnabled()
 		if hasSwitch {
 			c.Switch = &sw
 		}

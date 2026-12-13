@@ -266,7 +266,7 @@ func (s *Server) spawnCatalog(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item)
 	}
 	// A connected supervisor that predates harnesses cannot be given any, so the dialogs say to update it instead of staying mute.
-	writeJSON(w, http.StatusOK, map[string]any{"machine_id": machineID, "tools": items, "supervisor_update_needed": machine != nil && !machine.supportsLaunchers})
+	writeJSON(w, http.StatusOK, map[string]any{"machine_id": machineID, "tools": items, "supervisor_update_needed": machine != nil && !machine.supportsLaunchers, "effort_enabled": store.EffortEnabled()})
 }
 
 const dockerBindUnavailableMessage = "AIMEBU_BIND is loopback-only; Docker needs a non-loopback bind and AIMEBU_ALLOW entry"

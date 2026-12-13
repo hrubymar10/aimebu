@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'message-usage-format.js'), 'utf8');
-const context = { Intl };
+const context = { Intl, __aimebuEffortEnabled: true };
 vm.createContext(context);
 vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { effortSummary, DASH, formatTokens, formatCost, usageRows, usageNotes, usageTooltip, totalsRows, totalsNotes, groupLine, inputTooltip, inputTotal };', context);
 const { DASH, formatTokens, formatCost, usageTooltip } = context.api;
@@ -78,6 +78,11 @@ assert.equal(context.api.groupLine({ agents: 3, turns: 9, tokens_in: 2, tokens_c
 assert.equal(context.api.groupLine({ turns: 2 }), `2 turns \u00b7 ${DASH}`);
 assert.match(context.api.groupLine({ turns: 1, cost: 0.01, cost_estimated: true }), /estimated$/);
 
+// The switch off (the v2.0 default) drops the effort row and note whatever the usage carries.
+context.__aimebuEffortEnabled = false;
+assert.equal(usageRows({ model: 'm', effort_source: 'launch_explicit', effort_requested: 'high', effort_effective: 'high' }).find(row => row[0] === 'Effort'), undefined);
+assert.equal(usageNotes({ effort_source: 'launch_explicit', effort_requested: 'high', effort_effective: 'high' }).some(note => /supervisor passed this level/.test(note)), false);
+context.__aimebuEffortEnabled = true;
 // The effort snapshot is one row after the model, and only when the server sent the fields (an older server's usage has no such row).
 const effortOf = value => usageRows(value).find(row => row[0] === 'Effort');
 assert.equal(effortOf({ model: 'm' }), undefined);

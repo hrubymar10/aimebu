@@ -1,5 +1,5 @@
 import { html, useState, useRef, useEffect } from '../../ui.js';
-import { effortOptions } from '../../effort.js';
+import { effortEnabled, effortOptions } from '../../effort.js';
 
 const textOf = model => model.text || model.label || model.value;
 const matching = (models, needle) => needle ? models.filter(model => [model.text, model.label, model.value, model.note].some(text => String(text || '').toLocaleLowerCase().includes(needle))) : models;
@@ -74,6 +74,7 @@ export function ModelPicker({ models, value, onChange, prefix, label = 'Model', 
 // The reasoning effort of the model picked above: "Harness default" (nothing sent) and the levels that model offers. A model with no effort
 // control gets one disabled option saying so. The note keeps the wording honest: the level is what the supervisor asks for.
 export function EffortSelect({ levels, value, onChange, prefix }) {
+  if (!effortEnabled()) return null; // the v2.0 switch is off: no effort control anywhere
   const { disabled, options } = effortOptions(levels, value || null);
   return html`<div class="effort-select">
     <label for=${`${prefix}-effort`}>Reasoning effort</label>

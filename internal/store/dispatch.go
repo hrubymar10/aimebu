@@ -45,6 +45,9 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		if err != nil {
 			return err
 		}
+		// The switch off launches every turn with the harness default, whatever
+		// the agent or its role pool stores (the value is not rewritten).
+		effortPreference = effectiveEffort(effortPreference)
 		if desired != "active" || revoked {
 			return nil
 		}

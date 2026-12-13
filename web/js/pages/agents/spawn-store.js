@@ -1,7 +1,7 @@
 import { batch, computed, signal } from '../../ui.js';
 import { request, rights } from '../../api.js';
 import { ClaudeSessionPicker } from '../claude-sessions/page.js';
-import { keepEffort, levelsOf } from '../../effort.js';
+import { effortEnabled, keepEffort, levelsOf } from '../../effort.js';
 import { chooseModel, hintParts, historyNote, modelChangeWarning, NEW_ROOM, REOPEN_PREFIX, resumeBanner, resumeToolChoice, sessionEntryState, sortModelOptions, spawnReason, spawnRequest, startRoomChoices, toolKey, worktreeOption } from '../../spawn-model.js';
 import { modelChoice } from '../../model-choice.js';
 import { relativeTime, absoluteTime } from '../../time.js';
@@ -217,7 +217,7 @@ export class SpawnStore {
         this.toolIndex.value = index;
         this.rebuildModels();
         if (this.models.peek().some(option => option.value === choice.model)) batch(() => {
-          this.model.value = choice.model; this.effort.value = choice.effort || '';
+          this.model.value = choice.model; this.effort.value = effortEnabled() ? choice.effort || '' : '';
           // An entry Auto-decide wrote is the recommended pick: the preselect says so until the person picks another model.
           if (choice.recommended) this.models.value = this.models.peek().map(option => option.value === choice.model ? { ...option, recommended: true, text: `${option.text} (recommended)` } : option);
         });

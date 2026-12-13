@@ -47,13 +47,14 @@ async function main() {
   const origin = `http://127.0.0.1:${server.address().port}`;
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
-  const mount = async ({ auto = {}, owner = true, role = 'owner' } = {}) => {
+  const mount = async ({ auto = {}, owner = true, role = 'owner', effort = true } = {}) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
+    await page.evaluate(effort => { globalThis.__aimebuEffortEnabled = effort; }, effort);
     await page.evaluate(async ({ module, owner, role }) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner, admin: owner });
       const { AgentsPanel } = await import(module);
@@ -272,6 +273,10 @@ async function main() {
   // Effort: the collapsed card carries no effort line in any state (harness default, explicit, unknown, or a server without the field);
   // the model tooltip (the harness icon's title) carries "… · effort: <words>"; the expanded card keeps the profile's effort rows.
   {
+    const off = await mount({ effort: false, auto: { 'GET /api/rooms/r1/agents/a1/profile': { turns_today: 1, effort_preference: 'high' } } });
+    await show(off, 'r1', [agent('a1', 'ada', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high' })]);
+    assert.equal(await off.$eval('#agents-list .agent-card .agent-harness-icon', node => node.title), 'claude-opus-5-5 · Claude Code', 'the switch off keeps effort out of the tooltip');
+    await off.close();
     const page = await mount({ auto: { 'GET /api/rooms/r1/agents/a1/profile': { turns_today: 1, effort_preference: 'high' } } });
     const snap = (effort_source, effort_requested, effort_effective, effort_provider_value = null) => ({ latest_usage: { context_used: 1, context_window: 100, effort_source, effort_requested, effort_effective, effort_provider_value } });
     await show(page, 'r1', [agent('a1', 'ada', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high' }), agent('a2', 'bert', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: null }), agent('a3', 'cleo', { tool: 'claude', model: 'claude-opus-5-5', effort_preference: 'high', ...snap('launch_explicit', 'high', 'high', 'budget=8000') }),

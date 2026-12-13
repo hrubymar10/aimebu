@@ -3,7 +3,11 @@
 // A non-null level is what the supervisor selected and passed on, never proof of what the provider honored; `effort_source` says how
 // the value came to be, and `unknown` is shown as "unknown" rather than guessed from tokens or reasoning text.
 
-import { effortSummary, EFFORT_NAMES } from './message-usage-format.js';
+import { effortSummary, EFFORT_NAMES, effortEnabled, setEffortEnabled } from './message-usage-format.js';
+
+// The one switch every effort control and display checks: off (the v2.0 default) hides the Spawn and Switch selects, the role pool select,
+// the card tooltip's words, the profile rows and the usage line's snapshot. The value lives in message-usage-format.js so that file stays import-free.
+export { effortEnabled, setEffortEnabled };
 
 export const HARNESS_DEFAULT = 'Harness default';
 const NO_CONTROL = 'No effort control';

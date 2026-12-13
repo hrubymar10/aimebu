@@ -18,17 +18,25 @@ func TestLaunchPassesAgentEffortPreference(t *testing.T) {
 		t.Skip("script fixture")
 	}
 	for _, tc := range []struct {
-		name    string
-		effort  *string
-		want    string
-		notWant string
-		refused string
+		name      string
+		effort    *string
+		want      string
+		notWant   string
+		refused   string
+		switchEnv string
 	}{
 		{name: "no preference", want: "--model\n", notWant: "--thinking"},
 		{name: "supported level", effort: strPtr("high"), want: "--thinking\nhigh\n"},
 		{name: "unsupported level", effort: strPtr("ultra"), refused: `pi does not support reasoning effort "ultra" (supported: off, minimal, low, medium, high, xhigh, max)`},
+		// The switch is the server's alone: a supervisor whose own environment
+		// says off still passes the effort its delivery carries, because
+		// dropping it there would silently run at another level (contract 4.1).
+		{name: "supervisor switch off still passes the delivery's effort", effort: strPtr("high"), switchEnv: "0", want: "--thinking\nhigh\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.switchEnv != "" {
+				t.Setenv("AIMEBU_EFFORT", tc.switchEnv)
+			}
 			root := t.TempDir()
 			command := filepath.Join(root, "pi")
 			argsPath := filepath.Join(root, "args")

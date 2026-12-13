@@ -73,6 +73,10 @@ var environment = []envVar{
 	{[]string{"AIMEBU_SENTRY_ENV"}, []string{"Sentry environment name (default: dev)"}, "telemetry.sentry_env"},
 	{[]string{"AIMEBU_SENTRY_TRACES_SAMPLE_RATE"}, []string{"Share of requests and page loads traced, 0 to 1 (default: 0.1)", "Repeated polling reads (a room's agents and members, the inbox, the limit guard, a project's rooms) are traced at 1% instead, never above this rate"}, "telemetry.sentry_traces_sample_rate"},
 	{[]string{"AIMEBU_USAGES"}, []string{"Set to 0 to disable credential reads and provider usage requests"}, "server.usages"},
+	{[]string{"AIMEBU_EFFORT"}, []string{
+		"Set to 1 to pass an agent's reasoning effort preference to its harness",
+		"Off (the v2.0 default) hides every effort control and display, keeps the stored",
+		"values in the database, and launches every turn with the harness default"}, "server.effort_enabled"},
 	{[]string{"AIMEBU_WEB_BUNDLE"}, []string{
 		"Set to off to serve the web UI from its ~240 separate modules instead of the one",
 		"bundle the server builds when it starts (for debugging in a browser)"}, ""},

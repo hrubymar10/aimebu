@@ -9,6 +9,11 @@ rechecks it at launch against the shared static level table
 (`internal/adapter/effort.go`, the one list the spawn catalog and the
 dispatch-time snapshot read), refusing an unsupported level before the
 process starts; see [api.md](api.md#launch-wiring-stage-b).
+The one switch `AIMEBU_EFFORT` (config key `server.effort_enabled`, default
+off in v2.0) sits on the server, never in an adapter: while it is off the
+dispatch sends no effort on any delivery, so every launch runs at the harness
+default whatever preference the agent or its role pool stores. An adapter
+always passes the effort a delivery carries and never reads the switch.
 `Turn.Events()` reports activity, usage, compaction, final-answer,
 native-session-started, and process-exit events. Every event has a stable
 `source_event_id`. The first native-session-started event records a native

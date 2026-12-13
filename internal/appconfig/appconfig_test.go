@@ -250,3 +250,30 @@ func TestControlCharacterRefusedAtPutAndNamedAtLoad(t *testing.T) {
 		t.Fatalf("the load error does not name the key: %v", err)
 	}
 }
+
+func TestEffortSwitchIsRegisteredAndDefaultsOff(t *testing.T) {
+	setting, ok := ByEnv("AIMEBU_EFFORT")
+	if !ok || setting.Table != "server" || setting.Key != "effort_enabled" || setting.Kind != KindBool || setting.Default != "false" {
+		t.Fatalf("AIMEBU_EFFORT registry entry = %+v ok=%t", setting, ok)
+	}
+	writeFile(t, "", 0o600)
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	os.Unsetenv("AIMEBU_EFFORT")
+	if Bool("AIMEBU_EFFORT") {
+		t.Fatal("the switch must default to off")
+	}
+	t.Setenv("AIMEBU_EFFORT", "1")
+	if !Bool("AIMEBU_EFFORT") {
+		t.Fatal("AIMEBU_EFFORT=1 must enable the switch")
+	}
+	writeFile(t, "[server]\neffort_enabled = true\n", 0o600)
+	os.Unsetenv("AIMEBU_EFFORT")
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if !Bool("AIMEBU_EFFORT") {
+		t.Fatal("the file's effort_enabled must enable the switch")
+	}
+}

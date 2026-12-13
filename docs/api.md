@@ -2,6 +2,16 @@
 
 ## Reasoning effort (stage A)
 
+Reasoning effort is kept behind one switch: the `appconfig` setting
+`AIMEBU_EFFORT` (config key `server.effort_enabled`), default **off** in v2.0.
+While it is off the requests below still accept and store `effort`, but the
+dispatch sends no effort on any delivery (every turn uses the harness default;
+the supervisor never gates effort itself) and the agent card, the spawn
+catalog and message usage answer
+`effort_enabled:false` so a client hides the control and the display. Stored
+values are not rewritten; turning the switch on restores the described
+behaviour exactly. The web reads the flag from `GET /api/session`.
+
 Spawn requests on both `/api/rooms/{room}/agents` and `/api/agent/agents`
 accept optional `effort`. A role's global and project `default_agents` entries
 accept optional `effort` beside `launcher_id` and `model`. An explicit spawn

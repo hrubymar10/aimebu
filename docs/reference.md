@@ -460,7 +460,7 @@ effective values and their documentation; it refuses to overwrite an existing
 file without `--force`. The keys are snake_case inside TOML tables: `[server]`
 (bind, port, allow, trusted_proxies, allowed_hosts, public_url, owner_login,
 embedded_supervisor, force_enable_remote_machines, allow_native, usages,
-debug_pprof), `[tls]` (cert, key, port — the auto-generated TLS and its
+effort_enabled, debug_pprof), `[tls]` (cert, key, port — the auto-generated TLS and its
 redirect stay server settings in the database, see [HTTPS setup](tls.md)),
 `[telemetry]` (sentry_dsn, sentry_env, sentry_traces_sample_rate), `[update]`
 (channel, check, remote), `[supervisor]` (stuck_minutes, turn_idle, turn_max,

@@ -59,13 +59,14 @@ async function main() {
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
   const room = (id = 'r1', patch = {}) => ({ id, project_id: 'p1', kind: 'task', title: id, lifecycle: 'open', ...patch });
-  const mount = async ({ auto = stable(), admin = true, current = room(), withCard = false } = {}) => {
+  const mount = async ({ auto = stable(), admin = true, current = room(), withCard = false, effort = true } = {}) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
     await page.evaluate(() => { document.querySelector('#app-view').hidden = false; });
+    await page.evaluate(effort => { globalThis.__aimebuEffortEnabled = effort; }, effort);
     await page.evaluate(async ({ module, admin, current, withCard }) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_me', owner: admin, admin });
       const { AgentsPanel } = await import(module);
@@ -243,6 +244,10 @@ async function main() {
     const levels = { tools: [
       { tool: 'codex', variant: 'native', label: 'Codex', launcher_id: 'l1', available: true, models: [{ id: 'gpt-6-sol', label: 'GPT-6 Sol', default: true, effort_levels: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gpt-6-mini', label: 'GPT-6 Mini', effort_levels: ['low', 'medium'] }, { id: 'gpt-6-plain', label: 'GPT-6 Plain', effort_levels: [] }] },
       { tool: 'claude', variant: 'native', label: 'Claude Code', launcher_id: 'l2', available: true, models: [{ id: 'opus', label: 'Opus', default: true, effort_levels: ['low', 'medium', 'high'] }] }] };
+    const off = await mount({ effort: false, auto: stable({ 'GET /api/spawn-catalog?machine_id=m1': levels, 'GET /api/spawn-catalog?machine_id=m2': levels }) });
+    await open(off); await ready(off);
+    assert.equal(await off.$('#spawn-form [name=effort]'), null, 'the switch off hides the effort select');
+    await off.close();
     const page = await mount({ auto: stable({ 'GET /api/spawn-catalog?machine_id=m1': levels, 'GET /api/spawn-catalog?machine_id=m2': levels }) });
     await open(page); await ready(page);
     const effort = () => page.evaluate(() => { const select = document.querySelector('#spawn-form [name=effort]'), label = document.querySelector('#spawn-form label[for=spawn-effort]');

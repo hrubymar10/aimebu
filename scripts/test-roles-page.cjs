@@ -49,12 +49,13 @@ async function main() {
   const origin = `http://127.0.0.1:${server.address().port}`;
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
-  const mount = async ({ auto = AUTO, open = true } = {}) => {
+  const mount = async ({ auto = AUTO, open = true, effort = true } = {}) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
+    await page.evaluate(effort => { globalThis.__aimebuEffortEnabled = effort; }, effort);
     await page.evaluate(async open => {
       const { RoleSettings } = await import('/js/pages/roles/page.js');
       window.__events = [];
@@ -271,6 +272,11 @@ async function main() {
     // model with none; a model change drops a level the new model lacks, and the saved body carries the level only when one is set.
     {
       const effortAuto = { ...AUTO, 'GET /api/spawn-catalog?machine_id=m1': { tools: [{ launcher_id: 'l1', label: 'Codex', models: [{ id: 'a', label: 'A', effort_levels: ['low', 'high'] }, { id: 'b', label: 'B', effort_levels: [] }, { id: 'c', label: 'C', effort_levels: ['high', 'max'] }] }] } };
+      const off = await mount({ auto: effortAuto, effort: false });
+      await click(off, '#roles-cards [data-role-key=leader] .role-card-edit');
+      await click(off, '#role-editor [aria-label="Add default agent"]');
+      assert.equal(await off.$('#role-editor [aria-label="Default agent 1 reasoning effort"]'), null, 'the switch off hides the pool effort select');
+      await off.close();
       const page = await mount({ auto: effortAuto });
       await click(page, '#roles-cards [data-role-key=leader] .role-card-edit');
       await click(page, '#role-editor [aria-label="Add default agent"]');

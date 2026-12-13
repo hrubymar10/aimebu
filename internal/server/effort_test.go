@@ -369,3 +369,42 @@ func TestSwitchIdempotencyDigestSeparatesTheEffortMeanings(t *testing.T) {
 		t.Fatalf("same key, other effort meaning: %d %v, want 409 idempotency_conflict", code, raw)
 	}
 }
+
+// The one switch off (the v2.0 default): the spawn catalog and the agent card
+// say effort_enabled:false, the effort route still accepts and stores the
+// value, and no harness hears of it.
+func TestEffortSwitchOffHidesAndIgnoresThePreference(t *testing.T) {
+	t.Setenv("AIMEBU_EFFORT", "0")
+	f := newFixture(t)
+	f.seed()
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{},
+		capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}}}
+	f.srv.machineMu.Unlock()
+	seedFakePool(t, f, "worker")
+	resp := f.request(http.MethodGet, "/api/spawn-catalog", nil, false)
+	defer resp.Body.Close()
+	var catalog struct {
+		EffortEnabled *bool `json:"effort_enabled"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&catalog); err != nil {
+		t.Fatal(err)
+	}
+	if catalog.EffortEnabled == nil || *catalog.EffortEnabled {
+		t.Fatalf("catalog effort_enabled = %v, want false", catalog.EffortEnabled)
+	}
+	status, card, _ := f.spawnRequest(t, "effort-off-spawn", "worker")
+	if status != 201 || card.ID == "" {
+		t.Fatalf("spawn %d %+v", status, card)
+	}
+	if card.EffortEnabled {
+		t.Fatal("the spawn card must report effort_enabled:false")
+	}
+	code, updated, _ := effortPUT(t, f, f.cookie, f.csrf, card.ID, map[string]any{"effort": "high"})
+	if code != 200 || updated.EffortPreference == nil || *updated.EffortPreference != "high" {
+		t.Fatalf("effort stored while the switch is off: %d %v", code, updated.EffortPreference)
+	}
+	if updated.EffortEnabled {
+		t.Fatal("the effort route's card must report effort_enabled:false")
+	}
+}

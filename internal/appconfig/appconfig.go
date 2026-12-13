@@ -120,6 +120,8 @@ var registry = []Setting{
 		Doc: "Set true when migrating a database to enable host-native launchers; has no effect afterwards"},
 	{Env: "AIMEBU_USAGES", Table: "server", Key: "usages", Kind: KindBool, Default: "true", boolRule: "ne0", Restart: true,
 		Doc: "Set false to disable credential reads and provider usage requests"},
+	{Env: "AIMEBU_EFFORT", Table: "server", Key: "effort_enabled", Kind: KindBool, Default: "false", boolRule: "eq1",
+		Doc: "Set true to pass an agent's reasoning effort preference to its harness; off (the v2.0 default) hides effort controls and launches every turn with the harness default"},
 	{Env: "AIMEBU_DEBUG_PPROF", Table: "server", Key: "debug_pprof", Kind: KindBool, Default: "false", boolRule: "eq1", Sensitive: true, Restart: true,
 		Doc: "Serve owner and admin profiling endpoints under /api/debug/pprof/ when true"},
 	{Env: "AIMEBU_DB_CHECK_INTERVAL", Table: "server", Key: "db_check_interval", Kind: KindDuration, Default: "1h", Restart: true,

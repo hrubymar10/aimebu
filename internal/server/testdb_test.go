@@ -41,6 +41,8 @@ func newIsolatedUsages(cacheDir string) (*usages.Reader, error) {
 }
 
 func TestMain(m *testing.M) {
+	// The effort tests exercise the switch on; its v2.0 default is off (TestEffortSwitchOffHidesAndIgnoresThePreference turns it off for its case).
+	os.Setenv("AIMEBU_EFFORT", "1")
 	home, cleanupHome := testenv.Isolate()
 	usageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)

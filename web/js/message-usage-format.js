@@ -35,6 +35,12 @@ export function inputTooltip(usage) {
   return `${formatTokens(total)} in (${split.join(', ')})`;
 }
 
+// The server's effort switch (AIMEBU_EFFORT / server.effort_enabled), off by default in v2.0. app.js sets it from /api/session before
+// any page draws; with it off no effort row or note is drawn, whatever a turn's usage carries. Tests set it on the vm's globalThis too;
+// the file stays import-free for the vm test.
+export const effortEnabled = () => globalThis.__aimebuEffortEnabled === true;
+export const setEffortEnabled = value => { globalThis.__aimebuEffortEnabled = value === true; };
+
 // The snapshot in words, with a source of its own: unknown never shows a level. (effort.js words the same thing; this file stays import-free.)
 export const EFFORT_NAMES = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
 const EFFORT_SOURCES = { launch_explicit: 'chosen at launch', harness_default: 'harness default' };
@@ -61,7 +67,7 @@ export function usageRows(usage) {
     [usage?.cost_source === 'estimated' ? 'Cost (price estimate)' : 'Cost (estimate)', formatCost(usage?.cost)],
   ];
   // The turn's effort snapshot, immutable once the turn started. A usage with no effort fields (an older server) shows no row.
-  if (usage && 'effort_source' in usage) rows.splice(1, 0, ['Effort', effortSummary(usage)]);
+  if (effortEnabled() && usage && 'effort_source' in usage) rows.splice(1, 0, ['Effort', effortSummary(usage)]);
   return rows;
 }
 
@@ -74,7 +80,7 @@ export function usageNotes(usage) {
     : 'These are the figures of the turn that wrote this message.');
   if (usage?.partial) notes.push('The turn ended before it reported its totals, so these figures are a floor.');
   if (usage?.cost_source === 'estimated') notes.push('Cost uses the dated model price list, not a price reported by the harness.');
-  if (usage && usage.effort_source && usage.effort_source !== 'unknown') notes.push(effortNote(usage));
+  if (effortEnabled() && usage && usage.effort_source && usage.effort_source !== 'unknown') notes.push(effortNote(usage));
   return notes;
 }
 

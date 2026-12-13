@@ -872,6 +872,8 @@ try {
     }
   }
   bootView.hidden = true;
+  // The effort switch (AIMEBU_EFFORT, off by default): every control and display checks this one value, which the session carries.
+  globalThis.__aimebuEffortEnabled = session?.effort_enabled === true;
   await signedIn(session);
 } catch (error) {
   if (error.status === 401) { bootView.hidden = true; void signin.show(); }

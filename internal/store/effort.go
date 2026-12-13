@@ -5,7 +5,24 @@ import (
 	"fmt"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
 )
+
+// EffortEnabled reports the one switch that keeps reasoning effort in v2.0
+// (AIMEBU_EFFORT, config key server.effort_enabled). It defaults to off; the
+// stored preferences and pool entries stay in the database either way.
+func EffortEnabled() bool { return appconfig.Bool("AIMEBU_EFFORT") }
+
+// effectiveEffort is what a dispatch hands the launch and records: no
+// preference at all while the switch is off, so every turn uses the harness
+// default and the turn snapshot stays unknown rather than naming a level no
+// launch passed.
+func effectiveEffort(preference *string) *string {
+	if !EffortEnabled() {
+		return nil
+	}
+	return preference
+}
 
 // ValidateEffort checks the bounded vocabulary shared by the supported harnesses.
 // A nil value leaves the choice to the harness.

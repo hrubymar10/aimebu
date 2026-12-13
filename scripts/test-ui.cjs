@@ -4838,7 +4838,8 @@ async function main() {
     assert.equal(staleRead.generation, 1);
     assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-state-label', el => el.textContent), 'working');
     assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-harness-icon', el => el.getAttribute('src')), '/icons/codex.svg');
-    assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-harness-icon', el => el.title), 'fake-model · Codex · effort: harness default');
+    // The effort switch is off by default in v2.0, so the card tooltip carries no effort words.
+    assert.equal(await agentPage.$eval('[data-agent-id="agt_mock_worker"] .agent-harness-icon', el => el.title), 'fake-model · Codex');
     // Every member card carries its harness icon, whatever the tool, between the presence dot and the name, centred with it.
     for (const [id, src] of [['agt_mock_worker', '/icons/codex.svg'], ['agt_mock_reviewer', '/icons/unknown.svg']]) {
       const geometry = await agentPage.$eval(`[data-agent-id="${id}"]`, card => {

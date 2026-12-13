@@ -1,4 +1,4 @@
-import { preferenceText, snapshotText, effortTooltip } from '../../effort.js';
+import { preferenceText, snapshotText, effortEnabled, effortTooltip } from '../../effort.js';
 import { downloadAnchor } from '../download-anchor.js';
 import { html, Component, useRef, useState } from '../../ui.js';
 import { currentUser } from '../../api.js';
@@ -86,7 +86,10 @@ function Output({ agent, state, store }) {
 }
 
 function Profile({ agent, profile, output, readOutput, store }) {
-  const rows = profileRows(agent, profile, { harness: harnessName, relative: relativeTime, absolute: absoluteTime, effortPreference: preferenceText, effortSnapshot: snapshotText, effortWords: agent => `effort: ${effortTooltip(agent)}` });
+  // The switch off keeps the profile's effort rows out of the read: empty words drop the rows in profileRows.
+  const effort = effortEnabled();
+  const rows = profileRows(agent, profile, { harness: harnessName, relative: relativeTime, absolute: absoluteTime,
+    ...(effort ? { effortPreference: preferenceText, effortSnapshot: snapshotText, effortWords: agent => `effort: ${effortTooltip(agent)}` } : {}) });
   return html`<div class="profile-facts-list">${rows.map(([label, value, options]) => html`<${Fact} key=${label} label=${label} value=${value} ...${options} />`)}</div>${readOutput && output?.agentID === agent.id && html`<${Output} agent=${agent} state=${output} store=${store} />`}`;
 }
 
@@ -110,7 +113,7 @@ export class AgentCard extends Component {
     return html`<article class=${expanded ? 'agent-card agent-card-compact expanded' : 'agent-card agent-card-compact'} data-agent-id=${agent.id} data-woken-by=${agent.woken_by || ''} data-live-at=${live.at} data-live-label=${live.label}
       onClick=${event => { if (!event.target.closest('button, a, input, select, textarea, .profile-output')) toggle(); }}>
       <div class="agent-id agent-title"><span class=${`agent-online-dot ${stateDot(state.kind)} agent-dot`} data-state=${state.kind} data-dot=${dot.kind}><${DotWords} store=${api.store} agent=${agent} state=${state} /></span>
-        <img class="harness-icon agent-harness-icon" alt="" src=${src} title=${`${agent.model || 'unknown'} · ${label} · effort: ${effortWords}`} /><span class="agent-harness-label" aria-hidden="true">${harnessName(agent.tool) || ''}</span><span class="agent-emoji" aria-hidden="true" title=${roleName}>${agent.role_emoji || ''}</span>
+        <img class="harness-icon agent-harness-icon" alt="" src=${src} title=${effortEnabled() ? `${agent.model || 'unknown'} · ${label} · effort: ${effortWords}` : `${agent.model || 'unknown'} · ${label}`} /><span class="agent-harness-label" aria-hidden="true">${harnessName(agent.tool) || ''}</span><span class="agent-emoji" aria-hidden="true" title=${roleName}>${agent.role_emoji || ''}</span>
         <span class="agent-identity"><span class="agent-id-text agent-name" title=${name}>${name}</span>${remoteEnabled === false && agent.machine_is_host === false && html`<span class="icon-mask icon-mask-ban agent-machine-warning" role="img" aria-label="Remote machine disabled in v2.0" title="The server no longer drives this agent, and stop or pause will not reach it until AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1 is set."></span>`}</span>
         <div class="agent-state" data-unseen=${state.unseen ? 'true' : null} data-since=${state.since} data-state=${state.kind} title=${state.title}><span class=${`agent-state-pill agent-state-badge agent-state-${stateBadge(state.kind)}`}><span class="agent-state-label">${state.name}</span>${' '}<${StateAge} store=${api.store} since=${state.since} hidden=${state.kind === 'stopped' || (!expanded && state.kind === 'idle')} /></span></div>
         <span class="agent-role" title=${agent.role_updated ? 'Role updated; respawn to apply the project definition.' : ''}>${`${agent.role_emoji || ''} ${agent.role || 'Agent'}${agent.role_deleted ? ' (deleted)' : ''}`.trim()}</span>

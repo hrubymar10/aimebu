@@ -76,6 +76,10 @@ func (e *IdleAgentExistsError) Error() string {
 func (e *IdleAgentExistsError) Unwrap() error { return ErrIdleAgentExists }
 
 type AgentCard struct {
+	// EffortEnabled reports the server's effort switch (AIMEBU_EFFORT, off by
+	// default in v2.0): a client that sees false hides every effort control and
+	// display, while a stored preference may still ride in effort_preference.
+	EffortEnabled    bool                `json:"effort_enabled"`
 	EffortPreference *string             `json:"effort_preference"`
 	DefaultUsed      bool                `json:"default_used,omitempty"`
 	DefaultSelection *SpawnDefaultChoice `json:"default_selection,omitempty"`
@@ -578,6 +582,7 @@ func (tx *Tx) SpawnAgent(in SpawnInput) (AgentCard, error) {
 	if card.MachineIsHost, err = tx.MachineIsHostByID(in.MachineID); err != nil {
 		return AgentCard{}, err
 	}
+	card.EffortEnabled = EffortEnabled()
 	if in.ApprovedBy != "" {
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT approval_scope FROM message WHERE id=?`, in.ApprovedBy).Scan(&card.ApprovedByScope); err != nil {
 			return AgentCard{}, err
@@ -776,6 +781,7 @@ func (s *Store) AgentCardsForRoom(ctx context.Context, roomID string) ([]AgentCa
 		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.MachineIsHost, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.ApprovedBy, &c.ApprovedByScope, &c.EffortPreference, &c.ModelUnlisted); err != nil {
 			return nil, err
 		}
+		c.EffortEnabled = EffortEnabled()
 		cards = append(cards, c)
 	}
 	if err := rows.Err(); err != nil {

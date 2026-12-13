@@ -71,12 +71,13 @@ async function main() {
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
   // `held` lists the project source methods to hold; the project is p1 and the person's role and admin flag are chosen per test.
-  const mount = async ({ auto = base(), role = 'owner', admin = false, archived = false, folderInUse = false, held = [], load = true, settings = { auto_resume_after_clean_diagnostic: true, worktree_mode: 'auto', home_lead_only: false }, rooms = [{ id: 'r1', project_id: 'p1', kind: 'home' }] } = {}) => {
+  const mount = async ({ auto = base(), role = 'owner', admin = false, archived = false, folderInUse = false, held = [], load = true, effort = true, settings = { auto_resume_after_clean_diagnostic: true, worktree_mode: 'auto', home_lead_only: false }, rooms = [{ id: 'r1', project_id: 'p1', kind: 'home' }] } = {}) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
     await page.evaluate(installFetch, auto);
+    await page.evaluate(effort => { globalThis.__aimebuEffortEnabled = effort; }, effort);
     await page.evaluate(async ({ role, admin, archived, folderInUse, held, load, settings, rooms }) => {
       (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner: admin, admin });
       const { ProjectSettings } = await import('/js/pages/project/page.js');
@@ -1240,6 +1241,12 @@ async function main() {
       await page.close();
     }
     {
+      const off = await mount({ effort: false, auto: { ...base(), 'PUT /api/projects/p1/role-spawn-defaults/worker': { inherited: false } } });
+      await ready(off);
+      await off.select('.project-role-default:nth-child(1) select', 'custom');
+      await off.$eval('.project-role-default:nth-child(1) [aria-label="Add default agent"]', el => el.click());
+      assert.equal(await off.$('.project-role-default:nth-child(1) [aria-label="Default agent 1 reasoning effort"]'), null, 'the switch off hides the pool effort select');
+      await off.close();
       const page = await mount({ auto: { ...base(), 'PUT /api/projects/p1/role-spawn-defaults/worker': { inherited: false }, 'PUT /api/projects/p1/role-spawn-defaults/leader': rule(403, { message: 'Not yours' }) } });
       await ready(page);
       const card = key => `.project-role-default:nth-child(${key})`;

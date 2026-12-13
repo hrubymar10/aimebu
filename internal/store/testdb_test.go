@@ -18,6 +18,8 @@ import (
 var blankTestDB []byte
 
 func TestMain(m *testing.M) {
+	// The effort tests exercise the switch on; its v2.0 default is off (TestDispatchEffortSwitchOffIgnoresTheStoredPreference turns it off for its case).
+	os.Setenv("AIMEBU_EFFORT", "1")
 	_, cleanupHome := testenv.Isolate()
 	root, err := os.MkdirTemp("", "aimebu-store-tests-")
 	if err != nil {

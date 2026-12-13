@@ -705,6 +705,7 @@ func (tx *Tx) agentCardByID(id string) (AgentCard, error) {
 		Scan(&card.ID, &card.Slug, &card.ProjectID, &card.RoleKey, &card.RoleEmoji, &card.RoleDeleted, &card.RoleUpdated, &card.Tool, &card.Variant,
 			&card.Model, &card.Provider, &card.EffortPreference, &card.MachineID, &card.MachineIsHost, &card.Desired, &card.DesiredRev,
 			&card.Observed, &card.Generation, &card.RecoveryBlock, &card.RoomID, &card.BoundaryPending, &card.ApprovedBy, &card.ApprovedByScope)
+	card.EffortEnabled = EffortEnabled()
 	if err == nil {
 		var item AgentSwitch
 		switchErr := tx.tx.QueryRowContext(tx.ctx, `SELECT state,tool,variant,model,COALESCE(machine_id,''),error FROM agent_switch WHERE agent_id=?`, id).

@@ -1114,6 +1114,13 @@ Execution
   list the launch rechecks; a turn without a preference, a harness without
   effort control, or a level outside the list records unknown, and a
   redelivered turn keeps the snapshot it already has.
+  While `server.effort_enabled` (`AIMEBU_EFFORT`) is off, the default, the
+  dispatch passes no effort on any delivery and records the turn's selection as
+  unknown, so every turn runs at the harness's own effort; stored preferences
+  and pool entries are kept and apply again once the switch is on, and the
+  supervisor never gates effort itself. Responses that describe effort (the
+  spawn catalog, agent cards, message usage, the session) carry
+  `effort_enabled` so a client can hide effort while it is off.
 - **turn_note**(turn_id, note_id)
 - **turn_room_read**(turn_id, room_id) — PK (turn_id, room_id); a room whose
   content the turn was given beyond its notes: what a toolbox read returned

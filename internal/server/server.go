@@ -1350,6 +1350,9 @@ func (s *Server) sessionView(ctx context.Context, user string, view map[string]a
 		return nil, err
 	}
 	view["owner"], view["admin"] = owner, admin
+	// The effort switch rides on the session so the web hides every effort
+	// control and display while it is off (the v2.0 default).
+	view["effort_enabled"] = store.EffortEnabled()
 	// The consent popup for error reports is shown to the owner once, after the welcome on a new install and on the first sign-in after an update.
 	if prompt, err := s.telemetryPrompt(ctx, owner); err != nil {
 		return nil, err
