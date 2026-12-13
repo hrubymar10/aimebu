@@ -831,3 +831,44 @@ func TestRemoveResolvesTheBaseBranchAtRemovalTime(t *testing.T) {
 		t.Fatalf("moved base=%+v err=%v", removed, err)
 	}
 }
+
+// A project whose rooms are cut from a local, never pushed branch (rust) keeps
+// its room branches current there, while origin's default branch (main) never
+// sees them. The recorded base was a SHA, so the merged check must accept the
+// branch the project folder has checked out, not only the remote's default.
+// The branch itself survives the removal.
+func TestRemoveMergesIntoLocalNonDefaultBase(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	baseSHA := gitIn(t, root, "rev-parse", "HEAD")
+	gitIn(t, root, "branch", "main", baseSHA)
+	gitIn(t, root, "branch", "rust", baseSHA)
+	gitIn(t, root, "update-ref", "refs/remotes/origin/main", baseSHA)
+	gitIn(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	gitIn(t, root, "checkout", "-q", "rust")
+	item, err := Ensure(ctx, root, "room_rust", baseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("room\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "add", "tracked.txt")
+	gitIn(t, item.Path, "commit", "-qm", "room work")
+	roomTip := gitIn(t, item.Path, "rev-parse", "HEAD")
+	// The room's commit lands on the project's own branch (rust), never on main.
+	gitIn(t, root, "merge", "--ff-only", roomTip)
+	if got := gitIn(t, root, "rev-parse", "rust"); got != roomTip {
+		t.Fatalf("rust=%s want room tip %s", got, roomTip)
+	}
+	removed, err := Remove(ctx, root, "room_rust", baseSHA, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("fast-forwarded into rust kept the worktree: %+v err=%v", removed, err)
+	}
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("worktree path still there after removal: %v", err)
+	}
+	if got := gitIn(t, root, "rev-parse", "--verify", "refs/heads/"+item.Branch); got != roomTip {
+		t.Fatalf("branch tip=%s want %s", got, roomTip)
+	}
+}

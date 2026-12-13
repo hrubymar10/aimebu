@@ -59,10 +59,13 @@ own once, outside this routine: when a task room's closure finishes, a sweep
 runs the same removal the manual one does (plain `git worktree remove` without
 `force`, with every keep rule of [the supervisor](supervisor.md)) on a closed
 room's worktree when no agent checkout uses it and the room branch is merged
-into its base — every commit the branch has that the base lacks has a
-patch-equivalent commit in the base (`git cherry` prints no `+` line), so a
-cherry-picked or re-created pin counts and a squash of several commits does
-not. What the removal cannot prove clean, or cannot decide (a machine away, a
+into its base. The branch is merged when every commit the branch has that the
+base lacks has a patch-equivalent commit in the base (`git cherry` prints no
+`+` line), so a cherry-picked or re-created pin counts and a squash of several
+commits does not; the check passes when `git cherry` prints no `+` line
+against any of the recorded base (when it still names a local branch), the
+branch the project folder has checked out, or origin's default branch.
+What the removal cannot prove clean, or cannot decide (a machine away, a
 supervisor too old for worktree operations), stays for a later pass, recorded
 as `preserved` with its reason or left `ready`. A worktree the removal refuses
 because it cannot prove it safe at all — another branch checked out at the

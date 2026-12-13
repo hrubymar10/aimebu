@@ -1975,11 +1975,13 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   worktree and the room branch is merged into its base: every commit on the
   branch that the base lacks has a patch-equivalent commit in the base (`git
   cherry` prints no `+` line; a cherry-picked or re-created commit counts, a
-  squash of several commits does not). The base is resolved when the removal
-  runs: a recorded branch name means that branch's current tip; a recorded
-  commit (a raw SHA, or HEAD recorded while the project folder was detached)
-  means the project's default branch — the remote's default branch when the
-  repository has one, else the branch the project folder has checked out.
+  squash of several commits does not). The branch counts as merged when `git
+  cherry` prints no `+` line against any of: the recorded base when it still
+  names a local branch; the branch the project folder has checked out;
+  origin's default branch. The list is deduplicated and a candidate that does
+  not resolve is skipped, so a project whose rooms are cut from a local, never
+  pushed branch is merged once that branch carries the room's commits even
+  when origin's default branch does not.
   Anything the removal would keep is recorded as `preserved` with the reason
   and the room notice, like a manual removal; a machine that cannot be asked,
   or one whose supervisor predates `supports_worktree`, keeps the worktree

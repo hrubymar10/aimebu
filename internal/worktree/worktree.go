@@ -357,33 +357,62 @@ func displayPath(rel string) string {
 	return rel
 }
 
-// defaultBranch names the branch the merged check falls back to when the recorded base ref is a commit rather than a branch: an old SHA can
-// never contain the room's later commits, so the check asks the base the project actually advances on. The remote's default branch when the
-// repository has one, else the branch the project folder (the main checkout) has checked out; "" when neither answers (no remote, and the
-// project folder is detached too), which keeps the worktree.
-func defaultBranch(ctx context.Context, root string) string {
-	if ref, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
-		return strings.TrimPrefix(ref, "origin/")
+// removalBases lists what the merged check compares the room branch with, resolved when the removal runs: the recorded base when it still
+// names a local branch (that branch's current tip, since the base the room was cut from may have advanced), the branch the project folder
+// has checked out, and origin's default branch. A recorded commit — a raw SHA, or HEAD recorded while the project folder was detached — can
+// never contain the room's later commits on its own, so the project folder's branch and the remote's default branch carry the check
+// instead. The list is deduplicated and keeps only refs that resolve to a commit; empty means no base could be named and the worktree
+// stays.
+func removalBases(ctx context.Context, root, baseRef string) []string {
+	var candidates []string
+	if baseRef != "" {
+		if _, err := git(ctx, root, "show-ref", "--verify", "--quiet", "refs/heads/"+baseRef); err == nil {
+			candidates = append(candidates, baseRef)
+		}
 	}
-	ref, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil {
-		return ""
+	if ref, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && ref != "" {
+		candidates = append(candidates, ref)
 	}
-	return ref
+	// --short keeps the remote in the name (origin/main), so the ref resolves even when no local branch of that name exists.
+	if ref, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil && ref != "" {
+		candidates = append(candidates, ref)
+	}
+	seen := make(map[string]bool, len(candidates))
+	bases := make([]string, 0, len(candidates))
+	for _, ref := range candidates {
+		if seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		if _, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}"); err != nil {
+			continue // skip a candidate that does not resolve
+		}
+		bases = append(bases, ref)
+	}
+	return bases
 }
 
-// resolveRemovalBase names what the merged check compares the room branch with, resolved when the removal runs. A recorded branch name keeps
-// meaning that branch's current tip at removal time (the base the room was cut from may have advanced since; its newer commits do not
-// unmerge the room's work). A recorded commit — a raw SHA, or HEAD recorded while the project folder was detached — can never contain the
-// room's later commits, so the check uses the project's default branch instead. "" means no base could be named and the worktree stays.
-func resolveRemovalBase(ctx context.Context, root, baseRef string) string {
-	if baseRef == "" {
-		return ""
+// mergedIntoAny reports whether the room branch is merged into any of the bases (see removalBases): a project whose rooms are cut from a
+// local, never pushed branch is merged once that branch carries the room's commits, even when the remote's default branch does not. A base
+// `git cherry` cannot read is skipped; when every candidate failed, the last error is returned so the removal reports it rather than guesses.
+func mergedIntoAny(ctx context.Context, root, branch string, bases []string) (bool, error) {
+	var lastErr error
+	tried := false
+	for _, base := range bases {
+		merged, err := branchMerged(ctx, root, base, branch)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		tried = true
+		if merged {
+			return true, nil
+		}
 	}
-	if _, err := git(ctx, root, "show-ref", "--verify", "--quiet", "refs/heads/"+baseRef); err == nil {
-		return baseRef
+	if !tried {
+		return false, lastErr
 	}
-	return defaultBranch(ctx, root)
+	return false, nil
 }
 
 // branchMerged says whether every commit the room branch has that the base lacks has a patch-equivalent commit in the base: `git cherry`
@@ -551,12 +580,12 @@ func Remove(ctx context.Context, root, roomID, baseRef string, force bool) (Resu
 				result.State, result.Reason = "preserved", nested
 				return result, nil
 			}
-			base := resolveRemovalBase(ctx, root, baseRef)
-			if base == "" {
+			bases := removalBases(ctx, root, baseRef)
+			if len(bases) == 0 {
 				result.State, result.Reason = "preserved", "base branch is unknown"
 				return result, nil
 			}
-			merged, err := branchMerged(ctx, root, base, branch)
+			merged, err := mergedIntoAny(ctx, root, branch, bases)
 			if err != nil {
 				return Result{}, err
 			}
@@ -652,8 +681,8 @@ func Inspect(ctx context.Context, root, roomID, baseRef string) (Result, error) 
 	if result.DirtyFiles, err = dirtyCount(ctx, path, true); err != nil {
 		return Result{}, err
 	}
-	if base := resolveRemovalBase(ctx, root, baseRef); base != "" {
-		result.Merged, _ = branchMerged(ctx, root, base, branch)
+	if bases := removalBases(ctx, root, baseRef); len(bases) > 0 {
+		result.Merged, _ = mergedIntoAny(ctx, root, branch, bases)
 	}
 	latest := time.Time{}
 	if stamp, err := git(ctx, path, "log", "-1", "--format=%ct", "HEAD"); err == nil {

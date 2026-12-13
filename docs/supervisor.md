@@ -662,11 +662,15 @@ it that the base lacks has a patch-equivalent commit in the base (`git
 cherry <base> <branch>` prints no `+` line, patch-id based, no filter runs),
 so a pin cherry-picked into the base, or one re-created there with a
 different message or committer, counts as landed, while a squash of several
-commits does not. The base is resolved when the removal runs: a recorded
-branch name means that branch's current tip at that moment; a recorded
-commit (a raw SHA, or HEAD recorded while the project folder was detached)
-means the project's default branch — the remote's default branch when the
-repository has one, else the branch the project folder has checked out. When
+commits does not. The bases are resolved when the removal runs, and the branch
+counts as merged when any one of them carries every commit: the recorded base
+when it still names a local branch (that branch's current tip); the branch the
+project folder has checked out; and origin's default branch (the
+`origin/HEAD` ref, so it resolves with no local branch of that name). The list
+is deduplicated and a candidate that does not resolve is skipped. A project
+whose rooms are cut from a local, never pushed branch (say `rust`, while
+origin's default is `main`) is therefore merged once `rust` carries the room's
+commits, even when `main` never sees them. When
 a task room's closure finishes, the dispatcher's sweep runs this same
 removal on the room's worktree, at most once a minute and a few rooms at a
 time, in a goroutine of its own (one sweep at a time, so a machine that
