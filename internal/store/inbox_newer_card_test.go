@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 )
 
@@ -13,6 +14,40 @@ func supersededReason(t *testing.T, s *Store, itemID string) string {
 		t.Fatal(err)
 	}
 	return reason
+}
+
+func TestSweepLimitsDistinctItemsBeforeComparingNewerCards(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	old := askForSupersession(t, s, f)
+	insertCard := func(messageID, itemID, question, state string) {
+		t.Helper()
+		ask := fmt.Sprintf(`{"kind":"question","text":%q,"options":["A","B"]}`, question)
+		if _, err := s.db.Exec(`INSERT INTO message(id,seq,room_id,author_kind,author_id,body,targets_json,ask_json,created_at)
+			VALUES (?,(SELECT MAX(seq)+1 FROM message),?,'agent',?,'Choose','[]',?,?)`,
+			messageID, f.room.ID, f.agent.ID, ask, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO inbox_item(id,project_id,room_id,message_id,turn_id,agent_id,requester_kind,requester_id,kind,options_json,state,created_at)
+			SELECT ?,project_id,room_id,?,turn_id,agent_id,requester_kind,requester_id,kind,options_json,?,created_at
+			FROM inbox_item WHERE id=?`, itemID, messageID, state, old.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < settleItemLimit+1; i++ {
+		insertCard(fmt.Sprintf("msg_noise_%03d", i), fmt.Sprintf("noise_%03d", i), fmt.Sprintf("Other question %d?", i), "superseded")
+	}
+	insertCard("msg_target", "zz_target", "Can this settle?", "open")
+	insertCard("msg_target_newer", "zz_target_newer", "Can this settle?", "superseded")
+	if err := s.SettleOrphanedInbox(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _ := inboxState(t, s, old.ID); state != "open" {
+		t.Fatalf("unrelated older ask state=%q, want open", state)
+	}
+	if state, _, by := inboxState(t, s, "zz_target"); state != "superseded" || by != "system (newer card)" {
+		t.Fatalf("later ask state=%q by=%q, want superseded", state, by)
+	}
 }
 
 // peerAgent adds a second agent to the fixture's room and returns its ID.

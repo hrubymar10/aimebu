@@ -81,13 +81,20 @@ func (s *Store) SettleOrphanedInbox(ctx context.Context) error {
 		// the cards opened before that rule. The same rule's limit holds here: an older card that carries an explicit ask is superseded
 		// only by a newer ask of the same agent that re-asks the same question or replies to the ask's card, so the texts are compared
 		// here, in Go.
-		newerCards, err := tx.tx.QueryContext(tx.ctx, `SELECT i.id,COALESCE(ask.ask_json,''),COALESCE(nm.ask_json,''),COALESCE(nm.reply_to,''),ask.id
-			FROM inbox_item i JOIN message ask ON ask.id=i.message_id
+		newerCards, err := tx.tx.QueryContext(tx.ctx, `WITH candidates AS (
+			SELECT i.id FROM inbox_item i JOIN message ask ON ask.id=i.message_id
+			WHERE i.state='open' AND i.kind IN ('question','approval') AND i.requester_kind='agent'
+			AND EXISTS (SELECT 1 FROM inbox_item n JOIN message nm ON nm.id=n.message_id
+				WHERE n.room_id=i.room_id AND n.requester_kind='agent' AND n.requester_id=i.requester_id
+				AND n.kind IN ('question','approval') AND n.state IN ('open','superseded','resolved','withdrawn')
+				AND nm.seq>ask.seq)
+			ORDER BY i.id LIMIT ?)
+			SELECT i.id,COALESCE(ask.ask_json,''),COALESCE(nm.ask_json,''),COALESCE(nm.reply_to,''),ask.id
+			FROM candidates c JOIN inbox_item i ON i.id=c.id JOIN message ask ON ask.id=i.message_id
 			JOIN inbox_item n ON n.room_id=i.room_id AND n.requester_kind='agent' AND n.requester_id=i.requester_id
 				AND n.kind IN ('question','approval') AND n.state IN ('open','superseded','resolved','withdrawn')
 			JOIN message nm ON nm.id=n.message_id AND nm.seq>ask.seq
-			WHERE i.state='open' AND i.kind IN ('question','approval') AND i.requester_kind='agent'
-			ORDER BY i.id LIMIT ?`, settleItemLimit)
+			ORDER BY i.id`, settleItemLimit)
 		if err != nil {
 			return err
 		}
