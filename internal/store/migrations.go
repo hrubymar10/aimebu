@@ -2530,7 +2530,13 @@ CREATE TABLE request_key (
 );
 INSERT OR IGNORE INTO request_key SELECT * FROM request_key_192_old;
 DROP TABLE request_key_192_old;
-`}, {193, ``}, {194, roleSelfCompactGuidanceMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn).
+`}, {193, ``}, {194, roleSelfCompactGuidanceMigration()}, {195, `
+-- The background cost backfill scans the turns whose cost is still empty and whose model now has a price, and the startup scan of role
+-- pools looks for its last pricing_missing event of a project. Both would read the whole table without an index; the partial indexes
+-- keep each lookup to the rows it means.
+CREATE INDEX IF NOT EXISTS usage_record_cost_missing ON usage_record(model) WHERE cost_est IS NULL;
+CREATE INDEX IF NOT EXISTS event_pricing_missing ON event(project_id, seq) WHERE kind='pricing_missing';
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn).
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

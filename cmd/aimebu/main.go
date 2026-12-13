@@ -1149,6 +1149,9 @@ func runServer(ctx context.Context, stdout, stderr io.Writer, start *serverStart
 	if hook := servingHook.Load(); hook != nil {
 		(*hook)()
 	}
+	// The listeners serve now, so the cost backfill of historical turns runs beside them in its own goroutine: small batches with a
+	// pause, never holding the write lock, and it stops with ctx at shutdown.
+	service.StartPricingBackfill(ctx)
 	var serveErr error
 	select {
 	case <-ctx.Done():

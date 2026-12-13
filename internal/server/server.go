@@ -161,6 +161,9 @@ type Server struct {
 	DBCheckNow func() time.Time
 	// DBCheckPath is the database file the periodic quick_check reads; empty is the store's own file (tests point it at a corrupt copy).
 	DBCheckPath string
+	// PricingBackfill fills one batch of historical cost estimates; nil uses the store's own
+	// backfill. A test replaces it to hold the pass and prove requests still answer.
+	PricingBackfill func(context.Context, int) (int, error)
 	// dbCheckAlert is the last failing result announced to the owner, and when, so the hourly check does not repeat it.
 	dbCheckMu      sync.Mutex
 	dbCheckAlert   string

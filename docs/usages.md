@@ -40,6 +40,11 @@ input (`tokens_in`) per model over the last 15 minutes and the last 60
 minutes — the figures the provider's per-key limit counts, so a spike there is
 what a rate limit would feel like before the cost shows up.
 
+When the [price list](pricing.md) gains a model after its turns were already
+stored, the server fills those historical costs once at startup, in the
+background, and marks them estimated: they count in the totals and in the
+`estimated` coverage like any other price-list cost.
+
 ## Remaining-quota alerts
 
 Settings → Server → Accounts & usage sets global warning and critical thresholds (20% and 10%

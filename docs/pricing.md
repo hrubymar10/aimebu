@@ -17,6 +17,15 @@ The loader rejects an unknown field, a missing or negative rate, and a priced
 model without a source URL, so a malformed list fails at startup rather than
 serving wrong costs.
 
+When a model gets a price after its turns were already stored, the server fills
+those historical costs once, in the background, after it starts listening: small
+batches, each in its own short transaction with a pause between them, so the
+backfill never holds the write lock or delays a request. It only fills a row
+whose cost is empty and whose fresh input, cache read and cache write counts
+were measured, never overwrites an existing cost, and marks what it fills
+`estimated` (`source='estimated'` in `usage_record`). The usage totals and the
+lifetime cost add that cost like any other.
+
 ## Updating the price list
 
 An AI updating prices should:
