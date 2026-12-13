@@ -63,13 +63,20 @@ func reclaimableSet(dirs []string) map[string]bool {
 	return set
 }
 
-// reclaimableIgnored says whether an ignored path is reclaimable build output: any of its path components equals a listed directory
-// name, so a nested node_modules counts. A path git reports with a trailing slash is a directory.
+// reclaimableIgnored says whether an ignored path is reclaimable build output: one of its directory components equals a listed directory
+// name, so a nested node_modules counts. The path's last component counts only when the path is a directory (git reports one with a
+// trailing slash): an ignored regular file whose own name equals a listed directory name, such as a file named build, is a person's
+// file and keeps the worktree.
 func reclaimableIgnored(name string, reclaimable map[string]bool) bool {
 	if len(reclaimable) == 0 {
 		return false
 	}
-	for _, part := range strings.Split(strings.TrimSuffix(name, "/"), "/") {
+	trimmed := strings.TrimSuffix(name, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(trimmed) == len(name) {
+		parts = parts[:len(parts)-1] // a regular file's own name is never a listed directory
+	}
+	for _, part := range parts {
 		if reclaimable[part] {
 			return true
 		}

@@ -655,12 +655,13 @@ the git-lfs `post-checkout` hook is skipped with the other hooks, and a file
 such a driver cleans counts as modified once its timestamp changes. A global
 `git lfs install` is unaffected.
 The close sweep's removal of a closed room's worktree treats ignored files
-differently from a manual removal: an ignored file keeps the worktree unless
-one of its path components is one of the project's "reclaimable build dirs"
-(a project setting, default `target, node_modules, dist, build, .venv,
+differently from a manual removal: an ignored file keeps the worktree unless one of the path's directory components is one of the
+project's "reclaimable build dirs" (a project setting, default `target, node_modules, dist, build, .venv,
 __pycache__, .gradle`), because those directories hold regenerable build
 output that a plain `git worktree remove` without `--force` deletes. A nested
-`node_modules` counts. Any other ignored file keeps the worktree, as a manual
+`node_modules` counts; the file's own name never does, so an ignored regular
+file named `build` is still a person's file and keeps the worktree. Any other
+ignored file keeps the worktree, as a manual
 removal does, and a keep names the non-reclaimable ignored files' total size
 and first few paths, e.g. `3 ignored files kept (1.2 MB): scratch.go, gen/...`,
 so a person can clean them up by hand. A loose file directly under `.aimebu/`

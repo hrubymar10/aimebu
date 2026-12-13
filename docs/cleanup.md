@@ -63,7 +63,10 @@ merged into its base. Unlike a manual removal, the sweep does not keep a
 worktree for ignored build output in a directory the project lists in its
 "reclaimable build dirs" setting (default `target`, `node_modules`, `dist`,
 `build`, `.venv`, `__pycache__`, `.gradle`; a nested `node_modules` counts), so
-a built closed room is removed instead of piling up. Any other ignored file,
+a built closed room is removed instead of piling up. Only directory components
+match: an ignored regular file whose own name equals a listed directory name,
+such as a file named `build`, is not build output and keeps the worktree. Any
+other ignored file,
 including a loose scratch file directly under `.aimebu/`, keeps it, and the
 preserved reason names those files' size and first paths so a person can clean
 them up by hand. The branch is merged when every commit the branch has that

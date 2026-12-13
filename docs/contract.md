@@ -1980,7 +1980,7 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   [supervisor](supervisor.md) ("Worktree removal": uncommitted or untracked
   non-ignored files, changed or populated submodules, embedded repositories,
   unreadable paths, too many files). An ignored file keeps the worktree unless
-  one of its path components is one of the project's `reclaimable_build_dirs`
+  one of its directory components is one of the project's `reclaimable_build_dirs`
   (default `target, node_modules, dist, build, .venv, __pycache__, .gradle`,
   comma separated); aimebu's own `.aimebu/` runtime directories never keep it,
   while a loose scratch file directly under `.aimebu/` does. The
