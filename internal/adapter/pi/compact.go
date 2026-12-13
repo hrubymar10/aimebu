@@ -36,6 +36,13 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 	if err := adapter.ExcludeRuntimeState(spec.CheckoutPath); err != nil {
 		return adapter.Compaction{}, err
 	}
+	// The session directory the harness process sees. A Docker turn's checkout is mirrored under another path, and the
+	// compact's process runs there like the turn's does: a host path would name a directory the container does not have,
+	// and Pi would start a new session instead of compacting the stored one.
+	harnessSessionDir, err := adapter.VisiblePath(spec, sessionDir)
+	if err != nil {
+		return adapter.Compaction{}, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	command := a.Command
@@ -43,7 +50,7 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 		command = spec.LauncherPath
 	}
 	cmd := exec.CommandContext(ctx, command, "--mode", "rpc", "--model", spec.Agent.Model,
-		"--session-id", spec.NativeSessionHandle, "--session-dir", sessionDir,
+		"--session-id", spec.NativeSessionHandle, "--session-dir", harnessSessionDir,
 		"--no-tools", "--no-mcp", "--no-context-files", "--no-skills", "--no-approve")
 	cmd.Dir = spec.CheckoutPath
 	cmd.Env = childEnv("")
