@@ -32,7 +32,7 @@ func askManagerRoleTestCases() []struct {
 	// the unedited cases expect that council body, the owner edits stay as they are.
 	return []struct{ name, id, planted, want string }{
 		{"unedited leader", "role_leader_default", priorLeader, markerLeadRoleBody},
-		{"unedited worker", "role_worker_default", priorWorker, councilWorkerRoleBody},
+		{"unedited worker", "role_worker_default", priorWorker, selfCompactWorkerRoleBody},
 		{"edited leader keeps its text", "role_leader_default", priorLeader + " (owner edit)", priorLeader + " (owner edit)"},
 		{"an edit that contains the old paragraph still stays", "role_leader_default", "owner intro\n\n" + priorLeader, "owner intro\n\n" + priorLeader},
 	}

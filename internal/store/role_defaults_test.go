@@ -392,7 +392,7 @@ func TestCouncilDefaultsMigrationRewritesOnlyTheUneditedDefault(t *testing.T) {
 	for name, role := range map[string]struct{ id, prior, current, final string }{
 		"leader":     {"role_leader_default", reachLeadRoleBody, councilLeadRoleBody, markerLeadRoleBody},
 		"dispatcher": {"role_dispatcher_default", reachDispatcherRoleBody, councilDispatcherRoleBody, markerDispatcherRoleBody},
-		"worker":     {"role_worker_default", currentWorkerRoleBody, councilWorkerRoleBody, councilWorkerRoleBody},
+		"worker":     {"role_worker_default", currentWorkerRoleBody, councilWorkerRoleBody, selfCompactWorkerRoleBody},
 		"reviewer":   {"role_reviewer_default", currentReviewerRoleBody, councilReviewerRoleBody, councilReviewerRoleBody},
 	} {
 		t.Run(name, func(t *testing.T) {

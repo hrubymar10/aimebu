@@ -341,8 +341,12 @@ type agentCompactRequest struct {
 
 func (s *Server) agentToolCompact(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
-	if caller.Desired != "active" || (!caller.IsLead && !caller.CanManage) {
-		apiError(w, http.StatusForbidden, "forbidden", "only an active leader or dispatcher may compact agents")
+	id := r.PathValue("id")
+	if id == "self" {
+		id = caller.ID
+	}
+	if caller.Desired != "active" || (id != caller.ID && !caller.IsLead && !caller.CanManage) {
+		apiError(w, http.StatusForbidden, "forbidden", "only an active leader or dispatcher may compact another agent")
 		return
 	}
 	var req agentCompactRequest
@@ -354,7 +358,6 @@ func (s *Server) agentToolCompact(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key required (at most 200 characters)")
 		return
 	}
-	id := r.PathValue("id")
 	requestBytes, _ := json.Marshal(struct {
 		AgentID string `json:"agent_id"`
 		Rev     int64  `json:"rev"`

@@ -148,7 +148,7 @@ func TestBuiltinRolesMatchTheDatabase(t *testing.T) {
 			t.Errorf("%s resolves to something other than the old flattened text", focus.key)
 		}
 	}
-	if got["reviewer"].ResolvedBody != councilReviewerRoleBody || got["worker"].ResolvedBody != councilWorkerRoleBody {
+	if got["reviewer"].ResolvedBody != councilReviewerRoleBody || got["worker"].ResolvedBody != selfCompactWorkerRoleBody {
 		t.Error("a role without a parent resolves to its own body")
 	}
 }

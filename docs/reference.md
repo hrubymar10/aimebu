@@ -1560,7 +1560,7 @@ The supervisor also creates a private per-agent config for `aimebu
 agent-tools`, a stdio MCP server with `list_rooms`, `list_agents`,
 `room_history`, `create_room`, `dm_agent`, `dm_human`, `close_room`, `add_agent_to_room`, `list_macros`, `list_schedules`, `create_schedule`, `delete_schedule`, `usage_left`, `run_command`, `list_commands`, `command_log`, `cancel_command`, `spawn_agent`, `stop_agent`, `resume_agent`, `agent_output`, `set_role`,
 `memory_add`, `memory_list`, `memory_update`, `memory_remove`, `memory_recall`,
-`attachment_get`, `message_get` and `react` (`attachment_get` returns an image or small text inline and saves any
+`attachment_get`, `compact_agent`, `message_get` and `react` (`attachment_get` returns an image or small text inline and saves any
 other file up to 10 MB to `.aimebu/attachments/<id>/<name>` in the agent's checkout, for Docker agents through
 their supervisor; see [the adapter guide](adapter.md)). `memory_list` of a project while its memory is disabled
 answers an empty list with `project_memory_enabled:false` instead of the `memory_disabled` error, which writes
@@ -1594,9 +1594,10 @@ the error names the reason and says to spawn a new worker (a detached agent
 worktree re-points the worker to its room's checkout, so resuming still
 works).
 
-`compact_agent` queues a native-session compaction for an active dispatcher
-or worker. A leader may request it for either; a dispatcher may request it
-for a worker it manages. It waits for the current turn to finish and runs
+`compact_agent` queues a native-session compaction for an active agent's own
+session, or for a managed agent: a leader may request it for its dispatcher
+or a worker; a dispatcher may request it for a worker it manages. Every other
+target is refused. It waits for the current turn to finish and runs
 before the next turn. The tool returns `compaction_unsupported` with the
 target harness name if that adapter has no explicit Compact operation.
 It returns `compact_unsupported` when the supervisor needs an update. A

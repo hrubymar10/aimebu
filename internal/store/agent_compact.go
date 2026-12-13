@@ -79,7 +79,11 @@ func (tx *Tx) RequestAgentCompact(agentID, actorID string, rev int64, supervisor
 		Scan(&actorProject, &actorRole, &actorDesired, &lead, &spawn, &flow); err != nil {
 		return AgentCard{}, ErrForbidden
 	}
-	if actorDesired != "active" || (!lead && (actorRole != "dispatcher" || !flowManages(flow, actorRole, lead, spawn))) {
+	if agentID != actorID {
+		if actorDesired != "active" || (!lead && (actorRole != "dispatcher" || !flowManages(flow, actorRole, lead, spawn))) {
+			return AgentCard{}, ErrForbidden
+		}
+	} else if actorDesired != "active" {
 		return AgentCard{}, ErrForbidden
 	}
 	return tx.requestAgentCompact(agentID, "agent", actorID, actorProject, actorRole, lead, rev, supervisorSupportsRequest)
@@ -122,10 +126,13 @@ func (tx *Tx) requestAgentCompact(agentID, actorKind, actorID, actorProject, act
 		}
 		return AgentCard{}, err
 	}
-	if projectID != actorProject || (actorKind == "agent" && (agentID == actorID || targetLead || targetRole == "advisor" || (!lead && targetRole == "dispatcher"))) {
+	// An agent compacting its own session skips the managed-target and flow checks: any active agent may queue
+	// compaction of itself, whatever its role. Every other agent target keeps the manager and flow rules.
+	self := actorKind == "agent" && agentID == actorID
+	if projectID != actorProject || (actorKind == "agent" && !self && (targetLead || targetRole == "advisor" || (!lead && targetRole == "dispatcher"))) {
 		return AgentCard{}, ErrForbidden
 	}
-	if actorKind == "agent" && !lead {
+	if actorKind == "agent" && !lead && !self {
 		if err := tx.flowActorMayTargetAgent(projectID, actorID, agentID, targetRole, "compact"); err != nil {
 			return AgentCard{}, err
 		}

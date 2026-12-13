@@ -219,7 +219,7 @@ func builtinRoles() map[string]builtinRole {
 		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: markerLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
 		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: markerDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
-		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: councilWorkerRoleBody, Cardinality: "multi", Writer: true},
+		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: selfCompactWorkerRoleBody, Cardinality: "multi", Writer: true},
 		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: councilReviewerRoleBody, Cardinality: "multi"},
 		"role_researcher_default": {ID: "role_researcher_default", Key: "researcher", Label: "Researcher", Emoji: "🔬", Body: researcherRoleBody, Cardinality: "multi"},
 	}
@@ -316,11 +316,35 @@ var councilDispatcherRoleBody = strings.Replace(reachDispatcherRoleBody, dispatc
 var priorCompactLeadRoleBody = strings.Replace(councilLeadRoleBody, structuredApprovalRuleLead, markerApprovalRuleLead, 1)
 var priorCompactDispatcherRoleBody = strings.Replace(councilDispatcherRoleBody, structuredApprovalRuleDispatcher, markerApprovalRuleDispatcher, 1)
 
-const compactLeadGuidance = "Use compact_agent on the dispatcher or a worker with a long running session after a release or before a new work round. It waits for the current turn to finish."
-const compactDispatcherGuidance = "Use compact_agent on a worker with a long running session between work rounds when earlier context is no longer needed. It waits for the current turn to finish."
+const compactLeadGuidance = "Use compact_agent on the dispatcher or a worker with a long running session after a release or before a new work round. It waits for the current turn to finish. Compact your own session with compact_agent at the end of a work round or after a release."
+const compactDispatcherGuidance = "Use compact_agent on a worker with a long running session between work rounds when earlier context is no longer needed. It waits for the current turn to finish. Compact your own session with compact_agent at the end of a work round or after a release."
+const workerCompactGuidance = "Compact yourself between parts of a long task when earlier context is no longer needed."
+
+// priorCompactLeadGuidance and priorCompactDispatcherGuidance are the guidance sentences as migration 191 shipped them;
+// migration 194 matches the bodies they were appended to.
+const priorCompactLeadGuidance = "Use compact_agent on the dispatcher or a worker with a long running session after a release or before a new work round. It waits for the current turn to finish."
+const priorCompactDispatcherGuidance = "Use compact_agent on a worker with a long running session between work rounds when earlier context is no longer needed. It waits for the current turn to finish."
 
 var markerLeadRoleBody = priorCompactLeadRoleBody + "\n\n" + compactLeadGuidance
 var markerDispatcherRoleBody = priorCompactDispatcherRoleBody + "\n\n" + compactDispatcherGuidance
+
+// priorSelfCompactLeadRoleBody, priorSelfCompactDispatcherRoleBody and priorSelfCompactWorkerRoleBody are the unedited
+// bodies migration 191 and 184 left, which migration 194 rewrites onto the bodies with the self-compaction guidance.
+var priorSelfCompactLeadRoleBody = priorCompactLeadRoleBody + "\n\n" + priorCompactLeadGuidance
+var priorSelfCompactDispatcherRoleBody = priorCompactDispatcherRoleBody + "\n\n" + priorCompactDispatcherGuidance
+var priorSelfCompactWorkerRoleBody = councilWorkerRoleBody
+
+var selfCompactWorkerRoleBody = councilWorkerRoleBody + "\n\n" + workerCompactGuidance
+
+func roleSelfCompactGuidanceMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_leader_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
+		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
+		"UPDATE role SET body=%s WHERE id='role_worker_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
+		quote(markerLeadRoleBody), quote(priorSelfCompactLeadRoleBody),
+		quote(markerDispatcherRoleBody), quote(priorSelfCompactDispatcherRoleBody),
+		quote(selfCompactWorkerRoleBody), quote(priorSelfCompactWorkerRoleBody))
+}
 
 func roleCompactGuidanceMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }

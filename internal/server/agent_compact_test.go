@@ -29,8 +29,10 @@ func TestCompactAgentQueuesSupportedSessionAndRejectsUnsupportedTarget(t *testin
 		}
 		return resp.StatusCode, string(buf)
 	}
-	if status, _ := call(workerKey, "compact-self"); status != http.StatusForbidden {
-		t.Fatalf("worker compact status=%d", status)
+	// A worker passes the handler for its own session now and stops at the adapter check (its fake tool has no
+	// explicit compaction): the self-target authorization happens before the adapter refusal.
+	if status, body := call(workerKey, "compact-self"); status != http.StatusConflict || !strings.Contains(body, "compaction_unsupported") {
+		t.Fatalf("worker self compact status=%d body=%s", status, body)
 	}
 	if status, body := call(leadKey, "compact-unsupported"); status != http.StatusConflict || !strings.Contains(body, "compaction_unsupported") || !strings.Contains(body, "fake") {
 		t.Fatalf("unsupported status=%d body=%s", status, body)

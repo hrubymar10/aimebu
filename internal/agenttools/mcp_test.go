@@ -751,3 +751,50 @@ func TestRunCommandTimeoutDescriptionCountsTheWait(t *testing.T) {
 	}
 	t.Fatal("run_command is not in the tool catalog")
 }
+
+func TestCompactAgentBridgeOmittedAgentIDTargetsSelf(t *testing.T) {
+	called := false
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if r.URL.Path != "/api/agent/agents/self/compact" {
+			t.Errorf("path=%q", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"id":"agt_caller"}`))
+	}))
+	defer httpServer.Close()
+	response, _ := (Server{URL: httpServer.URL, Key: "aak_test"}).Process(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"compact_agent","arguments":{"rev":3,"request_key":"self-compact"}}}`))
+	if !called || bytes.Contains(response, []byte(`"isError":true`)) {
+		t.Fatalf("called=%v response=%s", called, response)
+	}
+}
+
+func TestCompactAgentToolDescriptionAndSchema(t *testing.T) {
+	var entry *tool
+	for _, candidate := range Definitions(false) {
+		if candidate.Name == "compact_agent" {
+			entry = &candidate
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatal("compact_agent is not in the catalog")
+	}
+	const wantDescription = "Compact your own session, or (leader/dispatcher) one you manage. It runs after the current turn ends and before the next one; it never interrupts a turn."
+	if entry.Description != wantDescription {
+		t.Fatalf("description=%q", entry.Description)
+	}
+	required, ok := entry.InputSchema["required"].([]string)
+	if !ok || len(required) != 2 {
+		t.Fatalf("required=%v", entry.InputSchema["required"])
+	}
+	properties := entry.InputSchema["properties"].(map[string]any)
+	agentID, ok := properties["agent_id"].(map[string]string)
+	if !ok {
+		t.Fatalf("agent_id property=%v", properties["agent_id"])
+	}
+	for _, want := range []string{"omit", "self", "own"} {
+		if !strings.Contains(agentID["description"], want) {
+			t.Fatalf("agent_id description lost %q: %s", want, agentID["description"])
+		}
+	}
+}
