@@ -830,6 +830,25 @@ async function main() {
     await page.close();
   }
 
+  // Reopening the same agent's log opens at its end again: closing the popup clears the first-open scroll state, so a second open with
+  // Follow off scrolls to the end too, not only the first one.
+  {
+    const page = await mount({ owner: false, role: 'owner' });
+    await show(page, 'r1', [agent('a1', 'ada', { observed: 'in_turn' })]);
+    await page.$eval('[data-agent-id=a1] .agent-expand', node => node.click());
+    await page.$eval('[data-agent-id=a1] .agent-logs', node => { node.focus(); node.click(); });
+    const lines = Array.from({ length: 300 }, (_, index) => `line ${index}`).join('\n');
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation'), 200, { text: lines, truncated: false }); await settle(page);
+    const reopenEnd = () => page.$eval('#agent-log-dialog .agent-log-text', node => node.scrollTop > 0 && node.scrollHeight - node.scrollTop - node.clientHeight <= 8);
+    assert.equal(await reopenEnd(), true, 'the first open is at its end');
+    await page.keyboard.press('Escape'); await settle(page);
+    assert.equal(await page.$eval('#agent-log-dialog', node => node.open), false, 'Escape closed the popup');
+    await page.$eval('[data-agent-id=a1] .agent-logs', node => node.click());
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation'), 200, { text: 'second\n' + lines, truncated: false }); await settle(page);
+    assert.equal(await reopenEnd(), true, 'the reopen is at its end too');
+    await page.close();
+  }
+
   // Shared reads belong to the person they were read for: account A starts a conversation read, B signs in on the same page before it ends, and
   // B neither joins A's read nor takes its answer (not as a fresh follow answer, not over the channel the tabs share); B's own read goes out.
   {

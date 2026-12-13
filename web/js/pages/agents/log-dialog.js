@@ -33,6 +33,8 @@ export function LogDialog({ store, host }) {
   // A new agent starts with an empty highlight and the default lines.
   useEffect(() => { setLinesDraft(null); setQuery(''); setApplied(''); setCurrent(-1); setPinned(true); }, [agentID]);
   useEffect(() => { setLinesDraft(null); }, [state?.lines]);
+  // Closing the popup clears the first-open key, so reopening the same agent's log opens at its end again.
+  useEffect(() => { if (!state) opened.current = undefined; }, [state]);
   useEffect(() => () => clearTimeout(throttle.current.timer), []);
   // A store that names no stream (a drawing of the popup over one answer) shows plain text.
   const stream = state?.stream ? streamOf(state.stream) : 'stderr';
