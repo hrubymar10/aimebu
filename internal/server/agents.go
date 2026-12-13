@@ -901,6 +901,28 @@ func refuseJoinParent(w http.ResponseWriter, sent *bool) bool {
 	return true
 }
 
+// The 400 texts of an incomplete spawn harness choice. spawnAgentRequest and the pre-check before the model-approval gate
+// (resolveSpawnChoice) share them, so one request never gets two different answers.
+const (
+	spawnIncompleteText      = "tool, and either launcher_id and model or variant and model required; no available role default could fill them; "
+	spawnModelRequiredText   = "model required: with no default model, a spawn names one (or omit the harness to use the role's pool)"
+	spawnVariantRequiredText = "add variant (e.g. docker) for the tool and model, or give launcher_id"
+)
+
+// spawnIncompleteRefusal writes the 400 for a harness choice spawnAgentRequest cannot complete: neither the pool nor the request names
+// every part, so the last refusal lists the role's pool entries that would need no approved_by.
+func (s *Server) spawnIncompleteRefusal(w http.ResponseWriter, r *http.Request, projectID, roleKey string, req spawnRequest) {
+	if req.Model == "" && (req.Variant != "" || req.LauncherID != "") {
+		apiError(w, 400, "model_required", spawnModelRequiredText)
+		return
+	}
+	if req.Tool != "" && req.Model != "" && req.Variant == "" && req.LauncherID == "" {
+		apiError(w, 400, "invalid_request", spawnVariantRequiredText)
+		return
+	}
+	apiError(w, 400, "invalid_request", spawnIncompleteText+s.rolePoolChoicesText(r.Context(), projectID, roleKey))
+}
+
 func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room store.Room, req spawnRequest, actorKind, actorID string) {
 	if refuseJoinParent(w, req.JoinParent) {
 		return
@@ -1072,15 +1094,7 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 				return
 			}
 		}
-		if req.Model == "" && (req.Variant != "" || req.LauncherID != "") {
-			apiError(w, 400, "model_required", "model required: with no default model, a spawn names one (or omit the harness to use the role's pool)")
-			return
-		}
-		if req.Tool != "" && req.Model != "" && req.Variant == "" && req.LauncherID == "" {
-			apiError(w, 400, "invalid_request", "add variant (e.g. docker) for the tool and model, or give launcher_id")
-			return
-		}
-		apiError(w, 400, "invalid_request", "tool, and either launcher_id and model or variant and model required; no available role default could fill them; "+s.rolePoolChoicesText(r.Context(), room.ProjectID, req.RoleKey))
+		s.spawnIncompleteRefusal(w, r, room.ProjectID, req.RoleKey, req)
 		return
 	}
 	if req.Effort != nil && *req.Effort != "" && req.Tool != "fake" && !adapter.EffortSupported(req.Tool, *req.Effort) {

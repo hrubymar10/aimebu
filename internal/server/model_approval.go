@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,98 @@ import (
 // harness or model outside the role's default pool unless the request carries
 // approved_by, the message of a person in the same project that approved that
 // exact choice. A person's own spawn is never gated.
+
+// resolveSpawnChoice validates and resolves the harness choice a spawn_agent request names before the model-approval gate, so the gate
+// can print a marker only for a choice the spawn accepts, naming the canonical tool, variant and model slug the gate compares. An
+// approval cannot repair an input error, so strict (a new request, not a keyed replay) refuses those first, in spawnAgentRequest's own
+// words: an incomplete choice (no variant or launcher, no model), a launcher_id that is not a launcher of the selected machine
+// (409 launcher_unavailable), and a model the harness does not list or one that matches several of its models (400 model_unlisted,
+// 400 ambiguous_model). req keeps the resolved values on the way out. A keyed replay is never refused: its stored result decides.
+func (s *Server) resolveSpawnChoice(w http.ResponseWriter, r *http.Request, projectID, roleKey string, req *agentSpawnRequest, strict bool) bool {
+	ctx := r.Context()
+	needsPool := req.Tool == "" && req.Variant == "" && req.LauncherID == "" && req.Model == ""
+	if needsPool {
+		// The role's default pool decides every part of the choice; spawnAgentRequest fills it and refuses an empty pool itself.
+		return true
+	}
+	selection, defaultAvailable, err := s.nextRoleSpawnDefault(ctx, projectID, roleKey, req.MachineID)
+	if err != nil {
+		definitionError(w, err)
+		return false
+	}
+	if defaultAvailable && req.Model == "" && (req.Variant != "" || req.LauncherID != "") {
+		// spawnAgentRequest fills this choice from the role's default pool, so the gate must judge what will run, not the part the caller named.
+		req.MachineID, req.Tool, req.Variant, req.LauncherID, req.Model = selection.Request.MachineID,
+			selection.Request.Tool, selection.Request.Variant, selection.Request.LauncherID, selection.Request.Model
+		return true
+	}
+	if strict && (req.Tool == "" || (req.Variant == "" && req.LauncherID == "") || req.Model == "") {
+		s.spawnIncompleteRefusal(w, r, projectID, roleKey, spawnRequest{Tool: req.Tool, Variant: req.Variant,
+			LauncherID: req.LauncherID, Model: req.Model})
+		return false
+	}
+	if req.Tool == "fake" {
+		// The fake test harness stores no launcher models of its own; spawnAgentRequest's adapter check judges its model later.
+		return true
+	}
+	machineID, variant := req.MachineID, req.Variant
+	if machineID == "" {
+		host, err := s.Store.HostMachine(ctx)
+		if err != nil {
+			fail(w, err)
+			return false
+		}
+		machineID = host.ID
+		// spawnAgentRequest lets an omitted machine follow a matching role default (inheritRoleDefaultMachine), so the model is resolved on
+		// the machine it will choose, not on the host's launcher.
+		if defaultAvailable {
+			inherit := spawnRequest{Tool: req.Tool, Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model}
+			if err := s.inheritRoleDefaultMachine(ctx, &inherit, selection); err != nil {
+				fail(w, err)
+				return false
+			}
+			if inherit.MachineID != "" {
+				machineID, variant = inherit.MachineID, inherit.Variant
+			}
+		}
+	}
+	launcherID := req.LauncherID
+	if launcherID != "" {
+		if _, err := s.resolveLauncher(ctx, machineID, req.Tool, variant, launcherID); err != nil {
+			// A launcher of another machine, or one this machine no longer has: the spawn would refuse it after the gate had already asked.
+			if strict {
+				launcherSelectionError(w, err)
+				return false
+			}
+			return true
+		}
+	} else if launcher, err := s.resolveLauncher(ctx, machineID, req.Tool, variant, ""); err == nil {
+		launcherID = launcher.ID
+	} else if strict {
+		// No launcher on this machine runs the tool and variant the request names: the spawn could never start, so the refusal comes
+		// before any marker rather than after a person approved a harness that does not exist here (spawnAgentRequest refuses it the same
+		// way, agents.go:1121).
+		launcherSelectionError(w, err)
+		return false
+	}
+	model, listed, err := s.checkSpawnModel(ctx, machineID, req.Tool, variant, launcherID, req.Model)
+	_, ambiguous := err.(ambiguousModelError)
+	if strict && (ambiguous || err == nil && !listed) {
+		s.writeSpawnModelRefusal(w, ctx, launcherID, err, true)
+		return false
+	}
+	if err != nil {
+		if strict {
+			fail(w, err)
+			return false
+		}
+		return true
+	}
+	if listed {
+		req.Model = model
+	}
+	return true
+}
 
 // spawnChoiceInPool says whether the harness choice an agent's spawn request
 // names is one of the role's default pool entries. Every field the request

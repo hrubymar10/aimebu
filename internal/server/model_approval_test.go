@@ -135,14 +135,16 @@ func TestAgentSpawnModelApproval(t *testing.T) {
 	}
 	inPool := map[string]string{"tool": "fake", "variant": "test", "model": "test"}
 	outOfPool := map[string]string{"tool": "fake", "variant": "test", "model": "model-b"}
-	otherTool := map[string]string{"tool": "codex", "variant": "test", "model": "test"}
+	// A harness the fixture machine lists as a launcher, so the choice resolves and the gate is what refuses it.
+	otherTool := map[string]string{"tool": "codex", "variant": "native", "model": "gpt-6-sol"}
 
 	// A model outside the pool without an approval is refused, reason or not.
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-refused", outOfPool, "")); !failed ||
 		!strings.HasPrefix(text, "HTTP 409") || !strings.Contains(text, "model_not_approved") {
 		t.Fatalf("spawn outside the pool without approval: failed=%v %s", failed, text)
 	}
-	// So is a choice outside the pool by its tool.
+	// So is a choice outside the pool by its tool. A tool and variant the machine has no launcher for never reaches
+	// this gate: it is refused with 409 launcher_unavailable first (TestSpawnApprovalValidatesTheChoiceFirst).
 	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("ma-tool", otherTool, "")); !failed ||
 		!strings.Contains(text, "model_not_approved") {
 		t.Fatalf("spawn of a tool outside the pool: failed=%v %s", failed, text)
@@ -452,6 +454,87 @@ func TestStandingGrantRequiresMessageAuthor(t *testing.T) {
 	revoke.Body.Close()
 	if revoke.StatusCode != 200 {
 		t.Fatalf("other project owner revoke: %d", revoke.StatusCode)
+	}
+}
+
+// TestSpawnApprovalValidatesTheChoiceFirst: the approve-model marker used to be printed before the variant and the model slug were
+// validated, so a person had to approve twice (the first marker named no variant, then the marker had to name the canonical slug). Every
+// input error that needs no person is refused first, with the spawn's own answer and no marker; once the choice is complete the refusal
+// prints the canonical marker, which one approval opens.
+func TestSpawnApprovalValidatesTheChoiceFirst(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	lead, key := f.createToolAgent(t, "role_leader_default")
+	codex := f.harness(t, "codex", "native")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`UPDATE machine_launcher SET enabled=1 WHERE id=?`, codex.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE role SET spawn_defaults_json=? WHERE role_key='worker'`,
+			`[{"launcher_id":"`+codex.ID+`","model":"gpt-6-sol"}]`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	launcherMachine(t, f, codex)
+	connectFakeSupervisor(t, f, map[string]string{lead.ID: key})
+
+	args := func(requestKey string, choice map[string]any) map[string]any {
+		out := map[string]any{"room_id": f.room.ID, "role_key": "worker", "reason": "the task asked for it", "request_key": requestKey}
+		for name, value := range choice {
+			out[name] = value
+		}
+		return out
+	}
+	// The model is a label the harness lists: the gate judges the slug it resolves to.
+	choice := map[string]any{"tool": "codex", "model": "GPT-6 Luna"}
+
+	// No variant: the spawn's own 400, and no marker to take to a person.
+	text, failed := mcpToolCall(t, f, key, "spawn_agent", args("rc3-no-variant", choice))
+	if !failed || !strings.Contains(text, "add variant (e.g. docker)") || strings.Contains(text, "approve-model") {
+		t.Fatalf("a spawn without a variant asked for an approval: failed=%v %s", failed, text)
+	}
+	// A model the harness does not list: the harness's own 400, no marker.
+	unlisted := map[string]any{"tool": "codex", "variant": "native", "model": "gpt-6-missing"}
+	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("rc3-unlisted", unlisted)); !failed ||
+		!strings.Contains(text, "model_unlisted") || strings.Contains(text, "approve-model") {
+		t.Fatalf("an unlisted model asked for an approval: failed=%v %s", failed, text)
+	}
+	// A launcher that belongs to another machine: 409 launcher_unavailable before the gate, no marker.
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO machine(id,name,key_hash,approved) VALUES ('mch_rc3_other','other','hash',1)`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO machine_launcher(id,machine_id,tool,name,command,enabled) VALUES ('lnch_rc3_other','mch_rc3_other','codex','native','codex',1)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := map[string]any{"tool": "codex", "variant": "native", "model": "GPT-6 Luna", "launcher_id": "lnch_rc3_other"}
+	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("rc3-launcher", elsewhere)); !failed ||
+		!strings.Contains(text, "launcher_unavailable") || strings.Contains(text, "approve-model") {
+		t.Fatalf("a launcher of another machine asked for an approval: failed=%v %s", failed, text)
+	}
+	// A tool and variant no launcher on this machine runs: 409 launcher_unavailable before the gate, no marker.
+	unknownHarness := map[string]any{"tool": "opencode", "variant": "docker", "model": "gpt-6-sol"}
+	if text, failed := mcpToolCall(t, f, key, "spawn_agent", args("rc3-unknown-harness", unknownHarness)); !failed ||
+		!strings.Contains(text, "launcher_unavailable") || strings.Contains(text, "approve-model") {
+		t.Fatalf("a harness no launcher here runs asked for an approval: failed=%v %s", failed, text)
+	}
+
+	// The complete choice outside the pool: one 409 whose marker names the canonical slug, then one approval that opens it.
+	outOfPool := map[string]any{"tool": "codex", "variant": "native", "model": "GPT-6 Luna"}
+	text, failed = mcpToolCall(t, f, key, "spawn_agent", args("rc3-gated", outOfPool))
+	if !failed || !strings.Contains(text, "model_not_approved") ||
+		!strings.Contains(text, "approve-model tool=codex variant=native model=gpt-6-luna") {
+		t.Fatalf("the gate did not print the canonical marker: failed=%v %s", failed, text)
+	}
+	approvedID, _ := personMessage(t, f, f.room.ID, "approve-model tool=codex variant=native model=gpt-6-luna")
+	card := spawnViaTool(t, f, key, args("rc3-approved", map[string]any{"tool": "codex", "variant": "native",
+		"model": "GPT-6 Luna", "approved_by": approvedID}))
+	if card.Model != "gpt-6-luna" || card.ApprovedBy != approvedID {
+		t.Fatalf("spawn approved in one step: %+v", card)
 	}
 }
 

@@ -478,48 +478,12 @@ func (s *Server) agentToolSpawn(w http.ResponseWriter, r *http.Request) {
 	if !keyKnown && !s.resolveSpawnMachine(w, r.Context(), room.ProjectID, &req.MachineID) {
 		return
 	}
-	// Resolve before the pool and approval checks: both compare the stored slug.
-	if req.Model != "" && req.Tool != "" && (req.Variant != "" || req.LauncherID != "") && req.Tool != "fake" {
-		machineID, variant := req.MachineID, req.Variant
-		if machineID == "" {
-			host, err := s.Store.HostMachine(r.Context())
-			if err != nil {
-				fail(w, err)
-				return
-			}
-			machineID = host.ID
-			// spawnAgentRequest lets an omitted machine follow a matching role default (inheritRoleDefaultMachine), so the model is resolved on
-			// the machine it will choose, not on the host's launcher.
-			if selection, available, err := s.nextRoleSpawnDefault(r.Context(), room.ProjectID, req.RoleKey, ""); err == nil && available {
-				inherit := spawnRequest{Tool: req.Tool, Variant: req.Variant, LauncherID: req.LauncherID, Model: req.Model}
-				if err := s.inheritRoleDefaultMachine(r.Context(), &inherit, selection); err == nil && inherit.MachineID != "" {
-					machineID, variant = inherit.MachineID, inherit.Variant
-				}
-			}
-		}
-		launcherID := req.LauncherID
-		if launcherID == "" {
-			launcher, err := s.resolveLauncher(r.Context(), machineID, req.Tool, variant, "")
-			if err == nil {
-				launcherID = launcher.ID
-			}
-		}
-		model, listed, err := s.checkSpawnModel(r.Context(), machineID, req.Tool, variant, launcherID, req.Model)
-		_, ambiguous := err.(ambiguousModelError)
-		switch {
-		case keyKnown:
-			if err == nil && listed {
-				req.Model = model
-			}
-		case ambiguous || err == nil && !listed:
-			s.writeSpawnModelRefusal(w, r.Context(), launcherID, err, true)
-			return
-		case err != nil:
-			fail(w, err)
-			return
-		default:
-			req.Model = model
-		}
+	// Validate and resolve the harness choice before the model-approval gate: a person is asked to approve only a choice the spawn accepts,
+	// and the marker names the canonical tool, variant and model slug the gate compares. A keyed replay is answered from the stored result,
+	// so it is never refused here; its model is resolved only where it still can be, so the digest can also be taken the way older rows stored
+	// it (askedModel).
+	if !s.resolveSpawnChoice(w, r, room.ProjectID, req.RoleKey, &req, !keyKnown) {
+		return
 	}
 	// The model-approval gate: a harness choice outside the role's default pool needs a person's message as approved_by. A person's own
 	// spawn (the other route into spawnAgentRequest) is never gated and records no approval.
