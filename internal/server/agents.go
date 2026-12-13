@@ -870,6 +870,27 @@ func cardWithoutPaths(card store.AgentCard) store.AgentCard {
 	return card
 }
 
+// refuseInvalidEffort answers 400 invalid_effort when a switch (or its
+// preview) carries an effort level the route cannot use: the vocabulary check
+// first, then the target tool's static level list. An omitted field and the
+// empty clear (the harness default) need no level check. It reports whether it
+// refused, so the caller returns at once; the switch route and its preview
+// share the check so the two cannot drift apart.
+func refuseInvalidEffort(w http.ResponseWriter, tool string, effort *string) bool {
+	if effort == nil || *effort == "" {
+		return false
+	}
+	if err := store.ValidateEffort(effort); err != nil {
+		apiError(w, 400, "invalid_effort", err.Error())
+		return true
+	}
+	if tool != "fake" && !adapter.EffortSupported(tool, *effort) {
+		apiError(w, 400, "invalid_effort", adapter.EffortRefusal(tool, *effort).Error())
+		return true
+	}
+	return false
+}
+
 // refuseJoinParent answers 400 when a spawn request still sends join_parent, a field that no longer exists: task rooms sit directly under the
 // home room, so there is no parent room to join. It reports whether it refused.
 func refuseJoinParent(w http.ResponseWriter, sent *bool) bool {
@@ -1958,15 +1979,8 @@ func (s *Server) agentSwitch(w http.ResponseWriter, r *http.Request) {
 	// The effort preference the switch writes is checked against the switch's
 	// target tool, the way spawn checks the level it would launch with; an
 	// empty value (the clear) needs no level check.
-	if req.Effort != nil && *req.Effort != "" {
-		if err := store.ValidateEffort(req.Effort); err != nil {
-			apiError(w, 400, "invalid_effort", err.Error())
-			return
-		}
-		if req.Tool != "fake" && !adapter.EffortSupported(req.Tool, *req.Effort) {
-			apiError(w, 400, "invalid_effort", adapter.EffortRefusal(req.Tool, *req.Effort).Error())
-			return
-		}
+	if refuseInvalidEffort(w, req.Tool, req.Effort) {
+		return
 	}
 	path := ""
 	if targetID != current.MachineID {

@@ -14,13 +14,14 @@ import (
 
 func (s *Server) agentSwitchPreview(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		RoomID     string `json:"room_id"`
-		Tool       string `json:"tool"`
-		Variant    string `json:"variant"`
-		LauncherID string `json:"launcher_id"`
-		Model      string `json:"model"`
-		MachineID  string `json:"machine_id"`
-		Rev        int64  `json:"rev"`
+		RoomID     string  `json:"room_id"`
+		Tool       string  `json:"tool"`
+		Variant    string  `json:"variant"`
+		LauncherID string  `json:"launcher_id"`
+		Model      string  `json:"model"`
+		MachineID  string  `json:"machine_id"`
+		Effort     *string `json:"effort"`
+		Rev        int64   `json:"rev"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -97,12 +98,24 @@ func (s *Server) agentSwitchPreview(w http.ResponseWriter, r *http.Request) {
 		s.writeSpawnModelRefusal(w, r.Context(), launcherID, nil, false)
 		return
 	}
+	// The web's dialog sends effort with every preview and switch
+	// (web/js/pages/agents/switch-store.js params()), so the preview checks it
+	// the way the switch route does and echoes what it accepted in the target,
+	// so the confirm step sends what was previewed. An absent field (keep the
+	// stored preference) is echoed as absent.
+	if refuseInvalidEffort(w, req.Tool, req.Effort) {
+		return
+	}
 	preview, err := s.Store.AgentSwitchPreview(r.Context(), id, userID(r), req.RoomID)
 	if err != nil {
 		spawnError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"handoff_status": preview.HandoffStatus, "history_window": preview.HistoryWindow, "room_id": req.RoomID, "handbook_included": preview.HandbookIncluded, "can_cancel": preview.CanCancel, "can_retry": preview.CanRetry, "can_continue": preview.CanContinue, "target": map[string]string{"tool": req.Tool, "variant": req.Variant, "model": model, "machine_id": machineID, "launcher_id": launcherID}})
+	target := map[string]string{"tool": req.Tool, "variant": req.Variant, "model": model, "machine_id": machineID, "launcher_id": launcherID}
+	if req.Effort != nil {
+		target["effort"] = *req.Effort
+	}
+	writeJSON(w, 200, map[string]any{"handoff_status": preview.HandoffStatus, "history_window": preview.HistoryWindow, "room_id": req.RoomID, "handbook_included": preview.HandbookIncluded, "can_cancel": preview.CanCancel, "can_retry": preview.CanRetry, "can_continue": preview.CanContinue, "target": target})
 }
 
 func (s *Server) agentSwitchProgress(w http.ResponseWriter, r *http.Request) {
