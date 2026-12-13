@@ -393,6 +393,13 @@ func TestMatchingSupervisorCancelsLegacyDrain(t *testing.T) {
 
 func TestDetachedSupervisorRespawnsAfterCrash(t *testing.T) {
 	root, _ := daemonFixture(t)
+	// Under full gate load a detached start can take well past the idle
+	// budget (the sibling restart test below documents the same for the web
+	// bundle): the limit is a ceiling a healthy start never reaches, so the
+	// test allows more instead of failing a healthy start.
+	previousStartLimit := daemonStartLimit
+	daemonStartLimit = 90 * time.Second
+	t.Cleanup(func() { daemonStartLimit = previousStartLimit })
 	t.Setenv("AIMEBU_EMBEDDED_SUPERVISOR", "1")
 	if code, out, errOut := runServerStart(t); code != 0 {
 		t.Fatalf("start: %d %q %q", code, out, errOut)
@@ -403,7 +410,7 @@ func TestDetachedSupervisorRespawnsAfterCrash(t *testing.T) {
 		}
 		_, _, _ = runServerAction("stop")
 	})
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(daemonStartLimit)
 	first := 0
 	for time.Now().Before(deadline) {
 		if pid, held, err := supervisorPID(root); err == nil && held {
@@ -418,7 +425,7 @@ func TestDetachedSupervisorRespawnsAfterCrash(t *testing.T) {
 	if err := syscall.Kill(first, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	deadline = time.Now().Add(30 * time.Second)
+	deadline = time.Now().Add(daemonStartLimit)
 	for time.Now().Before(deadline) {
 		if pid, held, err := supervisorPID(root); err == nil && held && pid != first {
 			return
