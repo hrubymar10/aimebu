@@ -142,7 +142,7 @@ async function main() {
       const page = await mount();
       await ready(page);
       assert.deepEqual(await page.evaluate(() => [...document.querySelector('#project-settings-body').children].map(node => `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ''}`)),
-        ['form#project-details', 'section#project-scope-control', 'section#project-usage-limit', 'section#project-role-defaults', 'section#project-role-prompts', 'section#project-team-flow', 'div#project-reviewers', 'section#project-usage', 'div#project-home-room', 'div#project-commit-guard-section', 'div#project-command-env-section', 'div#project-recovery', 'div#project-session-import', 'div#project-lifecycle', 'p#project-settings-error']);
+        ['form#project-details', 'section#project-scope-control', 'section#project-usage-limit', 'section#project-role-defaults', 'section#project-role-prompts', 'section#project-team-flow', 'div#project-reviewers', 'section#project-usage', 'div#project-home-room', 'div#project-commit-guard-section', 'div#project-command-env-section', 'div#project-reclaimable-build-dirs-section', 'div#project-recovery', 'div#project-session-import', 'div#project-lifecycle', 'p#project-settings-error']);
       assert.deepEqual(await page.evaluate(() => ({ name: [document.querySelector('#project-details-name').value, document.querySelector('#project-details-name').disabled], folder: [document.querySelector('#project-details-folder').value, document.querySelector('#project-details-folder').disabled],
         save: document.querySelector('#project-details-save').disabled, status: document.querySelector('#project-details-status').textContent,
         flags: ['#project-auto-resume', '#project-worktrees', '#project-home-lead-only'].map(id => [document.querySelector(id).checked, document.querySelector(id).disabled]),
@@ -1100,6 +1100,31 @@ async function main() {
       const viewer = await mount({ role: 'viewer', settings: { worktree_mode: 'auto', command_env_names: 'GOPATH' } });
       await viewer.waitForFunction(() => document.querySelector('#project-command-env')?.value === 'GOPATH');
       assert.deepEqual(await viewer.evaluate(() => [document.querySelector('#project-command-env').disabled, document.querySelector('#project-command-env-save').disabled]), [true, true]);
+      await viewer.close();
+    }
+    // The reclaimable-build-dirs field: it shows the saved list, saves the text with the icon button, keeps the text when the server
+    // refuses a name, and is read-only for someone who cannot edit the project.
+    {
+      const page = await mount({ settings: { worktree_mode: 'auto', reclaimable_build_dirs: 'target, node_modules' } });
+      await ready(page);
+      await page.waitForSelector('#project-reclaimable-build-dirs');
+      assert.equal(await page.$eval('#project-reclaimable-build-dirs', el => el.value), 'target, node_modules');
+      await page.$eval('#project-reclaimable-build-dirs', el => { el.value = 'target, node_modules, out'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForFunction(() => !document.querySelector('#project-reclaimable-build-dirs-save').disabled);
+      await page.evaluate(() => { const real = window.__project.store.source.update; window.__project.store.source.update = async () => { throw new Error('reclaimable_build_dirs: "a/b" is not a directory name'); }; window.__realReclaimUpdate = real; });
+      await page.$eval('#project-reclaimable-build-dirs', el => { el.value = 'a/b'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('#project-reclaimable-build-dirs-save', el => el.click());
+      await page.waitForFunction(() => document.querySelector('#project-settings-error').textContent.includes('directory name'));
+      assert.equal(await page.$eval('#project-reclaimable-build-dirs', el => el.value), 'a/b', 'the text stays for the person to fix');
+      await page.$eval('#project-reclaimable-build-dirs', el => { el.value = 'target, node_modules, out'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.evaluate(() => { window.__project.store.source.update = window.__realReclaimUpdate; });
+      await page.$eval('#project-reclaimable-build-dirs-save', el => el.click());
+      await page.waitForFunction(() => document.querySelector('#project-settings-error').textContent === '' && document.querySelector('#project-reclaimable-build-dirs-save').disabled);
+      assert.deepEqual((await page.evaluate(() => window.__calls.filter(call => call[0] === 'update'))).at(-1), ['update', 'p1', { reclaimable_build_dirs: 'target, node_modules, out' }]);
+      await page.close();
+      const viewer = await mount({ role: 'viewer', settings: { worktree_mode: 'auto', reclaimable_build_dirs: 'target' } });
+      await viewer.waitForFunction(() => document.querySelector('#project-reclaimable-build-dirs')?.value === 'target');
+      assert.deepEqual(await viewer.evaluate(() => [document.querySelector('#project-reclaimable-build-dirs').disabled, document.querySelector('#project-reclaimable-build-dirs-save').disabled]), [true, true]);
       await viewer.close();
     }
     {

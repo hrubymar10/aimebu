@@ -654,6 +654,22 @@ worktree the host creates gets LFS pointer files instead of their content,
 the git-lfs `post-checkout` hook is skipped with the other hooks, and a file
 such a driver cleans counts as modified once its timestamp changes. A global
 `git lfs install` is unaffected.
+The close sweep's removal of a closed room's worktree treats ignored files
+differently from a manual removal: an ignored file keeps the worktree unless
+one of its path components is one of the project's "reclaimable build dirs"
+(a project setting, default `target, node_modules, dist, build, .venv,
+__pycache__, .gradle`), because those directories hold regenerable build
+output that a plain `git worktree remove` without `--force` deletes. A nested
+`node_modules` counts. Any other ignored file keeps the worktree, as a manual
+removal does, and a keep names the non-reclaimable ignored files' total size
+and first few paths, e.g. `3 ignored files kept (1.2 MB): scratch.go, gen/...`,
+so a person can clean them up by hand. A loose file directly under `.aimebu/`
+is such a scratch file; aimebu's own runtime in `.aimebu/` subdirectories
+(command logs, attachments, session state, the guard shim) never keeps a
+worktree. The server sends the directory names with the `remove` frame
+(`worktree_closed`, `worktree_reclaimable`); a supervisor that ignores the
+fields, or one under an older server, keeps every ignored file as before, so a
+newer supervisor removes fewer worktrees until both are upgraded.
 Behind the cleanliness checks stands one merged rule, shared by the manual
 removal and the close sweep below (and, for branch deletion, by `aimebu
 prune-branches`'s patch-id judgement, whose worktree step judges only

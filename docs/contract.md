@@ -1332,6 +1332,9 @@ Inbox, usage, events, settings
   reviewer_agents='inherit', worker_recovery_to_lead=true,
   worker_recovery_escalate_minutes=30, worker_idle_notice_minutes=20,
   commit_guard_patterns='' (migration 171),
+  reclaimable_build_dirs='target, node_modules, dist, build, .venv,
+  __pycache__, .gradle' (migration 188; the directory names whose ignored
+  contents a closed room's worktree removal reclaims),
   usage_skip_threshold=90) (migration 173; 1–100, the percent of a session or
   weekly usage window at or above which the role spawn pool's default pick
   passes the provider over when its reading is at most 15 minutes fresh);
@@ -1965,11 +1968,17 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   The room and its history disappear for everyone; its attachments, Inbox items,
   notes, usage and room-scoped references follow the task-room removal path.
   A new chat between the same peers starts with an empty history.
-- When a task room's closure finishes, the server removes its worktree the
-  way the manual removal and `aimebu prune-branches` do: plain `git worktree
-  remove` without `--force`, with every keep rule of [supervisor](supervisor.md)
-  ("Worktree removal": dirty or ignored files, changed or populated
-  submodules, embedded repositories, unreadable paths, too many files). The
+- When a task room's closure finishes, the server removes its worktree with
+  plain `git worktree remove` without `--force` and the keep rules of
+  [supervisor](supervisor.md) ("Worktree removal": uncommitted or untracked
+  non-ignored files, changed or populated submodules, embedded repositories,
+  unreadable paths, too many files). An ignored file keeps the worktree unless
+  one of its path components is one of the project's `reclaimable_build_dirs`
+  (default `target, node_modules, dist, build, .venv, __pycache__, .gradle`,
+  comma separated); aimebu's own `.aimebu/` runtime directories never keep it,
+  while a loose scratch file directly under `.aimebu/` does. The
+  server sends the list with the worktree remove frame, and a supervisor that
+  ignores the field keeps every ignored file, as before. The
   dispatcher's sweep runs it after the close, at most once a minute and a few
   rooms at a time. It removes only when no active agent checkout uses the
   worktree and the room branch is merged into its base: every commit on the
@@ -1990,7 +1999,8 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   prune-branches`, and `held/*` is never touched. The owner may request
   worktree removal from a live room; the request starts its normal archive and
   proceeds when closure finishes immediately. Dirty, ignored (except aimebu's
-  own `.aimebu/` adapter files), or unmerged content is preserved with a room
+  own `.aimebu/` adapter files; reclaimable build output included), or unmerged
+  content is preserved with a room
   notice. Transient failures retain ready state. Reading a room's worktree
   checks that its path still exists: a `ready` or `preserved` worktree whose
   directory is gone (removed outside the API) is recorded as `removed`, with a

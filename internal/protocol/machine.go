@@ -325,8 +325,14 @@ type Frame struct {
 	BaseRef         string   `json:"base_ref,omitempty"`
 	WorktreeAction  string   `json:"worktree_action,omitempty"`
 	WorktreeForce   bool     `json:"worktree_force,omitempty"`
-	LogLines        int      `json:"log_lines,omitempty"`
-	LogMaxBytes     int      `json:"log_max_bytes,omitempty"`
+	// WorktreeClosed, on a remove action, marks the close sweep's removal of a closed room's worktree: its reclaimable ignored build
+	// directories, named in WorktreeReclaimable, do not keep the worktree. A manual removal leaves it false and keeps every ignored file.
+	// An older supervisor ignores both fields and keeps the worktree for any ignored file, which is safe (a later pass with a newer
+	// supervisor removes it).
+	WorktreeClosed      bool     `json:"worktree_closed,omitempty"`
+	WorktreeReclaimable []string `json:"worktree_reclaimable,omitempty"`
+	LogLines            int      `json:"log_lines,omitempty"`
+	LogMaxBytes         int      `json:"log_max_bytes,omitempty"`
 	// LogStream names the log an agent_log_read asks for: "stderr" (also when empty) or "conversation".
 	LogStream            string             `json:"log_stream,omitempty"`
 	AttachmentBearer     string             `json:"attachment_bearer,omitempty"`

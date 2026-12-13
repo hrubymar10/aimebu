@@ -8,6 +8,7 @@ import (
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/commitguard"
+	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
 
 type ProjectRecoverySettings struct {
@@ -33,6 +34,9 @@ type ProjectRecoverySettings struct {
 	// UsageSkipThreshold is the percent of a session or weekly usage window at or above which the role spawn pool's default
 	// pick passes a provider over (1-100, default 90); see Server.providerUsagePrelimit.
 	UsageSkipThreshold int `json:"usage_skip_threshold"`
+	// ReclaimableBuildDirs is the project's "reclaimable build dirs" setting: comma-separated directory names whose ignored contents the
+	// close sweep deletes with a closed room's worktree (internal/worktree). Any other ignored file keeps the worktree.
+	ReclaimableBuildDirs string `json:"reclaimable_build_dirs"`
 }
 
 // ProjectSettingsUpdate is a partial update of the project settings; a nil field is left as it is.
@@ -48,6 +52,7 @@ type ProjectSettingsUpdate struct {
 	CommitGuardPatterns            *string
 	CommandEnvNames                *string
 	UsageSkipThreshold             *int
+	ReclaimableBuildDirs           *string
 }
 
 // ProjectCommitGuardPatterns is the project's commit-guard pattern text, empty when it has none or no settings row.
@@ -74,6 +79,23 @@ func (s *Store) ProjectCommandEnvNames(ctx context.Context, projectID string) ([
 	}
 	names, _ := adapter.ParseCommandEnvNames(text)
 	return names, nil
+}
+
+// ProjectReclaimableBuildDirs is the project's "Reclaimable build dirs" list as the close sweep uses it: the directory names whose
+// ignored contents do not keep a closed room's worktree. A project with no settings row gets the default list. A stored text that no
+// longer parses (edited by hand) contributes no names rather than failing the sweep, and an empty list means every ignored file keeps the
+// worktree, which is the safe answer.
+func (s *Store) ProjectReclaimableBuildDirs(ctx context.Context, projectID string) ([]string, error) {
+	var text string
+	err := s.db.QueryRowContext(ctx, `SELECT reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return append([]string(nil), worktree.DefaultReclaimableBuildDirs...), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	dirs, _ := worktree.ParseReclaimableBuildDirs(text)
+	return dirs, nil
 }
 
 // RoomCheckoutMode is where a task room's agents work once that has been decided: "worktree", "project_folder", or "" before the first spawn.
@@ -117,8 +139,8 @@ func (s *Store) GetProjectRecoverySettings(ctx context.Context, projectID, userI
 		return ProjectRecoverySettings{}, err
 	}
 	var settings ProjectRecoverySettings
-	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_env_names,usage_skip_threshold FROM settings_project WHERE project_id=?`, projectID).
-		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold)
+	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_env_names,usage_skip_threshold,reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).
+		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold, &settings.ReclaimableBuildDirs)
 	if err == nil {
 		err = s.fillReviewerSettings(ctx, &settings)
 	}
@@ -155,6 +177,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 	}
 	if update.UsageSkipThreshold != nil && (*update.UsageSkipThreshold < 1 || *update.UsageSkipThreshold > 100) {
 		return ProjectRecoverySettings{}, ErrInvalidTransition
+	}
+	if update.ReclaimableBuildDirs != nil {
+		if _, err := worktree.ParseReclaimableBuildDirs(*update.ReclaimableBuildDirs); err != nil {
+			return ProjectRecoverySettings{}, ErrInvalidTransition
+		}
 	}
 	var settings ProjectRecoverySettings
 	err := s.Tx(ctx, func(tx *Tx) error {
@@ -218,6 +245,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				return err
 			}
 		}
+		if update.ReclaimableBuildDirs != nil {
+			if _, err := tx.Exec(`UPDATE settings_project SET reclaimable_build_dirs=? WHERE project_id=?`, *update.ReclaimableBuildDirs, projectID); err != nil {
+				return err
+			}
+		}
 		if worktreeMode != nil {
 			var current string
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT worktree_mode FROM settings_project WHERE project_id=?`, projectID).Scan(&current); err != nil {
@@ -230,15 +262,15 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				}
 			}
 		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_env_names,usage_skip_threshold FROM settings_project WHERE project_id=?`, projectID).
-			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_env_names,usage_skip_threshold,reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).
+			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold, &settings.ReclaimableBuildDirs); err != nil {
 			return err
 		}
 		if err := tx.fillReviewerSettings(&settings); err != nil {
 			return err
 		}
 		_, err := tx.AppendEvent(Event{Kind: "project_settings_updated", ProjectID: projectID,
-			PayloadJSON: payloadJSON(map[string]string{"auto_resume_after_clean_diagnostic": strconv.FormatBool(settings.AutoResumeAfterCleanDiagnostic), "worktree_mode": settings.WorktreeMode, "home_lead_only": strconv.FormatBool(settings.HomeLeadOnly), "max_live_agents": strconv.Itoa(settings.MaxLiveAgents), "reviewer_agents": settings.ReviewerAgents, "worker_recovery_to_lead": strconv.FormatBool(settings.WorkerRecoveryToLead), "worker_recovery_escalate_minutes": strconv.Itoa(settings.WorkerRecoveryEscalateMinutes), "worker_idle_notice_minutes": strconv.Itoa(settings.WorkerIdleNoticeMinutes), "command_env_names": settings.CommandEnvNames, "usage_skip_threshold": strconv.Itoa(settings.UsageSkipThreshold)})})
+			PayloadJSON: payloadJSON(map[string]string{"auto_resume_after_clean_diagnostic": strconv.FormatBool(settings.AutoResumeAfterCleanDiagnostic), "worktree_mode": settings.WorktreeMode, "home_lead_only": strconv.FormatBool(settings.HomeLeadOnly), "max_live_agents": strconv.Itoa(settings.MaxLiveAgents), "reviewer_agents": settings.ReviewerAgents, "worker_recovery_to_lead": strconv.FormatBool(settings.WorkerRecoveryToLead), "worker_recovery_escalate_minutes": strconv.Itoa(settings.WorkerRecoveryEscalateMinutes), "worker_idle_notice_minutes": strconv.Itoa(settings.WorkerIdleNoticeMinutes), "command_env_names": settings.CommandEnvNames, "usage_skip_threshold": strconv.Itoa(settings.UsageSkipThreshold), "reclaimable_build_dirs": settings.ReclaimableBuildDirs})})
 		return err
 	})
 	return settings, err
@@ -267,5 +299,19 @@ func ensureUsageSkipThresholdColumn(ctx context.Context, tx *sql.Tx) error {
 	}
 	_, err := tx.ExecContext(ctx, `ALTER TABLE settings_project ADD COLUMN usage_skip_threshold INTEGER NOT NULL DEFAULT 90
   CHECK (usage_skip_threshold BETWEEN 1 AND 100)`)
+	return err
+}
+
+// ensureReclaimableBuildDirsColumn adds the project's reclaimable build dirs column the same way (see migration 188), so replaying the
+// migration cannot meet a column an earlier run already added. The default is the same list internal/worktree ships.
+func ensureReclaimableBuildDirsColumn(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('settings_project') WHERE name='reclaimable_build_dirs'`).Scan(&present); err != nil {
+		return err
+	}
+	if present > 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE settings_project ADD COLUMN reclaimable_build_dirs TEXT NOT NULL DEFAULT '`+worktree.ReclaimableBuildDirsText(worktree.DefaultReclaimableBuildDirs)+`'`)
 	return err
 }

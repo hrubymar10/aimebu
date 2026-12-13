@@ -2500,7 +2500,7 @@ CREATE INDEX IF NOT EXISTS inbox_ask_manager_due ON inbox_item(lead_due_at) WHER
 -- native session before the turn starts (Pi; OpenCode continues in a fresh session instead and never carries the mark).
 -- ensureCompactSessionColumn adds the column on first apply and skips it when migration version rows are replayed over a
 -- newer schema.
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go.
+`}, {188, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn).
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -3121,6 +3121,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 179 {
 			err = ensureCommandEnvNames(ctx, tx)
+		}
+		if err == nil && m.version == 188 {
+			err = ensureReclaimableBuildDirsColumn(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {

@@ -46,8 +46,9 @@ the selected base ref; if the base has uncommitted changes, the room and API
 show their count because those changes are not copied. Archiving removes a
 clean, merged worktree and keeps its branch — the server runs that removal
 itself when a task room's closure finishes (patch-equivalent commits count as
-merged; see [cleanup](cleanup.md)) — and the owner can ask for it from Room
-settings. Dirty or unmerged worktrees stay
+merged, and ignored build output in the project's reclaimable build dirs does
+not keep it; see [cleanup](cleanup.md)) — and the owner can ask for it from Room
+settings. Dirty, other-ignored or unmerged worktrees stay
 on disk with a room notice and require explicit removal in Room settings.
 Pending or failed opt-ins can be canceled while the room is open, and failed
 creation can be retried. Removal waits while any active agent uses the

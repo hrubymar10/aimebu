@@ -535,6 +535,20 @@ func Ensure(ctx context.Context, root, roomID, baseRef string) (Result, error) {
 }
 
 func Remove(ctx context.Context, root, roomID, baseRef string, force bool) (Result, error) {
+	return remove(ctx, root, roomID, baseRef, force, false, nil)
+}
+
+// RemoveClosedRoom removes a closed task room's worktree the way the close sweep does. It applies the same safety checks as Remove, with
+// one difference: an ignored file is not work when it is aimebu's own .aimebu/ runtime file or when one of its path components is one of
+// the project's reclaimable build directories (internal/worktree/reclaimable.go), because `git worktree remove` without --force already
+// deletes ignored files. Any other ignored file, and every uncommitted or untracked non-ignored file, keeps the worktree; a keep for
+// ignored files names their size and first paths, so a person can clean them up by hand. A live room's manual removal keeps Remove's
+// stricter rule and preserves every ignored file.
+func RemoveClosedRoom(ctx context.Context, root, roomID, baseRef string, reclaimable []string) (Result, error) {
+	return remove(ctx, root, roomID, baseRef, false, true, reclaimable)
+}
+
+func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom bool, reclaimable []string) (Result, error) {
 	root, exclude, err := repo(ctx, root)
 	if err != nil {
 		return Result{}, err
@@ -564,13 +578,28 @@ func Remove(ctx context.Context, root, roomID, baseRef string, force bool) (Resu
 			return Result{}, problem("path_exists", "worktree path belongs to another repository")
 		}
 		if !force {
-			dirty, err := dirtyCount(ctx, path, true)
-			if err != nil {
-				return Result{}, err
-			}
-			if dirty > 0 {
-				result.State, result.Reason = "preserved", fmt.Sprintf("%d uncommitted or generated files", dirty)
-				return result, nil
+			if closedRoom {
+				dirty, kept, err := closedRoomWork(ctx, path, reclaimableSet(reclaimable))
+				if err != nil {
+					return Result{}, err
+				}
+				if dirty > 0 {
+					result.State, result.Reason = "preserved", fmt.Sprintf("%d uncommitted or untracked files", dirty)
+					return result, nil
+				}
+				if len(kept) > 0 {
+					result.State, result.Reason = "preserved", keptIgnoredReason(ctx, path, kept)
+					return result, nil
+				}
+			} else {
+				dirty, err := dirtyCount(ctx, path, true)
+				if err != nil {
+					return Result{}, err
+				}
+				if dirty > 0 {
+					result.State, result.Reason = "preserved", fmt.Sprintf("%d uncommitted or generated files", dirty)
+					return result, nil
+				}
 			}
 			nested, err := nestedRepos(ctx, path)
 			if err != nil {

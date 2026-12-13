@@ -8,6 +8,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/commitguard"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
+	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
 
 func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request) {
@@ -33,11 +34,12 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 		CommitGuardPatterns            *string `json:"commit_guard_patterns"`
 		CommandEnvNames                *string `json:"command_env_names"`
 		UsageSkipThreshold             *int    `json:"usage_skip_threshold"`
+		ReclaimableBuildDirs           *string `json:"reclaimable_build_dirs"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil && req.CommandEnvNames == nil && req.UsageSkipThreshold == nil {
+	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil && req.CommandEnvNames == nil && req.UsageSkipThreshold == nil && req.ReclaimableBuildDirs == nil {
 		apiError(w, 400, "invalid_request", "a project setting is required")
 		return
 	}
@@ -83,7 +85,13 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 		apiError(w, 400, "invalid_request", "usage_skip_threshold must be between 1 and 100")
 		return
 	}
-	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns, CommandEnvNames: req.CommandEnvNames, UsageSkipThreshold: req.UsageSkipThreshold})
+	if req.ReclaimableBuildDirs != nil {
+		if _, err := worktree.ParseReclaimableBuildDirs(*req.ReclaimableBuildDirs); err != nil {
+			apiError(w, 400, "invalid_request", "reclaimable_build_dirs: "+err.Error())
+			return
+		}
+	}
+	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns, CommandEnvNames: req.CommandEnvNames, UsageSkipThreshold: req.UsageSkipThreshold, ReclaimableBuildDirs: req.ReclaimableBuildDirs})
 	if err != nil {
 		fail(w, err)
 		return

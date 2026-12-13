@@ -29,11 +29,21 @@ type worktreeRequest struct {
 }
 
 func (s *Server) machineWorktree(ctx context.Context, machine store.Machine, root, roomID, baseRef, action string, force bool) (worktree.Result, error) {
+	return s.machineWorktreeOp(ctx, machine, root, roomID, baseRef, action, force, nil)
+}
+
+// machineWorktreeOp is machineWorktree with the closed-room removal named: a non-nil reclaimable list (even an empty one) is the close
+// sweep's removal of a closed room's worktree, where those ignored build directories do not keep it; nil is every other call, including a
+// manual removal, which keeps every ignored file (see worktree.RemoveClosedRoom).
+func (s *Server) machineWorktreeOp(ctx context.Context, machine store.Machine, root, roomID, baseRef, action string, force bool, reclaimable []string) (worktree.Result, error) {
 	if machine.IsHost {
 		if action == "validate" {
 			return worktree.Result{}, worktree.Validate(ctx, root)
 		}
 		if action == "remove" {
+			if reclaimable != nil {
+				return worktree.RemoveClosedRoom(ctx, root, roomID, baseRef, reclaimable)
+			}
 			return worktree.Remove(ctx, root, roomID, baseRef, force)
 		}
 		if action == "inspect" {
@@ -65,7 +75,8 @@ func (s *Server) machineWorktree(ctx context.Context, machine store.Machine, roo
 	conn.harnessMu.Unlock()
 	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, id); conn.harnessMu.Unlock() }()
 	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.WorktreeOp, ReqID: id,
-		CheckoutPath: root, RoomID: roomID, BaseRef: baseRef, WorktreeAction: action, WorktreeForce: force}); err != nil {
+		CheckoutPath: root, RoomID: roomID, BaseRef: baseRef, WorktreeAction: action, WorktreeForce: force,
+		WorktreeClosed: reclaimable != nil, WorktreeReclaimable: reclaimable}); err != nil {
 		return worktree.Result{}, err
 	}
 	timer := time.NewTimer(30 * time.Second)
@@ -467,8 +478,10 @@ func removalRefusal(err error) *worktree.Error {
 
 // removeMergedClosedRoomWorktrees removes the worktrees of closed rooms that the ordinary removal accepts: no agent checkout uses the
 // worktree, and the removal can prove it clean and the room branch merged into its base (patch-equivalent commits count; the decision and
-// its keep rules are the removal's own, internal/worktree). It is the same non-force removal the manual DELETE /api/rooms/{room}/worktree
-// route runs, driven by the dispatcher's pass once a room's closure has finished. Each pass starts after the room id the previous pass
+// its keep rules are internal/worktree). It is the manual DELETE /api/rooms/{room}/worktree route's non-force removal with one difference:
+// the project's reclaimable build directories (its "reclaimable build dirs" setting) do not keep a closed room's worktree, so a built room
+// is removed instead of piling up, while any other ignored file still keeps it (worktree.RemoveClosedRoom). It is driven by the
+// dispatcher's pass once a room's closure has finished. Each pass starts after the room id the previous pass
 // ended on and wraps around, so a room that stays ready on purpose (in use, machine away or revoked, an old supervisor, a removal error)
 // never starves the later ones. A machine that cannot be asked and anything the removal would keep are left for a later pass — or for the
 // owner's hand, as before.
@@ -512,7 +525,11 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 		if err != nil {
 			continue
 		}
-		result, err := s.machineWorktree(ctx, machine, root, item.RoomID, item.BaseRef, "remove", false)
+		reclaimable, err := s.Store.ProjectReclaimableBuildDirs(ctx, item.ProjectID)
+		if err != nil {
+			continue
+		}
+		result, err := s.machineWorktreeOp(ctx, machine, root, item.RoomID, item.BaseRef, "remove", false, reclaimable)
 		if err != nil {
 			// An old supervisor keeps its worktree ready without being asked again with a frame; a machine that is merely away is
 			// equally unremarkable. Anything else is logged here and reported to telemetry once per server run, not once a minute.
@@ -567,7 +584,11 @@ func (s *Server) recheckPreservedClosedRoomWorktrees(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		result, err := s.machineWorktree(ctx, machine, root, item.RoomID, item.BaseRef, "remove", false)
+		reclaimable, err := s.Store.ProjectReclaimableBuildDirs(ctx, item.ProjectID)
+		if err != nil {
+			continue
+		}
+		result, err := s.machineWorktreeOp(ctx, machine, root, item.RoomID, item.BaseRef, "remove", false, reclaimable)
 		if err != nil {
 			// An old supervisor and a machine away are as unremarkable here as in the sweep; a refusal is an expected keep.
 			if errors.Is(err, errWorktreeUnsupported) || errors.Is(err, ErrMachineUnavailable) || errors.Is(err, ErrSlowMachine) || removalRefusal(err) != nil {

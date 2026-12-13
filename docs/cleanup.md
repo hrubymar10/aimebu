@@ -56,13 +56,20 @@ removed (`worktree_in_use`). After removal, that agent uses its room's checkout.
 
 **The daily cleanup never removes a worktree.** The server removes one on its
 own once, outside this routine: when a task room's closure finishes, a sweep
-runs the same removal the manual one does (plain `git worktree remove` without
-`force`, with every keep rule of [the supervisor](supervisor.md)) on a closed
-room's worktree when no agent checkout uses it and the room branch is merged
-into its base. The branch is merged when every commit the branch has that the
-base lacks has a patch-equivalent commit in the base (`git cherry` prints no
-`+` line), so a cherry-picked or re-created pin counts and a squash of several
-commits does not; the check passes when `git cherry` prints no `+` line
+runs a non-force removal close to the manual one (plain `git worktree remove`
+without `force`, with the keep rules of [the supervisor](supervisor.md)) on a
+closed room's worktree when no agent checkout uses it and the room branch is
+merged into its base. Unlike a manual removal, the sweep does not keep a
+worktree for ignored build output in a directory the project lists in its
+"reclaimable build dirs" setting (default `target`, `node_modules`, `dist`,
+`build`, `.venv`, `__pycache__`, `.gradle`; a nested `node_modules` counts), so
+a built closed room is removed instead of piling up. Any other ignored file,
+including a loose scratch file directly under `.aimebu/`, keeps it, and the
+preserved reason names those files' size and first paths so a person can clean
+them up by hand. The branch is merged when every commit the branch has that
+the base lacks has a patch-equivalent commit in the base (`git cherry` prints
+no `+` line), so a cherry-picked or re-created pin counts and a squash of
+several commits does not; the check passes when `git cherry` prints no `+` line
 against any of the recorded base (when it still names a local branch), the
 branch the project folder has checked out, or origin's default branch.
 What the removal cannot prove clean, or cannot decide (a machine away, a

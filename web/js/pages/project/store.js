@@ -31,6 +31,7 @@ export class ProjectStore {
     this.workerRecoveryMinutes = signal({ value: 30, disabled: true });
     this.commitGuard = signal({ saved: '', disabled: true });
     this.commandEnv = signal({ saved: '', disabled: true });
+    this.reclaimableBuildDirs = signal({ saved: '', disabled: true });
     this.maxLiveAgents = signal({ value: 10, disabled: true });
     this.reviewerAgents = signal({ value: 'inherit', global: true, enabled: true, disabled: true });
     this.lifecycleBusy = signal('');
@@ -73,6 +74,7 @@ export class ProjectStore {
       this.workerRecoveryMinutes.value = { value: 30, disabled: true };
       this.commitGuard.value = { saved: '', disabled: true };
       this.commandEnv.value = { saved: '', disabled: true };
+      this.reclaimableBuildDirs.value = { saved: '', disabled: true };
       this.reviewerAgents.value = { value: 'inherit', global: true, enabled: true, disabled: true };
     });
     this.refreshDetails(id);
@@ -86,6 +88,7 @@ export class ProjectStore {
       this.maxLiveAgents.value = { value: settings.max_live_agents || 10, disabled: false };
       this.commitGuard.value = { saved: settings.commit_guard_patterns || '', disabled: false };
       this.commandEnv.value = { saved: settings.command_env_names || '', disabled: false };
+      this.reclaimableBuildDirs.value = { saved: settings.reclaimable_build_dirs || '', disabled: false };
       this.reviewerAgents.value = { value: settings.reviewer_agents || 'inherit', global: settings.reviewer_agents_global_enabled !== false, enabled: settings.reviewer_agents_enabled !== false, disabled: false };
     } catch (failure) { if (this.alive && generation === this.generation) this.error.value = failure.message; }
   }

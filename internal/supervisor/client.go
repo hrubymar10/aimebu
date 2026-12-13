@@ -749,7 +749,11 @@ func (c *Client) RunOnce(ctx context.Context) error {
 			case "ensure":
 				info, opErr = worktree.Ensure(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef)
 			case "remove":
-				info, opErr = worktree.Remove(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.WorktreeForce)
+				if frame.WorktreeClosed {
+					info, opErr = worktree.RemoveClosedRoom(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.WorktreeReclaimable)
+				} else {
+					info, opErr = worktree.Remove(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.WorktreeForce)
+				}
 			case "inspect":
 				info, opErr = worktree.Inspect(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef)
 			case "retire":

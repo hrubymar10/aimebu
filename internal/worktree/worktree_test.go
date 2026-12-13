@@ -872,3 +872,194 @@ func TestRemoveMergesIntoLocalNonDefaultBase(t *testing.T) {
 		t.Fatalf("branch tip=%s want %s", got, roomTip)
 	}
 }
+
+// A built closed room's worktree is removed although its build output is ignored: `git worktree remove` without --force deletes ignored
+// files, and a target/ or a nested node_modules/ is regenerable. The branch itself is kept.
+func TestRemoveClosedRoomReclaimsBuildDirs(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\nnode_modules/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore the build")
+	item, err := Ensure(ctx, root, "room_build", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(item.Path, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "target", "out"), []byte("built\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(item.Path, "pkg", "node_modules"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "pkg", "node_modules", "dep"), []byte("dep\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tip := gitIn(t, item.Path, "rev-parse", "HEAD")
+	removed, err := RemoveClosedRoom(ctx, root, "room_build", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("reclaimable build output kept the worktree: %+v err=%v", removed, err)
+	}
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("worktree path still there after removal: %v", err)
+	}
+	if got := gitIn(t, root, "rev-parse", "--verify", "refs/heads/"+item.Branch); got != tip {
+		t.Fatalf("branch tip=%s want %s", got, tip)
+	}
+}
+
+// An ignored file that is not reclaimable build output keeps the worktree, and the reason names it so a person can clean it up by hand;
+// a reclaimable target/ beside it does not.
+func TestRemoveClosedRoomKeepsOtherIgnoredFiles(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\nscratch.go\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore build and scratch")
+	item, err := Ensure(ctx, root, "room_scratch", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(item.Path, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "target", "out"), []byte("built\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "scratch.go"), []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := RemoveClosedRoom(ctx, root, "room_scratch", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || kept.State != "preserved" {
+		t.Fatalf("ignored scratch file was dropped: %+v err=%v", kept, err)
+	}
+	if !strings.Contains(kept.Reason, "1 ignored file kept") || !strings.Contains(kept.Reason, "scratch.go") {
+		t.Fatalf("reason does not name the kept file: %q", kept.Reason)
+	}
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("worktree path gone after a preserved removal: %v", err)
+	}
+}
+
+// The project's list decides which directories are reclaimable: with only "out", an ignored dist/ still keeps the worktree.
+func TestRemoveClosedRoomRespectsCustomReclaimableDirs(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("out/\ndist/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore out and dist")
+	item, err := Ensure(ctx, root, "room_custom", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"out", "dist"} {
+		if err := os.MkdirAll(filepath.Join(item.Path, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(item.Path, dir, "x"), []byte(dir+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept, err := RemoveClosedRoom(ctx, root, "room_custom", item.BaseRef, []string{"out"})
+	if err != nil || kept.State != "preserved" || !strings.Contains(kept.Reason, "dist") {
+		t.Fatalf("a custom list did not keep dist/: %+v err=%v", kept, err)
+	}
+	if err := os.RemoveAll(filepath.Join(item.Path, "dist")); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := RemoveClosedRoom(ctx, root, "room_custom", item.BaseRef, []string{"out"})
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("the custom list did not reclaim out/: %+v err=%v", removed, err)
+	}
+}
+
+// The closed-room removal still keeps a worktree with an untracked, non-ignored file.
+func TestRemoveClosedRoomPreservesUntrackedFile(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_untracked", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "untracked.txt"), []byte("keep\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := RemoveClosedRoom(ctx, root, "room_untracked", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || kept.State != "preserved" {
+		t.Fatalf("untracked file was dropped: %+v err=%v", kept, err)
+	}
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("worktree path gone after a preserved removal: %v", err)
+	}
+}
+
+// A manual removal from a live room keeps today's rule: every ignored file is work to preserve, build output included.
+func TestRemoveKeepsIgnoredFilesForManualRemoval(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore the build")
+	item, err := Ensure(ctx, root, "room_manual_ignored", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(item.Path, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "target", "out"), []byte("built\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := Remove(ctx, root, "room_manual_ignored", item.BaseRef, false)
+	if err != nil || kept.State != "preserved" {
+		t.Fatalf("manual removal dropped ignored files: %+v err=%v", kept, err)
+	}
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("worktree path gone after a preserved removal: %v", err)
+	}
+}
+
+// A loose scratch file directly under .aimebu/ is a person's work, not aimebu's runtime, so it keeps the worktree and the reason names it;
+// aimebu's own runtime subdirectories under .aimebu/ do not keep it.
+func TestRemoveClosedRoomKeepsLooseScratchFileUnderAimebu(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	item, err := Ensure(ctx, root, "room_scratch_aimebu", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(item.Path, ".aimebu", "commands"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, ".aimebu", "commands", "job.log"), []byte("runtime\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	scratch := filepath.Join(item.Path, ".aimebu", "rust-check-ab12.log")
+	if err := os.WriteFile(scratch, []byte("scratch\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := RemoveClosedRoom(ctx, root, "room_scratch_aimebu", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || kept.State != "preserved" {
+		t.Fatalf("loose .aimebu/ scratch file was dropped: %+v err=%v", kept, err)
+	}
+	if !strings.Contains(kept.Reason, ".aimebu/rust-check-ab12.log") || strings.Contains(kept.Reason, "commands") {
+		t.Fatalf("reason does not name the scratch file alone: %q", kept.Reason)
+	}
+	if err := os.Remove(scratch); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := RemoveClosedRoom(ctx, root, "room_scratch_aimebu", item.BaseRef, DefaultReclaimableBuildDirs)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("aimebu runtime alone kept the worktree: %+v err=%v", removed, err)
+	}
+}

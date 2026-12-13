@@ -66,12 +66,14 @@ With `--apply` each action prints `Removed worktree:` or `Deleted branch:`, and 
 ## Close-time removal
 
 When a task room's closure finishes, the server runs this same worktree removal itself: the dispatcher's sweep, a few rooms at a
-time, with the same keep rules (see [supervisor](supervisor.md), "Worktree removal"). It adds two gates this command does not
+time, with the supervisor's keep rules (see [supervisor](supervisor.md), "Worktree removal"). It adds two gates this command does not
 apply to worktrees: no agent checkout may still use the worktree, and the room branch must be merged into its base — every
 commit on the branch that the base lacks has a patch-equivalent commit in the base (`git cherry` prints no `+` line; a
 cherry-picked or re-created pin counts, a squash of several commits does not). The branch counts as merged when any of these
 bases carries every commit: the recorded base when it still names a local branch, the branch the project folder has checked
-out, and origin's default branch; a candidate that does not resolve is skipped. What the removal would keep, or cannot decide
+out, and origin's default branch; a candidate that does not resolve is skipped. Unlike this command, which judges only
+tracked and untracked changes, the sweep keeps a closed room's worktree for an ignored file outside the project's reclaimable
+build dirs (and removes it for ignored build output in them), so a scratch file is not lost there. What the removal would keep, or cannot decide
 (a machine away or too old for
 worktree operations), stays for a later pass. Only the worktree goes; the branch is never touched (`held/*` included), so
 branch pruning remains this command's job and reopening a room still restores its worktree.
