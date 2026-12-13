@@ -283,6 +283,60 @@ func TestSilentTurnNoticeForASystemTurnOfAWorkerThatOwesWork(t *testing.T) {
 	})
 }
 
+// A worker that answered its author with an ordinary message — not a handoff — owes nothing when a later turn woken only by system notes ends
+// empty: the answer clears the address, so the author gets no silent-turn line and no wake. The dispatcher incident: its reply to the lead is
+// not a handoff, so a system turn of the dispatcher used to announce it and wake the lead on every empty worker-notice turn.
+func TestSilentTurnNoticeForASystemTurnAfterTheWorkerAnsweredItsAuthor(t *testing.T) {
+	replies := map[string]func(t *testing.T, sf silentFixture, leadTurn Turn) string{
+		"a reply to the address": func(t *testing.T, sf silentFixture, leadTurn Turn) string {
+			return fmt.Sprintf(`{"messages":[{"room":%q,"body":"on it","reply_to":%q}]}`, sf.f.room.ID, sf.noteMessage(t, leadTurn))
+		},
+		"a mention of the author": func(t *testing.T, sf silentFixture, leadTurn Turn) string {
+			return fmt.Sprintf(`{"messages":[{"room":%q,"body":"on it, @boss"}]}`, sf.f.room.ID)
+		},
+	}
+	for name, reply := range replies {
+		t.Run(name, func(t *testing.T) {
+			sf := newSilentFixture(t)
+			leadTurn := sf.turnWith(t, "agent", sf.boss.ID, "mention")
+			sf.answer(t, leadTurn, reply(t, sf, leadTurn))
+			// The answer flow leaves the note done; the fixture inserted it directly, so mark it delivered or the queued-note exclusion
+			// would hide the owes-work path under test.
+			if _, err := sf.s.db.Exec(`UPDATE note SET state='done' WHERE agent_id=?`, sf.f.agent.ID); err != nil {
+				t.Fatal(err)
+			}
+			sf.answer(t, sf.turnWith(t, "system", "system", "silent_turn"), emptyAnswer)
+			if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+				t.Fatalf("a system turn after the worker answered its author: lines=%d wakes=%d, want none", lines, wakes)
+			}
+		})
+	}
+}
+
+// An answer after the newest address from an author in a room is after every older address from that author there, so an older one cannot be
+// owed once the newest is answered. The owes-work notice therefore asks once per author and room, not once per address: a dispatcher whose
+// list reaches back to its spawn does not run a query per note on every silent turn.
+func TestSilentTurnOwedNoticeAsksOncePerAuthorAndRoom(t *testing.T) {
+	sf := newSilentFixture(t)
+	const addresses = 12
+	for i := 0; i < addresses; i++ {
+		sf.turnWith(t, "agent", sf.boss.ID, "mention")
+	}
+	// One reply after every address answers the author in this room, so none is owed.
+	sf.workerPosts(t, "report, @"+sf.boss.ID, []string{sf.boss.ID}, "")
+	if _, err := sf.s.db.Exec(`UPDATE note SET state='done' WHERE agent_id=?`, sf.f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	sf.s.answeredAfterQueries.Store(0)
+	sf.answer(t, sf.turnWith(t, "system", "system", "silent_turn"), emptyAnswer)
+	if lines, wakes := sf.notices(t); lines != 0 || wakes != 0 {
+		t.Fatalf("an answered dispatcher was announced: lines=%d wakes=%d, want none", lines, wakes)
+	}
+	if got := sf.s.answeredAfterQueries.Load(); got != 1 {
+		t.Fatalf("answeredAfter queries = %d for %d addresses from one author, want 1", got, addresses)
+	}
+}
+
 // A reaction is the acknowledgement the prompt asks for: a turn that reacted during the turn is not silent, one with neither a reaction nor a
 // message is. A reaction from before the turn does not count.
 func TestSilentTurnNoticeSkipsATurnThatReacted(t *testing.T) {

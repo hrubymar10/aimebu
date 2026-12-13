@@ -79,6 +79,9 @@ type Store struct {
 	// idle server commits none. A transaction counts when it changed rows (see
 	// Tx.wrote); a read-only transaction does not.
 	writeCommits atomic.Int64
+	// answeredAfterQueries counts answeredAfter lookups, for a test that shows
+	// the owes-work notice asks once per author and room, not once per address.
+	answeredAfterQueries atomic.Int64
 	// snapshotBeforeCopy is a test seam after the snapshot connection is reserved.
 	snapshotBeforeCopy func(*sql.DB)
 }

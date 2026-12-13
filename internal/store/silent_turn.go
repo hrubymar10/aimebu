@@ -19,8 +19,10 @@ const silentTurnEvent = "silent_turn"
 // only by system notes (a command's end, a scheduled note) owes nobody an answer from this turn — but a worker that still owes work from an
 // earlier address must not sit idle unnoticed either (a held reply settled quietly once left a worker idle for hours), so such a turn still
 // raises the notice when the worker owes work: it has been addressed since its last handoff, or since it was spawned when it never handed
-// off, and has not handed off since; it has no command of its own queued or running (the command's end will wake it); and no note is queued
-// for it. That notice goes to whoever addressed it last, in the room that note came from. A turn that carried a broadcast or a group tag
+// off, and has not handed off since; it has no command of its own queued or running (the command's end will wake it); no note is queued
+// for it; and it has not answered the address since (after the address a message of its own in that room mentions the author or replies to
+// one of the author's messages). That notice goes to whoever addressed it last among the addresses it has not answered, in the room that
+// note came from. A turn that carried a broadcast or a group tag
 // stays excluded either way. It is said once until the agent next posts a message, so a worker that keeps answering nothing does not wake
 // its author again and again; the notice itself is a system note for the author, so the author's own silent answer to it never raises
 // another one.
@@ -173,6 +175,7 @@ func (tx *Tx) silentTurnNotice(turn answerTurn) error {
 // replies to one of waker's messages: the answer the waker's note was waiting for, so a silent turn does not wake it again. A mention is the
 // stored @agt_<id> token in the body, not targets_json: a message that names nobody is a broadcast, and its targets list every member.
 func (tx *Tx) answeredAfter(agentID, roomID, waker string, seq int64) (bool, error) {
+	tx.store.answeredAfterQueries.Add(1)
 	var answered bool
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM message p WHERE p.room_id=? AND p.author_kind='agent' AND p.author_id=? AND p.seq>?
 		AND (instr(p.body,?)>0
@@ -183,11 +186,12 @@ func (tx *Tx) answeredAfter(agentID, roomID, waker string, seq int64) (bool, err
 
 // silentTurnOwedNotice raises the silent-turn notice for a worker whose silent turn carried no note from an agent or a person at all — it was
 // woken only by system notes (a command's end, a scheduled note), or by nothing. Such a turn owes nobody an answer from itself, but a worker
-// that still owes work from an earlier address must not sit idle unnoticed. The worker owes work when all three hold: it has been addressed
+// that still owes work from an earlier address must not sit idle unnoticed. The worker owes work when all four hold: it has been addressed
 // by an agent or a person since its last handoff (or since it was spawned, when it never handed off) and has not handed off since; it has no
-// command of its own queued or running (the command's end will wake it); and no note is queued for it. The notice goes to whoever addressed
-// it last, in the room that note came from: the same line, wake reason and debounce as the notice for an addressed turn; a person author
-// reads the line, an agent author is woken only while still a live member there.
+// command of its own queued or running (the command's end will wake it); no note is queued for it; and it has not already answered the
+// address (after the address a message of its own in that room mentions the author or replies to one of the author's messages). The notice
+// goes to whoever addressed it last among the addresses it has not answered, in the room that note came from: the same line, wake reason and
+// debounce as the notice for an addressed turn; a person author reads the line, an agent author is woken only while still a live member there.
 func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, woken map[string]bool, authors *[]string) error {
 	// The worker's last handoff: a handoff wake note (reason handoff, written for the lead or the coordinator the handoff reached) on a
 	// message the worker authored; before that, its spawn.
@@ -224,15 +228,46 @@ func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, wok
 	if queued {
 		return nil
 	}
-	var authorKind, authorID, roomID string
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT m.author_kind,m.author_id,n.room_id FROM note n JOIN message m ON m.id=n.message_id
+	// Only the newest address per author and room can be owed: an answer after it is after every older address from that author there, so the
+	// same rule answers those too. Grouping keeps the lookup count to one per author and room, not one per note, however far back a worker's
+	// addresses reach (a dispatcher never hands off, so its list reaches back to its spawn). The direct path above uses the same rule for a
+	// note this very turn served.
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT m.author_kind,m.author_id,n.room_id,MAX(m.seq) FROM note n JOIN message m ON m.id=n.message_id
 		WHERE n.agent_id=? AND m.author_kind IN ('agent','user') AND NOT (m.author_kind='agent' AND m.author_id=?)
-		AND n.wake_reason NOT IN ('broadcast','group') AND n.created_at>=? ORDER BY m.seq DESC LIMIT 1`,
-		turn.agentID, turn.agentID, since).Scan(&authorKind, &authorID, &roomID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
+		AND n.wake_reason NOT IN ('broadcast','group') AND n.created_at>=?
+		GROUP BY m.author_kind,m.author_id,n.room_id ORDER BY MAX(m.seq) DESC`,
+		turn.agentID, turn.agentID, since)
+	if err != nil {
 		return err
+	}
+	var authorKind, authorID, roomID string
+	var owed bool
+	for rows.Next() {
+		var kind, id, room string
+		var seq int64
+		if err := rows.Scan(&kind, &id, &room, &seq); err != nil {
+			rows.Close()
+			return err
+		}
+		answered, err := tx.answeredAfter(turn.agentID, room, id, seq)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		if answered {
+			continue
+		}
+		authorKind, authorID, roomID, owed = kind, id, room, true
+		break
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !owed {
+		return nil
 	}
 	var open bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, roomID).Scan(&open); err != nil {
@@ -254,7 +289,7 @@ func (tx *Tx) silentTurnOwedNotice(turn answerTurn, lines map[string]string, wok
 		return nil
 	}
 	var live bool
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.revoked_at IS NULL AND EXISTS(SELECT 1 FROM room_member rm WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=a.id AND rm.left_at IS NULL)
+	err = tx.tx.QueryRowContext(tx.ctx, `SELECT a.revoked_at IS NULL AND EXISTS(SELECT 1 FROM room_member rm WHERE rm.room_id=? AND rm.member_kind='agent' AND rm.member_id=a.id AND rm.left_at IS NULL)
 		FROM agent a WHERE a.id=?`, roomID, authorID).Scan(&live)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

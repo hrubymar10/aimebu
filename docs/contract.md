@@ -1693,9 +1693,12 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   an agent or a person since its last handoff (or since it was spawned, when
   it has never handed off) and has not handed off since, it has no command job
   of its own queued or running (the command's end will wake it), and no note
-  is queued for it; that notice then goes to whoever addressed it last, in the
-  room that note came from (a person author reads the line), with the same
-  line, wake reason and debounce. A turn that carried a `broadcast` or `group`
+  is queued for it; an address the agent already answered (after the address
+  it posted a message in that room that mentions the author or replies to one
+  of the author's messages) is not owed, and the notice then goes to whoever
+  addressed it last among the addresses it has not answered, in the room that
+  note came from (a person author reads the line), with the same line, wake
+  reason and debounce. A turn that carried a `broadcast` or `group`
   note stays excluded either way, and neither does a lead give one.
   The `react` MCP tool is in the role-independent catalog for normal turns over both stdio and HTTP. Claude Code exposes it as `mcp__aimebu-agent__react`, and its acknowledgement instruction names that callable tool and says to load it with ToolSearch when it is listed as deferred.
   A turn in which the agent added a reaction (to any
