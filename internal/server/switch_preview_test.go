@@ -157,7 +157,9 @@ func webSwitchBodyKeys(t *testing.T) []string {
 func TestAgentSwitchHandlersAcceptTheWebSwitchBodyKeys(t *testing.T) {
 	f, card := switchPreviewFixture(t)
 	keys := webSwitchBodyKeys(t)
-	values := map[string]any{"room_id": f.room.ID, "tool": "fake", "variant": "test", "launcher_id": "", "model": "test", "effort": "", "machine_id": f.machineID}
+	// The switch target differs from the agent's current fake harness (the store refuses a no-change switch, internal/store/agent_switch.go),
+	// while the key set stays exactly the web's params() plus the rev agent-source.js adds.
+	values := map[string]any{"room_id": f.room.ID, "tool": "claude", "variant": "native", "launcher_id": "", "model": "haiku", "effort": "", "machine_id": f.machineID}
 	body := map[string]any{"rev": card.DesiredRev}
 	for _, key := range keys {
 		if value, ok := values[key]; ok {
