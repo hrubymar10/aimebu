@@ -1259,7 +1259,7 @@ async function main() {
       const row = (await page.$$(`${card(1)} .spawn-default-row`))[0];
       await (await row.$('.model-combobox-value')).click();
       await row.waitForSelector('.model-combobox-list:not([hidden])');
-      for (const option of await row.$$('.model-combobox-option')) if ((await option.evaluate(node => node.textContent)).endsWith('/m1')) { await option.click(); break; }
+      for (const option of await row.$$('.model-combobox-option')) if ((await option.evaluate(node => node.textContent)).endsWith('· m1')) { await option.click(); break; }
       assert.deepEqual(await page.$eval(`${card(1)} [aria-label="Default agent 1 reasoning effort"]`, select => [[...select.options].map(option => option.textContent), select.disabled]), [['Harness default', 'Low', 'High'], false]);
       await page.select(`${card(1)} [aria-label="Default agent 1 reasoning effort"]`, 'high');
       await page.$eval('#project-role-defaults-save', el => el.click());

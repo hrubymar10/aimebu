@@ -12,7 +12,7 @@ const strip = text => text.replace(/^import .*$/gm, '').replace(/^export /gm, ''
 const context = {};
 vm.createContext(context);
 vm.runInContext([strip(read('model-order.js')), strip(read('model-choice.js')), strip(read('pool-choices.js')),
-  'globalThis.api = { choiceKey, choiceText, choiceGroup, matchesChoice, entryLabel, rowChoices, choiceOf };'].join('\n'), context);
+  'globalThis.api = { choiceKey, choiceText, choiceGroup, matchesChoice, entryLabel, rowChoices, choiceOf, modelChoice };'].join('\n'), context);
 const api = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -49,5 +49,14 @@ assert.equal(api.matchesChoice({ launcher_id: 'pi', model: 'x', label: 'Pi · x'
 const gone = plain(api.rowChoices(choices, { launcher_id: 'l1', model: 'a' }));
 assert.deepEqual([gone.length, gone[0].value, gone[0].text, gone[0].unavailable, gone[0].group], [5, 'l1:a', 'l1 · unknown/a (unavailable)', true, '']);
 assert.deepEqual(plain(api.rowChoices([], { launcher_id: 'l1', model: 'a' })).map(row => row.value), ['l1:a']);
+
+// The shared model-choice rule behind the pickers: a harness with no provider control (claude, codex) shows its plain slug — the value the
+// dialogs send — while a harness that takes providers keeps its prefix and an unknown harness keeps the unknown/ fallback.
+assert.equal(api.modelChoice('claude-sonnet-5-5', 'Sonnet 5.5', 'claude').text, 'claude-sonnet-5-5', 'claude shows the plain slug the dialog sends');
+assert.equal(api.modelChoice('claude-opus-5-5', '', 'Claude Code (Docker)').text, 'claude-opus-5-5', 'the docker harness family is claude too');
+assert.equal(api.modelChoice('gpt-6-sol', '', 'codex').text, 'gpt-6-sol', 'codex shows the plain slug');
+assert.equal(api.modelChoice('acme/claude-sonnet-5', '', 'claude').text, 'acme/claude-sonnet-5', 'a slug that carries its own provider is shown as it stands');
+assert.equal(api.modelChoice('zulu', '', 'pi').text, 'ollama-cloud/zulu', 'a harness with providers keeps its prefix');
+assert.equal(api.modelChoice('a', '', '').text, 'unknown/a', 'an unknown harness keeps the unknown fallback');
 
 console.log('pool choice tests passed');

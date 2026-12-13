@@ -286,11 +286,11 @@ async function main() {
       assert.equal((await effort()).value, 'high');
       assert.equal(await page.evaluate(() => window.__page.hasUnsavedChanges()), true, 'an effort pick is an edit');
       // A model that also offers the level keeps it; one with no levels drops it and disables the select.
-      await pick(page, 0, 'Codex · openai/c');
+      await pick(page, 0, 'Codex · c');
       assert.deepEqual(await effort(), { options: [['', 'Harness default'], ['high', 'High'], ['max', 'Max']], value: 'high', disabled: false, name: true });
-      await pick(page, 0, 'Codex · openai/b');
+      await pick(page, 0, 'Codex · b');
       assert.deepEqual(await effort(), { options: [['', 'No effort control']], value: '', disabled: true, name: true });
-      await pick(page, 0, 'Codex · openai/a');
+      await pick(page, 0, 'Codex · a');
       assert.equal((await effort()).value, '', 'the level dropped with model B does not come back with model A');
       await page.select('#role-editor [aria-label="Default agent 1 reasoning effort"]', 'low');
       await page.evaluate(() => { delete window.__auto['GET /api/roles']; document.querySelector('#role-editor').requestSubmit(); });
@@ -302,7 +302,7 @@ async function main() {
     {
       const page = await mount();
       await click(page, '#roles-cards [data-role-key=leader] .role-card-edit');
-      await type(page, '#role-editor [aria-label="Filter default agent models"]', 'openai/b');
+      await type(page, '#role-editor [aria-label="Filter default agent models"]', 'b');
       await click(page, '#role-editor [aria-label="Add default agent"]');
       assert.deepEqual(await models(page), ['l1:b'], 'Add uses the visible filtered choice');
       await page.evaluate(() => { delete window.__auto['GET /api/roles']; document.querySelector('#role-editor').requestSubmit(); });
@@ -341,7 +341,7 @@ async function main() {
       assert.deepEqual([await rows(), await page.$('#role-editor select[aria-label="Default agent selection mode"]')], [[], null]);
       await click(page, '#role-editor [aria-label="Add default agent"]');
       assert.deepEqual([await rows(), await page.evaluate(() => document.activeElement.getAttribute('aria-label'))], [['l1:a'], 'Default agent 1 harness and model'], 'Add picks the first choice and focuses it');
-      await pick(page, 0, 'Codex · openai/b');
+      await pick(page, 0, 'Codex · b');
       await click(page, '#role-editor [aria-label="Add default agent"]');
       assert.deepEqual(await rows(), ['l1:b', 'l1:a']);
       assert.notEqual(await page.$('#role-editor select[aria-label="Default agent selection mode"]'), null, 'with several defaults the form offers Pick order');

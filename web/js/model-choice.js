@@ -1,10 +1,13 @@
-// Catalog slugs carry a provider when one is configured. Plain slugs use the harness's built-in provider.
-const providers = { claude: 'anthropic', codex: 'openai', pi: 'ollama-cloud', opencode: 'opencode', vibe: 'mistral' };
+// Catalog slugs carry a provider when one is configured. A harness with no provider control shows its plain slugs: claude and codex have
+// exactly one provider each, so a prefix beside their models is noise the value sent never carried. An unknown harness keeps the unknown/
+// fallback the pool rows' unavailable entries show.
+const providers = { pi: 'ollama-cloud', opencode: 'opencode', vibe: 'mistral' };
+const plainSlugs = new Set(['claude', 'codex']);
 
 export function modelChoice(slug, label, tool = '', note = '') {
   const id = String(slug || '');
   const family = String(tool || '').toLocaleLowerCase().split(/[\s(]/)[0];
-  const text = id.includes('/') ? id : `${providers[family] || family || 'unknown'}/${id}`;
+  const text = id.includes('/') || plainSlugs.has(family) ? id : `${providers[family] || family || 'unknown'}/${id}`;
   return { text, title: [label || id, note].filter(Boolean).join(' · ') };
 }
 

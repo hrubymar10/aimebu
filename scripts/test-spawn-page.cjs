@@ -218,7 +218,7 @@ async function main() {
     assert.deepEqual(state.roles, ['🔧 Worker', '🧭 Leader']); assert.equal(state.role, 'worker');
     assert.deepEqual(state.tools, [['Codex', false], ['Claude Code', false], ['Pi — not installed; check Settings → Harnesses & models', true]]);
     assert.deepEqual([state.tool, state.model, state.version, state.name, state.submit, state.machine], ['Codex', 'gpt-6-mini', 'CLI version 0.9', 'nova', false, 'm1']);
-    assert.deepEqual(state.models, [['gpt-6-mini', 'openai/gpt-6-mini', 'GPT-6 Mini'], ['gpt-6-sol', 'openai/gpt-6-sol', 'GPT-6 Sol']], 'no default model: the first listed model is preselected, alphabetical order');
+    assert.deepEqual(state.models, [['gpt-6-mini', 'gpt-6-mini', 'GPT-6 Mini'], ['gpt-6-sol', 'gpt-6-sol', 'GPT-6 Sol']], 'no default model: the first listed model is preselected, alphabetical order');
     // The flow hint is a helper line (not amber).
     assert.equal(await page.evaluate(() => { const hint = document.querySelector('#spawn-flow-hint'), orange = (() => { const probe = document.createElement('i'); probe.style.color = 'var(--orange)'; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; })();
       return !hint || hint.hidden || getComputedStyle(hint).color !== orange; }), true, 'the flow hint is not amber');
@@ -771,7 +771,7 @@ async function main() {
     assert.deepEqual(await page.$eval('#switch-form', form => {
       const option = [...form.elements.model.options].find(row => row.value === 'retired');
       return [option.textContent, option.disabled, form.elements.model.value, form.querySelector('button[type=submit]').disabled, form.querySelector('#switch-tool-reason').textContent];
-    }), ['openai/retired (unavailable)', true, 'retired', true, 'This model is unavailable; choose another.']);
+    }), ['retired (unavailable)', true, 'retired', true, 'This model is unavailable; choose another.']);
     await page.close();
   }
 
