@@ -183,6 +183,21 @@ func (tx *Tx) pendingCompactRequest(agentID string, generation int) (string, err
 	return id, err
 }
 
+// A queued request belongs to one native session generation. If that
+// generation ends before dispatch, report the failure to its requester and
+// remove the row so the next generation can accept a new request.
+func (tx *Tx) failPendingAgentCompact(agentID, reason string) error {
+	var id string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM agent_context_compact WHERE agent_id=?`, agentID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return tx.settleAgentCompact(id, agentID, "failed", reason, "")
+}
+
 // SettleAgentCompact records the result before removing a pending request.
 // A stale result after an agent switch or a replay has no side effects.
 func (s *Store) SettleAgentCompact(ctx context.Context, requestID, agentID, status, reason string) error {

@@ -502,6 +502,9 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 			if _, err := tx.Exec(`UPDATE agent SET tool=?,variant=?,launcher_id=?,model=?,provider=?,desired='active',desired_rev=desired_rev+1,generation=generation+1,observed='idle',stopped_at=NULL,key_hash='',key_machine_id=NULL,key_generation=NULL WHERE id=?`, item.tool, item.variant, nullableString(item.launcherID), item.model, item.provider, item.id); err != nil {
 				return err
 			}
+			if err := tx.failPendingAgentCompact(item.id, "agent session switched before compaction ran"); err != nil {
+				return err
+			}
 			var effort sql.NullString
 			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT effort_preference FROM agent WHERE id=?`, item.id).Scan(&effort); err != nil {
 				return err

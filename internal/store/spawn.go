@@ -1157,6 +1157,9 @@ func (tx *Tx) setAgentDesired(id, actorKind, actorID, desired string, rev int64,
 			if _, err := tx.Exec(`UPDATE agent SET desired=?,desired_rev=desired_rev+1,observed=?,generation=?,stopped_at=NULL,key_hash='',key_machine_id=NULL,key_generation=NULL WHERE id=?`, desired, observed, generation, id); err != nil {
 				return AgentCard{}, err
 			}
+			if err := tx.failPendingAgentCompact(id, "agent reactivated before compaction ran"); err != nil {
+				return AgentCard{}, err
+			}
 		} else {
 			if _, err := tx.Exec(`UPDATE agent SET desired=?,desired_rev=desired_rev+1,observed=?,generation=?,stopped_at=NULL WHERE id=?`, desired, observed, generation, id); err != nil {
 				return AgentCard{}, err
