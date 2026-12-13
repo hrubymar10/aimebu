@@ -39,3 +39,19 @@ func TestExplicitCompactResumesPrintSessionAndWaitsForBoundary(t *testing.T) {
 		t.Fatalf("compaction arguments contain turn schema or key: %q", args)
 	}
 }
+
+func TestExplicitCompactRejectsQuietResultWithoutBoundary(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	spec := transcriptSpec(t, true)
+	writeTranscript(t, config, spec.CheckoutPath)
+	command := filepath.Join(t.TempDir(), "stub")
+	script := "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"result\",\"is_error\":false,\"result\":\"\"}'\n"
+	if err := testenv.WriteExecutable(command, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&Adapter{Command: command, AllowNative: true}).Compact(context.Background(), spec)
+	if err == nil || !strings.Contains(err.Error(), "not confirmed") || got.PreTokens != 0 || got.PostTokens != 0 {
+		t.Fatalf("unconfirmed compaction=%+v err=%v", got, err)
+	}
+}

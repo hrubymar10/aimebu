@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/harness"
 )
@@ -46,8 +45,6 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	var result adapter.Compaction
 	confirmed := false
-	quietResult := false
-	assistantOutput := false
 	for scanner.Scan() {
 		event, ok := harness.ParseClaude(scanner.Bytes())
 		if !ok {
@@ -56,18 +53,6 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 		if compact, ok := harness.ParseClaudeCompaction(event); ok {
 			result = adapter.Compaction{PreTokens: compact.PreTokens, PostTokens: compact.PostTokens}
 			confirmed = true
-		}
-		if event.Type == "assistant" {
-			assistantOutput = true
-		}
-		if event.Type == "result" {
-			var end struct {
-				IsError bool   `json:"is_error"`
-				Result  string `json:"result"`
-			}
-			if json.Unmarshal(event.Raw, &end) == nil && !end.IsError && end.Result == "" {
-				quietResult = true
-			}
 		}
 	}
 	scanErr := scanner.Err()
@@ -81,7 +66,7 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 	if waitErr != nil {
 		return adapter.Compaction{}, fmt.Errorf("explicit compaction process failed: %w", waitErr)
 	}
-	if !confirmed && (!quietResult || assistantOutput) {
+	if !confirmed {
 		return adapter.Compaction{}, errors.New("explicit compaction was not confirmed by the stream")
 	}
 	return result, nil
