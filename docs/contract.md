@@ -1950,6 +1950,7 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   static level list supports it (the same check spawn makes; otherwise 400
   `invalid_effort`); an absent field keeps the stored preference, subject to
   the existing rule that a preference the new harness cannot pass is cleared.
+  `POST /api/agents/{id}/compact` with `{rev}` queues manual compaction for the agent’s next turn boundary and returns the agent card. The project owner, an operator, or a person who is an active member of a room containing the agent may request it. The session, pending-request, and supervisor-capability refusals are the same as for `compact_agent`.
 - **Set effort preference** (owner/operator): `PUT /api/agents/{id}/effort`
   with `{effort}` sets (`"high"`) or clears (`""`) the agent's
   `effort_preference` without a switch or a turn. The value is checked the
@@ -2617,6 +2618,7 @@ CLI takes that same lock before opening the database to snapshot it.
   When the field is absent, the supervisor also treats a role key `reviewer` or
   one ending in `-reviewer` as a reviewer, which covers an older server.
 - S→M `deliver` carries `compact_session` (a bool, omitted when false) for a turn that continues a Pi agent whose previous turn the provider refused with `429 uncached_tokens_limit` (it declined a prompt that would re-read too many uncached tokens within its window): the supervisor runs the adapter's explicit `Compact` operation on the agent's native session before starting the turn and reports the result as a `compaction` frame for the turn; a compact that fails is logged and the turn starts anyway, and an older supervisor ignores the field and starts the turn without compacting. An OpenCode agent refused the same way is continued in a fresh native session with a handoff note, as after a context overflow, and its deliver does not carry the field. A second such refusal for the same agent within 15 minutes is recorded as a provider limit that resets 15 minutes later.
+- `supports_compact_request=true` in M→S `hello` says the supervisor recognizes `compact_request_id` on `deliver` and reports its compaction result. S→M `deliver` may carry `compact_request_id` for a queued manual compaction; it and `compact_session` run the same explicit `Compact` operation before the turn starts, and the `compaction` frame settles the named request. A manual compaction is refused with 409 `compact_unsupported` when the agent's supervisor does not advertise `supports_compact_request`, and a pending request that reaches such a supervisor is settled `failed` while the turn is delivered without it. A compaction that fails is logged and the turn starts anyway; the request is settled `failed` with the error and never marked done without a recorded compaction result.
 - S→M `deliver` carries `providers[{id,name,npm,base_url,key_env?,context_tokens?,output_tokens?,
   models[{id,name}]}]` for an OpenCode agent whose model id starts with `<id>/` of a custom
   provider of its harness: the one provider the turn's model names, with the harness's models of

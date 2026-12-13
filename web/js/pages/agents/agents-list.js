@@ -14,6 +14,7 @@ const PATHS = {
   pause: 'M6 4h3v12H6zM11 4h3v12h-3z',
   stop: 'M5 5h10v10H5z',
   play: 'M6 4l10 6-10 6z',
+  compact: 'M2 5h5v2H5.4l3.1 3.1-1.4 1.4L4 8.4V11H2zM18 5v6h-2V8.4l-3.1 3.1-1.4-1.4L14.6 7H13V5zM7 14h6v2H7z',
 };
 
 function Glyph({ name }) {
@@ -117,6 +118,7 @@ export class AgentCard extends Component {
     const reason = key => actions.find(action => action.name === key), quick = quickActionsOf(agent);
     const toggle = () => api.store.toggleProfile(agent.id);
     const dot = dotOf(agent, state), effortWords = effortTooltip(agent);
+    const compactBlocked = down || (agent.compact?.status === 'pending' ? 'a compaction is already queued' : agent.desired !== 'active' ? 'start this agent first' : agent.recovery_block ? 'resolve recovery first' : agent.switch && !['failed', 'started'].includes(agent.switch.state) ? 'a switch is in progress' : !['pi', 'claude'].includes(agent.tool) ? 'this harness does not support manual compaction' : '');
     return html`<article class=${expanded ? 'agent-card agent-card-compact expanded' : 'agent-card agent-card-compact'} data-agent-id=${agent.id} data-woken-by=${agent.woken_by || ''} data-live-at=${live.at} data-live-label=${live.label}
       onClick=${event => { if (!event.target.closest('button, a, input, select, textarea, .profile-output')) toggle(); }}>
       <div class="agent-id agent-title"><span class=${`agent-online-dot ${stateDot(state.kind)} agent-dot`} data-state=${state.kind} data-dot=${dot.kind}><${DotWords} store=${api.store} agent=${agent} state=${state} /></span>
@@ -125,6 +127,7 @@ export class AgentCard extends Component {
         <div class="agent-state" data-unseen=${state.unseen ? 'true' : null} data-since=${state.since} data-state=${state.kind} title=${state.title}><span class=${`agent-state-pill agent-state-badge agent-state-${stateBadge(state.kind)}`}><span class="agent-state-label">${state.name}</span>${' '}<${StateAge} store=${api.store} since=${state.since} hidden=${state.kind === 'stopped' || (!expanded && state.kind === 'idle')} /></span></div>
         <span class="agent-role" title=${agent.role_updated ? 'Role updated; respawn to apply the project definition.' : ''}>${`${agent.role_emoji || ''} ${agent.role || 'Agent'}${agent.role_deleted ? ' (deleted)' : ''}`.trim()}</span>
         <div class="agent-card-actions agent-quick"><${QuickButton} className="agent-private" label=${dm} icon="dm" onClick=${() => api.onPrivate(agent)} />
+          ${agent.can_compact && html`<${QuickButton} className="agent-compact" label="Compact now" title=${compactBlocked ? `Compact now is unavailable: ${compactBlocked}` : 'Compact now: queue native-session compaction before the next turn'} icon="compact" disabled=${!!compactBlocked} onClick=${() => api.store.compact(agent)} />`}
           ${quick.includes('pause') && html`<${QuickButton} className="agent-pause" label="Pause" icon="pause" disabled=${reason('act-pause').disabled} title=${reason('act-pause').title} onClick=${() => api.store.control(agent.id, 'pause')} />`}
           ${(quick.includes('start') || quick.includes('resume')) && html`<${QuickButton} className=${quick.includes('start') ? 'agent-start' : 'agent-resume'} label=${reason('reactivate').label} icon="play" disabled=${reason('reactivate').disabled} title=${reason('reactivate').title} onClick=${() => api.store.control(agent.id, 'reactivate')} />`}
           ${agent.desired === 'stopped' && quick.includes('start') && html`<${IconButton} className="agent-start-fresh" name="refresh" label="Start fresh" disabled=${reason('start-fresh').disabled} title=${reason('start-fresh').title} onClick=${() => api.store.control(agent.id, 'start-fresh')} />`}
@@ -143,6 +146,7 @@ export class AgentCard extends Component {
       </div>`}
       <small class="agent-boundary-grants" hidden=${grants.hidden}>${grants.text}</small>
       <div class="agent-context" title=${context.title} aria-label=${`Memory: ${context.title}`}><span>Memory</span><span class="agent-context-track" hidden=${!context.known}><span class="agent-context-fill" style=${`width:${context.width}`}></span></span><span class="agent-context-value">${context.value}</span></div>
+      ${agent.compact && html`<small class="agent-compact-status" role="status">${agent.compact.status === 'pending' ? 'Compaction queued for the next turn' : agent.compact.status === 'done' ? 'Manual compaction completed' : `Manual compaction failed${agent.compact.error ? `: ${agent.compact.error}` : ''}`}</small>`}
       <${LiveChip} store=${api.store} live=${live} said=${state.name} />
       <button type="button" class="btn agent-recovery" title="This agent needs a decision: open it in the Inbox" hidden=${!agent.recovery_block} onClick=${() => api.onRecovery(agent)}><span class="icon-mask icon-mask-health" aria-hidden="true"></span> Review in Inbox</button>
       <div class="agent-profile-facts">${expanded && html`<${Profile} agent=${agent} profile=${profile} output=${output} readOutput=${readOutput} store=${api.store} />`}</div>

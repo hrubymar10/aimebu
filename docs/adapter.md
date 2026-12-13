@@ -902,6 +902,19 @@ candidate can be final. The parser takes the terminal assistant text from
 forwards usage and `compaction_end` token counts. The adapter's explicit
 `Compact` operation uses Pi RPC `{"type":"compact"}`; sending `/compact` as a
 print prompt does not compact a session.
+The managed `compact_agent` request uses this operation at the next turn
+boundary. Its supervisor ends an idle warm process first and records the
+result as a compaction event before starting that turn. A failed compaction
+records a failed result and does not block the turn. The server requires the
+supervisor to advertise `supports_compact_request` before queuing the manual
+request; if that capability disappears before delivery, the server settles
+the request as failed and delivers the turn without it.
+The Claude Code adapter resumes a print-mode session with `-p /compact` and
+waits for either a compaction boundary or an empty successful result. Its
+command and parser have fixture coverage; the paid live path is unverified.
+Codex app-server compaction and OpenCode session summarize are planned, not
+yet wired. Their adapters currently return the named unsupported error
+through `compact_agent`.
 Compaction threshold: Pi compacts at `contextWindow - reserveTokens` from the
 agent directory's settings. A turn's private agent directory gets a
 `compaction.modelOverrides` entry for the turn's model that pulls that threshold

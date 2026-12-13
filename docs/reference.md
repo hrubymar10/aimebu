@@ -1592,7 +1592,26 @@ reopen the room. A room whose row was removed, or whose worktree was removed
 while the worker's own checkout is that worktree, cannot be resumed;
 the error names the reason and says to spawn a new worker (a detached agent
 worktree re-points the worker to its room's checkout, so resuming still
-works). A reaction does not
+works).
+
+`compact_agent` queues a native-session compaction for an active dispatcher
+or worker. A leader may request it for either; a dispatcher may request it
+for a worker it manages. It waits for the current turn to finish and runs
+before the next turn. The tool returns `compaction_unsupported` with the
+target harness name if that adapter has no explicit Compact operation.
+It returns `compact_unsupported` when the supervisor needs an update. A
+supervisor downgraded after a request was queued settles that request as
+failed and runs the next turn normally. A compaction failure also settles
+the request as failed and lets the turn start; the requester gets a notice.
+On an agent card, a project owner or operator, or a person who shares a room
+with the agent, can choose **Compact now**. It uses the same queue and
+refusals. The card shows the pending request and its eventual result; a
+person's result also appears in system events.
+Codex app-server compaction and OpenCode session summarize are planned, not
+yet wired. Claude Code print-mode `/compact` has fixture coverage but is
+unverified live.
+
+A reaction does not
 stop an agent. The
 coordinator may `dm_agent` only agents of its own project that it manages;
 any other active agent may `dm_agent` only its own project's lead or dispatcher;

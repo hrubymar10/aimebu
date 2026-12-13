@@ -25,7 +25,7 @@ func TestFreshProjectRolesCarryTheApprovalRule(t *testing.T) {
 	// The researcher sentence about the dispatcher lives only in the
 	// leader-dispatcher flow's leader text: the base leader body is what a
 	// leader gets in flows with no dispatcher, so it must not name one.
-	if strings.Contains(bodies["leader"], "dispatcher") {
+	if strings.Contains(strings.TrimSuffix(bodies["leader"], "\n\n"+compactLeadGuidance), "dispatcher") {
 		t.Error("the base leader body mentions the dispatcher")
 	}
 	if bodies["leader"] != markerLeadRoleBody || bodies["dispatcher"] != markerDispatcherRoleBody {
@@ -198,7 +198,7 @@ func TestUpgradedProjectRolesCarryTheApprovalRule(t *testing.T) {
 	if !strings.Contains(bodies["dispatcher"], researcherRuleDispatcher) {
 		t.Error("an upgraded database lacks the dispatcher's researcher rule")
 	}
-	if strings.Contains(bodies["leader"], "dispatcher") {
+	if strings.Contains(strings.TrimSuffix(bodies["leader"], "\n\n"+compactLeadGuidance), "dispatcher") {
 		t.Error("the upgraded base leader body mentions the dispatcher")
 	}
 }
@@ -311,9 +311,9 @@ func TestRoleMarkerApprovalMigrationMovesOnlyUneditedBodies(t *testing.T) {
 	for _, tc := range []struct {
 		name, lead, dispatcher, wantLead, wantDispatcher string
 	}{
-		{"unedited", councilLeadRoleBody, councilDispatcherRoleBody, markerLeadRoleBody, markerDispatcherRoleBody},
-		{"edited leader", councilLeadRoleBody + " owner edit", councilDispatcherRoleBody, councilLeadRoleBody + " owner edit", markerDispatcherRoleBody},
-		{"edited dispatcher", councilLeadRoleBody, "owner dispatcher text", markerLeadRoleBody, "owner dispatcher text"},
+		{"unedited", councilLeadRoleBody, councilDispatcherRoleBody, priorCompactLeadRoleBody, priorCompactDispatcherRoleBody},
+		{"edited leader", councilLeadRoleBody + " owner edit", councilDispatcherRoleBody, councilLeadRoleBody + " owner edit", priorCompactDispatcherRoleBody},
+		{"edited dispatcher", councilLeadRoleBody, "owner dispatcher text", priorCompactLeadRoleBody, "owner dispatcher text"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -351,6 +351,18 @@ func TestRoleMarkerApprovalMigrationMovesOnlyUneditedBodies(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("after a replay")
+			if err := migrateUpTo(ctx, db, 191); err != nil {
+				t.Fatal(err)
+			}
+			for id, want := range map[string]string{
+				"role_leader_default":     strings.Replace(tc.wantLead, priorCompactLeadRoleBody, markerLeadRoleBody, 1),
+				"role_dispatcher_default": strings.Replace(tc.wantDispatcher, priorCompactDispatcherRoleBody, markerDispatcherRoleBody, 1),
+			} {
+				var got string
+				if err := db.QueryRow(`SELECT body FROM role WHERE id=?`, id).Scan(&got); err != nil || got != want {
+					t.Fatalf("after migration 191: %s body mismatch: err=%v", id, err)
+				}
+			}
 		})
 	}
 }

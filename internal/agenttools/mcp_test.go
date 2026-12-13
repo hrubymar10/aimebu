@@ -248,10 +248,10 @@ func TestMCPListsNarrowToolsAndSendsAgentKey(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Result.Tools) != 38 {
+	if len(listed.Result.Tools) != 39 {
 		t.Fatalf("tools=%+v", listed.Result.Tools)
 	}
-	for i, name := range []string{"list_recoveries", "resolve_recovery", "answer_ask", "list_rooms", "list_agents", "room_history", "list_macros", "list_schedules", "create_schedule", "delete_schedule", "usage_left", "run_command", "list_commands", "command_log", "cancel_command", "create_room", "dm_agent", "dm_human", "close_room", "add_agent_to_room", "handbook_get", "handbook_update", "memory_add", "memory_list", "memory_update", "memory_remove", "memory_recall", "attachment_get", "attachment_put", "spawn_agent", "stop_agent", "resume_agent", "agent_output", "set_role", "message_get", "withdraw_ask", "react", "reorientation"} {
+	for i, name := range []string{"list_recoveries", "resolve_recovery", "answer_ask", "list_rooms", "list_agents", "room_history", "list_macros", "list_schedules", "create_schedule", "delete_schedule", "usage_left", "run_command", "list_commands", "command_log", "cancel_command", "create_room", "dm_agent", "dm_human", "close_room", "add_agent_to_room", "handbook_get", "handbook_update", "memory_add", "memory_list", "memory_update", "memory_remove", "memory_recall", "attachment_get", "attachment_put", "spawn_agent", "stop_agent", "compact_agent", "resume_agent", "agent_output", "set_role", "message_get", "withdraw_ask", "react", "reorientation"} {
 		if listed.Result.Tools[i].Name != name {
 			t.Fatalf("tool %d = %q", i, listed.Result.Tools[i].Name)
 		}
@@ -282,6 +282,29 @@ func TestMCPListsNarrowToolsAndSendsAgentKey(t *testing.T) {
 	}
 	if called.Result.IsError || len(called.Result.Content) != 1 || called.Result.Content[0].Text != `{"rooms":[]}` {
 		t.Fatalf("result=%+v", called)
+	}
+}
+
+func TestCompactAgentBridge(t *testing.T) {
+	called := false
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if r.Method != http.MethodPost || r.URL.Path != "/api/agent/agents/agt_target/compact" ||
+			r.Header.Get("Authorization") != "Bearer aak_test" || r.Header.Get("Idempotency-Key") != "compact-request" {
+			t.Errorf("request=%s %s key=%q", r.Method, r.URL.Path, r.Header.Get("Idempotency-Key"))
+		}
+		var body struct {
+			Rev int64 `json:"rev"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Rev != 7 {
+			t.Errorf("body=%+v err=%v", body, err)
+		}
+		_, _ = w.Write([]byte(`{"id":"agt_target"}`))
+	}))
+	defer httpServer.Close()
+	response, _ := (Server{URL: httpServer.URL, Key: "aak_test"}).Process(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"compact_agent","arguments":{"agent_id":"agt_target","rev":7,"request_key":"compact-request"}}}`))
+	if !called || bytes.Contains(response, []byte(`"isError":true`)) {
+		t.Fatalf("called=%v response=%s", called, response)
 	}
 }
 

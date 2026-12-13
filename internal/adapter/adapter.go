@@ -199,6 +199,15 @@ type Compaction struct {
 	PostTokens int64 `json:"post_tokens"`
 }
 
+// Compactor is implemented by adapters that can compact an existing native session explicitly.
+type Compactor interface {
+	Compact(context.Context, TurnSpec) (Compaction, error)
+}
+
+// SupportsExplicitCompaction is the server-side capability gate for manual requests.
+// Add a tool here when its adapter implements Compactor.
+func SupportsExplicitCompaction(tool string) bool { return tool == "pi" || tool == "claude" }
+
 // ExitInfo is execution evidence, not answer settlement. ExitCode 0 does not
 // imply a terminal event or a committed final answer.
 type ExitInfo struct {
@@ -298,13 +307,6 @@ type Capabilities struct {
 // cached prefix), and a user turn that only asks the model to reply with nothing.
 type KeepAliver interface {
 	KeepAliveTool() string
-}
-
-// Compacter is implemented by an adapter that can compact a session on request, its explicit Compact operation (Pi only today): the
-// supervisor runs it before a turn whose spec asks for it (TurnSpec.CompactSession), in its own tool-free process, while no turn of the
-// session runs.
-type Compacter interface {
-	Compact(ctx context.Context, spec TurnSpec) (Compaction, error)
 }
 
 type Adapter interface {

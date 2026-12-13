@@ -261,6 +261,8 @@ type Frame struct {
 	// SupportsToolCatalogRev says the supervisor reads Delivery.ToolCatalogRev and ends a warm harness process started under another tool
 	// catalogue revision at the next turn (docs/adapter.md, "Warm agents"). The server sends the field only to a supervisor that advertised it.
 	SupportsToolCatalogRev bool `json:"supports_tool_catalog_rev,omitempty"`
+	// SupportsCompactRequest says the supervisor recognizes a manual compaction request on deliver and reports its result.
+	SupportsCompactRequest bool `json:"supports_compact_request,omitempty"`
 	// CommandOpen and CommandExits, in hello, are the commands this supervisor still runs and the ends it has not been acknowledged for.
 	CommandOpen  []CommandOpen `json:"command_open,omitempty"`
 	CommandExits []CommandExit `json:"command_exits,omitempty"`
@@ -682,6 +684,7 @@ type Delivery struct {
 	NativeSessionStarted bool   `json:"native_session_started,omitempty"`
 	ImportLegacySession  bool   `json:"import_legacy_session,omitempty"`
 	ForkSession          bool   `json:"fork_session,omitempty"`
+	CompactRequestID     string `json:"compact_request_id,omitempty"`
 	CheckoutPath         string `json:"checkout_path,omitempty"`
 	// LaunchPath: see Frame.LaunchPath.
 	LaunchPath       string `json:"launch_path,omitempty"`

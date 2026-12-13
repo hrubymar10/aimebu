@@ -950,7 +950,27 @@ func (s *Store) RecordTurnEvent(ctx context.Context, turnID, agentID, sourceID, 
 				return err
 			}
 		}
-		return tx.recordUsageOrCompaction(turnID, agentID, projectID, roomID, sourceID, kind, payload)
+		if err := tx.recordUsageOrCompaction(turnID, agentID, projectID, roomID, sourceID, kind, payload); err != nil {
+			return err
+		}
+		if kind == "compaction" && strings.HasPrefix(sourceID, "manual-") {
+			var result struct {
+				Compaction *adapter.Compaction `json:"compaction"`
+				Message    string              `json:"message"`
+			}
+			if err := json.Unmarshal(payload, &result); err != nil {
+				return err
+			}
+			status, reason := "done", ""
+			if result.Compaction == nil {
+				status, reason = "failed", result.Message
+				if reason == "" {
+					reason = "no compaction result recorded"
+				}
+			}
+			return tx.settleAgentCompact(strings.TrimPrefix(sourceID, "manual-"), agentID, status, reason, turnID)
+		}
+		return nil
 	})
 }
 

@@ -132,6 +132,29 @@ async function main() {
     await page.close();
   }
 
+  // Compact now is a card action for a person the server authorizes, including a room member whose project role is viewer.
+  // It queues the next-boundary operation, shows its status on the card, and explains an older supervisor's refusal.
+  {
+    const page = await mount({ owner: false, role: 'viewer' });
+    const compactable = agent('a1', 'ada', { tool: 'pi', can_compact: true });
+    await show(page, 'r1', [compactable, agent('a2', 'bert', { tool: 'pi', can_compact: false })]);
+    assert.equal(await page.$('[data-agent-id=a2] .agent-compact'), null, 'the outsider has no compact action');
+    assert.deepEqual(await page.$eval('[data-agent-id=a1] .agent-compact', node => [node.title, node.querySelector('svg')?.tagName.toLowerCase(), node.disabled]),
+      ['Compact now: queue native-session compaction before the next turn', 'svg', false]);
+    await page.$eval('[data-agent-id=a1] .agent-compact', node => node.click());
+    const requestIndex = await waitRequest(page, 'POST', '/api/agents/a1/compact');
+    assert.deepEqual(await page.evaluate(index => window.__requests[index].body, requestIndex), { rev: 1 });
+    await answer(page, requestIndex, 200, compactable);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [{ ...compactable, compact: { status: 'pending', requested_by_id: 'usr_me' } }, agent('a2', 'bert', { tool: 'pi', can_compact: false })]);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, [{ ...compactable, compact: { status: 'pending', requested_by_id: 'usr_me' } }, agent('a2', 'bert', { tool: 'pi', can_compact: false })]);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
+    await page.waitForFunction(() => document.querySelector('[data-agent-id=a1] .agent-compact-status')?.textContent.includes('queued'));
+    assert.equal(await page.$eval('[data-agent-id=a1] .agent-compact', node => node.disabled), true, 'a pending request cannot be queued twice');
+    await refresh(page, 'r1', [{ ...compactable, compact: { status: 'failed', requested_by_id: 'usr_me', error: 'compact failed' } }]);
+    assert.equal(await page.$eval('[data-agent-id=a1] .agent-compact-status', node => node.textContent), 'Manual compaction failed: compact failed');
+    await page.close();
+  }
+
   // A collapsed agent and both people occupy one aligned row in every theme. Headless Chromium reports hover: none, where agent
   // actions deliberately take a second line; the two person cards still share a height and their names stay centered.
   {

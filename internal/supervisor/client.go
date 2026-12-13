@@ -471,7 +471,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
-	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsLaunchers: true, SupportsProviders: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsLaunchers: true, SupportsProviders: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
 		return err
 	}
 	ack, err := readFrame(ctx, conn)
@@ -1492,34 +1492,11 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		closeConversation(err)
 		return c.reportStartFailurePreflight(ctx, conn, delivery, err)
 	}
-	// A turn the store marked compact_session asks for the adapter's explicit Compact operation on the agent's native session before
-	// the turn starts (docs/contract.md, the deliver field compact_session): the provider refused the previous turn with 429
-	// uncached_tokens_limit, whose advice is to compact the session or start a fresh one. The refused turn ended its process, so no
-	// turn of the session runs while the compact's own process works. A compact that fails is reported and the turn starts anyway (the
-	// provider refuses it again, and the store's cool-down then gates the agent); the result is reported as the turn's compaction
-	// frame, the same frame an adapter's own compaction rides, and journaled so a reconnect replays it.
-	if spec.CompactSession {
-		if compacter, ok := c.Adapter.(adapter.Compacter); ok {
-			compaction, compactErr := compacter.Compact(ctx, spec)
-			sourceID := delivery.TurnID + ":compact"
-			if compactErr != nil {
-				c.report("session compaction before a turn failed", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, compactErr))
-			} else {
-				summary := fmt.Sprintf("session compacted before the turn (%d → %d tokens)", compaction.PreTokens, compaction.PostTokens)
-				payload, err := json.Marshal(adapter.Event{Kind: adapter.EventCompaction, SourceEventID: sourceID, Compaction: &compaction})
-				if err != nil {
-					c.report("session compaction result could not be journaled", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, err))
-				} else {
-					if err := c.Journal.RecordEvent(ctx, delivery.TurnID, sourceID, string(adapter.EventCompaction), summary, payload); err != nil {
-						c.report("session compaction result could not be journaled", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, err))
-					}
-					frame := protocol.Frame{V: protocol.Version, AgentID: delivery.AgentID, Generation: delivery.Generation, TurnID: delivery.TurnID,
-						SourceEventID: sourceID, Kind: string(adapter.EventCompaction), Summary: summary, Type: protocol.Compaction, Compaction: &compaction}
-					if err := c.send(ctx, conn, frame); err != nil {
-						c.unsent(err) // journaled before this send: the reconnect replays it
-					}
-				}
-			}
+	// A queued manual request and a provider-limit continuation share one explicit
+	// compaction path. A failed compact is reported and the turn still starts.
+	if delivery.CompactRequestID != "" || spec.CompactSession {
+		if err := c.compactBeforeTurn(ctx, delivery, spec); err != nil {
+			c.report("session compaction before a turn could not be recorded", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, err))
 		}
 	}
 	turn, err := c.startTurnRetried(ctx, delivery, spec, sinkWriter, cred)
@@ -1562,6 +1539,53 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		}
 		closeConversation(nil)
 	}()
+	return nil
+}
+
+func (c *Client) compactBeforeTurn(ctx context.Context, delivery protocol.Delivery, spec adapter.TurnSpec) error {
+	manual := delivery.CompactRequestID != ""
+	sourceID := delivery.TurnID + ":compact"
+	if manual {
+		sourceID = "manual-" + delivery.CompactRequestID
+	}
+	event := adapter.Event{Kind: adapter.EventCompaction, SourceEventID: sourceID}
+	var compactErr error
+	switch {
+	case manual && (spec.NativeSessionHandle == "" || !spec.NativeSessionStarted):
+		compactErr = errors.New("explicit compaction needs a started native session")
+	case !c.retireWarm(delivery.AgentID, "explicit compaction before the next turn"):
+		compactErr = errWarmUnconfirmed
+	default:
+		compactor, ok := c.Adapter.(adapter.Compactor)
+		if !ok {
+			compactErr = fmt.Errorf("%s does not support explicit compaction", spec.Agent.Tool)
+		} else {
+			result, err := compactor.Compact(ctx, spec)
+			if err != nil {
+				compactErr = err
+			} else {
+				event.Compaction = &result
+				event.Summary = fmt.Sprintf("session compacted before the turn (%d → %d tokens)", result.PreTokens, result.PostTokens)
+			}
+		}
+	}
+	if compactErr != nil {
+		c.report("session compaction before a turn failed", fmt.Errorf("agent %s turn %s: %w", delivery.AgentID, delivery.TurnID, compactErr))
+		if !manual {
+			return nil // automatic 429 recovery reports the error and starts the turn without a compaction frame
+		}
+		event.Summary = compactErr.Error()
+	}
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	if err := c.Journal.RecordEvent(ctx, delivery.TurnID, event.SourceEventID, string(event.Kind), event.Summary, payload); err != nil {
+		return err
+	}
+	if err := c.sendCurrent(ctx, turnEventFrame(delivery.AgentID, delivery.Generation, delivery.TurnID, event)); err != nil {
+		c.unsent(err) // journaled before this send: the reconnect replays it
+	}
 	return nil
 }
 
@@ -1702,6 +1726,10 @@ func turnEventFrame(agentID string, generation int, turnID string, event adapter
 	case adapter.EventCompaction:
 		frame.Type = protocol.Compaction
 		frame.Compaction = event.Compaction
+		if event.Compaction == nil {
+			frame.Result = "failed"
+			frame.Message = event.Summary
+		}
 	}
 	return frame
 }

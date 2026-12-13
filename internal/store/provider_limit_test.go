@@ -260,7 +260,7 @@ func TestMigration170AddsDurableLimitRetryAndNoticeKeys(t *testing.T) {
 		}
 	}
 	for table, count := range after {
-		if _, existed := before[table]; !existed && table != "provider_limit_auto_retry" && table != "provider_limit_notice" {
+		if _, existed := before[table]; !existed && table != "provider_limit_auto_retry" && table != "provider_limit_notice" && table != "agent_context_compact" {
 			t.Errorf("unexpected new table %s with %d rows", table, count)
 		}
 	}

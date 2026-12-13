@@ -171,6 +171,13 @@ export class AgentsStore {
     catch (error) { if (this.alive && generation === this.generation) this.onError(error.message); }
   }
 
+  async compact(agent) {
+    const generation = this.generation;
+    this.onError('');
+    try { await this.source.compact(agent.id); if (this.alive && generation === this.generation) await this.refresh(); }
+    catch (error) { if (this.alive && generation === this.generation) this.onError(error.message); }
+  }
+
   // Removing an agent is for good (its messages stay, it cannot be started again), so it asks first, naming the agent as the rest of the page does.
   async remove(agent) {
     const generation = this.generation;

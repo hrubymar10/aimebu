@@ -2506,7 +2506,31 @@ CREATE INDEX IF NOT EXISTS inbox_ask_manager_due ON inbox_item(lead_due_at) WHER
 -- ensureSwitchHandoffCompletedAtColumn, which skips it when a replayed migration meets a database that already has it. Rows of
 -- handoffs that finished before this migration keep no time: their switch ended before it was recorded, so they are past the
 -- window already.
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn).
+`}, {190, `
+CREATE TABLE IF NOT EXISTS agent_context_compact (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL UNIQUE REFERENCES agent(id) ON DELETE CASCADE,
+  generation INTEGER NOT NULL,
+  requested_by TEXT NOT NULL REFERENCES agent(id),
+  requested_at TEXT NOT NULL
+);
+`}, {191, roleCompactGuidanceMigration()}, {192, `
+-- Keep manual compaction retries distinct from other agent control requests.
+ALTER TABLE request_key RENAME TO request_key_192_old;
+CREATE TABLE request_key (
+  actor_kind TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN
+    ('spawn','team_spawn','control','scope_control','switch','inbox_answer','recovery_decision','room_create','room_close','schedule_create','leaderboard_start','dm_agent','dm_human','command_run','compact_agent')),
+  key TEXT NOT NULL,
+  request_digest TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (actor_kind,actor_id,kind,key)
+);
+INSERT OR IGNORE INTO request_key SELECT * FROM request_key_192_old;
+DROP TABLE request_key_192_old;
+`}, {193, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn).
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -3030,6 +3054,34 @@ func ensureGlobalMemoryReviewColumns(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// ensureCompactRequesterColumns widens manual compaction requests to people.
+// The old requester column referenced agent, so a table rebuild is required.
+// Checking the column keeps migration replay safe.
+func ensureCompactRequesterColumns(ctx context.Context, tx *sql.Tx) error {
+	var present bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('agent_context_compact') WHERE name='requested_by_kind')`).Scan(&present); err != nil {
+		return err
+	}
+	if present {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE agent_context_compact_193 (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL UNIQUE REFERENCES agent(id) ON DELETE CASCADE,
+  generation INTEGER NOT NULL,
+  requested_by_kind TEXT NOT NULL CHECK (requested_by_kind IN ('agent','user')),
+  requested_by_id TEXT NOT NULL,
+  requested_at TEXT NOT NULL
+);
+INSERT INTO agent_context_compact_193(id,agent_id,generation,requested_by_kind,requested_by_id,requested_at)
+  SELECT id,agent_id,generation,'agent',requested_by,requested_at FROM agent_context_compact;
+DROP TABLE agent_context_compact;
+ALTER TABLE agent_context_compact_193 RENAME TO agent_context_compact;
+`)
+	return err
+}
+
 // migrateUpTo applies the pending migrations up to and including version limit (0 means all); tests use it to stop before a migration.
 func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_version (
@@ -3133,6 +3185,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 189 {
 			err = ensureSwitchHandoffCompletedAtColumn(ctx, tx)
+		}
+		if err == nil && m.version == 193 {
+			err = ensureCompactRequesterColumns(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {

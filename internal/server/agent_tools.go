@@ -335,6 +335,68 @@ type agentStopRequest struct {
 	Rev int64 `json:"rev"`
 }
 
+type agentCompactRequest struct {
+	Rev int64 `json:"rev"`
+}
+
+func (s *Server) agentToolCompact(w http.ResponseWriter, r *http.Request) {
+	caller := agentToolCaller(r)
+	if caller.Desired != "active" || (!caller.IsLead && !caller.CanManage) {
+		apiError(w, http.StatusForbidden, "forbidden", "only an active leader or dispatcher may compact agents")
+		return
+	}
+	var req agentCompactRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" || len(key) > 200 {
+		apiError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key required (at most 200 characters)")
+		return
+	}
+	id := r.PathValue("id")
+	requestBytes, _ := json.Marshal(struct {
+		AgentID string `json:"agent_id"`
+		Rev     int64  `json:"rev"`
+	}{id, req.Rev})
+	digest := sha256.Sum256(requestBytes)
+	supportsCompactRequest := false
+	if target, err := s.Store.AgentRuntimeByID(r.Context(), id); err == nil {
+		if machine, err := s.machineForID(target.MachineID); err == nil {
+			supportsCompactRequest = machine.supportsCompactRequest
+		}
+	}
+	result, _, err := s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: "agent", ActorID: caller.ID,
+		Kind: "compact_agent", Key: key, Digest: hex.EncodeToString(digest[:])}, func(tx *store.Tx) (string, error) {
+		card, err := tx.RequestAgentCompact(id, caller.ID, req.Rev, supportsCompactRequest)
+		if err != nil {
+			return "", err
+		}
+		encoded, err := json.Marshal(card)
+		return string(encoded), err
+	})
+	if err != nil {
+		var unsupported *store.UnsupportedCompactionError
+		if errors.As(err, &unsupported) {
+			apiError(w, http.StatusConflict, "compaction_unsupported", unsupported.Error())
+			return
+		}
+		var oldSupervisor *store.UnsupportedCompactSupervisorError
+		if errors.As(err, &oldSupervisor) {
+			apiError(w, http.StatusConflict, "compact_unsupported", oldSupervisor.Error())
+			return
+		}
+		spawnError(w, err)
+		return
+	}
+	var card store.AgentCard
+	if err := json.Unmarshal([]byte(result), &card); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, card)
+}
+
 type agentResumeRequest struct {
 	Reason string `json:"reason"`
 }

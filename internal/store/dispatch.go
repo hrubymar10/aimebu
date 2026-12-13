@@ -336,6 +336,9 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 				Mode: adapter.Mode(special.Mode), ParentTurnID: special.ParentTurnID, Notes: specialNotes,
 				Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference}, Context: contextJSON, AllowedTools: allowedTools,
 				NativeSessionHandle: handle, NativeSessionStarted: started, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer, CompactSession: special.CompactSession}
+			if delivery.CompactRequestID, err = tx.pendingCompactRequest(agentID, generation); err != nil {
+				return err
+			}
 			ready = true
 			return nil
 		}
@@ -725,6 +728,9 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: turn.ID, Mode: adapter.ModeNormal, Notes: notes, Providers: providers,
 			Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference}, Context: contextJSON,
 			NativeSessionHandle: handle, NativeSessionStarted: started, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer}
+		if delivery.CompactRequestID, err = tx.pendingCompactRequest(agentID, generation); err != nil {
+			return err
+		}
 		ready = true
 		return nil
 	})

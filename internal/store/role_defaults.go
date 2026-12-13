@@ -313,8 +313,22 @@ var councilDispatcherRoleBody = strings.Replace(reachDispatcherRoleBody, dispatc
 
 // markerLeadRoleBody and markerDispatcherRoleBody are the current shipped bodies (migration 186 and fresh projects): the council bodies with the
 // approval rules above in place of the shipped ones.
-var markerLeadRoleBody = strings.Replace(councilLeadRoleBody, structuredApprovalRuleLead, markerApprovalRuleLead, 1)
-var markerDispatcherRoleBody = strings.Replace(councilDispatcherRoleBody, structuredApprovalRuleDispatcher, markerApprovalRuleDispatcher, 1)
+var priorCompactLeadRoleBody = strings.Replace(councilLeadRoleBody, structuredApprovalRuleLead, markerApprovalRuleLead, 1)
+var priorCompactDispatcherRoleBody = strings.Replace(councilDispatcherRoleBody, structuredApprovalRuleDispatcher, markerApprovalRuleDispatcher, 1)
+
+const compactLeadGuidance = "Use compact_agent on the dispatcher or a worker with a long running session after a release or before a new work round. It waits for the current turn to finish."
+const compactDispatcherGuidance = "Use compact_agent on a worker with a long running session between work rounds when earlier context is no longer needed. It waits for the current turn to finish."
+
+var markerLeadRoleBody = priorCompactLeadRoleBody + "\n\n" + compactLeadGuidance
+var markerDispatcherRoleBody = priorCompactDispatcherRoleBody + "\n\n" + compactDispatcherGuidance
+
+func roleCompactGuidanceMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_leader_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n"+
+		"UPDATE role SET body=%s WHERE id='role_dispatcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
+		quote(markerLeadRoleBody), quote(priorCompactLeadRoleBody), quote(markerDispatcherRoleBody), quote(priorCompactDispatcherRoleBody))
+}
+
 var councilWorkerRoleBody = strings.Replace(strings.Replace(strings.Replace(currentWorkerRoleBody,
 	"Keep the change and tests focused on the failure mode. ",
 	"Keep the change and tests focused on the failure mode. "+councilRegressionRule+" ", 1),

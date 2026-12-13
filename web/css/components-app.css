@@ -183,6 +183,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .agent-context-track { flex: 1; height: 5px; overflow: hidden; border-radius: var(--radius-xs); background: var(--border); }
 .agent-context-fill { display: block; height: 100%; background: var(--accent); }
 .agent-context-value { min-width: 27px; text-align: right; font-variant-numeric: tabular-nums; }
+.agent-compact-status { display: block; color: var(--text-secondary); font-size: var(--font-xs); }
 .chat > .messages, .chat > .send-bar, .chat > .notification-banner, .chat > .update-banner { margin-right: var(--col); }
 /* --col is the width the members column (and the Usages overview standing in for it) takes from the chat's right; a collapsed column and
    a chat with no room open reserve nothing (the Usages overview, which opens without a room, keeps its place). */

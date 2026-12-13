@@ -73,6 +73,15 @@ func (m *Multi) Start(ctx context.Context, spec TurnSpec) (Turn, error) {
 	return implementation.Start(ctx, spec)
 }
 
+func (m *Multi) Compact(ctx context.Context, spec TurnSpec) (Compaction, error) {
+	implementation := m.implementationFor(spec)
+	compactor, ok := implementation.(Compactor)
+	if !ok {
+		return Compaction{}, fmt.Errorf("%s does not support explicit compaction", spec.Agent.Tool)
+	}
+	return compactor.Compact(ctx, spec)
+}
+
 // HasWarm says whether any adapter of the Multi can keep a process warm (a Multi has the warm methods whatever it holds).
 func (m *Multi) HasWarm() bool {
 	for _, implementation := range m.adapters {
@@ -81,19 +90,6 @@ func (m *Multi) HasWarm() bool {
 		}
 	}
 	return false
-}
-
-// Compact runs the explicit Compact operation of the adapter that runs the spec (adapter.Compacter), so a caller holding a Multi
-// (every production supervisor) compacts with the session's own adapter; for any other it says so.
-func (m *Multi) Compact(ctx context.Context, spec TurnSpec) (Compaction, error) {
-	implementation := m.implementationFor(spec)
-	if compacter, ok := implementation.(Compacter); ok {
-		return compacter.Compact(ctx, spec)
-	}
-	if implementation == nil {
-		return Compaction{}, fmt.Errorf("no adapter for tool %q", spec.Agent.Tool)
-	}
-	return Compaction{}, fmt.Errorf("tool %q cannot compact a session", spec.Agent.Tool)
 }
 
 // WarmFingerprint and StartWarm make a Multi a WarmAdapter for the tools whose adapter is one; for any other they say ErrNoWarm.

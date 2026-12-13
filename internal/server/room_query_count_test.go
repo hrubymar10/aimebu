@@ -170,8 +170,8 @@ func roomRouteStatements(statements []string) []string {
 }
 
 // maxRoomListQueries is how many statements the room's agent and member lists may run, whatever the number of agents and people.
-// +1: running commands, one batched query for all rooms.
-const maxRoomListQueries = 4
+// +1: running commands, one batched query for all rooms; +1: manual compaction card state.
+const maxRoomListQueries = 5
 
 // seedRoomAgents adds n agents to the fixture's room and gives them varied history: usage, a running turn, a provider limit, open
 // inbox items, switches, and boundary grants. It returns the agents' ids.
@@ -283,6 +283,10 @@ func legacyRoomAgents(t *testing.T, f *fixture, userID string) []byte {
 	withUsage := make([]agentCardWithUsage, 0, len(cards))
 	holds := f.srv.agentHolds(ctx, cards)
 	keepConfig, _ := f.srv.keepAliveConfig(ctx)
+	compactStates, err := f.db.AgentCompactStatesForRoom(ctx, f.room.ID, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, card := range cards {
 		usage, err := f.db.AgentUsage(ctx, card.ID)
 		if err != nil {
@@ -292,7 +296,9 @@ func legacyRoomAgents(t *testing.T, f *fixture, userID string) []byte {
 		if err != nil {
 			t.Fatal(err)
 		}
-		withUsage = append(withUsage, agentCardWithUsage{card, usage, flags, holds[card.ID], f.srv.agentWarmState(card), f.srv.agentKeepAliveState(card, usage, keepConfig)})
+		info := compactStates[card.ID]
+		withUsage = append(withUsage, agentCardWithUsage{AgentCard: card, LatestUsage: usage, HealthFlags: flags, Compact: info.State, CanCompact: info.CanRequest,
+			Hold: holds[card.ID], Warm: f.srv.agentWarmState(card), KeepAlive: f.srv.agentKeepAliveState(card, usage, keepConfig)})
 	}
 	recorder := httptest.NewRecorder()
 	writeJSON(recorder, 200, withUsage)

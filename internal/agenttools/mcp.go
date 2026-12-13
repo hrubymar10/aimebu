@@ -196,6 +196,10 @@ var catalog = []tool{
 		"agent_id": map[string]string{"type": "string"}, "rev": map[string]string{"type": "integer"},
 		"request_key": map[string]string{"type": "string", "description": "Stable idempotency key for this stop request"},
 	}, "required": []string{"agent_id", "rev", "request_key"}}},
+	{"compact_agent", "Active leader: compact the dispatcher or a worker in your project. Active dispatcher: compact a worker you manage. The target must have a started native session and an adapter with explicit compaction support; otherwise the call returns compaction_unsupported naming its harness, compact_unsupported when the supervisor needs an update, or invalid_transition. A request during a turn runs before its next turn and never interrupts it. If compaction fails, the request fails and the next turn starts normally. Use the current desired_rev and a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+		"agent_id": map[string]string{"type": "string"}, "rev": map[string]string{"type": "integer"},
+		"request_key": map[string]string{"type": "string"},
+	}, "required": []string{"agent_id", "rev", "request_key"}}},
 	{"resume_agent", "Active lead, or the flow's coordinator (the dispatcher). Resume a stopped worker in its task room while the room is open, closing, or closed. Resuming cancels the closure and reopens the room in the same call (a closure a person started is never cancelled; the refusal says to ask a person). The worker retains its worktree and harness session; if the room row or its worktree was removed, the error says to spawn a new worker instead. Brief or mention it after resuming. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
 		"agent_id": map[string]string{"type": "string"}, "reason": map[string]string{"type": "string"},
 		"request_key": map[string]string{"type": "string", "description": "Stable idempotency key for this resume request"},
@@ -762,6 +766,18 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 			return toolResult("invalid agent_id", true)
 		}
 		method, path = http.MethodPost, "/api/agent/agents/"+agentID+"/stop"
+		requestKey = getString("request_key")
+		var revision int64
+		if json.Unmarshal(args["rev"], &revision) != nil {
+			return toolResult("rev must be an integer", true)
+		}
+		body = map[string]any{"rev": revision}
+	case "compact_agent":
+		agentID := getString("agent_id")
+		if !agentIDPattern.MatchString(agentID) {
+			return toolResult("invalid agent_id", true)
+		}
+		method, path = http.MethodPost, "/api/agent/agents/"+agentID+"/compact"
 		requestKey = getString("request_key")
 		var revision int64
 		if json.Unmarshal(args["rev"], &revision) != nil {

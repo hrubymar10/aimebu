@@ -39,8 +39,8 @@ func roleMarkerApprovalMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 	var sql strings.Builder
 	for _, item := range []struct{ id, prior, current string }{
-		{"role_leader_default", councilLeadRoleBody, markerLeadRoleBody},
-		{"role_dispatcher_default", councilDispatcherRoleBody, markerDispatcherRoleBody},
+		{"role_leader_default", councilLeadRoleBody, priorCompactLeadRoleBody},
+		{"role_dispatcher_default", councilDispatcherRoleBody, priorCompactDispatcherRoleBody},
 	} {
 		fmt.Fprintf(&sql, "UPDATE role SET body=%s WHERE id=%s AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n", quote(item.current), quote(item.id), quote(item.prior))
 	}

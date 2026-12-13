@@ -10,7 +10,7 @@ const labels = {
   agent_created: 'Agent created', agent_stopped: 'Agent stopped', agent_revoked: 'Agent revoked', agent_key_rotated: 'Agent key rotated', agent_role_changed: 'Agent role changed',
   agent_spawn_requested: 'Agent spawn requested', agent_spawn_confirmed: 'Agent spawned', agent_spawn_failed: 'Agent spawn failed',
   agent_control_requested: 'Agent control requested', agent_control_applied: 'Agent control applied',
-  agent_context_cleared: 'Context cleared', agent_context_compacted: 'Context compacted',
+  agent_context_cleared: 'Context cleared', agent_context_compacted: 'Context compacted', agent_compact_done: 'Manual compaction completed', agent_compact_failed: 'Manual compaction failed',
   agent_switch_requested: 'Agent switch requested', agent_switch_starting: 'Agent switch starting', agent_switch_completed: 'Agent switched', agent_switch_failed: 'Agent switch failed',
   agent_turn_budget_exceeded: 'Agent paused: turn budget exceeded', loop_guard: 'Agents stopped answering each other',
   room_created: 'Room created', room_renamed: 'Room renamed', room_closing: 'Room closing', room_closed: 'Room closed', room_reopened: 'Room reopened', room_close_cancelled: 'Room close cancelled', room_removed: 'Room removed', room_close_blocked: 'Room close blocked',
@@ -86,6 +86,10 @@ export function describeEvent(event, names = {}) {
   }
   if (event.kind === 'agent_context_compacted') {
     return { text: parts[0], subject: agent || '', where: room || '', details: payload.pre_tokens && payload.post_tokens ? `${payload.pre_tokens} → ${payload.post_tokens} tokens` : '' };
+  }
+  if (event.kind === 'agent_compact_done' || event.kind === 'agent_compact_failed') {
+    const requester = person(payload.requested_by_id) || payload.requested_by_id || 'someone';
+    return { text: parts[0], subject: agent || '', where: room || '', details: `requested by ${requester}${payload.error ? ` · ${payload.error}` : ''}` };
   }
   if (event.kind === 'credential_alert') {
     // The payload is {kind, detail}: `kind` names the alert (login imported, refresh

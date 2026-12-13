@@ -529,8 +529,10 @@ var errMissingMachineFolder = errors.New("missing machine folder")
 
 type agentCardWithUsage struct {
 	store.AgentCard
-	LatestUsage *store.AgentUsage  `json:"latest_usage,omitempty"`
-	HealthFlags []store.HealthFlag `json:"health_flags"`
+	LatestUsage *store.AgentUsage        `json:"latest_usage,omitempty"`
+	HealthFlags []store.HealthFlag       `json:"health_flags"`
+	Compact     *store.AgentCompactState `json:"compact,omitempty"`
+	CanCompact  bool                     `json:"can_compact"`
 	// Hold says why this agent's next turn will not start although it is idle and accepting work: the limit guard is holding new turns of its tool.
 	Hold *agentHold `json:"hold,omitempty"`
 	// Warm says whether the agent's process is being kept up for its next turn: State "warm" (with SleepsAt, RFC 3339, when it goes to sleep) or
@@ -806,6 +808,11 @@ func (s *Server) roomAgents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cards := make([]store.AgentCard, len(list.Agents))
+		compactStates, err := s.Store.AgentCompactStatesForRoom(r.Context(), room.ID, userID(r))
+		if err != nil {
+			fail(w, err)
+			return
+		}
 		byID := make(map[string]store.AgentRoomState, len(list.Agents))
 		for i, state := range list.Agents {
 			cards[i] = state.Card
@@ -834,7 +841,11 @@ func (s *Server) roomAgents(w http.ResponseWriter, r *http.Request) {
 			if warm != nil && warm.Reason != "" && state.ViewerRole == "viewer" {
 				warm.Reason = "Warm mode is unavailable for this agent's configuration"
 			}
-			withUsage = append(withUsage, agentCardWithUsage{card, state.Usage, flags, holds[card.ID], warm, s.agentKeepAliveState(card, state.Usage, keepConfig)})
+			var compact *store.AgentCompactState
+			info := compactStates[card.ID]
+			compact = info.State
+			withUsage = append(withUsage, agentCardWithUsage{AgentCard: card, LatestUsage: state.Usage, HealthFlags: flags, Compact: compact, CanCompact: info.CanRequest,
+				Hold: holds[card.ID], Warm: warm, KeepAlive: s.agentKeepAliveState(card, state.Usage, keepConfig)})
 		}
 		writeJSON(w, 200, withUsage)
 		return
