@@ -301,9 +301,10 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
   assert.equal(fs.existsSync(ffq), false, 'the failure happens before the queue is created');
 
   // macOS's /usr/bin/python3 is a shim that may sit on a Command Line Tools install dialog instead of running: a python3 on PATH that never
-  // answers must be detected as no python3 within seconds, not hung on. A fake on the PATH that sleeps forever proves the probe is bounded.
+  // answers must be detected as no python3 within the probe bound, not hung on. A fake on the PATH that sleeps forever proves the probe is bounded.
   // NO_FLOCK=1 forces the fallback branch, which macOS enters anyway because it has no flock(1); without it Linux would use its real flock
-  // and never probe python3.
+  // and never probe python3. AIMEBU_TEST_LOCK_PROBE_SECONDS=5 keeps the case fast: with the default 30 the hang would be cut off only at the
+  // bound itself (the slow-but-working case below proves the default is patient enough).
   if (hasFallback) {
     const sleepBin = path.join(work, 'sleepbin');
     fs.mkdirSync(sleepBin);
@@ -311,7 +312,7 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
     fs.chmodSync(path.join(sleepBin, 'python3'), 0o755);
     const hangQ = path.join(work, 'hang-queue');
     const hangStart = Date.now();
-    const hang = spawnSync('/bin/sh', [script, 'true'], { env: { ...env, PATH: `${sleepBin}:${env.PATH}`, AIMEBU_TEST_QUEUE: hangQ, AIMEBU_TEST_LOCK_NO_FLOCK: '1' }, encoding: 'utf8', timeout: 30000 });
+    const hang = spawnSync('/bin/sh', [script, 'true'], { env: { ...env, PATH: `${sleepBin}:${env.PATH}`, AIMEBU_TEST_QUEUE: hangQ, AIMEBU_TEST_LOCK_NO_FLOCK: '1', AIMEBU_TEST_LOCK_PROBE_SECONDS: '5' }, encoding: 'utf8', timeout: 30000 });
     assert.equal(hang.error, undefined, 'a hung python3 shim does not hang the lock script');
     assert.equal(hang.status, 2, 'a hung python3 is counted as no python3');
     assert.match(hang.stderr, /no lock mechanism: neither flock\(1\) nor a working python3 is on PATH/, 'a hung shim takes the fail-fast path');
@@ -346,6 +347,39 @@ const waitSlots = async (q, n, what) => { for (let i = 0; i < 300 && liveSlots(q
     assert.equal(prompt.status, 0, `the fallback call with no timeout command succeeds: ${prompt.stderr}`);
     assert.equal(prompt.stdout, 'prompt-ran\n');
     assert.ok(promptMs < 2000, `a fallback call returns promptly through a pipe, took ${promptMs} ms (an orphaned watchdog sleep holds the pipe)`);
+
+    // A slow but working python3 must be accepted: macOS's /usr/bin/python3 shim can take longer on its first start than the 5 s the probe once
+    // hard-coded (CI run 49091093885), and a working interpreter behind that start must still lock. The stand-in sleeps past the old bound only
+    // for the probe invocation (the probe's command names the .test-lock-probe proof file) and then answers like the real interpreter, so the
+    // later flock calls stay fast. With no AIMEBU_TEST_LOCK_PROBE_SECONDS the default 30 s bound accepts an 8 s probe; the same run is red on
+    // the 5 s bound of the commit before the variable existed.
+    const slowBin = path.join(work, 'slowbin');
+    fs.mkdirSync(slowBin);
+    const realPython = spawnSync('/bin/sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
+    const slowShim = '#!/bin/sh\ncase "$*" in *.test-lock-probe.*) sleep "$SLOWPY_SLEEP";; esac\nexec ' + realPython + ' "$@"\n';
+    fs.writeFileSync(path.join(slowBin, 'python3'), slowShim);
+    fs.chmodSync(path.join(slowBin, 'python3'), 0o755);
+    const slowPath = `${slowBin}:${env.PATH}`;
+    const slow = spawnSync('/bin/sh', [script, 'echo', 'slow-ran'], { env: { ...env, PATH: slowPath, SLOWPY_SLEEP: '8', AIMEBU_TEST_LOCK: path.join(work, 'slow-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'slow-queue'), AIMEBU_TEST_LOCK_NO_FLOCK: '1' }, encoding: 'utf8', timeout: 60000 });
+    assert.equal(slow.status, 0, `a slow but working python3 is accepted: ${slow.stderr}`);
+    assert.equal(slow.stdout, 'slow-ran\n', 'the command runs once the slow probe finally answers');
+
+    // A small AIMEBU_TEST_LOCK_PROBE_SECONDS still bounds the probe: a python3 that sleeps past it fails fast with the same message, within the
+    // bound plus a margin.
+    const tinyStart = Date.now();
+    const tiny = spawnSync('/bin/sh', [script, 'true'], { env: { ...env, PATH: slowPath, SLOWPY_SLEEP: '4', AIMEBU_TEST_LOCK_PROBE_SECONDS: '2', AIMEBU_TEST_LOCK: path.join(work, 'tiny-lock'), AIMEBU_TEST_QUEUE: path.join(work, 'tiny-queue'), AIMEBU_TEST_LOCK_NO_FLOCK: '1' }, encoding: 'utf8', timeout: 30000 });
+    assert.equal(tiny.status, 2, 'a probe past AIMEBU_TEST_LOCK_PROBE_SECONDS is no lock mechanism');
+    assert.match(tiny.stderr, /no lock mechanism: neither flock\(1\) nor a working python3 is on PATH/, 'the small bound takes the fail-fast path');
+    assert.ok(Date.now() - tinyStart < 15000, `the small bound fails fast, took ${Date.now() - tinyStart} ms`);
+    assert.equal(fs.existsSync(path.join(work, 'tiny-queue')), false, 'nothing is created when the probe is cut off');
+
+    // A value that is not a positive whole number (non-numeric, zero) falls back to the 30 s default, so a typo can only make the probe more
+    // patient, never unbounded or instantly fatal: an 8 s probe is accepted under both.
+    for (const bad of ['banana', '0']) {
+      const fb = spawnSync('/bin/sh', [script, 'echo', 'fb-ran'], { env: { ...env, PATH: slowPath, SLOWPY_SLEEP: '8', AIMEBU_TEST_LOCK_PROBE_SECONDS: bad, AIMEBU_TEST_LOCK: path.join(work, `fb-${bad}-lock`), AIMEBU_TEST_QUEUE: path.join(work, `fb-${bad}-queue`), AIMEBU_TEST_LOCK_NO_FLOCK: '1' }, encoding: 'utf8', timeout: 60000 });
+      assert.equal(fb.status, 0, `AIMEBU_TEST_LOCK_PROBE_SECONDS=${bad} falls back to the 30 s default: ${fb.stderr}`);
+      assert.equal(fb.stdout, 'fb-ran\n');
+    }
   }
 
   // Three slots are the default: three commands hold the lock at once, a fourth queues behind all of them and says so.

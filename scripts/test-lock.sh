@@ -85,24 +85,29 @@ esac
 # fails fast, before it creates anything, instead of running unlocked or looping on "flock: command not found". AIMEBU_TEST_LOCK_NO_FLOCK=1
 # forces the fallback where flock exists (test-only, like AIMEBU_TEST_LOCK_NOW).
 if [ "${AIMEBU_TEST_LOCK_NO_FLOCK:-}" = 1 ] || ! command -v flock >/dev/null 2>&1; then
-	# The probe must answer within a few seconds, without stdin, and prove fcntl really works: /usr/bin/python3 on macOS is a shim that may sit
+	# The probe must answer within a bounded time, without stdin, and prove fcntl really works: /usr/bin/python3 on macOS is a shim that may sit
 	# on a Command Line Tools install dialog instead of running, and a fake or alternate interpreter may exit 0 for any arguments. A hung,
 	# failing, or fcntl-less python3 counts as no python3 and takes the fail-fast path below. timeout/gtimeout bounds the probe where they
 	# exist; the background-and-kill fallback bounds it everywhere else (macOS has neither). A proof file only the working interpreter writes
-	# separates "a python3 answered" from "something on PATH exited 0".
+	# separates "a python3 answered" from "something on PATH exited 0". The bound is AIMEBU_TEST_LOCK_PROBE_SECONDS, default 30: the shim's
+	# first start can take longer than the 5 s this probe once hard-coded, and a value that is not a positive whole number (empty, non-numeric,
+	# zero or negative) falls back to the same 30, so a bad value can only ever make the probe more patient, never unbounded or instantly fatal.
+	_probe_secs=${AIMEBU_TEST_LOCK_PROBE_SECONDS:-30}
+	case $_probe_secs in ''|*[!0-9]*) _probe_secs=30 ;; esac
+	[ "$_probe_secs" -ge 1 ] 2>/dev/null || _probe_secs=30
 	_probe() {
 		_pf=${TMPDIR:-/tmp}/.test-lock-probe.$$.ok
 		rm -f "$_pf"
 		if command -v timeout >/dev/null 2>&1; then
-			timeout 5 python3 -c "import fcntl; open('${_pf}', 'w').write('ok')" </dev/null >/dev/null 2>&1
+			timeout "$_probe_secs" python3 -c "import fcntl; open('${_pf}', 'w').write('ok')" </dev/null >/dev/null 2>&1
 		elif command -v gtimeout >/dev/null 2>&1; then
-			gtimeout 5 python3 -c "import fcntl; open('${_pf}', 'w').write('ok')" </dev/null >/dev/null 2>&1
+			gtimeout "$_probe_secs" python3 -c "import fcntl; open('${_pf}', 'w').write('ok')" </dev/null >/dev/null 2>&1
 		else
 			python3 -c "import fcntl; open('${_pf}', 'w').write('ok')" </dev/null >/dev/null 2>&1 &
 			_p=$!
-			# The watchdog's stdio goes to /dev/null: killing the subshell below leaves its `sleep 5` running, and a sleep that still held the
-			# caller's stdout and stderr would keep a pipe reader waiting for up to five seconds.
-			( sleep 5; kill -9 "$_p" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+			# The watchdog's stdio goes to /dev/null: killing the subshell below leaves its `sleep $_probe_secs` running, and a sleep that still held
+			# the caller's stdout and stderr would keep a pipe reader waiting for up to the whole probe bound.
+			( sleep "$_probe_secs"; kill -9 "$_p" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
 			_k=$!
 			wait "$_p" 2>/dev/null
 			kill "$_k" 2>/dev/null

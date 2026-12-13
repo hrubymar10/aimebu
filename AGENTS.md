@@ -108,7 +108,11 @@ macOS has no `flock(1)`; there the script takes the same `flock(2)` locks
 through python3 (`fcntl.flock`), so the queue, the fairness, the slot count
 and the stale-lock rule behave exactly as with the real command, and with
 neither `flock` nor a working `python3` on PATH it fails fast with a message
-instead of looping. Run
+instead of looping. The fallback probe of the interpreter is bounded by
+`AIMEBU_TEST_LOCK_PROBE_SECONDS` (default 30; a value that is not a positive
+whole number falls back to 30): macOS's `/usr/bin/python3` shim may sit on a
+command line tools install dialog longer than the 5 s the probe once
+hard-coded, and a slow but working interpreter must still lock. Run
 anything under `scripts/test-lock.sh` that may queue or take minutes through
 the agent's run_command tool, not inside one turn. A quick build, vet, gofmt
 and the guard regex need no lock. Use an
