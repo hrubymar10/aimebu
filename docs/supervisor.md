@@ -424,7 +424,9 @@ supervisor starts the launcher from it and uses its `run_command`
 mode to create and remove a temporary working directory inside the container.
 OpenCode also needs the launcher's `run_command_forward_env` feature for its
 private listing configuration. A request that names another existing absolute
-folder on the machine still runs there. Without a known project folder a
+folder on the machine still runs there. A known project folder that is gone again
+(the remembered checkout of a task room whose worktree was removed when the room closed)
+is skipped for the next one, so the container run uses a folder that is still there. Without a known project folder a
 Docker launcher falls back to the config-directory run folder like a native
 harness; when neither the folder nor that fallback can be prepared, the error
 names the "Run the command in this folder" field.
@@ -553,6 +555,10 @@ A container launcher's version is asked from the project folders of the machine,
 one answers, within one deadline per launcher (3 seconds when its row is made, 20 on the retry after
 connection) however many folders there are, and the first timeout ends the asking (a launcher that hangs
 hangs for every folder, and the launchers are asked one after another before any frame is read). The
+first folder is the checkout the last spawn remembered, and a task room's worktree is removed when the
+room closes: a folder that is no longer on the machine is skipped for the next one (and the remembered
+one is dropped), so a removed worktree never hides a project folder that is still mounted, and a
+launcher asked from a folder that does not exist never fails with a bare chdir error. The
 legacy Docker harness rows are asked the same way (the launcher only runs in a folder its container mounts, and the server cannot tell
 which of the machine's folders that is; when none is mounted the row says so once, not with one
 folder's text). The harnesses found on the machine ("Found on this machine" in the wizard and in

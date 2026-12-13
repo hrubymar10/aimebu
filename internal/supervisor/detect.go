@@ -77,7 +77,13 @@ func (c *Client) detectResult(ctx context.Context, frame protocol.Frame) protoco
 		// Command mode runs the listing inside the container from a mounted project folder; without one the
 		// detection falls back to the private run folder under the config directory like a native harness.
 		wantsContainerTemporary := temporary && frame.Detect.Containerized && frame.Detect.Family != "vibe"
-		containerTemporary := wantsContainerTemporary && len(probeDirs) > 0
+		// The first probe folder is a checkout remembered from an earlier spawn, and a task room's worktree is removed when the room closes:
+		// detect from the first folder still here, so a removed worktree does not hide the project folder that is still mounted.
+		containerDir := ""
+		if wantsContainerTemporary {
+			containerDir = firstExistingDir(probeDirs)
+		}
+		containerTemporary := containerDir != ""
 		if dir != "" {
 			if err := usableDetectDir(dir); err != nil {
 				result.Code, result.Message = "invalid_dir", err.Error()
@@ -101,7 +107,7 @@ func (c *Client) detectResult(ctx context.Context, frame protocol.Frame) protoco
 		}
 		var remove func(string) error
 		if containerTemporary {
-			dir = probeDirs[0]
+			dir = containerDir
 		} else if temporary {
 			result.DetectDir = filepath.Dir(dir)
 			remove = os.RemoveAll

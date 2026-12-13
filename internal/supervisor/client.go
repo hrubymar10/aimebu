@@ -770,6 +770,11 @@ func (c *Client) RunOnce(ctx context.Context) error {
 				}
 			} else {
 				result.Details, _ = json.Marshal(info)
+				// A room's worktree is removed with the room, and the checkout a spawn remembered as the first probe folder goes
+				// with it: forget it here, so model detection and the launcher feature probe never run in a folder that is gone.
+				if frame.WorktreeAction == "remove" {
+					c.forgetProbeDir(info.Path)
+				}
 			}
 			if err := c.send(ctx, conn, result); err != nil {
 				return err

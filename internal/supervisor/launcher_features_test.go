@@ -98,6 +98,29 @@ echo 2.0`)
 	}
 }
 
+// A checkout remembered from an earlier spawn can be gone (its task room's worktree is removed when the room closes): a launcher row is
+// made and probed from the folders still here, never from the removed one, which fails with a bare chdir error.
+func TestInspectLauncherSkipsARemovedCheckout(t *testing.T) {
+	root := t.TempDir()
+	command := filepath.Join(root, "vibe-docker")
+	// The version answer is the folder the launcher was asked from, so the test can see which one it was.
+	if err := testenv.WriteExecutable(command, []byte("#!/bin/sh\nif [ \"$HARNESS_DOCKER_PRINT_FEATURES\" = 1 ]; then printf 'forward_env\\n'; exit 0; fi\npwd\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	def := protocol.LauncherDefinition{ID: "mln_v", Tool: "vibe", Name: "docker", Command: command, Enabled: true, Containerized: true, Toolbox: true}
+	gone := filepath.Join(t.TempDir(), "worktrees", "room_closed")
+	project := t.TempDir()
+	row, err := inspectLauncher(def, gone, project)
+	if err != nil || !row.Available || row.Version != project || strings.Join(row.Features, ",") != "forward_env" || row.FeatureProblem != "" {
+		t.Fatalf("the removed checkout hid the project folder: %+v %v", row, err)
+	}
+	// With no folder left the row says so, and the feature probe still runs in a private folder of ours.
+	row, err = inspectLauncher(def, gone)
+	if err != nil || !row.Available || !strings.Contains(row.VersionProblem, "no project folder") || strings.Join(row.Features, ",") != "forward_env" || row.FeatureProblem != "" {
+		t.Fatalf("only a removed checkout: %+v %v", row, err)
+	}
+}
+
 func TestCodexLauncherHomeProbeIsCachedAndInvalidated(t *testing.T) {
 	root := t.TempDir()
 	command := filepath.Join(root, "codex-docker")

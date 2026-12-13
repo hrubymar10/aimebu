@@ -745,6 +745,49 @@ exec sh -c "$HARNESS_DOCKER_RUN_COMMAND"`)
 	}
 }
 
+// A checkout remembered from an earlier spawn is gone once its task room closes and its worktree is removed: the container default
+// detection uses the next probe folder (a project folder) instead of failing in a folder that no longer exists, and the removed folder is
+// forgotten.
+func TestDetectContainerDefaultSkipsARemovedProbeFolder(t *testing.T) {
+	config := t.TempDir()
+	project := t.TempDir()
+	gone := filepath.Join(t.TempDir(), "worktrees", "room_closed")
+	seen := filepath.Join(t.TempDir(), "seen")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeScript(t, bin, "codex", `pwd -P > "`+seen+`"
+echo '{"models":[{"slug":"gpt-6-astra","display_name":"GPT-6-Astra","visibility":"list"}]}'`)
+	launcher := writeScript(t, bin, "codex-docker", `
+if [ "${HARNESS_DOCKER_PRINT_FEATURES:-}" = 1 ]; then
+  printf 'run_command\nrun_command_forward_env\n'
+  exit 0
+fi
+case "$PWD" in
+  "`+project+`") ;;
+  *) echo "host folder is not mounted or is read-only: $PWD" >&2; exit 8 ;;
+esac
+[ -n "${HARNESS_DOCKER_RUN_COMMAND+x}" ] || { echo 'command mode required' >&2; exit 9; }
+exec sh -c "$HARNESS_DOCKER_RUN_COMMAND"`)
+	client := &Client{ConfigDir: config, harnessProbeDir: gone, harnessProbeMore: []string{project}}
+	answer := client.detectResult(t.Context(), protocol.Frame{Detect: &protocol.DetectRequest{Kind: "models", Family: "codex", Command: launcher, Containerized: true}})
+	if answer.Code != "" || len(answer.ModelCandidates) != 1 || answer.ModelCandidates[0].Slug != "gpt-6-astra" {
+		t.Fatalf("the removed folder hid the project folder: %+v", answer)
+	}
+	run, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(string(run), project) || strings.HasPrefix(string(run), gone) {
+		t.Fatalf("the listing ran in a host folder: %q", run)
+	}
+	if client.harnessProbeDir != "" {
+		t.Fatalf("the removed folder was remembered: %q", client.harnessProbeDir)
+	}
+	if left := client.probeDirs(); len(left) != 1 || left[0] != project {
+		t.Fatalf("probe folders after the removal: %v", left)
+	}
+}
+
 func TestDetectContainerOpenCodeKeepsConfigurationInsideContainer(t *testing.T) {
 	config := t.TempDir()
 	project := t.TempDir()

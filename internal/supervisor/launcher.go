@@ -128,17 +128,40 @@ func probeLauncherVersion(def protocol.LauncherDefinition, path, dir string, tim
 	return probeLauncherVersionContext(context.Background(), def, path, dir, timeout)
 }
 
-// probeFolders is the folders a container launcher is asked from: first, then more, each once, none empty.
+// probeFolders is the folders a container launcher is asked from: first, then more, each once, none empty, and only those that are here.
+// The first one is a checkout remembered from an earlier spawn and can be gone again: a task room's worktree is removed when the room
+// closes, and a container launcher asked from a folder that no longer exists fails with a bare chdir error that hides the real answer, so
+// such a folder is skipped here and the project folders after it are tried instead.
 func probeFolders(first string, more []string) []string {
 	var dirs []string
 	seen := map[string]bool{}
 	for _, dir := range append([]string{first}, more...) {
-		if dir != "" && !seen[dir] {
-			seen[dir] = true
-			dirs = append(dirs, dir)
+		if dir == "" || seen[dir] {
+			continue
 		}
+		seen[dir] = true
+		if !dirExists(dir) {
+			continue
+		}
+		dirs = append(dirs, dir)
 	}
 	return dirs
+}
+
+// dirExists says whether a folder a launcher is asked from is still on this machine.
+func dirExists(dir string) bool {
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir()
+}
+
+// firstExistingDir is the first folder of dirs that is still on this machine, or "" when none is.
+func firstExistingDir(dirs []string) string {
+	for _, dir := range dirs {
+		if dirExists(dir) {
+			return dir
+		}
+	}
+	return ""
 }
 
 // probeLauncherVersionIn asks the launcher for its version from each folder in turn and stops at the first answer. A container launcher
@@ -318,7 +341,9 @@ func probeLauncherFeatures(row *protocol.LauncherRow, def protocol.LauncherDefin
 func probeLauncherFeaturesWithTimeout(row *protocol.LauncherRow, def protocol.LauncherDefinition, path, checkout string, timeout time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	private := checkout == ""
+	// A checkout remembered from an earlier spawn can be gone (its task room's worktree was removed on close): probe from a private
+	// folder of ours then, which needs no mounted project folder, instead of failing on a folder that no longer exists.
+	private := checkout == "" || !dirExists(checkout)
 	if private {
 		empty, err := os.MkdirTemp("", "aimebu-feature-probe-")
 		if err != nil {
@@ -444,7 +469,26 @@ func preflightLauncher(ctx context.Context, def protocol.LauncherDefinition, row
 func (c *Client) probeDirs() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return probeFolders(c.harnessProbeDir, c.harnessProbeMore)
+	dirs := probeFolders(c.harnessProbeDir, c.harnessProbeMore)
+	// The checkout an earlier spawn remembered is forgotten once it is gone, so nothing keeps asking from a folder that was removed with its
+	// room's worktree; the machine's project folders are still tried.
+	if c.harnessProbeDir != "" && !dirExists(c.harnessProbeDir) {
+		c.harnessProbeDir = ""
+	}
+	return dirs
+}
+
+// forgetProbeDir drops a checkout that was removed from this machine with its room's worktree, so nothing keeps asking a container
+// launcher from a folder that is gone; the machine's project folders are still tried.
+func (c *Client) forgetProbeDir(dir string) {
+	if dir == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if filepath.Clean(c.harnessProbeDir) == filepath.Clean(dir) {
+		c.harnessProbeDir = ""
+	}
 }
 
 func (c *Client) setLauncher(def protocol.LauncherDefinition) error {
