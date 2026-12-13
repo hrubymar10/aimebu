@@ -672,7 +672,7 @@ func (s *smoke) main() error {
 		return err
 	}
 	if _, err := s.req("POST", "/api/rooms/"+room+"/agents", map[string]any{
-		"name": "newwork", "role_key": "reviewer", "tool": "claude", "variant": "native", "launcher_id": launcher, "model": "haiku"}, "new-agent"); err != nil {
+		"name": "newwork", "role_key": "worker", "tool": "claude", "variant": "native", "launcher_id": launcher, "model": "haiku"}, "new-agent"); err != nil {
 		return err
 	}
 	if _, err := s.req("POST", "/api/rooms/"+room+"/messages", map[string]any{"body": "@newwork new-release-probe"}, ""); err != nil {
