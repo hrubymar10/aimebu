@@ -1396,7 +1396,7 @@ func TestSpawnRefusalsNameTheLimitTheyHit(t *testing.T) {
 			t.Fatalf("second spawn %d %v", status, raw)
 		}
 		msg, _ := raw["message"].(string)
-		if !strings.Contains(msg, "spawn rate is reached (1 agent per minute)") || !strings.Contains(msg, "spawn_rate_per_min in the project settings") {
+		if !strings.Contains(msg, "spawn rate is reached (a fixed limit of 1 agent per minute)") || !strings.Contains(msg, "fixed limit the project owner cannot change") {
 			t.Fatalf("rate refusal %q", msg)
 		}
 		wait := regexp.MustCompile(`wait about (\S+);`).FindStringSubmatch(msg)
@@ -1472,7 +1472,7 @@ func TestSpawnRefusalsNameTheLimitTheyHit(t *testing.T) {
 			t.Fatalf("lead route second spawn %d %v", second.StatusCode, raw)
 		}
 		msg, _ := raw["message"].(string)
-		if !strings.Contains(msg, "spawn rate is reached (2 agents per minute)") || !strings.Contains(msg, "spawn_rate_per_min in the project settings") {
+		if !strings.Contains(msg, "spawn rate is reached (a fixed limit of 2 agents per minute)") || !strings.Contains(msg, "fixed limit the project owner cannot change") {
 			t.Fatalf("lead route rate refusal %q", msg)
 		}
 	})

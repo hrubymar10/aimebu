@@ -21,8 +21,9 @@ var ErrIdleAgentExists = errors.New("idle_agent_exists")
 
 // SpawnLimitError says which project spawn limit refused a spawn: the max_live_agents cap (kind "max_live_agents", with the live count and the
 // cap) or the per-minute spawn rate (kind "spawn_rate", with the rate and how long until the oldest spawn inside the minute window leaves it).
-// The spawn routes answer it with 429 spawn_limit; the message names the setting the project owner can change instead of a bare "a limit was
-// hit", so a stuck team can tell a full machine from a burst rate.
+// The spawn routes answer it with 429 spawn_limit; the message says which limit was hit and what to do — the cap is a setting the project
+// owner can raise, while the spawn rate is a fixed limit that only time clears — instead of a bare "a limit was hit", so a stuck team can
+// tell a full machine from a burst rate.
 type SpawnLimitError struct {
 	Kind       string        // "max_live_agents" or "spawn_rate"
 	LiveAgents int           // max_live_agents: live agents counted when the spawn was refused
@@ -36,7 +37,7 @@ func (e *SpawnLimitError) Error() string {
 	case "max_live_agents":
 		return fmt.Sprintf("the project's max_live_agents cap is reached (%d live agent%s, cap %d); the project owner can raise it in the project settings", e.LiveAgents, spawnPlural(e.LiveAgents), e.MaxLive)
 	case "spawn_rate":
-		return fmt.Sprintf("the project's spawn rate is reached (%d agent%s per minute); wait about %s; the project owner can change spawn_rate_per_min in the project settings", e.RatePerMin, spawnPlural(e.RatePerMin), e.RetryAfter.Round(time.Second))
+		return fmt.Sprintf("the project's spawn rate is reached (a fixed limit of %d agent%s per minute); wait about %s; this is a fixed limit the project owner cannot change", e.RatePerMin, spawnPlural(e.RatePerMin), e.RetryAfter.Round(time.Second))
 	}
 	return "agent or spawn rate limit reached"
 }
