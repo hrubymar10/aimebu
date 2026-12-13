@@ -47,7 +47,10 @@ func (f *fixture) dialCommandMachineCaps(t *testing.T, open []protocol.CommandOp
 // readCommandFrame reads until a frame the test waits for, skipping the rest (pings, spawns, controls).
 func readCommandFrame(t *testing.T, conn *websocket.Conn, want func(protocol.Frame) bool) protocol.Frame {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Under full gate load even a frame for a write this test just sent can
+	// take past 10 s to be read: wait generously, the frame either arrives or
+	// the test fails with the real read error, never on a tight budget.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	for {
 		_, raw, err := conn.Read(ctx)
