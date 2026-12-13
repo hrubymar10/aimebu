@@ -1,0 +1,255 @@
+package pi
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
+)
+
+// The oversized-session fixtures: a models.json catalog that declares the turn model's context window, and a stored
+// native session whose newest measured prompt (the usage of its last assistant message) is larger than that window.
+const (
+	oversizeModel      = "test-provider/test-model"
+	oversizeWindow     = int64(262144)
+	oversizeUsedTokens = int64(300000)
+	compactPreTokens   = int64(300000)
+	compactPostTokens  = int64(50000)
+)
+
+// writeOversizeFixtures writes the catalog and, when usage is not nil, a session file whose newest measured prompt is
+// oversizeUsedTokens. A usage of all zeros writes a session file without any usage entry, and a nil usage writes no
+// session file at all: the turn's stored size is then unknown.
+func writeOversizeFixtures(t *testing.T, root string, usage *[3]int64) {
+	t.Helper()
+	userDir := filepath.Join(root, "user-agent")
+	if err := os.MkdirAll(userDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := json.Marshal(map[string]any{"providers": map[string]any{
+		"test-provider": map[string]any{"models": []any{map[string]any{"id": "test-model", "contextWindow": oversizeWindow}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "models.json"), catalog, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PI_CODING_AGENT_DIR", userDir)
+	if usage == nil {
+		return
+	}
+	sum := sha256.Sum256([]byte("agt_test"))
+	sessionDir := filepath.Join(root, ".aimebu", "pi-sessions", hex.EncodeToString(sum[:]))
+	if err := os.MkdirAll(sessionDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lines := []any{map[string]any{"type": "session", "id": testSession}}
+	if *usage != [3]int64{} {
+		lines = append(lines, map[string]any{"type": "message", "id": "m1", "message": map[string]any{
+			"role": "assistant", "usage": map[string]any{"input": usage[0], "cacheRead": usage[1], "cacheWrite": usage[2]}}})
+	}
+	var raw []byte
+	for i, line := range lines {
+		encoded, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i > 0 {
+			raw = append(raw, '\n')
+		}
+		raw = append(raw, encoded...)
+	}
+	path := filepath.Join(sessionDir, "2026-12-13T11-17-07-149Z_"+testSession+".jsonl")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// oversizeFakePi is a stand-in Pi: an rpc invocation is the explicit Compact operation (it records its arguments,
+// reads the RPC request, and answers with the compaction result rpcSuccess asks for), a print invocation is the turn
+// itself (it records that it started and prints the events it is given).
+func oversizeFakePi(t *testing.T, root string, rpcSuccess bool, events ...map[string]any) string {
+	t.Helper()
+	var rpcLines []string
+	if rpcSuccess {
+		rpcLines = append(rpcLines, fmt.Sprintf(`{"type":"compaction_end","result":{"tokensBefore":%d,"estimatedTokensAfter":%d}}`, compactPreTokens, compactPostTokens))
+	} else {
+		rpcLines = append(rpcLines, `{"type":"response","command":"compact","success":false,"error":"the session cannot be compacted"}`)
+	}
+	var turnLines []string
+	for _, event := range events {
+		raw, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turnLines = append(turnLines, string(raw))
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+  *" --mode rpc "*)
+    printf '%%s\n' "$@" >> %q
+    read request
+    printf '%%s\n' %s
+    exit 0
+    ;;
+esac
+echo started >> %q
+cat >/dev/null
+`, filepath.Join(root, "rpc-args"), quoteShellLines(rpcLines), filepath.Join(root, "turn-started"))
+	if len(turnLines) > 0 {
+		script += "printf '%s\\n' " + quoteShellLines(turnLines) + "\n"
+	}
+	path := filepath.Join(root, "pi")
+	if err := testenv.WriteExecutable(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func oversizeTurnEvents() []map[string]any {
+	reply := map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": "done"}}}
+	return []map[string]any{
+		{"type": "session", "id": testSession},
+		{"type": "message_end", "message": reply},
+		{"type": "turn_end", "message": reply},
+		{"type": "agent_settled"},
+	}
+}
+
+func startOversizeTurn(t *testing.T, root, path string) (adapter.Turn, error) {
+	t.Helper()
+	return (&Adapter{Command: path, AllowNative: true, RuntimeRoot: filepath.Join(root, "runtime")}).Start(context.Background(),
+		adapter.TurnSpec{TurnID: "oversize", Agent: adapter.AgentSpec{ID: "agt_test", Model: oversizeModel}, CheckoutPath: root,
+			NativeSessionHandle: testSession, NativeSessionStarted: true, Mode: adapter.ModeNormal,
+			AgentTools: testToolsConfig(t, "agt_test")})
+}
+
+// A turn whose stored native session is larger than the model's declared context window is compacted before it starts:
+// the explicit Compact operation runs on the stored session while no turn of it runs, the compaction rides the turn as
+// its own event, and the turn then completes normally.
+func TestOversizedSessionIsCompactedBeforeTheTurn(t *testing.T) {
+	root := t.TempDir()
+	writeOversizeFixtures(t, root, &[3]int64{oversizeUsedTokens - 250000, 250000, 0}) // uncached input plus cache reads over the window
+	rpcArgs := filepath.Join(root, "rpc-args")
+	turnMarker := filepath.Join(root, "turn-started")
+	path := oversizeFakePi(t, root, true, oversizeTurnEvents()...)
+	turn, err := startOversizeTurn(t, root, path)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	var compaction *adapter.Compaction
+	for event := range turn.Events() {
+		if event.Kind == adapter.EventCompaction {
+			compaction = event.Compaction
+		}
+	}
+	exit, err := turn.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exit.TerminalEvent || exit.ExitCode != 0 {
+		t.Fatalf("exit=%+v", exit)
+	}
+	if compaction == nil || compaction.PreTokens != compactPreTokens || compaction.PostTokens != compactPostTokens {
+		t.Fatalf("compaction event=%+v, want %d → %d", compaction, compactPreTokens, compactPostTokens)
+	}
+	rpc, err := os.ReadFile(rpcArgs)
+	if err != nil {
+		t.Fatalf("the explicit Compact operation never ran: %v", err)
+	}
+	if !strings.Contains(string(rpc), "--session-id") || !strings.Contains(string(rpc), testSession) || !strings.Contains(string(rpc), "--session-dir") {
+		t.Fatalf("the compact did not target the stored session: %s", rpc)
+	}
+	if _, err := os.Stat(turnMarker); err != nil {
+		t.Fatalf("the turn never started after the compact: %v", err)
+	}
+}
+
+// A compact that fails leaves the stored session unusable, so the turn is not started: the start fails, and the
+// failure's evidence names the stored size and the declared window and classifies as a context overflow, which the
+// store continues on a fresh native session with the overflow handoff.
+func TestOversizedSessionCompactFailureNeverStartsTheTurn(t *testing.T) {
+	root := t.TempDir()
+	writeOversizeFixtures(t, root, &[3]int64{oversizeUsedTokens - 250000, 250000, 0})
+	turnMarker := filepath.Join(root, "turn-started")
+	path := oversizeFakePi(t, root, false, oversizeTurnEvents()...)
+	_, err := startOversizeTurn(t, root, path)
+	if err == nil {
+		t.Fatal("the turn started on a session whose compact failed")
+	}
+	if !adapter.ContextOverflow(err.Error()) {
+		t.Fatalf("the failure is not classified as a context overflow: %q", err)
+	}
+	if !strings.Contains(err.Error(), fmt.Sprint(oversizeUsedTokens)) || !strings.Contains(err.Error(), fmt.Sprint(oversizeWindow)) {
+		t.Fatalf("the failure does not name the stored size and the declared window: %q", err)
+	}
+	if _, statErr := os.Stat(turnMarker); !os.IsNotExist(statErr) {
+		t.Fatalf("the turn's harness was started although the compact failed: %v", statErr)
+	}
+}
+
+// A session whose size is unknown, or whose model's window is undeclared, cannot be checked: the turn starts as
+// before, and if it then ends without an answer the exit evidence still names the reason — an oversized session is
+// never a silent exit.
+func TestUnknownSessionSizeStillNamesASilentExit(t *testing.T) {
+	for name, usage := range map[string]*[3]int64{
+		"no session file":   nil,
+		"no usage recorded": {0, 0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeOversizeFixtures(t, root, usage)
+			rpcArgs := filepath.Join(root, "rpc-args")
+			path := oversizeFakePi(t, root, true, map[string]any{"type": "session", "id": testSession})
+			turn, err := startOversizeTurn(t, root, path)
+			if err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			for range turn.Events() {
+			}
+			exit, err := turn.Wait()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, statErr := os.Stat(rpcArgs); !os.IsNotExist(statErr) {
+				t.Fatalf("an unchecked session was compacted: %v", statErr)
+			}
+			if want := adapter.SilentExitMarker + "Pi exited 0 before the end of a model turn (no turn_end event, no provider error)"; exit.TerminalEvent || exit.ErrorEvent != want {
+				t.Fatalf("exit=%+v, want error event %q", exit, want)
+			}
+		})
+	}
+}
+
+// A session that fits the declared window is not compacted: the check must not spend a compaction on every turn.
+func TestFittingSessionIsNotCompacted(t *testing.T) {
+	root := t.TempDir()
+	writeOversizeFixtures(t, root, &[3]int64{3796, 100000, 0}) // well below the window
+	rpcArgs := filepath.Join(root, "rpc-args")
+	path := oversizeFakePi(t, root, true, oversizeTurnEvents()...)
+	turn, err := startOversizeTurn(t, root, path)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	for range turn.Events() {
+	}
+	exit, err := turn.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exit.TerminalEvent || exit.ExitCode != 0 {
+		t.Fatalf("exit=%+v", exit)
+	}
+	if _, statErr := os.Stat(rpcArgs); !os.IsNotExist(statErr) {
+		t.Fatalf("a fitting session was compacted: %v", statErr)
+	}
+}

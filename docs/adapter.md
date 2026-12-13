@@ -951,6 +951,27 @@ explicit `Compact` operation on the session before the turn starts; a second
 refusal of the same agent within 15 minutes is recorded as a provider limit
 that resets when that window ends. See docs/contract.md, the deliver field
 `compact_session`.
+An oversized stored session is caught before the turn: Pi ends a turn whose
+stored native session is already larger than the model's declared context
+window silently (exit 0, no answer, no provider error). Before such a turn
+starts, the adapter compares the session's newest measured prompt size (the
+uncached input plus the cache reads and writes of the last assistant message
+in the session file) with the window declared for the turn's model in the
+catalog (`models.json`, the same source the compaction override reads; a
+Docker turn reads the copy its layer step makes, so a restricted Docker turn,
+whose layer does not run, has no window and skips the check). A session that
+exceeds the window is compacted first with the same explicit `Compact`
+operation a turn marked `compact_session` gets, and the result rides the turn
+as a compaction event. A compact that fails fails the start: the exit's
+reason names the stored size and the declared window and is classified as a
+context overflow, so the store continues the agent on a fresh native session
+with the overflow handoff and the re-orientation block, the way it continues
+an overflow the harness itself reported. A session whose size is unknown (no
+usage in the session file) or whose model has no declared window skips the
+check; the named silent-exit evidence below is the backstop. The compact's
+`--session-dir` is the checkout path the harness process sees (the visible
+path of a Docker turn), since the compact's process runs where the turn's
+does.
 Once `aimebu_submit_answer` returns its acceptance (`agenttools.AnswerAccepted`), the Pi adapter
 ends the turn itself: it takes the accepted arguments as the final answer, sends the process group
 SIGTERM without recording a cancel intent, ignores whatever Pi prints while it dies, and reports a

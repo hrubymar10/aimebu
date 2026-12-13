@@ -149,6 +149,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if spec.LauncherPath != "" {
 		command = spec.LauncherPath
 	}
+	var declaredWindow int64 // the model's declared context window, 0 when the catalog names none
 	var agentDir string
 	var visibleAgentDir string // what the launcher's container sees, for a Docker turn
 	var ownEnv []string        // variables the person's own MCP servers read, passed through to a native turn
@@ -204,7 +205,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 				return nil, err
 			}
 			// The compaction launch configuration, merged from the container's own settings and models (see the probe copy in the layer).
-			applyCompactionConfigFromProbe(agentDir, spec.Agent.Model)
+			declaredWindow = applyCompactionConfigFromProbe(agentDir, spec.Agent.Model)
 		} else {
 			if a.RuntimeRoot == "" {
 				return nil, errors.New("Pi runtime root required")
@@ -222,7 +223,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 				return nil, err
 			}
 			// The compaction launch configuration, from the person's models.json (linked above); their settings stay out.
-			applyCompactionConfig(agentDir, userAgentDir(), spec.Agent.Model)
+			declaredWindow = applyCompactionConfig(agentDir, userAgentDir(), spec.Agent.Model)
 			var aerr error
 			endpoint, _, aerr = adapter.NativeMCP(spec.AgentTools, spec.Agent.ID)
 			if aerr != nil {
@@ -265,7 +266,33 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		}
 		args = append(args, "--tools", strings.Join(tools, ","))
 	} else {
+		// A restricted turn (a correction or a diagnostic) resumes the same stored session, so the oversized-session check
+		// reads the same catalog a normal native turn's compaction override comes from. A Docker turn's catalog lives in
+		// the container and is read only by a normal turn's layer step, so its window stays unknown here.
+		if a.variant() == "native" {
+			if models, err := os.ReadFile(filepath.Join(userAgentDir(), "models.json")); err == nil {
+				declaredWindow, _, _ = declaredModel(models, spec.Agent.Model)
+			}
+		}
 		args = append(args, "--tools", "read,grep,find,ls", "--no-mcp")
+	}
+	// A stored native session larger than the model's declared context window never fits: Pi ends such a turn silently
+	// (exit 0, no answer, no provider error — the oversized-session incident). Before the turn starts, the session is
+	// compacted with the same explicit Compact operation a turn marked compact_session gets, in its own tool-free process
+	// while no turn of the session runs. A compact that fails leaves the stored session unusable, so the turn is not
+	// started: the start failure's evidence names the stored size and the declared window and classifies as a context
+	// overflow, so the agent continues on a fresh native session with the overflow handoff, the way it continues an
+	// overflow the harness itself reported. A session whose size or whose declared window is unknown skips the check; the
+	// named silent-exit evidence ("Pi exited 0 before the end of a model turn") is the backstop.
+	var preCompaction *adapter.Compaction
+	if spec.NativeSessionStarted && spec.NativeSessionHandle != "" && declaredWindow > 0 {
+		if used, ok := storedSessionTokens(sessionDir, spec.NativeSessionHandle); ok && used > declaredWindow {
+			compaction, compactErr := a.Compact(ctx, spec)
+			if compactErr != nil {
+				return nil, oversizeSessionError(used, declaredWindow, compactErr)
+			}
+			preCompaction = &compaction
+		}
 	}
 	cmd := exec.Command(command, adapter.LauncherArgs(spec, args)...)
 	// Pi print mode accepts a prompt from piped stdin. Keep large batches out
@@ -307,6 +334,11 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, resumedSession: spec.NativeSessionStarted,
 		cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
+	if preCompaction != nil {
+		t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: preCompaction,
+			Summary: fmt.Sprintf("session compacted before the turn (%d → %d tokens); the stored session exceeded the model's declared window",
+				preCompaction.PreTokens, preCompaction.PostTokens)})
+	}
 	go func() {
 		select {
 		case <-ctx.Done():

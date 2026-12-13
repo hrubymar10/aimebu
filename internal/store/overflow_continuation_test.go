@@ -12,6 +12,16 @@ import (
 // 2026-12-03 incidents, which the adapter's context-overflow pattern classifies.
 var overflowExit = adapter.ExitInfo{ExitCode: 1, ErrorEvent: `Pi provider error: 400: {"message":"sealed_routing_request_too_large","type":"invalid_request_error","param":"routing","code":"400"}`}
 
+// oversizeStartFailure is the evidence a start failure leaves when the adapter refused to launch a turn whose stored native session is
+// larger than the model's declared context window and could not be compacted (the pi adapter's pre-turn oversized-session check): the
+// reason names the stored size and the declared window, and it is phrased so the context-overflow classification treats it like every
+// other overflow — the agent continues on a fresh native session with the overflow handoff.
+var oversizeStartFailure = func() adapter.ExitInfo {
+	reason := "the stored native session (300000 tokens) exceeds the model's context window (262144 tokens) and compaction failed: the session cannot be compacted"
+	return adapter.ExitInfo{ExitCode: 1, StartFailure: true, DefiniteFailure: true,
+		StderrTail: "harness failed to start: " + reason, ErrorSummary: reason}
+}()
+
 // continueOverflowExit drives one context-overflow exit and returns the automatic continuation turn it created, or "" when the exit took
 // another path.
 func continueOverflowExit(t *testing.T, s *Store, turnID, agentID string) string {
@@ -24,6 +34,48 @@ func continueOverflowExit(t *testing.T, s *Store, turnID, agentID string) string
 		t.Fatalf("no overflow continuation turn: %v", err)
 	}
 	return childID
+}
+
+// A start failure whose evidence says the stored native session exceeds the model's declared window takes the same automatic continuation:
+// the harness never launched, so the dead session is forgotten and the notes move to a child turn on a fresh native session with the
+// overflow handoff and the re-orientation block.
+func TestOversizeStartFailureContinuesOnAFreshSession(t *testing.T) {
+	t.Parallel()
+	s, f, owner := recoveryFixture(t, false)
+	if _, err := s.db.Exec(`UPDATE session SET native_session_id='native-1' WHERE id='ses_test'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(context.Background(), f.turn.ID, f.agent.ID, 0, oversizeStartFailure); err != nil {
+		t.Fatal(err)
+	}
+	var childID string
+	if err := s.db.QueryRow(`SELECT id FROM turn WHERE parent_turn_id=? AND mode='normal'`, f.turn.ID).Scan(&childID); err != nil {
+		t.Fatalf("no continuation turn: %v", err)
+	}
+	items, err := s.InboxForUser(context.Background(), owner)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("a continued start failure must not raise a recovery card: items=%+v err=%v", items, err)
+	}
+	var native any
+	var start string
+	if err := s.db.QueryRow(`SELECT native_session_id,start_mode FROM session WHERE id='ses_test'`).Scan(&native, &start); err != nil || native != nil || start != "fresh_with_history" {
+		t.Fatalf("native=%v start=%q err=%v", native, start, err)
+	}
+	var outcome, settle string
+	if err := s.db.QueryRow(`SELECT outcome,settle FROM turn WHERE id=?`, f.turn.ID).Scan(&outcome, &settle); err != nil || outcome != "unknown" || settle != "settled" {
+		t.Fatalf("origin turn=%s/%s err=%v", outcome, settle, err)
+	}
+	var noteState, messageBody string
+	if err := s.db.QueryRow(`SELECT n.state,m.body FROM note n JOIN message m ON m.id=n.message_id WHERE n.agent_id=? AND m.body LIKE 'Handoff: your previous session ran out of context%'`, f.agent.ID).Scan(&noteState, &messageBody); err != nil {
+		t.Fatalf("no continuation note: %v", err)
+	}
+	if noteState != "queued" || !strings.Contains(messageBody, "Re-orientation after context compaction") {
+		t.Fatalf("continuation note=%s body=%q", noteState, messageBody)
+	}
+	var kind string
+	if err := s.db.QueryRow(`SELECT kind FROM event WHERE turn_id=? AND kind='turn_overflow_continuation'`, childID).Scan(&kind); err != nil {
+		t.Fatalf("no continuation event: %v", err)
+	}
 }
 
 // The first context-overflow exit of a session is continued on its own: the dead native session is forgotten, the notes move to a child

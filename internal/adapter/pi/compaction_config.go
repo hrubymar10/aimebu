@@ -27,21 +27,20 @@ import (
 // override must never undo.
 const piDefaultReserveTokens = 16384
 
-// compactionOverride builds the settings.json content for a private agent directory: the base settings (nil for a fresh file) with the
-// turn's model's reserveTokens override merged in. It reports ok=false when there is nothing to write: no models.json, no matching model,
-// no declared window, or a window whose derived reserve would fall below Pi's own default (piDefaultReserveTokens).
-func compactionOverride(modelsJSON, base []byte, model string) (settings []byte, ok bool) {
+// declaredModel reads a Pi models.json catalog and finds the turn's model: an exact provider/model id wins over a bare id match (the
+// first provider's entry in sorted order). It reports the matched entry's declared context window and its catalog key, whether or not the
+// window is usable; ok is false when there is no catalog, or the model is not in it.
+func declaredModel(modelsJSON []byte, model string) (window int64, key string, ok bool) {
 	var catalog struct {
 		Providers map[string]json.RawMessage `json:"providers"`
 	}
 	if json.Unmarshal(modelsJSON, &catalog) != nil || len(catalog.Providers) == 0 {
-		return nil, false
+		return 0, "", false
 	}
 	type modelEntry struct {
 		ID            string `json:"id"`
 		ContextWindow int64  `json:"contextWindow"`
 	}
-	window, key := int64(0), ""
 	providers := make([]string, 0, len(catalog.Providers))
 	for provider := range catalog.Providers {
 		providers = append(providers, provider)
@@ -63,7 +62,18 @@ func compactionOverride(modelsJSON, base []byte, model string) (settings []byte,
 			}
 		}
 	}
-	if window <= 0 {
+	if key == "" {
+		return 0, "", false
+	}
+	return window, key, true
+}
+
+// compactionOverride builds the settings.json content for a private agent directory: the base settings (nil for a fresh file) with the
+// turn's model's reserveTokens override merged in. It reports ok=false when there is nothing to write: no models.json, no matching model,
+// no declared window, or a window whose derived reserve would fall below Pi's own default (piDefaultReserveTokens).
+func compactionOverride(modelsJSON, base []byte, model string) (settings []byte, ok bool) {
+	window, key, found := declaredModel(modelsJSON, model)
+	if !found || window <= 0 {
 		return nil, false
 	}
 	trigger := adapter.CompactionTriggerFor(window)
@@ -98,40 +108,44 @@ func compactionOverride(modelsJSON, base []byte, model string) (settings []byte,
 
 // applyCompactionConfig writes the compaction override into a native turn's private agent directory. The person's settings are never
 // copied in (their settings, extensions and packages stay out of a native turn): a real settings.json already in the private directory is
-// merged in place, otherwise a fresh one holding only the compaction override is written.
-func applyCompactionConfig(agentDir, userDir, model string) {
+// merged in place, otherwise a fresh one holding only the compaction override is written. It reports the model's declared context window
+// (0 when the catalog names none), which the turn's oversized-session check reads even when no override is written.
+func applyCompactionConfig(agentDir, userDir, model string) (window int64) {
 	models, err := os.ReadFile(filepath.Join(userDir, "models.json"))
 	if err != nil {
 		models, err = os.ReadFile(filepath.Join(agentDir, "models.json"))
 		if err != nil {
-			return
+			return 0
 		}
 	}
+	window, _, _ = declaredModel(models, model)
 	var base []byte
 	if info, err := os.Lstat(filepath.Join(agentDir, "settings.json")); err == nil && info.Mode().IsRegular() {
 		base, _ = os.ReadFile(filepath.Join(agentDir, "settings.json"))
 	}
 	settings, ok := compactionOverride(models, base, model)
 	if !ok {
-		return
+		return window
 	}
 	_ = writePrivate(filepath.Join(agentDir, "settings.json"), settings)
+	return window
 }
 
 // applyCompactionConfigFromProbe does the same for a Docker turn from the copy the layer script made of the container's own settings.json
 // and models.json (a container path cannot be read from the host): the merged file replaces the container's linked-in settings.json for
-// the turn, so the person's own settings ride along in the copy.
-func applyCompactionConfigFromProbe(agentDir, model string) {
+// the turn, so the person's own settings ride along in the copy. It reports the model's declared context window like applyCompactionConfig.
+func applyCompactionConfigFromProbe(agentDir, model string) (window int64) {
 	probe := filepath.Join(agentDir, ".aimebu-probe")
 	defer os.RemoveAll(probe)
 	models, err := os.ReadFile(filepath.Join(probe, "models.json"))
 	if err != nil {
-		return
+		return 0
 	}
+	window, _, _ = declaredModel(models, model)
 	base, _ := os.ReadFile(filepath.Join(probe, "settings.json"))
 	settings, ok := compactionOverride(models, base, model)
 	if !ok {
-		return
+		return window
 	}
 	// The layer linked the container's own settings.json in; the merged copy replaces the link for this turn, and the next turn's layer
 	// links (and merges) afresh.
@@ -139,4 +153,5 @@ func applyCompactionConfigFromProbe(agentDir, model string) {
 		_ = os.Remove(filepath.Join(agentDir, "settings.json"))
 	}
 	_ = writePrivate(filepath.Join(agentDir, "settings.json"), settings)
+	return window
 }
