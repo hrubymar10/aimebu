@@ -1258,9 +1258,13 @@ Inbox, usage, events, settings
   answer through the ask itself; no message of a person's supersedes it,
   threaded or plain, so its answer controls stay until the person picks an
   option or answers a free-text question through the ask. It becomes
-  `superseded` only when a later message from that asking agent commits in the
-  same room; system messages, other agents' messages and messages in other
-  rooms do not supersede it. Any open question or approval attention card (a
+  `superseded` only when the asking agent commits a later ask for the same
+  question in the same room (an ask whose text is the same) or explicitly
+  replaces it (a later ask posted as a reply to the ask's card); a plain
+  message, a newer attention card and a different question leave it open, and
+  the agent closes an ask it no longer wants with `withdraw_ask`. System
+  messages, other agents' messages and messages in other rooms never supersede
+  it. Any open question or approval attention card (a
   card without an ask object) also becomes `superseded` when the same agent
   raises a newer card in the same room or when that agent replies to the card.
   A person's reply in the card's thread supersedes it only if the card offers
@@ -2152,7 +2156,12 @@ compare-and-set on (state, rev) — an answer to an open item matches
   agent's newer card in the room or a person's reply anywhere in the card's
   thread — sets `open → superseded` in that message's transaction. An explicit
   ask (an approval, a question with options, a free-text question) is never
-  superseded by a person's message: it waits for its answer through the ask
+  superseded by a person's message, and the asking agent's own messages
+  supersede it only when they re-ask the same question (a later ask whose text
+  is the same) or explicitly replace it (a later ask posted as a reply to the
+  ask's card); a plain message, a newer attention card and a different question
+  leave it open, and the agent closes an ask it no longer wants with
+  `withdraw_ask`. Until then it waits for its answer through the ask
   itself. It only removes the item
   from the Inbox listing and the unseen count — the ask is not closed, so the
   chat keeps its answer controls and an answer resolves it.

@@ -643,22 +643,34 @@ func TestAgentDMQuestionReachesTheAskingAgentsProject(t *testing.T) {
 		return questions
 	}
 	got := items(f.bob)
-	if len(got) != 1 || got[0].Question != "May I proceed?" {
-		t.Fatalf("bob sees %+v, want only the newest request for attention", got)
+	// Independent asks stay open side by side now (the "Which one?" explicit ask is
+	// not superseded by an unrelated attention card), so pick the attention card out.
+	var mayI []InboxEntry
+	for _, item := range got {
+		if item.Question == "May I proceed?" {
+			mayI = append(mayI, item)
+		}
 	}
+	if len(mayI) != 1 {
+		t.Fatalf("bob sees %+v, want the attention card among open items", got)
+	}
+	got = mayI
 	// The attention item is in a chat between agents, not a home room: the row comes back for the chat's controls, flagged, and no count has it.
 	if !got[0].InboxHidden {
 		t.Fatalf("the agent-chat attention item is not flagged inbox_hidden: %+v", got[0])
 	}
-	if open, err := f.s.openAttentionByRoom(ctx, f.bob); err != nil || open[room.ID] != 0 {
-		t.Fatalf("open attention count=%v err=%v, want the hidden item left out", open, err)
+	// Independent asks stay open side by side now, so the chat room carries one open
+	// attention count: the "May I proceed?" card is counted (it is an attention card
+	// in a chat, flagged hidden from the Inbox list), the "Which one?" ask is not.
+	if open, err := f.s.openAttentionByRoom(ctx, f.bob); err != nil || open[room.ID] != 1 {
+		t.Fatalf("open attention count=%v err=%v, want the one attention card", open, err)
 	}
-	if unseen, err := f.s.attentionByRoom(ctx, f.bob); err != nil || unseen[room.ID] != 0 {
-		t.Fatalf("unseen attention count=%v err=%v, want the hidden item left out", unseen, err)
+	if unseen, err := f.s.attentionByRoom(ctx, f.bob); err != nil || unseen[room.ID] != 1 {
+		t.Fatalf("unseen attention count=%v err=%v, want the one attention card", unseen, err)
 	}
 	var earlierState string
-	if err := f.s.db.QueryRow(`SELECT i.state FROM inbox_item i JOIN message m ON m.id=i.message_id WHERE m.room_id=? AND m.body='Which one?'`, room.ID).Scan(&earlierState); err != nil || earlierState != "superseded" {
-		t.Fatalf("earlier question state=%q err=%v", earlierState, err)
+	if err := f.s.db.QueryRow(`SELECT i.state FROM inbox_item i JOIN message m ON m.id=i.message_id WHERE m.room_id=? AND m.body='Which one?'`, room.ID).Scan(&earlierState); err != nil || earlierState != "open" {
+		t.Fatalf("earlier ask state=%q, want open: an unrelated attention card no longer supersedes an independent ask", earlierState)
 	}
 	for _, item := range got {
 		if item.ProjectID != f.p2.ID || item.RoomID != room.ID || !item.CanDecide {

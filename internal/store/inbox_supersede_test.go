@@ -35,14 +35,27 @@ func TestNewRoomMessageSupersedesOnlyItsOpenAsk(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, author string
 		otherRoom, closed  bool
+		followup           func(f executionFixture) Message
 	}{
 		// A person's message never supersedes an explicit ask (TestPersonMessageNeverSupersedesAnAsk covers the kinds);
-		// only the asking agent's own later message does.
-		{"person", "user", "usr_answers", false, false},
-		{"asking agent", "agent", "asker", false, true},
-		{"other agent", "agent", "other agent", false, false},
-		{"system", "system", "system", false, false},
-		{"other room", "user", "usr_answers", true, false},
+		// neither does another agent's, a system message, or a message in another room.
+		{"person", "user", "usr_answers", false, false, nil},
+		// A plain message of the asking agent is not an answer to its ask and not a withdrawal: the ask stays open beside
+		// the agent's other asks (TestTwoIndependentAsksFromOneAgentStayOpen); a moot ask is closed with withdraw_ask.
+		{"asking agent", "agent", "asker", false, false, nil},
+		// The same question asked again replaces the older form.
+		{"asking agent re-asks the same question", "agent", "asker", false, true, func(f executionFixture) Message {
+			return Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.agent.ID, Body: "Choose",
+				AskJSON: `{"kind":"question","text":"Which?","options":["A","B"]}`}
+		}},
+		// A newer attention card does not reach an older explicit ask either.
+		{"asking agent raises a newer attention card", "agent", "asker", false, false, func(f executionFixture) Message {
+			return Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.agent.ID, Body: "Now this?",
+				NeedsAttention: true, ProposedAnswersJSON: `["a","b"]`}
+		}},
+		{"other agent", "agent", "other agent", false, false, nil},
+		{"system", "system", "system", false, false, nil},
+		{"other room", "user", "usr_answers", true, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := answerFixture(t, false)
@@ -70,7 +83,11 @@ func TestNewRoomMessageSupersedesOnlyItsOpenAsk(t *testing.T) {
 				}
 				author = other.ID
 			}
-			if _, err := s.InsertMessage(ctx, Message{RoomID: roomID, AuthorKind: tc.kind, AuthorID: author, Body: "New message"}); err != nil {
+			followup := Message{RoomID: roomID, AuthorKind: tc.kind, AuthorID: author, Body: "New message"}
+			if tc.followup != nil {
+				followup = tc.followup(f)
+			}
+			if _, err := s.InsertMessage(ctx, followup); err != nil {
 				t.Fatal(err)
 			}
 			state, rev, by := inboxState(t, s, item.ID)
@@ -81,9 +98,18 @@ func TestNewRoomMessageSupersedesOnlyItsOpenAsk(t *testing.T) {
 			if state != wantState || rev != wantRev || tc.closed && by != author {
 				t.Fatalf("item state=%q rev=%d by=%q; want %q rev=%d", state, rev, by, wantState, wantRev)
 			}
+			// The re-ask's own ask item is open beside the superseded one, so the Inbox keeps one open item either way;
+			// what changes is whether the older ask is still among them.
 			items, err := s.InboxForUser(ctx, "usr_answers")
-			if err != nil || len(items) != 1-boolInt(tc.closed) {
+			if err != nil {
 				t.Fatalf("inbox=%+v err=%v", items, err)
+			}
+			listed := map[string]bool{}
+			for _, it := range items {
+				listed[it.ID] = true
+			}
+			if tc.closed == listed[item.ID] {
+				t.Fatalf("older ask listed=%v, want listed=%v", listed[item.ID], !tc.closed)
 			}
 			if tc.closed {
 				messages, err := s.ListMessagesAfter(ctx, f.room.ID, 0)
@@ -126,8 +152,13 @@ func TestNewRoomMessageSupersedesOnlyItsOpenAsk(t *testing.T) {
 					t.Fatalf("second late answer: %v", err)
 				}
 				items, err := s.InboxForUser(ctx, "usr_answers")
-				if err != nil || len(items) != 0 {
-					t.Fatalf("resolved ask in inbox=%+v err=%v", items, err)
+				if err != nil {
+					t.Fatalf("inbox after the answer=%+v err=%v", items, err)
+				}
+				for _, it := range items {
+					if it.ID == item.ID {
+						t.Fatalf("resolved ask still listed: %+v", it)
+					}
 				}
 			}
 		})
@@ -187,6 +218,124 @@ func TestPersonMessageNeverSupersedesAnAsk(t *testing.T) {
 	}
 }
 
+// The asker is never left guessing: independent asks of one agent stay open side by side in the Inbox, and only
+// the same question asked again, an ask posted as a reply to the older ask's card, or a withdraw_ask closes one.
+// nextTurn ends the fixture's pending turn and records a fresh one, because only one turn per agent is active at a time (the
+// turn_one_active_per_agent index) and one turn answers once: the second ask of this test is a separate turn's answer.
+func askSupersedeTurn(t *testing.T, s *Store, f executionFixture) Turn {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited' WHERE agent_id=? AND exec IN ('pending','running')`, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := s.RecordTurn(context.Background(), Turn{AgentID: f.agent.ID, SessionID: f.turn.SessionID, Generation: f.turn.Generation,
+		RoomID: f.turn.RoomID, Attempt: f.turn.Attempt + 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return turn
+}
+
+func TestTwoIndependentAsksFromOneAgentStayOpen(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	post := func(turn Turn, raw string) InboxEntry {
+		t.Helper()
+		receipt, err := applyCandidate(t, s, turn, f.agent.ID, 0, raw)
+		if err != nil || receipt.Result != "committed" {
+			t.Fatalf("ask receipt=%+v err=%v", receipt, err)
+		}
+		items, err := s.InboxForUser(ctx, "usr_answers")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range items {
+			if it.MessageID == receipt.MessageIDs[len(receipt.MessageIDs)-1] {
+				return it
+			}
+		}
+		t.Fatalf("the new ask is not in the Inbox: %+v", items)
+		return InboxEntry{}
+	}
+	first := post(f.turn, fmt.Sprintf(`{"messages":[{"room":%q,"body":"Choose a model","ask":{"kind":"approval","text":"Approve model-a?","options":["approve-model tool=x variant=y model=model-a"]}}]}`, f.room.ID))
+	second := post(askSupersedeTurn(t, s, f), fmt.Sprintf(`{"messages":[{"room":%q,"body":"Choose another","ask":{"kind":"approval","text":"Approve model-b?","options":["approve-model tool=x variant=y model=model-b"]}}]}`, f.room.ID))
+	// A plain message of the asking agent is neither an answer nor a withdrawal: both asks stay open.
+	if _, err := s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.agent.ID, Body: "status"}); err != nil {
+		t.Fatal(err)
+	}
+	// A newer attention card does not reach an older explicit ask either. (A plain InsertMessage raises no Inbox card; the
+	// card path is covered by TestNewRoomMessageSupersedesOnlyItsOpenAsk, and here only supersedeAsks matters.)
+	if _, err := s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.agent.ID, Body: "still waiting",
+		NeedsAttention: true, ProposedAnswersJSON: `["a","b"]`}); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []InboxEntry{first, second} {
+		if state, rev, _ := inboxState(t, s, item.ID); state != "open" || rev != 0 {
+			t.Fatalf("ask %s state=%q rev=%d, want open rev=0", item.ID, state, rev)
+		}
+	}
+	items, err := s.InboxForUser(ctx, "usr_answers")
+	if err != nil || len(items) != 2 {
+		t.Fatalf("inbox after the agent's later messages=%+v err=%v, want the two asks, both open", items, err)
+	}
+}
+
+// An ask posted as a reply to the older ask's card explicitly replaces it, same text or not. The reply references the card
+// by its number (the way an agent's answer names a message), resolved to the id before the ask is written.
+func TestAnAskReplyingToTheOldAskReplacesIt(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	old := askForSupersession(t, s, f)
+	var oldNo int64
+	if err := s.db.QueryRow(`SELECT no FROM message WHERE id=?`, old.MessageID).Scan(&oldNo); err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"On second thought","reply_to":"#%d","ask":{"kind":"question","text":"Which instead?","options":["A","B"]}}]}`, f.room.ID, oldNo)
+	receipt, err := applyCandidate(t, s, askSupersedeTurn(t, s, f), f.agent.ID, 0, raw)
+	if err != nil || receipt.Result != "committed" {
+		t.Fatalf("replacing ask receipt=%+v err=%v", receipt, err)
+	}
+	if state, rev, by := inboxState(t, s, old.ID); state != "superseded" || rev != 1 || by != f.agent.ID {
+		t.Fatalf("the replaced ask is %q rev=%d by=%q, want superseded by the asking agent", state, rev, by)
+	}
+	items, err := s.InboxForUser(ctx, "usr_answers")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("inbox=%+v err=%v, want the replacing ask only", items, err)
+	}
+	if reason := supersededReason(t, s, old.ID); reason != "newer message" {
+		t.Fatalf("reason=%q, want newer message", reason)
+	}
+}
+
+// With two asks open side by side, withdraw_ask closes either of them; neither is already superseded.
+func TestWithdrawAskWorksOnEitherOfTwoOpenAsks(t *testing.T) {
+	s, f := answerFixture(t, false)
+	ctx := context.Background()
+	turn := f.turn
+	for _, text := range []string{"Approve model-a?", "Approve model-b?"} {
+		raw := fmt.Sprintf(`{"messages":[{"room":%q,"body":"Choose","ask":{"kind":"approval","text":%q,"options":["approve"]}}]}`, f.room.ID, text)
+		receipt, err := applyCandidate(t, s, turn, f.agent.ID, 0, raw)
+		if err != nil || receipt.Result != "committed" {
+			t.Fatalf("ask %q receipt=%+v err=%v", text, receipt, err)
+		}
+		turn = askSupersedeTurn(t, s, f)
+	}
+	items, err := s.InboxForUser(ctx, "usr_answers")
+	if err != nil || len(items) != 2 {
+		t.Fatalf("open asks=%+v err=%v, want both", items, err)
+	}
+	for _, item := range items {
+		if err := s.WithdrawAgentAsk(ctx, item.ID, f.agent.ID, "moot"); err != nil {
+			t.Fatalf("withdraw_ask on an open ask: %v", err)
+		}
+		if state, _, _ := inboxState(t, s, item.ID); state != "withdrawn" {
+			t.Fatalf("withdrawn ask state=%q", state)
+		}
+	}
+	if kept, err := s.InboxForUser(ctx, "usr_answers"); err != nil || len(kept) != 0 {
+		t.Fatalf("inbox after both withdrawals=%+v err=%v", kept, err)
+	}
+}
+
 // The answer guard now admits a superseded ask; withdrawn stays final and refuses one.
 func TestAnswerRefusesWithdrawnAsk(t *testing.T) {
 	s, f := answerFixture(t, false)
@@ -198,13 +347,6 @@ func TestAnswerRefusesWithdrawnAsk(t *testing.T) {
 	if _, _, err := s.AnswerInbox(ctx, item.ID, "usr_answers", "after-withdraw", "A", 1); !errors.Is(err, ErrAlreadyWithdrawn) {
 		t.Fatalf("answer after withdraw: %v", err)
 	}
-}
-
-func boolInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
 }
 
 func TestSupersessionMigrationClosesOnlyQualifyingAsks(t *testing.T) {

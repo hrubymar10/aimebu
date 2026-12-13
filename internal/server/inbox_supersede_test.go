@@ -50,8 +50,8 @@ func TestSupersededAskRidesAlongAndStaysAnswerable(t *testing.T) {
 	}
 	item := items[0]
 	// A person's message, threaded or plain, no longer supersedes an explicit ask (the ask waits for its answer through the ask
-	// itself), so the asking agent's own newer message does the superseding here: a second turn for the same agent commits a
-	// plain message, which supersedeAsks matches with reason 'newer message'.
+	// itself), and neither does a plain message of the asking agent: the ask is superseded by the same question asked again.
+	// The re-ask's own item stays open beside the superseded one.
 	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
 		_, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_t6b',?,1,'fresh_with_history','2026-10-13T00:00:00.000000000Z')`, agent.ID)
 		return err
@@ -69,7 +69,7 @@ func TestSupersededAskRidesAlongAndStaysAnswerable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newer := `{"messages":[{"room":"` + f.room.ID + `","body":"A newer message","reply_to":"` + item.MessageID + `"}]}`
+	newer := `{"messages":[{"room":"` + f.room.ID + `","body":"Choose","ask":{"kind":"question","text":"Which?","options":["A","B"]}}]}`
 	newerParsed, err := answer.Parse([]byte(newer), false)
 	if err != nil {
 		t.Fatal(err)
@@ -81,10 +81,22 @@ func TestSupersededAskRidesAlongAndStaysAnswerable(t *testing.T) {
 		t.Fatalf("newer message receipt=%+v err=%v", receipt, err)
 	}
 	items = list()
-	if len(items) != 1 || items[0].ID != item.ID || items[0].State != "superseded" || items[0].Rev != item.Rev+1 {
-		t.Fatalf("superseded ask=%+v", items)
+	if len(items) != 2 {
+		t.Fatalf("inbox after the re-ask=%+v, want the superseded ask and the re-ask", items)
 	}
-	body, _ := json.Marshal(map[string]any{"body": "A", "rev": items[0].Rev})
+	item = func() store.InboxEntry {
+		for _, it := range items {
+			if it.State == "superseded" {
+				return it
+			}
+		}
+		t.Fatalf("no superseded ask in %+v", items)
+		return store.InboxEntry{}
+	}()
+	if item.ID == "" || item.Rev != 1 {
+		t.Fatalf("superseded ask=%+v", item)
+	}
+	body, _ := json.Marshal(map[string]any{"body": "A", "rev": item.Rev})
 	req, err := http.NewRequest(http.MethodPost, f.http.URL+"/api/inbox/"+item.ID+"/answer", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -110,8 +122,8 @@ func TestSupersededAskRidesAlongAndStaysAnswerable(t *testing.T) {
 	if id == "" || view["reply_to"] != item.MessageID {
 		t.Fatalf("answer message=%v", view)
 	}
-	if items := list(); len(items) != 0 {
-		t.Fatalf("answered ask still listed: %+v", items)
+	if items := list(); len(items) != 1 {
+		t.Fatalf("inbox after the answer=%+v, want only the re-ask", items)
 	}
 	if _, err := f.db.NoteForAgentMessage(ctx, agent.ID, id); err != nil {
 		t.Fatalf("asking agent was not woken: %v", err)

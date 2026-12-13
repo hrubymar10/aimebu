@@ -811,14 +811,16 @@ func hasClosingBacktickRun(line string, from, length int) bool {
 	return false
 }
 
+// filledJSON is whether a raw JSON column carries something: not empty, null or an empty array or object.
+func filledJSON(raw string) bool {
+	switch strings.TrimSpace(raw) {
+	case "", "null", "[]", "{}":
+		return false
+	}
+	return true
+}
+
 // asksAPerson is whether a message carries a request to a person: an Inbox ask, needs_attention, proposed answers or open questions.
 func asksAPerson(message Message) bool {
-	filled := func(raw string) bool {
-		switch strings.TrimSpace(raw) {
-		case "", "null", "[]", "{}":
-			return false
-		}
-		return true
-	}
-	return message.NeedsAttention || filled(message.AskJSON) || filled(message.ProposedAnswersJSON) || filled(message.OpenQuestionsJSON)
+	return message.NeedsAttention || filledJSON(message.AskJSON) || filledJSON(message.ProposedAnswersJSON) || filledJSON(message.OpenQuestionsJSON)
 }

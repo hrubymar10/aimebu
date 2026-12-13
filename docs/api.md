@@ -930,9 +930,14 @@ idempotency key returns the original message; a changed
 answer with that key returns `conflict`. A stale revision returns `stale_rev`.
 An explicit ask (one carrying an ask object: an approval, a question with
 options, or a free-text question) is superseded only by the asking agent's
-later message in the same room; a person's message, threaded or plain, never
-supersedes it, so its answer controls stay until the person answers through
-the ask itself. System messages and messages in other rooms leave it open.
+later ask in the same room that re-asks the same question (one whose ask text
+is the same) or explicitly replaces it (a later ask posted as a reply to the
+ask's card); a person's message, threaded or plain, never supersedes it, so
+its answer controls stay until the person answers through the ask itself.
+The agent's other messages — a plain message, a newer attention card, a
+different question — leave it open beside the agent's other asks; the agent
+closes an ask it no longer wants with `withdraw_ask`. System messages and
+messages in other rooms leave it open.
 Superseding only removes the ask from the Inbox listing
 and the unseen count: its chat answer controls stay active and look like an
 open ask's, and `POST /api/inbox/{item}/answer` still accepts the answer,
@@ -959,8 +964,10 @@ settles it, only a reply in its thread, an answer, or a newer card. Only a messa
 startup sweep settles by thread reply alone. The asking agent supersedes it with its own newer message replying to it, and an
 agent's newer card in the same room (an `ask`, or a message with
 `needs_attention`, `proposed_answers` or `open_questions`) supersedes every
-older open card of that agent in that room, structured or not (`newer card`);
-another agent's card, or a card in another room, does not. The periodic sweep
+older open attention card of that agent in that room, structured or not
+(`newer card`); a newer card does not reach an older card that carries an
+explicit ask, which follows the ask rule above. Another agent's card, or a
+card in another room, does not supersede anything. The periodic sweep
 applies the newer-card rule to cards opened before it existed. The
 `inbox_item_resolved` event carries `reason` (`answered in thread`,
 `answered in room`, `newer card` or `newer message`).

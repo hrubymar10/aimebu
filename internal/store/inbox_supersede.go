@@ -1,6 +1,11 @@
 package store
 
-import "database/sql"
+import (
+	"database/sql"
+	"strings"
+
+	"github.com/goccy/go-json"
+)
 
 // inThreadSQL is whether the message being written (the named reply_to and thread_root) belongs to the card message's thread.
 const inThreadSQL = `(:reply_to<>'' AND (:reply_to=ask.id OR :thread_root=COALESCE(NULLIF(ask.thread_root,''),ask.id)))`
@@ -13,9 +18,9 @@ const onlyOpenAttentionSQL = `(SELECT COUNT(*) FROM inbox_item o JOIN message om
 const structuredAnswersSQL = `(COALESCE(TRIM(ask.proposed_answers_json),'') NOT IN ('','null','[]','{}')
 	OR COALESCE(TRIM(ask.open_questions_json),'') NOT IN ('','null','[]','{}'))`
 
-// supersedeAsks closes ordinary agent asks when the agent that asked writes a
-// later message in the same room. It runs in InsertMessage's transaction so
-// inbox state and message history cannot disagree.
+// supersedeAsks closes an agent's older open cards when a later message of
+// theirs makes them moot. It runs in InsertMessage's transaction so inbox
+// state and message history cannot disagree.
 //
 // An explicit ask (a card carrying an ask object: an approval, a question with
 // options, or a free-text question) waits for its answer through the ask
@@ -23,8 +28,14 @@ const structuredAnswersSQL = `(COALESCE(TRIM(ask.proposed_answers_json),'') NOT 
 // the Inbox answer route. No message of a person's supersedes it, threaded or
 // plain: a threaded reply that does not go through the ask leaves the ask and
 // its answer controls in place, so an approval can still be decided after it.
-// Only the asking agent's own later message (its way of saying the ask is
-// moot) supersedes it.
+// The asking agent's own messages supersede it only when they say so: the same
+// question asked again (a later ask whose text is the same — the re-ask after
+// an edit replaces the older form), or an explicit replacement (a later ask
+// posted as a reply to the ask's card). Any other message of theirs — a plain
+// status line, a newer attention card, a different question — leaves the ask
+// open beside the agent's other asks: independent asks of one agent stay open
+// side by side in the Inbox, and an ask the agent no longer wants is closed
+// explicitly, with withdraw_ask.
 //
 // A question that carries no structured ask (a message flagged needs_attention
 // or offering proposed answers) is a message in a conversation rather than a
@@ -40,7 +51,8 @@ const structuredAnswersSQL = `(COALESCE(TRIM(ask.proposed_answers_json),'') NOT 
 // answered since). The asking agent closes such a card with its own newer
 // message replying to it, or with any newer card of its own (an ask or an
 // attention message): its latest card replaces the older ones, structured
-// answers or not.
+// answers or not. A newer attention card does not reach an older card that
+// carries an explicit ask: that one follows the ask rule above.
 func (tx *Tx) supersedeAsks(message Message) error {
 	if message.AuthorKind != "user" && message.AuthorKind != "agent" {
 		return nil
@@ -50,18 +62,16 @@ func (tx *Tx) supersedeAsks(message Message) error {
 		newCard = 1
 	}
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT i.id,i.project_id,i.agent_id,
-		CASE WHEN ask.ask_json IS NOT NULL THEN 'newer message'
-			WHEN :author_kind='agent' AND :new_card=1 THEN 'newer card'
+		CASE WHEN :author_kind='agent' AND :new_card=1 THEN 'newer card'
 			WHEN `+inThreadSQL+` THEN 'answered in thread'
 			ELSE 'answered in room' END
 		FROM inbox_item i
 		JOIN message ask ON ask.id=i.message_id
 		WHERE i.room_id=:room_id AND i.state='open' AND i.kind IN ('question','approval')
 		AND i.requester_kind='agent' AND ask.seq<:seq
-		AND (ask.ask_json IS NOT NULL AND :author_kind='agent' AND i.requester_id=:author_id
-			OR ask.ask_json IS NULL AND (
-				:author_kind='user' AND NOT `+structuredAnswersSQL+` AND (`+inThreadSQL+` OR :reply_to='' AND `+onlyOpenAttentionSQL+`)
-				OR :author_kind='agent' AND i.requester_id=:author_id AND (:new_card=1 OR :reply_to<>'' AND :reply_to=ask.id)))
+		AND ask.ask_json IS NULL AND (
+			:author_kind='user' AND NOT `+structuredAnswersSQL+` AND (`+inThreadSQL+` OR :reply_to='' AND `+onlyOpenAttentionSQL+`)
+			OR :author_kind='agent' AND i.requester_id=:author_id AND (:new_card=1 OR :reply_to<>'' AND :reply_to=ask.id))
 		ORDER BY i.id`,
 		sql.Named("reply_to", message.ReplyTo), sql.Named("thread_root", message.ThreadRoot),
 		sql.Named("room_id", message.RoomID), sql.Named("seq", message.Seq),
@@ -87,17 +97,70 @@ func (tx *Tx) supersedeAsks(message Message) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	for _, it := range items {
-		if _, err := tx.Exec(`UPDATE inbox_item SET state='superseded',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open'`,
-			message.AuthorID, message.CreatedAt, it.id); err != nil {
+	// An explicit ask is superseded only by an ask of the same agent: the same
+	// question asked again, or an ask posted as a reply to the ask's card (an
+	// explicit replacement). The texts are compared here, in Go, so a stored
+	// ask JSON that does not parse can only fail to match, never fail the
+	// message that carries it.
+	if message.AuthorKind == "agent" && filledJSON(message.AskJSON) {
+		askRows, err := tx.tx.QueryContext(tx.ctx, `SELECT i.id,i.project_id,i.agent_id,ask.id,ask.ask_json
+			FROM inbox_item i JOIN message ask ON ask.id=i.message_id
+			WHERE i.room_id=? AND i.state='open' AND i.kind IN ('question','approval')
+			AND i.requester_kind='agent' AND i.requester_id=? AND ask.ask_json IS NOT NULL AND ask.seq<?
+			ORDER BY i.id`, message.RoomID, message.AuthorID, message.Seq)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: it.projectID, RoomID: message.RoomID, AgentID: it.agentID,
-			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": it.id, "message_id": message.ID, "resolution": "superseded", "reason": it.reason})}); err != nil {
+		newText := askText(message.AskJSON)
+		for askRows.Next() {
+			var it item
+			var askID, askJSON string
+			if err := askRows.Scan(&it.id, &it.projectID, &it.agentID, &askID, &askJSON); err != nil {
+				askRows.Close()
+				return err
+			}
+			if newText != "" && askText(askJSON) == newText || message.ReplyTo != "" && message.ReplyTo == askID {
+				it.reason = "newer message"
+				items = append(items, it)
+			}
+		}
+		if err := askRows.Err(); err != nil {
+			askRows.Close()
+			return err
+		}
+		if err := askRows.Close(); err != nil {
+			return err
+		}
+	}
+	for _, it := range items {
+		if err := tx.supersedeOneAsk(it.id, it.projectID, it.agentID, message.RoomID, message.ID,
+			message.AuthorID, message.CreatedAt, it.reason); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// supersedeOneAsk sets one open ask `open → superseded` and emits its event, in the caller's transaction.
+func (tx *Tx) supersedeOneAsk(itemID, projectID, agentID, roomID, messageID, by, at, reason string) error {
+	if _, err := tx.Exec(`UPDATE inbox_item SET state='superseded',rev=rev+1,resolved_by=?,resolved_at=? WHERE id=? AND state='open'`,
+		by, at, itemID); err != nil {
+		return err
+	}
+	_, err := tx.AppendEvent(Event{Kind: "inbox_item_resolved", ProjectID: projectID, RoomID: roomID, AgentID: agentID,
+		PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID, "message_id": messageID, "resolution": "superseded", "reason": reason})})
+	return err
+}
+
+// askText reads an ask card's text out of its stored JSON; an ask JSON that does not parse has no text.
+func askText(raw string) string {
+	var ask struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(raw), &ask); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(ask.Text)
 }
 
 // reanswerableSQL is whether a withdrawn card (alias i, its message ask) can still be answered: an agent's question or approval that offers structured

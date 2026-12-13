@@ -78,14 +78,37 @@ func (s *Store) SettleOrphanedInbox(ctx context.Context) error {
 			}
 		}
 		// An agent's newer card in the same room replaces its older ones (what supersedeAsks does as the card is written); this settles
-		// the cards opened before that rule.
-		newer, err := tx.settleCandidates(`SELECT i.id,'newer card' FROM inbox_item i JOIN message ask ON ask.id=i.message_id
+		// the cards opened before that rule. The same rule's limit holds here: an older card that carries an explicit ask is superseded
+		// only by a newer ask of the same agent that re-asks the same question or replies to the ask's card, so the texts are compared
+		// here, in Go.
+		newerCards, err := tx.tx.QueryContext(tx.ctx, `SELECT i.id,COALESCE(ask.ask_json,''),COALESCE(nm.ask_json,''),COALESCE(nm.reply_to,''),ask.id
+			FROM inbox_item i JOIN message ask ON ask.id=i.message_id
+			JOIN inbox_item n ON n.room_id=i.room_id AND n.requester_kind='agent' AND n.requester_id=i.requester_id
+				AND n.kind IN ('question','approval') AND n.state IN ('open','superseded','resolved','withdrawn')
+			JOIN message nm ON nm.id=n.message_id AND nm.seq>ask.seq
 			WHERE i.state='open' AND i.kind IN ('question','approval') AND i.requester_kind='agent'
-			AND EXISTS(SELECT 1 FROM inbox_item n JOIN message nm ON nm.id=n.message_id
-				WHERE n.room_id=i.room_id AND n.requester_kind='agent' AND n.requester_id=i.requester_id
-				AND n.kind IN ('question','approval') AND nm.seq>ask.seq)
 			ORDER BY i.id LIMIT ?`, settleItemLimit)
 		if err != nil {
+			return err
+		}
+		var newer []settleCandidate
+		for newerCards.Next() {
+			var c settleCandidate
+			var oldAsk, newAsk, replyTo, oldMessageID string
+			if err := newerCards.Scan(&c.id, &oldAsk, &newAsk, &replyTo, &oldMessageID); err != nil {
+				newerCards.Close()
+				return err
+			}
+			if oldAsk == "" || filledJSON(newAsk) && (askText(oldAsk) != "" && askText(oldAsk) == askText(newAsk) || replyTo == oldMessageID) {
+				c.reason = "newer card"
+				newer = append(newer, c)
+			}
+		}
+		if err := newerCards.Err(); err != nil {
+			newerCards.Close()
+			return err
+		}
+		if err := newerCards.Close(); err != nil {
 			return err
 		}
 		for _, c := range newer {

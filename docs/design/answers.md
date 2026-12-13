@@ -39,7 +39,10 @@ exception, because the dialog started it.
   active. Only a draft that answer mode started answers
   (`answersThroughInbox`, `web/js/pages/chat/model.js`). The server agrees: no
   message of a person supersedes an explicit ask or one with structured
-  answers (`supersedeAsks`, `internal/store/inbox_supersede.go`).
+  answers (`supersedeAsks`, `internal/store/inbox_supersede.go`), and the
+  agent's own unrelated messages do not either: an explicit ask is superseded
+  only by the same question asked again, or by a later ask posted as a reply
+  to the ask's card.
 
 ## 3. Once answered
 
@@ -69,9 +72,13 @@ the agent withdraws the question with `withdraw_ask`; the agent prompt says so.
 
 ## 6. A replacing question
 
-When an agent asks again, the old question shows "Replaced by a newer message"
-and leaves the Inbox. Its options stay usable, as the contract says for a
-superseded ask (`docs/contract.md`, Inbox items, "Supersede").
+When an agent asks the same question again (the same ask text), or replaces an
+ask with a newer one posted as a reply to the ask's card, the old question
+shows "Replaced by a newer message" and leaves the Inbox; the agent's other
+messages leave an ask open beside its other asks, and the agent closes an ask
+it no longer wants with `withdraw_ask`. A replaced ask's options stay usable,
+as the contract says for a superseded ask (`docs/contract.md`, Inbox items,
+"Supersede").
 
 ## Where the tests are
 
