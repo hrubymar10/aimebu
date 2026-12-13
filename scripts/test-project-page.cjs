@@ -202,7 +202,7 @@ async function main() {
       await next('Reviewer agents');
       const choices = await page.$$eval('#team-flow-home input[name="reviewer-agents"]', nodes => nodes.map(node => [node.value, node.checked]));
       assert.deepEqual(choices, [['off', true], ['on', false]], 'keep off is preselected');
-      assert.match(await page.$eval('#team-flow-home .team-setup-reviewer-step', node => node.textContent), /\(recommended\)[\s\S]*Good:[\s\S]*independent second agent[\s\S]*Ugly:[\s\S]*twice the tokens/, 'the recommendation and the trade-off are shown');
+      assert.match(await page.$eval('#team-flow-home .team-setup-reviewer-step', node => node.textContent), /\(recommended\)[\s\S]*Pros:[\s\S]*independent second agent[\s\S]*Cons:[\s\S]*twice the tokens/, 'the recommendation and the trade-off are shown');
       await page.evaluate(() => document.querySelectorAll('#team-flow-home input[name="reviewer-agents"]')[1].click());
       await next('Project settings');
       assert.equal(await page.$eval('#team-setup-reviewer-agents', node => node.value), 'on', 'the choice carries into the settings step');
