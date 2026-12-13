@@ -450,7 +450,13 @@ const entryCeiling = 620_500
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
 // to 1,277,500: the margin is about 2,224 bytes, so one small web change does not fail the ceiling.
-const allScriptsCeiling = 1_277_500
+// The rc.2 delta pins on f935602e (the static-site publish, the Usage tab
+// and its settings chunk, the Pros/Cons labels, the uncached_tokens_limit
+// continuation, the worktree build-dir reclaim and the effort switch)
+// measure 618,596 entry bytes and 1,278,447 across scripts on the
+// assembled tip, so the entry ceiling stands and the all-scripts ceiling
+// goes to the next 500 above.
+const allScriptsCeiling = 1_278_500
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
