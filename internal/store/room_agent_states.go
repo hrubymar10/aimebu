@@ -42,7 +42,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		COALESCE((SELECT json_extract(e.payload_json,'$.evidence') FROM event e WHERE e.turn_id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.outcome='unknown' ORDER BY t.id DESC LIMIT 1) AND e.kind='turn_process_exit' LIMIT 1),''),
 		COALESCE((SELECT b.inbox_id FROM boundary_pending b WHERE b.agent_id=a.id AND b.state='open'),''),COALESCE(a.resumed_from_legacy_id,''),a.effort_preference,
 		sw.agent_id IS NOT NULL,COALESCE(sw.state,''),COALESCE(sw.tool,''),COALESCE(sw.variant,''),COALESCE(sw.model,''),COALESCE(sw.machine_id,''),COALESCE(sw.error,''),
-		sh.agent_id IS NOT NULL,COALESCE(sh.status,''),COALESCE(sh.source,''),COALESCE(sh.body_json,''),COALESCE(sh.handoff_deadline,''),COALESCE(sh.overall_deadline,''),
+		sh.agent_id IS NOT NULL,COALESCE(sh.status,''),COALESCE(sh.source,''),COALESCE(sh.body_json,''),COALESCE(sh.handoff_deadline,''),COALESCE(sh.overall_deadline,''),COALESCE(sh.completed_at,''),
 		CASE WHEN sh.turn_id IS NULL THEN 0 ELSE EXISTS(SELECT 1 FROM turn WHERE id=sh.turn_id AND (exec IN ('pending','running') OR settle='pending')) END,
 		CASE WHEN a.observed='in_turn' THEN COALESCE((SELECT CASE WHEN n.wake_reason='reply' AND wm.author_kind='agent' THEN 'reply' ELSE '' END
 			FROM turn t JOIN turn_note tn ON tn.turn_id=t.id JOIN note n ON n.id=tn.note_id JOIN message wm ON wm.id=n.message_id
@@ -89,7 +89,7 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		c.RoomID = roomID
 		var hasSwitch, hasHandoff, turnOpen, hasUsage, hasRunning, hasLimit, held, recovery bool
 		var sw AgentSwitch
-		var handoffStatus, handoffSource, handoffBody, handoffDeadline, overallDeadline string
+		var handoffStatus, handoffSource, handoffBody, handoffDeadline, overallDeadline, handoffCompleted string
 		var input, output, used, window, configured sql.NullInt64
 		var effortRequested, effortEffective, effortSource, effortProvider sql.NullString
 		var learnedRaw sql.NullString
@@ -99,7 +99,7 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		var reset sql.NullString
 		if err := rows.Scan(&c.ID, &c.Slug, &c.ProjectID, &c.RoleKey, &c.RoleEmoji, &c.RoleDeleted, &c.RoleUpdated, &c.Tool, &c.Variant, &c.LauncherID, &c.Model, &c.Provider, &c.MachineID, &c.Desired, &c.DesiredRev, &c.Observed, &c.Generation, &c.RecoveryBlock, &c.LastActivityAt, &c.MachineLastSeen, &c.LastExitEvidence, &c.BoundaryPending, &c.ResumedFromLegacyID, &c.EffortPreference,
 			&hasSwitch, &sw.State, &sw.Tool, &sw.Variant, &sw.Model, &sw.MachineID, &sw.Error,
-			&hasHandoff, &handoffStatus, &handoffSource, &handoffBody, &handoffDeadline, &overallDeadline, &turnOpen, &c.WokenBy,
+			&hasHandoff, &handoffStatus, &handoffSource, &handoffBody, &handoffDeadline, &overallDeadline, &handoffCompleted, &turnOpen, &c.WokenBy,
 			&hasUsage, &input, &output, &used, &window, &configured, &effortRequested, &effortEffective, &effortSource, &effortProvider, &learnedRaw, &cost, &estimated,
 			&hasRunning, &started, &lastEvent, &hasLimit, &reset, &detected, &held, &recovery,
 			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &st.ViewerRole, &c.FinishedUnseen); err != nil {
@@ -111,8 +111,8 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 			c.Switch = &sw
 		}
 		if hasHandoff {
-			if c.Switch == nil && handoffStatus == "started" {
-				c.Switch = &AgentSwitch{State: "started", Tool: c.Tool, Variant: c.Variant, Model: c.Model, MachineID: c.MachineID}
+			if c.Switch == nil && handoffStatus == "started" && switchStartedVisible(handoffCompleted, now) {
+				c.Switch = &AgentSwitch{State: "started", Tool: c.Tool, Variant: c.Variant, Model: c.Model, MachineID: c.MachineID, CompletedAt: handoffCompleted}
 			}
 			if c.Switch != nil {
 				c.Switch.HandoffStatus = handoffStatus

@@ -48,6 +48,13 @@ function DotWords({ store, agent, state }) {
   return html`<span class="dot-words" title=${dot.title}><span class="sr-only dot-sr">${dot.title}</span></span>`;
 }
 
+// The switch line under the name: progress through a switch, and a finished switch for the two minutes after it completed (the server drops
+// it from the card at the same bound). Read here, so a tick of the clock ends the line and nothing else of the card renders.
+function SwitchLine({ store, agent }) {
+  const sw = switchStatusOf(agent, harnessName, store.now.value);
+  return html`<p class="agent-switch-status" hidden=${sw.hidden} onClick=${sw.inbox ? () => document.querySelector('#inbox-toggle')?.click() : null}>${sw.text}</p>`;
+}
+
 function CopyButton({ value, label, target }) {
   const [state, setState] = useState('copy');
   const copyLabel = label === 'Resume' ? 'Copy resume command' : `Copy ${label.toLowerCase()}`;
@@ -103,7 +110,7 @@ export class AgentCard extends Component {
 
   render({ agent, expanded, profile, output, readOutput, down, lifecycle, remoteEnabled, api }) {
     const state = stateOf(agent), activity = activityOf(agent, state), grants = grantsOf(agent), context = contextOf(agent.latest_usage), live = liveOf(agent);
-    const sw = switchStatusOf(agent, harnessName), actions = actionsOf(agent, { down, lifecycle }).filter(action => action.name !== 'clear-context' || api.canControl?.() !== false), keep = keepAliveOf(agent);
+    const actions = actionsOf(agent, { down, lifecycle }).filter(action => action.name !== 'clear-context' || api.canControl?.() !== false), keep = keepAliveOf(agent);
     const { src, label } = harnessIcon(agent.tool || '');
     const name = agentLabel(agent) || agent.id, dm = `Message ${agent.name || agent.slug || 'agent'} privately`;
     const roleName = agent.role_label || (agent.role || agent.role_key || 'Agent').replace(/[_-]+/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase());
@@ -128,7 +135,7 @@ export class AgentCard extends Component {
       <small class="agent-role-update">${agent.role_updated ? 'Role updated · respawn to apply' : ''}</small>
       <div class="agent-health">${(agent.health_flags || []).map((flag, index) => html`<span key=${`${flag.code}${index}`} class=${`health-flag health-${flag.code}`} title=${healthLabel(flag)}>${healthLabel(flag)}</span>`)}</div>
       <p class="agent-activity" data-time-tip=${absoluteTimes(activity.last && `Last agent event: ${absoluteTime(activity.last)}`, activity.seen && `Supervisor seen: ${absoluteTime(activity.seen)}`) || 'No activity time recorded'}>${activity.text}</p>
-      <p class="agent-switch-status" hidden=${sw.hidden} onClick=${sw.inbox ? () => document.querySelector('#inbox-toggle')?.click() : null}>${sw.text}</p>
+      <${SwitchLine} store=${api.store} agent=${agent} />
       ${expanded && agent.switch?.state === 'draining' && html`<div class="agent-switch-actions" aria-label="Switch controls">
         ${agent.switch.can_retry && html`<button type="button" class="btn" onClick=${() => api.switchAction(agent.id, 'retry-handoff')}>Retry handoff</button>`}
         ${agent.switch.can_continue && html`<button type="button" class="btn" onClick=${() => api.switchAction(agent.id, 'continue')}>Continue without handoff</button>`}

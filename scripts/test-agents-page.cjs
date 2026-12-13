@@ -172,6 +172,26 @@ async function main() {
     await page.close();
   }
 
+  // A finished switch says "New session started" for two minutes from the completion time the server recorded, and then the line goes on a
+  // card that stays open, with no reload and no new read. The clock the timed card texts read is the store's, one tick a second; the test
+  // owns it here, so the card's own timer decides, not the test's waiting.
+  {
+    const page = await mount();
+    const completedAt = '2026-01-01T10:00:00Z';
+    await show(page, 'r1', [agent('a1', 'ada', { switch: { state: 'started', tool: 'claude', model: 'opus', completed_at: completedAt } })]);
+    await page.evaluate(() => clearInterval(window.__panel.store.tick));
+    const clock = at => page.evaluate(value => { window.__panel.store.now.value = value; }, at);
+    const line = () => page.$eval('[data-agent-id=a1] .agent-switch-status', node => [node.hidden, node.textContent]);
+    const before = await page.evaluate(() => window.__requests.length);
+    const start = Date.parse(completedAt);
+    await clock(start + 119000); await settle(page);
+    assert.deepEqual(await line(), [false, 'New session started: claude-code · opus'], 'the line is there inside the two minutes');
+    await clock(start + 121000); await settle(page);
+    assert.deepEqual(await line(), [true, ''], 'past the two minutes the open card hides the line');
+    assert.equal(await page.evaluate(() => window.__requests.length), before, 'no read brought that about: the card times the line from the completion');
+    await page.close();
+  }
+
   // A person's presence: the card's dot is green only while the server says the person is online (real activity in the last ten minutes), and
   // a `human_presence_changed` event re-reads the members so the dot switches live, without a reload.
   {

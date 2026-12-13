@@ -16,6 +16,33 @@ import (
 const switchHandoffWindow = 3 * time.Minute
 const switchOverallWindow = 15 * time.Minute
 
+// switchStartedVisibleWindow is how long a card says a finished switch started ("New session started: …"). Past it the line
+// goes, on the server and on a card already open in a browser, so a reload does not bring it back. The two minutes are the
+// owner decision; the handoff record itself stays for history, and only the card line goes.
+const switchStartedVisibleWindow = 2 * time.Minute
+
+// ensureSwitchHandoffCompletedAtColumn adds the time a switch completed, the same way migration 188 adds its column, so a
+// replayed migration cannot meet a column an earlier run already added.
+func ensureSwitchHandoffCompletedAtColumn(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('switch_handoff') WHERE name='completed_at'`).Scan(&present); err != nil {
+		return err
+	}
+	if present > 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE switch_handoff ADD COLUMN completed_at TEXT`)
+	return err
+}
+
+// switchStartedVisible reports whether a finished switch still says a new session started on the card: within
+// switchStartedVisibleWindow of the completion the completion pass recorded. A row that finished before migration 189 recorded no
+// time, and its switch ended before the window was measured, so one without a time is past it too.
+func switchStartedVisible(completedAt string, now time.Time) bool {
+	completed, err := time.Parse(timestampLayout, completedAt)
+	return err == nil && now.Sub(completed) <= switchStartedVisibleWindow
+}
+
 // SwitchHandoffBody is written by the outgoing agent or assembled from room history.
 type SwitchHandoffBody struct {
 	CurrentTask   string `json:"current_task"`
@@ -42,7 +69,7 @@ func (tx *Tx) BeginAgentSwitchWithContinuity(id, actorID, roomID, tool, variant,
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT desired FROM agent WHERE id=?`, id).Scan(&prior); err != nil {
 		return AgentCard{}, err
 	}
-	// A completed prior handoff remains visible on the card until another switch.
+	// The prior handoff record gives way to this switch; its card line is already gone after switchStartedVisibleWindow.
 	if _, err := tx.Exec(`DELETE FROM switch_handoff WHERE agent_id=?`, id); err != nil {
 		return AgentCard{}, err
 	}

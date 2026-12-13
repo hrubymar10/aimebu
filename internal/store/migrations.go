@@ -2500,7 +2500,13 @@ CREATE INDEX IF NOT EXISTS inbox_ask_manager_due ON inbox_item(lead_due_at) WHER
 -- native session before the turn starts (Pi; OpenCode continues in a fresh session instead and never carries the mark).
 -- ensureCompactSessionColumn adds the column on first apply and skips it when migration version rows are replayed over a
 -- newer schema.
-`}, {188, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn).
+`}, {188, ``}, {189, `
+-- A switch's completion time: the card says a finished switch started for two minutes from it, and the store stops reporting
+-- that state past the window (switchStartedVisibleWindow), so a reload does not bring the line back. The column is added by
+-- ensureSwitchHandoffCompletedAtColumn, which skips it when a replayed migration meets a database that already has it. Rows of
+-- handoffs that finished before this migration keep no time: their switch ended before it was recorded, so they are past the
+-- window already.
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn).
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -3124,6 +3130,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 188 {
 			err = ensureReclaimableBuildDirsColumn(ctx, tx)
+		}
+		if err == nil && m.version == 189 {
+			err = ensureSwitchHandoffCompletedAtColumn(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {

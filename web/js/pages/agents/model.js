@@ -143,11 +143,19 @@ export function activityOf(agent, state) {
   return { text, last, seen };
 }
 
-export function switchStatusOf(agent, harness) {
+// How long the card says a finished switch started: the store keeps a completed switch's `switch` (with the `completed_at` it recorded) for
+// the same two minutes (switchStartedVisibleWindow there, an owner decision), so a card already open hides the line when they run out.
+const STARTED_LINE_MS = 2 * 60 * 1000;
+
+export function switchStatusOf(agent, harness, now = Date.now()) {
   const handoff = agent.switch;
   const status = handoff?.handoff_status;
+  const startedAt = Date.parse(handoff?.completed_at || '');
+  // Past the window a finished switch has no line left, and the server no longer sends it either: a reload does not bring it back.
+  const finished = handoff?.state === 'started' && Number.isFinite(startedAt) && now - startedAt > STARTED_LINE_MS;
   const phase = handoff?.state === 'failed' ? 'Switch failed' : handoff?.state === 'started' ? 'New session started' : handoff?.state === 'starting' ? 'Starting new session' : handoff?.state === 'stopping' ? 'Stopping old session' : status === 'waiting' ? 'Waiting for current turn' : status === 'pending' || status === 'handing_off' ? 'Handing off' : status === 'ready' ? 'Handoff ready · switching' : status === 'automatic' ? 'Automatic summary · switching' : handoff?.state === 'draining' ? 'Finishing current turn' : '';
   if (agent.boundary_pending) return { hidden: false, text: 'Folder or machine approval needed · Open Inbox', inbox: true };
+  if (finished) return { hidden: true, text: '', inbox: false };
   if (phase) return { hidden: false, text: `${phase}: ${harness(handoff.tool)} · ${handoff.model}${handoff.state === 'failed' && handoff.error ? ` — ${handoff.error}` : ''}`, inbox: false };
   return { hidden: true, text: '', inbox: false };
 }

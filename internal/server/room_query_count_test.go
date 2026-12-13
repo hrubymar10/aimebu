@@ -251,8 +251,10 @@ func seedRoomAgents(t *testing.T, f *fixture, n int) []string {
 			}
 		}
 		if n >= 8 {
-			// Once started, the switch row is gone but its completed handoff remains visible.
-			if _, err := tx.Exec(`INSERT INTO switch_handoff(agent_id,room_id,status,source,body_json,requested_at,overall_deadline) VALUES (?,?,'started','automatic',?,?,?)`, ids[7], f.room.ID, `{"summary":"started summary"}`, old, future); err != nil {
+			// Once started, the switch row is gone but its completed handoff remains visible: the card keeps it for the two minutes from the
+			// completion time the store stamps when the switch finishes, so a just-finished switch carries one.
+			done := time.Now().UTC().Format(time.RFC3339Nano)
+			if _, err := tx.Exec(`INSERT INTO switch_handoff(agent_id,room_id,status,source,body_json,requested_at,overall_deadline,completed_at) VALUES (?,?,'started','automatic',?,?,?,?)`, ids[7], f.room.ID, `{"summary":"started summary"}`, old, future, done); err != nil {
 				return err
 			}
 		}

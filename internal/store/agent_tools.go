@@ -715,15 +715,15 @@ func (tx *Tx) agentCardByID(id string) (AgentCard, error) {
 		} else if !errors.Is(switchErr, sql.ErrNoRows) {
 			return AgentCard{}, switchErr
 		}
-		var status, source, raw, deadline, overall string
+		var status, source, raw, deadline, overall, completed string
 		var turnOpen bool
-		handoffErr := tx.tx.QueryRowContext(tx.ctx, `SELECT status,source,body_json,COALESCE(handoff_deadline,''),overall_deadline,
+		handoffErr := tx.tx.QueryRowContext(tx.ctx, `SELECT status,source,body_json,COALESCE(handoff_deadline,''),overall_deadline,COALESCE(completed_at,''),
 			CASE WHEN turn_id IS NULL THEN 0 ELSE EXISTS(SELECT 1 FROM turn WHERE id=switch_handoff.turn_id AND (exec IN ('pending','running') OR settle='pending')) END
 			FROM switch_handoff WHERE agent_id=?`, id).
-			Scan(&status, &source, &raw, &deadline, &overall, &turnOpen)
+			Scan(&status, &source, &raw, &deadline, &overall, &completed, &turnOpen)
 		if handoffErr == nil {
-			if card.Switch == nil && status == "started" {
-				card.Switch = &AgentSwitch{State: "started", Tool: card.Tool, Variant: card.Variant, Model: card.Model, MachineID: card.MachineID}
+			if card.Switch == nil && status == "started" && switchStartedVisible(completed, time.Now()) {
+				card.Switch = &AgentSwitch{State: "started", Tool: card.Tool, Variant: card.Variant, Model: card.Model, MachineID: card.MachineID, CompletedAt: completed}
 			}
 			if card.Switch != nil {
 				card.Switch.HandoffStatus = status

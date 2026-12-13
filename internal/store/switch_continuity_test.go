@@ -95,7 +95,7 @@ func TestSwitchContinuityHandoffAndBootstrap(t *testing.T) {
 				t.Fatal(err)
 			}
 			switched, err := s.AgentCardByID(ctx, agent.ID)
-			if err != nil || switched.Switch == nil || switched.Switch.State != "started" || switched.Switch.HandoffSource != "agent" {
+			if err != nil || switched.Switch == nil || switched.Switch.State != "started" || switched.Switch.HandoffSource != "agent" || switched.Switch.CompletedAt == "" {
 				t.Fatalf("started %+v %v", switched, err)
 			}
 			messages, err := s.ListMessagesAfter(ctx, room.ID, 0)

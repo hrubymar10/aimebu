@@ -34,6 +34,8 @@ type AgentSwitch struct {
 	CanCancel       bool            `json:"can_cancel"`
 	CanRetry        bool            `json:"can_retry"`
 	CanContinue     bool            `json:"can_continue"`
+	// CompletedAt is the time the switch finished: the "started" state carries it while switchStartedVisibleWindow lasts.
+	CompletedAt string `json:"completed_at,omitempty"`
 }
 
 func (item *AgentSwitch) setContinuityActions(turnOpen bool) {
@@ -49,18 +51,18 @@ func (s *Store) agentSwitch(ctx context.Context, id string) (*AgentSwitch, error
 	err := s.readDB.QueryRowContext(ctx, `SELECT state,tool,variant,model,COALESCE(machine_id,''),error FROM agent_switch WHERE agent_id=?`, id).
 		Scan(&item.State, &item.Tool, &item.Variant, &item.Model, &item.MachineID, &item.Error)
 	if errors.Is(err, sql.ErrNoRows) {
-		var status string
-		if err := s.readDB.QueryRowContext(ctx, `SELECT status FROM switch_handoff WHERE agent_id=?`, id).Scan(&status); errors.Is(err, sql.ErrNoRows) {
+		var status, completedAt string
+		if err := s.readDB.QueryRowContext(ctx, `SELECT status,COALESCE(completed_at,'') FROM switch_handoff WHERE agent_id=?`, id).Scan(&status, &completedAt); errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		} else if err != nil {
 			return nil, err
-		} else if status != "started" {
+		} else if status != "started" || !switchStartedVisible(completedAt, time.Now()) {
 			return nil, nil
 		}
 		if err := s.readDB.QueryRowContext(ctx, `SELECT tool,variant,model,machine_id FROM agent WHERE id=?`, id).Scan(&item.Tool, &item.Variant, &item.Model, &item.MachineID); err != nil {
 			return nil, err
 		}
-		item.State = "started"
+		item.State, item.CompletedAt = "started", completedAt
 	} else if err != nil {
 		return nil, err
 	}
@@ -418,7 +420,7 @@ func (s *Store) AdvanceAgentSwitchesAllowed(ctx context.Context, allowedMachine 
 							return err
 						}
 					}
-					if _, err := tx.Exec(`UPDATE switch_handoff SET status='started' WHERE agent_id=? AND status IN ('ready','automatic')`, item.id); err != nil {
+					if _, err := tx.Exec(`UPDATE switch_handoff SET status='started',completed_at=? WHERE agent_id=? AND status IN ('ready','automatic')`, timestamp(), item.id); err != nil {
 						return err
 					}
 					if _, err := tx.Exec(`DELETE FROM agent_switch WHERE agent_id=?`, item.id); err != nil {

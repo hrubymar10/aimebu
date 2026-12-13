@@ -111,6 +111,16 @@ assert.deepEqual(plain(m.switchStatusOf({ switch: { state: 'draining', tool: 'cl
 assert.deepEqual(plain(m.switchStatusOf({ switch: { state: 'draining', handoff_status: 'pending', tool: 'claude', model: 'opus' } }, String)), { hidden: false, text: 'Handing off: claude · opus', inbox: false });
 assert.deepEqual(plain(m.switchStatusOf({ switch: { state: 'starting', handoff_status: 'automatic', tool: 'claude', model: 'opus' } }, String)), { hidden: false, text: 'Starting new session: claude · opus', inbox: false });
 assert.equal(m.switchStatusOf({}, String).hidden, true);
+// A finished switch keeps its line for two minutes from the completion time the server recorded, then the card hides it without a
+// reload; the server drops the switch at the same bound. A failed switch keeps its line, and so does a started one with no time.
+const completedAt = '2026-01-01T10:00:00Z', completedMs = Date.parse(completedAt);
+const finished = { switch: { state: 'started', tool: 'claude', model: 'opus', completed_at: completedAt } };
+assert.deepEqual(plain(m.switchStatusOf(finished, String, completedMs + 60000)), { hidden: false, text: 'New session started: claude · opus', inbox: false });
+assert.equal(m.switchStatusOf(finished, String, completedMs + 120000).hidden, false, 'exactly two minutes still shows');
+assert.equal(m.switchStatusOf(finished, String, completedMs + 120001).hidden, true, 'past two minutes the line is gone');
+assert.equal(m.switchStatusOf(finished, String, completedMs + 600000).hidden, true);
+assert.equal(m.switchStatusOf({ switch: { state: 'failed', tool: 'claude', model: 'opus', error: 'no room' } }, String, completedMs + 600000).hidden, false, 'a failed switch stays until the next switch or a retry');
+assert.equal(m.switchStatusOf({ switch: { state: 'started', tool: 'claude', model: 'opus' } }, String, completedMs + 600000).hidden, false, 'a started switch without a recorded completion time keeps its line');
 assert.deepEqual(plain(m.grantsOf({ boundary_grants: [{ machine_id: 'm1', path: '/a' }, { machine_id: 'm2', path: '/b' }] })), { hidden: false, text: 'Approved: m1 · /a · Approved: m2 · /b' });
 assert.equal(m.grantsOf({}).hidden, true);
 
