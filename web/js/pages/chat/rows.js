@@ -207,8 +207,10 @@ function SystemMessagePopup({ message, view, host, title, preview, link = false 
   };
   const followDialogLink = event => { if (!event.button && event.target.closest?.('a.msg-ref, .mention[role=button]')) dialog.current.close(); };
   const followDialogKey = event => { if ((event.key === 'Enter' || event.key === ' ') && event.target.closest?.('.mention[role=button]')) dialog.current.close(); };
+  // The disclosure is the row's quiet icon button (the bug glyph's convention: an SVG mask with a tooltip and a name, no text link),
+  // so a long notice reads like the other system lines; it opens the same dialog, from the keyboard too.
   return html`<span class="system-popup-trigger"><span class="system-notice-preview">${preview}</span>${link
-    ? html`<a href="#" class="system-popup-link" ref=${show} onClick=${open}>Show more</a>`
+    ? html`<button type="button" class="row-btn quiet-glyph system-popup-link" title="Show the whole notice" aria-label="Show the whole notice" ref=${show} onClick=${open}><span class="icon-mask icon-mask-chevron-right" aria-hidden="true"></span></button>`
     : html`<button type="button" class="row-btn system-popup-show" ref=${show} onClick=${open}>Show</button>`}
     <dialog class="system-message-dialog" aria-label=${title} ref=${dialog} onClick=${followDialogLink} onKeyDown=${followDialogKey}><header><h2>${title}</h2><button type="button" class="btn" onClick=${copy}>${copied || 'Copy'}</button><button type="button" class="btn" onClick=${close}>Close</button></header><div class=${view.raw ? 'chat-msg-body system-message-dialog-body' : 'chat-msg-body md-rendered system-message-dialog-body'} ref=${content} /></dialog>
   </span>`;

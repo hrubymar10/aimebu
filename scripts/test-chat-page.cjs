@@ -784,9 +784,16 @@ async function main() {
     assert.equal(await page.$eval('#messages', room => room.textContent.includes('inb_')), false, 'a withdrawal notice does not expose an Inbox ID');
     await page.evaluate(() => window.__chat.setAgents([{ id: 'agt_tess', slug: 'tess', name: 'tess', project_id: 'prj_a', room_id: 'rm_a', status: 'online' }])); await settle(page);
     assert.deepEqual(await page.$eval('[data-message-id=rm_a_long_system]', row => {
-      const link = row.querySelector('.system-popup-link'), preview = row.querySelector('.system-notice-preview');
-      return [preview.textContent, link.tagName, link.textContent, getComputedStyle(link).borderStyle, getComputedStyle(link).fontSize === getComputedStyle(preview).fontSize, !!row.querySelector('.system-popup-show'), row.querySelector('dialog').open];
-    }), ['The team flow changed.', 'A', 'Show more', 'none', true, false, false], 'the trigger is an inline text link with no button frame');
+      const button = row.querySelector('.system-popup-link'), preview = row.querySelector('.system-notice-preview');
+      const glyph = button.querySelector('.icon-mask.icon-mask-chevron-right[aria-hidden="true"]');
+      return [preview.textContent, button.tagName, button.title, button.getAttribute('aria-label'), button.textContent, !!glyph, getComputedStyle(button).borderWidth, getComputedStyle(button).paddingTop, !!row.querySelector('.system-popup-show'), row.querySelector('dialog').open];
+    }), ['The team flow changed.', 'BUTTON', 'Show the whole notice', 'Show the whole notice', '', true, '0px', '0px', false, false], 'the trigger is the quiet icon button with its tooltip and name, no button frame');
+    // The icon button opens the same dialog from the keyboard: focus it, press Enter; Escape closes it again.
+    await page.$eval('[data-message-id=rm_a_long_system] .system-popup-link', node => node.focus());
+    await page.keyboard.press('Enter');
+    assert.equal(await page.$eval('[data-message-id=rm_a_long_system]', row => row.querySelector('dialog').open), true, 'the keyboard opens the notice dialog too');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$eval('[data-message-id=rm_a_long_system]', row => row.querySelector('dialog').open), false, 'Escape closes the notice dialog again');
     await page.$eval('[data-message-id=rm_a_long_system] .system-popup-link', node => node.click());
     assert.deepEqual(await page.$eval('[data-message-id=rm_a_long_system]', row => {
       const dialog = row.querySelector('dialog'), body = dialog.querySelector('.system-message-dialog-body');
@@ -908,7 +915,7 @@ async function main() {
     assert.deepEqual(await page.evaluate(ids => ids.map(id => {
       const row = document.querySelector(`[data-message-id=${id}]`), dialog = row.querySelector('dialog'), preview = row.querySelector('.system-notice-preview'), anchor = preview.querySelector('a');
       return [preview.textContent, getComputedStyle(dialog).display, dialog.open, row.querySelector('.system-popup-link')?.textContent, anchor?.getAttribute('href') || null, anchor?.textContent || null];
-    }), rows.map(([id]) => id)), rows.map(([, , summary, link]) => [link && link.startsWith('/') && !link.startsWith('//') ? `${summary} Worker output` : summary, 'none', false, 'Show more', link && link.startsWith('/') && !link.startsWith('//') ? link : null, link && link.startsWith('/') && !link.startsWith('//') ? 'Worker output' : null]),
+    }), rows.map(([id]) => id)), rows.map(([, , summary, link]) => [link && link.startsWith('/') && !link.startsWith('//') ? `${summary} Worker output` : summary, 'none', false, '', link && link.startsWith('/') && !link.startsWith('//') ? link : null, link && link.startsWith('/') && !link.startsWith('//') ? 'Worker output' : null]),
       'a summary shows with its server-relative link only, the body collapsed; a foreign link renders no anchor');
     assert.deepEqual(await page.evaluate(id => {
       const row = document.querySelector(`[data-message-id=${id}]`);
@@ -916,6 +923,19 @@ async function main() {
       const dialog = row.querySelector('dialog');
       return [dialog.open, dialog.querySelector('.system-message-dialog-body').textContent];
     }, 'rm_a_sum_held'), [true, 'Your final answer was held in message out_01JX8P2Q; use dm_agent to contact the absent agent or retry with force:true.'], 'the opened disclosure shows the note body unchanged');
+    // The row's "Worker output" anchor reads in the theme's link colour, not the browser's default blue or visited purple, in the default
+    // dark theme and a high-contrast one; the probe carries the token itself, so the comparison is against var(--accent) as drawn.
+    for (const theme of [null, 'high-contrast-light']) {
+      await page.evaluate(name => { if (name) document.documentElement.dataset.theme = name; else delete document.documentElement.dataset.theme; }, theme);
+      const [linkColor, accent] = await page.evaluate(() => {
+        const anchor = document.querySelector('[data-message-id=rm_a_sum_stop] .system-notice-preview a');
+        const probe = document.createElement('span'); probe.style.color = 'var(--accent)'; document.body.append(probe);
+        const accentColor = getComputedStyle(probe).color; probe.remove();
+        return [getComputedStyle(anchor).color, accentColor];
+      });
+      assert.equal(linkColor, accent, `the row's Worker output link is the theme's accent in the ${theme || 'default dark'} theme`);
+    }
+    await page.evaluate(() => { delete document.documentElement.dataset.theme; });
     await page.close();
   }
 

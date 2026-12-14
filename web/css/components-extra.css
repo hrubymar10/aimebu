@@ -815,15 +815,22 @@ button.harness-master-item { flex: 0 0 auto; width: auto; scroll-snap-align: sta
 }
 
 /* Every system line is the same small, grey sans line, centred in the column as v1 drew it (only v1's italic monospace is gone): a short one is shown whole,
-   a long one is cut to its first line with "Show more". The row stays a full-width flex line, so its box (and the receipts under it) keep their place. */
+   a long one is cut to its first line with a "show the whole notice" icon button. The row stays a full-width flex line, so its box (and the receipts under it) keep their place. */
 .chat-msg-system { font-style: normal; text-align: center; }
 .chat-msg-system-row { display: flex; justify-content: center; }
 .chat-msg-system-row > :first-child, .chat-msg-system-body { text-align: center; }
 .chat-msg-system-row .chat-msg-body { font: inherit; color: inherit; }
 .system-popup-trigger { display: inline-flex; align-items: baseline; gap: var(--space-4); min-width: 0; max-width: 100%; }
+.chat-msg-system-row .system-popup-trigger { align-items: center; }
 .system-notice-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .system-popup-show { flex: none; color: var(--text-secondary); text-decoration: underline; font-style: normal; }
-.system-popup-link { flex: none; color: var(--text-secondary); text-decoration: underline; font-style: normal; font-size: inherit; }
+/* "Show more" is the row's quiet icon button (the bug glyph's shape); .quiet-glyph paints its hover and focus in the accent. */
+.system-popup-link { flex: none; width: 20px; height: 20px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); font-size: inherit; }
+/* The summary anchor ("Worker output") gets the theme's link colour, visited included, like a body's rendered links. */
+.system-notice-preview a, .system-notice-preview a:visited { color: var(--accent); text-decoration: none; }
+@media (hover: hover) {
+.system-notice-preview a:hover { text-decoration: underline; }}
+.system-notice-preview a:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; border-radius: var(--radius-xs); }
 .system-message-dialog { width: min(720px, calc(100vw - 24px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-primary); color: var(--text-primary); text-align: left; font-size: var(--font-xl); font-style: normal; }
 .system-message-dialog::backdrop { background: var(--scrim); }
 .system-message-dialog header { position: sticky; top: 0; display: flex; align-items: center; gap: var(--space-4); padding: var(--space-6) var(--space-7); border-bottom: 1px solid var(--border); background: var(--bg-primary); }
