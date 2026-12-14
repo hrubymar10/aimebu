@@ -1,12 +1,14 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -369,5 +371,125 @@ func TestOpenRotatesOnlyMigrationBackups(t *testing.T) {
 	}
 	if data, err := os.ReadFile(unrelated); err != nil || string(data) != "keep" {
 		t.Fatalf("unrelated file = %q, %v", data, err)
+	}
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return &buf
+}
+
+// The escape hatch skips the backup for this start, warns instead of staying
+// silent, and lets the migration run.
+func TestOpenSkipsBackupWithEscapeHatchAndWarns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server", "aimebu.sqlite")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	databaseBeforeLatestMigration(t, path)
+	t.Setenv("AIMEBU_SKIP_PREMIGRATE_BACKUP", "1")
+	logged := captureLog(t)
+	opened, err := Open(context.Background(), path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	dir := filepath.Join(filepath.Dir(path), "backups")
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("backup directory created despite the escape hatch: %v", err)
+	}
+	var version int
+	if err := opened.db.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != LatestSchemaVersion() {
+		t.Fatalf("migration did not proceed under the escape hatch: version = %d, %v", version, err)
+	}
+	output := logged.String()
+	if !strings.Contains(output, "AIMEBU_SKIP_PREMIGRATE_BACKUP") || !strings.Contains(output, "WARNING") {
+		t.Fatalf("escape hatch was not warned: %q", output)
+	}
+}
+
+// A read-only parent directory makes the backup directory impossible to create;
+// the server must not migrate and must not leave a partial copy behind.
+func TestOpenAbortsMigrationWhenBackupDirIsReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server", "aimebu.sqlite")
+	serverDir := filepath.Dir(path)
+	if err := os.MkdirAll(serverDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := databaseBeforeLatestMigration(t, path)
+	if err := os.Chmod(serverDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(serverDir, 0700) })
+	if _, err := Open(context.Background(), path, Options{}); err == nil || !strings.Contains(err.Error(), "pre-migration backup") {
+		t.Fatalf("Open error = %v, want a pre-migration backup failure", err)
+	}
+	var version int
+	if err := old.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != migrations[len(migrations)-2].version {
+		t.Fatalf("migration ran after a backup failure: version = %d, %v", version, err)
+	}
+	if _, err := os.Lstat(filepath.Join(serverDir, "backups")); !os.IsNotExist(err) {
+		t.Fatalf("backup directory left behind after a read-only failure: %v", err)
+	}
+}
+
+// The up-front space check pins an almost-full filesystem through the seam: the
+// backup must not start, the migration must not run and the folder must hold no
+// copy, while the error names what it needed.
+func TestOpenAbortsMigrationWhenSpaceIsTooLow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server", "aimebu.sqlite")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := databaseBeforeLatestMigration(t, path)
+	previous := diskFreeBytes
+	diskFreeBytes = func(string) (uint64, bool) { return 1, true }
+	t.Cleanup(func() { diskFreeBytes = previous })
+	_, err := Open(context.Background(), path, Options{})
+	if err == nil || !strings.Contains(err.Error(), "free space") {
+		t.Fatalf("Open error = %v, want a free-space failure", err)
+	}
+	if names := migrationBackupFiles(t, filepath.Join(filepath.Dir(path), "backups")); len(names) != 0 {
+		t.Fatalf("backup written despite too little space: %v", names)
+	}
+	var version int
+	if err := old.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != migrations[len(migrations)-2].version {
+		t.Fatalf("migration ran after a space failure: version = %d, %v", version, err)
+	}
+}
+
+// A successful backup logs its path and its size.
+func TestOpenLogsPreMigrationBackupPathAndSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server", "aimebu.sqlite")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	databaseBeforeLatestMigration(t, path)
+	logged := captureLog(t)
+	opened, err := Open(context.Background(), path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	dir := filepath.Join(filepath.Dir(path), "backups")
+	names := migrationBackupFiles(t, dir)
+	if len(names) != 1 {
+		t.Fatalf("backups = %v", names)
+	}
+	backupPath := filepath.Join(dir, names[0])
+	info, err := os.Stat(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := logged.String()
+	if !strings.Contains(output, backupPath) {
+		t.Fatalf("success log does not name %s: %q", backupPath, output)
+	}
+	if !strings.Contains(output, fmt.Sprintf("%d bytes", info.Size())) {
+		t.Fatalf("success log does not name the size %d: %q", info.Size(), output)
 	}
 }

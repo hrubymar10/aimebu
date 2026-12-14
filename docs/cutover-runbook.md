@@ -49,11 +49,20 @@ this page is the operational order and rollback path.
    When the existing database has pending schema migrations, startup also
    makes its own standalone SQLite backup under `server/backups/`, verifies
    `integrity_check`, and normally keeps the new copy plus the four newest
-   older copies. It stops before migrating if the backup fails. If removal of
+   older copies. It checks free space up front (the database and WAL size plus
+   a margin) and stops before migrating with a message naming the backup
+   directory, the reason and how much space it needs when the disk is too full.
+   It stops before migrating if the backup or its check fails, logging the
+   backup path and its size once it succeeds. If removal of
    an older copy fails, startup
    logs a warning and continues with the verified new backup. A fresh database
    needs no schema backup. These automatic
-   copies contain the database only, and `prune -a` preserves them. See
+   copies contain the database only, and `prune -a` preserves them. To recover
+   from a bad migration, restore the newest verified copy with
+   `aimebu restore server/backups/aimebu-pre-migrate-<from>-to-<to>-<timestamp>.sqlite`.
+   To start once without a backup (for example to free space first), set
+   `AIMEBU_SKIP_PREMIGRATE_BACKUP=1`; startup logs a warning and migrates
+   unprotected. See
    [`backupBeforeMigration`](../internal/store/migration_backup.go),
    [`store.Open`](../internal/store/store.go), and
    [`migrateUpTo`](../internal/store/migrations.go).

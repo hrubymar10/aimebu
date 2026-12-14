@@ -60,7 +60,11 @@ server) or `machine` (a supervisor host).
   the database and WAL sizes. Warns under 2 GiB, fails under 200 MiB: SQLite
   writes start failing on a full disk.
 - **backups** — the server writes a verified copy to `server/backups/` before
-  every schema migration and, once its own `PRAGMA integrity_check` has
+  every schema migration, after checking free space up front (the database and
+  WAL size plus a margin) and stopping with a message naming the directory, the
+  reason and the space it needs if the disk is too full; `AIMEBU_SKIP_PREMIGRATE_BACKUP=1`
+  starts once without the backup and logs a warning. Once its own
+  `PRAGMA integrity_check` has
   passed, records that verification in a `<backup>.verified` sidecar (file
   name, size, SHA-256, check and result, verification time, schema range). No
   backups yet is ok (nothing has migrated). Doctor counts them, shows the age

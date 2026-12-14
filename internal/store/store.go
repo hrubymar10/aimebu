@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -207,7 +208,11 @@ func openStoreWithBusyRetry(ctx context.Context, db *sql.DB, path string) error 
 			var existing bool
 			current, existing, err = pendingMigrationState(ctx, db)
 			if err == nil && existing && current < LatestSchemaVersion() && !backedUp {
-				if err = backupBeforeMigration(ctx, db, path, current, LatestSchemaVersion(), rotateMigrationBackups); err != nil {
+				if skipPreMigrationBackup() {
+					log.Printf("WARNING: pre-migration backup skipped (%s=1); migrating %s from schema %d to %d without a backup", skipPreMigrationBackupEnv, path, current, LatestSchemaVersion())
+					telemetry.ReportWarning(context.Background(), "store", fmt.Errorf("pre-migration backup skipped by %s for %s", skipPreMigrationBackupEnv, path))
+					backedUp = true
+				} else if err = backupBeforeMigration(ctx, db, path, current, LatestSchemaVersion(), rotateMigrationBackups); err != nil {
 					err = fmt.Errorf("pre-migration backup: %w", err)
 				} else {
 					backedUp = true

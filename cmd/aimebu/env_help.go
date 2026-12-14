@@ -67,6 +67,10 @@ var environment = []envVar{
 	{[]string{"AIMEBU_ALLOW_NATIVE"}, []string{
 		"Set to 1 when migrating a database to enable host-native launchers; has no",
 		"effect afterwards"}, "server.allow_native"},
+	{[]string{"AIMEBU_SKIP_PREMIGRATE_BACKUP"}, []string{
+		"Set to 1 to start once without the automatic pre-migration backup the",
+		"server writes before a schema migration; startup logs a warning and",
+		"migrates unprotected (for example to free disk space first)"}, ""},
 	{[]string{"AIMEBU_SENTRY_DSN"}, []string{
 		"Sentry DSN for error and performance reports (server and web UI); \"off\" or",
 		"empty disables, and either overrides Settings. See docs/telemetry.md"}, "telemetry.sentry_dsn"},

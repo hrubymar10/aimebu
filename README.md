@@ -205,8 +205,10 @@ branch (such as `v1`, or a feature branch) is never touched,
 only reported. The variables that control this are in
 [the feature reference](docs/reference.md#installing-building-and-updating-the-wrapper).
 Servers apply database migrations on start, after writing a verified backup to
-`server/backups/`. Read [upgrade notes](docs/upgrade-notes.md) when moving
-between builds. Run `aimebu backup` before upgrading; see
+`server/backups/` (it checks free space first and stops with a clear message if
+the disk is too full; `AIMEBU_SKIP_PREMIGRATE_BACKUP=1` starts once without the
+backup and logs a warning). Read [upgrade notes](docs/upgrade-notes.md) when
+moving between builds. Run `aimebu backup` before upgrading; see
 [backup and restore](docs/backup.md).
 
 ### Upgrading from v1

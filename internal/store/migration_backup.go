@@ -24,6 +24,24 @@ import (
 
 const migrationBackupKeep = 5
 
+// migrationBackupSpaceMargin is the free space beyond the database and its WAL
+// that the pre-migration backup demands up front, so a nearly full disk cannot
+// fail mid-copy: the copy, its verification pass and its .verified sidecar need
+// room of their own on top of the bytes being copied.
+const migrationBackupSpaceMargin = 64 << 20 // 64 MiB
+
+// skipPreMigrationBackupEnv lets an operator start once without the automatic
+// pre-migration backup. The skip is never silent: store.Open logs a warning
+// naming the database and schema range it is about to migrate unprotected.
+const skipPreMigrationBackupEnv = "AIMEBU_SKIP_PREMIGRATE_BACKUP"
+
+// skipPreMigrationBackup reports whether this start asked to migrate without a
+// backup (AIMEBU_SKIP_PREMIGRATE_BACKUP=1). It is read per open, so the escape
+// hatch covers one start rather than being a lasting setting.
+func skipPreMigrationBackup() bool {
+	return os.Getenv(skipPreMigrationBackupEnv) == "1"
+}
+
 // verificationSuffix names the sidecar the server writes next to a backup it
 // has verified, and doctor reads to re-trust that backup without re-checking it.
 const verificationSuffix = ".verified"
@@ -69,6 +87,55 @@ func pendingMigrationState(ctx context.Context, db *sql.DB) (current int, existi
 	return current, true, err
 }
 
+// migrationBackupSpaceNeeded returns the free bytes a pre-migration backup
+// wants before it starts: the database file, its WAL sidecar while it holds
+// committed pages the backup copies, and a fixed margin for the copy itself.
+func migrationBackupSpaceNeeded(path string) (uint64, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	need := uint64(info.Size())
+	if wal, err := os.Stat(path + "-wal"); err == nil {
+		need += uint64(wal.Size())
+	} else if !os.IsNotExist(err) {
+		return 0, err
+	}
+	return need + migrationBackupSpaceMargin, nil
+}
+
+// ensureMigrationBackupSpace refuses a pre-migration backup that cannot fit on
+// the backup directory's filesystem, before any file is created, so the server
+// stops with a clear message instead of failing mid-copy on a full disk.
+func ensureMigrationBackupSpace(dbPath, dir string) error {
+	needed, err := migrationBackupSpaceNeeded(dbPath)
+	if err != nil {
+		return err
+	}
+	free, ok := diskFreeBytes(dir)
+	if !ok {
+		return nil
+	}
+	if free < needed {
+		return fmt.Errorf("not enough free space in %s for a pre-migration backup: need %s (database, WAL and margin), %s available; free disk space and start again, or set %s=1 to start once without a backup",
+			dir, humanByteSize(needed), humanByteSize(free), skipPreMigrationBackupEnv)
+	}
+	return nil
+}
+
+func humanByteSize(n uint64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := uint64(unit), 0
+	for value := n / unit; value >= unit; value /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
 // backupBeforeMigration uses SQLite's online backup API, which includes
 // committed WAL pages. It finishes and verifies the copy before migrate may
 // write schema_version, and removes an incomplete copy on any failure.
@@ -85,6 +152,9 @@ func backupBeforeMigration(ctx context.Context, db *sql.DB, path string, from, t
 		return fmt.Errorf("unsafe backup directory %s", dir)
 	}
 	if err = os.Chmod(dir, 0700); err != nil {
+		return err
+	}
+	if err = ensureMigrationBackupSpace(path, dir); err != nil {
 		return err
 	}
 	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
@@ -172,6 +242,11 @@ func backupBeforeMigration(ctx context.Context, db *sql.DB, path string, from, t
 		return err
 	}
 	complete = true
+	if info, statErr := os.Stat(dest); statErr == nil {
+		log.Printf("pre-migration backup: wrote %s (%d bytes)", dest, info.Size())
+	} else {
+		log.Printf("pre-migration backup: wrote %s", dest)
+	}
 	if err := rotate(dir, filepath.Base(dest)); err != nil {
 		if multiple, ok := err.(interface{ Unwrap() []error }); ok {
 			for _, failure := range multiple.Unwrap() {
