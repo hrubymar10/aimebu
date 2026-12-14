@@ -388,11 +388,12 @@ func TestRoomMentionMigrationUpdatesOnlyUneditedBuiltins(t *testing.T) {
 func TestCouncilDefaultsMigrationRewritesOnlyTheUneditedDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The full chain ends at migration 186, which moves the unedited leader and dispatcher on to the approval-marker bodies.
+	// The full chain ends at migration 200, which moves the unedited leader and dispatcher on to the approval-marker bodies
+	// and the unedited worker on to the body with the needs_attention etiquette sentence.
 	for name, role := range map[string]struct{ id, prior, current, final string }{
 		"leader":     {"role_leader_default", reachLeadRoleBody, councilLeadRoleBody, markerLeadRoleBody},
 		"dispatcher": {"role_dispatcher_default", reachDispatcherRoleBody, councilDispatcherRoleBody, markerDispatcherRoleBody},
-		"worker":     {"role_worker_default", currentWorkerRoleBody, councilWorkerRoleBody, selfCompactWorkerRoleBody},
+		"worker":     {"role_worker_default", currentWorkerRoleBody, councilWorkerRoleBody, etiquetteWorkerRoleBody},
 		"reviewer":   {"role_reviewer_default", currentReviewerRoleBody, councilReviewerRoleBody, councilReviewerRoleBody},
 	} {
 		t.Run(name, func(t *testing.T) {

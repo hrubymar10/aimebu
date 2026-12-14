@@ -229,7 +229,7 @@ func builtinRoles() map[string]builtinRole {
 		"role_leader_default":     {ID: "role_leader_default", Key: "leader", Label: "Leader", Emoji: "👑", Body: markerLeadRoleBody, Cardinality: "singleton", Lead: true, CanSpawn: true},
 		"role_dispatcher_default": {ID: "role_dispatcher_default", Key: "dispatcher", Label: "Dispatcher", Emoji: "📨", Body: markerDispatcherRoleBody, Cardinality: "singleton", CanSpawn: true},
 		"role_advisor_default":    {ID: "role_advisor_default", Key: "advisor", Label: "Advisor", Emoji: "💡", Body: advisorRoleBody, Cardinality: "singleton"},
-		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: selfCompactWorkerRoleBody, Cardinality: "multi", Writer: true},
+		"role_worker_default":     {ID: "role_worker_default", Key: "worker", Label: "Worker", Emoji: "🛠️", Body: etiquetteWorkerRoleBody, Cardinality: "multi", Writer: true},
 		"role_reviewer_default":   {ID: "role_reviewer_default", Key: "reviewer", Label: "Reviewer", Emoji: "🔎", Body: councilReviewerRoleBody, Cardinality: "multi"},
 		"role_researcher_default": {ID: "role_researcher_default", Key: "researcher", Label: "Researcher", Emoji: "🔬", Body: researcherRoleBody, Cardinality: "multi"},
 	}
@@ -345,6 +345,25 @@ var priorSelfCompactDispatcherRoleBody = priorCompactDispatcherRoleBody + "\n\n"
 var priorSelfCompactWorkerRoleBody = councilWorkerRoleBody
 
 var selfCompactWorkerRoleBody = councilWorkerRoleBody + "\n\n" + workerCompactGuidance
+
+// needsAttentionEtiquette is the needs_attention etiquette sentence the shipped worker role text gains: a needs_attention card is for a person who must act, not for the
+// manager's inbox, so everything else goes to the manager plain.
+const needsAttentionEtiquette = `Set needs_attention only when a person must act and your manager cannot; an ordinary report, handoff or question goes to your manager without it.`
+
+// etiquetteWorkerRoleBody is the shipped worker body with the needs_attention etiquette sentence; selfCompactWorkerRoleBody
+// stays as migration 194 wrote it, so migration 200 can match it exactly.
+var etiquetteWorkerRoleBody = selfCompactWorkerRoleBody + "\n\n" + needsAttentionEtiquette
+
+// roleNeedsAttentionEtiquetteMigration moves a stored built-in worker body that still carries exactly the previously shipped
+// default onto the body with the needs_attention etiquette sentence; an owner's edit, however small, stays untouched. It
+// follows roleSelfCompactGuidanceMigration. No other role carries its own worker wording: no built-in role extends worker,
+// and the flow templates override only the leader and dispatcher texts. Numbered 200 after the rc.5 assembly
+// renumbers (198 the chain-skip indexes, 199 the harness-provider rebuild).
+func roleNeedsAttentionEtiquetteMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_worker_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
+		quote(etiquetteWorkerRoleBody), quote(selfCompactWorkerRoleBody))
+}
 
 func roleSelfCompactGuidanceMigration() string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }

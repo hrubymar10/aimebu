@@ -9,7 +9,8 @@ import (
 
 // Migration 194 rewrites only the unedited built-in bodies that migrations 184 and 191 left: an owner's edit however
 // small stays, and a body already carrying the self-compaction guidance is left alone (the rewrite condition does not
-// match it again).
+// match it again). The full chain ends at migration 200, which moves the unedited worker body on to the one with the
+// needs_attention etiquette sentence.
 func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -20,17 +21,17 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 		{
 			"unedited",
 			priorSelfCompactLeadRoleBody, priorSelfCompactDispatcherRoleBody, priorSelfCompactWorkerRoleBody,
-			markerLeadRoleBody, markerDispatcherRoleBody, selfCompactWorkerRoleBody,
+			markerLeadRoleBody, markerDispatcherRoleBody, etiquetteWorkerRoleBody,
 		},
 		{
 			"edited leader",
 			priorSelfCompactLeadRoleBody + " owner edit", priorSelfCompactDispatcherRoleBody, priorSelfCompactWorkerRoleBody,
-			priorSelfCompactLeadRoleBody + " owner edit", markerDispatcherRoleBody, selfCompactWorkerRoleBody,
+			priorSelfCompactLeadRoleBody + " owner edit", markerDispatcherRoleBody, etiquetteWorkerRoleBody,
 		},
 		{
 			"edited dispatcher",
 			priorSelfCompactLeadRoleBody, "owner dispatcher text", priorSelfCompactWorkerRoleBody,
-			markerLeadRoleBody, "owner dispatcher text", selfCompactWorkerRoleBody,
+			markerLeadRoleBody, "owner dispatcher text", etiquetteWorkerRoleBody,
 		},
 		{
 			"edited worker",
@@ -39,8 +40,8 @@ func TestRoleSelfCompactGuidanceMigrationMovesOnlyUneditedBodies(t *testing.T) {
 		},
 		{
 			"already new",
-			markerLeadRoleBody, markerDispatcherRoleBody, selfCompactWorkerRoleBody,
-			markerLeadRoleBody, markerDispatcherRoleBody, selfCompactWorkerRoleBody,
+			markerLeadRoleBody, markerDispatcherRoleBody, etiquetteWorkerRoleBody,
+			markerLeadRoleBody, markerDispatcherRoleBody, etiquetteWorkerRoleBody,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
