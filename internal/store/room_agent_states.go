@@ -70,8 +70,7 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		LEFT JOIN machine_launcher l ON l.machine_id=a.machine_id AND l.id=a.launcher_id
 		LEFT JOIN agent_switch sw ON sw.agent_id=a.id
 		LEFT JOIN switch_handoff sh ON sh.agent_id=a.id
-		LEFT JOIN usage_record u ON u.rowid=(SELECT u2.rowid FROM usage_record u2 JOIN turn ut ON ut.id=u2.turn_id
-			WHERE u2.agent_id=a.id AND u2.partial=0 AND ut.generation=a.generation ORDER BY u2.created_at DESC,u2.rowid DESC LIMIT 1)
+		`+latestUsageJoin+`
 		LEFT JOIN turn teffort ON teffort.id=(SELECT u3.turn_id FROM usage_record u3 JOIN turn ut3 ON ut3.id=u3.turn_id
 			WHERE u3.agent_id=a.id AND u3.partial=0 AND ut3.generation=a.generation ORDER BY u3.created_at DESC,u3.rowid DESC LIMIT 1)
 		LEFT JOIN turn rt ON rt.id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1)

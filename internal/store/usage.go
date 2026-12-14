@@ -48,6 +48,14 @@ const latestUsageSQL = `SELECT u.tokens_in,u.tokens_out,u.tokens_cache_read,u.to
 	FROM usage_record u JOIN turn t ON t.id=u.turn_id
 	WHERE u.agent_id=? AND u.partial=0 AND t.generation=(SELECT generation FROM agent WHERE id=?) ORDER BY u.created_at DESC,u.rowid DESC LIMIT 1`
 
+// latestUsageJoin is latestUsageSQL as a join for a query that lists agents under the alias a: the newest complete record of the
+// agent's current process generation, with its context and, when the harness's configuration named one on that report, the
+// compaction threshold. The agent card (AgentRoomStates) and the list_agents tool both read the record through this one
+// definition, so a card and the tool cannot disagree about the context an agent is in. A row with no complete report leaves
+// the usage columns NULL.
+const latestUsageJoin = `LEFT JOIN usage_record u ON u.rowid=(SELECT u2.rowid FROM usage_record u2 JOIN turn ut ON ut.id=u2.turn_id
+	WHERE u2.agent_id=a.id AND u2.partial=0 AND ut.generation=a.generation ORDER BY u2.created_at DESC,u2.rowid DESC LIMIT 1)`
+
 // agentCostSQL is the agent's cost over its lifetime.
 const agentCostSQL = `SELECT SUM(cost_est) FROM usage_record WHERE agent_id=?`
 

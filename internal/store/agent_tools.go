@@ -236,14 +236,29 @@ type ProjectAgent struct {
 	DesiredRev int64  `json:"desired_rev"`
 	Observed   string `json:"observed"`
 	RoomID     string `json:"room_id"`
+	// The context the agent's latest complete usage report named (latestUsageJoin), so a lead or dispatcher sees how close the
+	// agent is to compaction without opening its card. Null, never 0, means the report or the value is unknown: no complete
+	// report in the agent's current generation, or a report that carried no context size. CompactionThreshold is the size that
+	// report carried from the harness's own configuration, null when that configuration named none (the card's memory bar
+	// then falls back to a learned compaction or the model window, which this field does not report).
+	ContextUsed         *int64 `json:"context_used"`
+	ContextWindow       *int64 `json:"context_window"`
+	CompactionThreshold *int64 `json:"compaction_threshold"`
 }
+
+// projectAgentsSQL lists one project's agents with the context each one's latest complete usage report named (latestUsageJoin).
+// One statement for the whole project: the usage join is per agent, so the list costs the same however many agents the project
+// has, and usage_record_agent_time (migrations.go, migration 75) serves the per-agent latest-record lookup.
+const projectAgentsSQL = `SELECT a.id,a.slug,r.role_key,a.desired,a.desired_rev,a.observed,COALESCE(a.home_room_id,''),
+	u.context_used,u.context_window,u.compaction_threshold
+	FROM agent a JOIN role r ON r.id=a.role_id ` + latestUsageJoin + `
+	WHERE a.project_id=? AND a.revoked_at IS NULL ORDER BY a.created_at,a.id`
 
 func (s *Store) ProjectAgentsForTool(ctx context.Context, projectID string) ([]ProjectAgent, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.slug,r.role_key,a.desired,a.desired_rev,a.observed,COALESCE(a.home_room_id,'')
-		FROM agent a JOIN role r ON r.id=a.role_id WHERE a.project_id=? AND a.revoked_at IS NULL ORDER BY a.created_at,a.id`, projectID)
+	rows, err := s.db.QueryContext(ctx, projectAgentsSQL, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -251,8 +266,18 @@ func (s *Store) ProjectAgentsForTool(ctx context.Context, projectID string) ([]P
 	out := []ProjectAgent{}
 	for rows.Next() {
 		var a ProjectAgent
-		if err := rows.Scan(&a.ID, &a.Slug, &a.RoleKey, &a.Desired, &a.DesiredRev, &a.Observed, &a.RoomID); err != nil {
+		var used, window, threshold sql.NullInt64
+		if err := rows.Scan(&a.ID, &a.Slug, &a.RoleKey, &a.Desired, &a.DesiredRev, &a.Observed, &a.RoomID, &used, &window, &threshold); err != nil {
 			return nil, err
+		}
+		if used.Valid {
+			a.ContextUsed = &used.Int64
+		}
+		if window.Valid {
+			a.ContextWindow = &window.Int64
+		}
+		if threshold.Valid {
+			a.CompactionThreshold = &threshold.Int64
 		}
 		out = append(out, a)
 	}
