@@ -89,6 +89,7 @@ var doctorCapabilities = []struct {
 	{"supports_launch_path", "a Claude Code session made under a link to its folder cannot be continued on this machine: its turns are held", func(c *machineConn) bool { return c.supportsLaunchPath }},
 	{"supports_session_attribution", "an imported v1 sender whose messages carry no session cannot be matched to the Claude Code session that sent them; the session v1 kept under its name is offered, checked against its messages", func(c *machineConn) bool { return c.supportsSessionAttribution }},
 	{"supports_providers", "an OpenCode agent on a custom provider cannot run on this machine: its turns are held", func(c *machineConn) bool { return c.supportsProviders }},
+	{"supports_provider_ids", "an OpenCode agent on a custom provider cannot run on this machine until its supervisor is updated: its turns are held", func(c *machineConn) bool { return c.supportsProviderIDs }},
 	{"supports_warm", "agents cannot be kept warm on this machine, and its switch of account cannot end them: every turn starts its process", func(c *machineConn) bool { return c.supportsWarm }},
 	{"supports_agent_logs", "an agent's captured stderr cannot be read from the web UI", func(c *machineConn) bool { return c.supportsAgentLogs }},
 	{"supports_agent_log_size", "the size of the agent logs on this machine is not shown", func(c *machineConn) bool { return c.supportsAgentLogSize }},
@@ -282,7 +283,8 @@ var selfTestNameUnsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // doctorSelfTest answers GET /api/doctor/self-test (same-host doctor key): the launchers and models `aimebu self-test` can run on, and the
 // usage snapshot its quota guard reads. Only the local supervisor's machine is listed, because the run starts the launchers on this host.
-// It alone returns a launcher's args and env_refs (variable names, never values) and the custom providers (names, base URLs, key_env names, never a key).
+// It alone returns a launcher's args and env_refs (variable names, never values) and the custom providers a target's models run on: their ids
+// and models only, since the endpoint, the key variable and the limits are in the machine's own OpenCode config (never a key).
 func (s *Server) doctorSelfTest(w http.ResponseWriter, r *http.Request) {
 	if !s.doctorAuthorized(r) {
 		apiError(w, 403, "forbidden", "a same-host request with the doctor key is required")

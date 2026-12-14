@@ -751,54 +751,84 @@ async function main() {
       await page.close();
     }
 
-    // Custom providers of an OpenCode harness: only OpenCode has the section; rows, key status per provider (set, not set, machine offline, supervisor
-    // update), a save that sends the whole list with the revision it started from and the limits as a pair, the refusals, and the import.
+    // Custom providers of an OpenCode harness: aimebu stores the ids only, so the panel is built from the machine's live OpenCode config — the
+    // endpoint, the key variable and each model's limits are shown read-only with the file they came from, and a model without a context limit
+    // is flagged with the keys to set (a turn on it fails to start). A save sends the ids alone. Only OpenCode harnesses have the section.
     {
       const base = launcher('mch_a', 'oc1');
-      const provider = (id, extra = {}) => ({ id, name: id.toUpperCase(), npm: '@ai-sdk/openai-compatible', base_url: `https://${id}.example/v1`, key_env: `${id.toUpperCase()}_KEY`, ...extra });
-      const opencode = { ...base, config: { ...base.config, tool: 'opencode' }, providers: [provider('acme'), provider('local', { key_env: '' })], providers_rev: 'p1', models: [{ slug: 'acme/big', label: 'Big', note: '', default: true }], models_rev: 'm1' };
+      const opencode = { ...base, config: { ...base.config, tool: 'opencode' }, providers: [{ id: 'acme' }, { id: 'local' }], providers_rev: 'p1',
+        models: [{ slug: 'acme/big', label: 'Big', note: '', default: true }], models_rev: 'm1' };
       const list = { launchers: [opencode, launchers.mch_a[1]], activity: [] };
-      const keyURL = '/api/machines/mch_a/launchers/oc1/providers/key-status', putURL = '/api/machines/mch_a/launchers/oc1/providers', panel = `${card('oc1')} .harness-providers`;
+      const url = '/api/machines/mch_a/launchers/oc1/providers';
+      const liveURL = `${url}/live`, keyURL = `${url}/key-status`, panel = `${card('oc1')} .harness-providers`;
+      const source = '/home/me/.config/opencode/opencode.json';
+      const live = (more = {}) => ({ source, providers: [
+        { id: 'acme', name: 'Acme', base_url: 'https://acme.example/v1', key_env: 'ACME_KEY', present: true,
+          models: [{ id: 'big', name: 'Big', context_tokens: 128000, output_tokens: 8192 }, { id: 'small', name: 'Small' }] },
+        { id: 'local', name: 'Local', base_url: 'http://127.0.0.1:8080/v1', present: true,
+          models: [{ id: 'x', name: 'X', context_tokens: 32000, output_tokens: 2000 }] },
+      ], ...more });
+      const keys = { machine_online: true, supervisor_supported: true, source, keys: [{ provider_id: 'acme', key_env: 'ACME_KEY', set: true }, { provider_id: 'local', key_env: '', set: null }] };
+      const setup = (liveAnswer = live(), keyAnswer = keys, more = {}) => ({ 'GET /api/machines/mch_a/launchers': list, [`GET ${liveURL}`]: liveAnswer, [`GET ${keyURL}`]: keyAnswer, ...more });
       const states = page => page.$$eval(`${panel} .harness-provider-row`, rows => rows.map(row => [row.dataset.provider, row.querySelector('.harness-provider-key').textContent]));
-      const setup = (keys = { machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', key_env: 'ACME_KEY', set: true }] }, more = {}) => ({ 'GET /api/machines/mch_a/launchers': list, [`GET ${keyURL}`]: keys, ...more });
       {
         const page = await mount(setup());
         assert.equal(await page.$(`${card('a2')} .harness-providers`), null, 'a harness of another family has no providers section');
         await page.waitForFunction(selector => document.querySelector(`${selector} .harness-provider-key`)?.textContent === 'ACME_KEY is set', {}, panel);
         assert.deepEqual(await states(page), [['acme', 'ACME_KEY is set'], ['local', 'No key variable']], 'one row per provider, with its key status (never a value)');
-        assert.equal(await page.$eval(`${panel} [name=key_env]`, el => el.value), 'ACME_KEY');
         assert.equal(await page.$eval(`${panel} .harness-provider-add`, el => el.title), 'Add a provider', 'the controls are icons with tooltips');
+        assert.equal(await page.$(`${panel} [name=key_env]`), null, 'the key variable is not editable here: it is the config\'s');
+        const acme = await page.$eval(`${panel} .harness-provider-row[data-provider=acme] .harness-provider-live`, el => el.textContent);
+        assert.match(acme, /Acme · https:\/\/acme\.example\/v1 · key from ACME_KEY/, 'the live endpoint, name and key variable are shown read-only');
+        assert.match(await page.$eval(`${panel} .harness-providers, ${panel}`, el => el.textContent), new RegExp(source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the file the values came from is named');
+        assert.match(acme, /context 128000 tokens, output 8192/, 'a declared limit is shown');
+        assert.match(acme, /no context limit in opencode config: set limit\.context and limit\.output, a turn on it fails to start/, 'a model the config gives no limit names the keys to set');
+        assert.match(await page.$eval(`${panel} .harness-provider-row[data-provider=local] .harness-provider-live`, el => el.textContent), /context 32000 tokens/, 'each model keeps its own limit');
         await page.close();
       }
-      for (const [keys, expected] of [[{ machine_online: false, supervisor_supported: true, keys: [] }, 'Machine offline: key not checked'], [{ machine_online: true, supervisor_supported: false, keys: [] }, 'Supervisor update needed to check the key'],
-        [{ machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', key_env: 'ACME_KEY', set: false }] }, 'ACME_KEY is not set on that machine'], [{ machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', key_env: 'ACME_KEY', set: null }] }, 'Key not checked']]) {
-        const page = await mount(setup(keys));
+      for (const [keyAnswer, expected] of [
+        [{ machine_online: false, supervisor_supported: true, keys: [] }, 'Machine offline: key not checked'],
+        [{ machine_online: true, supervisor_supported: false, keys: [] }, 'Supervisor update needed to check the key'],
+        [{ machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', key_env: 'ACME_KEY', set: false }] }, 'ACME_KEY is not set on that machine'],
+        [{ machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', key_env: 'ACME_KEY', set: null }] }, 'Key not checked'],
+      ]) {
+        const page = await mount(setup(live(), keyAnswer));
         await page.waitForFunction((selector, text) => document.querySelector(`${selector} .harness-provider-key`)?.textContent === text, {}, panel, expected);
         await page.close();
       }
-      // Save: the whole list, the revision, the limits only as a pair; a key variable edited but not saved has no status to show.
+      // The config cannot be read at all: the panel says why and the ids can still be saved.
+      {
+        const page = await mount(setup({ source: '', providers: [], error: 'the machine is not connected' }));
+        await page.waitForFunction(selector => /the machine is not connected/.test(document.querySelector(`${selector} .harness-provider-live-error`)?.textContent || ''), {}, panel);
+        await page.close();
+      }
+      // A stored provider the config no longer declares: the row says the turn would fail, and the status says it is not in the file.
+      {
+        const page = await mount(setup(live({ providers: [live().providers[1]] })));
+        await page.waitForFunction(selector => /is not in \/home\/me\/\.config\/opencode\/opencode\.json any more/.test(document.querySelector(`${selector} .harness-provider-row[data-provider=acme] .error`)?.textContent || ''), {}, panel);
+        assert.equal((await states(page))[0][1], 'Not in the OpenCode config', 'a provider the config lost has no key to check');
+        await page.close();
+      }
+      // Save: the ids alone, with the revision the edit started from; a refused list stays a draft.
       {
         const page = await mount(setup());
         await page.waitForSelector(panel);
         await page.$eval(`${panel} .harness-provider-add`, el => el.click());
         await page.waitForFunction(selector => document.querySelectorAll(`${selector} .harness-provider-row`).length === 3, {}, panel);
         const row = `${panel} .harness-provider-row:nth-of-type(3)`;
-        await type(page, `${row} [name=id]`, 'Bad Id'); await type(page, `${row} [name=base_url]`, 'https://new.example/v1');
+        await type(page, `${row} [name=id]`, 'Bad Id');
         await page.$eval(`${panel} .btn-primary`, el => el.click());
         await settle(page);
-        assert.match(await page.$eval(`${panel} .error`, el => el.textContent), /lowercase letters, digits and hyphens/, 'a bad id is refused inline');
+        assert.match(await page.$eval(`${panel} .harness-provider-error`, el => el.textContent), /lowercase letters, digits and hyphens/, 'a bad id is refused inline');
         assert.equal(await page.evaluate(() => window.__requests.filter(request => request.method === 'PUT').length), 0, 'and nothing is sent');
-        await type(page, `${row} [name=id]`, 'fresh'); await type(page, `${row} [name=context_tokens]`, '128000');
-        await page.$eval(`${panel} .btn-primary`, el => el.click());
-        await settle(page);
-        assert.match(await page.$eval(`${panel} .error`, el => el.textContent), /both token limits or neither/);
-        await type(page, `${row} [name=output_tokens]`, '8000'); await type(page, `${row} [name=key_env]`, 'FRESH_KEY');
+        await type(page, `${row} [name=id]`, 'fresh');
         await hold(page, 'GET /api/machines/mch_a/launchers');
         await page.$eval(`${panel} .btn-primary`, el => el.click());
-        const put = await pending(page, 'PUT', putURL);
-        assert.deepEqual(await page.evaluate(index => window.__requests[index].body, put), { providers: [provider('acme'), { id: 'local', name: 'LOCAL', npm: '@ai-sdk/openai-compatible', base_url: 'https://local.example/v1' }, { id: 'fresh', name: 'fresh', npm: '@ai-sdk/openai-compatible', base_url: 'https://new.example/v1', key_env: 'FRESH_KEY', context_tokens: 128000, output_tokens: 8000 }], expected_rev: 'p1' }, 'the whole list, the revision it started from, the limits as a pair');
-        await answer(page, put, 400, { error: 'invalid_providers', message: 'fresh: base_url must be https' });
-        await page.waitForFunction(selector => /base_url must be https/.test(document.querySelector(`${selector} .error`).textContent), {}, panel);
+        const put = await pending(page, 'PUT', url);
+        assert.deepEqual(await page.evaluate(index => window.__requests[index].body, put), { providers: [{ id: 'acme' }, { id: 'local' }, { id: 'fresh' }], expected_rev: 'p1' },
+          'the ids alone and the revision it started from: no endpoint, key or limit is sent, because aimebu stores none');
+        await answer(page, put, 400, { error: 'invalid_providers', message: 'fresh: the id is lowercase letters, digits and hyphens' });
+        await page.waitForFunction(selector => /the id is lowercase letters/.test(document.querySelector(`${selector} .harness-provider-error`).textContent), {}, panel);
         assert.equal(await page.$eval(`${panel} .btn-primary`, el => el.disabled), false, 'a refused list stays a draft');
         await page.close();
       }
@@ -806,12 +836,12 @@ async function main() {
       {
         const page = await mount(setup());
         await page.waitForSelector(panel);
-        await type(page, `${panel} [name=name]`, 'Mine');
+        await type(page, `${panel} .harness-provider-row[data-provider=local] [name=id]`, 'local-two');
         await hold(page, 'GET /api/machines/mch_a/launchers');
         await page.$eval(`${panel} .btn-primary`, el => el.click());
-        await answer(page, await pending(page, 'PUT', putURL), 409, { error: 'stale_providers', message: 'changed' });
-        await answer(page, await pending(page, 'GET', '/api/machines/mch_a/launchers'), 200, { launchers: [{ ...opencode, providers: [provider('acme', { name: 'Theirs' }), provider('local', { key_env: '' })], providers_rev: 'p2' }, launchers.mch_a[1]], activity: [] });
-        await page.waitForFunction(selector => document.querySelector(`${selector} [name=name]`)?.value === 'Theirs', {}, panel);
+        await answer(page, await pending(page, 'PUT', url), 409, { error: 'stale_providers', message: 'changed' });
+        await answer(page, await pending(page, 'GET', '/api/machines/mch_a/launchers'), 200, { launchers: [{ ...opencode, providers: [{ id: 'acme' }, { id: 'theirs' }], providers_rev: 'p2' }, launchers.mch_a[1]], activity: [] });
+        await page.waitForFunction(selector => document.querySelector(`${selector} .harness-provider-row[data-provider=theirs]`) !== null, {}, panel);
         assert.match(await page.$eval('#settings-harnesses > .error', el => el.textContent), /Someone changed the providers of oc1 in the meantime/);
         assert.equal(await page.$eval(`${panel} .btn-primary`, el => el.disabled), true, 'the refused draft is gone');
         await page.close();
@@ -823,7 +853,7 @@ async function main() {
         await page.$eval(`${panel} .harness-provider-row[data-provider=acme] .harness-provider-remove`, el => el.click());
         await page.$eval(`${panel} .harness-provider-row[data-provider=local] .harness-provider-remove`, el => el.click());
         await page.$eval(`${panel} .btn-primary`, el => el.click());
-        await answer(page, await pending(page, 'PUT', putURL), 409, { error: 'provider_in_use', message: 'acme is in use', provider_id: 'acme', model_count: 1, in_use: [{ provider_id: 'acme', model_count: 1 }, { provider_id: 'local', model_count: 2 }] });
+        await answer(page, await pending(page, 'PUT', url), 409, { error: 'provider_in_use', message: 'acme is in use', provider_id: 'acme', model_count: 1, in_use: [{ provider_id: 'acme', model_count: 1 }, { provider_id: 'local', model_count: 2 }] });
         await page.waitForSelector(`${panel} .harness-provider-remove-models`);
         assert.equal(await page.$eval(`${panel} .harness-provider-remove-models`, el => el.title), 'Remove acme, local with their 3 models', 'the offer names every provider that would lose models');
         assert.match(await page.$eval(`${panel} .harness-provider-use`, el => el.textContent), /acme \(1\), local \(2\) still have models listed/);
@@ -833,11 +863,11 @@ async function main() {
         assert.equal(await page.$(`${panel} .harness-provider-remove-models`), null, 'an edit clears the offer');
         await page.$eval(`${panel} .harness-provider-row:last-of-type .harness-provider-remove`, el => el.click());
         await page.$eval(`${panel} .btn-primary`, el => el.click());
-        await answer(page, await pending(page, 'PUT', putURL), 409, { error: 'provider_in_use', message: 'x', provider_id: 'acme', model_count: 1, in_use: [{ provider_id: 'acme', model_count: 1 }, { provider_id: 'local', model_count: 2 }] });
+        await answer(page, await pending(page, 'PUT', url), 409, { error: 'provider_in_use', message: 'x', provider_id: 'acme', model_count: 1, in_use: [{ provider_id: 'acme', model_count: 1 }, { provider_id: 'local', model_count: 2 }] });
         await page.waitForSelector(`${panel} .harness-provider-remove-models`);
         await hold(page, 'GET /api/machines/mch_a/launchers');
         await page.$eval(`${panel} .harness-provider-remove-models`, el => el.click());
-        const again = await pending(page, 'PUT', putURL);
+        const again = await pending(page, 'PUT', url);
         assert.deepEqual(await page.evaluate(index => [window.__requests[index].body.remove_models, window.__requests[index].body.providers.map(item => item.id)], again), [true, []]);
         await page.close();
       }
@@ -848,34 +878,39 @@ async function main() {
         await page.$eval(`${panel} .harness-provider-row[data-provider=acme] .harness-provider-remove`, el => el.click());
         await hold(page, 'GET /api/machines/mch_a/launchers');
         await page.$eval(`${panel} .btn-primary`, el => el.click());
-        const put = await pending(page, 'PUT', putURL);
-        await type(page, `${panel} .harness-provider-row[data-provider=local] [name=name]`, 'Edited meanwhile');
+        const put = await pending(page, 'PUT', url);
+        await type(page, `${panel} .harness-provider-row[data-provider=local] [name=id]`, 'local-edited');
         await answer(page, put, 409, { error: 'provider_in_use', message: 'acme is in use', provider_id: 'acme', model_count: 1, in_use: [{ provider_id: 'acme', model_count: 1 }] });
-        await page.waitForFunction(selector => /changed while it was being saved/.test(document.querySelector(`${selector} .error`).textContent), {}, panel);
+        await page.waitForFunction(selector => /changed while it was being saved/.test(document.querySelector(`${selector} .harness-provider-error`).textContent), {}, panel);
         assert.equal(await page.$(`${panel} .harness-provider-remove-models`), null, 'no offer for a list that was edited during the save');
         await page.close();
       }
-      // The import: suggestions go into the unsaved list, not the server; one already there, one with a problem and one with an inline key say so.
+      // Reading the config offers the providers it declares: the models with their limits, an inline key and a problem disable a suggestion.
       {
-        const suggestions = { source: '~/.config/opencode/opencode.json', suggestions: [
-          { provider: provider('acme'), models: [], already_added: true },
-          { provider: provider('lab', { key_env: '' }), models: [{ slug: 'lab/x', label: 'X' }], inline_key: true },
-          { provider: provider('broken', { base_url: 'http://example.com/v1' }), models: [], problem: 'plain http is only for this machine' },
-          { provider: provider('team'), models: [] }], skipped: [{ id: 'anth', reason: 'not OpenAI-compatible' }] };
-        const page = await mount(setup(undefined, { [`POST ${putURL}/import`]: suggestions }));
+        const suggestions = { source, suggestions: [
+          { provider: { id: 'acme', name: 'Acme', base_url: 'https://acme.example/v1', key_env: 'ACME_KEY' }, models: [], already_added: true },
+          { provider: { id: 'lab', name: 'Lab', base_url: 'http://192.168.1.4:8080/v1' }, models: [{ slug: 'lab/x', label: 'X', context_tokens: 32000, output_tokens: 2000 }, { slug: 'lab/y', label: 'Y' }], inline_key: true },
+          { provider: { id: 'broken', name: 'Broken', base_url: 'https://broken.example/v1' }, models: [], problem: 'OpenCode ships a provider with this id' },
+          { provider: { id: 'team', name: 'Team', base_url: 'https://team.example/v1' }, models: [{ slug: 'team/m1', label: 'M one' }] }],
+          skipped: [{ id: 'anth', reason: 'it uses the package @ai-sdk/google' }] };
+        const page = await mount(setup(live(), keys, { [`POST ${url}/import`]: suggestions }));
         await page.waitForSelector(panel);
         await page.$eval(`${panel} .harness-provider-import`, el => el.click());
         await page.waitForSelector(`${panel} .harness-provider-suggestions`);
-        assert.deepEqual(await page.$$eval(`${panel} .harness-provider-suggestions input`, inputs => inputs.map(el => [el.getAttribute('aria-label'), el.disabled])), [['Add acme', true], ['Add lab', false], ['Add broken', true], ['Add team', false]]);
+        assert.deepEqual(await page.$$eval(`${panel} .harness-provider-suggestions input`, inputs => inputs.map(el => [el.getAttribute('aria-label'), el.disabled])),
+          [['Add acme', true], ['Add lab', true], ['Add broken', true], ['Add team', false]], 'already added, an inline key and a problem cannot be taken');
         const text = await page.$eval(`${panel} .harness-provider-suggestions`, el => el.textContent);
-        assert.match(text, /already in the list/); assert.match(text, /models: lab\/x/, 'the model ids of a suggestion are shown'); assert.match(text, /plain http is only for this machine/); assert.match(text, /set an environment variable and enter its name/); assert.match(text, /Not offered: anth \(not OpenAI-compatible\)/);
-        await page.$eval(`${panel} .harness-provider-suggestions [aria-label="Add lab"]`, el => el.click());
+        assert.match(text, /already in the list/);
+        assert.match(text, /models: lab\/x \(32000\), lab\/y \(no context limit\)/, 'the model limits of a suggestion are shown');
+        assert.match(text, /its key is written into the config as text/);
+        assert.match(text, /OpenCode ships a provider with this id/);
+        assert.match(text, /Not offered: anth \(it uses the package @ai-sdk\/google\)/);
         await page.$eval(`${panel} .harness-provider-suggestions [aria-label="Add team"]`, el => el.click());
         await page.$eval(`${panel} .harness-provider-suggestions .btn-primary`, el => el.click());
-        await page.waitForFunction(selector => document.querySelectorAll(`${selector} .harness-provider-row`).length === 4, {}, panel);
+        await page.waitForFunction(selector => document.querySelectorAll(`${selector} .harness-provider-row`).length === 3, {}, panel);
         assert.equal(await page.evaluate(() => window.__requests.filter(request => request.method === 'PUT').length), 0, 'nothing is saved by the import');
         assert.equal(await page.$eval(`${panel} .btn-primary`, el => el.disabled), false, 'the list is an unsaved draft');
-        assert.match(await page.$eval(`${panel} [role=status]:last-child`, el => el.textContent), /Save providers to keep them/);
+        assert.match(await page.$eval(`${panel} .harness-provider-status`, el => el.textContent), /Save providers to keep it/);
         await page.close();
       }
       // A listing that fails still names the endpoints that could not be asked.
@@ -891,16 +926,16 @@ async function main() {
       }
       // The import's refusals are shown.
       for (const [status, message, expected] of [[503, 'machine offline', /Can't read the OpenCode config now: machine offline/], [502, 'bad json', /could not be read: bad json/]]) {
-        const page = await mount(setup(undefined, { [`POST ${putURL}/import`]: null }));
+        const page = await mount(setup(live(), keys, { [`POST ${url}/import`]: null }));
         await page.waitForSelector(panel);
         await page.$eval(`${panel} .harness-provider-import`, el => el.click());
-        await answer(page, await pending(page, 'POST', `${putURL}/import`), status, { error: 'import_failed', message });
-        await page.waitForFunction((selector, text) => new RegExp(text).test(document.querySelector(`${selector} .error`).textContent), {}, panel, expected.source);
+        await answer(page, await pending(page, 'POST', `${url}/import`), status, { error: 'import_failed', message });
+        await page.waitForFunction((selector, text) => new RegExp(text).test(document.querySelector(`${selector} .harness-provider-error`).textContent), {}, panel, expected.source);
         await page.close();
       }
       // Detecting models names the providers whose endpoint could not be asked.
       {
-        const page = await mount(setup(undefined, { 'POST /api/machines/mch_a/launchers/oc1/models/sync': { candidates: [{ slug: 'acme/big', label: 'Big', already_listed: true }], source: 'harness', endpoint_problems: { local: 'connection refused' } } }));
+        const page = await mount(setup(live(), keys, { 'POST /api/machines/mch_a/launchers/oc1/models/sync': { candidates: [{ slug: 'acme/big', label: 'Big', already_listed: true }], source: 'harness', endpoint_problems: { local: 'connection refused' } } }));
         await page.waitForSelector(`${card('oc1')} .harness-model-detect`);
         await page.$eval(`${card('oc1')} .harness-model-detect`, el => el.click());
         await page.waitForSelector(`${card('oc1')} .harness-endpoint-problems`);

@@ -341,3 +341,52 @@ func TestDockerTurnOnACustomProviderForwardsTheKeyByName(t *testing.T) {
 		t.Fatal("the launcher was started for a turn that was refused")
 	}
 }
+
+// A model with limits of its own uses them, while the provider-wide pair stays the default for the models without one: one endpoint can hold a
+// large and a small model, and each has to compact below its own window. A model with neither keeps the fallback compaction point.
+func TestProviderDocumentUsesEachModelsOwnLimits(t *testing.T) {
+	providers := []adapter.CustomProvider{{ID: "mix", NPM: adapter.CustomProviderNPM, BaseURL: "http://127.0.0.1:8080/v1", ContextTokens: 200000, OutputTokens: 16000,
+		Models: []adapter.CustomProviderModel{
+			{ID: "small", Name: "Small", ContextTokens: 32000, OutputTokens: 2000},
+			{ID: "plain", Name: "Plain"},
+			{ID: "unknown", Name: "Unknown", ContextTokens: 0},
+		}}}
+	// A model that shares the provider-wide pair says so by carrying no own pair; the provider-wide 200k applies to "plain".
+	providers[0].Models[2] = adapter.CustomProviderModel{ID: "big", Name: "Big", ContextTokens: 1000000, OutputTokens: 64000}
+	doc, _, err := ProviderDocument(providers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The shared buffer follows the smallest declared window: the small model's 32k means a 6,400 buffer.
+	if got := opencodeReservedTokens(providers); got != 6400 {
+		t.Fatalf("shared reserved buffer = %d, want 6400", got)
+	}
+	models := doc["mix"].(map[string]any)["models"].(map[string]any)
+	for _, tc := range []struct {
+		id          string
+		window, out int64
+	}{{"small", 25600, 2000}, {"plain", 160000, 16000}, {"big", 730000, 64000}} {
+		limit := models[tc.id].(map[string]any)["limit"].(map[string]any)
+		if limit["context"] != tc.window || limit["input"] != tc.window || limit["output"] != tc.out {
+			t.Errorf("%s limit = %+v, want context and input %d and output %d", tc.id, limit, tc.window, tc.out)
+		}
+	}
+}
+
+// A model the config declares no window for keeps today's fallback: the compaction point plus the turn's shared buffer, never a smaller invented
+// one. This is the case the Providers page and `aimebu doctor` warn about.
+func TestProviderDocumentFallsBackForAModelWithoutAWindow(t *testing.T) {
+	providers := []adapter.CustomProvider{{ID: "plain", NPM: adapter.CustomProviderNPM, BaseURL: "http://127.0.0.1:8080/v1",
+		Models: []adapter.CustomProviderModel{{ID: "x", Name: "X"}}}}
+	doc, _, err := ProviderDocument(providers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := doc["plain"].(map[string]any)["models"].(map[string]any)["x"].(map[string]any)["limit"].(map[string]any)
+	if got, want := limit["context"], adapter.OpencodeCompactionInputLimit(); got != want {
+		t.Fatalf("fallback context = %v, want %v", got, want)
+	}
+	if got := limit["output"]; got != int64(opencodeDefaultOutputTokens) {
+		t.Fatalf("fallback output = %v", got)
+	}
+}

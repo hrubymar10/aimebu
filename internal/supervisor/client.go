@@ -471,7 +471,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
-	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsLaunchers: true, SupportsProviders: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
 		return err
 	}
 	ack, err := readFrame(ctx, conn)
@@ -1304,6 +1304,16 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 			c.maybeReprobeCodexHome(row)
 		}
 		containerized, sharesHome, launcherConfirmsEnd = facts.Containerized, facts.SharesHome, facts.ConfirmsEnd
+	}
+	// A custom provider is the machine's own OpenCode config, read now, at the start of every turn: the delivery names only the provider ids and
+	// the models the harness lists, so an endpoint or a limit edited in that file reaches this turn with no aimebu change, and a provider or model
+	// the file no longer declares fails the start with the file named instead of running against a stale copy.
+	if delivery.Agent.Tool == "opencode" && len(delivery.Providers) > 0 {
+		live, err := ResolveProviders(delivery.Providers, delivery.Agent.Model)
+		if err != nil {
+			return err
+		}
+		spec.Providers = live
 	}
 	if delivery.DockerOnly && !containerized && delivery.Agent.Tool != "fake" {
 		c.retireWarm(delivery.AgentID, "native launcher while docker-only is on")

@@ -7,30 +7,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 )
 
-const (
-	harnessProvidersMax      = 16
-	harnessProviderNameMax   = 80
-	harnessProviderURLMax    = 512
-	harnessProviderTokensMax = 10_000_000
-)
+const harnessProvidersMax = 16
 
-// HarnessProviderNPM is the only package a custom provider may name. OpenCode npm-installs the package of a provider at run time, so
-// any other name would let a saved setting run someone else's code on the machine.
-const HarnessProviderNPM = adapter.CustomProviderNPM
-
-var (
-	harnessProviderIDPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
-	harnessProviderEnvPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-)
+var harnessProviderIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 
 // reservedProviderIDs are providers OpenCode ships. A custom provider by one of these ids would silently replace the built-in one for
 // every model with that prefix.
@@ -66,25 +51,19 @@ func (e *HarnessProviderInUseError) Error() string {
 	return fmt.Sprintf("provider %q is still used by %d model(s)", e.ProviderID, e.Models)
 }
 
-// HarnessProvider is one custom OpenCode provider. KeyEnv names the environment variable the key is read from on the machine that runs the
-// turn (empty: the endpoint takes no key); the key itself is never stored. The token limits, when set, apply to every model of the
-// provider (0 leaves them to OpenCode).
+// HarnessProvider is one custom OpenCode provider a harness may run models on. Only its id is stored: the endpoint, the key variable and the
+// token limits of its models live in the machine's own OpenCode config, which the supervisor reads live at the start of every turn
+// (docs/adapter.md, "Custom providers"). A saved provider that the config no longer declares makes the start of a turn on one of its models
+// fail, naming the file, rather than run against a stale endpoint.
 type HarnessProvider struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	NPM           string `json:"npm"`
-	BaseURL       string `json:"base_url"`
-	KeyEnv        string `json:"key_env"`
-	ContextTokens int    `json:"context_tokens,omitempty"`
-	OutputTokens  int    `json:"output_tokens,omitempty"`
+	ID string `json:"id"`
 }
 
 // HarnessProvidersRev names one version of a harness's provider list, as HarnessModelsRev does for its models.
 func HarnessProvidersRev(providers []HarnessProvider) string {
 	digest := sha256.New()
 	for _, p := range providers {
-		fmt.Fprintf(digest, "%d:%s|%d:%s|%d:%s|%d:%s|%d:%s|%d|%d\n", len(p.ID), p.ID, len(p.Name), p.Name, len(p.NPM), p.NPM,
-			len(p.BaseURL), p.BaseURL, len(p.KeyEnv), p.KeyEnv, p.ContextTokens, p.OutputTokens)
+		fmt.Fprintf(digest, "%d:%s\n", len(p.ID), p.ID)
 	}
 	return hex.EncodeToString(digest.Sum(nil))[:16]
 }
@@ -93,17 +72,38 @@ func HarnessProvidersRev(providers []HarnessProvider) string {
 // pointed at (see adapter.ProtectedKeyEnv).
 func ProtectedProviderEnv(name string) bool { return adapter.ProtectedKeyEnv(name) }
 
-// providerEndpointAllowsPlainHTTP is true for a host a key may cross unencrypted: this machine, the Docker host alias, or a private
-// network address (a local model server). Any other host must use https.
-func providerEndpointAllowsPlainHTTP(host string) bool {
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "host.docker.internal" {
-		return true
+// HarnessProviders returns a harness's providers in the owner's order.
+func (s *Store) HarnessProviders(ctx context.Context, launcherID string) ([]HarnessProvider, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM harness_provider WHERE launcher_id=? ORDER BY position`, launcherID)
+	if err != nil {
+		return nil, err
 	}
-	ip := net.ParseIP(host)
-	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
+	return scanHarnessProviders(rows)
 }
 
-// ValidateHarnessProviders checks a harness's complete provider list. An empty list is always allowed.
+// MachineHarnessProviders returns the providers of every harness of a machine, by launcher id.
+func (s *Store) MachineHarnessProviders(ctx context.Context, machineID string) (map[string][]HarnessProvider, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.launcher_id,p.id
+		FROM harness_provider p JOIN machine_launcher l ON l.id=p.launcher_id WHERE l.machine_id=? ORDER BY p.launcher_id,p.position`, machineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]HarnessProvider{}
+	for rows.Next() {
+		var id string
+		var p HarnessProvider
+		if err := rows.Scan(&id, &p.ID); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], p)
+	}
+	return out, rows.Err()
+}
+
+// ValidateHarnessProviders checks a harness's complete provider list. An empty list is always allowed. Only the ids are checked: everything
+// else a provider used to hold (endpoint, key variable, limits) now lives in the machine's OpenCode config, which the supervisor reads when it
+// starts a turn.
 func ValidateHarnessProviders(family string, providers []HarnessProvider) error {
 	if len(providers) == 0 {
 		return nil
@@ -126,83 +126,8 @@ func ValidateHarnessProviders(family string, providers []HarnessProvider) error 
 			return fmt.Errorf("duplicate provider id %q", p.ID)
 		}
 		seen[p.ID] = true
-		if p.Name == "" || utf8.RuneCountInString(p.Name) > harnessProviderNameMax {
-			return fmt.Errorf("provider %q needs a name of at most %d characters", p.ID, harnessProviderNameMax)
-		}
-		if p.NPM != HarnessProviderNPM {
-			return fmt.Errorf("provider %q: npm package must be %s", p.ID, HarnessProviderNPM)
-		}
-		if err := validateProviderURL(p.ID, p.BaseURL); err != nil {
-			return err
-		}
-		if p.KeyEnv != "" {
-			if !harnessProviderEnvPattern.MatchString(p.KeyEnv) {
-				return fmt.Errorf("provider %q: key variable %q must be an upper-case environment variable name", p.ID, p.KeyEnv)
-			}
-			if ProtectedProviderEnv(p.KeyEnv) {
-				return fmt.Errorf("provider %q: %s is a variable the harness or its launcher uses itself and cannot hold a key", p.ID, p.KeyEnv)
-			}
-		}
-		if p.ContextTokens < 0 || p.ContextTokens > harnessProviderTokensMax || p.OutputTokens < 0 || p.OutputTokens > harnessProviderTokensMax {
-			return fmt.Errorf("provider %q: token limits must be between 0 and %d", p.ID, harnessProviderTokensMax)
-		}
-		if (p.ContextTokens == 0) != (p.OutputTokens == 0) {
-			return fmt.Errorf("provider %q: set both token limits (context and output) or neither", p.ID)
-		}
 	}
 	return nil
-}
-
-func validateProviderURL(id, raw string) error {
-	if raw == "" || len(raw) > harnessProviderURLMax {
-		return fmt.Errorf("provider %q needs a base URL of at most %d characters", id, harnessProviderURLMax)
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.Hostname() == "" {
-		return fmt.Errorf("provider %q: %q is not a valid base URL", id, raw)
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
-		return fmt.Errorf("provider %q: the base URL must not carry credentials, a query or a fragment", id)
-	}
-	switch u.Scheme {
-	case "https":
-	case "http":
-		if !providerEndpointAllowsPlainHTTP(strings.ToLower(u.Hostname())) {
-			return fmt.Errorf("provider %q: plain http is only allowed for this machine, host.docker.internal or a private network address; use https", id)
-		}
-	default:
-		return fmt.Errorf("provider %q: the base URL must start with https:// (or http:// for a local or private address)", id)
-	}
-	return nil
-}
-
-// HarnessProviders returns a harness's providers in the owner's order.
-func (s *Store) HarnessProviders(ctx context.Context, launcherID string) ([]HarnessProvider, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,npm,base_url,key_env,context_tokens,output_tokens FROM harness_provider WHERE launcher_id=? ORDER BY position`, launcherID)
-	if err != nil {
-		return nil, err
-	}
-	return scanHarnessProviders(rows)
-}
-
-// MachineHarnessProviders returns the providers of every harness of a machine, by launcher id.
-func (s *Store) MachineHarnessProviders(ctx context.Context, machineID string) (map[string][]HarnessProvider, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.launcher_id,p.id,p.name,p.npm,p.base_url,p.key_env,p.context_tokens,p.output_tokens
-		FROM harness_provider p JOIN machine_launcher l ON l.id=p.launcher_id WHERE l.machine_id=? ORDER BY p.launcher_id,p.position`, machineID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string][]HarnessProvider{}
-	for rows.Next() {
-		var id string
-		var p HarnessProvider
-		if err := rows.Scan(&id, &p.ID, &p.Name, &p.NPM, &p.BaseURL, &p.KeyEnv, &p.ContextTokens, &p.OutputTokens); err != nil {
-			return nil, err
-		}
-		out[id] = append(out[id], p)
-	}
-	return out, rows.Err()
 }
 
 func scanHarnessProviders(rows *sql.Rows) ([]HarnessProvider, error) {
@@ -210,7 +135,7 @@ func scanHarnessProviders(rows *sql.Rows) ([]HarnessProvider, error) {
 	providers := []HarnessProvider{}
 	for rows.Next() {
 		var p HarnessProvider
-		if err := rows.Scan(&p.ID, &p.Name, &p.NPM, &p.BaseURL, &p.KeyEnv, &p.ContextTokens, &p.OutputTokens); err != nil {
+		if err := rows.Scan(&p.ID); err != nil {
 			return nil, err
 		}
 		providers = append(providers, p)
@@ -281,8 +206,7 @@ func (s *Store) ReplaceHarnessProvidersIfRev(ctx context.Context, actor, machine
 			return err
 		}
 		for i, p := range providers {
-			if _, err := tx.Exec(`INSERT INTO harness_provider(launcher_id,id,name,npm,base_url,key_env,context_tokens,output_tokens,position) VALUES (?,?,?,?,?,?,?,?,?)`,
-				launcherID, p.ID, p.Name, p.NPM, p.BaseURL, p.KeyEnv, p.ContextTokens, p.OutputTokens, i); err != nil {
+			if _, err := tx.Exec(`INSERT INTO harness_provider(launcher_id,id,position) VALUES (?,?,?)`, launcherID, p.ID, i); err != nil {
 				return err
 			}
 		}
@@ -323,7 +247,7 @@ func (tx *Tx) launcherActivityJSON(machineID, launcherID, actor, action, before,
 }
 
 func (tx *Tx) harnessProviderList(launcherID string) ([]HarnessProvider, error) {
-	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,name,npm,base_url,key_env,context_tokens,output_tokens FROM harness_provider WHERE launcher_id=? ORDER BY position`, launcherID)
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id FROM harness_provider WHERE launcher_id=? ORDER BY position`, launcherID)
 	if err != nil {
 		return nil, err
 	}
@@ -347,9 +271,10 @@ func (tx *Tx) harnessModelSlugsWithPrefix(launcherID, prefix string) ([]string, 
 	return slugs, rows.Err()
 }
 
-// providersForTurn is the provider document an OpenCode turn carries: the one provider of the harness whose "<id>/" prefix the turn's model
-// has, with the harness's models of that provider, or nothing when the model belongs to a provider OpenCode ships (or the harness is not
-// OpenCode). The turn needs no other provider, so no other one is sent.
+// providersForTurn names the one provider of the harness whose "<id>/" prefix the turn's model has, with the harness's models of that
+// provider, or nothing when the model belongs to a provider OpenCode ships (or the harness is not OpenCode). Only ids travel: the supervisor
+// reads the endpoint, the key variable and the per-model limits from the machine's own OpenCode config when it starts the turn, and a
+// provider or model that config no longer declares fails the start.
 func (tx *Tx) providersForTurn(launcherID, tool, model string) ([]adapter.CustomProvider, error) {
 	if tool != "opencode" || launcherID == "" {
 		return nil, nil
@@ -358,15 +283,15 @@ func (tx *Tx) providersForTurn(launcherID, tool, model string) ([]adapter.Custom
 	if !found {
 		return nil, nil
 	}
-	var p adapter.CustomProvider
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT id,name,npm,base_url,key_env,context_tokens,output_tokens FROM harness_provider WHERE launcher_id=? AND id=?`, launcherID, prefix).
-		Scan(&p.ID, &p.Name, &p.NPM, &p.BaseURL, &p.KeyEnv, &p.ContextTokens, &p.OutputTokens)
+	var providerID string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM harness_provider WHERE launcher_id=? AND id=?`, launcherID, prefix).Scan(&providerID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	p := adapter.CustomProvider{ID: providerID}
 	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT slug,label FROM harness_model WHERE launcher_id=? AND available=1 AND substr(slug,1,?)=? ORDER BY position`, launcherID, len(prefix)+1, prefix+"/")
 	if err != nil {
 		return nil, err
@@ -419,8 +344,7 @@ func (s *Store) HarnessCustomProviders(ctx context.Context, launcherID string) (
 	}
 	out := make([]adapter.CustomProvider, 0, len(providers))
 	for _, p := range providers {
-		custom := adapter.CustomProvider{ID: p.ID, Name: p.Name, NPM: p.NPM, BaseURL: p.BaseURL, KeyEnv: p.KeyEnv, ContextTokens: p.ContextTokens, OutputTokens: p.OutputTokens,
-			Models: []adapter.CustomProviderModel{}}
+		custom := adapter.CustomProvider{ID: p.ID, Models: []adapter.CustomProviderModel{}}
 		for _, model := range models {
 			if id, found := strings.CutPrefix(model.Slug, p.ID+"/"); found {
 				custom.Models = append(custom.Models, adapter.CustomProviderModel{ID: id, Name: model.Label})

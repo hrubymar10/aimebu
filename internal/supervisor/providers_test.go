@@ -16,6 +16,8 @@ import (
 	"github.com/goccy/go-json"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter/opencode"
+	"github.com/hrubymar10/aimebu/v2/internal/opencodeconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
@@ -33,7 +35,7 @@ func TestStripJSONC(t *testing.T) {
 		"trailing comma comment": {"[1,2, // end\n]", "[1,2 \n]"},
 		"inner commas stay":      {`{"a":[1,2],"b":3}`, `{"a":[1,2],"b":3}`},
 	} {
-		got := string(stripJSONC([]byte(c.in)))
+		got := string(opencodeconfig.StripJSONC([]byte(c.in)))
 		if got != c.want {
 			t.Errorf("%s: got %q, want %q", name, got, c.want)
 		}
@@ -96,13 +98,16 @@ func TestImportReadsProvidersAndNeverCopiesAKey(t *testing.T) {
 	}
 	corp := byID["corp-llm"]
 	if corp.Provider.KeyEnv != "CORP_LLM_KEY" || corp.InlineKey || corp.Provider.Name != "Corp LLM" || corp.Provider.BaseURL != "https://llm.example.com/v1" ||
-		corp.Provider.ContextTokens != 128000 || corp.Provider.OutputTokens != 8192 || len(corp.Provider.Models) != 2 ||
-		corp.Provider.Models[0] != (adapter.CustomProviderModel{ID: "big", Name: "big"}) || corp.Provider.Models[1] != (adapter.CustomProviderModel{ID: "fast", Name: "Fast"}) {
-		t.Fatalf("corp-llm: %+v", corp)
+		len(corp.Provider.Models) != 2 ||
+		corp.Provider.Models[0] != (adapter.CustomProviderModel{ID: "big", Name: "big", ContextTokens: 128000, OutputTokens: 8192}) ||
+		corp.Provider.Models[1] != (adapter.CustomProviderModel{ID: "fast", Name: "Fast", ContextTokens: 128000, OutputTokens: 8192}) {
+		t.Fatalf("corp-llm, each model with its own limits: %+v", corp)
 	}
 	inline := byID["inline-llm"]
-	if inline.Provider.KeyEnv != "" || !inline.InlineKey || inline.Provider.ContextTokens != 0 || len(inline.Provider.Models) != 2 {
-		t.Fatalf("a key written into the config is only flagged, and models with different limits set none: %+v", inline)
+	if inline.Provider.KeyEnv != "" || !inline.InlineKey || len(inline.Provider.Models) != 2 ||
+		inline.Provider.Models[0] != (adapter.CustomProviderModel{ID: "x", Name: "x", ContextTokens: 1000, OutputTokens: 100}) ||
+		inline.Provider.Models[1] != (adapter.CustomProviderModel{ID: "y", Name: "y"}) {
+		t.Fatalf("a key written into the config is only flagged, and models that differ keep their own limits: %+v", inline)
 	}
 	if file := byID["file-llm"]; file.Provider.KeyEnv != "" || !file.InlineKey {
 		t.Fatalf("a file reference is not a variable: %+v", file)
@@ -492,12 +497,185 @@ func TestOpencodeListingWithNoModelsStillAsksTheCustomEndpoints(t *testing.T) {
 	if len(extras.problems) != 2 {
 		t.Fatalf("problems: %v", extras.problems)
 	}
-	// The answer frame carries them with the failure.
+	// The answer frame carries them with the failure. A detect frame sends provider ids only, so the endpoint and the key are the machine's
+	// own config: it has to declare the provider, or the listing fails before any endpoint is asked.
+	liveConfigFixture(t, fmt.Sprintf(`{"provider":{"bad":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":%q},"models":{"fast":{}}}}}`, server.URL+"/bad"))
 	client := &Client{ConfigDir: t.TempDir()}
 	result := client.detectResult(t.Context(), protocol.Frame{ReqID: "r", Detect: &protocol.DetectRequest{Kind: "models", Family: "opencode", Command: command, LauncherID: "none",
 		Providers: []adapter.CustomProvider{custom("bad", "/bad")}}})
 	var asked protocol.ProviderModelsAnswer
 	if result.Code != "detect_failed" || json.Unmarshal(result.Details, &asked) != nil || !strings.Contains(asked.EndpointProblems["bad"], "HTTP 500") {
 		t.Fatalf("the failure frame: %+v", result)
+	}
+}
+
+// liveConfigFixture writes a person's OpenCode config under a temporary XDG_CONFIG_HOME and returns nothing: liveProviders reads the same lookup
+// a turn uses, so a test needs no home folder and the real ~/.config/opencode is never read.
+func liveConfigFixture(t *testing.T, body string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	folder := filepath.Join(dir, "opencode")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "opencode.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// liveConfigBody is one custom provider whose fast model declares a small window and whose big model declares none.
+func liveConfigBody(contextTokens int) string {
+	return fmt.Sprintf(`{"provider":{"corp":{"npm":"@ai-sdk/openai-compatible","name":"Corp LLM",
+		"options":{"baseURL":"https://llm.example.com/v1","apiKey":"{env:CORP_KEY}"},
+		"models":{"fast":{"name":"Fast","limit":{"context":%d,"output":2000}},"big":{"limit":{}}}}}}`, contextTokens)
+}
+
+// The turn's provider document is built from the config as it is at that start: an edit between two starts changes the generated limits with no
+// aimebu change, and a model the config gives no window keeps today's fallback (adapter.CompactionTriggerTokens).
+func TestLaunchProvidersAreReadLiveFromTheConfig(t *testing.T) {
+	liveConfigFixture(t, liveConfigBody(32000))
+	config, err := liveProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Path == "" || !strings.HasSuffix(config.Path, filepath.Join("opencode", "opencode.json")) {
+		t.Fatalf("the live config's path: %q", config.Path)
+	}
+	resolved, err := provisionedProviders(config, []adapter.CustomProvider{{ID: "corp"}}, "corp/fast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resolved) != 1 || resolved[0].BaseURL != "https://llm.example.com/v1" || resolved[0].KeyEnv != "CORP_KEY" || resolved[0].Name != "Corp LLM" {
+		t.Fatalf("the provider's live endpoint: %+v", resolved)
+	}
+	if len(resolved[0].Models) != 2 || resolved[0].Models[0] != (adapter.CustomProviderModel{ID: "big", Name: "big"}) ||
+		resolved[0].Models[1] != (adapter.CustomProviderModel{ID: "fast", Name: "Fast", ContextTokens: 32000, OutputTokens: 2000}) {
+		t.Fatalf("the models' live limits: %+v", resolved[0].Models)
+	}
+	limits := func(providers []adapter.CustomProvider) map[string]map[string]any {
+		t.Helper()
+		document, _, err := opencode.ProviderDocument(providers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		models := document["corp"].(map[string]any)["models"].(map[string]any)
+		out := map[string]map[string]any{}
+		for id, entry := range models {
+			out[id] = entry.(map[string]any)["limit"].(map[string]any)
+		}
+		return out
+	}
+	first := limits(resolved)
+	if first["fast"]["context"] != int64(25600) || first["fast"]["output"] != int64(2000) {
+		t.Fatalf("fast at its own 32k window: %+v", first["fast"])
+	}
+	// The big model declares no window: today's fallback plus the turn's shared buffer for the small model.
+	if first["big"]["context"] != int64(adapter.CompactionTriggerTokens+6400) {
+		t.Fatalf("big on the fallback: %+v", first["big"])
+	}
+	// The person edits the config; the next start builds from the new text.
+	liveConfigFixture(t, liveConfigBody(128000))
+	again, err := liveProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err = provisionedProviders(again, []adapter.CustomProvider{{ID: "corp"}}, "corp/fast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second := limits(resolved); second["fast"]["context"] != int64(102400) {
+		t.Fatalf("after the config edit the limit is still the old one: %+v", second["fast"])
+	}
+}
+
+// A provider or model the config no longer declares fails the start with the file named; a key written into the config as text does too. There is
+// no silent fallback to a stale endpoint or to a model the config does not declare.
+func TestLaunchProvidersRefuseWhatTheConfigNoLongerDeclares(t *testing.T) {
+	liveConfigFixture(t, liveConfigBody(32000))
+	config, err := liveProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provisionedProviders(config, []adapter.CustomProvider{{ID: "gone"}}, "gone/x"); err == nil ||
+		!strings.Contains(err.Error(), "gone") || !strings.Contains(err.Error(), config.ShortPath) {
+		t.Fatalf("a provider the config lost: %v", err)
+	}
+	if _, err := provisionedProviders(config, []adapter.CustomProvider{{ID: "corp"}}, "corp/nope"); err == nil ||
+		!strings.Contains(err.Error(), "nope") || !strings.Contains(err.Error(), "big, fast") {
+		t.Fatalf("a model the config lost: %v", err)
+	}
+	liveConfigFixture(t, `{"provider":{"corp":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://llm.example.com/v1","apiKey":"sk-literal"},"models":{"fast":{}}}}}`)
+	config, err = liveProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provisionedProviders(config, []adapter.CustomProvider{{ID: "corp"}}, "corp/fast"); err == nil || !strings.Contains(err.Error(), "writes its key into the config as text") {
+		t.Fatalf("a key in the config text: %v", err)
+	}
+	// A machine with no config at all: the provider cannot be resolved, and the error says where a config belongs.
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	config, err = liveProviders()
+	if err != nil || config.Path != "" {
+		t.Fatalf("no config: %+v %v", config, err)
+	}
+	if _, err := provisionedProviders(config, []adapter.CustomProvider{{ID: "corp"}}, "corp/fast"); err == nil || !strings.Contains(err.Error(), "opencode.json") {
+		t.Fatalf("no config file: %v", err)
+	}
+}
+
+// A model the config declares without a context limit does not start at the fallback compaction point: the turn is refused, naming the file, the
+// provider and the model and the keys to set (limit.context, and limit.output too when the config declares none either). A model the config
+// gives a context limit but no output limit still starts, with OpenCode's own default output limit, and a model listing (no turn) is not refused.
+func TestLaunchProvidersRefuseAModelWithoutAContextLimit(t *testing.T) {
+	liveConfigFixture(t, `{"provider":{"corp":{"npm":"@ai-sdk/openai-compatible","name":"Corp LLM",
+		"options":{"baseURL":"https://llm.example.com/v1","apiKey":"{env:CORP_KEY}"},
+		"models":{"fast":{"name":"Fast","limit":{}}}}}}`)
+	config, err := liveProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provisionedProviders(config, []adapter.CustomProvider{{ID: "corp"}}, "corp/fast"); err == nil ||
+		!strings.Contains(err.Error(), config.ShortPath) || !strings.Contains(err.Error(), `"fast"`) || !strings.Contains(err.Error(), `"corp"`) ||
+		!strings.Contains(err.Error(), "limit.context and limit.output") || !strings.Contains(err.Error(), "fails to start") {
+		t.Fatalf("a model with no limit at all: %v", err)
+	}
+	// An output limit alone is not a context limit, and the message then asks only for limit.context.
+	liveConfigFixture(t, `{"provider":{"corp":{"npm":"@ai-sdk/openai-compatible","name":"Corp LLM",
+		"options":{"baseURL":"https://llm.example.com/v1","apiKey":"{env:CORP_KEY}"},
+		"models":{"fast":{"name":"Fast","limit":{"output":2000}}}}}}`)
+	config, err = liveProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provisionedProviders(config, []adapter.CustomProvider{{ID: "corp"}}, "corp/fast"); err == nil ||
+		!strings.Contains(err.Error(), "limit.context") || strings.Contains(err.Error(), "limit.output") {
+		t.Fatalf("a model with an output limit only: %v", err)
+	}
+	// The model listing (no turn) keeps the models as they are and fills in whatever limits the config has.
+	listed, err := provisionedProviders(config, []adapter.CustomProvider{{ID: "corp", Models: []adapter.CustomProviderModel{{ID: "fast", Name: "Fast"}}}}, "")
+	if err != nil || len(listed) != 1 || len(listed[0].Models) != 1 || listed[0].Models[0].ContextTokens != 0 || listed[0].Models[0].OutputTokens != 2000 {
+		t.Fatalf("a model listing: %+v %v", listed, err)
+	}
+	// A context limit is what a start needs; with it the turn goes through even when the config declares no output limit.
+	liveConfigFixture(t, `{"provider":{"corp":{"npm":"@ai-sdk/openai-compatible","name":"Corp LLM",
+		"options":{"baseURL":"https://llm.example.com/v1","apiKey":"{env:CORP_KEY}"},
+		"models":{"fast":{"name":"Fast","limit":{"context":320000}}}}}}`)
+	config, err = liveProviders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := provisionedProviders(config, []adapter.CustomProvider{{ID: "corp"}}, "corp/fast")
+	if err != nil || len(resolved) != 1 || len(resolved[0].Models) != 1 || resolved[0].Models[0].ContextTokens != 320000 || resolved[0].Models[0].OutputTokens != 0 {
+		t.Fatalf("a model with a context limit alone: %+v %v", resolved, err)
+	}
+	document, _, err := opencode.ProviderDocument(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := document["corp"].(map[string]any)["models"].(map[string]any)["fast"].(map[string]any)["limit"].(map[string]any)
+	if limit["context"] != int64(256000) || limit["output"] != int64(32000) {
+		t.Fatalf("the generated limit of a context-only model: %+v", limit)
 	}
 }

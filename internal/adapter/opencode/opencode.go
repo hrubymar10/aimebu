@@ -474,16 +474,40 @@ func opencodeReservedTokens(providers []adapter.CustomProvider) int64 {
 	reserved := adapter.OpencodeCompactionInputLimit() - adapter.CompactionTriggerTokens
 	for _, provider := range providers {
 		if provider.ContextTokens > 0 {
-			buffer := adapter.CompactionTriggerFor(int64(provider.ContextTokens)) / 4
-			if buffer < 1 {
-				buffer = 1
-			}
-			if buffer < reserved {
-				reserved = buffer
+			reserved = min(reserved, reservedFor(provider.ContextTokens))
+		}
+		for _, model := range provider.Models {
+			if window := modelWindow(provider, model); window > 0 {
+				reserved = min(reserved, reservedFor(window))
 			}
 		}
 	}
 	return reserved
+}
+
+func reservedFor(window int) int64 {
+	buffer := adapter.CompactionTriggerFor(int64(window)) / 4
+	if buffer < 1 {
+		buffer = 1
+	}
+	return buffer
+}
+
+// modelWindow is the context window of one model: the window the config declares for the model wins, then the provider-wide one, and 0
+// when neither declares one (a turn then uses the fallback compaction point).
+func modelWindow(p adapter.CustomProvider, m adapter.CustomProviderModel) int {
+	if m.ContextTokens > 0 {
+		return m.ContextTokens
+	}
+	return p.ContextTokens
+}
+
+// modelOutput is the output limit of one model on the same terms as modelWindow.
+func modelOutput(p adapter.CustomProvider, m adapter.CustomProviderModel) int {
+	if m.OutputTokens > 0 {
+		return m.OutputTokens
+	}
+	return p.OutputTokens
 }
 
 // inputLimit is the reduced context and input window for a declared model.
@@ -522,13 +546,13 @@ func ProviderDocument(providers []adapter.CustomProvider) (document map[string]a
 		models := map[string]any{}
 		for _, m := range p.Models {
 			model := map[string]any{"name": m.Name}
-			window := inputLimit(p.ContextTokens, reserved)
-			output := p.OutputTokens
+			window := inputLimit(modelWindow(p, m), reserved)
+			output := int64(modelOutput(p, m))
 			if output <= 0 {
 				output = opencodeDefaultOutputTokens
 			}
-			if int64(output) > window {
-				output = int(window)
+			if output > window {
+				output = window
 			}
 			// OpenCode auto-compacts at limit.input - compaction.reserved.
 			model["limit"] = map[string]any{"context": window, "output": output, "input": window}

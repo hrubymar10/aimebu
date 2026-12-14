@@ -1035,19 +1035,23 @@ Machines and workspace
   for `harness-docker` in older API requests). Active or stopping agents
   (including revoked agents) and in-flight switch targets block edits and
   removal until their stop or switch is observed.
-- **harness_provider**(launcher_id → machine_launcher ON DELETE CASCADE, id, name,
-  npm, base_url, key_env, context_tokens, output_tokens, position) — PRIMARY KEY
-  (launcher_id, id). A custom OpenCode provider: an OpenAI-compatible endpoint whose
-  models are ordinary `harness_model` rows with the slug `<id>/<model>`. `npm` is
-  always `@ai-sdk/openai-compatible` (OpenCode installs a provider's package at run
-  time, so nothing else is accepted). `key_env` is the NAME of the environment
-  variable the key is read from on the machine that runs the turn (empty: no key);
-  **no key or key value is stored anywhere**. Plain `http://` is accepted only for
-  loopback, `host.docker.internal` and private-network hosts. The list is replaced
-  whole, with the same revision check as models (`stale_providers`); dropping a
-  provider that models still use is refused (`provider_in_use`) unless its models
-  are removed in the same transaction (the refusal lists every such provider, `in_use`). Changes are logged as `providers` in
-  `machine_launcher_activity`. Migration 91.
+- **harness_provider**(launcher_id → machine_launcher ON DELETE CASCADE, id,
+  position) — PRIMARY KEY (launcher_id, id). A custom OpenCode provider: an
+  OpenAI-compatible endpoint whose models are ordinary `harness_model` rows with the
+  slug `<id>/<model>`. **Only the id is stored**: the endpoint, its npm package, its
+  name, the NAME of the environment variable its key is read from and the context and
+  output limit of each model are the machine's own OpenCode config, read by the
+  supervisor at the start of every turn (see the `deliver` and `detect` provider
+  fields). No key or key value is stored anywhere. `id` matches
+  `^[a-z][a-z0-9-]{0,39}$` and is not one OpenCode ships (`openai`, …); at most 16
+  providers per harness. The list is replaced whole, with the same revision check as
+  models (`stale_providers`); dropping a provider that models still use is refused
+  (`provider_in_use`) unless its models are removed in the same transaction (the
+  refusal lists every such provider, `in_use`). Changes are logged as `providers` in
+  `machine_launcher_activity`. Migration 91; migration 199 rebuilds the table to just
+  those three columns (the endpoint, key and limit columns are dropped, not left dead:
+  the machine's config is the only source; the server log names each dropped provider by
+  id, endpoint and key variable name before the drop).
 - **harness_model**(launcher_id → machine_launcher ON DELETE CASCADE, slug,
   label, note, is_default, position, source, available) — PRIMARY KEY (launcher_id, slug); a
   partial unique index allows one default per harness. The slug is the exact model
@@ -2478,8 +2482,8 @@ current doctor key with HTTP 403. It returns
 `launchers` are the rows the local
 supervisor's machine last reported that are enabled, available and Docker (`containerized`), the only launchers the live eval
 (`docs/eval.md`) runs through; a launcher with no listed model is omitted. `targets` has one entry per listed model of each such
-launcher, with a `name` that is a plain word and unique in the answer. `providers` are that launcher's custom providers (names, base
-URLs and `key_env` names, never a key value). `pool_targets` names the available local Docker targets picked in any role's pool,
+launcher, with a `name` that is a plain word and unique in the answer. `providers` are that launcher's custom providers (their ids and
+model ids: the endpoint, key name and limits are read live from the machine's OpenCode config, never stored or sent here). `pool_targets` names the available local Docker targets picked in any role's pool,
 global or per-project. `fallback_targets` names each eligible Docker launcher's default model. Both lists are deduplicated and follow
 `targets` order. When `pool_targets` is empty, `aimebu self-test` uses `fallback_targets`; `--all-models` uses every listed target,
 and `--targets` overrides both. `usages` has the shape of `GET /api/usages` without any account name, or `null` when usage tracking
@@ -2504,7 +2508,7 @@ CLI takes that same lock before opening the database to snapshot it.
 
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
-  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_launchers?, supports_providers?, supports_detect?,
+  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
   supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
@@ -2675,17 +2679,22 @@ CLI takes that same lock before opening the database to snapshot it.
   one ending in `-reviewer` as a reviewer, which covers an older server.
 - S→M `deliver` carries `compact_session` (a bool, omitted when false) for a turn that continues a Pi agent whose previous turn the provider refused with `429 uncached_tokens_limit` (it declined a prompt that would re-read too many uncached tokens within its window): the supervisor runs the adapter's explicit `Compact` operation on the agent's native session before starting the turn and reports the result as a `compaction` frame for the turn; a compact that fails is logged and the turn starts anyway, and an older supervisor ignores the field and starts the turn without compacting. An OpenCode agent refused the same way is continued in a fresh native session with a handoff note, as after a context overflow, and its deliver does not carry the field. A second such refusal for the same agent within 15 minutes is recorded as a provider limit that resets 15 minutes later.
 - `supports_compact_request=true` in M→S `hello` says the supervisor recognizes `compact_request_id` on `deliver` and reports its compaction result. S→M `deliver` may carry `compact_request_id` for a queued manual compaction; it and `compact_session` run the same explicit `Compact` operation before the turn starts, and the `compaction` frame settles the named request. A manual compaction is refused with 409 `compact_unsupported` when the agent's supervisor does not advertise `supports_compact_request`, and a pending request that reaches such a supervisor is settled `failed` while the turn is delivered without it. A compaction that fails is logged and the turn starts anyway; the request is settled `failed` with the error and never marked done without a recorded compaction result.
-- S→M `deliver` carries `providers[{id,name,npm,base_url,key_env?,context_tokens?,output_tokens?,
-  models[{id,name}]}]` for an OpenCode agent whose model id starts with `<id>/` of a custom
-  provider of its harness: the one provider the turn's model names, with the harness's models of
-  it (ids without the prefix), and nothing for any other model. The supervisor holds no server
-  settings, so the document travels with the turn. `key_env` is the NAME of the variable the key
-  is read from on the machine; **no key value is ever in a delivery**. The model counts as the one
-  the turn starts with: an agent whose model the harness no longer lists starts with the harness
-  default. Sent only to supervisors whose hello has `supports_providers`: the dispatcher holds an
-  agent whose next turn needs a provider before preparing the turn and posts one system note in
-  the room where its note is queued, and `Dispatch` refuses the delivery with
-  `supervisor_update_needed`.
+- S→M `deliver` carries `providers[{id,models[{id,name}]}]` for an OpenCode agent whose model id
+  starts with `<id>/` of a custom provider of its harness: the one provider the turn's model
+  names, with the harness's models of it (ids without the prefix), and nothing for any other
+  model. Only ids travel: the supervisor reads the machine's OpenCode config at the start of the
+  turn and fills in `name`, `npm`, `base_url`, `key_env` and each model's `context_tokens` and
+  `output_tokens` from it (`CustomProvider`), so a config edit changes the next turn with no
+  aimebu change. **No key value is ever in a delivery**, and no endpoint, key name or limit is
+  stored by the server. A provider or model the config no longer declares, or a model the config
+  gives no context limit, fails the start with the file named, the provider and model and the
+  keys to set (`limit.context`, and `limit.output` too when the config declares none either):
+  there is no fallback compaction point. The model counts as the one the turn
+  starts with: an agent whose model the harness no longer lists starts with the harness default.
+  Sent only to supervisors whose hello has `supports_providers`: the dispatcher holds an agent
+  whose next turn needs a provider before preparing the turn and posts one system note in the
+  room where its note is queued, and `Dispatch` refuses the delivery with
+  `supervisor_update_needed`. `supports_provider_ids=true` in `hello` says the supervisor resolves each delivered provider id from the machine's own OpenCode configuration when the turn starts; the server sends id-only providers only to such a supervisor, and a delivery that names providers to one without it is refused as needing a supervisor update.
 - S→M `detect{detect:{kind: provider_keys | provider_import | models, launcher_id?, key_names?, providers?}}`,
   answered by M→S `detect_result` (`details`), is how the server asks a supervisor that says
   `supports_providers` about custom providers. `provider_keys` answers `{set:{NAME:bool}}`: whether each
@@ -2694,8 +2703,11 @@ CLI takes that same lock before opening the database to snapshot it.
   `provider_import` answers the custom providers the person's own OpenCode config defines
   (`{source, suggestions:[{provider, inline_key?}], skipped?}`), never a key: a `{env:NAME}` key becomes
   the name, a key written as text is only flagged and is skipped by automatic
-  provider discovery. `models` for an OpenCode harness carries `providers`
-  (with their models): the listing runs in the same private config as a turn and each provider's own
+  provider discovery. A suggestion's provider carries its `name`, `npm` and `base_url`, and its
+  `models` carry each model's `context_tokens` and `output_tokens` when the config declares
+  them. `models` for an OpenCode harness carries `providers`
+  (ids and their models): the supervisor replaces them with the live config values before the
+  listing, which runs in the same private config as a turn, and each provider's own
   endpoint is asked for its models; the answer's `details` carry `endpoint_problems`.
   The models answer also carries `hidden_models`: the number of catalogue models
   excluded for missing credentials or the person's provider filters, grouped by

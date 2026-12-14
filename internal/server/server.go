@@ -346,6 +346,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/machines/{id}/launchers/{launcher}/providers", s.Auth.RequireUser(http.HandlerFunc(s.machineHarnessProvidersGet)))
 	mux.Handle("PUT /api/machines/{id}/launchers/{launcher}/providers", s.Auth.RequireUser(http.HandlerFunc(s.machineHarnessProviders)))
 	mux.Handle("GET /api/machines/{id}/launchers/{launcher}/providers/key-status", s.Auth.RequireUser(http.HandlerFunc(s.machineProviderKeys)))
+	mux.Handle("GET /api/machines/{id}/launchers/{launcher}/providers/live", s.Auth.RequireUser(http.HandlerFunc(s.machineHarnessProvidersLive)))
 	mux.Handle("POST /api/machines/{id}/launchers/{launcher}/providers/import", s.Auth.RequireUser(http.HandlerFunc(s.machineProviderImport)))
 	mux.Handle("POST /api/machines/{id}/launchers/detect", s.Auth.RequireUser(http.HandlerFunc(s.machineHarnessDetect)))
 	mux.Handle("POST /api/machines/{id}/launchers/{launcher}/models/detect", s.Auth.RequireUser(http.HandlerFunc(s.machineHarnessModelsDetect)))

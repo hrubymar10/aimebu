@@ -1,5 +1,17 @@
 # Upgrade notes
 
+## Custom providers live only in the machine's OpenCode config
+
+Migration 199 rebuilds `harness_provider` to the provider id alone: the endpoint, the key variable's name and the
+token limits aimebu used to store for a custom provider are dropped, because the supervisor now reads all of them
+from the machine's own `opencode.json[c]` at the start of every turn. Before the drop the server log names each
+dropped provider (its id, endpoint and the NAME of its key variable, never a key value). A provider that existed
+only in aimebu — automatic import never touched a provider that was already saved — must be added to the machine's
+OpenCode config after the upgrade, or turns on its models fail to start naming the file; the pre-migration backup
+holds the original rows if it is needed to reconstruct one. A model the config gives no `limit.context` fails the
+start as well (no fallback compaction point), which the Providers page and `aimebu doctor` name with the keys to
+set. See [Adapter](adapter.md) and [Reference](reference.md).
+
 ## Automatic HTTPS listener
 
 After this upgrade, every aimebu-server instance without an owner-provided

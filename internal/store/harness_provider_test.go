@@ -12,7 +12,7 @@ import (
 )
 
 func goodProvider(id string) HarnessProvider {
-	return HarnessProvider{ID: id, Name: "Provider " + id, NPM: HarnessProviderNPM, BaseURL: "https://llm.example.com/v1", KeyEnv: "LLM_API_KEY"}
+	return HarnessProvider{ID: id}
 }
 
 func TestValidateHarnessProviders(t *testing.T) {
@@ -23,8 +23,7 @@ func TestValidateHarnessProviders(t *testing.T) {
 	if err := ValidateHarnessProviders("claude", nil); err != nil {
 		t.Fatalf("an empty list is allowed for any harness: %v", err)
 	}
-	if err := ValidateHarnessProviders("opencode", []HarnessProvider{goodProvider("corp-llm"), {ID: "local", Name: "Local", NPM: HarnessProviderNPM, BaseURL: "http://192.168.1.20:8080/v1",
-		ContextTokens: 128000, OutputTokens: 8192}}); err != nil {
+	if err := ValidateHarnessProviders("opencode", []HarnessProvider{goodProvider("corp-llm"), goodProvider("local")}); err != nil {
 		t.Fatalf("valid list: %v", err)
 	}
 	with := func(edit func(*HarnessProvider)) []HarnessProvider {
@@ -43,47 +42,11 @@ func TestValidateHarnessProviders(t *testing.T) {
 		"id too long":            {"opencode", with(func(p *HarnessProvider) { p.ID = "a" + strings.Repeat("b", 40) })},
 		"built-in id":            {"opencode", with(func(p *HarnessProvider) { p.ID = "openai" })},
 		"duplicate id":           {"opencode", []HarnessProvider{goodProvider("corp-llm"), goodProvider("corp-llm")}},
-		"no name":                {"opencode", with(func(p *HarnessProvider) { p.Name = "" })},
-		"name too long":          {"opencode", with(func(p *HarnessProvider) { p.Name = strings.Repeat("界", 81) })},
-		"other npm package":      {"opencode", with(func(p *HarnessProvider) { p.NPM = "@ai-sdk/openai" })},
-		"no npm package":         {"opencode", with(func(p *HarnessProvider) { p.NPM = "" })},
-		"no url":                 {"opencode", with(func(p *HarnessProvider) { p.BaseURL = "" })},
-		"ftp url":                {"opencode", with(func(p *HarnessProvider) { p.BaseURL = "ftp://llm.example.com/v1" })},
-		"url with credentials":   {"opencode", with(func(p *HarnessProvider) { p.BaseURL = "https://user:pass@llm.example.com/v1" })},
-		"url with query":         {"opencode", with(func(p *HarnessProvider) { p.BaseURL = "https://llm.example.com/v1?key=1" })},
-		"url with fragment":      {"opencode", with(func(p *HarnessProvider) { p.BaseURL = "https://llm.example.com/v1#x" })},
-		"url without host":       {"opencode", with(func(p *HarnessProvider) { p.BaseURL = "https:///v1" })},
-		"plain http, public":     {"opencode", with(func(p *HarnessProvider) { p.BaseURL = "http://llm.example.com/v1" })},
-		"plain http, public ip":  {"opencode", with(func(p *HarnessProvider) { p.BaseURL = "http://8.8.8.8/v1" })},
-		"plain http lookalike":   {"opencode", with(func(p *HarnessProvider) { p.BaseURL = "http://localhost.example.com/v1" })},
-		"lowercase key variable": {"opencode", with(func(p *HarnessProvider) { p.KeyEnv = "llm_key" })},
-		"key variable with dash": {"opencode", with(func(p *HarnessProvider) { p.KeyEnv = "LLM-KEY" })},
-		"negative tokens":        {"opencode", with(func(p *HarnessProvider) { p.ContextTokens = -1 })},
-		"only a context limit":   {"opencode", with(func(p *HarnessProvider) { p.ContextTokens = 1000 })},
-		"only an output limit":   {"opencode", with(func(p *HarnessProvider) { p.OutputTokens = 1000 })},
-		"too many tokens":        {"opencode", with(func(p *HarnessProvider) { p.ContextTokens, p.OutputTokens = 1, harnessProviderTokensMax+1 })},
+		"empty id":               {"opencode", with(func(p *HarnessProvider) { p.ID = "" })},
 	} {
 		if err := ValidateHarnessProviders(c.family, c.providers); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
-	}
-	for _, name := range []string{"PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "XDG_CONFIG_HOME", "LC_ALL", "NODE_OPTIONS", "HTTPS_PROXY", "SSL_CERT_FILE",
-		"HARNESS_DOCKER_FORWARD_ENV", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DB", "AIMEBU_CONFIG_DIR", "AIMEBU_X", "DOCKER_HOST", "NPM_CONFIG_REGISTRY",
-		// The keys of OpenCode's own providers: the host's value of one would be sent to the custom provider's base URL.
-		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY"} {
-		if err := ValidateHarnessProviders("opencode", with(func(p *HarnessProvider) { p.KeyEnv = name })); err == nil {
-			t.Errorf("key variable %s must be refused", name)
-		}
-	}
-	for _, host := range []string{"http://localhost:11434/v1", "http://127.0.0.1:8080/v1", "http://[::1]:8080/v1", "http://host.docker.internal:8080/v1", "http://10.0.0.5/v1",
-		"http://172.16.4.2/v1", "http://192.168.0.9/v1", "http://[fd00::1]/v1", "http://llm.localhost/v1"} {
-		if err := ValidateHarnessProviders("opencode", with(func(p *HarnessProvider) { p.BaseURL = host })); err != nil {
-			t.Errorf("plain http to %s is allowed: %v", host, err)
-		}
-	}
-	// A server that takes no key leaves the variable empty.
-	if err := ValidateHarnessProviders("opencode", with(func(p *HarnessProvider) { p.KeyEnv = "" })); err != nil {
-		t.Errorf("no key variable: %v", err)
 	}
 	many := make([]HarnessProvider, harnessProvidersMax+1)
 	for i := range many {
@@ -98,16 +61,14 @@ func TestHarnessProvidersRevChangesWithEveryField(t *testing.T) {
 	t.Parallel()
 	base := goodProvider("corp-llm")
 	rev := HarnessProvidersRev([]HarnessProvider{base})
-	for name, edit := range map[string]func(*HarnessProvider){
-		"id": func(p *HarnessProvider) { p.ID = "corp-two" }, "name": func(p *HarnessProvider) { p.Name = "x" }, "url": func(p *HarnessProvider) { p.BaseURL += "/x" },
-		"key":     func(p *HarnessProvider) { p.KeyEnv = "OTHER_KEY" },
-		"context": func(p *HarnessProvider) { p.ContextTokens = 1 }, "output": func(p *HarnessProvider) { p.OutputTokens = 1 },
-	} {
-		changed := base
-		edit(&changed)
-		if HarnessProvidersRev([]HarnessProvider{changed}) == rev {
-			t.Errorf("revision ignores the %s", name)
-		}
+	if HarnessProvidersRev([]HarnessProvider{{ID: "corp-two"}}) == rev {
+		t.Error("revision ignores the id")
+	}
+	if HarnessProvidersRev([]HarnessProvider{base, goodProvider("lab-llm")}) == rev {
+		t.Error("revision ignores a provider")
+	}
+	if HarnessProvidersRev([]HarnessProvider{base}) != rev {
+		t.Error("the revision of the same list changed")
 	}
 	if HarnessProvidersRev(nil) == rev {
 		t.Error("an empty list has its own revision")
@@ -140,9 +101,9 @@ func TestReplaceHarnessProviders(t *testing.T) {
 		t.Fatalf("machine providers: %+v %v", all, err)
 	}
 	// A bad list is refused whole and changes nothing; so is one for another family or another machine's harness.
-	bad := []HarnessProvider{goodProvider("corp-llm"), {ID: "bad", Name: "Bad", NPM: "x", BaseURL: "https://x.example.com"}}
+	bad := []HarnessProvider{goodProvider("corp-llm"), {ID: "Bad"}}
 	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, bad, "", false); !errors.Is(err, ErrInvalidHarnessProviders) {
-		t.Fatalf("bad npm: %v", err)
+		t.Fatalf("bad id: %v", err)
 	}
 	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, other.ID, two, "", false); !errors.Is(err, ErrInvalidHarnessProviders) {
 		t.Fatalf("a codex harness takes no providers: %v", err)
@@ -153,15 +114,20 @@ func TestReplaceHarnessProviders(t *testing.T) {
 	if again, _ := s.HarnessProviders(ctx, harness.ID); len(again) != 2 {
 		t.Fatalf("a refused list must not change the stored one: %+v", again)
 	}
-	// An edit based on an old revision is refused; on the current one it goes through.
+	// An edit based on an old revision is refused; on the current one it goes through, and the order is part of the list.
 	rev := HarnessProvidersRev(two)
-	changed := []HarnessProvider{goodProvider("corp-llm"), goodProvider("lab-llm")}
-	changed[0].BaseURL = "https://llm2.example.com/v1"
+	if HarnessProvidersRev([]HarnessProvider{goodProvider("lab-llm"), goodProvider("corp-llm")}) == rev {
+		t.Error("reordering the providers keeps the revision")
+	}
+	changed := append(append([]HarnessProvider(nil), two...), goodProvider("third-llm"))
 	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, changed, rev, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, two, rev, false); !errors.Is(err, ErrStaleHarnessProviders) {
 		t.Fatalf("stale: %v", err)
+	}
+	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, two, HarnessProvidersRev(changed), false); err != nil {
+		t.Fatal(err)
 	}
 	// Models of a provider keep it from being removed, or renamed (which removes the old id); removing it with its models works.
 	if err := s.ReplaceHarnessModels(ctx, "owner", machine, harness.ID, []HarnessModel{
@@ -169,13 +135,13 @@ func TestReplaceHarnessProviders(t *testing.T) {
 		t.Fatal(err)
 	}
 	var inUse *HarnessProviderInUseError
-	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, changed[1:], "", false); !errors.As(err, &inUse) || inUse.ProviderID != "corp-llm" || inUse.Models != 2 {
+	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, []HarnessProvider{goodProvider("lab-llm")}, "", false); !errors.As(err, &inUse) || inUse.ProviderID != "corp-llm" || inUse.Models != 2 {
 		t.Fatalf("a provider in use: %v", err)
 	}
 	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, nil, "", false); !errors.As(err, &inUse) || len(inUse.All) != 2 || inUse.All[0].ProviderID != "corp-llm" || inUse.All[1].ProviderID != "lab-llm" || inUse.All[1].Models != 1 {
 		t.Fatalf("dropping both reports both: %v %+v", err, inUse)
 	}
-	renamed := []HarnessProvider{goodProvider("corp-two"), changed[1]}
+	renamed := []HarnessProvider{goodProvider("corp-two"), goodProvider("lab-llm")}
 	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, renamed, "", false); !errors.As(err, &inUse) {
 		t.Fatalf("a rename drops the old id: %v", err)
 	}
@@ -185,7 +151,7 @@ func TestReplaceHarnessProviders(t *testing.T) {
 	if models, _ := s.HarnessModels(ctx, harness.ID); len(models) != 4 {
 		t.Fatalf("a refused removal must keep the models: %+v", models)
 	}
-	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, changed[1:], "", true); err != nil {
+	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", machine, harness.ID, []HarnessProvider{goodProvider("lab-llm")}, "", true); err != nil {
 		t.Fatal(err)
 	}
 	left, _ := s.HarnessModels(ctx, harness.ID)
@@ -243,7 +209,6 @@ func TestDeliveryCarriesTheProviderItsModelNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	corp, lab := goodProvider("corp-llm"), goodProvider("lab-llm")
-	corp.ContextTokens, corp.OutputTokens = 128000, 8192
 	if err := s.ReplaceHarnessProvidersIfRev(ctx, "owner", one.MachineID, harness.ID, []HarnessProvider{corp, lab}, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -289,8 +254,7 @@ func TestDeliveryCarriesTheProviderItsModelNames(t *testing.T) {
 	if err := json.Unmarshal(document, &got); err != nil {
 		t.Fatal(err)
 	}
-	want := adapter.CustomProvider{ID: "corp-llm", Name: "Provider corp-llm", NPM: HarnessProviderNPM, BaseURL: "https://llm.example.com/v1", KeyEnv: "LLM_API_KEY",
-		ContextTokens: 128000, OutputTokens: 8192, Models: []adapter.CustomProviderModel{{ID: "fast", Name: "Fast"}, {ID: "big:1", Name: "Big"}}}
+	want := adapter.CustomProvider{ID: "corp-llm", Models: []adapter.CustomProviderModel{{ID: "fast", Name: "Fast"}, {ID: "big:1", Name: "Big"}}}
 	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Fatalf("the provider document:\n got %+v\nwant %+v", got, want)
 	}

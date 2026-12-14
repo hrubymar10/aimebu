@@ -11,6 +11,7 @@ import (
 	"github.com/goccy/go-json"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/opencodeconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
@@ -24,7 +25,7 @@ func readOpenCodeFilters(refs map[string]string) (providerFilters, error) {
 	if base := adapter.EnvValue("XDG_CONFIG_HOME", refs); filepath.IsAbs(base) {
 		files = append(files, filepath.Join(base, "opencode", "opencode.json"), filepath.Join(base, "opencode", "opencode.jsonc"))
 	}
-	files = append(files, opencodeConfigFiles()...)
+	files = append(files, opencodeconfig.Files()...)
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if os.IsNotExist(err) {
@@ -40,7 +41,7 @@ func readOpenCodeFilters(refs map[string]string) (providerFilters, error) {
 			Enabled  []string `json:"enabled_providers"`
 			Disabled []string `json:"disabled_providers"`
 		}
-		if err := json.Unmarshal(stripJSONC(data), &config); err != nil {
+		if err := json.Unmarshal(opencodeconfig.StripJSONC(data), &config); err != nil {
 			return providerFilters{}, fmt.Errorf("OpenCode provider filters could not be parsed: %w", err)
 		}
 		filters := providerFilters{enabled: map[string]bool{}, disabled: map[string]bool{}}

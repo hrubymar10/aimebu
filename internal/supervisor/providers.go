@@ -7,9 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/opencode"
+	"github.com/hrubymar10/aimebu/v2/internal/opencodeconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
@@ -60,13 +59,13 @@ func (c *Client) providerKeysAnswer(request protocol.DetectRequest) protocol.Fra
 	return result
 }
 
-// providerImportAnswer reads the custom providers the person's own OpenCode config defines, as suggestions for a harness. The config is
-// the one OpenCode itself reads on this machine (XDG_CONFIG_HOME or ~/.config, opencode.json or opencode.jsonc); an agent turn never sees
-// it. Only OpenAI-compatible providers can be taken over. Keys are never copied: a reference to an environment variable becomes that
-// variable's name, a key written into the config as text is only flagged.
+// providerImportAnswer reads the custom providers the person's own OpenCode config defines, as suggestions for a harness. The config is the one
+// OpenCode itself reads on this machine (XDG_CONFIG_HOME or ~/.config, opencode.json or opencode.jsonc); an agent turn never sees it. Only
+// OpenAI-compatible providers can be taken over. Keys are never copied: a reference to an environment variable becomes that variable's name,
+// a key written into the config as text is only flagged. Each model carries the token limits the config declares for it.
 func (c *Client) providerImportAnswer() protocol.Frame {
 	result := protocol.Frame{V: protocol.Version, Type: protocol.DetectResult}
-	answer, err := importOpencodeProviders(opencodeConfigFiles())
+	answer, err := importOpencodeProviders(opencodeconfig.Files())
 	if err != nil {
 		result.Code, result.Message = "import_failed", err.Error()
 		return result
@@ -75,197 +74,137 @@ func (c *Client) providerImportAnswer() protocol.Frame {
 	return result
 }
 
-// opencodeConfigFiles are the places OpenCode keeps the person's own config, in the order it prefers them.
-func opencodeConfigFiles() []string {
-	var dirs []string
-	if base := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(base) {
-		dirs = append(dirs, filepath.Join(base, "opencode"))
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, filepath.Join(home, ".config", "opencode"))
-	}
-	var files []string
-	for _, dir := range dirs {
-		files = append(files, filepath.Join(dir, "opencode.json"), filepath.Join(dir, "opencode.jsonc"))
-	}
-	return files
+// liveProviders reads the machine's OpenCode config now. It is read at the start of every turn (docs/adapter.md, "Custom providers"), which is
+// what makes an edit of the file reach the next turn with no aimebu change.
+func liveProviders() (opencodeconfig.Config, error) {
+	return opencodeconfig.Read(opencodeconfig.Files())
 }
 
-var providerEnvReference = regexp.MustCompile(`^\{env:([A-Z][A-Z0-9_]{0,63})\}$`)
+// ResolveProviders reads the machine's OpenCode config now and fills in the endpoint, key variable and per-model limits of the delivered
+// provider ids and the turn's model, exactly as every OpenCode turn start does. The self-test calls this too, so it runs what a production
+// turn runs and never sends a stored endpoint. A provider or model the config does not declare is an error naming the file.
+func ResolveProviders(delivered []adapter.CustomProvider, model string) ([]adapter.CustomProvider, error) {
+	config, err := liveProviders()
+	if err != nil {
+		return nil, fmt.Errorf("the OpenCode config could not be read: %w", err)
+	}
+	return provisionedProviders(config, delivered, model)
+}
+
+// provisionedProviders fills the endpoint, the key variable and the per-model limits of the harness's providers from a config read now. aimebu
+// stores only the provider ids, so a provider the config no longer declares is an error naming the file: a turn must never fall back to a stale
+// endpoint or silently drop limits. model is the turn's model id ("<provider>/<model>"): when it is named, it must be one the config declares and
+// that declares a context limit (a model without one is refused, never started at a fallback point), and the returned providers carry every
+// model the config declares (so the private config is the same document OpenCode would build). When it is empty (a model listing), the given
+// models stay as they are and only their live limits are filled in.
+func provisionedProviders(config opencodeconfig.Config, delivered []adapter.CustomProvider, model string) ([]adapter.CustomProvider, error) {
+	if len(delivered) == 0 {
+		return nil, nil
+	}
+	path := config.ShortPath
+	if path == "" {
+		path = strings.Join(opencodeconfig.Files(), " or ")
+	}
+	out := make([]adapter.CustomProvider, 0, len(delivered))
+	for _, provider := range delivered {
+		live, found := config.Providers[provider.ID]
+		if !found {
+			return nil, fmt.Errorf("the OpenCode config %s does not declare the provider %q that this harness uses; declare it there, or remove the provider in Providers", path, provider.ID)
+		}
+		if live.NPM != adapter.CustomProviderNPM {
+			return nil, fmt.Errorf("the provider %q in %s uses the package %q; only %s is supported", provider.ID, path, live.NPM, adapter.CustomProviderNPM)
+		}
+		if live.BaseURL == "" {
+			return nil, fmt.Errorf("the provider %q in %s has no base URL", provider.ID, path)
+		}
+		if live.InlineKey {
+			return nil, fmt.Errorf("the provider %q in %s writes its key into the config as text; use %q instead", provider.ID, path, `"apiKey": "{env:NAME}"`)
+		}
+		if live.KeyEnv != "" && adapter.ProtectedKeyEnv(live.KeyEnv) {
+			return nil, fmt.Errorf("the provider %q in %s reads its key from %s, a variable the harness uses itself", provider.ID, path, live.KeyEnv)
+		}
+		resolved := adapter.CustomProvider{ID: provider.ID, Name: live.Name, NPM: live.NPM, BaseURL: live.BaseURL, KeyEnv: live.KeyEnv}
+		if model == "" {
+			resolved.Models = make([]adapter.CustomProviderModel, 0, len(provider.Models))
+			for _, m := range provider.Models {
+				entry := adapter.CustomProviderModel{ID: m.ID, Name: m.Name}
+				if declared, ok := liveModel(live, m.ID); ok {
+					entry.ContextTokens, entry.OutputTokens = declared.ContextTokens, declared.OutputTokens
+				}
+				resolved.Models = append(resolved.Models, entry)
+			}
+			out = append(out, resolved)
+			continue
+		}
+		resolved.Models = make([]adapter.CustomProviderModel, 0, len(live.Models))
+		for _, m := range live.Models {
+			resolved.Models = append(resolved.Models, adapter.CustomProviderModel{ID: m.ID, Name: m.Name, ContextTokens: m.ContextTokens, OutputTokens: m.OutputTokens})
+		}
+		prefix, id, _ := strings.Cut(model, "/")
+		if prefix == provider.ID {
+			declared, ok := liveModel(live, id)
+			if !ok {
+				names := make([]string, 0, len(live.Models))
+				for _, m := range live.Models {
+					names = append(names, m.ID)
+				}
+				return nil, fmt.Errorf("the OpenCode config %s does not declare the model %q of provider %q; it declares: %s", path, id, provider.ID, strings.Join(names, ", "))
+			}
+			if declared.ContextTokens <= 0 {
+				return nil, fmt.Errorf("the OpenCode config %s gives the model %q of provider %q no context limit; set %s in its \"limit\" there: a turn on it fails to start without a context limit", path, id, provider.ID, declared.MissingLimitKeys())
+			}
+		}
+		out = append(out, resolved)
+	}
+	return out, nil
+}
+
+func liveModel(provider opencodeconfig.Provider, id string) (opencodeconfig.Model, bool) {
+	for _, model := range provider.Models {
+		if model.ID == id {
+			return model, true
+		}
+	}
+	return opencodeconfig.Model{}, false
+}
 
 func importOpencodeProviders(candidates []string) (protocol.ProviderImportAnswer, error) {
 	answer := protocol.ProviderImportAnswer{Suggestions: []protocol.ProviderSuggestion{}}
-	for _, path := range candidates {
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
+	config, err := opencodeconfig.Read(candidates)
+	if err != nil {
+		return answer, err
+	}
+	answer.Source = config.ShortPath
+	for _, id := range config.ProviderIDs {
+		p := config.Providers[id]
+		if len(answer.Suggestions) >= providerImportMax {
+			answer.Skipped = append(answer.Skipped, protocol.ProviderSkipped{ID: id, Reason: "more providers than can be imported at once"})
 			continue
 		}
-		if info.Size() > providerConfigMax {
-			return answer, fmt.Errorf("%s is larger than %d bytes", shortHome(path), providerConfigMax)
+		if p.NPM != adapter.CustomProviderNPM {
+			reason := "it has no custom endpoint package"
+			if p.NPM != "" {
+				reason = "it uses the package " + p.NPM + ", only " + adapter.CustomProviderNPM + " is supported"
+			}
+			answer.Skipped = append(answer.Skipped, protocol.ProviderSkipped{ID: id, Reason: reason})
+			continue
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return answer, fmt.Errorf("%s could not be read", shortHome(path))
+		if p.BaseURL == "" {
+			answer.Skipped = append(answer.Skipped, protocol.ProviderSkipped{ID: id, Reason: "it has no base URL"})
+			continue
 		}
-		var config struct {
-			Provider map[string]struct {
-				NPM     string `json:"npm"`
-				Name    string `json:"name"`
-				Options struct {
-					BaseURL string `json:"baseURL"`
-					APIKey  any    `json:"apiKey"`
-				} `json:"options"`
-				Models map[string]struct {
-					Name  string `json:"name"`
-					Limit struct {
-						Context int `json:"context"`
-						Output  int `json:"output"`
-					} `json:"limit"`
-				} `json:"models"`
-			} `json:"provider"`
+		suggestion := protocol.ProviderSuggestion{Provider: adapter.CustomProvider{ID: id, Name: p.Name, NPM: p.NPM, BaseURL: p.BaseURL, KeyEnv: p.KeyEnv,
+			Models: []adapter.CustomProviderModel{}}, InlineKey: p.InlineKey}
+		for i, model := range p.Models {
+			if i >= providerImportModels {
+				break
+			}
+			suggestion.Provider.Models = append(suggestion.Provider.Models, adapter.CustomProviderModel{ID: model.ID, Name: model.Name,
+				ContextTokens: model.ContextTokens, OutputTokens: model.OutputTokens})
 		}
-		if err := json.Unmarshal(stripJSONC(data), &config); err != nil {
-			return answer, fmt.Errorf("%s is not a config OpenCode can read: %v", shortHome(path), err)
-		}
-		answer.Source = shortHome(path)
-		ids := make([]string, 0, len(config.Provider))
-		for id := range config.Provider {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			p := config.Provider[id]
-			if len(answer.Suggestions) >= providerImportMax {
-				answer.Skipped = append(answer.Skipped, protocol.ProviderSkipped{ID: id, Reason: "more providers than can be imported at once"})
-				continue
-			}
-			if p.NPM != adapter.CustomProviderNPM {
-				reason := "it has no custom endpoint package"
-				if p.NPM != "" {
-					reason = "it uses the package " + p.NPM + ", only " + adapter.CustomProviderNPM + " is supported"
-				}
-				answer.Skipped = append(answer.Skipped, protocol.ProviderSkipped{ID: id, Reason: reason})
-				continue
-			}
-			if p.Options.BaseURL == "" {
-				answer.Skipped = append(answer.Skipped, protocol.ProviderSkipped{ID: id, Reason: "it has no base URL"})
-				continue
-			}
-			suggestion := protocol.ProviderSuggestion{Provider: adapter.CustomProvider{ID: id, Name: p.Name, NPM: p.NPM, BaseURL: p.Options.BaseURL, Models: []adapter.CustomProviderModel{}}}
-			switch key := p.Options.APIKey.(type) {
-			case nil:
-			case string:
-				if match := providerEnvReference.FindStringSubmatch(key); match != nil {
-					suggestion.Provider.KeyEnv = match[1]
-				} else if key != "" {
-					suggestion.InlineKey = true // never copied: the person names a variable and sets it themselves
-				}
-			default:
-				suggestion.InlineKey = true
-			}
-			ids := make([]string, 0, len(p.Models))
-			for model := range p.Models {
-				ids = append(ids, model)
-			}
-			sort.Strings(ids)
-			shared, same := struct{ context, output int }{}, true
-			for i, model := range ids {
-				if i >= providerImportModels {
-					break
-				}
-				m := p.Models[model]
-				name := m.Name
-				if name == "" {
-					name = model
-				}
-				suggestion.Provider.Models = append(suggestion.Provider.Models, adapter.CustomProviderModel{ID: model, Name: name})
-				if i == 0 {
-					shared.context, shared.output = m.Limit.Context, m.Limit.Output
-				} else if m.Limit.Context != shared.context || m.Limit.Output != shared.output {
-					same = false
-				}
-			}
-			if same && shared.context > 0 && shared.output > 0 {
-				suggestion.Provider.ContextTokens, suggestion.Provider.OutputTokens = shared.context, shared.output
-			}
-			answer.Suggestions = append(answer.Suggestions, suggestion)
-		}
-		return answer, nil
+		answer.Suggestions = append(answer.Suggestions, suggestion)
 	}
 	return answer, nil
-}
-
-// shortHome shows a path under the home folder as ~/…, which is all the owner needs to find the file.
-func shortHome(path string) string {
-	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(path, home+string(filepath.Separator)) {
-		return "~" + strings.TrimPrefix(path, home)
-	}
-	return path
-}
-
-// stripJSONC turns JSON with comments and trailing commas (what OpenCode's config allows) into plain JSON. Text inside strings is left alone.
-func stripJSONC(in []byte) []byte {
-	out := make([]byte, 0, len(in))
-	for i := 0; i < len(in); i++ {
-		c := in[i]
-		switch {
-		case c == '"':
-			start := i
-			for i++; i < len(in); i++ {
-				if in[i] == '\\' {
-					i++
-				} else if in[i] == '"' {
-					break
-				}
-			}
-			end := i + 1
-			if end > len(in) {
-				end = len(in)
-			}
-			out = append(out, in[start:end]...)
-		case c == '/' && i+1 < len(in) && in[i+1] == '/':
-			for i < len(in) && in[i] != '\n' {
-				i++
-			}
-			out = append(out, '\n')
-		case c == '/' && i+1 < len(in) && in[i+1] == '*':
-			i += 2
-			for i+1 < len(in) && !(in[i] == '*' && in[i+1] == '/') {
-				i++
-			}
-			i++
-			out = append(out, ' ')
-		case c == ',':
-			// A comma followed only by whitespace or comments and then a closing bracket is a trailing one.
-			j := i + 1
-			for j < len(in) {
-				switch {
-				case in[j] == ' ' || in[j] == '\t' || in[j] == '\n' || in[j] == '\r':
-					j++
-				case in[j] == '/' && j+1 < len(in) && in[j+1] == '/':
-					for j < len(in) && in[j] != '\n' {
-						j++
-					}
-				case in[j] == '/' && j+1 < len(in) && in[j+1] == '*':
-					j += 2
-					for j+1 < len(in) && !(in[j] == '*' && in[j+1] == '/') {
-						j++
-					}
-					j += 2
-				default:
-					goto decided
-				}
-			}
-		decided:
-			if j < len(in) && (in[j] == '}' || in[j] == ']') {
-				continue
-			}
-			out = append(out, c)
-		default:
-			out = append(out, c)
-		}
-	}
-	return out
 }
 
 // providerEndpointModels asks the endpoints of custom providers which models they serve (OpenAI's GET <base>/models), with the provider's

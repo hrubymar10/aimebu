@@ -252,7 +252,15 @@ func (o *Options) runTurn(ctx context.Context, impl adapter.Adapter, target Targ
 	spec.AgentTools = &adapter.AgentToolsAccess{AgentID: eval.WorkerID, ServerURL: fmt.Sprintf("http://127.0.0.1:%d", o.MCP.Port()), Key: key, Command: "/usr/bin/aimebu"}
 	// spec.AllowedTools stays nil, as for a normal production turn (internal/store/dispatch.go:181-184): the Claude adapter would turn a list into
 	// --tools (internal/adapter/claude/claude.go:332-333) and take away the built-in file tools the briefs rely on. The toolbox above carries the list.
-	spec.Providers = providersFor(target)
+	providers := providersFor(target)
+	if len(providers) > 0 {
+		resolved, err := supervisor.ResolveProviders(providers, target.Model)
+		if err != nil {
+			return fail("%v", err)
+		}
+		providers = resolved
+	}
+	spec.Providers = providers
 	turnCtx, cancel := context.WithTimeout(ctx, o.TurnTimeout)
 	defer cancel()
 	begin := time.Now()
@@ -410,8 +418,9 @@ func toolboxKey() string {
 	return "aak_" + hex.EncodeToString(b[:])
 }
 
-// providersFor is the provider document an OpenCode turn carries, chosen as the store does (internal/store/harness_provider.go,
+// providersFor selects the provider id list an OpenCode turn starts from, chosen as the store does (internal/store/harness_provider.go,
 // providersForTurn): the one provider of the target whose "<id>/" prefix the model id has, and none for any other tool or a model with no prefix.
+// Its endpoint, key variable and model limits are then resolved from the machine's OpenCode config by supervisor.ResolveProviders, as a turn start does.
 func providersFor(target Target) []adapter.CustomProvider {
 	if target.Tool != eval.KindOpenCode {
 		return nil

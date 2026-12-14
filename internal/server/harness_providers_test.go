@@ -7,6 +7,7 @@ import (
 
 	"github.com/goccy/go-json"
 
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
@@ -52,9 +53,11 @@ func providersFixture(t *testing.T) (*fixture, store.Launcher, string) {
 	f := newFixture(t)
 	f.seed()
 	harness := f.harness(t, "opencode", "native")
-	corp := store.HarnessProvider{ID: "corp-llm", Name: "Corp", NPM: store.HarnessProviderNPM, BaseURL: "https://llm.example.com/v1", KeyEnv: "CORP_LLM_KEY"}
-	lab := store.HarnessProvider{ID: "lab-llm", Name: "Lab", NPM: store.HarnessProviderNPM, BaseURL: "http://192.168.1.4:8080/v1", KeyEnv: "LAB_KEY"}
-	open := store.HarnessProvider{ID: "open-llm", Name: "Open", NPM: store.HarnessProviderNPM, BaseURL: "http://127.0.0.1:8080/v1"}
+	// aimebu stores the ids only: the endpoints, key variables and limits are the machine's OpenCode config, which the fake supervisor below
+	// answers with (see configAnswer).
+	corp := store.HarnessProvider{ID: "corp-llm"}
+	lab := store.HarnessProvider{ID: "lab-llm"}
+	open := store.HarnessProvider{ID: "open-llm"}
 	if err := f.db.ReplaceHarnessProvidersIfRev(t.Context(), "owner", f.machineID, harness.ID, []store.HarnessProvider{corp, lab, open}, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +78,31 @@ func jsonCall(t *testing.T, f *fixture, method, url string, body any) (int, map[
 	return resp.StatusCode, out
 }
 
+// configAnswer is what the machine's supervisor answers about its OpenCode config: two providers with a key variable and a third the harness
+// has saved but the config no longer declares.
+func configAnswer(t *testing.T) func(protocol.DetectRequest) protocol.Frame {
+	t.Helper()
+	return func(request protocol.DetectRequest) protocol.Frame {
+		switch request.Kind {
+		case "provider_import":
+			details, _ := json.Marshal(protocol.ProviderImportAnswer{Source: "/home/me/.config/opencode/opencode.json", Suggestions: []protocol.ProviderSuggestion{
+				{Provider: adapter.CustomProvider{ID: "corp-llm", Name: "Corp", NPM: adapter.CustomProviderNPM, BaseURL: "https://llm.example.com/v1", KeyEnv: "CORP_LLM_KEY",
+					Models: []adapter.CustomProviderModel{{ID: "fast", Name: "Fast", ContextTokens: 128000, OutputTokens: 8192}, {ID: "big", Name: "Big"}}}},
+				{Provider: adapter.CustomProvider{ID: "lab-llm", Name: "Lab", NPM: adapter.CustomProviderNPM, BaseURL: "http://192.168.1.4:8080/v1", KeyEnv: "LAB_KEY",
+					Models: []adapter.CustomProviderModel{{ID: "x", Name: "X", ContextTokens: 32000, OutputTokens: 2000}}}},
+			}})
+			return protocol.Frame{Details: details}
+		case "provider_keys":
+			reply := protocol.Frame{}
+			reply.Details, _ = json.Marshal(protocol.ProviderKeysAnswer{Set: map[string]bool{"CORP_LLM_KEY": true, "LAB_KEY": false}})
+			return reply
+		}
+		return protocol.Frame{Code: "invalid_request"}
+	}
+}
+
+// A key variable's name comes from the machine's config read now, never from aimebu's storage, and a provider the config no longer declares has no
+// name to ask about: its status stays empty rather than reporting a key that does not exist.
 func TestProviderKeyStatusSaysOnlyWhetherAKeyIsSet(t *testing.T) {
 	t.Parallel()
 	f, harness, base := providersFixture(t)
@@ -86,39 +114,42 @@ func TestProviderKeyStatusSaysOnlyWhetherAKeyIsSet(t *testing.T) {
 		}
 		return out
 	}
-	keys := func(out map[string]any) map[string]any {
-		got := map[string]any{}
-		for _, item := range out["keys"].([]any) {
-			entry := item.(map[string]any)
-			got[entry["key_env"].(string)] = entry["set"]
-		}
-		return got
-	}
-	// Offline: every key is unknown, and only the providers that name a key are listed.
+	// Offline: the config cannot be read, so every key is unknown and the names are empty.
 	out := status()
-	if out["machine_online"] != false || out["supervisor_supported"] != false || len(keys(out)) != 2 || keys(out)["CORP_LLM_KEY"] != nil || keys(out)["LAB_KEY"] != nil {
+	if out["machine_online"] != false || out["supervisor_supported"] != false || len(out["keys"].([]any)) != 3 {
 		t.Fatalf("offline: %+v", out)
 	}
 	// A supervisor that predates providers is not asked.
-	machine, requests := fakeProviderMachine(t, f, harness.ID, false, func(protocol.DetectRequest) protocol.Frame { return protocol.Frame{} })
-	if out := status(); out["machine_online"] != true || out["supervisor_supported"] != false || keys(out)["CORP_LLM_KEY"] != nil || len(*requests) != 0 {
+	machine, requests := fakeProviderMachine(t, f, harness.ID, false, configAnswer(t))
+	if out := status(); out["machine_online"] != true || out["supervisor_supported"] != false || len(*requests) != 0 {
 		t.Fatalf("old supervisor: %+v asked %d", out, len(*requests))
 	}
-	// A current one answers per name; a name it does not answer stays unknown.
 	machine.supportsProviders = true
-	answer := func(request protocol.DetectRequest) protocol.Frame {
-		reply := protocol.Frame{}
-		reply.Details, _ = json.Marshal(protocol.ProviderKeysAnswer{Set: map[string]bool{"CORP_LLM_KEY": true}})
-		return reply
+	out = status()
+	if out["source"] != "/home/me/.config/opencode/opencode.json" {
+		t.Fatalf("the config read: %+v", out)
 	}
-	machine2, requests2 := fakeProviderMachine(t, f, harness.ID, true, answer)
-	_ = machine2
-	got := keys(status())
-	if got["CORP_LLM_KEY"] != true || got["LAB_KEY"] != nil {
-		t.Fatalf("keys: %+v", got)
+	rows := out["keys"].([]any)
+	if len(rows) != 3 {
+		t.Fatalf("one key status row per saved provider, in the owner's order: %+v", rows)
 	}
-	if len(*requests2) != 1 || (*requests2)[0].Kind != "provider_keys" || (*requests2)[0].LauncherID != harness.ID || strings.Join((*requests2)[0].KeyNames, ",") != "CORP_LLM_KEY,LAB_KEY" {
-		t.Fatalf("what the supervisor was asked: %+v", *requests2)
+	want := []struct {
+		id, keyEnv string
+		set        any
+	}{
+		{"corp-llm", "CORP_LLM_KEY", true},
+		{"lab-llm", "LAB_KEY", false},
+		{"open-llm", "", nil},
+	}
+	for i, w := range want {
+		entry := rows[i].(map[string]any)
+		if entry["provider_id"] != w.id || entry["key_env"] != w.keyEnv || entry["set"] != w.set {
+			t.Fatalf("key status row %d: %+v, want %s %s %v", i, entry, w.id, w.keyEnv, w.set)
+		}
+	}
+	if len(*requests) != 2 || (*requests)[1].Kind != "provider_keys" || (*requests)[1].LauncherID != harness.ID ||
+		strings.Join((*requests)[1].KeyNames, ",") != "CORP_LLM_KEY,LAB_KEY" {
+		t.Fatalf("what the supervisor was asked: %+v", *requests)
 	}
 	// Not for another family, nor another machine's harness.
 	claude := f.harness(t, "claude", "native")
@@ -137,11 +168,11 @@ func TestProviderImportChecksWhatTheSupervisorSuggests(t *testing.T) {
 		return map[string]any{"provider": provider, "inline_key": inline}
 	}
 	details, _ := json.Marshal(map[string]any{"source": "~/.config/opencode/opencode.json", "suggestions": []any{
-		suggest(map[string]any{"id": "new-llm", "name": "", "npm": store.HarnessProviderNPM, "base_url": "https://new.example.com/v1", "key_env": "NEW_KEY", "context_tokens": 1000, "output_tokens": 100,
-			"models": []any{map[string]any{"id": "m1", "name": "M one"}, map[string]any{"id": "bad id", "name": "x"}, map[string]any{"id": "m2", "name": ""}}}, false),
-		suggest(map[string]any{"id": "corp-llm", "name": "Corp", "npm": store.HarnessProviderNPM, "base_url": "https://llm.example.com/v1", "key_env": "CORP_LLM_KEY", "models": []any{}}, false),
-		suggest(map[string]any{"id": "plain-llm", "name": "P", "npm": store.HarnessProviderNPM, "base_url": "http://llm.example.com/v1", "models": []any{}}, true),
-		suggest(map[string]any{"id": "openai", "name": "O", "npm": store.HarnessProviderNPM, "base_url": "https://o.example.com/v1", "models": []any{}}, false),
+		suggest(map[string]any{"id": "new-llm", "name": "", "npm": adapter.CustomProviderNPM, "base_url": "https://new.example.com/v1", "key_env": "NEW_KEY",
+			"models": []any{map[string]any{"id": "m1", "name": "M one", "context_tokens": 1000, "output_tokens": 100}, map[string]any{"id": "bad id", "name": "x"}, map[string]any{"id": "m2", "name": ""}}}, false),
+		suggest(map[string]any{"id": "corp-llm", "name": "Corp", "npm": adapter.CustomProviderNPM, "base_url": "https://llm.example.com/v1", "key_env": "CORP_LLM_KEY", "models": []any{}}, false),
+		suggest(map[string]any{"id": "plain-llm", "name": "P", "npm": adapter.CustomProviderNPM, "base_url": "http://llm.example.com/v1", "models": []any{}}, true),
+		suggest(map[string]any{"id": "openai", "name": "O", "npm": adapter.CustomProviderNPM, "base_url": "https://o.example.com/v1", "models": []any{}}, false),
 	}, "skipped": []any{map[string]any{"id": "sdk", "reason": "it uses the package @ai-sdk/anthropic"}}})
 	fakeProviderMachine(t, f, harness.ID, true, func(request protocol.DetectRequest) protocol.Frame {
 		if request.Kind != "provider_import" || request.LauncherID != harness.ID {
@@ -161,15 +192,16 @@ func TestProviderImportChecksWhatTheSupervisorSuggests(t *testing.T) {
 	fresh := byID["new-llm"]
 	freshProvider := fresh["provider"].(map[string]any)
 	models := fresh["models"].([]any)
-	if fresh["problem"] != nil || fresh["already_added"] != nil || freshProvider["name"] != "new-llm" || freshProvider["key_env"] != "NEW_KEY" || len(models) != 2 ||
-		models[0].(map[string]any)["slug"] != "new-llm/m1" || models[0].(map[string]any)["label"] != "M one" || models[1].(map[string]any)["label"] != "m2" {
+	if fresh["problem"] != nil || fresh["already_added"] != false || freshProvider["name"] != "new-llm" || freshProvider["key_env"] != "NEW_KEY" || len(models) != 2 ||
+		models[0].(map[string]any)["slug"] != "new-llm/m1" || models[0].(map[string]any)["label"] != "M one" || models[0].(map[string]any)["context_tokens"] != float64(1000) ||
+		models[1].(map[string]any)["label"] != "m2" || fresh["model_slugs"].([]any)[1] != "new-llm/m2" {
 		t.Fatalf("a good suggestion: %+v", fresh)
 	}
 	if byID["corp-llm"]["already_added"] != true {
 		t.Fatalf("an id the harness has: %+v", byID["corp-llm"])
 	}
-	if problem, _ := byID["plain-llm"]["problem"].(string); !strings.Contains(problem, "plain http") || byID["plain-llm"]["inline_key"] != true {
-		t.Fatalf("plain http to a public host: %+v", byID["plain-llm"])
+	if byID["plain-llm"]["inline_key"] != true || byID["plain-llm"]["problem"] != nil {
+		t.Fatalf("a key written into the config as text is flagged, and the provider is still offerable: %+v", byID["plain-llm"])
 	}
 	if problem, _ := byID["openai"]["problem"].(string); !strings.Contains(problem, "OpenCode ships") {
 		t.Fatalf("a built-in id: %+v", byID["openai"])
@@ -223,7 +255,9 @@ func TestModelDetectionOfAnOpenCodeHarnessCarriesItsProviders(t *testing.T) {
 		t.Fatalf("the listing request: %+v", request)
 	}
 	corp := request.Providers[0]
-	if corp.ID != "corp-llm" || corp.KeyEnv != "CORP_LLM_KEY" || len(corp.Models) != 1 || corp.Models[0].ID != "fast" {
+	// Only the id and the models travel: the endpoint, the key variable and the limits are the machine's own config, read by the supervisor at
+	// that start.
+	if corp.ID != "corp-llm" || corp.BaseURL != "" || corp.KeyEnv != "" || len(corp.Models) != 1 || corp.Models[0].ID != "fast" || corp.Models[0].Name != "Fast" {
 		t.Fatalf("the provider carried: %+v", corp)
 	}
 	listed := map[string]bool{}
@@ -265,9 +299,51 @@ func TestModelDetectionFailureCarriesTheEndpointProblems(t *testing.T) {
 	}
 }
 
-// `aimebu doctor --machine` asks the paired server, with the machine's own key, which key variables the providers of its OpenCode
-// harnesses use, and the launcher's environment references; names only, and only for an approved machine.
-func TestPairStatusListsProviderKeyVariablesForTheMachine(t *testing.T) {
+// The live read the Providers page shows: each saved provider with the endpoint, key variable and per-model limits the machine's config declares
+// now, and the file it came from. A saved provider the config no longer declares is listed as absent rather than dropped, and no compaction
+// fallback point is sent: a model without a limit fails the start.
+func TestProviderLiveShowsTheMachinesConfig(t *testing.T) {
+	t.Parallel()
+	f, harness, base := providersFixture(t)
+	fakeProviderMachine(t, f, harness.ID, true, configAnswer(t))
+	code, out := jsonCall(t, f, "GET", base+"/live", nil)
+	if code != 200 || out["source"] != "/home/me/.config/opencode/opencode.json" || out["compaction_fallback_tokens"] != nil {
+		t.Fatalf("live: %d %+v", code, out)
+	}
+	providers := out["providers"].([]any)
+	if len(providers) != 3 {
+		t.Fatalf("one entry per saved provider, in the owner's order: %+v", providers)
+	}
+	corp := providers[0].(map[string]any)
+	if corp["id"] != "corp-llm" || corp["base_url"] != "https://llm.example.com/v1" || corp["key_env"] != "CORP_LLM_KEY" || corp["present"] != true || corp["problem"] != nil {
+		t.Fatalf("corp-llm live: %+v", corp)
+	}
+	models := corp["models"].([]any)
+	if len(models) != 2 || models[0].(map[string]any)["context_tokens"] != float64(128000) || models[0].(map[string]any)["output_tokens"] != float64(8192) ||
+		models[1].(map[string]any)["context_tokens"] != nil {
+		t.Fatalf("each model's own limits, and none for the one that declares none: %+v", models)
+	}
+	open := providers[2].(map[string]any)
+	if open["id"] != "open-llm" || open["present"] != false || open["base_url"] != nil || len(open["models"].([]any)) != 0 {
+		t.Fatalf("a provider the config lost: %+v", open)
+	}
+	// Nothing here touches the stored list.
+	if stored, err := f.db.HarnessProviders(t.Context(), harness.ID); err != nil || len(stored) != 3 {
+		t.Fatalf("stored providers: %+v %v", stored, err)
+	}
+	// A machine that cannot be asked says so instead of pretending the providers are gone.
+	f.srv.machineMu.Lock()
+	delete(f.srv.machines, f.machineID)
+	f.srv.machineMu.Unlock()
+	code, out = jsonCall(t, f, "GET", base+"/live", nil)
+	if code != 200 || out["error"] == nil || len(out["providers"].([]any)) != 0 {
+		t.Fatalf("offline: %d %+v", code, out)
+	}
+}
+
+// The pairing status no longer carries key variables: aimebu stores none, so `aimebu doctor --machine` reads the machine's own OpenCode config
+// instead (see checkProviderKeys). The launcher's environment references stay, since those are aimebu's own.
+func TestPairStatusCarriesNoProviderKeys(t *testing.T) {
 	t.Parallel()
 	f, harness, _ := providersFixture(t)
 	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
@@ -276,32 +352,23 @@ func TestPairStatusListsProviderKeyVariablesForTheMachine(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	get := func(key string) (int, map[string]any) {
-		req, _ := http.NewRequest("GET", f.http.URL+"/api/machines/"+f.machineID+"/pair-status", nil)
-		req.Header.Set("Authorization", "Bearer "+key)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
+	req, _ := http.NewRequest("GET", f.http.URL+"/api/machines/"+f.machineID+"/pair-status", nil)
+	req.Header.Set("Authorization", "Bearer "+f.machineKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != 200 || out["approved"] != true || out["provider_keys"] != nil {
+		t.Fatalf("pair-status: %d %+v", resp.StatusCode, out)
+	}
+	launchers, _ := out["launchers"].([]any)
+	for _, item := range launchers {
+		entry := item.(map[string]any)
+		if refs, _ := entry["env_refs"].(map[string]any); refs["CORP_LLM_KEY"] == "HELD_KEY" && entry["id"] != harness.ID {
+			t.Fatalf("env refs are aimebu's own and stay: %+v", entry)
 		}
-		defer resp.Body.Close()
-		var out map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&out)
-		return resp.StatusCode, out
-	}
-	code, out := get(f.machineKey)
-	if code != 200 || out["approved"] != true {
-		t.Fatalf("pair-status: %d %v", code, out)
-	}
-	keys, _ := out["provider_keys"].([]any)
-	if len(keys) != 2 {
-		t.Fatalf("provider keys: %v", out["provider_keys"])
-	}
-	first := keys[0].(map[string]any)
-	refs, _ := first["env_refs"].(map[string]any)
-	if first["provider_id"] != "corp-llm" || first["key_env"] != "CORP_LLM_KEY" || first["launcher"] == "" || refs["CORP_LLM_KEY"] != "HELD_KEY" {
-		t.Fatalf("first key reference: %+v", first)
-	}
-	if code, _ := get("amk_wrong"); code != 401 {
-		t.Fatalf("a wrong key: %d", code)
 	}
 }

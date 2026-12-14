@@ -403,8 +403,8 @@ func (s *Server) machineHarnessModels(w http.ResponseWriter, r *http.Request) {
 // list: validated as a whole, atomic, and with expected_rev (the providers_rev of the list the edit was based on) a list that has changed
 // since is refused with 409 stale_providers. A provider that is dropped while models of the harness still start with "<id>/" is refused
 // with 409 provider_in_use (naming every such provider and its number of models) unless remove_models is true, which deletes those models in the
-// same transaction. The answer carries both lists, since the models may have changed. Only names of key variables are stored: no key
-// ever passes through here.
+// same transaction. The answer carries both lists, since the models may have changed. Only the provider ids are stored: the endpoint, the key
+// variable and the token limits of its models stay in the machine's own OpenCode config, which the supervisor reads when it starts a turn.
 func (s *Server) machineHarnessProviders(w http.ResponseWriter, r *http.Request) {
 	if !s.ownerMachine(w, r) {
 		return

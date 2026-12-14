@@ -4,25 +4,19 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/goccy/go-json"
-
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
-	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
-// discoverOpenCodeProviders reads the machine's own OpenCode config during a model sync.
-// Saved providers remain the owner's override; only new, usable providers are saved.
-// The request uses config-listed models rather than old saved model rows so a reload
-// can remove detected models that disappeared from both config and endpoint.
+// discoverOpenCodeProviders reads the machine's own OpenCode config during a model sync. aimebu stores only which provider ids a harness uses,
+// so a provider the config declares and the harness does not have yet is added by its id; the models each provider declares come from the config
+// read now, so a reload can remove detected models that disappeared from both the config and the endpoint. Saved providers remain the owner's
+// decision: a provider the config no longer declares is not dropped here (a turn on one of its models fails with the file named instead), and
+// the listing reports the problems the config's own declarations have.
 func (s *Server) discoverOpenCodeProviders(r *http.Request, conn *machineConn, harness store.Launcher, custom []adapter.CustomProvider) ([]adapter.CustomProvider, []string, error) {
-	answer, err := s.requestDetect(r.Context(), conn, protocol.DetectRequest{Kind: "provider_import", LauncherID: harness.ID}, detectKeysWait)
-	if err != nil || answer.Code != "" {
-		return custom, []string{"Could not read the OpenCode config; saved providers were used."}, nil
-	}
-	var imported protocol.ProviderImportAnswer
-	if err := json.Unmarshal(answer.Details, &imported); err != nil {
-		return custom, []string{"Could not read the OpenCode config; saved providers were used."}, nil
+	imported, err := s.readProviderConfig(r, conn, harness.ID)
+	if err != nil {
+		return custom, []string{"Could not read the OpenCode config; the saved providers were kept."}, nil
 	}
 	current, err := s.Store.HarnessProviders(r.Context(), harness.ID)
 	if err != nil {
@@ -41,10 +35,7 @@ func (s *Server) discoverOpenCodeProviders(r *http.Request, conn *machineConn, h
 			warnings = append(warnings, "Provider "+p.ID+" has an inline key in the OpenCode config; switch it to {env:NAME} or add the key in Providers.")
 			continue
 		}
-		if p.Name == "" {
-			p.Name = p.ID
-		}
-		stored := store.HarnessProvider{ID: p.ID, Name: p.Name, NPM: p.NPM, BaseURL: p.BaseURL, KeyEnv: p.KeyEnv, ContextTokens: p.ContextTokens, OutputTokens: p.OutputTokens}
+		stored := store.HarnessProvider{ID: p.ID}
 		if err := store.ValidateHarnessProviders("opencode", []store.HarnessProvider{stored}); err != nil {
 			warnings = append(warnings, "Provider "+p.ID+" was skipped: "+err.Error())
 			continue
@@ -52,7 +43,11 @@ func (s *Server) discoverOpenCodeProviders(r *http.Request, conn *machineConn, h
 		models := make([]adapter.CustomProviderModel, 0, len(p.Models))
 		for _, model := range p.Models {
 			if store.ValidHarnessModelSlug(p.ID + "/" + model.ID) {
-				models = append(models, model)
+				label := model.Name
+				if label == "" {
+					label = model.ID
+				}
+				models = append(models, adapter.CustomProviderModel{ID: model.ID, Name: label, ContextTokens: model.ContextTokens, OutputTokens: model.OutputTokens})
 			}
 		}
 		if index, exists := byID[p.ID]; exists {

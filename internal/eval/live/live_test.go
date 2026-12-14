@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -374,12 +375,27 @@ func TestRunStartsAScenarioWithNoToolsWithAnEmptyToolbox(t *testing.T) {
 	}
 }
 
-func TestRunPassesNoAllowedToolsAndTheTargetsProvidersToTheSpec(t *testing.T) {
+// liveConfigFixture writes a person's OpenCode config under a temporary XDG_CONFIG_HOME and returns nothing: the self-test reads the
+// same lookup a supervisor turn uses, so a test needs no home folder and the real ~/.config/opencode is never read.
+func liveConfigFixture(t *testing.T, body string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	folder := filepath.Join(dir, "opencode")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "opencode.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunPassesNoAllowedToolsAndResolvesTheTargetsProvidersFromTheConfig(t *testing.T) {
+	liveConfigFixture(t, `{"provider":{"my-provider":{"npm":"@ai-sdk/openai-compatible","name":"Mine","options":{"baseURL":"https://llm.example/v1","apiKey":"{env:MY_LLM_KEY}"},"models":{"glm-5.3-flash":{"name":"GLM","limit":{"context":128000,"output":8192}}}}}}`)
 	st := &stub{reply: func(adapter.TurnSpec, int) []adapter.Event { return []adapter.Event{answerEvent(`{"messages":[]}`)} }}
 	o := newOptions(t, st, "s18-fyi-silence")
-	provider := adapter.CustomProvider{ID: "my-provider", Name: "Mine", NPM: adapter.CustomProviderNPM, BaseURL: "https://llm.example/v1", KeyEnv: "MY_LLM_KEY",
-		Models: []adapter.CustomProviderModel{{ID: "glm-5.3-flash", Name: "GLM"}}}
-	other := adapter.CustomProvider{ID: "another", NPM: adapter.CustomProviderNPM, BaseURL: "https://other.example/v1"}
+	provider := adapter.CustomProvider{ID: "my-provider"}
+	other := adapter.CustomProvider{ID: "another"}
 	o.Targets = []Target{{Name: "glm", Tool: "opencode", LauncherID: "lch_1", Model: "my-provider/glm-5.3-flash", Providers: []adapter.CustomProvider{other, provider}}}
 	o.Launchers[0].Tool = "opencode"
 	if _, err := o.Run(context.Background()); err != nil {
@@ -389,8 +405,11 @@ func TestRunPassesNoAllowedToolsAndTheTargetsProvidersToTheSpec(t *testing.T) {
 	if spec.AllowedTools != nil {
 		t.Fatalf("a normal turn passes no allowed tools, so the harness keeps its built-in tools (internal/store/dispatch.go:181-184): %v", spec.AllowedTools)
 	}
-	if len(spec.Providers) != 1 || spec.Providers[0].ID != "my-provider" || spec.Providers[0].KeyEnv != "MY_LLM_KEY" {
-		t.Fatalf("only the provider the model id names reaches the spec: %+v", spec.Providers)
+	if len(spec.Providers) != 1 || spec.Providers[0].ID != "my-provider" || spec.Providers[0].Name != "Mine" ||
+		spec.Providers[0].BaseURL != "https://llm.example/v1" || spec.Providers[0].KeyEnv != "MY_LLM_KEY" ||
+		len(spec.Providers[0].Models) != 1 || spec.Providers[0].Models[0].ID != "glm-5.3-flash" || spec.Providers[0].Models[0].ContextTokens != 128000 ||
+		spec.Providers[0].Models[0].OutputTokens != 8192 {
+		t.Fatalf("only the provider the model id names reaches the spec, resolved from the machine's config: %+v", spec.Providers)
 	}
 	// A model with no provider prefix, or a tool that is not OpenCode, carries none (store.providersForTurn).
 	o.Targets = []Target{{Name: "claude-x", Tool: "claude", LauncherID: "lch_1", Model: "my-provider/x", Providers: []adapter.CustomProvider{provider}}}
@@ -404,6 +423,25 @@ func TestRunPassesNoAllowedToolsAndTheTargetsProvidersToTheSpec(t *testing.T) {
 	}
 	if st.specs[0].AllowedTools != nil {
 		t.Fatalf("a Claude turn passes no --tools list (internal/adapter/claude/claude.go:332-333): %v", st.specs[0].AllowedTools)
+	}
+}
+
+func TestRunFailsClearlyWhenASelfTestProviderIsMissingFromTheConfig(t *testing.T) {
+	liveConfigFixture(t, `{"provider":{}}`)
+	st := &stub{reply: func(adapter.TurnSpec, int) []adapter.Event { return []adapter.Event{answerEvent(`{"messages":[]}`)} }}
+	o := newOptions(t, st, "s18-fyi-silence")
+	o.Targets = []Target{{Name: "gone", Tool: "opencode", LauncherID: "lch_1", Model: "gone/x", Providers: []adapter.CustomProvider{{ID: "gone"}}}}
+	o.Launchers[0].Tool = "opencode"
+	cases, err := o.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) != 1 || len(cases[0].Attempts) != 1 || cases[0].Attempts[0].Class != eval.ClassHarness ||
+		!strings.Contains(cases[0].Attempts[0].Err, `does not declare the provider "gone"`) || !strings.Contains(cases[0].Attempts[0].Err, "opencode.json") {
+		t.Fatalf("a provider the config no longer declares must fail the case naming the file and provider: %+v", cases)
+	}
+	if len(st.specs) != 0 {
+		t.Fatalf("the harness started with an unresolved provider: %+v", st.specs)
 	}
 }
 

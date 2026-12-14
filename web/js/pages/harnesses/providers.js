@@ -4,13 +4,14 @@ import { IconButton } from '../../components/icon-button.js';
 import { useAlive } from '../../hooks/use-alive.js';
 import { useDirty } from '../../hooks/use-dirty.js';
 import { useIdPrefix } from './id-prefix.js';
-import { PROVIDERS_MAX, addProvider, addSuggestions, editableProvider, inUseMessage, keyState, providerInUse, providersBody, providersError, removeProvider, removeWithModelsLabel, suggestionState, updateProvider } from './model.js';
+import { PROVIDERS_MAX, addProvider, addSuggestions, editableProvider, inUseMessage, keyState, providerInUse, providerModelWarning, providersBody, providersError, removeProvider, removeWithModelsLabel, suggestionState, updateProvider } from './model.js';
 
 const providersURL = (machineID, harnessID) => `/api/machines/${encodeURIComponent(machineID)}/launchers/${encodeURIComponent(harnessID)}/providers`;
 
-// The custom providers of an OpenCode harness: OpenAI-compatible endpoints whose models are listed as `<id>/<model>`. Like the models list, edits are a
-// draft ({ providers, rev }) until Save providers, which sends the whole list with the revision it started from. Only the NAME of the variable the key
-// is read from is entered or shown, never a key; whether that variable has a value on the machine comes from the key-status answer.
+// The custom providers of an OpenCode harness. aimebu stores only the ids: the endpoint, the key variable and the token limits of every model are
+// the machine's own OpenCode config (opencode.json[c]), which the supervisor reads at the start of every turn. The panel shows that live read,
+// read-only and with the file it came from, and a save only records which provider ids the harness uses. A model without a context limit in the
+// config is flagged with the keys to set (a turn on it fails to start), as is a provider or model the config no longer declares.
 export function ProvidersPanel({ machineID, harness, draft, setDraft, onSaved, onStale, onSnapshot, onDirty }) {
   const alive = useAlive();
   const prefix = useIdPrefix();
@@ -23,9 +24,12 @@ export function ProvidersPanel({ machineID, harness, draft, setDraft, onSaved, o
   const [status, setStatus] = useState('');
   const [use, setUse] = useState(null);
   const [keys, setKeys] = useState(null);
+  const [live, setLive] = useState(null);
+  const [reading, setReading] = useState(false);
   const [found, setFound] = useState(null);
   const [importing, setImporting] = useState(false);
   const importRun = useRef(0);
+  const liveRun = useRef(0);
   useDirty(onDirty, `providers:${harness.id}`, dirty);
 
   const edit = change => {
@@ -35,13 +39,26 @@ export function ProvidersPanel({ machineID, harness, draft, setDraft, onSaved, o
     setUse(null); // an offer to remove models belongs to the list it was made for
   };
 
-  // The key status of the saved list, read again whenever the stored list changes (a save, a reload).
+  const readLive = async () => {
+    const run = ++liveRun.current;
+    setReading(true);
+    try {
+      const answer = await request(`${providersURL(machineID, harness.id)}/live`);
+      if (alive() && run === liveRun.current) setLive(answer);
+    } catch (problem) {
+      if (alive() && run === liveRun.current) setLive({ providers: [], error: problem.message || 'Could not read the OpenCode config' });
+    } finally {
+      if (alive() && run === liveRun.current) setReading(false);
+    }
+  };
+
+  // The live read and the key status are read again whenever the stored list changes (a save, a reload) and when the person asks.
   useEffect(() => {
-    let live = true;
+    let current = true;
     setKeys(null);
-    if (!(harness.providers || []).some(provider => provider.key_env)) return undefined;
-    request(`${providersURL(machineID, harness.id)}/key-status`).then(answer => { if (live && alive()) setKeys(answer); }).catch(() => { if (live && alive()) setKeys(null); });
-    return () => { live = false; };
+    readLive();
+    request(`${providersURL(machineID, harness.id)}/key-status`).then(answer => { if (current && alive()) setKeys(answer); }).catch(() => { if (current && alive()) setKeys(null); });
+    return () => { current = false; };
   }, [machineID, harness.id, harness.providers_rev]);
 
   const importConfig = async () => {
@@ -102,15 +119,16 @@ export function ProvidersPanel({ machineID, harness, draft, setDraft, onSaved, o
     }
   };
 
+  const liveOf = id => (live?.providers || []).find(item => item.id === id) || null;
   return html`
     <div class="harness-providers" id=${`${prefix}harness-providers-${harness.id}`}>
       <h4>Providers of ${harness.label || harness.name}</h4>
-      <p class="settings-desc">OpenAI-compatible endpoints this harness can use. Their models are listed as <code>provider-id/model</code> below. Only the name of the environment variable that holds the key is stored; set the variable itself on the machine that runs the agents.</p>
+      <p class="settings-desc">OpenAI-compatible endpoints this harness can use, defined in the machine's own OpenCode config${live?.source ? ` (${live.source})` : ''}. Their models are listed as <code>provider-id/model</code> below. Everything except which providers are used is read from that file at the start of every turn, so change an endpoint, a key variable or a token limit there, not here. No key value is ever read by aimebu.</p>
+      ${live?.error && html`<p class="error harness-provider-live-error" role="alert">${live.error}</p>`}
       <div class="harness-provider-rows">
         ${!providers.length && html`<p class="settings-intro">No custom providers.</p>`}
         ${providers.map((provider, index) => {
-          const saved = (harness.providers || []).find(item => item.id === provider.id);
-          const key = keyState(provider, saved, keys);
+          const entry = liveOf(provider.id), key = keyState(entry, keys);
           const change = field => event => { const value = event.currentTarget.value; edit(list => updateProvider(list, index, { [field]: value })); };
           const name = provider.id || `provider ${index + 1}`;
           return html`
@@ -122,22 +140,36 @@ export function ProvidersPanel({ machineID, harness, draft, setDraft, onSaved, o
               </div>
               <div class="harness-detail-fields">
                 <input type="text" name="id" maxLength="40" autocomplete="off" spellcheck=${false} placeholder="id (model prefix)" aria-label=${`Id of ${name}`} value=${provider.id} onInput=${change('id')} />
-                <input type="text" name="name" maxLength="80" autocomplete="off" placeholder="Name" aria-label=${`Name of ${name}`} value=${provider.name} onInput=${change('name')} />
-                <input type="text" name="base_url" autocomplete="off" spellcheck=${false} placeholder="https://host/v1" aria-label=${`Endpoint URL of ${name}`} value=${provider.base_url} onInput=${change('base_url')} />
-                <input type="text" name="key_env" autocomplete="off" spellcheck=${false} placeholder="KEY_VARIABLE (a name, not the key)" aria-label=${`Key variable of ${name}`} value=${provider.key_env} onInput=${change('key_env')} />
-                <input type="text" name="context_tokens" inputmode="numeric" autocomplete="off" placeholder="Context tokens (optional)" aria-label=${`Context tokens of ${name}`} value=${provider.context_tokens} onInput=${change('context_tokens')} />
-                <input type="text" name="output_tokens" inputmode="numeric" autocomplete="off" placeholder="Output tokens (optional)" aria-label=${`Output tokens of ${name}`} value=${provider.output_tokens} onInput=${change('output_tokens')} />
               </div>
+              ${entry && entry.present && html`
+                <div class="harness-provider-live">
+                  <span>${[entry.name && entry.name !== entry.id ? entry.name : '', entry.base_url, entry.key_env ? `key from ${entry.key_env}` : 'no key'].filter(Boolean).join(' · ')}</span>
+                  ${entry.problem && html`<p class="error" role="alert">${`Provider ${entry.id}: ${entry.problem}`}</p>`}
+                  <ul class="harness-provider-models">
+                    ${(entry.models || []).map(model => {
+                      const warning = providerModelWarning(model);
+                      return html`<li data-model=${model.id} key=${model.id}>
+                        <code>${model.id}</code>
+                        ${warning ? html`<span class="harness-provider-warning" role="status">${warning}</span>`
+                          : html`<span class="harness-provider-limit">${`context ${model.context_tokens} tokens, output ${model.output_tokens || 'default'}`}</span>`}
+                      </li>`;
+                    })}
+                    ${!(entry.models || []).length && html`<li class="harness-provider-warning" role="status">${'no models in the OpenCode config'}</li>`}
+                  </ul>
+                </div>
+              `}
+              ${live && !live.error && (!entry || !entry.present) && html`<p class="error" role="alert">${`Provider ${provider.id} is not in ${live.source || 'the OpenCode config'} any more: a turn on one of its models fails to start until it is declared there again, or the provider is removed here.`}</p>`}
             </div>
           `;
         })}
       </div>
       <div class="machine-harness-actions">
         <${IconButton} name="plus" label="Add a provider" className="harness-provider-add" disabled=${providers.length >= PROVIDERS_MAX} onClick=${() => edit(list => addProvider(list))} />
-        <${IconButton} name="arrow-down" label=${importing ? 'Reading the OpenCode config…' : 'Import providers from the OpenCode config'} className="harness-provider-import" disabled=${importing} onClick=${importConfig} />
+        <${IconButton} name="arrow-down" label=${importing ? 'Reading the OpenCode config…' : 'Read the providers from the OpenCode config'} className="harness-provider-import" disabled=${importing} onClick=${importConfig} />
+        <${IconButton} name="refresh" label=${reading ? 'Reading the OpenCode config…' : 'Read the live values again'} className="harness-provider-read" disabled=${reading} onClick=${readLive} />
         <button type="button" class="btn btn-primary" disabled=${!dirty || saving} onClick=${() => save(false)}>Save providers</button>
       </div>
-      <p class="error" role="alert">${error}</p>
+      <p class="error harness-provider-error" role="alert">${error}</p>
       ${use && html`
         <div class="harness-provider-use" role="alert">
           <span>${inUseMessage(use)}</span>
@@ -146,7 +178,7 @@ export function ProvidersPanel({ machineID, harness, draft, setDraft, onSaved, o
         </div>
       `}
       ${found && html`<${SuggestionList} found=${found} providers=${providers} onAdd=${takeSuggestions} onClose=${() => setFound(null)} onDirty=${onDirty} dirtyKey=${`provider-suggestions:${harness.id}`} />`}
-      <p class="settings-desc" role="status">${status}</p>
+      <p class="settings-desc harness-provider-status" role="status">${status}</p>
     </div>
   `;
 }
@@ -167,11 +199,12 @@ function SuggestionList({ found, providers, onAdd, onClose, onDirty, dirtyKey })
   };
   return html`
     <form class="machine-harness-form harness-provider-suggestions" onSubmit=${submit}>
-      <strong>${suggestions.length ? `${suggestions.length} in your OpenCode config${found.source ? ` (${found.source})` : ''} — tick the ones to add` : 'No custom providers in your OpenCode config.'}</strong>
+      <strong>${suggestions.length ? `${suggestions.length} in your OpenCode config${found.source ? ` (${found.source})` : ''} — tick the ones to use` : 'No custom providers in your OpenCode config.'}</strong>
       <div class="harness-candidate-list">
         ${suggestions.map(item => {
           const state = suggestionState(item, providers), id = item.provider.id;
-          const notes = [item.provider.base_url, (item.models || []).length ? `models: ${item.models.map(model => model.slug).join(', ')}` : '', state === 'already' ? 'already in the list' : '', item.problem ? `can't be taken: ${item.problem}` : '', item.inline_key ? 'its key is written into the config: set an environment variable and enter its name after adding' : ''].filter(Boolean).join(' · ');
+          const models = (item.models || []).map(model => model.slug + (model.context_tokens ? ` (${model.context_tokens})` : ' (no context limit)'));
+          const notes = [item.provider.base_url, models.length ? `models: ${models.join(', ')}` : '', state === 'already' ? 'already in the list' : '', item.problem ? `can't be taken: ${item.problem}` : '', item.inline_key ? 'its key is written into the config as text: use {env:NAME}' : ''].filter(Boolean).join(' · ');
           return html`
             <label class="machine-harness-enabled harness-detect-row" data-provider=${id} key=${id}>
               <input type="checkbox" disabled=${state !== 'ok'} checked=${picked.has(id)} aria-label=${`Add ${id}`} onChange=${() => toggle(id)} />

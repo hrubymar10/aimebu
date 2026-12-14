@@ -11,7 +11,7 @@ assert.ok(!/^import /m.test(shared), 'model-order.js stays import-free so it can
 const source = load('model-order.js') + load('time.js') + load('pages/harnesses/model.js');
 const context = {};
 vm.createContext(context);
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { modelCount, modelCount, PROVIDERS_MAX, emptyProvider, editableProvider, addProvider, removeProvider, updateProvider, providersError, providersBody, providerInUse, removeWithModelsLabel, inUseMessage, keyState, suggestionState, addSuggestions, MODELS_MAX, familyName, harnessLabel, addFoundModels, detectionFailure, lines, pairs, harnessFromLauncher, harnessStatus, harnessTitle, persistedDefinition, formFromHarness, launcherBody, enabledBody, createBody, addModel, removeModel, updateModel, modelsError, initialModels, detectNotes, detectInfo, sortModels, machineSummary, FAMILIES, tabTitle, staleModelsMessage, chosenHarness, tabKeyTarget, defaultLabel };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { modelCount, modelCount, PROVIDERS_MAX, emptyProvider, editableProvider, addProvider, removeProvider, updateProvider, providersError, providersBody, providerInUse, removeWithModelsLabel, inUseMessage, keyState, providerModelWarning, suggestionState, addSuggestions, MODELS_MAX, familyName, harnessLabel, addFoundModels, detectionFailure, lines, pairs, harnessFromLauncher, harnessStatus, harnessTitle, persistedDefinition, formFromHarness, launcherBody, enabledBody, createBody, addModel, removeModel, updateModel, modelsError, initialModels, detectNotes, detectInfo, sortModels, machineSummary, FAMILIES, tabTitle, staleModelsMessage, chosenHarness, tabKeyTarget, defaultLabel };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -110,21 +110,24 @@ assert.equal(m.staleModelsMessage({ label: 'Claude Code', name: 'native' }), 'So
 assert.equal(m.staleModelsMessage({ name: 'native' }), 'Someone changed the models of native in the meantime. The list was reloaded; make your changes again.');
 
 
-// Custom providers: a stored provider is edited with its limits as text, and goes out with the limits only as a pair and the key variable's NAME only.
+// Custom providers: aimebu stores the ids only, so a row is an id and a save sends the ids and the revision. Everything else is the machine's
+// live OpenCode config: the panel shows it read-only, the key's state comes from that read plus the key-status answer, and a model without a
+// context limit is flagged with the keys to set: a turn on it fails to start.
 {
-  const stored = { id: 'acme', name: 'Acme', npm: '@ai-sdk/openai-compatible', base_url: 'https://acme.example/v1', key_env: 'ACME_KEY', context_tokens: 128000, output_tokens: 8000 };
-  const editable = m.editableProvider(stored);
-  assert.deepEqual(plain([editable.context_tokens, editable.output_tokens]), ['128000', '8000']);
-  assert.deepEqual(plain(m.providersBody([editable], 'p1')), { providers: [stored], expected_rev: 'p1' });
-  assert.deepEqual(plain(m.providersBody([m.editableProvider({ ...stored, key_env: '', context_tokens: 0, output_tokens: 0, name: '' })], 'p1', true)), { providers: [{ id: 'acme', name: 'acme', npm: '@ai-sdk/openai-compatible', base_url: 'https://acme.example/v1' }], expected_rev: 'p1', remove_models: true }, 'no key variable, no limits, a name defaulting to the id, and remove_models only when asked');
+  const stored = { id: 'acme' };
+  const editable = m.editableProvider({ ...stored, name: 'Acme', base_url: 'https://acme.example/v1' });
+  assert.deepEqual(plain(editable), { id: 'acme' }, 'a stored provider becomes the id alone');
+  assert.deepEqual(plain(m.providersBody([editable], 'p1')), { providers: [{ id: 'acme' }], expected_rev: 'p1' });
+  assert.deepEqual(plain(m.providersBody([editable], 'p1', true)), { providers: [{ id: 'acme' }], expected_rev: 'p1', remove_models: true }, 'remove_models only when asked');
+  assert.deepEqual(plain(m.providersBody([editable], '')), { providers: [{ id: 'acme' }], expected_rev: '' }, 'the revision is whatever the edit started from');
   const bad = change => m.providersError([{ ...editable, ...change }]);
   assert.equal(bad({}), '');
-  assert.match(bad({ id: 'Bad Id' }), /lowercase letters/); assert.match(bad({ base_url: ' ' }), /endpoint URL/); assert.match(bad({ key_env: 'lower' }), /upper case/);
-  assert.match(bad({ output_tokens: '' }), /both token limits or neither/); assert.match(bad({ context_tokens: '0', output_tokens: '5' }), /whole numbers above zero/);
-  assert.equal(bad({ context_tokens: '', output_tokens: '', key_env: '' }), '', 'limits and the key are optional');
+  assert.match(bad({ id: 'Bad Id' }), /lowercase letters/); assert.match(bad({ id: '' }), /lowercase letters/); assert.match(bad({ id: '1acme' }), /starting with a letter/);
   assert.match(m.providersError([editable, editable]), /Two providers are called acme/);
   assert.equal(m.addProvider(Array.from({ length: m.PROVIDERS_MAX }, () => editable), undefined).length, m.PROVIDERS_MAX, 'the list stops at its limit');
+  assert.deepEqual(plain(m.addProvider([], { id: 'lab', name: 'Lab' })), [{ id: 'lab' }], 'an added row keeps its id only');
   assert.deepEqual(plain(m.removeProvider([1, 2, 3], 1)), [1, 3]);
+  assert.deepEqual(plain(m.updateProvider([{ id: 'a' }, { id: 'b' }], 1, { id: 'c' })), [{ id: 'a' }, { id: 'c' }]);
   assert.equal(m.harnessFromLauncher({ config: { id: 'x', name: 'n' }, providers: [stored], providers_rev: 'p9' }).providers_rev, 'p9');
   assert.equal('providers' in m.persistedDefinition({ id: 'x', providers: [stored], providers_rev: 'p9' }), false, 'a launcher save never carries the providers');
   assert.deepEqual(plain(m.providerInUse({ code: 'provider_in_use', body: { provider_id: 'acme', model_count: 2 } })), { providers: [{ id: 'acme', count: 2 }], count: 2 }, 'an older answer names one provider');
@@ -133,27 +136,34 @@ assert.equal(m.staleModelsMessage({ name: 'native' }), 'Someone changed the mode
   assert.equal(m.providerInUse({ code: 'other' }), null);
   assert.deepEqual([m.removeWithModelsLabel(m.providerInUse({ code: 'provider_in_use', body: { provider_id: 'acme', model_count: 1 } })), m.removeWithModelsLabel(two)], ['Remove acme with its 1 model', 'Remove acme, lab with their 3 models']);
   assert.equal(m.inUseMessage(two), 'acme (2), lab (1) still have models listed.');
-  // The key's state: a word from the saved variable and the answer, never a value.
-  const key = (provider, saved, status) => m.keyState(provider, saved, status).text;
-  assert.equal(key({ ...editable, key_env: '' }, stored, null), 'No key variable');
-  assert.equal(key(editable, { key_env: 'OTHER' }, null), 'Save to check the key');
-  assert.equal(key(editable, stored, null), 'Key not checked');
-  assert.equal(key(editable, stored, { machine_online: false }), 'Machine offline: key not checked');
-  assert.equal(key(editable, stored, { machine_online: true, supervisor_supported: false }), 'Supervisor update needed to check the key');
-  assert.equal(key(editable, stored, { machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', set: true }] }), 'ACME_KEY is set');
-  assert.equal(key(editable, stored, { machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', set: false }] }), 'ACME_KEY is not set on that machine');
-  assert.equal(key(editable, stored, { machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', set: null }], error: 'no answer' }), 'Key not checked: no answer');
-  // Import suggestions: one already there or with a problem is not taken; the others join the unsaved list, an inline key says what to do.
+  // A model's limits are the config's: a declared context limit is shown, and a missing one names the keys to set, never a fallback point.
+  assert.equal(m.providerModelWarning({ id: 'big', context_tokens: 128000, output_tokens: 8192 }), '');
+  assert.equal(m.providerModelWarning({ id: 'small', context_tokens: 32000 }), '', 'a context limit alone is enough to start a turn');
+  assert.equal(m.providerModelWarning({ id: 'small' }), 'no context limit in opencode config: set limit.context and limit.output, a turn on it fails to start', 'no limit at all: both keys are named');
+  assert.equal(m.providerModelWarning({ id: 'small', output_tokens: 2000 }), 'no context limit in opencode config: set limit.context, a turn on it fails to start', 'an output limit alone is not a context limit');
+  // The key's state: the config's variable name and the key-status answer, never a value.
+  const key = (live, status) => m.keyState(live, status);
+  assert.deepEqual([key(null, null).text, key({ id: 'acme', present: false }, null).text], ['Not in the OpenCode config', 'Not in the OpenCode config'], 'a provider the config does not declare has no key to check');
+  assert.equal(key({ id: 'acme', present: true }, null).text, 'No key variable');
+  assert.equal(key({ id: 'acme', present: true, key_env: 'ACME_KEY' }, null).text, 'Key not checked');
+  assert.equal(key({ id: 'acme', present: true, key_env: 'ACME_KEY' }, { machine_online: false }).text, 'Machine offline: key not checked');
+  assert.equal(key({ id: 'acme', present: true, key_env: 'ACME_KEY' }, { machine_online: true, supervisor_supported: false }).text, 'Supervisor update needed to check the key');
+  assert.equal(key({ id: 'acme', present: true, key_env: 'ACME_KEY' }, { machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', set: true }] }).text, 'ACME_KEY is set');
+  assert.equal(key({ id: 'acme', present: true, key_env: 'ACME_KEY' }, { machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', set: false }] }).text, 'ACME_KEY is not set on that machine');
+  assert.equal(key({ id: 'acme', present: true, key_env: 'ACME_KEY' }, { machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'acme', set: null }], error: 'no answer' }).text, 'Key not checked: no answer');
+  assert.equal(key({ id: 'acme', present: true, key_env: 'ACME_KEY' }, { machine_online: true, supervisor_supported: true, keys: [{ provider_id: 'lab', set: true }] }).text, 'Key not checked', 'another provider\u2019s answer is not this one');
+  // Import suggestions: one already there, one with a problem or an inline key is not taken; the others join the unsaved list as ids.
   const suggestion = (id, extra = {}) => ({ provider: { id, name: id, npm: '@ai-sdk/openai-compatible', base_url: `https://${id}.example/v1`, key_env: '' }, models: [], ...extra });
   const picked = [suggestion('acme'), suggestion('lab', { inline_key: true }), suggestion('bad', { problem: 'nope' }), suggestion('team', { already_added: true }), suggestion('fresh')];
-  assert.deepEqual(['acme', 'lab', 'bad', 'team'].map(id => m.suggestionState(picked.find(item => item.provider.id === id), [editable])), ['already', 'ok', 'problem', 'already']);
+  assert.deepEqual(['acme', 'lab', 'bad', 'team', 'fresh'].map(id => m.suggestionState(picked.find(item => item.provider.id === id), [editable])), ['already', 'problem', 'problem', 'already', 'ok']);
   const result = m.addSuggestions([editable], picked);
-  assert.deepEqual(plain(result.providers.map(item => item.id)), ['acme', 'lab', 'fresh']);
-  assert.equal(result.taken, 2); assert.match(result.status, /2 added to the list; its key was written into the OpenCode config/);
+  assert.deepEqual(plain(result.providers.map(item => item.id)), ['acme', 'fresh']);
+  assert.equal(result.taken, 1); assert.match(result.status, /1 added to the list\. Save providers to keep it\./);
   assert.equal(m.addSuggestions([editable], [suggestion('acme')]).status, 'Nothing new to add.');
   // Only what was added counts: an inline-key suggestion that was not taken (the list is full, or its id is there) does not.
-  const full = Array.from({ length: m.PROVIDERS_MAX - 1 }, (_, index) => m.editableProvider({ ...stored, id: `p${index}` }));
+  const full = Array.from({ length: m.PROVIDERS_MAX - 1 }, (_, index) => m.editableProvider({ id: `p${index}` }));
   const capped = m.addSuggestions(full, [suggestion('one'), suggestion('two', { inline_key: true })]);
-  assert.deepEqual([capped.taken, /key was written/.test(capped.status)], [1, false], 'the inline key of a suggestion that did not fit is not mentioned');
+  assert.deepEqual([capped.taken, capped.status], [1, '1 added to the list. Save providers to keep it.']);
+  assert.equal(m.addSuggestions(Array.from({ length: m.PROVIDERS_MAX }, (_, index) => m.editableProvider({ id: `p${index}` })), [suggestion('one')]).status, `The list is full (limit ${m.PROVIDERS_MAX}).`);
 }
 console.log('harness model tests passed');

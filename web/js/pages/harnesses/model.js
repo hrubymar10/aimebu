@@ -147,17 +147,14 @@ export function defaultLabel(item, here, other) {
   return model ? label : `${label} (unavailable)`;
 }
 
-// Custom providers of an OpenCode harness (OpenAI-compatible endpoints). The server decides what a list may hold (docs/api.md); these keep the obvious
-// mistakes out of a save and shape the request. Only the NAME of the key variable is ever held, never a key.
+// Custom providers of an OpenCode harness. aimebu stores only the provider ids a harness uses: the endpoint, the key variable and the token
+// limits of each model are the machine's own OpenCode config (opencode.json[c]), read live by the supervisor at every start and shown read-only
+// in the panel. These keep the obvious mistakes out of a save and shape the request; a key value never leaves the machine.
 export const PROVIDERS_MAX = 16;
-export const PROVIDER_NPM = '@ai-sdk/openai-compatible';
 export const PROVIDER_ID = /^[a-z][a-z0-9-]{0,39}$/;
-export const KEY_ENV = /^[A-Z][A-Z0-9_]*$/;
 
-export const emptyProvider = () => ({ id: '', name: '', npm: PROVIDER_NPM, base_url: '', key_env: '', context_tokens: '', output_tokens: '' });
-const limit = value => (value === undefined || value === null ? '' : String(value === 0 ? '' : value));
-// What is held while editing: the stored provider with its limits as text.
-export const editableProvider = provider => ({ ...emptyProvider(), ...provider, name: provider.name || '', key_env: provider.key_env || '', context_tokens: limit(provider.context_tokens), output_tokens: limit(provider.output_tokens) });
+export const emptyProvider = () => ({ id: '' });
+export const editableProvider = provider => ({ id: provider.id || '' });
 export const addProvider = (providers, provider = emptyProvider()) => (providers.length >= PROVIDERS_MAX ? providers : [...providers, editableProvider(provider)]);
 export const removeProvider = (providers, index) => providers.filter((_, at) => at !== index);
 export const updateProvider = (providers, index, change) => providers.map((provider, at) => (at === index ? { ...provider, ...change } : provider));
@@ -170,24 +167,13 @@ export function providersError(providers) {
     if (!PROVIDER_ID.test(provider.id)) return `${which}: the id is lowercase letters, digits and hyphens, starting with a letter (at most 40).`;
     if (seen.has(provider.id)) return `Two providers are called ${provider.id}.`;
     seen.add(provider.id);
-    if (!provider.base_url.trim()) return `${which}: enter the endpoint URL (https://…).`;
-    if (provider.key_env.trim() && !KEY_ENV.test(provider.key_env.trim())) return `${which}: the key variable is upper case letters, digits and underscores (a name, not the key).`;
-    const [context, output] = [provider.context_tokens, provider.output_tokens].map(value => String(value).trim());
-    if (!context !== !output) return `${which}: give both token limits or neither.`;
-    if (context && !(/^[1-9][0-9]*$/.test(context) && /^[1-9][0-9]*$/.test(output))) return `${which}: token limits are whole numbers above zero.`;
   }
   return '';
 }
 
-// The request body of a save; the limits go only as a pair.
+// The request body of a save: the ids alone, with the revision the edit started from.
 export function providersBody(providers, rev, removeModels = false) {
-  const body = { providers: providers.map(provider => {
-    const out = { id: provider.id.trim(), name: provider.name.trim() || provider.id.trim(), npm: provider.npm || PROVIDER_NPM, base_url: provider.base_url.trim() };
-    if (provider.key_env.trim()) out.key_env = provider.key_env.trim();
-    const [context, output] = [provider.context_tokens, provider.output_tokens].map(value => Number(String(value).trim()));
-    if (context > 0 && output > 0) { out.context_tokens = context; out.output_tokens = output; }
-    return out;
-  }), expected_rev: rev };
+  const body = { providers: providers.map(provider => ({ id: provider.id.trim() })), expected_rev: rev };
   if (removeModels) body.remove_models = true;
   return body;
 }
@@ -206,33 +192,40 @@ export const inUseMessage = use => `${use.providers.map(item => `${item.id || 'a
 
 export const staleProvidersMessage = harness => `Someone changed the providers of ${harness.label || harness.name} in the meantime. The list was reloaded; make your changes again.`;
 
-// What the key of one provider looks like on the machine that runs the turns: a word and a kind (set / missing / unknown), from the key-status answer
-// (null while it cannot be known) and the saved key variable, never a value. A key variable that is edited and not saved yet has no status to show.
-export function keyState(provider, saved, status) {
-  const name = provider.key_env.trim();
-  if (!name) return { kind: 'none', text: 'No key variable' };
-  if (!saved || saved.key_env !== name) return { kind: 'unsaved', text: 'Save to check the key' };
+// A model the OpenCode config gives no context limit: a turn on it fails to start — the supervisor refuses it rather than running it at a larger
+// compaction point — so the row names the keys the config has to give the model, the same ones the start error and `aimebu doctor` name.
+export const providerModelWarning = model => {
+  if (!model || model.context_tokens) return '';
+  return `no context limit in opencode config: set ${model.output_tokens ? 'limit.context' : 'limit.context and limit.output'}, a turn on it fails to start`;
+};
+
+// What one provider's key looks like from the live read and the key status on the machine: a variable name and whether it has a value there
+// (never a value). A provider the config no longer declares has no key to check.
+export function keyState(live, status) {
+  if (!live || !live.present) return { kind: 'unknown', text: 'Not in the OpenCode config' };
+  if (!live.key_env) return { kind: 'none', text: 'No key variable' };
   if (!status) return { kind: 'unknown', text: 'Key not checked' };
   if (status.machine_online === false) return { kind: 'unknown', text: 'Machine offline: key not checked' };
   if (status.supervisor_supported === false) return { kind: 'unknown', text: 'Supervisor update needed to check the key' };
-  const entry = (status.keys || []).find(item => item.provider_id === provider.id);
+  const entry = (status.keys || []).find(item => item.provider_id === live.id);
   if (!entry || entry.set === null || entry.set === undefined) return { kind: 'unknown', text: status.error ? `Key not checked: ${status.error}` : 'Key not checked' };
-  return entry.set ? { kind: 'set', text: `${name} is set` } : { kind: 'missing', text: `${name} is not set on that machine` };
+  return entry.set ? { kind: 'set', text: `${live.key_env} is set` } : { kind: 'missing', text: `${live.key_env} is not set on that machine` };
 }
 
-// A suggestion from the import cannot be taken when it is already in the list or the server found a problem with it.
-export const suggestionState = (suggestion, providers) => suggestion.already_added || providers.some(item => item.id === suggestion.provider.id) ? 'already' : suggestion.problem ? 'problem' : 'ok';
+// A suggestion from the import cannot be taken when it is already in the list, the server found a problem with it, or its key is written into the
+// config as text: a turn on such a provider fails at the start, so it is shown as a problem rather than added.
+export const suggestionState = (suggestion, providers) => suggestion.already_added || providers.some(item => item.id === suggestion.provider.id) ? 'already'
+  : suggestion.problem || suggestion.inline_key ? 'problem' : 'ok';
 
 // Picked suggestions join the unsaved list (up to its limit); `taken` counts the ones that went in.
 export function addSuggestions(providers, picked) {
-  let next = providers, taken = 0, keyless = 0;
+  let next = providers, taken = 0;
   for (const suggestion of picked) {
     if (next.length >= PROVIDERS_MAX || suggestionState(suggestion, next) !== 'ok') continue;
-    next = addProvider(next, suggestion.provider);
+    next = addProvider(next, { id: suggestion.provider.id });
     taken++;
-    if (suggestion.inline_key) keyless++;
   }
-  const status = taken ? `${taken} added to the list${keyless ? `; ${keyless === 1 ? 'its' : 'their'} key was written into the OpenCode config, so set an environment variable and enter its name` : ''}. Save providers to keep ${taken === 1 ? 'it' : 'them'}.` : next.length >= PROVIDERS_MAX ? `The list is full (limit ${PROVIDERS_MAX}).` : 'Nothing new to add.';
+  const status = taken ? `${taken} added to the list. Save providers to keep ${taken === 1 ? 'it' : 'them'}.` : next.length >= PROVIDERS_MAX ? `The list is full (limit ${PROVIDERS_MAX}).` : 'Nothing new to add.';
   return { providers: next, taken, status };
 }
 

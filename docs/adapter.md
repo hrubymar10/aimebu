@@ -1145,16 +1145,17 @@ compatibility files ignored, and the title-generation call turned off. Only a
 bounded list of provider API-key variables passes through.
 Compaction: a custom provider's models are configured with a request-size
 ceiling in `limit.context` and `limit.input`, each the lower of 80% of the
-context size the delivery declares and 730,000 tokens. The cap follows the
-provider-ceiling incident described for Pi above. The config pins
-`compaction.reserved` to OpenCode's default 20,000 tokens, reduced to at most
-one quarter of the smallest configured
+context window the machine's OpenCode config declares for that model and
+730,000 tokens. The cap follows the provider-ceiling incident described for Pi
+above. The config pins `compaction.reserved` to OpenCode's default 20,000
+tokens, reduced to at most one quarter of the smallest configured
 window when needed, so auto-compaction starts below the reduced input limit.
-The 80% ratio follows that same incident. A delivery with no context limit
-gets the incident-based 730,000-token trigger
-plus the shared reserved buffer as its window. A missing output limit uses
-OpenCode's 32,000-token default assumption, capped by the reduced context
-window. Turns without custom providers are unchanged.
+The 80% ratio follows that same incident. A model whose config declares no
+context window is refused when the turn is on it (above); carried in a turn on
+another model of the same provider, its entry keeps the incident-based
+730,000-token trigger plus the shared reserved buffer as its window. A missing
+output limit uses OpenCode's 32,000-token default assumption, capped by the
+reduced context window. Turns without custom providers are unchanged.
 A provider refusal whose error carries the code `uncached_tokens_limit` is
 its own kind here too: the store continues the turn once on its own in a
 fresh native session, with the same handoff note and re-orientation block a
@@ -1170,14 +1171,16 @@ private `OPENCODE_DB`. The source database and its account rows stay untouched.
 The owner lists the models of an OpenCode harness in
 Settings → Agents → Harnesses & models (Reload models runs `opencode models` and saves the result);
 ids must be `provider/model`. During that action the supervisor reads the
-machine's OpenCode config and imports usable OpenAI-compatible providers with
-environment-referenced or absent keys. The models named in that config and
-models returned by each provider's `GET <baseURL>/models` join the launcher
-list. An endpoint failure leaves config-listed models available. A provider
-with a literal key is skipped with a warning because agent turns use a private
-config and cannot read that key. The same sync runs when a harness is first
-added by auto-detection, including the Docker variant whose config is read on
-the host.
+machine's OpenCode config and adds the usable OpenAI-compatible providers it
+declares to the harness by id (aimebu stores the id alone), with the models
+each one names in that config. Those models and the models returned by each
+provider's `GET <baseURL>/models` join the launcher list. An endpoint failure
+leaves config-listed models available. A provider with a literal key is skipped
+with a warning because agent turns use a private config and cannot read that
+key. The same sync runs when a harness is first added by auto-detection,
+including the Docker variant whose config is read on the host. An already
+saved provider is the owner's decision and is never rewritten by a sync, even
+when the config now declares other models.
 Detection reads the person's OpenCode `enabled_providers` and
 `disabled_providers` from that machine's config and applies them after the
 listing, including for Docker. The listing uses an isolated
@@ -1194,22 +1197,34 @@ Linux.
 
 #### Custom providers
 
-An OpenCode harness may have custom providers (Settings → Agents → Harnesses & models): OpenAI-compatible endpoints with a
-base URL and the name of the environment variable their key is read from. A turn whose model id starts with
-`<id>/` of one carries that provider (`TurnSpec.Providers`: id, name, npm package, base URL, key variable
-name, token limits and the harness's models of it), and the adapter adds it to the same private inline
-config as `provider.<id>` with `npm`, `name`, `options.baseURL` and the models (the token limits, when set
-as a pair, as each model's `limit`). The key is written only as the reference `"apiKey": "{env:NAME}"`,
+An OpenCode harness may have custom providers (Settings → Agents → Harnesses & models): OpenAI-compatible
+endpoints defined in the machine's own OpenCode config (`$XDG_CONFIG_HOME` or `~/.config/opencode`,
+`opencode.json` or `.jsonc`). aimebu stores only which provider ids the harness uses; the endpoint, the
+npm package, the name, the name of the environment variable the key is read from and the context and
+output limits of each model are read from that config at the start of **every** turn by the supervisor of
+the machine the turn runs on, so editing the config changes the next turn with no aimebu action
+(`internal/supervisor/client.go`, `internal/opencodeconfig`). The Docker variants are covered by the same
+read: the supervisor runs on the host, and it builds the `OPENCODE_CONFIG_CONTENT` the container gets.
+A turn whose model id starts with `<id>/` of one carries that provider (`TurnSpec.Providers`: id and the
+harness's model ids of it; the supervisor fills in the live values), and the adapter adds it to the same
+private inline config as `provider.<id>` with `npm`, `name`, `options.baseURL` and the models, each with
+its own `limit` from the config. The key is written only as the reference `"apiKey": "{env:NAME}"`,
 which OpenCode resolves from its own environment: the key's value is never in the config, the argument
 list, a delivery, the database or a log. Natively the variable is passed through by name (with the other
 provider keys); in Docker it is added to `HARNESS_DOCKER_FORWARD_ENV` and the launcher forwards it by name.
 Where the owner's launcher references another variable for the key (`env_refs`), that variable's value
-is what the provider's variable holds. A turn is refused before anything starts, naming the variable, when
-the key variable is not set where the turn runs, and also for a package other than
-`@ai-sdk/openai-compatible` (OpenCode installs a provider's package at run time), a key variable the
+is what the provider's variable holds. A turn is refused before anything starts, naming the config file
+and the provider or model, when the config no longer declares the provider, does not declare the model,
+names a package other than `@ai-sdk/openai-compatible` (OpenCode installs a provider's package at run
+time), writes its key into the config as text instead of `{env:NAME}`, uses a key variable the
 harness uses itself (`PATH`, `OPENCODE_*`, `XDG_*`, …) or the key of one of OpenCode's own providers
-(`OPENAI_API_KEY`, …: the host's value of one would be sent to the custom base URL, in Docker and natively alike),
-an id with a slash or a URL that is not http(s).
+(`OPENAI_API_KEY`, …: the host's value of one would be sent to the custom base URL, in Docker and natively
+alike), or names an id with a slash or a URL that is not http(s). There is no silent fallback to a stale
+endpoint: a missing provider or model fails the start. A model the config declares without a context
+limit fails the start too, naming the file, the provider and the model and the keys to set
+(`limit.context`, and `limit.output` too when the config declares none either): there is no fallback
+compaction point, and the Providers page and `aimebu doctor` name the same keys. A model the config
+gives a context limit but no output limit starts with OpenCode's own default output limit.
 Trust boundary: the refused key-variable names are a denylist of what the harness or its launcher uses itself, which keeps a saved provider
 from redirecting the harness; it does not stop whoever may save a provider from naming any other variable of the supervisor's environment
 as the key and an endpoint of their choosing as its URL, so the key would be sent there. That is not more than the same person can do with

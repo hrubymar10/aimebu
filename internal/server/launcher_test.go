@@ -631,8 +631,8 @@ func TestHarnessProvidersEditAndRemoval(t *testing.T) {
 		t.Fatal("harness missing from the listing")
 		return nil, ""
 	}
-	corp := store.HarnessProvider{ID: "corp-llm", Name: "Corp LLM", NPM: store.HarnessProviderNPM, BaseURL: "https://llm.example.com/v1", KeyEnv: "CORP_LLM_KEY", ContextTokens: 128000, OutputTokens: 8192}
-	lab := store.HarnessProvider{ID: "lab-llm", Name: "Lab", NPM: store.HarnessProviderNPM, BaseURL: "http://192.168.1.4:8080/v1"}
+	corp := store.HarnessProvider{ID: "corp-llm"}
+	lab := store.HarnessProvider{ID: "lab-llm"}
 	if status, out := call(http.MethodGet, nil); status != 200 || len(out.Providers) != 0 || out.ProvidersRev != store.HarnessProvidersRev(nil) {
 		t.Fatalf("initial read: %d %+v", status, out)
 	}
@@ -651,15 +651,15 @@ func TestHarnessProvidersEditAndRemoval(t *testing.T) {
 	if status, out := call(http.MethodPut, map[string]any{"providers": []store.HarnessProvider{corp}, "expected_rev": oldRev}); status != 409 || out.Code != "stale_providers" {
 		t.Fatalf("stale edit: %d %+v", status, out)
 	}
-	// A bad list is a 400 and changes nothing.
+	// A bad list is a 400 and changes nothing: the id is all aimebu stores, so it is all it can check.
 	bad := corp
-	bad.NPM = "left-pad"
-	if status, out := call(http.MethodPut, map[string]any{"providers": []store.HarnessProvider{bad}}); status != 400 || out.Code != "invalid_providers" || !strings.Contains(out.Message, store.HarnessProviderNPM) {
+	bad.ID = "Corp LLM"
+	if status, out := call(http.MethodPut, map[string]any{"providers": []store.HarnessProvider{bad}}); status != 400 || out.Code != "invalid_providers" || !strings.Contains(out.Message, "provider id") {
 		t.Fatalf("bad provider: %d %+v", status, out)
 	}
 	for name, edit := range map[string]func(*store.HarnessProvider){
-		"protected variable": func(p *store.HarnessProvider) { p.KeyEnv = "OPENCODE_CONFIG_CONTENT" },
-		"plain http, public": func(p *store.HarnessProvider) { p.BaseURL = "http://llm.example.com/v1" },
+		"built-in id":     func(p *store.HarnessProvider) { p.ID = "openai" },
+		"id with a slash": func(p *store.HarnessProvider) { p.ID = "corp/llm" },
 	} {
 		changed := corp
 		edit(&changed)
@@ -700,53 +700,19 @@ func TestHarnessProvidersEditAndRemoval(t *testing.T) {
 
 // A turn on a custom OpenCode provider is never sent to a supervisor that does not know providers (it would start OpenCode without the
 // endpoint): the dispatcher holds it and says so once in the agent's room, a direct dispatch is refused, and once the supervisor knows
-// providers the turn goes out carrying the provider document: names, URL and the model ids, no key.
+// providers the turn goes out carrying the provider ids and the model ids the harness lists: no endpoint, no key, no limit, because the
+// supervisor builds those from the machine's own OpenCode config at every start.
 func TestCustomProviderTurnWaitsForASupervisorThatKnowsProviders(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	f.seed()
-	ctx := context.Background()
-	harness := f.harness(t, "opencode", "native")
-	provider := store.HarnessProvider{ID: "corp-llm", Name: "Corp LLM", NPM: store.HarnessProviderNPM, BaseURL: "https://llm.example.com/v1", KeyEnv: "CORP_LLM_KEY"}
-	if err := f.db.ReplaceHarnessProvidersIfRev(ctx, "owner", f.machineID, harness.ID, []store.HarnessProvider{provider}, "", false); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.ReplaceHarnessModels(ctx, "owner", f.machineID, harness.ID, []store.HarnessModel{{Slug: "corp-llm/fast", Label: "Fast", Default: true}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,spawn_defaults_json) VALUES ('role_prov','worker','Worker','worker','worker',COALESCE((SELECT spawn_defaults_json FROM role WHERE role_key='worker'),'[]'))`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_prov',?,?,?)`, f.project.ID, f.machineID, t.TempDir())
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	agent, err := f.db.CreateAgent(ctx, store.Agent{Slug: "provided", ProjectID: f.project.ID, RoleID: "role_prov", Tool: "opencode", Variant: "native", LauncherID: harness.ID,
-		Model: "corp-llm/fast", Provider: "corp-llm", MachineID: f.machineID, CheckoutID: "chk_prov", KeyHash: "key", CreatedBy: "owner"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.AddMember(ctx, f.room.ID, "agent", agent.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
-		_, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_prov',?,0,'fresh_with_history','2026-10-13T00:00:00.000000000Z')`, agent.ID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	stored, err := f.db.MachineByID(ctx, f.machineID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	machine := &machineConn{id: f.machineID, keyHash: stored.KeyHash, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{agent.ID: 0},
+	f, ctx, agentID, keyHash, harnessID := customProviderAgentFixture(t)
+	machine := &machineConn{id: f.machineID, keyHash: keyHash, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), bound: map[string]int{agentID: 0},
 		supportsLaunchPath: true, supportsSessionFork: true, supportsLaunchers: true}
 	f.srv.machineMu.Lock()
 	f.srv.machines[f.machineID] = machine
 	f.srv.machineMu.Unlock()
-	if err := f.srv.Dispatch(ctx, protocol.Delivery{AgentID: agent.ID, Generation: 0, TurnID: "turn_never", Mode: adapter.ModeNormal, Providers: []adapter.CustomProvider{{ID: "corp-llm"}}}); !errors.Is(err, ErrSupervisorUpdateNeeded) {
+	if err := f.srv.Dispatch(ctx, protocol.Delivery{AgentID: agentID, Generation: 0, TurnID: "turn_never", Mode: adapter.ModeNormal,
+		Agent:     adapter.AgentSpec{Tool: "opencode", Variant: "native", LauncherID: harnessID, Model: "corp-llm/fast"},
+		Providers: []adapter.CustomProvider{{ID: "corp-llm"}}}); !errors.Is(err, ErrSupervisorUpdateNeeded) {
 		t.Fatalf("a delivery with providers to a supervisor that does not know them: %v", err)
 	}
 	response := f.request("POST", "/api/rooms/"+f.room.ID+"/messages", map[string]string{"body": "@provided please work"}, true)
@@ -777,14 +743,16 @@ func TestCustomProviderTurnWaitsForASupervisorThatKnowsProviders(t *testing.T) {
 		t.Fatalf("the hold was said %d times, want once", held)
 	}
 	machine.supportsProviders = true
+	machine.supportsProviderIDs = true
 	if count, err := dispatcher.Pass(ctx); err != nil || count != 1 {
 		t.Fatalf("dispatch after the supervisor knows providers: %d %v", count, err)
 	}
 	select {
 	case frame := <-machine.sendQueue:
 		delivery := frame.Delivery()
-		if len(delivery.Providers) != 1 || delivery.Providers[0].ID != "corp-llm" || delivery.Providers[0].KeyEnv != "CORP_LLM_KEY" ||
-			len(delivery.Providers[0].Models) != 1 || delivery.Providers[0].Models[0].ID != "fast" || delivery.Agent.Model != "corp-llm/fast" {
+		if len(delivery.Providers) != 1 || delivery.Providers[0].ID != "corp-llm" || delivery.Providers[0].KeyEnv != "" ||
+			delivery.Providers[0].BaseURL != "" || len(delivery.Providers[0].Models) != 1 || delivery.Providers[0].Models[0].ID != "fast" ||
+			delivery.Agent.Model != "corp-llm/fast" {
 			t.Fatalf("the turn's provider document: %+v", delivery)
 		}
 	default:
@@ -816,7 +784,7 @@ func TestSupervisorHelloSaysItKnowsProviders(t *testing.T) {
 	}
 	f.srv.machineMu.Lock()
 	defer f.srv.machineMu.Unlock()
-	if conn := f.srv.machines[f.machineID]; conn == nil || !conn.supportsProviders {
-		t.Fatalf("the connected supervisor does not say it knows providers: %+v", conn)
+	if conn := f.srv.machines[f.machineID]; conn == nil || !conn.supportsProviders || !conn.supportsProviderIDs {
+		t.Fatalf("the connected supervisor does not say it knows provider ids: %+v", conn)
 	}
 }

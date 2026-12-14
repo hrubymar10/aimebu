@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/opencodeconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
@@ -30,8 +31,87 @@ func Checks(db *sql.DB, now time.Time, serverUp bool) []protocol.DoctorCheck {
 	checks = append(checks, checkLaunchers(db)...)
 	checks = append(checks, checkNameCollisions(db)...)
 	checks = append(checks, checkProviderLimits(db, now)...)
+	checks = append(checks, checkProviderContextWindows(db)...)
 	checks = append(checks, checkClosedRoomWorktrees(db)...)
 	return checks
+}
+
+// checkProviderContextWindows reads this machine's own OpenCode config and reports the custom providers of its harnesses: a model without a
+// limit.context in that file fails the start of a turn on it (the supervisor refuses it rather than running it at a larger compaction point),
+// and a provider the file no longer declares fails a turn on one of its models. The values are the file's, never aimebu's: aimebu stores only
+// the provider ids (docs/adapter.md, "Custom providers").
+func checkProviderContextWindows(db *sql.DB) []protocol.DoctorCheck {
+	const name = "provider context windows"
+	if !tableExists(db, "harness_provider") || !tableExists(db, "machine_launcher") || !tableExists(db, "machine") {
+		return nil
+	}
+	// Only the host machine's harnesses: the config this doctor reads is on the host, and the config of another machine is not reachable
+	// from here. Its own turns fail with the file named if a provider it saved is not declared there, so a report about a remote machine's
+	// file would be guesswork.
+	type storedProvider struct{ harness, id string }
+	var stored []storedProvider
+	err := sqliteutil.Retry(func() error {
+		stored = stored[:0]
+		rows, err := db.Query(`SELECT l.label,p.id FROM harness_provider p JOIN machine_launcher l ON l.id=p.launcher_id
+			JOIN machine m ON m.id=l.machine_id WHERE l.tool='opencode' AND m.is_host=1 ORDER BY l.label,p.position`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p storedProvider
+			if err := rows.Scan(&p.harness, &p.id); err != nil {
+				return err
+			}
+			stored = append(stored, p)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return []protocol.DoctorCheck{{Name: name, Status: statusWarn, Description: fmt.Sprintf("cannot read custom providers: %v", err)}}
+	}
+	if len(stored) == 0 {
+		return nil
+	}
+	config, err := opencodeconfig.Read(opencodeconfig.Files())
+	if err != nil {
+		return []protocol.DoctorCheck{{Name: name, Status: statusFail, Description: err.Error(),
+			Hint: "A turn on a custom provider of a harness on this machine fails to start until that file can be read."}}
+	}
+	path := config.ShortPath
+	if path == "" {
+		path = strings.Join(opencodeconfig.Files(), " or ")
+	}
+	var problems []string
+	said := map[string]bool{} // two harnesses of the machine may use the same provider
+	add := func(problem string) {
+		if said[problem] {
+			return
+		}
+		said[problem] = true
+		problems = append(problems, problem)
+	}
+	declared := 0
+	for _, p := range stored {
+		provider, found := config.Providers[p.id]
+		if !found {
+			add(fmt.Sprintf("provider %s of %s is not in %s: a turn on one of its models fails to start", p.id, p.harness, path))
+			continue
+		}
+		for _, model := range provider.Models {
+			declared++
+			if model.ContextTokens <= 0 {
+				add(fmt.Sprintf("model %s of provider %s of %s has no context limit in %s: set %s there, a turn on it fails to start", model.ID, p.id, p.harness, path, model.MissingLimitKeys()))
+			}
+		}
+	}
+	if len(problems) == 0 {
+		return []protocol.DoctorCheck{{Name: name, Status: statusOK,
+			Description: fmt.Sprintf("%d model(s) of custom providers declare a context limit in %s", declared, path)}}
+	}
+	sort.Strings(problems)
+	return []protocol.DoctorCheck{{Name: name, Status: statusFail, Description: strings.Join(problems, "; "),
+		Hint: fmt.Sprintf("Add the missing limit (context, and output as well) to each model in %s. Until then a turn on that model fails to start; there is no fallback compaction point.", path)}}
 }
 
 // checkClosedRoomWorktrees lists the closed task rooms whose worktree is kept for a person (state preserved, the close

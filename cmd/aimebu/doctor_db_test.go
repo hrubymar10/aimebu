@@ -513,6 +513,63 @@ func TestCheckProviderLimits(t *testing.T) {
 	})
 }
 
+// A custom provider's models and their limits are the machine's own OpenCode config, so doctor reads it where it runs: a model without a context
+// limit is reported as a start that fails, naming the keys to set (the same ones the supervisor's refusal and the Providers page name), and so
+// is a provider the config no longer declares. Only a temporary config is ever read.
+func TestCheckProviderContextWindows(t *testing.T) {
+	f := newDoctorFixture(t)
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	writeConfig := func(body string) {
+		t.Helper()
+		folder := filepath.Join(dir, "opencode")
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "opencode.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_a','host','hash',1,1,?)`, stamp(doctorNow))
+	f.exec(`INSERT INTO machine_launcher(id,machine_id,tool,name,label,command,enabled,containerized) VALUES ('lch_a','mch_a','opencode','native','OpenCode','opencode',1,0)`)
+	f.exec(`INSERT INTO harness_provider(launcher_id,id,position) VALUES ('lch_a','corp-llm',0),('lch_a','lab-llm',1)`)
+	// A declared window is fine; a model without one fails the start, and the keys to set are named: limit.context, plus limit.output when the
+	// config declares no output limit either.
+	writeConfig(`{"provider":{"corp-llm":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://llm.example.com/v1"},
+		"models":{"fast":{"limit":{"context":128000,"output":8192}},"big":{"limit":{}},"mid":{"limit":{"output":2000}}}}}}`)
+	got := only(t, f.run(true), "provider context windows")
+	if got.Status != statusFail ||
+		!strings.Contains(got.Description, "model big of provider corp-llm of OpenCode has no context limit in ") ||
+		!strings.Contains(got.Description, "set limit.context and limit.output there, a turn on it fails to start") ||
+		!strings.Contains(got.Description, "model mid of provider corp-llm of OpenCode has no context limit in ") ||
+		!strings.Contains(got.Description, "set limit.context there, a turn on it fails to start") ||
+		!strings.Contains(got.Description, filepath.Join("opencode", "opencode.json")) {
+		t.Fatalf("models without a limit: %+v", got)
+	}
+	if strings.Contains(got.Description, "model fast") {
+		t.Fatalf("a model with a limit is reported too: %+v", got)
+	}
+	if strings.Contains(got.Description, "730") || !strings.Contains(got.Hint, "no fallback compaction point") {
+		t.Fatalf("doctor must not offer a fallback point: %+v", got)
+	}
+	if !strings.Contains(got.Description, "provider lab-llm of OpenCode is not in") {
+		t.Fatalf("a provider the config lost: %+v", got)
+	}
+	// Every declared model carrying a limit is ok, and the message names the file it read.
+	writeConfig(`{"provider":{"corp-llm":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://llm.example.com/v1"},
+		"models":{"fast":{"limit":{"context":128000,"output":8192}},"big":{"limit":{"context":200000,"output":16000}}}},
+		"lab-llm":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"http://192.168.1.4:8080/v1"},"models":{"x":{"limit":{"context":32000,"output":2000}}}}}}`)
+	if got := only(t, f.run(true), "provider context windows"); got.Status != statusOK || !strings.Contains(got.Description, "3 model(s)") ||
+		!strings.Contains(got.Description, filepath.Join("opencode", "opencode.json")) {
+		t.Fatalf("every model declares a limit: %+v", got)
+	}
+	// A machine with no config at all: doctor fails the check naming where a config belongs rather than staying quiet.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if got := only(t, f.run(true), "provider context windows"); got.Status != statusFail || !strings.Contains(got.Description, "opencode.json") {
+		t.Fatalf("no config: %+v", got)
+	}
+}
+
 // treeDigest lists every file under root with its mode, content hash and
 // modification time, so a test can prove a run changed nothing. Directory
 // times and SQLite's -wal/-shm sidecars are left out: opening a WAL-mode

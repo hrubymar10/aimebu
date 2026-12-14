@@ -308,8 +308,8 @@ async function main() {
       // Settings now lists a harness that can start an agent (enabled, with a model): the skip this owner started with is forgotten on the
       // server at once, not at the next sign-in.
       await first.waitForFunction(async () => (await (await fetch('/api/me/preferences')).json()).preferences.harness_setup_skipped === '0', { timeout: 20000 });
-      // Custom providers of an OpenCode harness, against the real server: the section is there, a provider added in the UI is stored (its key variable
-      // name only), its models detect is not needed to save, and removing it again leaves the list as it was.
+      // Custom providers of an OpenCode harness, against the real server: the section is there, a provider added in the UI is stored as its id alone
+      // (the endpoint, key variable and limits are the machine's OpenCode config, never the database), and a stale save is refused and reloaded.
       {
         const apiCall = (method, apiPath, body) => first.evaluate(async (method, apiPath, body) => {
           const { csrf_token } = await (await fetch('/api/me')).json();
@@ -327,20 +327,19 @@ async function main() {
         assert.equal(await first.$(`#harnesses-list .machine-harness[data-tool=codex] .harness-providers`), null, 'only an OpenCode harness has the providers section');
         await domClick(first, `#harness-card-${openID} .harness-provider-advanced > summary`);
         await domClick(first, `${panel} .harness-provider-add`);
-        await first.locator(`${panel} [name=id]`).fill('uiprov'); await first.locator(`${panel} [name=name]`).fill('UI provider');
-        await first.locator(`${panel} [name=base_url]`).fill('https://uiprov.example/v1'); await first.locator(`${panel} [name=key_env]`).fill('UIPROV_API_KEY');
+        await first.locator(`${panel} [name=id]`).fill('uiprov');
         await domClick(first, `${panel} .btn-primary`);
-        await first.waitForFunction(selector => document.querySelector(`${selector} [role=status]:last-child`)?.textContent === 'Providers saved.', {}, panel);
+        await first.waitForFunction(selector => document.querySelector(`${selector} .harness-provider-status`)?.textContent === 'Providers saved.', {}, panel);
         const stored = await apiCall('GET', `/api/machines/${machineID}/launchers/${openID}/providers`);
-        assert.deepEqual(stored.body.providers.map(item => [item.id, item.name, item.base_url, item.key_env]), [['uiprov', 'UI provider', 'https://uiprov.example/v1', 'UIPROV_API_KEY']], 'the provider and the NAME of its key variable are stored');
+        assert.deepEqual(stored.body.providers, [{ id: 'uiprov' }], 'the provider is stored as its id alone: no endpoint, key variable or limit is kept');
         assert.equal(JSON.stringify(stored.body).includes('sk-'), false, 'no key is stored');
-        assert.equal(await first.$eval(`${panel} .harness-provider-key`, el => el.textContent.length > 0), true, 'the key status says something (offline or not set), never a value');
+        assert.equal(await first.$eval(`${panel} .harness-provider-key`, el => el.textContent.length > 0), true, 'the key status says something (offline, not in the config or not set), never a value');
         await first.waitForFunction(selector => document.querySelector(`${selector} .btn-primary`).disabled, {}, panel);
         // A list a second tab changed meanwhile is refused as stale and reloaded.
-        await apiCall('PUT', `/api/machines/${machineID}/launchers/${openID}/providers`, { providers: [{ ...stored.body.providers[0], name: 'Changed elsewhere' }], expected_rev: stored.body.providers_rev });
-        await first.locator(`${panel} [name=name]`).fill('Mine');
+        await apiCall('PUT', `/api/machines/${machineID}/launchers/${openID}/providers`, { providers: [{ id: 'uiprov' }, { id: 'other' }], expected_rev: stored.body.providers_rev });
+        await first.locator(`${panel} .harness-provider-row[data-provider=uiprov] [name=id]`).fill('mine');
         await domClick(first, `${panel} .btn-primary`);
-        await first.waitForFunction(selector => document.querySelector(`${selector} [name=name]`)?.value === 'Changed elsewhere', {}, panel);
+        await first.waitForFunction(selector => document.querySelectorAll(`${selector} .harness-provider-row`).length === 2, {}, panel);
         assert.match(await first.$eval('#settings-harnesses > .error', el => el.textContent), /Someone changed the providers/, 'a stale save is refused and says so');
         assert.equal((await apiCall('DELETE', `/api/machines/${machineID}/launchers/${openID}`)).status < 300, true);
         await first.evaluate(() => { document.querySelector('#harness-machine').dispatchEvent(new Event('change', { bubbles: true })); });

@@ -36,10 +36,11 @@ type AgentSpec struct {
 	CommandGuardPatterns []string `json:"command_guard_patterns,omitempty"`
 }
 
-// CustomProvider is an OpenAI-compatible endpoint an OpenCode turn runs its model on: the owner's setting for the harness, carried with
-// the turn because the supervisor holds none of the server's settings. KeyEnv is the NAME of the environment variable the key is read
-// from on the machine that runs the turn; no key value is ever part of it. Models are the harness's models of this provider (their ids
-// without the "<id>/" prefix).
+// CustomProvider is an OpenAI-compatible endpoint an OpenCode turn runs its model on. aimebu stores only the provider's id: the endpoint,
+// its key variable and the token limits come from the machine's own OpenCode config, read live at the start of every turn (the supervisor
+// fills this from that file), so the config stays the source of truth. KeyEnv is the NAME of the environment variable the key is read from
+// on the machine that runs the turn; no key value is ever part of it. Models are the provider's models, each with the limits the config
+// declares for it (0: the config declares none, and the fallback compaction point applies).
 type CustomProvider struct {
 	ID            string                `json:"id"`
 	Name          string                `json:"name"`
@@ -51,10 +52,13 @@ type CustomProvider struct {
 	Models        []CustomProviderModel `json:"models"`
 }
 
-// CustomProviderModel is one model of a CustomProvider: its id at the endpoint and the label the owner gave it.
+// CustomProviderModel is one model of a CustomProvider: its id at the endpoint, the label the config gives it and the token limits the
+// config declares for it. A limit pair of 0s means the config declares none for this model.
 type CustomProviderModel struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	ContextTokens int    `json:"context_tokens,omitempty"`
+	OutputTokens  int    `json:"output_tokens,omitempty"`
 }
 
 // TurnSpec is the complete, immutable input to one process-per-wake turn.

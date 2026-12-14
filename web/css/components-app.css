@@ -1998,6 +1998,11 @@ dialog:focus, dialog:focus-visible { outline: none; }
 .harness-provider-key.is-set { color: var(--green-text); }
 .harness-provider-key.is-missing { color: var(--red-text, var(--text-primary)); }
 .harness-detail-top .harness-provider-remove { flex: 0 0 auto; margin-left: auto; }
+.harness-provider-live { display: grid; gap: var(--space-2); color: var(--text-muted); font-size: var(--font-md); }
+.harness-provider-models { display: grid; gap: var(--space-1); margin: 0; padding: 0 0 0 var(--space-5); list-style: none; }
+.harness-provider-models li { display: flex; gap: var(--space-3); flex-wrap: wrap; align-items: baseline; }
+.harness-provider-warning { color: var(--warning-text, #9a5a00); font-size: var(--font-md); }
+.harness-provider-limit { color: var(--text-muted); font-size: var(--font-md); }
 .harness-provider-use { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; padding: var(--space-4) var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-secondary); }
 .harness-endpoint-problems { margin: var(--space-2) 0; padding-left: 18px; color: var(--text-muted); font-size: var(--font-md); }
 @media (max-width: 700px) { .harness-provider-row .harness-detail-fields { grid-template-columns: minmax(0, 1fr); } }

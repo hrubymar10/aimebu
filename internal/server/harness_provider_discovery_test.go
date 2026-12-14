@@ -18,7 +18,8 @@ func TestOpenCodeSyncImportsConfigProvidersAndModels(t *testing.T) {
 	base := "/api/machines/" + f.machineID + "/launchers/" + harness.ID + "/models/sync"
 	var second atomic.Bool
 	imported := protocol.ProviderImportAnswer{Suggestions: []protocol.ProviderSuggestion{
-		{Provider: adapter.CustomProvider{ID: "local-api", Name: "Local API", NPM: adapter.CustomProviderNPM, BaseURL: "http://127.0.0.1:8080/v1", Models: []adapter.CustomProviderModel{{ID: "configured", Name: "Configured"}}}},
+		{Provider: adapter.CustomProvider{ID: "local-api", Name: "Local API", NPM: adapter.CustomProviderNPM, BaseURL: "http://127.0.0.1:8080/v1", Models: []adapter.CustomProviderModel{
+			{ID: "configured", Name: "Configured", ContextTokens: 64000, OutputTokens: 4000}, {ID: "bare", Name: "Bare"}}}},
 		{Provider: adapter.CustomProvider{ID: "inline-api", Name: "Inline API", NPM: adapter.CustomProviderNPM, BaseURL: "http://127.0.0.1:8081/v1"}, InlineKey: true},
 	}}
 	fakeProviderMachine(t, f, harness.ID, true, func(request protocol.DetectRequest) protocol.Frame {
@@ -27,7 +28,10 @@ func TestOpenCodeSyncImportsConfigProvidersAndModels(t *testing.T) {
 			details, _ := json.Marshal(imported)
 			return protocol.Frame{Details: details}
 		case "models":
-			if len(request.Providers) != 1 || request.Providers[0].ID != "local-api" || len(request.Providers[0].Models) != 1 || request.Providers[0].Models[0].ID != "configured" {
+			// The listing gets the config's models with the limits each one declares: a limit is not flattened onto the provider.
+			if len(request.Providers) != 1 || request.Providers[0].ID != "local-api" || len(request.Providers[0].Models) != 2 ||
+				request.Providers[0].Models[0] != (adapter.CustomProviderModel{ID: "configured", Name: "Configured", ContextTokens: 64000, OutputTokens: 4000}) ||
+				request.Providers[0].Models[1] != (adapter.CustomProviderModel{ID: "bare", Name: "Bare"}) {
 				t.Errorf("the private listing should use config models, got %+v", request.Providers)
 			}
 			models := []protocol.ModelCandidate{{Slug: "local-api/configured", Label: "Configured"}, {Slug: "local-api/served", Label: "Served"}}

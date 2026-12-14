@@ -20,6 +20,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/agentlog"
 	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
+	"github.com/hrubymar10/aimebu/v2/internal/opencodeconfig"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/supervisor"
 	"github.com/hrubymar10/aimebu/v2/internal/tlsclient"
@@ -69,7 +70,7 @@ func checkMachineMode(ctx context.Context, config serverConfig) []doctorCheck {
 			serverURL = "http://127.0.0.1:" + strconv.Itoa(config.port)
 		}
 		checks = append(checks, checkPairedServer(ctx, serverURL, *credential))
-		checks = append(checks, checkProviderKeys(ctx, serverURL, *credential)...)
+		checks = append(checks, checkProviderKeys()...)
 	}
 	return scopeAll(checks, scopeMachine)
 }
@@ -343,48 +344,34 @@ func checkPairedServer(ctx context.Context, serverURL string, credential hostMac
 	return doctorCheck{Name: name, Status: statusWarn, Description: fmt.Sprintf("%s answered HTTP %d to the approval check", serverURL, resp.StatusCode)}
 }
 
-// checkProviderKeys asks the paired server (with the machine's key, as the approval check does) which key variables the custom providers of
-// this machine's OpenCode harnesses are read from, and warns about those with no value in this environment, where a turn on that provider
-// would be refused up front. It says nothing when the server cannot be reached (the paired server check already does) or no provider names
-// a key. Only names cross the wire, and only whether each is set is reported.
-func checkProviderKeys(ctx context.Context, serverURL string, credential hostMachineCredential) []doctorCheck {
+// checkProviderKeys reads this machine's own OpenCode config and warns about a custom provider whose key variable has no value in this
+// environment, where a turn on that provider would be refused up front. It reads the same file a turn reads (opencodeconfig.Files), so it needs
+// no server: the names come from the config, never from aimebu's storage, and only whether each is set is reported.
+func checkProviderKeys() []doctorCheck {
 	const name = "custom provider keys"
-	probe, cancel := context.WithTimeout(ctx, machineProbeTimeout)
-	defer cancel()
-	requestURL := strings.TrimRight(serverURL, "/") + "/api/machines/" + url.PathEscape(credential.MachineID) + "/pair-status"
-	req, err := http.NewRequestWithContext(probe, http.MethodGet, requestURL, nil)
-	if err != nil {
+	config, err := opencodeconfig.Read(opencodeconfig.Files())
+	if err != nil || config.Path == "" {
 		return nil
 	}
-	req.Header.Set("Authorization", "Bearer "+credential.Key)
-	resp, err := tlsclient.NewHTTPClient(machineProbeTimeout).Do(req)
-	if err != nil {
-		return nil
+	var keys []string
+	for _, id := range config.ProviderIDs {
+		provider := config.Providers[id]
+		if provider.NPM == adapter.CustomProviderNPM && provider.BaseURL != "" && provider.KeyEnv != "" {
+			keys = append(keys, provider.KeyEnv+" (provider "+id+")")
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil
-	}
-	var status struct {
-		Approved     bool `json:"approved"`
-		ProviderKeys []struct {
-			Launcher   string            `json:"launcher"`
-			ProviderID string            `json:"provider_id"`
-			KeyEnv     string            `json:"key_env"`
-			EnvRefs    map[string]string `json:"env_refs"`
-		} `json:"provider_keys"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, machinePairStatusMax*16)).Decode(&status); err != nil || !status.Approved || len(status.ProviderKeys) == 0 {
+	if len(keys) == 0 {
 		return nil
 	}
 	var missing []string
-	for _, key := range status.ProviderKeys {
-		if adapter.ProtectedKeyEnv(key.KeyEnv) || adapter.EnvValue(key.KeyEnv, key.EnvRefs) == "" {
-			missing = append(missing, fmt.Sprintf("%s (provider %s of %s)", key.KeyEnv, key.ProviderID, key.Launcher))
+	for _, key := range keys {
+		env := strings.SplitN(key, " ", 2)[0]
+		if adapter.ProtectedKeyEnv(env) || adapter.EnvValue(env, nil) == "" {
+			missing = append(missing, key)
 		}
 	}
 	if len(missing) == 0 {
-		return []doctorCheck{{Name: name, Status: statusOK, Description: fmt.Sprintf("%d key variable(s) of custom OpenCode providers are set here", len(status.ProviderKeys))}}
+		return []doctorCheck{{Name: name, Status: statusOK, Description: fmt.Sprintf("%d key variable(s) of custom OpenCode providers are set here", len(keys))}}
 	}
 	sort.Strings(missing)
 	return []doctorCheck{{Name: name, Status: statusWarn, Description: "not set here: " + strings.Join(missing, ", "),

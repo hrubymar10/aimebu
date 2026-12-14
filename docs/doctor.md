@@ -221,13 +221,21 @@ its lock is only tested, not taken.
   directory, with a 10-second limit. The features are listed; a launcher
   without `forward_env` warns "too old" (update harness-docker). Docker
   launchers of other tools are not run.
-- **custom provider keys** — shown when a harness of this machine has a custom OpenCode provider
-  that names a key variable. The paired server lists those names (and the harness's environment
-  references) in its approval answer; doctor warns about each that has no value in **its own**
-  environment, where a turn on that provider would be refused up front. Doctor sees the shell it
-  runs in, so a supervisor started by a service manager may have another environment: the
-  Settings → Agents → Harnesses & models key status shows what the running supervisor sees. Only whether a variable is
-  set is reported, never a value.
+- **custom provider keys** — shown when this machine's own OpenCode config declares a custom
+  provider (the OpenAI-compatible package with a base URL) that names a key variable. Doctor reads
+  that config where it runs (`$XDG_CONFIG_HOME` or `~/.config/opencode`, `opencode.json` or
+  `.jsonc`) and warns about each name that has no value in **its own** environment, where a turn on
+  that provider would be refused up front. Doctor sees the shell it runs in, so a supervisor started
+  by a service manager may have another environment: the Settings → Agents → Harnesses & models key
+  status shows what the running supervisor sees. Only whether a variable is set is reported, never a
+  value.
+- **provider context windows** — aimebu keeps only the ids of an OpenCode harness's custom
+  providers; the models and their limits are in the same config file. For every
+  saved provider of an OpenCode harness on this machine, doctor fails when the config does not
+  declare the provider (a turn on one of its models fails to start) and for every model the config
+  declares no context limit for: such a turn fails to start too, and the check names the keys to
+  set (`limit.context`, and `limit.output` too when the config declares none either), the same
+  ones the supervisor's refusal and the Providers page name.
 - **paired server** — asks the paired server (`AIMEBU_URL`, else the URL in
   the credential) whether it knows this machine and has approved it, with the
   machine's own key as the bearer token, exactly as the supervisor does at
@@ -271,7 +279,8 @@ environment or launcher arguments.
   `supports_legacy_session_copy`: a v1 Codex, Pi, OpenCode or Vibe session cannot be continued there;
   `supports_launch_path`: a session made under a link
   to its folder cannot be continued there, its turns are held; `supports_providers`: an OpenCode agent on a
-  custom provider cannot run there, its turns are held; `supports_worktree`: room worktrees cannot be created
+  custom provider cannot run there, its turns are held; `supports_provider_ids`: an OpenCode agent on a
+  custom provider cannot run there until its supervisor is updated, its turns are held; `supports_worktree`: room worktrees cannot be created
   on that machine; `supports_stop_replay`: a stop sent while the machine was
   offline is applied by a fallback that can kill a live process early;
   `supports_turn_interrupt`: a turn cannot be cut without stopping its agent,

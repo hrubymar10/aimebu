@@ -1503,21 +1503,52 @@ auto-filling models after adding a harness. For Claude, native or containerized,
 `anthropic-sdk-go` source on GitHub (only when the owner clicks, 5 s, cached by ETag, with a built-in
 list when it cannot be reached). Reload models removes detected models the harness no longer offers, keeps models added by hand and labels edited locally, and adds newly offered models. When detected models from different providers share a label, sync uses their full provider/model ids as labels; an edited label stays as entered. The model editor points out another model with the same label. Model choices in Spawn, Switch, team setup, role defaults and session import show provider/model ids, with friendly labels in tooltips. Choices append the machine name when multiple machines are offered, and Add uses the first matching choice when a filter is active. It shows the numbers and ids added and removed; a list of more than six ids starts collapsed. It also counts models hidden by provider credentials or the person's provider filters, grouped by provider. An agent already using a removed detected model retains it as an unavailable choice until switched; new agents cannot choose it. Models are shown in natural, case-insensitive order by visible text. At most 1000 models can be
 added to one harness. Spawn, switch and the team wizard pick the model in one searchable combobox: focus it and type to filter, arrows move, Enter picks, Escape closes the list. Empty lists or login prompts from Pi, OpenCode, or Codex report that the
-harness has no models and suggest running `/login` in it. A successful reload saves immediately; manually added or edited models still need Save models. An OpenCode harness can also have custom providers (an
-OpenAI-compatible endpoint: an id, a name, an `https://` base URL, or `http://` for this machine,
-`host.docker.internal` or a private network address, and optional token limits): the provider stores
-only the NAME of the environment variable its key is read from, never the key. The turn's private
-OpenCode config refers to the key as `{env:NAME}`, native turns pass that variable through and Docker
-turns forward it by name; set it where the turn runs (the supervisor's environment, or the launcher's
-environment references). A provider's key variable and base URL are the owner's to set, like a launcher's command and
-environment references: the refused names (`PATH`, `HOME`, `LD_*`, `XDG_*`, `OPENCODE_*`, `AIMEBU*`, …, and the keys of OpenCode's own providers such as
-`OPENAI_API_KEY`, whose host value would otherwise go to the custom base URL) keep a saved provider from
-disturbing the harness itself, not from naming another variable of the supervisor's environment, so only someone trusted with a machine's
-harness settings should be allowed to add providers. Its models are listed like any other, as `<provider id>/<model>`, and a turn is
-refused up front, naming the variable, when it is not set on that machine. A machine whose supervisor
-predates providers holds such turns with a note in the room. On initial harness detection and Reload models, the supervisor reads the machine's OpenCode config (on the host for Docker), adds valid OpenAI-compatible providers with `{env:NAME}` or no key, and saves their config-listed models plus models from each provider's `GET <baseURL>/models`. Endpoint failure keeps the config-listed models. A literal key in the config is never copied; that provider is skipped with a warning because agent turns use a private config. In Settings → Agents → Harnesses & models the Advanced providers section is collapsed by default. It lets the owner edit provider rows, key variable names and token limits; Save providers checks the list revision, and removing a provider whose models are still listed offers to remove those models too. Key status shows whether a variable is set on the machine, never its value. The import icon remains available for manual overrides.
+harness has no models and suggest running `/login` in it. A successful reload saves immediately; manually added or edited models still need Save models. An OpenCode harness can also have custom providers. Those are defined in the
+machine's own OpenCode config (`$XDG_CONFIG_HOME` or `~/.config/opencode`,
+`opencode.json` or `.jsonc`): an id, a name, an OpenAI-compatible `npm`
+package, a base URL, the NAME of the environment variable its key is read from
+and, for each of its models, an optional context and output limit. aimebu stores
+only the ids the harness uses; the supervisor reads the config at the start of
+every turn, including a Docker turn (the supervisor runs on the host), so a
+change in that file changes the next turn without touching aimebu. The turn's
+private OpenCode config refers to the key as `{env:NAME}`, native turns pass
+that variable through and Docker turns forward it by name; set it where the turn
+runs (the supervisor's environment, or the launcher's environment references).
+A provider's key variable and base URL are the owner's to set, like a launcher's
+command and environment references: the refused names (`PATH`, `HOME`, `LD_*`,
+`XDG_*`, `OPENCODE_*`, `AIMEBU*`, …, and the keys of OpenCode's own providers
+such as `OPENAI_API_KEY`, whose host value would otherwise go to the custom base
+URL) keep a saved provider from disturbing the harness itself, not from naming
+another variable of the supervisor's environment, so only someone trusted with a
+machine's harness settings should be allowed to add providers. Its models are
+listed like any other, as `<provider id>/<model>`. A turn is refused up front,
+naming the config file and the provider or model, when the config no longer
+declares the provider or the model, and naming the variable when the key is not
+set on that machine; a model the config gives no context limit fails the start with
+the keys to set named, and is flagged the same way on the page. A machine whose supervisor
+predates providers holds such turns with a note in the room. On initial harness
+detection and Reload models, the supervisor reads the machine's OpenCode config
+(on the host for Docker), adds valid OpenAI-compatible providers with
+`{env:NAME}` or no key by id, and takes their config-listed models plus models
+from each provider's `GET <baseURL>/models`. Endpoint failure keeps the
+config-listed models. A literal key in the config is never copied; that provider
+is skipped with a warning because agent turns use a private config. An already
+saved provider is never rewritten by a sync. In Settings → Agents → Harnesses &
+models the Advanced providers section is collapsed by default. It shows the live
+values read from the machine read-only, with the file they came from, each
+model's limits and a warning with the keys to set for a model without a context limit; it lets the
+owner choose which provider ids the harness uses (Add, Remove, and Read the
+providers from the OpenCode config to pick from what that file declares). Save
+providers checks the list revision, and removing a provider whose models are
+still listed offers to remove those models too. Key status shows whether a
+variable is set on the machine, never its value. A provider the config no longer
+declares is shown as a start that would fail, not removed on its own. Aimebu's
+database keeps no endpoint, key name or limit for a provider: migration 199
+dropped those columns, so the config on the machine is the only source.
 OpenCode model discovery runs in the same private config as a turn and asks each custom provider's own endpoint for its models, and
-`aimebu doctor --machine` warns about key variables that are not set. Disabled or
+`aimebu doctor` reads this machine's own OpenCode config: it warns about key variables that are not
+set, about a model with no context limit (a start that fails until `limit.context` is set), and about a saved
+provider the config no longer declares. Disabled or
 unavailable harnesses stay visible with a reason; they cannot be selected for
 spawn. Each change is shown in Activity. The supervisor validates definitions,
 so changing an offline machine returns an error until it reconnects. The

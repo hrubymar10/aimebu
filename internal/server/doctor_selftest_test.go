@@ -152,7 +152,7 @@ func TestDoctorSelfTestAnswersNullUsagesWithoutASnapshotAndLeaksNoEnvironmentVal
 	if _, err := f.exec(`INSERT INTO machine_launcher(id,machine_id,tool,name,label,command,enabled,containerized) VALUES ('lch_o',?,'opencode','st-o','OpenCode','opencode-docker',1,1)`, f.machineID); err != nil {
 		t.Fatal(err)
 	}
-	provider := store.HarnessProvider{ID: "corp", Name: "Corp", NPM: store.HarnessProviderNPM, BaseURL: "https://llm.example.com/v1", KeyEnv: "CORP_SELFTEST_KEY"}
+	provider := store.HarnessProvider{ID: "corp"}
 	if err := f.db.ReplaceHarnessProvidersIfRev(t.Context(), "owner", f.machineID, "lch_o", []store.HarnessProvider{provider}, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestDoctorSelfTestAnswersNullUsagesWithoutASnapshotAndLeaksNoEnvironmentVal
 	f.srv.machineMu.Unlock()
 	f.srv.SetLocalSupervisorID(f.machineID)
 	status, answer, raw := selfTestRequestRaw(t, f, key)
-	if status != 200 || string(answer.Usages) != "null" || len(answer.Targets) != 1 || answer.Targets[0].Providers[0].KeyEnv != "CORP_SELFTEST_KEY" {
+	if status != 200 || string(answer.Usages) != "null" || len(answer.Targets) != 1 || answer.Targets[0].Providers[0].ID != "corp" {
 		t.Fatalf("status %d usages %q targets %+v", status, answer.Usages, answer.Targets)
 	}
 	if answer.Launchers[0].EnvRefs["TOKEN"] != "CORP_SELFTEST_KEY" || len(answer.Launchers[0].Args) != 1 {

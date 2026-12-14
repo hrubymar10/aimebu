@@ -408,6 +408,9 @@ type Frame struct {
 	// SupportsProviders says the supervisor runs an OpenCode turn that carries custom providers (Delivery.Providers). One that does not
 	// would start OpenCode without the endpoint, so the server holds such turns instead of sending them.
 	SupportsProviders bool `json:"supports_providers,omitempty"`
+	// SupportsProviderIDs says the supervisor resolves each delivered provider id from the machine's OpenCode config when the turn starts.
+	// The server sends id-only providers only to one that says so; one that only knows supports_providers needs an update.
+	SupportsProviderIDs bool `json:"supports_provider_ids,omitempty"`
 	// Providers: see Delivery.Providers.
 	Providers []adapter.CustomProvider `json:"providers,omitempty"`
 	// Command is the long command a CommandRun frame asks for, and CommandExit the end a CommandEnded frame reports. CommandStall is one

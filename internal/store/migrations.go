@@ -2541,7 +2541,22 @@ CREATE INDEX IF NOT EXISTS event_pricing_missing ON event(project_id, seq) WHERE
 -- continuations; without these partial indexes each would read whole tables on every batch.
 CREATE INDEX IF NOT EXISTS usage_record_cost_total ON usage_record(turn_id, session_id) WHERE cost_total IS NOT NULL;
 CREATE INDEX IF NOT EXISTS session_native ON session(native_session_id) WHERE native_session_id IS NOT NULL;
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations).
+`}, {199, `
+-- A custom provider is the machine's own OpenCode config now: aimebu stores only which provider ids a harness may run models on, and the
+-- supervisor reads the endpoint, the key variable and the per-model token limits from that config at the start of every turn. The columns are
+-- rebuilt away rather than left in place dead, so no second, stale copy of an endpoint or a limit can be read by mistake; the owner's order
+-- of the providers is kept.
+CREATE TABLE harness_provider_ids (
+  launcher_id TEXT NOT NULL REFERENCES machine_launcher(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  PRIMARY KEY (launcher_id, id)
+);
+INSERT INTO harness_provider_ids(launcher_id,id,position) SELECT launcher_id,id,position FROM harness_provider;
+DROP TABLE harness_provider;
+ALTER TABLE harness_provider_ids RENAME TO harness_provider;
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source).
+
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -3152,6 +3167,10 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if err == nil && m.version == 69 {
 			harnessFacts, err = harnessMigrationFacts(ctx, tx)
 		}
+		var droppedProviders []string
+		if err == nil && m.version == 199 {
+			droppedProviders, err = harnessProviderDroppedFacts(ctx, tx)
+		}
 		if err == nil && m.version == 54 {
 			err = ensureRoleExtendsColumn(ctx, tx)
 		}
@@ -3283,6 +3302,11 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		if m.version == 102 {
 			for _, line := range leaderFacts {
 				log.Printf("migration 102: %s", line)
+			}
+		}
+		if m.version == 199 {
+			for _, line := range droppedProviders {
+				log.Printf("migration 199: %s", line)
 			}
 		}
 	}
@@ -3531,6 +3555,58 @@ var seededSpawnModels = map[string][][2]string{
 	"codex":    {{"gpt-6-sol", "GPT-6 Sol"}, {"gpt-6-luna", "GPT-6 Luna"}, {"gpt-6-astra", "GPT-6 Astra"}},
 	"pi":       {{"ollama-cloud/gemma4:31b", "Gemma 4 31B"}},
 	"opencode": {{"ollama-cloud/gemma4:31b", "Gemma 4 31B"}},
+}
+
+// harnessProviderDroppedFacts runs before migration 199's SQL drops the provider columns and returns the lines to log once it has committed, so
+// the server log names every provider a harness used to define in aimebu with its id, its endpoint and the NAME of its key variable (never a
+// key value: aimebu never stored one): automatic import into the machine's OpenCode config never touched a provider that was already saved, so
+// one that existed only in aimebu has to be added to that config by hand after the upgrade.
+func harnessProviderDroppedFacts(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	// A replay runs the migration list over a database already at this shape (tests delete schema_version rows on a current database), where the
+	// endpoint and key columns are gone already: nothing is being dropped then, so nothing is logged and the replay stays safe.
+	columns := map[string]bool{}
+	info, err := tx.QueryContext(ctx, `PRAGMA table_info(harness_provider)`)
+	if err != nil {
+		return nil, err
+	}
+	for info.Next() {
+		var cid, notNull, pk int
+		var name, columnType string
+		var dflt sql.NullString
+		if err := info.Scan(&cid, &name, &columnType, &notNull, &dflt, &pk); err != nil {
+			info.Close()
+			return nil, err
+		}
+		columns[name] = true
+	}
+	if err := info.Err(); err != nil {
+		info.Close()
+		return nil, err
+	}
+	info.Close()
+	if !columns["base_url"] || !columns["key_env"] || !columns["position"] {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT launcher_id,id,base_url,key_env FROM harness_provider ORDER BY launcher_id,position`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var launcher, id, endpoint, keyEnv string
+		if err := rows.Scan(&launcher, &id, &endpoint, &keyEnv); err != nil {
+			return nil, err
+		}
+		if endpoint == "" {
+			endpoint = "none"
+		}
+		if keyEnv == "" {
+			keyEnv = "none"
+		}
+		lines = append(lines, fmt.Sprintf("harness %s provider %s dropped: endpoint %s, key variable %s (add it to the machine's OpenCode config to keep using it)", launcher, id, endpoint, keyEnv))
+	}
+	return lines, rows.Err()
 }
 
 // harnessUnused is the SQL for a seeded launcher nobody enabled or uses (alias l), which migration 69 deletes.

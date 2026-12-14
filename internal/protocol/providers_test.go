@@ -38,3 +38,37 @@ func TestDeliveryProvidersCrossTheWire(t *testing.T) {
 		t.Fatalf("a delivery without providers carries the field: %s", plain)
 	}
 }
+
+// The provider-id capability crosses the hello wire, and an older hello that only says supports_providers does not claim it.
+func TestHelloProviderIDsCrossTheWire(t *testing.T) {
+	t.Parallel()
+	data, err := json.Marshal(Frame{V: Version, Type: Hello, SupportsProviders: true, SupportsProviderIDs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Frame
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !back.SupportsProviders || !back.SupportsProviderIDs {
+		t.Fatalf("provider-id capability after the wire: %+v (%s)", back, data)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["supports_provider_ids"]) != "true" {
+		t.Fatalf("supports_provider_ids missing from hello: %s", data)
+	}
+	old, err := json.Marshal(Frame{V: Version, Type: Hello, SupportsProviders: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldBack Frame
+	if err := json.Unmarshal(old, &oldBack); err != nil {
+		t.Fatal(err)
+	}
+	if !oldBack.SupportsProviders || oldBack.SupportsProviderIDs {
+		t.Fatalf("an old provider hello claims provider ids: %+v (%s)", oldBack, old)
+	}
+}

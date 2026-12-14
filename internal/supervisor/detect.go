@@ -115,6 +115,20 @@ func (c *Client) detectResult(ctx context.Context, frame protocol.Frame) protoco
 			result.DetectDir = dir
 		}
 		extras := detectExtras{providers: frame.Detect.Providers, refs: c.launcherRow(frame.Detect.LauncherID).EnvRefs}
+		// The custom providers' endpoints, key variables and per-model limits are the machine's own OpenCode config, read now: the server sends
+		// only the provider ids and the models the harness lists. A provider the config no longer declares fails the listing with the file named,
+		// so a sync reports it instead of removing the models of a config that is merely broken.
+		if frame.Detect.Family == "opencode" && len(extras.providers) > 0 {
+			config, err := liveProviders()
+			if err != nil {
+				result.Code, result.Message = "detect_failed", fmt.Sprintf("the OpenCode config could not be read: %v", err)
+				return result
+			}
+			if extras.providers, err = provisionedProviders(config, extras.providers, ""); err != nil {
+				result.Code, result.Message = "detect_failed", err.Error()
+				return result
+			}
+		}
 		var models []protocol.ModelCandidate
 		var err error
 		if containerTemporary {
