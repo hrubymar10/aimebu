@@ -22,6 +22,7 @@ const labels = {
   diagnostic_requested: 'Diagnostic requested', answer_held: 'Answer held',
   recovery_decision: 'Recovery decision', recovery_override: 'Recovery override', recovery_overlap_override: 'Recovery overlap override', recovery_quiescent: 'Recovery quiescent',
   recovery_continuation_cancelled: 'Recovery continuation cancelled', recovery_continuation_requeued: 'Recovery continuation requeued',
+  recovery_escalation_stretched: 'Recovery escalation stretched',
   turn_limit_continuation: 'Turn limit reached: continuing on its own',
   turn_interrupted_continuation: 'Turn interrupted: continuing on its own',
   turn_resource_retry: 'Resource retry',

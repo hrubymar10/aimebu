@@ -228,3 +228,42 @@ export function evidenceText(item) {
 }
 
 export const boundaryText = item => humanize(`Requested by ${item.boundary_requester} · Machine ${item.boundary_machine} · Folder ${item.boundary_path}`);
+
+// The open items a bulk Retry may cover: a recovery or a held reply this person can decide, whose decision row offers Retry — a
+// failed turn, or a held answer. Cards whose only ways on are Override, Restart or Continue (nothing to send again) are never
+// selected, and a provider limit's Retry (the paused turns continue) is not the bulk run's Retry either.
+export function retryableItems(items) {
+  return (items || []).filter(item => (item.kind === 'recovery' || item.kind === 'delivery_failed') && item.can_decide !== false
+    && decisionOptions(item).some(([, choice]) => choice === 'retry'));
+}
+
+// Why an item failed, as one key the bulk Retry groups by: the harness's own sentence when it gave one (two agents that failed the
+// same way read the same sentence), else the phase the server stored (a held answer), else the kind. Cards with no way to Retry
+// were already dropped by retryableItems, so a group never mixes a Restart-only card into a Retry run.
+export function retryCauseKey(item) {
+  const sentence = typeof item.result_text === 'string' ? item.result_text.trim() : '';
+  if (sentence) return sentence;
+  return item.recovery_phase || item.kind;
+}
+
+// The open retryable items grouped by cause, as entries of {key, items}; groups of one are left out, so the bulk bar only offers a
+// same-cause run when at least two open items share it.
+export function retryGroups(items) {
+  const groups = new Map();
+  for (const item of retryableItems(items)) {
+    const key = retryCauseKey(item);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  return [...groups].filter(([, list]) => list.length > 1).map(([key, list]) => ({ key, items: list }));
+}
+
+// The confirmation a bulk Retry asks for: which agents it sends the work to, and what that does. The names are the slugs the server
+// put on the items, each agent named once however many of its items are in the run.
+export function retryConfirm(items) {
+  const list = items || [];
+  const names = [...new Set(list.map(item => item.requester_name).filter(Boolean))];
+  const unnamed = list.filter(item => !item.requester_name).length;
+  const who = [...names, ...(unnamed ? [`${unnamed} agent${unnamed === 1 ? '' : 's'}`] : [])].join(', ') || '0 agents';
+  return { title: 'Retry all', confirm: `Retry ${list.length}`, message: `Send the failed work again to ${who}? Each agent's task runs once more on a new turn.` };
+}

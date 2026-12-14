@@ -8,7 +8,7 @@ import { WindowRow } from '../usages/usages-view.js';
 import { staleAge } from '../../usage-alerts.js';
 import { confirmDialog } from '../../dialogs.js';
 import { lazyComponent } from '../../lazy.js';
-import { KIND_LABELS, POOL_CHOICES, abandonConfirm, boundaryText, bulkLabel, cardKey, decisionOptions, evidenceText, groupItems, poolGroups, questionParts, readablePreview, recoveryView, resolvedItems, retryWarning } from './model.js';
+import { KIND_LABELS, POOL_CHOICES, abandonConfirm, boundaryText, bulkLabel, cardKey, decisionOptions, evidenceText, groupItems, poolGroups, questionParts, readablePreview, retryableItems, retryCauseKey, retryConfirm, retryGroups, recoveryView, resolvedItems, retryWarning } from './model.js';
 
 const MemoryApprovalControls = lazyComponent(() => import('./memory-approval-controls.js').then(module => module.MemoryApprovalControls), 'memory-approval-controls');
 
@@ -44,6 +44,11 @@ function UsageChart({ item, store }) {
 
 function Card({ item, store, rooms, onJump, openUsages }) {
   const pending = store.pending.value.has(item.id), kind = item.kind, closed = ['closed', 'closing'].includes(item.room_lifecycle), question = questionParts(item.question);
+  // A recovery card whose decision row offers Retry joins the bulk run: the checkbox on its header row selects it, and the header
+  // row keeps the kind label and the meta where they were. Provider-limit cards also offer a Retry, but their Retry means the
+  // paused turns continue, so they never join a bulk run of failed work.
+  const selectable = (kind === 'recovery' || kind === 'delivery_failed') && item.can_decide !== false && decisionOptions(item).some(([, choice]) => choice === 'retry');
+  const checked = selectable && store.selected.value.has(item.id);
   // Abandon and Abandon and stop withdraw queued notes, so they ask first and say how many (the counts the server put on the item).
   const decide = async choice => {
     const ask = abandonConfirm(item, choice);
@@ -54,7 +59,7 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   // The card's header names the room once (the group eyebrow used to repeat the project for a room named after it), who asked, and when.
   const roomTitle = rooms.get(item.room_id)?.title || 'Room';
   const meta = html`<p class="inbox-card-meta">${roomTitle}${item.requester_name ? ` · ${item.requester_name}` : ''}${item.created_at ? html` · <time dateTime=${item.created_at} data-time-tip=${absoluteTime(item.created_at)}>${relativeTime(item.created_at)}</time>` : ''}</p>`;
-  const head = html`<div class="inbox-card-top">${meta}<small class=${kind === 'delivery_failed' && 'inbox-kind-error'}>${KIND_LABELS[kind] || kind}</small>
+  const head = html`<div class="inbox-card-top">${selectable && html`<label class="inbox-select"><input type="checkbox" checked=${checked} aria-label="Select for Retry all" onChange=${event => store.toggleSelect(item.id, event.currentTarget.checked)} /></label>`}${meta}<small class=${kind === 'delivery_failed' && 'inbox-kind-error'}>${KIND_LABELS[kind] || kind}</small>
     ${(kind === 'recovery' || kind === 'delivery_failed') && closed && html`<small class="inbox-archived">${item.room_lifecycle === 'closing' ? 'Room is being archived' : 'In archived room'}</small>`}</div>
     <${Raw} item=${item} pending=${pending} /><${InlineMarkdown} source=${question.title} />${question.body && html`<${QuestionBody} source=${question.body} />`}`;
   const wrap = body => html`<article class=${`inbox-card${store.flashID.value === item.id ? ' message-flash' : ''}`} data-inbox-id=${item.id} data-rev=${item.rev} data-question=${item.question || ''} data-room-lifecycle=${item.room_lifecycle || ''} data-pending=${pending || undefined}>${head}${body}</article>`;
@@ -101,10 +106,30 @@ function Card({ item, store, rooms, onJump, openUsages }) {
   return wrap(html`<div class="inbox-actions">${jump}${(kind === 'question' || kind === 'approval') && button('Dismiss', () => store.dismiss(item), 'btn inbox-dismiss')}</div>`);
 }
 
+// The bulk Retry row: the ticked cards' run when there is one, else one button per cause that at least two open retryable items
+// share. Either way the run asks first, naming the agents it would send the work to.
+function BulkRetry({ store, onRun }) {
+  const selected = [...store.selected.value];
+  const groups = retryGroups(store.items.value);
+  if (!selected.length && !groups.length) return null;
+  return html`<div class="inbox-bulk">
+    ${selected.length > 0 && html`<button type="button" class="btn btn-primary" disabled=${store.bulkBusy.value} onClick=${() => onRun(selected)}>Retry all (${String(selected.length)})</button>
+      <button type="button" class="btn" disabled=${store.bulkBusy.value} onClick=${() => store.clearSelected()}>Clear selection</button>`}
+    ${selected.length === 0 && groups.map(group => html`<button type="button" class="btn" key=${group.key} disabled=${store.bulkBusy.value} onClick=${() => onRun(group.items.map(item => item.id))}>Retry all with the same failure (${String(group.items.length)})</button>`)}
+  </div>`;
+}
+
 export function InboxPage({ store, onJump }) {
   const openUsages = store.openUsages.value, items = store.items.value, resolved = resolvedItems(items).length;
+  const runBulk = async ids => {
+    const chosen = (store.items.value || []).filter(item => ids.includes(item.id));
+    const ask = retryConfirm(chosen);
+    if (!await confirmDialog(ask.message, { title: ask.title, confirm: ask.confirm })) return;
+    store.retrySelected(ids);
+  };
   return html`<header><div><h1>Inbox</h1><p>Questions, approvals, and agent recovery</p></div>
     <button type="button" class="btn-icon inbox-dismiss-resolved" hidden=${!resolved} disabled=${store.bulkBusy.value} aria-label=${bulkLabel(resolved)} title=${`${bulkLabel(resolved)}: the delivery failures of archived rooms`} onClick=${() => store.dismissResolved()}><span class="icon-mask icon-mask-archive" aria-hidden="true"></span><span class="inbox-dismiss-count">${String(resolved)}</span></button></header>
+    <${BulkRetry} store=${store} onRun=${runBulk} />
     <div id="inbox-list" class="inbox-list">${items && (items.length ? groupItems(items).map(group => html`<section class="inbox-group" key=${group.key}>
       ${group.items.map(item => html`<${Card} key=${cardKey(item)} item=${item} store=${store} rooms=${store.rooms} onJump=${onJump} openUsages=${openUsages} />`)}</section>`) : html`<div class="inbox-empty"><span class="icon-mask icon-mask-inbox" aria-hidden="true"></span><p>All caught up. When an agent needs you, its question, approval or recovery item lands here.</p></div>`)}</div>
     <p id="inbox-error" class="error" role="alert">${store.error.value}</p>`;

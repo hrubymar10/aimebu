@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'inbox', 'model.js'), 'utf8');
 const context = vm.createContext({ JSON, Array, Object, Map, String, Number });
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { humanize, questionParts, readablePreview, readableReport, deliveryEvidence, resolvedItems, bulkLabel, countView, groupItems, cardKey, decisionOptions, retryWarning, evidenceText, boundaryText, recoveryResult, evidenceSummary, recoveryView, abandonConfirm };', context);
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { humanize, questionParts, readablePreview, readableReport, deliveryEvidence, resolvedItems, bulkLabel, countView, groupItems, cardKey, decisionOptions, retryWarning, evidenceText, boundaryText, recoveryResult, evidenceSummary, recoveryView, abandonConfirm, retryableItems, retryCauseKey, retryGroups, retryConfirm };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -102,4 +102,29 @@ assert.deepEqual([withReport.summary, withReport.details.map(d => [d.label, d.te
 const withSentence = plain(m.recoveryView(failed));
 assert.deepEqual([withSentence.summary, withSentence.details.map(d => d.label)], ['Failed to authenticate: OAuth session expired · Please run /login', ['Raw output']], 'the harness sentence is the summary and the raw output is behind it');
 assert.equal(m.boundaryText(item({ boundary_requester: 'lead', boundary_machine: 'Remote', boundary_path: '/w' })), 'Requested by lead · Machine Remote · Folder /w');
+
+// The bulk Retry covers the open cards whose decision row offers Retry: a failed turn, or a held answer. A broken session or a
+// wait for an old process offers Restart or Override (nothing to send again), a card this person cannot decide is out, and a
+// provider limit's Retry means its paused turns continue, so none of them join.
+const retryBase = { kind: 'recovery', turn_id: 't', can_decide: true };
+assert.deepEqual(plain(m.retryableItems([item(retryBase), item({ ...retryBase, recovery_phase: 'broken_session' }), item({ ...retryBase, recovery_phase: 'quiescence_wait' }), item({ ...retryBase, can_decide: false }), item({ kind: 'delivery_failed', recovery_phase: 'answer_held', can_decide: true }), item({ kind: 'usage_info', options: ['Retry now', 'Abandon'], can_decide: true }), item({ kind: 'question', options: ['A'] }), item({ kind: 'recovery' })])).map(entry => entry.kind + ':' + (entry.recovery_phase || 'turn')),
+  ['recovery:turn', 'delivery_failed:answer_held'], 'only failed turns and held answers join a bulk Retry');
+assert.deepEqual(plain(m.retryableItems(undefined)), []);
+// The cause a group shares is the harness's own sentence when it gave one, else the phase, else the kind.
+assert.equal(m.retryCauseKey(item({ ...retryBase, result_text: 'Failed to authenticate: OAuth session expired' })), 'Failed to authenticate: OAuth session expired');
+assert.equal(m.retryCauseKey(item({ ...retryBase, recovery_phase: 'answer_held' })), 'answer_held');
+assert.equal(m.retryCauseKey(item(retryBase)), 'recovery');
+// Groups of one stay out of the bulk bar; equal sentences share one group, and a held answer without a sentence of its own keeps
+// its own key, so it never joins a sentence group.
+const sameFailure = item({ ...retryBase, result_text: 'can\'t fork: resource temporarily unavailable', requester_name: 'wade3' });
+assert.deepEqual(plain(m.retryGroups([sameFailure, item({ ...sameFailure, requester_name: 'lena2' }), item({ ...retryBase, result_text: 'something else', requester_name: 'wren' }), item({ ...retryBase, requester_name: 'wren' })])),
+  [{ key: "can't fork: resource temporarily unavailable", items: [sameFailure, item({ ...sameFailure, requester_name: 'lena2' })] }], 'two items share the harness sentence, the two one-offs stay out');
+assert.deepEqual(plain(m.retryGroups([sameFailure, item({ kind: 'delivery_failed', recovery_phase: 'answer_held', can_decide: true, requester_name: 'lena2' })])), [], 'a held answer without a sentence groups by its phase, not with a sentence group');
+assert.deepEqual(plain(m.retryGroups([item(retryBase)])), []);
+// The confirmation names each agent once and says what a retry does.
+assert.equal(m.retryConfirm([sameFailure, item({ ...sameFailure, requester_name: 'wade3' }), item({ ...sameFailure, requester_name: 'lena2' })]).message,
+  'Send the failed work again to wade3, lena2? Each agent\'s task runs once more on a new turn.');
+assert.equal(m.retryConfirm([item(retryBase)]).message, 'Send the failed work again to 1 agent? Each agent\'s task runs once more on a new turn.');
+assert.equal(m.retryConfirm([]).message, 'Send the failed work again to 0 agents? Each agent\'s task runs once more on a new turn.');
+assert.deepEqual([m.retryConfirm([sameFailure]).title, m.retryConfirm([sameFailure]).confirm], ['Retry all', 'Retry 1']);
 console.log('inbox model tests passed');

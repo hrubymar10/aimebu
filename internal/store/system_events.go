@@ -30,7 +30,7 @@ var systemEventKinds = []string{
 	"provider_limit_detected", "provider_limit_cleared", "native_session_reset",
 	"turn_lost", "turn_never_started", "turn_process_exit", "special_turn_abandoned",
 	"diagnostic_requested", "answer_held",
-	"recovery_decision", "recovery_override", "recovery_overlap_override", "recovery_quiescent",
+	"recovery_decision", "recovery_override", "recovery_overlap_override", "recovery_quiescent", "recovery_escalation_stretched",
 	"recovery_continuation_cancelled", "recovery_continuation_requeued",
 	"usage_limit_threshold", "usage_limit_reset", "usage_limit_decided",
 	"usage_login_rejected", "pricing_missing",

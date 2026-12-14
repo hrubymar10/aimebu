@@ -217,6 +217,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .inbox-actions :is(.inbox-jump, .inbox-answer-host .proposed-answer-btn, .inbox-dismiss) { min-height: 36px; }
 .inbox-actions .inbox-answer-host .answer-controls { margin-top: 0; }
 .inbox-actions .inbox-dismiss { flex: 0 0 auto; border-color: transparent; background: transparent; color: var(--text-primary); }
+/* The bulk Retry: the tick on a recovery card's header row, and the run row under the page header. */
+.inbox-select { display: inline-flex; flex: 0 0 auto; align-items: center; align-self: center; margin: 0; }
+.inbox-select input { margin: 0; }
+.inbox-bulk { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; margin: 0 0 var(--space-4); }
+.inbox-bulk:empty { display: none; }
 /* The empty Inbox: an icon and one line about what lands here. */
 .inbox-empty { display: grid; justify-items: center; gap: var(--space-4); margin: 18vh auto 0; max-width: 42ch; padding: 0 var(--space-7); text-align: center; }
 .inbox-empty .icon-mask { width: 34px; height: 34px; color: var(--text-muted); opacity: .75; }

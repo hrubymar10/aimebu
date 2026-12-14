@@ -11,6 +11,8 @@ export class InboxStore {
     this.error = signal('');
     this.pending = signal(new Set());
     this.bulkBusy = signal(false);
+    // The recovery cards the person ticked for a bulk Retry; pruned on every refresh, so a resolved item never stays selected.
+    this.selected = signal(new Set());
     this.openUsages = signal(null);
     // The usage snapshot a usage alert card draws its window from; `usageList` (set by the app) reads it, and it is read only while a usage alert is open.
     this.usages = signal(null);
@@ -45,6 +47,11 @@ export class InboxStore {
       const ids = new Set(entries.map(item => item.id));
       const stale = [...this.pending.peek()].filter(id => !ids.has(id));
       if (stale.length) { const next = new Set(this.pending.peek()); for (const id of stale) { next.delete(id); this.keys.delete(id); } this.pending.value = next; }
+      // Selection follows the list: an item that is gone (resolved, changed hands) loses its tick.
+      const openIDs = new Set(items.map(item => item.id));
+      const selected = this.selected.peek();
+      const gone = [...selected].filter(id => !openIDs.has(id));
+      if (gone.length) this.selected.value = new Set([...selected].filter(id => openIDs.has(id)));
     });
     this.onItems?.(entries);
     void this.loadUsages(items);
@@ -70,9 +77,37 @@ export class InboxStore {
 
   reset() {
     this.requestSeq++; this.generation++;
-    batch(() => { this.items.value = undefined; this.pending.value = new Set(); this.bulkBusy.value = false; this.error.value = ''; });
+    batch(() => { this.items.value = undefined; this.pending.value = new Set(); this.bulkBusy.value = false; this.error.value = ''; this.selected.value = new Set(); });
     this.keys.clear(); this.noticed = undefined; this.usageSeq++; this.usages.value = null;
     this.onItems?.([]);
+  }
+
+  // One tick per card, moved by the checkbox on the card's header row.
+  toggleSelect(id, on) { const next = new Set(this.selected.peek()); if (on) next.add(id); else next.delete(id); this.selected.value = next; }
+
+  clearSelected() { this.selected.value = new Set(); }
+
+  // One Retry after another over the chosen items, each with its own idempotency key and revision, then one refresh. The first
+  // failure is shown; the items before it stay decided, and the rest of the run still goes out, so a mid-run refusal does not
+  // silently drop the remainder.
+  async retrySelected(ids) {
+    const chosen = (this.items.peek() || []).filter(item => ids.includes(item.id));
+    if (!this.alive || !chosen.length || this.bulkBusy.peek()) return;
+    const generation = this.generation;
+    batch(() => { this.setError(''); this.bulkBusy.value = true; });
+    let failure = null;
+    try {
+      for (const item of chosen) {
+        if (!this.owns(generation)) return;
+        const key = this.attempt(item.id, 'retry');
+        try { await this.source.decision(item.id, 'retry', key, item.rev); this.keys.delete(item.id); }
+        catch (caught) { failure ||= caught; }
+      }
+    } finally { if (this.alive) this.bulkBusy.value = false; }
+    if (!this.owns(generation)) return;
+    if (failure) this.setError(failure.code === 'stale_rev' ? 'This item changed, reload item.' : failure.message);
+    this.clearSelected();
+    await this.refresh({ notify: false });
   }
 
   // One attempt per item and value: the same answer sent again keeps its idempotency key.

@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
@@ -187,6 +189,62 @@ func TestLeadOwnRecoveryGoesToHuman(t *testing.T) {
 	}
 }
 
+// An open item the sweep never handed to a manager — because routing to the manager is off, or because a lead's own failed turn goes
+// straight to people — is not any manager's to take back: the take-back exists only for an item the sweep handed to the people's Inbox.
+func TestManagerCannotTakeBackARecoveryThatWasNeverRouted(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, s *Store, f executionFixture)
+	}{
+		{"routing off", func(t *testing.T, s *Store, f executionFixture) {
+			if _, err := s.db.Exec(`UPDATE settings_project SET worker_recovery_to_lead=0 WHERE project_id=?`, f.project.ID); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"lead's own recovery", func(t *testing.T, s *Store, f executionFixture) {
+			if _, err := s.db.Exec(`UPDATE agent SET role_id='role_leader_default' WHERE id=?`, f.agent.ID); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, owner, lead := workerRecoveryFixture(t)
+			ctx := context.Background()
+			tc.prepare(t, s, f)
+			if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 137, false, false); err != nil {
+				t.Fatal(err)
+			}
+			items, err := s.InboxForUser(ctx, owner)
+			if err != nil || len(items) != 1 {
+				t.Fatalf("human inbox=%+v err=%v", items, err)
+			}
+			item := items[0]
+			var leadID, leadDue *string
+			if err := s.db.QueryRow(`SELECT recovery_lead_id,lead_due_at FROM inbox_item WHERE id=?`, item.ID).Scan(&leadID, &leadDue); err != nil {
+				t.Fatal(err)
+			}
+			if leadID != nil || leadDue != nil {
+				t.Fatalf("the item was routed to a manager: lead_id=%v lead_due_at=%v", leadID, leadDue)
+			}
+			var handed *HandedToPeopleError
+			if _, _, err := s.DecideRecoveryAsAgent(ctx, item.ID, lead.ID, "manager-takeback", "retry", "", int(item.Rev)); !errors.As(err, &handed) {
+				t.Fatalf("a never-routed recovery stays with the people: %v", err)
+			}
+			var state string
+			if err := s.db.QueryRow(`SELECT state FROM inbox_item WHERE id=?`, item.ID).Scan(&state); err != nil || state != "open" {
+				t.Fatalf("state=%q err=%v", state, err)
+			}
+			var turns int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM turn WHERE parent_turn_id=?`, f.turn.ID).Scan(&turns); err != nil || turns != 0 {
+				t.Fatalf("the refused take-back started %d continuation turns: %v", turns, err)
+			}
+			if after, err := s.InboxForUser(ctx, owner); err != nil || len(after) != 1 {
+				t.Fatalf("the card stays in the people's Inbox: %+v %v", after, err)
+			}
+		})
+	}
+}
+
 func TestWorkerRecoveryWithoutLeadGoesToHuman(t *testing.T) {
 	s, f, owner := recoveryFixture(t, false)
 	ctx := context.Background()
@@ -223,10 +281,217 @@ func TestWorkerRecoveryWithLeadOutsideRoomAndNoHomeRoomGoesToHuman(t *testing.T)
 	}
 }
 
-// After the sweep hands an open recovery to the people, any active manager of the project — the one it was assigned to or not — that calls
-// the decision reads where the item went and when, instead of a bare "project lead required" that sends it hunting for a permission it does
-// not lack. A caller without the role still gets the plain refusal.
-func TestSweptRecoveryTellsAManagerItWentToThePeople(t *testing.T) {
+// insertTestEvent appends one event row directly, with the counter bumped the way AppendEvent does, so a later AppendEvent cannot collide
+// with its sequence. The sweep tests use it to stand for the manager's own failures, whose production paths resource_retry_test.go covers.
+func insertTestEvent(t *testing.T, s *Store, event Event) {
+	t.Helper()
+	var seq int64
+	if err := s.db.QueryRow(`UPDATE seq_counter SET value=value+1 WHERE id=1 RETURNING value`).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if event.PayloadJSON == "" {
+		event.PayloadJSON = "{}"
+	}
+	if _, err := s.db.Exec(`INSERT INTO event(id,seq,kind,project_id,room_id,agent_id,turn_id,payload_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+		"evt_test_"+event.Kind+"_"+fmt.Sprint(seq), seq, event.Kind, nullable(event.ProjectID), nullable(event.RoomID), nullable(event.AgentID), nullable(event.TurnID), event.PayloadJSON, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// While the manager's own turns keep failing on missing resources — a turn that never started, a resource retry or continuation, a
+// start failure the harness reported — the sweep stretches the item's deadline by the configured interval instead of handing it to
+// the people's Inbox, one stretch per failure it has not credited yet and at most a bounded number of stretches per item; once the
+// failures stop or the bound is reached, the next sweep hands the item to the people as before.
+func TestSweepStretchesARecoveryWhileItsManagerKeepsFailingOnResources(t *testing.T) {
+	s, f, owner, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 137, false, false); err != nil {
+		t.Fatal(err)
+	}
+	recoveries, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID)
+	if err != nil || len(recoveries) != 1 {
+		t.Fatalf("lead items=%+v err=%v", recoveries, err)
+	}
+	item := recoveries[0]
+	// One resource failure per stretch: the deadline passes, the sweep sees a failure it has not credited yet and stretches once.
+	for i := 0; i < 4; i++ {
+		insertTestEvent(t, s, Event{ProjectID: f.project.ID, RoomID: f.room.ID, AgentID: lead.ID, TurnID: "trn_leadfail", Kind: "turn_resource_retry"})
+		if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, item.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SweepWorkerRecoveries(ctx); err != nil {
+			t.Fatal(err)
+		}
+		items, err := s.InboxForUser(ctx, owner)
+		if err != nil || len(items) != 0 {
+			t.Fatalf("stretch %d: the item reached the people anyway: inbox=%+v err=%v", i, items, err)
+		}
+		var due, now string
+		if err := s.db.QueryRow(`SELECT lead_due_at,? FROM inbox_item WHERE id=?`, timestamp(), item.ID).Scan(&due, &now); err != nil {
+			t.Fatal(err)
+		}
+		if due <= now {
+			t.Fatalf("stretch %d: lead_due_at=%s is not in the future", i, due)
+		}
+	}
+	var stretches int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='recovery_escalation_stretched' AND json_extract(payload_json,'$.inbox_item_id')=?`, item.ID).Scan(&stretches); err != nil || stretches != 4 {
+		t.Fatalf("stretched events=%d err=%v", stretches, err)
+	}
+	// The bound: a fifth fresh failure does not stretch any more, and the sweep hands the item to the people's Inbox.
+	insertTestEvent(t, s, Event{ProjectID: f.project.ID, RoomID: f.room.ID, AgentID: lead.ID, TurnID: "trn_leadfail", Kind: "turn_resource_retry"})
+	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepWorkerRecoveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("after the bound the item must reach the people: inbox=%+v err=%v", items, err)
+	}
+	if stretches := countStretches(t, s, item.ID); stretches != 4 {
+		t.Fatalf("stretched events after the bound=%d", stretches)
+	}
+}
+
+// A failure the sweep has already credited does not stretch the item twice: with no new failure, the next sweep escalates.
+func TestSweepEscalatesWhenTheManagersFailureIsAlreadyCredited(t *testing.T) {
+	s, f, owner, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 137, false, false); err != nil {
+		t.Fatal(err)
+	}
+	recoveries, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID)
+	if err != nil || len(recoveries) != 1 {
+		t.Fatalf("lead items=%+v err=%v", recoveries, err)
+	}
+	item := recoveries[0]
+	insertTestEvent(t, s, Event{ProjectID: f.project.ID, RoomID: f.room.ID, AgentID: lead.ID, TurnID: "trn_leadfail", Kind: "turn_resource_continuation"})
+	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepWorkerRecoveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := s.InboxForUser(ctx, owner); err != nil || len(items) != 0 {
+		t.Fatalf("the first sweep must stretch: inbox=%+v err=%v", items, err)
+	}
+	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepWorkerRecoveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.InboxForUser(ctx, owner)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("the same failure must not stretch again: inbox=%+v err=%v", items, err)
+	}
+}
+
+// A manager that cannot act — blocked, stopped or revoked — never holds the item: the sweep hands it to the people even with a fresh
+// resource failure, and with routing off no stretch happens either.
+func TestSweepDoesNotStretchForAManagerThatCannotAct(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		block string
+	}{
+		{"blocked", `UPDATE agent SET recovery_block=1 WHERE id='`},
+		{"stopped", `UPDATE agent SET desired='stopped' WHERE id='`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, owner, lead := workerRecoveryFixture(t)
+			ctx := context.Background()
+			if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 137, false, false); err != nil {
+				t.Fatal(err)
+			}
+			recoveries, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID)
+			if err != nil || len(recoveries) != 1 {
+				t.Fatalf("lead items=%+v err=%v", recoveries, err)
+			}
+			// The manager goes down after it took the item over; the sweep must still hand the item to the people.
+			if _, err := s.db.Exec(tc.block + lead.ID + "'"); err != nil {
+				t.Fatal(err)
+			}
+			insertTestEvent(t, s, Event{ProjectID: f.project.ID, RoomID: f.room.ID, AgentID: lead.ID, TurnID: "trn_leadfail", Kind: "turn_never_started"})
+			if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, recoveries[0].ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SweepWorkerRecoveries(ctx); err != nil {
+				t.Fatal(err)
+			}
+			items, err := s.InboxForUser(ctx, owner)
+			if err != nil || len(items) != 1 {
+				t.Fatalf("%s manager: the item must reach the people: inbox=%+v err=%v", tc.name, items, err)
+			}
+			if stretches := countStretches(t, s, recoveries[0].ID); stretches != 0 {
+				t.Fatalf("%s manager: stretched events=%d", tc.name, stretches)
+			}
+		})
+	}
+}
+
+func countStretches(t *testing.T, s *Store, itemID string) int {
+	t.Helper()
+	var stretches int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='recovery_escalation_stretched' AND json_extract(payload_json,'$.inbox_item_id')=?`, itemID).Scan(&stretches); err != nil {
+		t.Fatal(err)
+	}
+	return stretches
+}
+
+// After the sweep hands an open recovery to the people's Inbox, the manager it was assigned to — or any other active manager of the
+// project — may take it back and decide it, as long as no person has resolved it yet; the resolution names who took it. A caller
+// without the role still gets the plain refusal.
+func TestAManagerTakesASweptRecoveryBack(t *testing.T) {
+	s, f, owner, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 137, false, false); err != nil {
+		t.Fatal(err)
+	}
+	recoveries, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID)
+	if err != nil || len(recoveries) != 1 {
+		t.Fatalf("lead items=%+v err=%v", recoveries, err)
+	}
+	item := recoveries[0]
+	// The deadline passes and the sweep hands the item to the people's Inbox; the manager's list keeps showing it, marked as handed.
+	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at='2026-01-01T00:00:00.000000000Z' WHERE id=?`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepWorkerRecoveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := s.InboxForUser(ctx, owner); err != nil || len(items) != 1 {
+		t.Fatalf("handed inbox=%+v err=%v", items, err)
+	}
+	listed, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("the manager's list must keep the handed item: %+v err=%v", listed, err)
+	}
+	rev, err := s.RecoveryItemRevision(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The assigned manager takes it back: the decision runs, the item leaves the people's Inbox and the notice names who took it.
+	decision, reused, err := s.DecideRecoveryAsAgent(ctx, item.ID, lead.ID, "manager-takeback", "retry", "checked the evidence", rev)
+	if err != nil || reused || decision.TurnID == "" {
+		t.Fatalf("the assigned manager takes a handed item back: decision=%+v reused=%v err=%v", decision, reused, err)
+	}
+	if items, err := s.InboxForUser(ctx, owner); err != nil || len(items) != 0 {
+		t.Fatalf("after the take-back the people's Inbox must be empty: inbox=%+v err=%v", items, err)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT body FROM message WHERE body LIKE 'Recovery resolved by @%' ORDER BY no DESC LIMIT 1`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "@"+lead.ID) || !strings.Contains(body, "retry") {
+		t.Fatalf("the take-back notice must name the manager with its token: %q", body)
+	}
+}
+
+// Any active manager of the project may take an open handed item back, not only the one it was assigned to; an agent without the
+// role still gets the plain refusal.
+func TestAnyManagerMayTakeASweptRecoveryBackAndOthersCannot(t *testing.T) {
 	s, f, owner, lead := workerRecoveryFixture(t)
 	other, err := s.CreateAgent(context.Background(), Agent{Slug: "othermanager", ProjectID: f.project.ID, RoleID: "role_leader_default", Tool: "fake", Variant: "test", Model: "test", Provider: "test", MachineID: f.agent.MachineID, CheckoutID: f.agent.CheckoutID, KeyHash: "other-manager-key", CreatedBy: owner})
 	if err != nil {
@@ -245,33 +510,86 @@ func TestSweptRecoveryTellsAManagerItWentToThePeople(t *testing.T) {
 		t.Fatalf("lead items=%+v err=%v", recoveries, err)
 	}
 	item := recoveries[0]
-	// The deadline passes and the sweep hands the item to the people's Inbox.
 	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at='2026-01-01T00:00:00.000000000Z' WHERE id=?`, item.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SweepWorkerRecoveries(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var handedAt string
-	if err := s.db.QueryRow(`SELECT e.created_at FROM event e WHERE e.kind='inbox_item_created' AND json_extract(e.payload_json,'$.inbox_item_id')=? AND json_extract(e.payload_json,'$.reason')='lead_escalation' ORDER BY e.seq DESC LIMIT 1`, item.ID).Scan(&handedAt); err != nil {
+	rev, err := s.RecoveryItemRevision(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.DecideRecoveryAsAgent(ctx, item.ID, workerRole.ID, "worker-no-role", "retry", "", rev); err != ErrForbidden {
+		t.Fatalf("an agent without the role on an item held by people: %v", err)
+	}
+	decision, reused, err := s.DecideRecoveryAsAgent(ctx, item.ID, other.ID, "other-takeback", "retry", "", rev)
+	if err != nil || reused || decision.TurnID == "" {
+		t.Fatalf("another manager takes a handed item back: decision=%+v reused=%v err=%v", decision, reused, err)
+	}
+}
+
+// A manager taking a handed item back races a person deciding it in the people's Inbox: exactly one of them wins, the loser reads
+// that the item is gone (never a claim that it is still with the people), and the retry runs once — one continuation turn, one
+// resolution event. On the base the manager is refused before it can race at all, so this test fails there.
+func TestManagerAndPersonRaceOnASweptRecovery(t *testing.T) {
+	s, f, owner, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 137, false, false); err != nil {
+		t.Fatal(err)
+	}
+	recoveries, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID)
+	if err != nil || len(recoveries) != 1 {
+		t.Fatalf("lead items=%+v err=%v", recoveries, err)
+	}
+	item := recoveries[0]
+	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepWorkerRecoveries(ctx); err != nil {
 		t.Fatal(err)
 	}
 	rev, err := s.RecoveryItemRevision(ctx, item.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, manager := range []string{lead.ID, other.ID} {
-		_, _, err := s.DecideRecoveryAsAgent(ctx, item.ID, manager, "manager-"+manager, "retry", "", rev)
-		var handed *HandedToPeopleError
-		if !errors.As(err, &handed) {
-			t.Fatalf("manager %s on an item held by people: %v", manager, err)
-		}
-		if handed.At != handedAt {
-			t.Fatalf("manager %s: handoff time %q, want the lead_escalation event's %q", manager, handed.At, handedAt)
-		}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var managerErr, personErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, _, managerErr = s.DecideRecoveryAsAgent(ctx, item.ID, lead.ID, "lead-race", "retry", "", rev)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, _, personErr = s.DecideRecovery(ctx, item.ID, owner, "person-race", "retry", int(rev))
+	}()
+	close(start)
+	wg.Wait()
+	if (managerErr == nil) == (personErr == nil) {
+		t.Fatalf("exactly one of the two must win: manager=%v person=%v", managerErr, personErr)
 	}
-	if _, _, err := s.DecideRecoveryAsAgent(ctx, item.ID, workerRole.ID, "worker-no-role", "retry", "", rev); err != ErrForbidden {
-		t.Fatalf("an agent without the role on an item held by people: %v", err)
+	var handed *HandedToPeopleError
+	if errors.As(managerErr, &handed) {
+		t.Fatalf("the loser must not be told the item is still with the people: %v", managerErr)
+	}
+	if !(managerErr == nil && (errors.Is(personErr, ErrAlreadyResolved) || errors.Is(personErr, ErrStaleInboxRev)) ||
+		personErr == nil && (errors.Is(managerErr, ErrStaleInboxRev) || errors.Is(managerErr, ErrAlreadyResolved))) {
+		t.Fatalf("the loser must read that the item moved on: manager=%v person=%v", managerErr, personErr)
+	}
+	var state string
+	if err := s.db.QueryRow(`SELECT state FROM inbox_item WHERE id=?`, item.ID).Scan(&state); err != nil || state != "resolved" {
+		t.Fatalf("state=%q err=%v", state, err)
+	}
+	var children, resolutions int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM turn WHERE parent_turn_id=? AND mode='normal'`, f.turn.ID).Scan(&children); err != nil || children != 1 {
+		t.Fatalf("continuation turns=%d err=%v", children, err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM event WHERE kind='inbox_item_resolved' AND json_extract(payload_json,'$.inbox_item_id')=?`, item.ID).Scan(&resolutions); err != nil || resolutions != 1 {
+		t.Fatalf("resolution events=%d err=%v", resolutions, err)
 	}
 }
 
@@ -315,13 +633,9 @@ func TestLateLeadDecisionOnAResolvedRecoverySaysWhoResolvedIt(t *testing.T) {
 		t.Fatalf("lead items=%+v err=%v", recoveries, err)
 	}
 	item := recoveries[0]
-	// The sweep hands the item to people: while it is open, the lead's decision says where the item went.
+	// The sweep hands the item to people and a person resolves it; the lead's late decision then reads who resolved it and how.
 	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at=NULL WHERE id=?`, item.ID); err != nil {
 		t.Fatal(err)
-	}
-	var handed *HandedToPeopleError
-	if _, _, err := s.DecideRecoveryAsAgent(ctx, item.ID, lead.ID, "lead-late", "retry", "", item.Rev); !errors.As(err, &handed) {
-		t.Fatalf("an open item held by people: %v", err)
 	}
 	if _, _, err := s.DecideRecovery(ctx, item.ID, owner, "person-retry", "retry", int(item.Rev)); err != nil {
 		t.Fatalf("person decision: %v", err)

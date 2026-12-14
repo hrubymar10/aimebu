@@ -124,26 +124,38 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 				if state != "open" {
 					return "", ErrForbidden
 				}
-				if !leadDue.Valid {
-					// The sweep handed the open item to the people's Inbox; a manager reads where it went instead of hunting for a
-					// permission it does not lack.
+				if leadDue.Valid {
+					// Still within its lead deadline: it waits for the manager it is assigned to, and another manager is told whom to ask.
+					return "", &AssignedToManagerError{ManagerID: leadID.String}
+				}
+				// An open item the sweep handed to the people's Inbox may be taken back and decided by a manager, so it falls through to the
+				// ordinary decision path — except a quiescence wait, whose overlap risk stays a person's call. A person deciding it first
+				// leaves a settled item, which the refusal below covers.
+				var handoffOptions string
+				if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(options_json,'') FROM inbox_item WHERE id=?`, itemID).Scan(&handoffOptions); err != nil {
+					return "", err
+				}
+				var handoffAsk inboxAsk
+				if handoffOptions != "" {
+					if err := json.Unmarshal([]byte(handoffOptions), &handoffAsk); err != nil {
+						return "", err
+					}
+				}
+				if handoffAsk.Phase == "quiescence_wait" {
+					return "", ErrForbidden
+				}
+				if !leadID.Valid {
+					// Never routed to a manager (routing off, a lead's own recovery, a worker with no manager, a home-room loop-budget
+					// pause), so it has been with the people since creation; the sweep only handed out items that had a manager.
 					at, err := tx.handoffTime(itemID)
 					if err != nil {
 						return "", err
 					}
 					return "", &HandedToPeopleError{At: at}
 				}
-				return "", &AssignedToManagerError{ManagerID: leadID.String}
 			}
 			if state == "resolved" || state == "withdrawn" {
 				return "", tx.settledRecoveryError(itemID, agentID, state)
-			}
-			if !leadDue.Valid {
-				at, err := tx.handoffTime(itemID)
-				if err != nil {
-					return "", err
-				}
-				return "", &HandedToPeopleError{At: at}
 			}
 		} else if !role.Valid || role.String != "owner" && role.String != "operator" || leadDue.Valid {
 			return "", ErrForbidden
@@ -329,7 +341,7 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 			}
 		}
 		if actorKind == "agent" {
-			body := "Recovery resolved by the lead: " + recorded
+			body := "Recovery resolved by @" + actorID + ": " + recorded
 			if note != "" {
 				body += ". " + note
 			}

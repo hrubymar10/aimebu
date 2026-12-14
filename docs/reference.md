@@ -1714,6 +1714,13 @@ recovery inbox notice to prevent automatic reply loops. A worker's pause goes to
 whoever manages it (the agent that spawned it, or an active project lead)
 like any worker recovery, except in the project's home room, where it stays
 with people.
+A worker recovery waits for its manager for the configured interval, then goes
+to the people's Inbox — except that while the manager's own turns keep failing
+on missing resources (a turn that never started, a resource retry or
+continuation, a reported start failure) each sweep tick stretches the wait by
+the same interval again, at most four times per item. A manager may still
+decide an item the sweep has already handed to the people's Inbox, until a
+person resolves it.
 Recovery decisions are available through the inbox API: uncertain turns can
 Resume, Retry, or Abandon, and loop-budget pauses can Continue or Abandon.
 Project settings can opt into automatic continuation after a clean verified

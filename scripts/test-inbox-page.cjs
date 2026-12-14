@@ -496,6 +496,48 @@ async function main() {
       assert.deepEqual(await decisions(), [['rec1', 'resume'], ['rec2', 'abandon_stop']]);
       await page.close();
     }
+    // The bulk Retry: every card whose decision row offers Retry carries a tick, the run row under the header offers the ticked
+    // cards' run or one button per shared cause, the confirmation names the agents once, cancelling decides nothing, and a failure
+    // mid-run is reported while the rest still goes out.
+    {
+      const page = await mount({ list: [...items(),
+        { ...base, id: 'rec5', kind: 'recovery', turn_id: 't5', question: 'Agent cannot start', result_text: "can't fork: resource temporarily unavailable", requester_name: 'wade3' },
+        { ...base, id: 'rec6', kind: 'recovery', turn_id: 't6', question: 'Agent cannot start either', result_text: "can't fork: resource temporarily unavailable", requester_name: 'lena2' }] });
+      await waitList(page);
+      const ticked = () => page.$$eval('.inbox-select input', boxes => boxes.map(box => box.closest('.inbox-card').dataset.inboxId));
+      assert.deepEqual(await ticked(), ['rec1', 'del2', 'rec5', 'rec6'], 'the tick rides exactly the cards that offer Retry');
+      assert.deepEqual(await page.$$eval('.inbox-bulk button', buttons => buttons.map(button => button.textContent)), ['Retry all with the same failure (2)'], 'with nothing ticked, the bar offers the shared cause');
+      // The same-cause run asks first, naming each agent once; cancelling decides nothing.
+      await page.$eval('.inbox-bulk button', el => el.click());
+      await page.waitForSelector('#app-dialog[open] .app-dialog-ok');
+      const ask = await page.$eval('#app-dialog', node => node.textContent);
+      assert.match(ask, /Send the failed work again to wade3, lena2\? Each agent's task runs once more on a new turn\./);
+      await page.click('#app-dialog .app-dialog-cancel');
+      assert.deepEqual(await page.evaluate(() => window.__calls.filter(call => call[0] === 'decision')), [], 'cancelling decides nothing');
+      // Ticking cards swaps the bar to the selection's run; the confirmation follows the selection, whatever causes it mixes.
+      await page.$eval('[data-inbox-id=rec5] .inbox-select input', el => { el.click(); });
+      await page.$eval('[data-inbox-id=rec1] .inbox-select input', el => { el.click(); });
+      assert.deepEqual(await page.$$eval('.inbox-bulk button', buttons => buttons.map(button => button.textContent)), ['Retry all (2)', 'Clear selection']);
+      await page.$eval('.inbox-bulk button', el => el.click());
+      await page.waitForSelector('#app-dialog[open] .app-dialog-ok');
+      assert.match(await page.$eval('#app-dialog', node => node.textContent), /Send the failed work again to wade3, 1 agent\?/);
+      await page.click('#app-dialog .app-dialog-ok');
+      await page.waitForFunction(() => window.__calls.filter(call => call[0] === 'decision').length === 2);
+      assert.deepEqual(await page.evaluate(() => window.__calls.filter(call => call[0] === 'decision').map(call => [call[1], call[2], call[4]])),
+        [['rec1', 'retry', 1], ['rec5', 'retry', 1]], 'the retry carries each card\'s own revision, in list order');
+      await page.waitForFunction(() => !document.querySelector('.inbox-bulk'));
+      assert.deepEqual(await ticked(), ['del2', 'rec6'], 'the decided cards lose their ticks with the refresh');
+      // A failure mid-run is reported once, after the whole run went out.
+      await page.evaluate(() => { window.__fail.decision = 'The agent is busy'; window.__fail.code = ''; });
+      await page.$eval('[data-inbox-id=rec6] .inbox-select input', el => { el.click(); });
+      await page.$eval('[data-inbox-id=del2] .inbox-select input', el => { el.click(); });
+      await page.$eval('.inbox-bulk button', el => el.click());
+      await page.waitForSelector('#app-dialog[open] .app-dialog-ok');
+      await page.click('#app-dialog .app-dialog-ok');
+      await page.waitForFunction(() => window.__calls.filter(call => call[0] === 'decision').length === 4);
+      await page.waitForFunction(() => document.querySelector('#inbox-error').textContent === 'The agent is busy');
+      await page.close();
+    }
     // Deciding: the choice goes with the item's revision; a stale item says so and is read again; other refusals show their message.
     {
       const page = await mount();
