@@ -102,7 +102,7 @@ telemetry. Child processes started by tests need local endpoint fixtures because
   nothing to triage, and every report of one is noise.
   - `supervisor`: the supervisor's own failures (a harness that would not start, a failed journal write, a stalled turn, an error frame from the server that is
     not one of the classified refusals (a stale generation or desired revision, a conflict, a forbidden or invalid transition: those are the
-    protocol working and are only logged; nor is an `unauthorized` for a late frame, an ack, of an agent the supervisor already stopped), a warm process not confirmed gone
+    protocol working and are only logged; nor is an `unauthorized` for a late frame, an ack, of an agent the supervisor already stopped), reported under the frame's code with a fixed cause class added when the message is a known shape of the server's own store failures (`database`), so unrelated failures of one code stop sharing an issue), a warm process not confirmed gone
     (only logged when it is a containerized process whose host side ended and whose container end the launcher never confirmed — the known Docker path
     that the quarantine releases by itself, and the same for a delivery that waits the quarantine out and for an interrupted turn whose end in its
     container is not confirmed: the quarantine is the designed recovery, so these are normal operation and not sent; a warning when the quarantine ran

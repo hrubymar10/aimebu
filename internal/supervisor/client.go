@@ -2385,7 +2385,31 @@ func (c *Client) handleServerError(frame protocol.Frame) {
 	if frame.Code == "unauthorized" && c.agentStopped(frame.AgentID) {
 		return // a late frame (an ack) for an agent this supervisor already stopped: the server refuses it, as expected
 	}
-	telemetry.ReportCause(context.Background(), "supervisor", "server error frame: "+frame.Code)
+	telemetry.ReportCause(context.Background(), "supervisor", serverFrameCause(frame))
+}
+
+// serverFrameCause is the fixed phrase an error frame from the server is reported under. The frame's code alone lumps unrelated server failures into one
+// Sentry issue (the server's store failures answered every refused frame with the same invalid_request code during its 2026-12-11 database trouble), so a
+// known shape of the message narrows the class. The classes are fixed words; the message itself, its ids and its paths are never sent
+// (telemetry.ReportCause), and a message that matches no shape reports under the code alone.
+var serverFrameCauseShapes = []struct {
+	match string
+	class string
+}{
+	{"database disk image is malformed", "database"},
+	{"database is locked", "database"},
+	{"database table is locked", "database"},
+	{"disk I/O error", "database"},
+}
+
+func serverFrameCause(frame protocol.Frame) string {
+	cause := "server error frame: " + frame.Code
+	for _, shape := range serverFrameCauseShapes {
+		if strings.Contains(frame.Message, shape.match) {
+			return cause + ": " + shape.class
+		}
+	}
+	return cause
 }
 
 // settleRefusedExit is what a refusal that says the turn is over gets: for stale_generation the server has already decided that turn on a newer

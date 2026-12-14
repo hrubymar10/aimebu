@@ -288,6 +288,28 @@ func TestServerErrorFramesAreReportedOnlyWhenTheyAreFailures(t *testing.T) {
 	}
 }
 
+// A known shape of the server's unclassified failures narrows the fixed cause class, so unrelated server failures stop sharing one
+// Sentry issue; a message that matches no shape reports under the code alone.
+func TestServerErrorFrameCauseClasses(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := startReporting(t)
+	c := &Client{}
+	c.handleServerError(protocol.Frame{Type: protocol.Error, Code: "invalid_request", Message: "agent frame spawn_result failed: database disk image is malformed (11)"})
+	c.handleServerError(protocol.Frame{Type: protocol.Error, Code: "invalid_request", Message: "agent frame activity failed: database is locked (5)"})
+	telemetry.Current().Flush(time.Second)
+	if got := transport.sent(); len(got) != 1 || got[0].Exception[0].Value != "server error frame: invalid_request: database" {
+		t.Fatalf("the store shapes of one code must share the database class: %+v", got)
+	}
+	telemetry.ResetCaptured()
+	transport = startReporting(t)
+	c = &Client{}
+	c.handleServerError(protocol.Frame{Type: protocol.Error, Code: "invalid_request", Message: "agent frame answer failed: something no shape names"})
+	telemetry.Current().Flush(time.Second)
+	if got := transport.sent(); len(got) != 1 || got[0].Exception[0].Value != "server error frame: invalid_request" {
+		t.Fatalf("an unknown message reports under the code alone: %+v", got)
+	}
+}
+
 // An unauthorized refusal of a late frame for an agent this supervisor already stopped is expected: logged only. Any other unauthorized is reported.
 func TestServerUnauthorizedForStoppedAgentIsNotReported(t *testing.T) {
 	telemetry.ResetCaptured()
