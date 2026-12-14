@@ -150,14 +150,21 @@ them, and a run_command environment carries them, so a test must not inherit
 them (a test that needs one sets it itself). It also removes the agent's own
 git guards — `GIT_CONFIG_COUNT` with its numbered `GIT_CONFIG_KEY_n` and
 `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_PARAMETERS`, `AIMEBU_GUARD_CHECKOUT` and
-`AIMEBU_COMMIT_GUARD_URL` — plus the git shim's `AIMEBU_GUARD_SHIMDIR` and
-`AIMEBU_GUARD_REVIEWER`, and it removes every PATH entry that is a git shim
-directory (the one `AIMEBU_GUARD_SHIMDIR` named, and any directory whose `git`
-carries the shim's `aimebu_git_shim()` marker line) — in a live run too:
-otherwise a test that commits in its temporary repository inherits whoever runs
-the tests' guard, whose hooks refuse the commit or post to the real server, and
-a test's git runs the shim first on PATH, which without its guard environment
-refuses with a message that names no line of the test. The shim itself fails
+`AIMEBU_COMMIT_GUARD_URL` — plus the git shim's `AIMEBU_GUARD_SHIMDIR`,
+`AIMEBU_GUARD_REVIEWER` and `AIMEBU_GUARD_DEPTH`, and it removes every PATH
+entry that is a git shim directory (the one `AIMEBU_GUARD_SHIMDIR` named, and
+any directory whose `git` carries the shim's `aimebu_git_shim()` marker line) —
+in a live run too: otherwise a test that commits in its temporary repository
+inherits whoever runs the tests' guard, whose hooks refuse the commit or post to
+the real server, and a test's git runs the shim first on PATH, which without
+its guard environment refuses with a message that names no line of the test.
+The shim's own lookup skips every directory whose `git` carries that marker
+line, not only its own, and the shim hands its children `AIMEBU_GUARD_DEPTH`
+one level higher and refuses with a recursion message at 16 or more (or a
+non-numeric value) before git runs, so two guard directories on PATH (a smoke
+test once left one behind) never call each other in a loop and a forged value
+can only cause a refusal, never a bypass; `gitShimEnv` also drops stale
+guard directories from PATH and adds exactly one. The shim itself fails
 closed when `AIMEBU_GUARD_CHECKOUT` is missing (docs/adapter.md, "Main-checkout
 guard"), so a process that keeps the shim but loses the guard environment gets
 an explicit refusal, not an unguarded git.

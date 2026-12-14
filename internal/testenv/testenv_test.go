@@ -802,8 +802,9 @@ func TestIsolateDropsTheAgentGitGuards(t *testing.T) {
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'hook.aimebu-guard.event=reference-transaction'")
 	t.Setenv("AIMEBU_GUARD_CHECKOUT", "/box/wt")
 	t.Setenv("AIMEBU_COMMIT_GUARD_URL", "http://127.0.0.1:9997")
+	t.Setenv("AIMEBU_GUARD_DEPTH", "99")
 	Isolate()
-	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_PARAMETERS", "AIMEBU_GUARD_CHECKOUT", "AIMEBU_COMMIT_GUARD_URL"} {
+	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_PARAMETERS", "AIMEBU_GUARD_CHECKOUT", "AIMEBU_COMMIT_GUARD_URL", "AIMEBU_GUARD_DEPTH"} {
 		if value := os.Getenv(name); value != "" {
 			t.Errorf("%s = %q after Isolate, want unset", name, value)
 		}

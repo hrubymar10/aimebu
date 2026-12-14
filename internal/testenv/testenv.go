@@ -32,7 +32,7 @@ var Variables = []string{"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "VIBE_HOME",
 
 // dropAgentGitGuards removes an agent's own git guards as environment: the checkout guard carried as git config (GIT_CONFIG_COUNT with the numbered
 // GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n, and GIT_CONFIG_PARAMETERS), plus AIMEBU_GUARD_CHECKOUT and AIMEBU_COMMIT_GUARD_URL, the shim's own
-// AIMEBU_GUARD_SHIMDIR and AIMEBU_GUARD_REVIEWER, and the shim's directory from PATH. Without removing them, in a live run too, every git a test
+// AIMEBU_GUARD_SHIMDIR and AIMEBU_GUARD_REVIEWER, the shim's recursion counter AIMEBU_GUARD_DEPTH, and the shim's directory from PATH. Without removing them, in a live run too, every git a test
 // runs in its temporary repository inherits whoever runs the tests' guard: its hooks refuse the commit ("refused: … is a main checkout that is not
 // yours") or post to the real server. A set GIT_CONFIG_COUNT would also be read together with the config a test sets itself, breaking the count
 // it wrote.
@@ -40,7 +40,7 @@ func dropAgentGitGuards() {
 	shimDir := os.Getenv("AIMEBU_GUARD_SHIMDIR")
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS" || name == "AIMEBU_GUARD_CHECKOUT" || name == "AIMEBU_COMMIT_GUARD_URL" || name == "AIMEBU_GUARD_SHIMDIR" || name == "AIMEBU_GUARD_REVIEWER" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+		if name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS" || name == "AIMEBU_GUARD_CHECKOUT" || name == "AIMEBU_COMMIT_GUARD_URL" || name == "AIMEBU_GUARD_SHIMDIR" || name == "AIMEBU_GUARD_REVIEWER" || name == "AIMEBU_GUARD_DEPTH" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
 			if err := os.Unsetenv(name); err != nil {
 				panic(err)
 			}

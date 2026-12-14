@@ -1477,8 +1477,14 @@ tree-writing subcommands — `checkout`, `switch`, `restore`, `reset`, `merge`, 
 stay exactly what they were. It resolves the subcommand through its aliases (command-line `-c alias.x=...` and the repository's
 `alias.*` config) before classifying, and an alias that starts with `!` runs a shell, so it is refused like the subcommand it hides. An
 index named through `GIT_INDEX_FILE` is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot
-write the main checkout's index through the variable. The shim finds the real git by searching `PATH` with its own directory removed (never
-a baked-in host path: a Docker container has no `/opt/homebrew`) and fails closed with a clear message when it finds none. It fails closed
+write the main checkout's index through the variable. The shim finds the real git by searching `PATH` with every aimebu shim directory removed
+— its own and any other guard directory, recognized by the `aimebu_git_shim()` marker line in its `git` file, not by the path a caller knows —
+so two guard directories on `PATH` can never treat each other as the real git and recurse (never a
+baked-in host path: a Docker container has no `/opt/homebrew`), and it fails closed with a clear message when it finds none. Before it execs
+the real git it hands its children `AIMEBU_GUARD_DEPTH` one level higher; a shim that finds 16 or more, or a value that is not a number,
+refuses with a recursion message before git runs, so a second guard shim on `PATH` cannot form an endless chain, and a value an agent sets
+only ever causes that refusal, never a bypass. `gitShimEnv` also drops every guard directory
+already on `PATH` (the same marker line) and puts its own first, so exactly one shim stands in front of git. It fails closed
 too when `AIMEBU_GUARD_CHECKOUT` is unset or empty: the shim's classification is built on the checkout it must protect, and
 `CheckoutGuardEnv` always sets it in the same environment that puts the shim on `PATH` (native `gitShimEnv`; a Docker job gets it in
 `HARNESS_DOCKER_FORWARD_ENV`, exported on the command line by `exportForwardedEnv`), so a missing value means the environment was stripped —
