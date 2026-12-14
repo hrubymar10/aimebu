@@ -918,9 +918,19 @@ newer supervisor.
 The Claude Code adapter resumes a print-mode session with `-p /compact` and
 waits for either a compaction boundary or an empty successful result. Its
 command and parser have fixture coverage; the paid live path is unverified.
-Codex app-server compaction and OpenCode session summarize are planned, not
-yet wired. Their adapters currently return the named unsupported error
-through `compact_agent`.
+Codex resumes the stored thread (`thread/resume` with `excludeTurns`) and
+sends `thread/compact/start`, then waits for the `thread/compacted`
+notification. The app-server reports no token counts for that compaction, so
+the recorded event leaves them zero. OpenCode starts a private
+`opencode serve --pure` on a free loopback port against the agent's runtime
+database and posts `/session/{sessionID}/summarize` with the provider and
+model. The server is reachable by every local process, so the adapter gives
+it a fresh random password through `OPENCODE_SERVER_PASSWORD` and authenticates
+every request; it refuses to compact if the server answers an unauthenticated
+request. The retained summary is the assistant message marked `summary`, and
+the adapter reports its output tokens as the post-compaction size. OpenCode's
+Docker variant is refused: its native session database lives inside the
+container, not on the host.
 Compaction threshold: Pi compacts at `contextWindow - reserveTokens` from the
 agent directory's settings. A turn's private agent directory gets a
 `compaction.modelOverrides` entry for the turn's model that pulls that threshold

@@ -1570,7 +1570,13 @@ func (c *Client) compactBeforeTurn(ctx context.Context, delivery protocol.Delive
 				compactErr = err
 			} else {
 				event.Compaction = &result
-				event.Summary = fmt.Sprintf("session compacted before the turn (%d → %d tokens)", result.PreTokens, result.PostTokens)
+				// A harness that reports no token counts (codex) keeps the plain
+				// summary instead of a misleading "0 → 0 tokens".
+				if result.PreTokens > 0 || result.PostTokens > 0 {
+					event.Summary = fmt.Sprintf("session compacted before the turn (%d → %d tokens)", result.PreTokens, result.PostTokens)
+				} else {
+					event.Summary = "session compacted before the turn"
+				}
 			}
 		}
 	}

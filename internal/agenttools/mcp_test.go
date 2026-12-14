@@ -780,7 +780,7 @@ func TestCompactAgentToolDescriptionAndSchema(t *testing.T) {
 	if entry == nil {
 		t.Fatal("compact_agent is not in the catalog")
 	}
-	const wantDescription = "Compact your own session, or (leader/dispatcher) one you manage. It runs after the current turn ends and before the next one; it never interrupts a turn."
+	const wantDescription = "Compact your own session, or (leader/dispatcher) one you manage. It runs after the current turn ends and before the next one; it never interrupts a turn. Only a harness that supports explicit compaction can do this: pi, claude, codex (native or Docker), and native opencode; check list_agents can_compact, and an unsupported harness answers compaction_unsupported."
 	if entry.Description != wantDescription {
 		t.Fatalf("description=%q", entry.Description)
 	}

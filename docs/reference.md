@@ -1607,7 +1607,8 @@ session, or for a managed agent: a leader may request it for its dispatcher
 or a worker; a dispatcher may request it for a worker it manages. Every other
 target is refused. It waits for the current turn to finish and runs
 before the next turn. The tool returns `compaction_unsupported` with the
-target harness name if that adapter has no explicit Compact operation.
+target harness name if that adapter has no explicit Compact operation for its
+variant.
 It returns `compact_unsupported` when the supervisor needs an update. A
 supervisor downgraded after a request was queued settles that request as
 failed and runs the next turn normally. A compaction failure also settles
@@ -1616,9 +1617,13 @@ On an agent card, a project owner or operator, or a person who shares a room
 with the agent, can choose **Compact now**. It uses the same queue and
 refusals. The card shows the pending request and its eventual result; a
 person's result also appears in system events.
-Codex app-server compaction and OpenCode session summarize are planned, not
-yet wired. Claude Code print-mode `/compact` has fixture coverage but is
-unverified live.
+Codex compaction resumes the stored thread and waits for the app-server's
+`thread/compacted` notification (it reports no token counts). OpenCode
+compaction runs the harness's `/session/{id}/summarize` endpoint against the
+agent's runtime database, with a fresh random password on the private server
+and basic auth on every request; its Docker variant is refused because the
+database lives inside the container. Claude Code print-mode `/compact` has
+fixture coverage but is unverified live.
 
 A reaction does not
 stop an agent. The

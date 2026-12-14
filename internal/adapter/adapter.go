@@ -209,9 +209,22 @@ type Compactor interface {
 	Compact(context.Context, TurnSpec) (Compaction, error)
 }
 
-// SupportsExplicitCompaction is the server-side capability gate for manual requests.
-// Add a tool here when its adapter implements Compactor.
-func SupportsExplicitCompaction(tool string) bool { return tool == "pi" || tool == "claude" }
+// SupportsExplicitCompaction is the server-side capability gate for manual
+// requests, per harness variant. OpenCode's native session lives in a database
+// inside the container for the Docker variant, so only the native variant can
+// be summarized from the host. Add a tool here when its adapter implements
+// Compactor.
+func SupportsExplicitCompaction(tool, variant string) bool {
+	switch tool {
+	case "pi", "claude":
+		return true
+	case "codex":
+		return variant == "native" || variant == "docker"
+	case "opencode":
+		return variant == "native"
+	}
+	return false
+}
 
 // ExitInfo is execution evidence, not answer settlement. ExitCode 0 does not
 // imply a terminal event or a committed final answer.

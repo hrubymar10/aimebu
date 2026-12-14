@@ -179,56 +179,10 @@ func (a *Adapter) StartWarm(ctx context.Context, spec adapter.TurnSpec) (adapter
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, l.command, l.args...)
-	cmd.Dir, cmd.Env = l.dir, l.env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var container *adapter.ContainerIdentity
-	var endRead, endWrite *os.File
-	defer func() {
-		if endRead != nil {
-			_ = endRead.Close()
-		}
-		if endWrite != nil {
-			_ = endWrite.Close()
-		}
-	}()
-	if l.containerized && spec.LauncherReportsContainer {
-		// Asked of the process only, not of the fingerprint: what the launcher prints about itself changes nothing the harness is started with.
-		container = &adapter.ContainerIdentity{}
-		cmd.Env = append(cmd.Env[:len(cmd.Env):len(cmd.Env)], adapter.DockerReportExecIDEnv+"=1")
-		if spec.LauncherReportsSessionEnd {
-			cmd.Env = append(cmd.Env, adapter.DockerStopGraceEnv+"=2")
-			endRead, endWrite, err = container.AttachEndReport(cmd)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	stdin, err := cmd.StdinPipe()
+	w, err := a.startWarmProcess(ctx, spec, l)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	if endWrite != nil {
-		_ = endWrite.Close()
-		endWrite = nil
-		go container.ReadEndReport(endRead)
-		endRead = nil
-	}
-	w := newWarmSession(cmd, stdin, l.fingerprint(), l.runtimeDir, l.visibleCheckout, l.authPath,
-		l.containerized, l.otel, adapter.JoinWriters(spec.StderrSink, a.stderrCapture), a.stdoutCapture)
-	w.container = container
-	go w.read(stdout, stderr)
 	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var answer struct {
@@ -278,10 +232,68 @@ func (a *Adapter) StartWarm(ctx context.Context, spec adapter.TurnSpec) (adapter
 		code := w.exitCode
 		w.mu.Unlock()
 		// Only while the launcher has not reported an exec ID: after that a container ran, and exit 2 is the harness's own.
-		if id, _ := container.Container(); spec.LauncherReportsSessionEnd && w.reap.Reaped() && code == 2 && container != nil && id == "" {
+		if id, _ := w.container.Container(); spec.LauncherReportsSessionEnd && w.reap.Reaped() && code == 2 && w.container != nil && id == "" {
 			return nil, fmt.Errorf("%w: session end fd was rejected", adapter.ErrWarmLaunch)
 		}
 		return nil, err
 	}
+	return w, nil
+}
+
+// startWarmProcess starts the prepared app-server and its readers without
+// sending a request. StartWarm and manual compaction share it so both get the
+// same process group, container end report and captured stderr.
+func (a *Adapter) startWarmProcess(ctx context.Context, spec adapter.TurnSpec, l warmLaunch) (*codexWarmSession, error) {
+	cmd := exec.CommandContext(ctx, l.command, l.args...)
+	cmd.Dir, cmd.Env = l.dir, l.env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var container *adapter.ContainerIdentity
+	var endRead, endWrite *os.File
+	defer func() {
+		if endRead != nil {
+			_ = endRead.Close()
+		}
+		if endWrite != nil {
+			_ = endWrite.Close()
+		}
+	}()
+	if l.containerized && spec.LauncherReportsContainer {
+		// Asked of the process only, not of the fingerprint: what the launcher prints about itself changes nothing the harness is started with.
+		container = &adapter.ContainerIdentity{}
+		cmd.Env = append(cmd.Env[:len(cmd.Env):len(cmd.Env)], adapter.DockerReportExecIDEnv+"=1")
+		if spec.LauncherReportsSessionEnd {
+			cmd.Env = append(cmd.Env, adapter.DockerStopGraceEnv+"=2")
+			var err error
+			endRead, endWrite, err = container.AttachEndReport(cmd)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	if endWrite != nil {
+		_ = endWrite.Close()
+		endWrite = nil
+		go container.ReadEndReport(endRead)
+		endRead = nil
+	}
+	w := newWarmSession(cmd, stdin, l.fingerprint(), l.runtimeDir, l.visibleCheckout, l.authPath,
+		l.containerized, l.otel, adapter.JoinWriters(spec.StderrSink, a.stderrCapture), a.stdoutCapture)
+	w.container = container
+	go w.read(stdout, stderr)
 	return w, nil
 }

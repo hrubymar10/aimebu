@@ -350,3 +350,45 @@ func TestPersonCompactAuthorizationAndResultCard(t *testing.T) {
 		})
 	}
 }
+
+func TestListAgentsReportsCompactionCapability(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	_, leadKey := f.createToolAgentNamed(t, "role_leader_default", "caplead")
+	native, _ := f.createToolAgentNamed(t, "role_worker_default", "capnative")
+	docker, _ := f.createToolAgentNamed(t, "role_worker_default", "capdocker")
+	codex, _ := f.createToolAgentNamed(t, "role_worker_default", "capcodex")
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		for _, set := range []struct{ id, tool, variant string }{
+			{native.ID, "opencode", "native"},
+			{docker.ID, "opencode", "docker"},
+			{codex.ID, "codex", "docker"},
+		} {
+			if _, err := tx.Exec(`UPDATE agent SET tool=?,variant=? WHERE id=?`, set.tool, set.variant, set.id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.toolRequest(t, "/api/agent/agents", leadKey)
+	defer resp.Body.Close()
+	var answer struct {
+		Agents []struct {
+			ID         string `json:"id"`
+			CanCompact bool   `json:"can_compact"`
+		} `json:"agents"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, agent := range answer.Agents {
+		got[agent.ID] = agent.CanCompact
+	}
+	if !got[native.ID] || got[docker.ID] || !got[codex.ID] {
+		t.Fatalf("can_compact native=%t docker=%t codex=%t, want true, false, true", got[native.ID], got[docker.ID], got[codex.ID])
+	}
+}

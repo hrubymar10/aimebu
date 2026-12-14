@@ -123,13 +123,13 @@ func (tx *Tx) RequestPersonAgentCompact(agentID, userID string, rev int64, super
 }
 
 func (tx *Tx) requestAgentCompact(agentID, actorKind, actorID, actorProject, actorRole string, lead bool, rev int64, supervisorSupportsRequest bool) (AgentCard, error) {
-	var projectID, targetRole, desired, observed, tool string
+	var projectID, targetRole, desired, observed, tool, variant string
 	var generation int
 	var currentRev int64
 	var targetLead, blocked bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,r.role_key,a.desired,a.observed,a.tool,a.generation,a.desired_rev,r.cap_is_lead,a.recovery_block
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,r.role_key,a.desired,a.observed,a.tool,a.variant,a.generation,a.desired_rev,r.cap_is_lead,a.recovery_block
 		FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=? AND a.revoked_at IS NULL`, agentID).
-		Scan(&projectID, &targetRole, &desired, &observed, &tool, &generation, &currentRev, &targetLead, &blocked); err != nil {
+		Scan(&projectID, &targetRole, &desired, &observed, &tool, &variant, &generation, &currentRev, &targetLead, &blocked); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return AgentCard{}, ErrForbidden
 		}
@@ -149,7 +149,7 @@ func (tx *Tx) requestAgentCompact(agentID, actorKind, actorID, actorProject, act
 	if rev != currentRev {
 		return AgentCard{}, ErrStaleRev
 	}
-	if !adapter.SupportsExplicitCompaction(tool) {
+	if !adapter.SupportsExplicitCompaction(tool, variant) {
 		return AgentCard{}, &UnsupportedCompactionError{Tool: tool}
 	}
 	if !supervisorSupportsRequest {

@@ -46,7 +46,8 @@ type codexWarmSession struct {
 	dead, termSent, hardKilled bool
 	exitCode                   int
 	lastTotal                  codexTokenUsage
-	defaultEffort              string // model/list's cold default, set before the session is returned
+	defaultEffort              string        // model/list's cold default, set before the session is returned
+	compactDone                chan struct{} // closed by the thread/compacted notification
 }
 
 var containerTermGrace = adapter.ContainerLauncherTermGrace
@@ -270,6 +271,38 @@ func (w *codexWarmSession) handleLine(line []byte) {
 	w.mu.Unlock()
 	if current != nil {
 		current.handleNotification(frame.Method, frame.Params)
+		return
+	}
+	if frame.Method == "thread/compacted" {
+		w.mu.Lock()
+		done := w.compactDone
+		w.mu.Unlock()
+		if done != nil {
+			select {
+			case <-done:
+			default:
+				close(done)
+			}
+		}
+	}
+}
+
+// awaitCompaction waits for the app-server to report the compaction that
+// compact/start began.
+func (w *codexWarmSession) awaitCompaction(ctx context.Context) error {
+	w.mu.Lock()
+	done := w.compactDone
+	w.mu.Unlock()
+	if done == nil {
+		return errors.New("no Codex compaction is in flight")
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("Codex did not report the compaction: %w", ctx.Err())
+	case <-w.exited:
+		return adapter.ErrWarmGone
 	}
 }
 

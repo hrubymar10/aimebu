@@ -125,48 +125,13 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		// variants offline; wiring that discovery into the catalog is its own step.
 		return nil, adapter.EffortRefusal("opencode", *spec.Agent.Effort)
 	}
-	sum := sha256.Sum256([]byte(spec.Agent.ID))
-	// The agent's private state (its config folder and session database) lives under the supervisor's runtime root natively, and below the
-	// mirrored checkout for a container, which sees the checkout and nothing of the supervisor's root.
-	var runtimeDir string
-	if docker {
-		if err := adapter.DockerCheckout(spec.CheckoutPath); err != nil {
-			return nil, err
-		}
-		runtimeDir = filepath.Join(spec.CheckoutPath, ".aimebu", "opencode", hex.EncodeToString(sum[:]))
-	} else {
-		if a.RuntimeRoot == "" {
-			return nil, errors.New("OpenCode runtime root required")
-		}
-		runtimeDir = filepath.Join(a.RuntimeRoot, hex.EncodeToString(sum[:]))
-	}
-	configHome := filepath.Join(runtimeDir, "config")
-	if err := os.MkdirAll(configHome, 0700); err != nil {
+	runtimeDir, configHome, visibleRuntime, visibleCheckout, err := a.runtimeDirs(spec)
+	if err != nil {
 		return nil, err
-	}
-	if err := os.Chmod(runtimeDir, 0700); err != nil {
-		return nil, err
-	}
-	// What the harness sees: a container may see the checkout under another path; a native process sees everything where it is.
-	visibleRuntime, visibleCheckout := runtimeDir, spec.CheckoutPath
-	if docker {
-		var err error
-		if visibleRuntime, err = adapter.VisiblePath(spec, runtimeDir); err != nil {
-			return nil, err
-		}
-		if visibleCheckout, err = adapter.VisiblePath(spec, spec.CheckoutPath); err != nil {
-			return nil, err
-		}
 	}
 	normal := spec.Mode == adapter.ModeNormal
 	var ownEnv []string // variables the person's own MCP servers read, passed through to a native turn
-	config := map[string]any{
-		"$schema":    "https://opencode.ai/config.json",
-		"autoupdate": false,
-		"share":      "disabled",
-		// A new session otherwise makes an extra model call to title itself.
-		"agent": map[string]any{"title": map[string]any{"disable": true}},
-	}
+	config := baseConfig()
 	if normal {
 		endpoint, authorization, err := adapter.NativeMCP(spec.AgentTools, spec.Agent.ID)
 		if docker {
@@ -293,6 +258,54 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}()
 	go t.run(stdout, stderr)
 	return t, nil
+}
+
+// runtimeDirs creates the agent's private state and reports the paths the harness process sees. The state lives under the
+// supervisor's runtime root natively, and below the mirrored checkout for a container, which sees the checkout and nothing
+// of the supervisor's root.
+func (a *Adapter) runtimeDirs(spec adapter.TurnSpec) (runtimeDir, configHome, visibleRuntime, visibleCheckout string, err error) {
+	sum := sha256.Sum256([]byte(spec.Agent.ID))
+	docker := a.variant() == "docker"
+	if docker {
+		if err = adapter.DockerCheckout(spec.CheckoutPath); err != nil {
+			return
+		}
+		runtimeDir = filepath.Join(spec.CheckoutPath, ".aimebu", "opencode", hex.EncodeToString(sum[:]))
+	} else {
+		if a.RuntimeRoot == "" {
+			err = errors.New("OpenCode runtime root required")
+			return
+		}
+		runtimeDir = filepath.Join(a.RuntimeRoot, hex.EncodeToString(sum[:]))
+	}
+	configHome = filepath.Join(runtimeDir, "config")
+	if err = os.MkdirAll(configHome, 0700); err != nil {
+		return
+	}
+	if err = os.Chmod(runtimeDir, 0700); err != nil {
+		return
+	}
+	visibleRuntime, visibleCheckout = runtimeDir, spec.CheckoutPath
+	if docker {
+		if visibleRuntime, err = adapter.VisiblePath(spec, runtimeDir); err != nil {
+			return
+		}
+		if visibleCheckout, err = adapter.VisiblePath(spec, spec.CheckoutPath); err != nil {
+			return
+		}
+	}
+	return
+}
+
+// baseConfig is the private configuration an agent turn and an explicit compaction share.
+func baseConfig() map[string]any {
+	return map[string]any{
+		"$schema":    "https://opencode.ai/config.json",
+		"autoupdate": false,
+		"share":      "disabled",
+		// A new session otherwise makes an extra model call to title itself.
+		"agent": map[string]any{"title": map[string]any{"disable": true}},
+	}
 }
 
 // turnPrompt is the instruction text ahead of the turn JSON on standard input.

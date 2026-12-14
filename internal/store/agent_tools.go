@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
@@ -245,6 +246,9 @@ type ProjectAgent struct {
 	ContextUsed         *int64 `json:"context_used"`
 	ContextWindow       *int64 `json:"context_window"`
 	CompactionThreshold *int64 `json:"compaction_threshold"`
+	// CanCompact reports whether this agent's harness variant implements
+	// explicit compaction, not whether the caller may request it.
+	CanCompact bool `json:"can_compact"`
 }
 
 // projectAgentsSQL lists one project's agents with the context each one's latest complete usage report named (latestUsageJoin).
@@ -252,7 +256,7 @@ type ProjectAgent struct {
 // has, and usage_record_agent_time (migrations.go, migration 75) serves the per-agent latest-record lookup. The filters and the
 // page position are added by projectAgentsQuery. The creation time comes last, after the context the tool reports, so the row's
 // reported fields stay in one run and the paging position can never be mistaken for one of them.
-const projectAgentsSQL = `SELECT a.id,a.slug,r.role_key,a.desired,a.desired_rev,a.observed,COALESCE(a.home_room_id,''),
+const projectAgentsSQL = `SELECT a.id,a.slug,r.role_key,a.desired,a.desired_rev,a.observed,COALESCE(a.home_room_id,''),a.tool,a.variant,
 	u.context_used,u.context_window,u.compaction_threshold,a.created_at
 	FROM agent a JOIN role r ON r.id=a.role_id ` + latestUsageJoin + `
 	WHERE a.project_id=? AND a.revoked_at IS NULL`
@@ -359,10 +363,11 @@ func (s *Store) ProjectAgentsForTool(ctx context.Context, projectID string, opts
 	for rows.Next() {
 		var a ProjectAgent
 		var used, window, threshold sql.NullInt64
-		var createdAt string
-		if err := rows.Scan(&a.ID, &a.Slug, &a.RoleKey, &a.Desired, &a.DesiredRev, &a.Observed, &a.RoomID, &used, &window, &threshold, &createdAt); err != nil {
+		var tool, variant, createdAt string
+		if err := rows.Scan(&a.ID, &a.Slug, &a.RoleKey, &a.Desired, &a.DesiredRev, &a.Observed, &a.RoomID, &tool, &variant, &used, &window, &threshold, &createdAt); err != nil {
 			return AgentListPage{}, err
 		}
+		a.CanCompact = adapter.SupportsExplicitCompaction(tool, variant)
 		if used.Valid {
 			a.ContextUsed = &used.Int64
 		}
