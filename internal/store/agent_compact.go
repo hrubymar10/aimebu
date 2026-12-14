@@ -32,7 +32,10 @@ type AgentCompactCardInfo struct {
 }
 
 // AgentCompactStatesForRoom reads one pending or most recent person request
-// result per card without a query for each agent.
+// result per card without a query for each agent. A queued request whose turn
+// has already been dispatched (its compaction runs before that turn starts) is
+// not reported as pending: the card must not claim "queued for the next turn"
+// next to a turn that is already on its way.
 func (s *Store) AgentCompactStatesForRoom(ctx context.Context, roomID, userID string) (map[string]AgentCompactCardInfo, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
@@ -40,9 +43,15 @@ func (s *Store) AgentCompactStatesForRoom(ctx context.Context, roomID, userID st
 	rows, err := s.readDB.QueryContext(ctx, `SELECT a.id,
 		EXISTS(SELECT 1 FROM membership mb WHERE mb.project_id=a.project_id AND mb.user_id=? AND mb.role IN ('owner','operator'))
 		OR EXISTS(SELECT 1 FROM room_member own WHERE own.room_id=m.room_id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL),
-		CASE WHEN c.id IS NOT NULL THEN 'pending' WHEN e.kind='agent_compact_done' THEN 'done' WHEN e.kind='agent_compact_failed' THEN 'failed' ELSE '' END,
-		CASE WHEN c.id IS NOT NULL THEN c.requested_by_id ELSE COALESCE(json_extract(e.payload_json,'$.requested_by_id'),'') END,
-		CASE WHEN c.id IS NOT NULL THEN '' ELSE COALESCE(json_extract(e.payload_json,'$.error'),'') END
+		CASE WHEN c.id IS NOT NULL AND EXISTS(SELECT 1 FROM turn st WHERE st.agent_id=a.id AND st.exec IN ('pending','running')
+				AND EXISTS(SELECT 1 FROM event se WHERE se.turn_id=st.id AND se.kind='turn_dispatch_requested' AND se.created_at>c.requested_at)) THEN ''
+			WHEN c.id IS NOT NULL THEN 'pending' WHEN e.kind='agent_compact_done' THEN 'done' WHEN e.kind='agent_compact_failed' THEN 'failed' ELSE '' END,
+		CASE WHEN c.id IS NOT NULL AND EXISTS(SELECT 1 FROM turn st WHERE st.agent_id=a.id AND st.exec IN ('pending','running')
+				AND EXISTS(SELECT 1 FROM event se WHERE se.turn_id=st.id AND se.kind='turn_dispatch_requested' AND se.created_at>c.requested_at)) THEN ''
+			WHEN c.id IS NOT NULL THEN c.requested_by_id ELSE COALESCE(json_extract(e.payload_json,'$.requested_by_id'),'') END,
+		CASE WHEN c.id IS NOT NULL AND EXISTS(SELECT 1 FROM turn st WHERE st.agent_id=a.id AND st.exec IN ('pending','running')
+				AND EXISTS(SELECT 1 FROM event se WHERE se.turn_id=st.id AND se.kind='turn_dispatch_requested' AND se.created_at>c.requested_at)) THEN ''
+			WHEN c.id IS NOT NULL THEN '' ELSE COALESCE(json_extract(e.payload_json,'$.error'),'') END
 		FROM agent a JOIN room_member m ON m.member_kind='agent' AND m.member_id=a.id AND m.left_at IS NULL
 		LEFT JOIN agent_context_compact c ON c.agent_id=a.id
 		LEFT JOIN event e ON e.rowid=(SELECT e2.rowid FROM event e2 WHERE e2.agent_id=a.id AND e2.kind IN ('agent_compact_done','agent_compact_failed') ORDER BY e2.rowid DESC LIMIT 1)

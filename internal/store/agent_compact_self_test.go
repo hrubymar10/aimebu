@@ -18,6 +18,9 @@ func selfCompactFixture(t *testing.T) (*Store, Project, Room, func(slug, role st
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.db.Exec(`INSERT INTO room_member(room_id,member_kind,member_id,joined_at) VALUES (?,'user','owner',?)`, room.ID, timestamp()); err != nil {
+		t.Fatal(err)
+	}
 	for _, statement := range []string{
 		`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_worker','worker','Worker','work','worker')`,
 		`INSERT OR REPLACE INTO role(id,key,label,body,role_key) VALUES ('role_dispatcher','dispatcher','Dispatcher','dispatch','dispatcher')`,

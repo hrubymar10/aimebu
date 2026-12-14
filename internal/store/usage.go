@@ -304,8 +304,25 @@ func (tx *Tx) recordUsageOrCompaction(turnID, agentID, projectID, roomID, source
 			return err
 		}
 		// The notice names the agent by its stored @agt_<id> token (names are reusable); the human view translates it.
-		return tx.postAgentContextNotice(agentID,
-			fmt.Sprintf("@%s's context was compacted (%s → %s tokens)", agentID, formatMeasuredTokenCount(frame.Compaction.PreTokens), formatMeasuredTokenCount(frame.Compaction.PostTokens)))
+		if err := tx.postAgentContextNotice(agentID,
+			fmt.Sprintf("@%s's context was compacted (%s → %s tokens)", agentID, formatMeasuredTokenCount(frame.Compaction.PreTokens), formatMeasuredTokenCount(frame.Compaction.PostTokens))); err != nil {
+			return err
+		}
+		// The harness can compact on its own (an automatic compaction at the context limit) while a manual request is still
+		// queued: the session is compacted all the same, so the request is settled as done instead of hanging on the card
+		// and on the queue. A manual compaction settles from its own source id in the caller (delivery_state.go), not here.
+		if strings.HasPrefix(sourceID, "manual-") {
+			return nil
+		}
+		var pendingID string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM agent_context_compact WHERE agent_id=?`, agentID).Scan(&pendingID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return tx.settleAgentCompact(pendingID, agentID, "done", "", turnID)
 	}
 	return nil
 }

@@ -908,7 +908,13 @@ result as a compaction event before starting that turn. A failed compaction
 records a failed result and does not block the turn. The server requires the
 supervisor to advertise `supports_compact_request` before queuing the manual
 request; if that capability disappears before delivery, the server settles
-the request as failed and delivers the turn without it.
+the request as failed and delivers the turn without it. The queued request
+rides the turn's `deliver` frame as `compact_request_id` (with `compact_session`
+the same request for a provider-limit continuation): the supervisor compacts
+before the turn starts and the `compaction` frame settles the request; a
+supervisor older than the field ignores it and starts the turn without
+compacting, and the server then settles the request as failed, needing a
+newer supervisor.
 The Claude Code adapter resumes a print-mode session with `-p /compact` and
 waits for either a compaction boundary or an empty successful result. Its
 command and parser have fixture coverage; the paid live path is unverified.
