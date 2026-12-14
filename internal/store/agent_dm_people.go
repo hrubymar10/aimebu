@@ -22,7 +22,7 @@ func (s *Store) AgentDMOffers(ctx context.Context, userID string) ([]AgentDMOffe
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.title,COALESCE((SELECT m.created_at FROM message m WHERE m.room_id=r.id ORDER BY m.seq DESC LIMIT 1),r.created_at),
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.title,COALESCE((SELECT m.created_at FROM message m WHERE m.room_id=r.id AND m.counts_unread=1 ORDER BY m.seq DESC LIMIT 1),r.created_at),
 		(SELECT COUNT(*) FROM message m WHERE m.room_id=r.id),r.lifecycle
 		FROM room r WHERE r.project_id=`+agentDMProjectSQL+` AND r.lifecycle='open' AND `+agentDMEligibleSQL+`
 		AND NOT EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL)

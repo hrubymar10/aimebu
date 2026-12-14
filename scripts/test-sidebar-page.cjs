@@ -657,6 +657,28 @@ async function main() {
     await page.close();
   }
 
+  // A live routine notice (the one a compaction posts in every open room of an agent, DMs included) does not move a room:
+  // the message_created event only refreshes the project's list, and the server answers it with the room's activity still at
+  // its newest message that counts as unread, so the row keeps its place while the room's own facts follow.
+  {
+    const page = await mount();
+    await settle(page);
+    await hold(page, 'GET /api/projects/prj_a/rooms');
+    // What the server answers after the notice: the DM's last_activity_at stays at its newest real message, and another
+    // room's unread count moves with the same answer, so the refresh is seen to land.
+    const after = rooms().prj_a.map(item => item.id === 'rm_dm' ? { ...item, unread_count: 0 } : item)
+      .concat(room('rm_dm2', 'prj_a', 'bert', { kind: 'dm', last_activity_at: '2026-01-04T10:00:00Z' }));
+    await page.evaluate(() => { window.__refreshing = window.__sidebar.refreshProject('prj_a'); });
+    await answer(page, await waitRequest(page, 'GET', '/api/projects/prj_a/rooms'), 200, after);
+    await page.evaluate(() => window.__refreshing); await settle(page);
+    const dm = await page.evaluate(() => ({ ...window.__sidebar.rooms.get('rm_dm') }));
+    assert.equal(dm.last_activity_at, '2026-01-08T10:00:00Z', "the routine notice did not move the room's activity");
+    assert.equal(dm.unread_count, 0, 'the refresh that the event triggers landed');
+    const dmRows = (await rows(page)).filter(row => ['rm_dm', 'rm_dm2'].includes(row[0]));
+    assert.deepEqual(dmRows.map(row => row[0]), ['rm_dm', 'rm_dm2'], 'the routine notice did not move the room in the sidebar');
+    await page.close();
+  }
+
   // A turn raises several events in a row: scheduling a refresh of one project many times fetches its rooms once.
   {
     const page = await mount();

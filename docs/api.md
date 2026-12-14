@@ -789,7 +789,7 @@ For a resolved question, the message view includes `answer_state: "resolved"`,
 Project room lists and single-room details include read-only `member_count`
 (active project humans, or a private chat's own people, plus room agents; a disabled
 user counts nowhere), `message_count`, `user_message_count` (the messages that are not system notices: a room whose newest such message has only an attachment has an empty preview but a count above zero), and an optional
-`last_message_body` preview (at most 160 characters of the newest message that is not a system notice; absent when the room has only notices) and `last_activity_at` (the newest message's time, notices included, else the room's creation, which orders the room list). Both include the
+`last_message_body` preview (at most 160 characters of the newest message that is not a system notice; absent when the room has only notices) and `last_activity_at` (the newest message's time that counts as unread — a routine room notice, whose `counts_unread` flag is false, does not move it — else the room's creation, which orders the room list). Both include the
 signed-in user's `hidden`, `notify` (`default` until they choose) and `muted_until` (omitted unless a mute is set; it may be in the past) preferences, plus per-user read state:
 `read_cursor` (highest read message `seq`), `unread_count` (messages after the
 cursor whose stored `counts_unread` flag is true; routine room notices stay in history but set it false; posting a message advances the author's own cursor to it; in a room whose `notify` is `mentions`, only the messages that address the user, which `POST /api/rooms/{room}/read` answers the same way), and `attention_count` (open Inbox entries
