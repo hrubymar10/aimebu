@@ -192,6 +192,7 @@ type Server struct {
 	importJob              importV1JobState
 	PollInterval           time.Duration
 	WriteTimeout           time.Duration
+	ProjectStopWait        time.Duration // how long a project delete waits for the stops its own archive asked for (deleteProject); a test shortens it
 	QueueSize              int
 	MachinePingInterval    time.Duration
 	SessionCheckInterval   time.Duration
@@ -239,7 +240,8 @@ type Server struct {
 func New(db *store.Store) *Server {
 	socketCtx, socketCancel := context.WithCancel(context.Background())
 	s := &Server{Store: db, Auth: auth.NewService(db), PollInterval: 50 * time.Millisecond, WriteTimeout: 5 * time.Second, QueueSize: 32, MachinePingInterval: 15 * time.Second, SessionCheckInterval: 30 * time.Second,
-		Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}, machines: make(map[string]*machineConn), retiringMachines: make(map[string]map[string]*machineConn), spawnKeys: make(map[string]string), CopilotFlow: providers.NewCopilotFlow(), socketCtx: socketCtx, socketCancel: socketCancel, sockets: make(map[*websocket.Conn]struct{})}
+		ProjectStopWait: deleteProjectStopWait,
+		Allow:           []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}, machines: make(map[string]*machineConn), retiringMachines: make(map[string]map[string]*machineConn), spawnKeys: make(map[string]string), CopilotFlow: providers.NewCopilotFlow(), socketCtx: socketCtx, socketCancel: socketCancel, sockets: make(map[*websocket.Conn]struct{})}
 	s.Auth.UserHook = s.noteTelemetryUser
 	s.Presence = newHumanPresence()
 	s.Auth.ActivityHook = s.Presence.Touch

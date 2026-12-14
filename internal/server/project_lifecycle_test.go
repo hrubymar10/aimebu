@@ -1,13 +1,16 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
@@ -34,6 +37,124 @@ func TestOwnerDeletesLiveProjectDirectly(t *testing.T) {
 	}
 	if _, err := f.db.ProjectByID(t.Context(), f.project.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("deleted project remains: %v", err)
+	}
+}
+
+// One Delete is enough: the request archives a live project, the wait covers the machine applying the stops the archive asked for, and
+// the deletion then finishes in the same request. On the parent the store refuses at once, so the project stays archived and the person
+// has to press the button again.
+func TestDeleteOfALiveProjectFinishesOnceTheStopsAreApplied(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	f.srv.ProjectStopWait = 10 * time.Second
+	machine := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 64), done: make(chan struct{}), bound: map[string]int{},
+		capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}}}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = machine
+	f.srv.machineMu.Unlock()
+	status, card, raw := f.spawnRequest(t, "delete-waits", "worker")
+	if status != 201 {
+		t.Fatalf("spawn %d %+v", status, raw)
+	}
+	// The machine the archive's control reached applies it: it acks the revision it was told to stop.
+	applied := make(chan error, 1)
+	go func() {
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			current, err := f.db.AgentCardByID(context.Background(), card.ID)
+			if err == nil && current.Desired == "stopped" {
+				if ackErr := f.db.AckAgentControl(context.Background(), card.ID, current.Generation, fmt.Sprint(current.DesiredRev)); ackErr == nil {
+					applied <- nil
+					return
+				}
+			}
+			if time.Now().After(deadline) {
+				applied <- errors.New("the stop was never applied in time")
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	resp := f.request("DELETE", "/api/projects/"+f.project.ID, map[string]string{"name": f.project.Name}, true)
+	resp.Body.Close()
+	if err := <-applied; err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("one Delete must finish once the stop is applied, got %d", resp.StatusCode)
+	}
+	if _, err := f.db.ProjectByID(t.Context(), f.project.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("the project was not deleted: %v", err)
+	}
+	if _, err := f.db.RoomByID(t.Context(), f.room.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("a room of the project remains: %v", err)
+	}
+}
+
+// When the stop does not come, the answer names the agents and the machine it waits on, and the project stays archived and whole: a
+// person is never left with a half-deleted project, and pressing Delete again after bringing the machine back finishes it.
+func TestDeleteOfALiveProjectAnswersAStopThatDoesNotCome(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	f.srv.ProjectStopWait = 50 * time.Millisecond
+	machine := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 64), done: make(chan struct{}), bound: map[string]int{},
+		capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}}}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = machine
+	f.srv.machineMu.Unlock()
+	status, card, raw := f.spawnRequest(t, "delete-waiting", "worker")
+	if status != 201 {
+		t.Fatalf("spawn %d %+v", status, raw)
+	}
+	resp := f.request("DELETE", "/api/projects/"+f.project.ID, map[string]string{"name": f.project.Name}, true)
+	var problem struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+		Pending []struct {
+			AgentID   string `json:"agent_id"`
+			AgentSlug string `json:"agent_slug"`
+			MachineID string `json:"machine_id"`
+			Machine   string `json:"machine"`
+		} `json:"pending"`
+	}
+	json.NewDecoder(resp.Body).Decode(&problem)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || problem.Error != "project_busy" {
+		t.Fatalf("a stop that does not come must be answered, got %d %q", resp.StatusCode, problem.Error)
+	}
+	if len(problem.Pending) != 1 || problem.Pending[0].AgentSlug != card.Slug || problem.Pending[0].MachineID != f.machineID {
+		t.Fatalf("the answer must carry the agent and machine it waits on: %+v", problem.Pending)
+	}
+	if !strings.Contains(problem.Message, card.Slug) || !strings.Contains(problem.Message, "test-host") || !strings.Contains(problem.Message, "try again") {
+		t.Fatalf("the message must name the agent and the machine, and offer the retry: %q", problem.Message)
+	}
+	project, err := f.db.ProjectByID(t.Context(), f.project.ID)
+	if err != nil || project.ArchivedAt == "" {
+		t.Fatalf("the project must stay archived for the retry: %+v %v", project, err)
+	}
+	if _, err := f.db.AgentCardByID(t.Context(), card.ID); err != nil {
+		t.Fatalf("the agent was removed by a refused delete: %v", err)
+	}
+	if room := f.request("GET", "/api/rooms/"+f.room.ID, nil, false); room.StatusCode != 200 {
+		room.Body.Close()
+		t.Fatalf("a refused delete removed the project's rooms: %d", room.StatusCode)
+	} else {
+		room.Body.Close()
+	}
+	// The stop arrives late; the same Delete now finishes it.
+	current, err := f.db.AgentCardByID(t.Context(), card.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.AckAgentControl(t.Context(), card.ID, current.Generation, fmt.Sprint(current.DesiredRev)); err != nil {
+		t.Fatal(err)
+	}
+	again := f.request("DELETE", "/api/projects/"+f.project.ID, map[string]string{"name": f.project.Name}, true)
+	again.Body.Close()
+	if again.StatusCode != http.StatusNoContent {
+		t.Fatalf("the retry after the stop was applied: %d", again.StatusCode)
 	}
 }
 
@@ -146,7 +267,9 @@ func TestProjectArchiveReopenAndDelete(t *testing.T) {
 
 	archive := func(path string) *http.Response { return f.request("POST", "/api/projects/"+doomed.ID+path, nil, true) }
 
-	// Direct delete archives the live project, but a pending agent stop keeps it for retry.
+	// Direct delete archives the live project, and a stop the machine never reports keeps it for retry: this test is about everything
+	// else a deletion does, so the wait is short here (TestDeleteOfALiveProjectAnswersAStopThatDoesNotCome is about the wait).
+	f.srv.ProjectStopWait = 50 * time.Millisecond
 	resp = f.request("DELETE", "/api/projects/"+doomed.ID, map[string]string{"name": doomed.Name}, true)
 	resp.Body.Close()
 	if resp.StatusCode != 409 {
@@ -461,7 +584,9 @@ func TestAdminWhoIsNotAMemberManagesAProjectsLifecycle(t *testing.T) {
 	if resp.StatusCode != 409 || started.Error != "project_archived" {
 		t.Errorf("starting an agent in an archived project: %d %q", resp.StatusCode, started.Error)
 	}
-	// An agent on an approved machine that has not reported stopped holds the project, whatever its desired state.
+	// An agent on an approved machine that has not reported stopped holds the project, whatever its desired state; the wait for it is
+	// short here, since this test is about who may delete.
+	f.srv.ProjectStopWait = 50 * time.Millisecond
 	if _, err := f.exec(`UPDATE agent SET observed='in_turn'`); err != nil {
 		t.Fatal(err)
 	}

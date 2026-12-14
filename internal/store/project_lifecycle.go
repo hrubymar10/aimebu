@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/goccy/go-json"
@@ -22,13 +23,63 @@ var (
 	ErrProjectNameMismatch = errors.New("project_name_mismatch")
 )
 
-// StopPendingError identifies the machine that must apply an agent's stop
-// before its project can be removed. Revoking that machine remains an escape
-// hatch when it will never reconnect.
-type StopPendingError struct{ MachineID string }
+// PendingStop is an agent whose stop a project's deletion waits on, and the machine that must apply it. A caller that waits for it
+// can name the agent and the machine to whoever asked for the deletion.
+type PendingStop struct {
+	AgentID   string `json:"agent_id"`
+	AgentSlug string `json:"agent_slug"`
+	MachineID string `json:"machine_id"`
+	Machine   string `json:"machine"`
+}
 
-func (e *StopPendingError) Error() string { return "stop pending on machine " + e.MachineID }
+// StopPendingError reports the agents whose stop the machine has not applied yet, so the project cannot be removed. Revoking that
+// machine remains an escape hatch when it will never reconnect.
+type StopPendingError struct{ Stops []PendingStop }
+
+func (e *StopPendingError) Error() string {
+	names := make([]string, 0, len(e.Stops))
+	for _, stop := range e.Stops {
+		names = append(names, stop.AgentSlug+" on "+stop.Machine)
+	}
+	return "stop pending: " + strings.Join(names, ", ")
+}
 func (e *StopPendingError) Unwrap() error { return ErrProjectBusy }
+
+// projectPendingStopsSQL lists the agents a project's deletion waits on: not revoked, on a machine that can still come back, told to
+// stop, and without the machine's report that it applied that very revision. An agent on a revoked machine can never come back and
+// does not hold the project; one whose desired is not stopped is not waited for either (it may be running and cannot be stopped until
+// a recovery decision, which is what the deletion answers instead).
+const projectPendingStopsSQL = `SELECT a.id,a.slug,a.machine_id,m.name FROM agent a JOIN machine m ON m.id=a.machine_id
+	WHERE a.project_id=? AND a.revoked_at IS NULL AND m.revoked_at IS NULL AND a.desired='stopped'
+	AND NOT EXISTS (SELECT 1 FROM event e WHERE e.agent_id=a.id AND e.kind='agent_control_applied'
+		AND CAST(json_extract(e.payload_json,'$.desired_rev') AS INTEGER)=a.desired_rev)
+	ORDER BY a.id`
+
+func scanPendingStops(rows *sql.Rows) ([]PendingStop, error) {
+	defer rows.Close()
+	var stops []PendingStop
+	for rows.Next() {
+		var stop PendingStop
+		if err := rows.Scan(&stop.AgentID, &stop.AgentSlug, &stop.MachineID, &stop.Machine); err != nil {
+			return nil, err
+		}
+		stops = append(stops, stop)
+	}
+	return stops, rows.Err()
+}
+
+// ProjectPendingStops lists the agents whose stop the project's deletion waits on, for a caller that waits for the machines to apply
+// the stops an archive asked for before it tries the deletion again.
+func (s *Store) ProjectPendingStops(ctx context.Context, projectID string) ([]PendingStop, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, projectPendingStopsSQL, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return scanPendingStops(rows)
+}
 
 // What a project deletion has to clear besides the rows the foreign keys reach. TestProjectDeleteCoversEveryTableThatNamesAProject reads
 // the schema and fails when a table that names a project is in none of these lists, so a table added later cannot be forgotten.
@@ -223,8 +274,9 @@ func (s *Store) ReopenProject(ctx context.Context, id, actor string) error {
 // the project folder and worktrees on disk are not touched. It is allowed only when every agent is confirmed stopped (desired and observed
 // both stopped) or sits on a revoked machine, which can never come back; an agent on an approved machine that is merely offline may still
 // be running its turn and would run on, unknown to the server, when the machine returns, so it refuses (bring the machine online or
-// revoke it). A worktree that is still live (not removed) refuses it too. name must be the project's name: the caller asks the person to
-// type it, and this is the check that it was.
+// revoke it) and names those agents in a StopPendingError, which a caller may wait out (ProjectPendingStops). A worktree that is still
+// live (not removed) refuses it too. name must be the project's name: the caller asks the person to type it, and this is the check that
+// it was. Everything is removed in one transaction, so a refused or interrupted delete leaves the project archived and whole.
 func (s *Store) DeleteProject(ctx context.Context, id, name, actor string) error {
 	var files []string
 	var members []string
@@ -241,17 +293,16 @@ func (s *Store) DeleteProject(ctx context.Context, id, name, actor string) error
 		if name != projectName {
 			return ErrProjectNameMismatch
 		}
-		var pendingMachine string
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.machine_id FROM agent a JOIN machine m ON m.id=a.machine_id
-			WHERE a.project_id=? AND a.revoked_at IS NULL AND m.revoked_at IS NULL AND a.desired='stopped'
-			AND NOT EXISTS (SELECT 1 FROM event e WHERE e.agent_id=a.id AND e.kind='agent_control_applied'
-				AND CAST(json_extract(e.payload_json,'$.desired_rev') AS INTEGER)=a.desired_rev)
-			ORDER BY a.id LIMIT 1`, id).Scan(&pendingMachine)
-		if err == nil {
-			return &StopPendingError{MachineID: pendingMachine}
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		pendingRows, err := tx.tx.QueryContext(tx.ctx, projectPendingStopsSQL, id)
+		if err != nil {
 			return err
+		}
+		stops, err := scanPendingStops(pendingRows)
+		if err != nil {
+			return err
+		}
+		if len(stops) > 0 {
+			return &StopPendingError{Stops: stops}
 		}
 		var busy int
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT (SELECT COUNT(*) FROM agent a LEFT JOIN machine m ON m.id=a.machine_id

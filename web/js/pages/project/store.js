@@ -185,12 +185,16 @@ export class ProjectStore {
       message: `This stops the project's agents and permanently deletes “${project.name}”: every room, message, reaction, attachment, agent, usage record, memory, schedule, task note, Inbox item and member. It cannot be undone. Files in the project folder are not touched.`,
       fields: [{ name: 'name', label: `Type “${project.name}” to confirm`, required: true, requiredMessage: 'Type the project name to confirm.', validate: value => value === project.name ? '' : 'That is not the project name.' }] });
     if (!answer || !this.shows(project.id)) return;
+    // The deletion waits on the stops its own archive asked for, so the button says what it is doing for as long as it runs.
+    this.lifecycleNote.value = 'Stopping its agents… up to 30 seconds.';
     const done = await this.lifecycleCall('delete', project.id, '', { method: 'DELETE', body: { name: answer.name } });
-    if (done && this.alive) await this.onRemoved?.(project.id);
-    else if (!done && !project.archived_at && this.shows(project.id)) {
-      // A pending stop may leave the project archived even though deletion returned 409.
-      try { await this.onLifecycle?.(project.id); } catch { /* keep the deletion error visible */ }
-    }
+    if (done) { if (this.alive) await this.onRemoved?.(project.id); return; }
+    if (!this.alive || !this.shows(project.id)) return;
+    const reason = this.error.value; this.error.value = '';
+    // A pending stop may leave the project archived even though deletion returned 409, and the shell reloads the project before the answer is
+    // said again: beside the button, where the person watched the deletion, not only at the bottom of the page.
+    if (!project.archived_at) { try { await this.onLifecycle?.(project.id); } catch { /* keep the reason visible */ } }
+    if (this.alive && this.shows(project.id)) this.lifecycleNote.value = reason;
   }
 
   // Importing the Claude Code sessions a machine already has: one agent and one room per session, each on a copy of its session.

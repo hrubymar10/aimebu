@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
@@ -103,9 +106,21 @@ func (s *Server) reopenProject(w http.ResponseWriter, r *http.Request) {
 	s.projectState(w, r, id)
 }
 
+// How long a project's Delete waits for the stops its own archive asked for, and how often it looks; a test shortens the wait.
+const (
+	deleteProjectStopWait = 30 * time.Second
+	deleteProjectStopPoll = 250 * time.Millisecond
+)
+
 // DELETE /api/projects/{project} {name}: the project's owner or an admin archives
-// a live project, then deletes it when its agents and worktrees permit removal.
-// The body names the project, as the person typed it to confirm.
+// a live project, waits for the agents it stopped to report their stops, and deletes it. The body names the project, as the person typed
+// it to confirm.
+//
+// A stop applied by a machine is what the deletion needs; the control reaches a connected machine at once, and the wait covers one that
+// is slow to report. It is a wait rather than a state of its own on purpose: the deletion is one transaction, so an unfinished wait leaves
+// the project archived and whole, never half-removed, and a server that restarts during the wait has nothing to reconcile (the person
+// deletes it again). The wait is not tied to the request: a closed tab or a proxy that gave up must not leave the project archived with a
+// stop already applied.
 func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("project")
 	if allowed, _ := s.projectOwnerOrAdmin(w, r, id); !allowed {
@@ -134,11 +149,106 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		}
 		s.sendRoomControls(r.Context(), controls)
 	}
-	if err := s.Store.DeleteProject(r.Context(), id, req.Name, userID(r)); err != nil {
+	base := context.WithoutCancel(r.Context())
+	ctx, cancel := context.WithTimeout(base, s.deleteStopWait())
+	defer cancel()
+	pending, err := s.waitForProjectStops(ctx, id)
+	if err != nil {
+		s.projectLifecycleError(w, err)
+		return
+	}
+	if len(pending) > 0 {
+		s.projectDeleteWaitsOnStops(w, pending)
+		return
+	}
+	// The deletion gets its own time: the wait's budget may be spent, or a client
+	// may have given up, and neither may leave the project archived with every
+	// stop applied.
+	if err := s.Store.DeleteProject(base, id, req.Name, userID(r)); err != nil {
+		var stops *store.StopPendingError
+		if errors.As(err, &stops) {
+			s.projectDeleteWaitsOnStops(w, stops.Stops)
+			return
+		}
 		s.projectLifecycleError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteStopWait() time.Duration {
+	if s.ProjectStopWait <= 0 {
+		return deleteProjectStopWait
+	}
+	return s.ProjectStopWait
+}
+
+// waitForProjectStops waits until no agent's stop is outstanding, and gives up after the wait with whatever is still pending, so the
+// answer can name it: a stop that lands while the request waits is never refused for being late.
+func (s *Server) waitForProjectStops(ctx context.Context, projectID string) ([]store.PendingStop, error) {
+	deadline := time.Now().Add(s.deleteStopWait())
+	var pending []store.PendingStop
+	for {
+		stops, err := s.Store.ProjectPendingStops(ctx, projectID)
+		if err != nil {
+			if ctx.Err() != nil {
+				return pending, nil
+			}
+			return nil, err
+		}
+		pending = stops
+		if len(pending) == 0 || !time.Now().Before(deadline) {
+			return pending, nil
+		}
+		select {
+		case <-ctx.Done():
+			return pending, nil
+		case <-time.After(deleteProjectStopPoll):
+		}
+	}
+}
+
+// projectDeleteWaitsOnStops answers a delete that a stop holds: the project stays archived and whole, and the person is told which agents
+// and machines it waits on where the button was pressed.
+func (s *Server) projectDeleteWaitsOnStops(w http.ResponseWriter, pending []store.PendingStop) {
+	writeJSON(w, http.StatusConflict, map[string]any{"error": "project_busy", "message": pendingStopsMessage(pending), "pending": pending})
+}
+
+// pendingStopsMessage names the agents whose stop a deletion waits on and the machines that must apply it.
+func pendingStopsMessage(pending []store.PendingStop) string {
+	agents, machines := make([]string, 0, len(pending)), []string{}
+	for _, stop := range pending {
+		agents = append(agents, stop.AgentSlug)
+		if !containsString(machines, stop.Machine) {
+			machines = append(machines, stop.Machine)
+		}
+	}
+	verb, pronoun, them := "has", "its", "it"
+	if len(pending) > 1 {
+		verb, pronoun, them = "have", "their", "them"
+	}
+	return fmt.Sprintf("the project stays archived: %s on %s %s not reported %s stop to the server yet, so the machine may still be running %s. Bring the machine online or revoke it, then try again.",
+		joinWords(agents), joinWords(machines), verb, pronoun, them)
+}
+
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+// joinWords words a list the way a sentence does: "a", "a and b", "a, b and c".
+func joinWords(words []string) string {
+	switch len(words) {
+	case 0:
+		return ""
+	case 1:
+		return words[0]
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
 func (s *Server) projectState(w http.ResponseWriter, r *http.Request, id string) {
@@ -159,7 +269,7 @@ func (s *Server) projectLifecycleError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrProjectBusy):
 		var pending *store.StopPendingError
 		if errors.As(err, &pending) {
-			apiError(w, 409, "project_busy", "a stop is waiting to be delivered to machine "+pending.MachineID+"; bring it online or revoke it before deleting the project")
+			s.projectDeleteWaitsOnStops(w, pending.Stops)
 			return
 		}
 		apiError(w, 409, "project_busy", "an agent may still be running or a worktree is still live: stop the agents (abandon a waiting recovery item in the Inbox), bring the machine of an agent that has not reported stopping online or revoke it, and remove the worktrees first")

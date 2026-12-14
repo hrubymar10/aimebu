@@ -316,6 +316,72 @@ func TestArchiveStopsAgentsAndReopenKeepsThemStopped(t *testing.T) {
 	}
 }
 
+// A deletion waits on the agents whose stop the machine has not reported: the store names them, so a caller can wait for them and a
+// person can be told which machine to bring back. Nothing is removed while one is outstanding.
+func TestProjectPendingStopsNamesWhatADeletionWaitsOn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := testStore(t, Options{})
+	seedWorld(t, s)
+	p := seedProject(t, s, "waits")
+	if _, _, err := s.ArchiveProject(ctx, p.Project.ID, "usr_proj"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.ProjectPendingStops(ctx, p.Project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].AgentID != p.Agent.ID || pending[0].AgentSlug != "ann" || pending[0].MachineID != "mch_proj" || pending[0].Machine != "host" {
+		t.Fatalf("the agent whose stop is pending must be named with its machine: %+v", pending)
+	}
+	err = s.DeleteProject(ctx, p.Project.ID, p.Project.Name, "usr_proj")
+	var stops *StopPendingError
+	if !errors.As(err, &stops) || !errors.Is(err, ErrProjectBusy) || len(stops.Stops) != 1 || stops.Stops[0].AgentSlug != "ann" {
+		t.Fatalf("the refusal must carry the pending stops: %v", err)
+	}
+	if countRows(t, s, `SELECT COUNT(*) FROM project WHERE id=?`, p.Project.ID) != 1 || countRows(t, s, `SELECT COUNT(*) FROM agent WHERE project_id=?`, p.Project.ID) != 1 {
+		t.Fatal("a refused delete removed part of the project")
+	}
+	ackProjectStops(t, s, p.Project.ID)
+	if pending, err := s.ProjectPendingStops(ctx, p.Project.ID); err != nil || len(pending) != 0 {
+		t.Fatalf("an applied stop is not pending any more: %+v %v", pending, err)
+	}
+	if err := s.DeleteProject(ctx, p.Project.ID, p.Project.Name, "usr_proj"); err != nil {
+		t.Fatalf("with every stop applied the project is deleted: %v", err)
+	}
+}
+
+// An agent on a revoked machine can never come back, so its stop is not waited for; one whose desired is not stopped was never told to
+// stop (an agent that could not be stopped), and the deletion reports a busy project instead of waiting for it.
+func TestProjectPendingStopsSkipsRevokedMachinesAndAgentsNotToldToStop(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := testStore(t, Options{})
+	seedWorld(t, s)
+	p := seedProject(t, s, "revoked")
+	if _, _, err := s.ArchiveProject(ctx, p.Project.ID, "usr_proj"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE machine SET revoked_at='now' WHERE id='mch_proj'`); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := s.ProjectPendingStops(ctx, p.Project.ID); err != nil || len(pending) != 0 {
+		t.Fatalf("a revoked machine must not hold the deletion: %+v %v", pending, err)
+	}
+	if _, err := s.db.Exec(`UPDATE machine SET revoked_at=NULL WHERE id='mch_proj'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET desired='active' WHERE id=?`, p.Agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := s.ProjectPendingStops(ctx, p.Project.ID); err != nil || len(pending) != 0 {
+		t.Fatalf("an agent not told to stop is not waited for: %+v %v", pending, err)
+	}
+	if err := s.DeleteProject(ctx, p.Project.ID, p.Project.Name, "usr_proj"); !errors.Is(err, ErrProjectBusy) {
+		t.Fatalf("a live agent still refuses the deletion: %v", err)
+	}
+}
+
 func TestDeleteProjectRefusesARunningAgentAndALiveWorktree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

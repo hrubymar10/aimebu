@@ -2117,9 +2117,18 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   and no usage limit has paused it today, else `paused`). Agents stay stopped
   and schedules stay off. Event `project_reopened`.
 - Delete (owner or admin; the body must carry the project's exact name, else
-  400 before any archive): archives a live project first, then removes it in
-  the same request when possible. A busy project remains archived for a later
-  retry. Deletion is refused with 409 `project_busy` unless every
+  400 before any archive): archives a live project first, then waits for the
+  stops its own archive asked for and removes it in the same request, so one
+  Delete is enough. The wait is at most 30 s and is not tied to the request (a
+  closed tab or a proxy that gave up does not abandon a deletion whose stops
+  are already applied); it is a wait rather than a state of its own because
+  the deletion happens in one transaction, so an unfinished wait leaves the
+  project archived and whole, never half-removed, and a server that restarts
+  during it has nothing to reconcile (the person deletes again). When a stop
+  does not come within the wait, the answer is 409 `project_busy` naming the
+  agents and the machines it waits on (the route also carries them as
+  `pending`), and the project stays archived for a retry. Deletion is refused
+  with 409 `project_busy` unless every
   agent that is not revoked is confirmed stopped (`desired` and `observed` both
   `stopped`) or sits on a revoked machine, which can never come back (an agent
   on an approved machine that is merely offline may still be running its turn,

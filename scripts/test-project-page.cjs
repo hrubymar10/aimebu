@@ -1372,13 +1372,22 @@ async function main() {
       await live.waitForFunction(() => window.__hooks.some(hook => hook[0] === 'removed'));
       assert.deepEqual((await calls(live, 'DELETE'))[0], ['/api/projects/p1', { name: 'Alpha' }]);
       await live.close();
-      const busy = await mount({ auto: { ...base(), 'DELETE /api/projects/p1': rule(409, { message: 'An agent is still stopping.' }) } });
+      // A delete that waits on a stop says so beside the button while it runs, and a stop that does not come is answered there too, naming
+      // the agent and machine, with nothing at the bottom of the page.
+      const busy = await mount({ auto: { ...base() } });
       await ready(busy);
       await busy.$eval('#project-delete', el => el.click());
       await busy.waitForFunction(() => document.querySelector('#app-dialog')?.open);
       await busy.$eval('#app-dialog input', el => { el.value = 'Alpha'; });
       await busy.$eval('#app-dialog .app-dialog-ok', el => el.click());
-      await busy.waitForFunction(() => document.querySelector('#project-settings-error').textContent.includes('An agent is still stopping.') && window.__hooks.some(hook => hook[0] === 'lifecycle'));
+      await busy.waitForFunction(() => document.querySelector('#project-lifecycle > p').textContent.includes('Stopping its agents') && document.querySelector('#project-delete').disabled);
+      const waiting = await waitRequest(busy, 'DELETE', '/api/projects/p1');
+      await answer(busy, waiting, 409, { error: 'project_busy', pending: [{ agent_id: 'agt_1', agent_slug: 'bob3', machine_id: 'm1', machine: 'Box' }],
+        message: 'the project stays archived: bob3 on Box has not reported its stop to the server yet, so the machine may still be running it. Bring the machine online or revoke it, then try again.' });
+      await busy.waitForFunction(() => document.querySelector('#project-lifecycle > p').textContent.includes('bob3 on Box') && window.__hooks.some(hook => hook[0] === 'lifecycle'));
+      assert.equal(await busy.$eval('#project-lifecycle > p', el => el.textContent), 'the project stays archived: bob3 on Box has not reported its stop to the server yet, so the machine may still be running it. Bring the machine online or revoke it, then try again.', 'the reason is said at the button, once the shell has reloaded the project');
+      assert.equal(await busy.$eval('#project-settings-error', el => el.textContent), '', 'the result is not only at the bottom of the page');
+      assert.equal(await busy.$eval('#project-delete', el => el.disabled), false, 'the person can try the delete again');
       await busy.close();
       const page = await mount({ auto: { ...base(), 'POST /api/projects/p1/archive': { stop_failed: [{ error: 'unknown execution' }] }, 'DELETE /api/projects/p1': {} }, archived: false });
       await ready(page);

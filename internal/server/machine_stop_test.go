@@ -46,6 +46,8 @@ func TestOfflineStopIsReplayedOnReconnectBeforeProjectDelete(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("archive: %d", resp.StatusCode)
 	}
+	// The machine is disconnected, so the stop cannot be applied: the wait is short here, and the answer must still name the machine.
+	f.srv.ProjectStopWait = 50 * time.Millisecond
 	deleteProject := func() (int, string) {
 		t.Helper()
 		resp := f.request("DELETE", "/api/projects/"+f.project.ID, map[string]string{"name": f.project.Name}, true)
@@ -56,7 +58,11 @@ func TestOfflineStopIsReplayedOnReconnectBeforeProjectDelete(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&problem)
 		return resp.StatusCode, problem.Message
 	}
-	if got, message := deleteProject(); got != 409 || !strings.Contains(message, f.machineID) {
+	host, err := f.db.MachineByID(t.Context(), f.machineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, message := deleteProject(); got != 409 || !strings.Contains(message, card.Slug) || !strings.Contains(message, host.Name) {
 		t.Fatalf("delete before machine applied stop: %d %q", got, message)
 	}
 
