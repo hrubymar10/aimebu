@@ -34,6 +34,14 @@ were measured, never overwrites an existing cost, and marks what it fills
 `estimated` (`source='estimated'` in `usage_record`). The usage totals and the
 lifetime cost add that cost like any other.
 
+The backfill reads each row's session total the same way the live turn path
+does, so a batch stays consistent while it runs: a chain whose cumulative
+total has already been priced (any member remembered a `cost_total`, or a
+fresh base-rate total meets a stored pre-rc.4 one) is skipped whole, and a
+batch that stops early stops at a chain's edge, so pricing the same session
+twice can never double-charge it. The skip and the edge use indexes on the
+turn and native-session lookups, so a skipped chain does not scan the table.
+
 A role pool whose Codex or Vibe model has no price raises a `pricing_missing`
 system event, so the gap is visible in the system-events feed before it
 distorts the totals.
