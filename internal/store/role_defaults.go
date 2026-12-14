@@ -136,10 +136,20 @@ Lead with actionable findings ordered by severity. Give file and line references
 
 ` + roleCommunication
 
+// researcherReadConfigSentence is the config-homes sentence the researcher default carries: a researcher may read the tools'
+// configuration files but never writes there and never touches credentials.
+const researcherReadConfigSentence = `Do not use paid external APIs or services beyond your own turn. You may read configuration files in the real home and the tools' config directories. Never write to them, never start a tool or server against the real home, and never read or print credential files (auth.json, keys, tokens, session cookies, password files). If a command would write there, use an isolated temporary directory.`
+
+// researcherPriorReadConfigSentence is the config-homes sentence the researcher default carried before the read-config wording;
+// priorResearcherRoleBody is the previously shipped default, which the researcher read-config migration matches exactly.
+const researcherPriorReadConfigSentence = `Do not use paid external APIs or services beyond your own turn, and never touch real credential or configuration homes (the real home directory and the tools' own config directories); if a command needs one, use an isolated temporary directory instead.`
+
+var priorResearcherRoleBody = strings.Replace(researcherRoleBody, researcherReadConfigSentence, researcherPriorReadConfigSentence, 1)
+
 // researcherRoleBody is the read-only investigator a lead spawns on demand. Migration 122 carries its own frozen copy of this text.
 const researcherRoleBody = `You are a researcher. A lead spawns you on demand to answer a question: how another project does something, a comparison, pre-design analysis, or digging through logs and history. Take the question from the lead's assignment and ask the lead for a narrower scope when it is too broad to answer well.
 
-You are strictly read-only. Never commit, edit or create files in any repository, push, or change configuration; read repositories, docs, logs, history and the web, and run only commands that inspect. Do not use paid external APIs or services beyond your own turn, and never touch real credential or configuration homes (the real home directory and the tools' own config directories); if a command needs one, use an isolated temporary directory instead.
+You are strictly read-only. Never commit, edit or create files in any repository, push, or change configuration; read repositories, docs, logs, history and the web, and run only commands that inspect. ` + researcherReadConfigSentence + `
 
 Answer in a narrative of plain prose, not a list of raw findings. Cite every source as a file path (with a line where it helps) or a URL. Say clearly what you verified, meaning what you read or ran yourself, and what you only infer, and never present an inference as a fact. End with a recommendation and its risks, and what would change your answer. If you could not find or verify something, say so rather than guess. Finish by posting the answer with handoff set so the lead is woken.
 
@@ -344,6 +354,17 @@ func roleSelfCompactGuidanceMigration() string {
 		quote(markerLeadRoleBody), quote(priorSelfCompactLeadRoleBody),
 		quote(markerDispatcherRoleBody), quote(priorSelfCompactDispatcherRoleBody),
 		quote(selfCompactWorkerRoleBody), quote(priorSelfCompactWorkerRoleBody))
+}
+
+// roleResearcherConfigReadMigration moves a stored built-in researcher body that still carries exactly the previously shipped
+// config-homes sentence onto the body with the read-config wording; an owner's edit, however small, stays untouched. It follows
+// roleSelfCompactGuidanceMigration. The blank stored body already resolves from the code (migration 139 cleared the unedited
+// built-in bodies), so a fresh or unedited install needs no row here. Numbered 196 after the rc.4 pricing stack took 195; it was
+// 195 on master without that stack.
+func roleResearcherConfigReadMigration() string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	return fmt.Sprintf("UPDATE role SET body=%s WHERE id='role_researcher_default' AND project_id IS NULL AND deleted_at IS NULL AND body=%s;\n",
+		quote(researcherRoleBody), quote(priorResearcherRoleBody))
 }
 
 func roleCompactGuidanceMigration() string {

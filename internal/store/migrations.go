@@ -2536,7 +2536,7 @@ DROP TABLE request_key_192_old;
 -- keep each lookup to the rows it means.
 CREATE INDEX IF NOT EXISTS usage_record_cost_missing ON usage_record(model) WHERE cost_est IS NULL;
 CREATE INDEX IF NOT EXISTS event_pricing_missing ON event(project_id, seq) WHERE kind='pricing_missing';
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn).
+`}, {196, roleResearcherConfigReadMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent).
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

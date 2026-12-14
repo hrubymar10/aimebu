@@ -495,11 +495,15 @@ func TestResearcherRoleMigrationIsFrozenAndKeepsOwnersRow(t *testing.T) {
 	if err := fresh.db.QueryRow(`SELECT body FROM builtin_role_body_archive WHERE role_id='role_researcher_default'`).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	// The archive holds migration 122's frozen text, which carries the mention guidance and the shared communication paragraph as they were then.
-	if body != strings.Replace(strings.Replace(researcherRoleBody, roomMentionGuidance, priorRoomMentionGuidance, 1), roleCommunication, priorRoleCommunication, 1) || !strings.HasSuffix(body, priorRoomMentionGuidance) || !strings.HasSuffix(researcherRoleBody, roomMentionGuidance) || !strings.Contains(body, roleSafety) || !strings.Contains(body, priorRoleCommunication) {
+	// The archive holds migration 122's frozen text, which carries the mention
+	// guidance, the shared communication paragraph and the old config-homes
+	// sentence as they were then; the shipped default carries the newer ones.
+	frozen := strings.Replace(strings.Replace(researcherRoleBody, roomMentionGuidance, priorRoomMentionGuidance, 1), roleCommunication, priorRoleCommunication, 1)
+	frozen = strings.Replace(frozen, researcherReadConfigSentence, researcherPriorReadConfigSentence, 1)
+	if body != frozen || !strings.HasSuffix(body, priorRoomMentionGuidance) || !strings.HasSuffix(researcherRoleBody, roomMentionGuidance) || !strings.Contains(body, roleSafety) || !strings.Contains(body, priorRoleCommunication) {
 		t.Fatal("researcher body differs from the code default or lacks the shared paragraphs")
 	}
-	for _, needle := range []string{"strictly read-only", "Never commit", "paid external APIs", "credential or configuration homes", "Cite every source", "verified", "infer", "handoff"} {
+	for _, needle := range []string{"strictly read-only", "Never commit", "paid external APIs", "never touch real credential", "Cite every source", "verified", "infer", "handoff"} {
 		if !strings.Contains(body, needle) {
 			t.Errorf("researcher body missing %q", needle)
 		}
