@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -148,4 +149,119 @@ func TestFinishedUnseenYieldsToARunningCommand(t *testing.T) {
 	if view := notifyView(t, s, ctx, room, "one"); !view.FinishedUnseen || len(view.RunningCommands) != 0 {
 		t.Fatalf("after the command ends: room finished=%v commands=%+v", view.FinishedUnseen, view.RunningCommands)
 	}
+}
+
+// managerFixture seats a lead and a worker that lead spawned in the fixture room, so the worker has a manager.
+func managerFixture(t *testing.T, s *Store, room Room, ctx context.Context) {
+	t.Helper()
+	for _, statement := range []string{
+		`INSERT INTO machine(id,name,key_hash,approved) VALUES ('m1','host','hash',1)`,
+		`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('c1','` + room.ProjectID + `','m1','/tmp/test')`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at) VALUES ('lead','lead','` + room.ProjectID + `','role_leader_default','fake','test','test','fake','m1','c1','hash','owner','now')`,
+		`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at) VALUES ('worker','worker','` + room.ProjectID + `','role_worker_default','fake','test','test','fake','m1','c1','hash','lead','now')`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, agent := range []string{"lead", "worker"} {
+		if err := s.AddMember(ctx, room.ID, "agent", agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A managed agent speaks to its manager: its attention card without an ask belongs to the coordinator that spawned it, so it never
+// marks the room for the person (the completion handoff of docs/api.md, "A worker's completion hands off to its coordinator"). The
+// same flag from an agent with no manager, from a lead, or from a worker whose manager cannot take the card (stopped here) still reaches
+// the person, and a message that names the person keeps the state whoever writes it.
+func TestFinishedUnseenIgnoresAManagedAgentsAttentionCard(t *testing.T) {
+	s, room, ctx := notifyFixture(t)
+	managerFixture(t, s, room, ctx)
+	card := func(slug string) bool {
+		t.Helper()
+		states, err := s.AgentRoomStates(ctx, room.ID, "one", time.Now(), time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, state := range states.Agents {
+			if state.Card.Slug == slug {
+				return state.Card.FinishedUnseen
+			}
+		}
+		t.Fatalf("agent %s is not in the room's list: %+v", slug, states.Agents)
+		return false
+	}
+	check := func(user string, seen, agentSeen bool, slug, why string) {
+		t.Helper()
+		if got := notifyView(t, s, ctx, room, user).FinishedUnseen; got != seen {
+			t.Fatalf("%s: room says finished=%v for %s, want %v", why, got, user, seen)
+		}
+		if got := card(slug); got != agentSeen {
+			t.Fatalf("%s: the %s card says finished=%v, want %v", why, slug, got, agentSeen)
+		}
+	}
+	check("one", false, false, "worker", "a quiet room")
+
+	// The worker's card asks for attention and names nobody: it is for its lead, not for the person.
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: "worker", Body: "the pin is ready", NeedsAttention: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("one", false, false, "worker", "a managed agent's attention card")
+	check("two", false, false, "worker", "the same card for the other person")
+
+	// A message that names the person keeps the state, and so does the same flag from an agent with no manager.
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: "worker", Body: "@one the pin is ready"}); err != nil {
+		t.Fatal(err)
+	}
+	check("one", true, true, "worker", "a managed agent's message to the person")
+	if _, err := s.MarkRoomRead(ctx, "one", room.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: "lead", Body: "which branch?", NeedsAttention: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("one", true, true, "lead", "an agent with no manager asking for attention")
+
+	// A lead's own card stays with the people even when another lead spawned it: ask routing hands over only a non-lead's cards.
+	if _, err := s.db.Exec(`INSERT INTO agent(id,slug,project_id,role_id,tool,variant,model,provider,machine_id,checkout_id,key_hash,created_by,created_at) VALUES ('deputy','deputy','` + room.ProjectID + `','role_leader_default','fake','test','test','fake','m1','c1','hash','lead','now')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, room.ID, "agent", "deputy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkRoomRead(ctx, "one", room.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: "deputy", Body: "which branch next?", NeedsAttention: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("one", true, true, "deputy", "a lead spawned by a lead asking for attention")
+
+	// A manager that cannot take the card (stopped) leaves it with the people, the way ask routing hands the card to nobody.
+	if _, err := s.MarkRoomRead(ctx, "one", room.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET desired='stopped' WHERE id='lead'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: "worker", Body: "no live manager", NeedsAttention: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("one", true, true, "worker", "a managed agent's card while its manager is not active")
+	if _, err := s.db.Exec(`UPDATE agent SET desired='active' WHERE id='lead'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// With routing off there is no manager to take an agent's cards: they stay with the people.
+	if _, err := s.MarkRoomRead(ctx, "one", room.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE settings_project SET worker_recovery_to_lead=0 WHERE project_id=?`, room.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: "worker", Body: "no manager to ask", NeedsAttention: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("one", true, true, "worker", "a managed agent's card with routing off")
 }

@@ -149,8 +149,9 @@ type Room struct {
 	// RunningCommands lists the long commands (run_command) with state running in the room, newest first (only a person's room list
 	// fills it). The room's badge names one while it runs; a command counts as work.
 	RunningCommands []RunningCommand `json:"running_commands,omitempty"`
-	// FinishedUnseen is true while an agent that is not in a turn has written a message for this person (it names them, or asks for
-	// attention) after the person's read cursor: it finished and they have not seen it. Derived from the read cursor, never stored.
+	// FinishedUnseen is true while an agent that is not in a turn has written a message for this person (it names them or replies to them, or
+	// it asks for attention and has no manager to ask) after the person's read cursor: it finished and they have not seen it. Derived from
+	// the read cursor, never stored.
 	FinishedUnseen bool `json:"finished_unseen"`
 	AttentionCount int  `json:"attention_count"`
 	// AttentionOpen counts every open inbox entry this person can see in the room, seen or not (AttentionCount is the unseen ones): the

@@ -820,7 +820,9 @@ func filledJSON(raw string) bool {
 	return true
 }
 
-// asksAPerson is whether a message carries a request to a person: an Inbox ask, needs_attention, proposed answers or open questions.
+// asksAPerson is whether a message carries a request to a person: an Inbox ask, needs_attention, proposed answers or open questions. A
+// managed agent's card is its manager's to answer (see messageForPersonSQL), but it still selects somebody, so it keeps the room from
+// reading the message as a broadcast that every agent has to answer.
 func asksAPerson(message Message) bool {
 	return message.NeedsAttention || filledJSON(message.AskJSON) || filledJSON(message.ProposedAnswersJSON) || filledJSON(message.OpenQuestionsJSON)
 }

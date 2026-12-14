@@ -140,10 +140,25 @@ func (tx *Tx) readCounts(userID, roomID string, state *ReadState) error {
 }
 
 // messageForPersonSQL narrows a message row aliased fm to the ones meant for one person, whose user id is its single placeholder: the message
-// names them or replies to them (their id is in its targets) or asks for a person's attention. A worker's completion hands off to its
-// coordinator, so it targets an agent and never matches. "Finished, not yet seen" is such a message from an agent that is not in a turn,
-// after the person's read cursor: the state is derived from that cursor and stored nowhere.
-const messageForPersonSQL = `(fm.needs_attention=1 OR EXISTS (SELECT 1 FROM json_each(fm.targets_json) WHERE value=?))`
+// names them or replies to them (their id is in its targets), or it asks for attention and ask routing would hand that author's card to a
+// manager (ask_routing.go, workerAskManager). A worker's completion hands off to its coordinator, so it targets an agent and never matches,
+// and its attention card is the coordinator's to answer: the NOT EXISTS is the manager query workerAskManager runs, condition for condition
+// (a non-lead author; the agent that spawned it, active and healthy, with a lead or spawning role; worker_recovery_to_lead on; and a room
+// the handover note can reach it in), so the flag is set for the person exactly when no manager takes the card. "Finished, not yet seen" is
+// such a message from an agent that is not in a turn, after the person's read cursor: the state is derived from that cursor and stored
+// nowhere.
+const messageForPersonSQL = `(EXISTS (SELECT 1 FROM json_each(fm.targets_json) WHERE value=?)
+		OR (fm.needs_attention=1 AND NOT EXISTS (SELECT 1 FROM agent author
+			JOIN role author_role ON author_role.id=author.role_id
+			JOIN agent manager ON manager.id=author.created_by AND manager.project_id=author.project_id
+			JOIN role manager_role ON manager_role.id=manager.role_id
+			WHERE author.id=fm.author_id AND author_role.cap_is_lead=0
+				AND (manager_role.cap_is_lead=1 OR manager_role.cap_can_spawn=1)
+				AND manager.desired='active' AND manager.recovery_block=0 AND manager.revoked_at IS NULL
+				AND COALESCE((SELECT worker_recovery_to_lead FROM settings_project WHERE project_id=author.project_id),1)=1
+				AND (EXISTS (SELECT 1 FROM room_member rm WHERE rm.room_id=fm.room_id AND rm.member_kind='agent'
+						AND rm.member_id=manager.id AND rm.left_at IS NULL)
+					OR EXISTS (SELECT 1 FROM room home WHERE home.project_id=author.project_id AND home.kind='home')))))`
 
 // openAttentionByRoom counts every open inbox entry the user can see per room, seen or not: a room still waits for a person while an
 // entry is open, whether or not they have looked at it.

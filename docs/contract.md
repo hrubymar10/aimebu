@@ -1442,7 +1442,10 @@ Inbox, usage, events, settings
   `finished_unseen` remain derived from their own addressed-message rules.
   A room's agent list and the person's room list report `finished_unseen`: an agent
   with no running turn has written a message for the asking person after their read
-  cursor. It is derived from the cursor and stored nowhere.
+  cursor. It is derived from the cursor and stored nowhere. A message asks for the
+  person's attention only when it names or replies to them, or when it carries
+  needs_attention and its author has no manager to take it: an agent a manager took
+  on speaks to that manager.
   The person's room list also reports `working_agents`, the number of distinct agents with a pending or running turn in that room or a running long command (`run_command`) started in it, and `working` is true exactly when `working_agents` is above zero; both are derived from turns and running commands and stored nowhere.
 - **agent_room_seen**(room_id, agent_id, seq) — the newest message of a room
   the router handed an agent with nothing for it to do (not addressed to it,
