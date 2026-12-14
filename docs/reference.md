@@ -724,7 +724,8 @@ A room's settings and a project's are the same kind of dialog: the shell, regist
 each scope has its own registry. **Room settings** (every room) has the categories General (title, details, hide room), Members, Notifications, Agents
 (Control, Schedules), Memory & notes, Workspace (Git worktree, Room usage, with a link to the project's usage in a home room) and Leave & remove. In the home
 room the dialog is **Project settings** and the project's categories come first: General (the project folder), Agents (control, role defaults, reviewers,
-home room), Team flow, Recovery & worktrees, Limits & usage, Claude Code sessions (when the importer applies) and Danger zone (archive, reopen, delete). A
+home room), Team flow, Recovery & worktrees, Commands & Git (commit guard, command environment, reclaimable build dirs), Limits & usage, Claude Code
+sessions (when the importer applies) and Danger zone (archive, reopen, delete). A
 category with nothing the viewer may see is not listed. Subcategory links to controls hidden for this room are omitted too (for example, agent control and Git
 worktrees in a private chat). The addresses are `#room/<room id>/settings[/<category>[/<sub>]]` and `#project/<project id>/settings[/<category>[/<sub>]]`
 (a project's resolves to its home room); `#settings/...` stays the global Settings, and `#<room id>` is

@@ -63,7 +63,22 @@ async function main() {
       return input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingLeft) + parseFloat(getComputedStyle(input).borderLeftWidth) >= icon.right;
     }), true, what + ': the search text starts clear of the magnifier icon');
     await searchClear('project settings');
-    assert.deepEqual(await tabs(), ['details', 'project-agents', 'team-flow', 'recovery', 'limits', 'sessions', 'danger', 'general', 'members', 'notifications', 'agents', 'memory', 'workspace'],
+    // Structural guard: every block the dialog renders belongs to exactly one category of the registry. The dialog hides what the shown
+    // category lists and leaves the rest (room-panel/page.js applyBlocks), so a section no category lists would show under every category.
+    // The blocks are read from the rendered dialog: the project page's children and the room section's, minus the container that holds the
+    // project page, the dialog's error line and the anonymous hosts the pages mount into.
+    await page.waitForFunction(() => document.querySelector('#project-commit-guard-section') && document.querySelector('#project-command-env-section') && document.querySelector('#project-reclaimable-build-dirs-section'));
+    const ownerless = await page.evaluate(async () => {
+      const { ROOM_REGISTRY } = await import('/js/pages/shell/room-registry.js');
+      const body = document.querySelector('#project-settings-body'), room = document.querySelector('#room-info-content');
+      const owners = node => ROOM_REGISTRY.categories.filter(category => category.blocks.some(selector => node.matches(selector)));
+      return [...body.children, ...room.children]
+        .filter(node => !node.contains(body) && node.getAttribute('role') !== 'alert' && (node.id || node.className))
+        .map(node => [node.id || `.${node.className}`, owners(node).map(owner => owner.id).join('+') || '(none)'])
+        .filter(([id, owner]) => owner === '(none)' || owner.includes('+'));
+    });
+    assert.deepEqual(ownerless, [], 'every block the dialog renders belongs to exactly one category of the registry');
+    assert.deepEqual(await tabs(), ['details', 'project-agents', 'team-flow', 'recovery', 'commands-git', 'limits', 'sessions', 'danger', 'general', 'members', 'notifications', 'agents', 'memory', 'workspace'],
       'a home room: the project categories, then the room\'s without Leave & remove (a home room cannot be archived, left or deleted as a room)');
     assert.deepEqual([await shown('#project-details'), await shown('#room-rename-form'), await shown('#room-member-list')], [true, false, false], 'only the category\'s blocks are shown');
     await click('#room-info-members-tab');
@@ -158,6 +173,18 @@ async function main() {
     assert.deepEqual([(await state()).hash, (await state()).category], [`${project_}/limits/usage`, 'limits']);
     await click('#room-info-close');
 
+    // Commands & Git: the three agent-command sections belong to this category alone, on the category's page and on each sub page.
+    await click('#room-info'); await click('#room-info-commands-git-tab');
+    assert.equal((await state()).hash, `${project_}/commands-git`);
+    assert.deepEqual([await shown('#project-commit-guard-section'), await shown('#project-command-env-section'), await shown('#project-reclaimable-build-dirs-section')], [true, true, true], 'the category shows its three sections');
+    assert.deepEqual([await shown('#project-details'), await shown('#project-usage-limit'), await shown('#project-recovery')], [false, false, false], 'and no other category\'s blocks');
+    await click('.settings-sub-row'); // the first: Commit guard
+    assert.equal((await state()).hash, `${project_}/commands-git/commit-guard`);
+    assert.deepEqual([await shown('#project-commit-guard-section'), await shown('#project-command-env-section')], [true, false], 'a sub page holds its own block alone');
+    await back();
+    assert.equal((await state()).hash, `${project_}/commands-git`);
+    await click('#room-info-close');
+
     // A task room has the room's categories only, and the room's own lifecycle.
     await openRoom(task.id);
     await click('#room-info');
@@ -184,6 +211,8 @@ async function main() {
       await type('');
       await click('#room-info-close');
       await openRoom(home.id); await click('#room-info');
+      await type('environment passed to commands');
+      assert.ok((await page.$$eval('.settings-result-path', rows => rows.map(row => row.textContent))).includes('Project \u203a Commands & Git \u203a Environment passed to commands'), 'search finds a setting of the new category');
       await page.$eval('#room-info-search', input => { input.value = 'revi'; input.dispatchEvent(new Event('input', { bubbles: true })); }); await settle();
       for (const width of [1280, 390]) {
         await page.setViewport({ width, height: 900 });
