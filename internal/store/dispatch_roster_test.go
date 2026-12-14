@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -17,9 +19,9 @@ func TestDispatchContextTracksRoomRoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	readContext := func() struct {
-		YouAre         map[string]string   `json:"you_are"`
-		TeamRoster     []map[string]string `json:"team_roster"`
-		TeamRosterMore string              `json:"team_roster_more"`
+		YouAre         map[string]any   `json:"you_are"`
+		TeamRoster     []map[string]any `json:"team_roster"`
+		TeamRosterMore string           `json:"team_roster_more"`
 	} {
 		t.Helper()
 		delivery, ready, err := s.PrepareDispatch(ctx, one.ID, "")
@@ -27,9 +29,9 @@ func TestDispatchContextTracksRoomRoster(t *testing.T) {
 			t.Fatalf("prepare ready=%t err=%v", ready, err)
 		}
 		var data struct {
-			YouAre         map[string]string   `json:"you_are"`
-			TeamRoster     []map[string]string `json:"team_roster"`
-			TeamRosterMore string              `json:"team_roster_more"`
+			YouAre         map[string]any   `json:"you_are"`
+			TeamRoster     []map[string]any `json:"team_roster"`
+			TeamRosterMore string           `json:"team_roster_more"`
 		}
 		if err := json.Unmarshal(delivery.Context, &data); err != nil {
 			t.Fatal(err)
@@ -81,7 +83,7 @@ func TestDispatchRosterIncludesOtherOpenRoomsOnce(t *testing.T) {
 		t.Fatalf("dispatch ready=%t err=%v", ready, err)
 	}
 	var data struct {
-		TeamRoster []map[string]string `json:"team_roster"`
+		TeamRoster []map[string]any `json:"team_roster"`
 	}
 	if err := json.Unmarshal(delivery.Context, &data); err != nil {
 		t.Fatal(err)
@@ -133,7 +135,7 @@ func TestDispatchRosterExcludesOtherProjectAgentInSharedDM(t *testing.T) {
 		t.Fatalf("dispatch ready=%t err=%v", ready, err)
 	}
 	var data struct {
-		TeamRoster []map[string]string `json:"team_roster"`
+		TeamRoster []map[string]any `json:"team_roster"`
 	}
 	if err := json.Unmarshal(delivery.Context, &data); err != nil {
 		t.Fatal(err)
@@ -176,8 +178,8 @@ func TestDispatchRosterCapsCompactEntriesSeparately(t *testing.T) {
 		t.Fatalf("dispatch ready=%t err=%v", ready, err)
 	}
 	var data struct {
-		TeamRoster     []map[string]string `json:"team_roster"`
-		TeamRosterMore string              `json:"team_roster_more"`
+		TeamRoster     []map[string]any `json:"team_roster"`
+		TeamRosterMore string           `json:"team_roster_more"`
 	}
 	if err := json.Unmarshal(delivery.Context, &data); err != nil {
 		t.Fatal(err)
@@ -186,8 +188,14 @@ func TestDispatchRosterCapsCompactEntriesSeparately(t *testing.T) {
 		t.Fatalf("roster length=%d more=%q first=%v", len(data.TeamRoster), data.TeamRosterMore, data.TeamRoster[:2])
 	}
 	for _, entry := range data.TeamRoster[2:] {
-		if entry["observed"] != "idle" || entry["harness"] != "" || entry["model"] != "" {
+		if entry["observed"] != "idle" {
 			t.Fatalf("noncompact entry: %v", entry)
+		}
+		// A compact entry is identity only: no harness, model or context.
+		for _, field := range []string{"harness", "model", "context_used", "context_window"} {
+			if value, present := entry[field]; present {
+				t.Fatalf("compact entry carries %s: %v", field, value)
+			}
 		}
 	}
 }
@@ -335,9 +343,9 @@ func TestDispatchContextCapsLargeRoomRoster(t *testing.T) {
 		t.Fatalf("prepare ready=%t err=%v", ready, err)
 	}
 	var data struct {
-		YouAre         map[string]string   `json:"you_are"`
-		TeamRoster     []map[string]string `json:"team_roster"`
-		TeamRosterMore string              `json:"team_roster_more"`
+		YouAre         map[string]any   `json:"you_are"`
+		TeamRoster     []map[string]any `json:"team_roster"`
+		TeamRosterMore string           `json:"team_roster_more"`
 	}
 	if err := json.Unmarshal(delivery.Context, &data); err != nil {
 		t.Fatal(err)
@@ -352,14 +360,18 @@ func TestDispatchContextCapsLargeRoomRoster(t *testing.T) {
 		}
 	}
 	for i := len(want); i < len(data.TeamRoster); i++ {
-		if got := data.TeamRoster[i]["name"]; got != fmt.Sprintf("peer%02d", i-len(want)) {
+		if got := fmt.Sprint(data.TeamRoster[i]["name"]); got != fmt.Sprintf("peer%02d", i-len(want)) {
 			t.Fatalf("remaining roster order at %d: %q", i, got)
 		}
 		if data.TeamRoster[i]["observed"] != "idle" {
 			t.Fatalf("roster state at %d: %v", i, data.TeamRoster[i])
 		}
-		if i >= maxDispatchRoster && (data.TeamRoster[i]["harness"] != "" || data.TeamRoster[i]["model"] != "") {
-			t.Fatalf("compact roster entry at %d: %v", i, data.TeamRoster[i])
+		if i >= maxDispatchRoster {
+			for _, field := range []string{"harness", "model", "context_used", "context_window"} {
+				if value, present := data.TeamRoster[i][field]; present {
+					t.Fatalf("compact roster entry at %d carries %s: %v", i, field, value)
+				}
+			}
 		}
 	}
 	if data.TeamRoster[4]["id"] != namedWorker.ID || data.TeamRoster[4]["observed"] != "idle" {
@@ -422,5 +434,93 @@ func TestDispatchContextListsOpenAsksAndCards(t *testing.T) {
 	}
 	if data.OpenAsks[0].Age == "" || data.OpenAsks[0].Kind == "" {
 		t.Fatalf("age/kind missing: %+v", data.OpenAsks[0])
+	}
+}
+
+// The turn context carries, per detailed roster entry, the context of that agent's latest complete usage report: context_used and
+// context_window in tokens, null when the agent has no complete report in its current generation. It is the same record the agent
+// card and list_agents read (latestUsageJoin), so a recipient reads how close a peer is to its next compaction from the roster
+// alone. A compact overflow entry stays identity only, which is what bounds the turn payload.
+func TestDispatchContextCarriesEachAgentsLatestContext(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, lead := wakeFixture(t)
+	ctx := context.Background()
+	const stamp = "2026-01-01T00:00:00.000000000Z"
+	// The usage record is read through the turn's generation, so it belongs to the lead's own generation-0 session: reuse the one the
+	// fixture already opened for it, and open one only when there is none (session.agent_id+generation is unique).
+	sessionID := "ses_roster_ctx"
+	var existing string
+	switch err := s.db.QueryRow(`SELECT id FROM session WHERE agent_id=? AND generation=0`, lead.ID).Scan(&existing); {
+	case err == nil:
+		sessionID = existing
+	case errors.Is(err, sql.ErrNoRows):
+		if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES (?,?,0,'fresh_with_history',?)`, sessionID, lead.ID, stamp); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,started_at)
+		VALUES ('trn_roster_ctx',?,?,0,?,1,'normal','exited',?)`, lead.ID, sessionID, room.ID, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO usage_record(id,source_event_id,turn_id,agent_id,room_id,project_id,context_used,context_window,compaction_threshold,source,partial,created_at)
+		VALUES ('use_roster_ctx','evt_roster_ctx','trn_roster_ctx',?,?,?,120000,200000,160000,'measured',0,?)`, lead.ID, room.ID, project.ID, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "owner", Body: "@one handle this"}); err != nil {
+		t.Fatal(err)
+	}
+	delivery, ready, err := s.PrepareDispatch(ctx, one.ID, "")
+	if err != nil || !ready {
+		t.Fatalf("prepare ready=%t err=%v", ready, err)
+	}
+	var data struct {
+		YouAre     map[string]any   `json:"you_are"`
+		TeamRoster []map[string]any `json:"team_roster"`
+	}
+	if err := json.Unmarshal(delivery.Context, &data); err != nil {
+		t.Fatal(err)
+	}
+	// token reads a context field: nil when the entry says null, fatal when the field is missing from a detailed entry.
+	token := func(entry map[string]any, field string) *float64 {
+		t.Helper()
+		raw, present := entry[field]
+		if !present {
+			t.Fatalf("%s is missing from %v", field, entry)
+		}
+		if raw == nil {
+			return nil
+		}
+		value, ok := raw.(float64)
+		if !ok {
+			t.Fatalf("%s is %T (%v), want a number or null", field, raw, raw)
+		}
+		return &value
+	}
+	var leadEntry, selfEntry map[string]any
+	for _, entry := range data.TeamRoster {
+		switch entry["id"] {
+		case lead.ID:
+			leadEntry = entry
+		case one.ID:
+			selfEntry = entry
+		}
+	}
+	if leadEntry == nil || selfEntry == nil {
+		t.Fatalf("roster is missing an entry: %v", data.TeamRoster)
+	}
+	if got := token(leadEntry, "context_used"); got == nil || *got != 120000 {
+		t.Fatalf("peer context_used=%v", got)
+	}
+	if got := token(leadEntry, "context_window"); got == nil || *got != 200000 {
+		t.Fatalf("peer context_window=%v", got)
+	}
+	// The recipient has no usage report of its own: unknown, which the roster says with null rather than 0.
+	if got := token(selfEntry, "context_used"); got != nil {
+		t.Fatalf("self context_used=%v", *got)
+	}
+	if got := token(data.YouAre, "context_window"); got != nil {
+		t.Fatalf("you_are context_window=%v", *got)
 	}
 }

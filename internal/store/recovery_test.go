@@ -98,8 +98,8 @@ func TestRecoveryResumeDecisionReusesNotesAndEvidence(t *testing.T) {
 		t.Fatalf("resume context=%s", delivery.Context)
 	}
 	var identity struct {
-		YouAre     map[string]string   `json:"you_are"`
-		TeamRoster []map[string]string `json:"team_roster"`
+		YouAre     map[string]any   `json:"you_are"`
+		TeamRoster []map[string]any `json:"team_roster"`
 	}
 	if err := json.Unmarshal(delivery.Context, &identity); err != nil {
 		t.Fatal(err)

@@ -124,12 +124,39 @@ func (s *Server) agentToolReorientation(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) agentToolAgents(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
-	agents, err := s.Store.ProjectAgentsForTool(r.Context(), caller.ProjectID)
+	query := r.URL.Query()
+	opts := store.AgentListOptions{}
+	if raw := query.Get("include_stopped"); raw != "" {
+		// Only the two words: a caller that mistypes the flag is told so instead of being silently given one of the two lists.
+		if raw != "true" && raw != "false" {
+			apiError(w, 400, "invalid_request", "include_stopped must be true or false")
+			return
+		}
+		opts.IncludeStopped = raw == "true"
+	}
+	if raw := query.Get("limit"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 200 {
+			apiError(w, 400, "invalid_request", "limit must be between 1 and 200")
+			return
+		}
+		opts.Limit = value
+	}
+	// The cursor is opaque to the caller: the store mints it and reads its own position back (400 when it is not one of its own).
+	opts.Cursor = query.Get("cursor")
+	page, err := s.Store.ProjectAgentsForTool(r.Context(), caller.ProjectID, opts)
+	if errors.Is(err, store.ErrInvalidAgentCursor) {
+		apiError(w, 400, "invalid_request", "cursor is not a list_agents cursor")
+		return
+	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	out := map[string]any{"agents": agents}
+	out := map[string]any{"agents": page.Agents, "has_more": page.HasMore}
+	if page.NextCursor != "" {
+		out["next_cursor"] = page.NextCursor
+	}
 	// An active lead also sees the leads of other projects it may message (dm_agent's own rule); nobody else gets the key.
 	if caller.IsLead && caller.Desired == "active" {
 		others, err := s.Store.OtherLeadersForTool(r.Context(), caller.ID, caller.ProjectID)

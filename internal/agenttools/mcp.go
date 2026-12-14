@@ -90,7 +90,7 @@ var catalog = []tool{
 	{"resolve_recovery", "Active project lead, or an active role that can spawn agents (such as a flow's dispatcher), only; the recovery must be assigned to you, and an item the sweep handed to the people is decided by a person there (409 handed_to_people says when). Resolve a worker recovery with resume, retry, abandon, or abandon_stop (abandon plus stopping the agent, in one step; needs the permission stop_agent needs, or nothing is applied); retries are idempotent. restart starts a fresh session; on a held answer retry asks the agent to resend. " + recoverychoice.Describe(), map[string]any{"type": "object", "properties": map[string]any{"item_id": map[string]string{"type": "string"}, "choice": map[string]any{"type": "string", "enum": recoverychoice.ToolChoices}, "note": map[string]string{"type": "string"}}, "required": []string{"item_id", "choice"}}},
 	{"answer_ask", "Active project lead, or an active role that can spawn agents (such as a flow's dispatcher), only; the ask must be the one routed to you as its manager (a worker's question or approval waits for its manager before it reaches the people's Inbox). answer_ask with a body answers it: the reply reaches the asking agent the way a person's answer does. escalate:true instead hands the open ask to the people's Inbox at once; the sweep does the same after the project's escalation interval, or at once when you are stopped or recovery-blocked, and an item the sweep already escalated is decided by a person there (409 handed_to_people says when). Retries are idempotent.", map[string]any{"type": "object", "properties": map[string]any{"item_id": map[string]string{"type": "string"}, "body": map[string]string{"type": "string"}, "escalate": map[string]string{"type": "boolean", "description": "Hand the open ask to the people's Inbox instead of answering it"}}, "required": []string{"item_id"}}},
 	{"list_rooms", "List rooms where you are an active member, including archived rooms, without message previews. An optional room_id narrows the answer to that one room, so one room's lifecycle_rev can be read without the whole list.", map[string]any{"type": "object", "properties": map[string]any{"room_id": map[string]string{"type": "string"}}}},
-	{"list_agents", "List agents in your project, including their roles, current state and the context each one is in: context_used, context_window and compaction_threshold (tokens), from the agent's latest complete usage report, so you can see how close it is to its next compaction; a value is null when it is unknown. An active lead also gets other_leaders: the active leads of other projects it may message with dm_agent (id, slug, project_slug, observed), limited to projects the people behind this turn have access to; write them as slug@project_slug or use the id. An active lead or dispatcher also gets machines: the machines spawn_agent may name in machine_id (id, name, host); machine_id also accepts a machine name that matches one of them.", empty},
+	{"list_agents", "List agents in your project, one page at a time, with their roles, current state and the context each one is in: context_used, context_window and compaction_threshold (tokens), from the agent's latest complete usage report, so you can see how close it is to its next compaction; a value is null when it is unknown. By default every agent that is not stopped is listed; include_stopped:true adds the stopped ones. A page holds limit agents (default 50, at most 200); has_more says whether another page exists and next_cursor, passed back as cursor, returns it, so pages are stable and together hold every agent of the project. An active lead also gets other_leaders: the active leads of other projects it may message with dm_agent (id, slug, project_slug, observed), limited to projects the people behind this turn have access to; write them as slug@project_slug or use the id. An active lead or dispatcher also gets machines: the machines spawn_agent may name in machine_id (id, name, host); machine_id also accepts a machine name that matches one of them. other_leaders and machines are not paged.", map[string]any{"type": "object", "properties": map[string]any{"include_stopped": map[string]string{"type": "boolean", "description": "Also list the agents whose desired state is stopped (the default leaves them out and keeps paused, not-accepting ones)"}, "limit": map[string]string{"type": "integer", "description": "Agents per page: default 50, at most 200"}, "cursor": map[string]string{"type": "string", "description": "next_cursor of the page before, to read the next page"}}}},
 	{"room_history", "Read a page of messages in a project room. Private chats require current membership. Use before_no to page backward.", map[string]any{"type": "object", "properties": map[string]any{"room_id": map[string]string{"type": "string"}, "before_no": map[string]string{"type": "integer"}, "limit": map[string]string{"type": "integer"}}, "required": []string{"room_id"}}},
 	{"list_macros", "Read the shared composer macro key-to-text map. Macros are expanded only when a human selects one in the web composer.", empty},
 	{"list_schedules", "List schedules in a joined task room or the project home room, including their next run and last result.", map[string]any{"type": "object", "properties": map[string]any{"room_id": map[string]string{"type": "string"}}, "required": []string{"room_id"}}},
@@ -405,7 +405,30 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 			path += "?room_id=" + url.QueryEscape(roomID)
 		}
 	case "list_agents":
+		values := url.Values{}
+		for _, field := range []string{"limit"} {
+			if len(args[field]) == 0 {
+				continue
+			}
+			var number int64
+			if json.Unmarshal(args[field], &number) != nil || number < 1 || number > 200 {
+				return toolResult(field+" must be between 1 and 200", true)
+			}
+			values.Set(field, fmt.Sprint(number))
+		}
+		if getBool("include_stopped") {
+			values.Set("include_stopped", "true")
+		}
+		if cursor := getString("cursor"); cursor != "" {
+			if len(cursor) > 200 {
+				return toolResult("invalid cursor", true)
+			}
+			values.Set("cursor", cursor)
+		}
 		path = "/api/agent/agents"
+		if len(values) > 0 {
+			path += "?" + values.Encode()
+		}
 	case "room_history":
 		roomID := getString("room_id")
 		if !strings.HasPrefix(roomID, "room_") || len(roomID) > 100 {

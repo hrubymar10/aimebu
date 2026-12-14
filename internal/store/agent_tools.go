@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"slices"
@@ -247,28 +248,120 @@ type ProjectAgent struct {
 }
 
 // projectAgentsSQL lists one project's agents with the context each one's latest complete usage report named (latestUsageJoin).
-// One statement for the whole project: the usage join is per agent, so the list costs the same however many agents the project
-// has, and usage_record_agent_time (migrations.go, migration 75) serves the per-agent latest-record lookup.
+// One statement for the whole project: the usage join is per agent, so a page costs the same however many agents the project
+// has, and usage_record_agent_time (migrations.go, migration 75) serves the per-agent latest-record lookup. The filters and the
+// page position are added by projectAgentsQuery. The creation time comes last, after the context the tool reports, so the row's
+// reported fields stay in one run and the paging position can never be mistaken for one of them.
 const projectAgentsSQL = `SELECT a.id,a.slug,r.role_key,a.desired,a.desired_rev,a.observed,COALESCE(a.home_room_id,''),
-	u.context_used,u.context_window,u.compaction_threshold
+	u.context_used,u.context_window,u.compaction_threshold,a.created_at
 	FROM agent a JOIN role r ON r.id=a.role_id ` + latestUsageJoin + `
-	WHERE a.project_id=? AND a.revoked_at IS NULL ORDER BY a.created_at,a.id`
+	WHERE a.project_id=? AND a.revoked_at IS NULL`
 
-func (s *Store) ProjectAgentsForTool(ctx context.Context, projectID string) ([]ProjectAgent, error) {
-	if err := s.checkTxReentry(ctx); err != nil {
-		return nil, err
+// A project's agent list is a page, not the whole project: list_agents once answered with every agent the project had (983
+// agents, ~174k characters, a body the client truncated into a file), so the tool hands back one page and a cursor walks the rest.
+const (
+	agentListDefaultLimit = 50
+	agentListMaxLimit     = 200
+)
+
+// ErrInvalidAgentCursor refuses a list_agents cursor that did not come from a page of this tool: a caller that mints its own position
+// is told so instead of being walked from an arbitrary place.
+var ErrInvalidAgentCursor = errors.New("invalid_agent_cursor")
+
+// AgentListOptions narrows and pages the list_agents answer. A stopped agent is left out unless IncludeStopped is set; the default
+// hides only desired='stopped', because a paused (not-accepting) agent still holds a slot against the project's live-agents limit and
+// a lead must see it. A zero or negative Limit means agentListDefaultLimit, anything above agentListMaxLimit is cut to it, and Cursor
+// is the NextCursor of the page before (empty for the first page).
+type AgentListOptions struct {
+	IncludeStopped bool
+	Limit          int
+	Cursor         string
+}
+
+// AgentListPage is one page of a project's agents and the cursor that walks to the next one; NextCursor is empty on the last page.
+type AgentListPage struct {
+	Agents     []ProjectAgent `json:"agents"`
+	HasMore    bool           `json:"has_more"`
+	NextCursor string         `json:"next_cursor,omitempty"`
+}
+
+// agentCursorSeparator splits a cursor's creation time from its agent id; a creation timestamp never carries it, so a cursor cannot
+// be read as any other position than the one it was minted for.
+const agentCursorSeparator = "\x1f"
+
+func encodeAgentCursor(createdAt, id string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(createdAt + agentCursorSeparator + id))
+}
+
+func decodeAgentCursor(cursor string) (string, string, error) {
+	if len(cursor) > 200 {
+		return "", "", ErrInvalidAgentCursor
 	}
-	rows, err := s.db.QueryContext(ctx, projectAgentsSQL, projectID)
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
-		return nil, err
+		return "", "", ErrInvalidAgentCursor
+	}
+	createdAt, id, ok := strings.Cut(string(raw), agentCursorSeparator)
+	if !ok || createdAt == "" || !strings.HasPrefix(id, "agt_") || len(id) > 100 {
+		return "", "", ErrInvalidAgentCursor
+	}
+	return createdAt, id, nil
+}
+
+// projectAgentsQuery is projectAgentsSQL with the page's filters, the position a cursor names, and the creation order that cursor
+// walks: (a.created_at,a.id) never changes for an agent, so consecutive pages neither repeat nor skip one, and a new agent created
+// while a caller pages appears after the pages it already read instead of shifting them. One row is read beyond the page to tell
+// whether another page exists.
+func projectAgentsQuery(projectID string, includeStopped bool, afterCreatedAt, afterID string, limit int) (string, []any) {
+	query := projectAgentsSQL
+	args := []any{projectID}
+	if !includeStopped {
+		query += ` AND a.desired<>'stopped'`
+	}
+	if afterID != "" {
+		query += ` AND (a.created_at>? OR (a.created_at=? AND a.id>?))`
+		args = append(args, afterCreatedAt, afterCreatedAt, afterID)
+	}
+	query += ` ORDER BY a.created_at,a.id LIMIT ?`
+	args = append(args, limit+1)
+	return query, args
+}
+
+// ProjectAgentsForTool lists one page of a project's agents. The page and its cursor are computed here, from the same creation order
+// the query reads, so the tool's answer never depends on what changed between two calls.
+func (s *Store) ProjectAgentsForTool(ctx context.Context, projectID string, opts AgentListOptions) (AgentListPage, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return AgentListPage{}, err
+	}
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = agentListDefaultLimit
+	}
+	if limit > agentListMaxLimit {
+		limit = agentListMaxLimit
+	}
+	afterCreatedAt, afterID := "", ""
+	if opts.Cursor != "" {
+		createdAt, id, err := decodeAgentCursor(opts.Cursor)
+		if err != nil {
+			return AgentListPage{}, err
+		}
+		afterCreatedAt, afterID = createdAt, id
+	}
+	query, args := projectAgentsQuery(projectID, opts.IncludeStopped, afterCreatedAt, afterID, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return AgentListPage{}, err
 	}
 	defer rows.Close()
-	out := []ProjectAgent{}
+	page := AgentListPage{Agents: []ProjectAgent{}}
+	next := ""
 	for rows.Next() {
 		var a ProjectAgent
 		var used, window, threshold sql.NullInt64
-		if err := rows.Scan(&a.ID, &a.Slug, &a.RoleKey, &a.Desired, &a.DesiredRev, &a.Observed, &a.RoomID, &used, &window, &threshold); err != nil {
-			return nil, err
+		var createdAt string
+		if err := rows.Scan(&a.ID, &a.Slug, &a.RoleKey, &a.Desired, &a.DesiredRev, &a.Observed, &a.RoomID, &used, &window, &threshold, &createdAt); err != nil {
+			return AgentListPage{}, err
 		}
 		if used.Valid {
 			a.ContextUsed = &used.Int64
@@ -279,9 +372,21 @@ func (s *Store) ProjectAgentsForTool(ctx context.Context, projectID string) ([]P
 		if threshold.Valid {
 			a.CompactionThreshold = &threshold.Int64
 		}
-		out = append(out, a)
+		if len(page.Agents) == limit {
+			// The extra row only says that another page exists; the cursor names the last row this page returned.
+			page.HasMore = true
+			break
+		}
+		page.Agents = append(page.Agents, a)
+		next = encodeAgentCursor(createdAt, a.ID)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return AgentListPage{}, err
+	}
+	if page.HasMore {
+		page.NextCursor = next
+	}
+	return page, nil
 }
 
 type AgentHistoryPage struct {

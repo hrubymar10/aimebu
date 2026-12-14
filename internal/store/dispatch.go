@@ -817,7 +817,10 @@ const maxCompactDispatchRoster = 200
 // roomAgentRoster snapshots active members across the recipient's open rooms.
 // Keep the recipient, leads, and agents involved in delivered notes ahead of
 // other members while bounding detailed and compact entries separately.
-func (tx *Tx) roomAgentRoster(roomID, agentID string, notes []protocol.DeliveryNote, originalBodies map[string]string) ([]map[string]string, map[string]string, int, error) {
+// A detailed entry also carries the context the agent's latest complete usage report named (latestUsageJoin), so a recipient reads how
+// close a peer is to its next compaction without a second tool call; the compact overflow entries stay identity only, which is what
+// bounds the turn payload.
+func (tx *Tx) roomAgentRoster(roomID, agentID string, notes []protocol.DeliveryNote, originalBodies map[string]string) ([]map[string]any, map[string]any, int, error) {
 	authors := map[string]bool{}
 	mentioned := map[string]string{}
 	if len(notes) > 0 {
@@ -844,11 +847,12 @@ func (tx *Tx) roomAgentRoster(roomID, agentID string, notes []protocol.DeliveryN
 			}
 		}
 	}
-	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT a.id,a.slug,r.role_key,a.tool,a.model,r.cap_is_lead,a.observed
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT DISTINCT a.id,a.slug,r.role_key,a.tool,a.model,r.cap_is_lead,a.observed,
+		u.context_used,u.context_window
 		FROM room_member mine JOIN room rm ON rm.id=mine.room_id
 		JOIN agent recipient ON recipient.id=mine.member_id
 		JOIN room_member mb ON mb.room_id=mine.room_id AND mb.member_kind='agent' AND mb.left_at IS NULL
-		JOIN agent a ON a.id=mb.member_id JOIN role r ON r.id=a.role_id
+		JOIN agent a ON a.id=mb.member_id JOIN role r ON r.id=a.role_id `+latestUsageJoin+`
 		WHERE mine.member_kind='agent' AND mine.member_id=? AND mine.left_at IS NULL
 		AND rm.lifecycle='open' AND a.project_id=recipient.project_id
 		AND a.revoked_at IS NULL AND a.desired='active'
@@ -857,20 +861,24 @@ func (tx *Tx) roomAgentRoster(roomID, agentID string, notes []protocol.DeliveryN
 		return nil, nil, 0, err
 	}
 	type member struct {
-		data     map[string]string
-		priority int
-		state    int
+		data           map[string]any
+		priority       int
+		state          int
+		harness, model string
+		contextUsed    any
+		contextWindow  any
 	}
 	var members []member
-	var self map[string]string
+	var self map[string]any
 	for rows.Next() {
 		var id, name, role, harness, model, observed string
 		var lead bool
-		if err := rows.Scan(&id, &name, &role, &harness, &model, &lead, &observed); err != nil {
+		var used, window sql.NullInt64
+		if err := rows.Scan(&id, &name, &role, &harness, &model, &lead, &observed, &used, &window); err != nil {
 			rows.Close()
 			return nil, nil, 0, err
 		}
-		entry := map[string]string{"id": id, "name": name, "role": role, "observed": observed, "harness": harness, "model": model}
+		entry := map[string]any{"id": id, "name": name, "role": role, "observed": observed}
 		priority := 4
 		if id == agentID {
 			priority = 0
@@ -887,7 +895,8 @@ func (tx *Tx) roomAgentRoster(roomID, agentID string, notes []protocol.DeliveryN
 		} else if observed == "in_turn" {
 			state = 1
 		}
-		members = append(members, member{data: entry, priority: priority, state: state})
+		members = append(members, member{data: entry, priority: priority, state: state, harness: harness, model: model,
+			contextUsed: nullableInt64(used), contextWindow: nullableInt64(window)})
 		if id == agentID {
 			self = entry
 		}
@@ -904,31 +913,44 @@ func (tx *Tx) roomAgentRoster(roomID, agentID string, notes []protocol.DeliveryN
 		return members[i].state < members[j].state
 	})
 	more, full, compact := 0, 0, 0
-	roster := make([]map[string]string, 0, len(members))
+	roster := make([]map[string]any, 0, len(members))
 	for _, item := range members {
 		if item.priority <= 3 && full < maxDispatchRoster {
 			full++
+			item.data["harness"] = item.harness
+			item.data["model"] = item.model
+			item.data["context_used"] = item.contextUsed
+			item.data["context_window"] = item.contextWindow
 		} else {
 			if compact == maxCompactDispatchRoster {
 				more++
 				continue
 			}
-			delete(item.data, "harness")
-			delete(item.data, "model")
 			compact++
 		}
 		roster = append(roster, item.data)
 	}
 	if self == nil {
 		var id, name, role, harness, model, observed string
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id,a.slug,r.role_key,a.tool,a.model,a.observed
-			FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, agentID).
-			Scan(&id, &name, &role, &harness, &model, &observed); err != nil {
+		var used, window sql.NullInt64
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id,a.slug,r.role_key,a.tool,a.model,a.observed,
+			u.context_used,u.context_window
+			FROM agent a JOIN role r ON r.id=a.role_id `+latestUsageJoin+` WHERE a.id=?`, agentID).
+			Scan(&id, &name, &role, &harness, &model, &observed, &used, &window); err != nil {
 			return nil, nil, 0, err
 		}
-		self = map[string]string{"id": id, "name": name, "role": role, "observed": observed, "harness": harness, "model": model}
+		self = map[string]any{"id": id, "name": name, "role": role, "observed": observed, "harness": harness, "model": model,
+			"context_used": nullableInt64(used), "context_window": nullableInt64(window)}
 	}
 	return roster, self, more, nil
+}
+
+// nullableInt64 is the roster's reading of a column that may be unknown: null, never 0, which is itself a real size.
+func nullableInt64(value sql.NullInt64) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.Int64
 }
 
 func (tx *Tx) noteAttachments(notes []protocol.DeliveryNote) error {

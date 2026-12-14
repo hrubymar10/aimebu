@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -796,5 +797,48 @@ func TestCompactAgentToolDescriptionAndSchema(t *testing.T) {
 		if !strings.Contains(agentID["description"], want) {
 			t.Fatalf("agent_id description lost %q: %s", want, agentID["description"])
 		}
+	}
+}
+
+// list_agents hands its paging arguments on as query parameters and nothing else: a bare call asks for the default page, and a limit
+// outside the range the server accepts is refused before any request leaves the harness.
+func TestListAgentsForwardsItsPagingArguments(t *testing.T) {
+	var requests []string
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer aak_test" {
+			t.Errorf("agent key = %q", got)
+		}
+		requests = append(requests, r.Method+" "+r.URL.RequestURI())
+		_, _ = w.Write([]byte(`{"agents":[],"has_more":false}`))
+	}))
+	defer httpServer.Close()
+	server := Server{URL: httpServer.URL, Key: "aak_test"}
+	for _, args := range []string{
+		`{}`,
+		`{"include_stopped":true,"limit":200,"cursor":"Y3Vyc29y"}`,
+		`{"include_stopped":false}`,
+	} {
+		result := server.call(t.Context(), "list_agents", json.RawMessage(args)).(map[string]any)
+		if result["isError"] != false {
+			t.Fatalf("list_agents %s result=%v", args, result)
+		}
+	}
+	want := []string{
+		"GET /api/agent/agents",
+		"GET /api/agent/agents?cursor=Y3Vyc29y&include_stopped=true&limit=200",
+		"GET /api/agent/agents",
+	}
+	if !slices.Equal(requests, want) {
+		t.Fatalf("requests=%v want=%v", requests, want)
+	}
+	// The server's own bounds are checked here too, so a page the server would refuse is refused without a request.
+	for _, args := range []string{`{"limit":0}`, `{"limit":201}`, `{"cursor":"` + strings.Repeat("a", 201) + `"}`} {
+		result := server.call(t.Context(), "list_agents", json.RawMessage(args)).(map[string]any)
+		if result["isError"] != true {
+			t.Fatalf("list_agents %s answered %v", args, result)
+		}
+	}
+	if len(requests) != len(want) {
+		t.Fatalf("a refused call still reached the server: %v", requests)
 	}
 }
