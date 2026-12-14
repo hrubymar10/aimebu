@@ -455,7 +455,18 @@ func TestAcceptsGzip(t *testing.T) {
 // across scripts under go test
 // -run TestTheBundleStaysWithinItsCeilings, so both ceilings go to the
 // next 1024 above the measure.
-const entryCeiling = 623_616
+// The rc.5 assembly (the accepted rc.5 pins on master 6e3e588d, with the
+// failing-manager recovery stretch and the bulk Retry, the delete-project
+// stop wait, the person's time zone and format on every date, the
+// explicit compaction for opencode and codex, the provider limits from
+// the machine's config, the managed agent's attention card, the
+// main-checkout guard for an agent without a worktree, the
+// needs_attention etiquette sentence, the warm-end grace test and the
+// Firefox sign-in e2e) measures 626,507 entry bytes and 1,292,216
+// across scripts under go test
+// -run TestTheBundleStaysWithinItsCeilings, so both ceilings go to the
+// next 1024 above the measure.
+const entryCeiling = 626_688
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -466,7 +477,7 @@ const entryCeiling = 623_616
 // measure 618,596 entry bytes and 1,278,447 across scripts on the
 // assembled tip, so the entry ceiling stands and the all-scripts ceiling
 // goes to the next 500 above.
-const allScriptsCeiling = 1_285_376
+const allScriptsCeiling = 1_292_288
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
