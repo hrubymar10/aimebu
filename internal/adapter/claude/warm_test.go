@@ -372,13 +372,14 @@ func TestWarmContainerEndIsConfirmedByTheWrapperNotByTime(t *testing.T) {
 	cases := []struct {
 		name, script, variant string
 		confirmed             bool
+		endsByItself          bool
 	}{
-		{"docker: exits 0 when its input closes", "#!/bin/sh\ncat >/dev/null\nexit 0\n", "docker", true},
-		{"docker: exits 143 on terminate (stop_on_signal)", "#!/bin/sh\ntrap 'exit 143' TERM\n: > '@READY@'\nwhile true; do sleep 0.1; done\n", "docker", true},
-		{"docker: exits 75 on terminate", "#!/bin/sh\ntrap 'exit 75' TERM\n: > '@READY@'\nwhile true; do sleep 0.1; done\n", "docker", false},
-		{"docker: dies of an error when its input closes", "#!/bin/sh\ncat >/dev/null\nexit 1\n", "docker", false},
-		{"docker: ignores everything and is killed", "#!/bin/sh\ntrap '' TERM\n: > '@READY@'\nwhile true; do sleep 1; done\n", "docker", false},
-		{"native: ignores everything and is killed", "#!/bin/sh\ntrap '' TERM\n: > '@READY@'\nwhile true; do sleep 1; done\n", "native", true},
+		{"docker: exits 0 when its input closes", "#!/bin/sh\ncat >/dev/null\nexit 0\n", "docker", true, true},
+		{"docker: exits 143 on terminate (stop_on_signal)", "#!/bin/sh\ntrap 'exit 143' TERM\n: > '@READY@'\nwhile true; do sleep 0.1; done\n", "docker", true, true},
+		{"docker: exits 75 on terminate", "#!/bin/sh\ntrap 'exit 75' TERM\n: > '@READY@'\nwhile true; do sleep 0.1; done\n", "docker", false, true},
+		{"docker: dies of an error when its input closes", "#!/bin/sh\ncat >/dev/null\nexit 1\n", "docker", false, true},
+		{"docker: ignores everything and is killed", "#!/bin/sh\ntrap '' TERM\n: > '@READY@'\nwhile true; do sleep 1; done\n", "docker", false, false},
+		{"native: ignores everything and is killed", "#!/bin/sh\ntrap '' TERM\n: > '@READY@'\nwhile true; do sleep 1; done\n", "native", true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -398,10 +399,10 @@ func TestWarmContainerEndIsConfirmedByTheWrapperNotByTime(t *testing.T) {
 			if strings.Contains(tc.script, "@READY@") {
 				waitReady(t, ready) // the traps are set
 			}
-			// A wrapper whose trap exits on the terminate gets a generous grace (it ends at once; the bound only covers a slow start); one that
-			// ignores it is killed after a short one.
+			// A wrapper that ends by itself (on closed input or on TERM) gets a generous grace: the bound only covers a slow start, and it
+			// ends at once. One that ignores TERM is killed after a short one.
 			grace := 200 * time.Millisecond
-			if strings.Contains(tc.script, "trap 'exit") {
+			if tc.endsByItself {
 				grace = 10 * time.Second
 			}
 			containerTermGrace = grace
