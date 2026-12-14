@@ -550,6 +550,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/agent/commands", s.requireAgentTool(http.HandlerFunc(s.agentToolCommands)))
 	mux.Handle("GET /api/agent/commands/{id}/log", s.requireAgentTool(http.HandlerFunc(s.agentToolCommandLog)))
 	mux.Handle("POST /api/agent/commands/{id}/cancel", s.requireAgentTool(http.HandlerFunc(s.agentToolCommandCancel)))
+	mux.Handle("GET /api/agents/{id}/commands", s.Auth.RequireUser(http.HandlerFunc(s.agentCommandsForPerson)))
 	mux.Handle("POST /api/agent/memory", s.requireAgentTool(http.HandlerFunc(s.agentToolMemoryAdd)))
 	mux.Handle("GET /api/agent/memory", s.requireAgentTool(http.HandlerFunc(s.agentToolMemoryList)))
 	mux.Handle("GET /api/agent/handbook", s.requireAgentTool(http.HandlerFunc(s.agentHandbook)))

@@ -1905,6 +1905,20 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   that confirmation is lost after the turn is recorded as ended, the next
   `hello` that does not report the agent settles it `stopped`, as it does an
   `in_turn` left by an exit that raced the stop.
+- **Stop with open commands:** a stop of an agent that still has a
+  `run_command` job `queued` or `running` — through the agent tool's
+  `POST /api/agent/agents/{id}/stop` or the person's
+  `POST /api/agents/{id}/control` with `desired:stopped` — is refused with
+  `409 agent_has_running_commands` naming the open jobs (id, label, state),
+  checked inside the stop's own transaction so a job that starts between the
+  check and the stop cannot slip past. Repeating the stop with
+  `cancel_commands:true` accepts it: the queued jobs are closed `cancelled`
+  (`cancelled before the machine confirmed its start`, a `command_finished`
+  event with reason `agent_stopped` that wakes nobody) and the running ones
+  are left to the stop's machine kill as usual. The guard lives in those two
+  request paths only, so the other stop callers keep working unchanged:
+  recovery `abandon_stop` (StopAgentAsTool), room close, team flow and the
+  machine's stop-all still end agents with open jobs.
 - Admission (supervisor-side, serialised with control application): a new
   turn is admitted only when `deliver.desired_rev` **equals** the latest
   desired_rev the supervisor has applied, desired=active, and no other turn
@@ -3672,6 +3686,7 @@ verification).
 `invalid_answer`, `conflict`, `unauthorized`,
 `forbidden`, `depth_exceeded`, `already_resolved`, `already_withdrawn`,
 `agent_not_active`, `invalid_transition`, `already_terminal`, `invalid_request`, `not_found`,
+`agent_has_running_commands`,
 `invalid_csrf`, `invalid_credentials`, `rate_limited`, `project_archived`,
 `docker_only`, `scope_mismatch`, `checkout_scope_mismatch`. docs/api.md lists
 the codes of each route. Each documented as retryable or not.

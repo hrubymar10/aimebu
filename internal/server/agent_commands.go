@@ -240,10 +240,54 @@ func (s *Server) applyCommandStarted(ctx context.Context, conn *machineConn, fra
 	}
 }
 
-// agentToolCommands lists the caller's own jobs.
+// agentCommandsForPerson lists the open run_command jobs of one agent for a person with room access to it (the list a stop refusal
+// with agent_has_running_commands names). The store applies the access rule; a person without it gets the same 403 as for an unknown agent.
+func (s *Server) agentCommandsForPerson(w http.ResponseWriter, r *http.Request) {
+	jobs, err := s.Store.PersonOpenAgentCommands(r.Context(), r.PathValue("id"), userID(r))
+	if errors.Is(err, store.ErrForbidden) {
+		apiError(w, 403, "forbidden", "you have no access to this agent's rooms")
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"commands": jobs})
+}
+
+// agentToolCommands lists the caller's own jobs, or, with an agent_id, another agent's: an active lead or dispatcher sees the jobs of any
+// other agent of its project, a worker only ever its own. Another project's agent, or an unknown id, answers 404, as an unknown id does; a
+// same-project agent the caller may not read answers 403.
 func (s *Server) agentToolCommands(w http.ResponseWriter, r *http.Request) {
 	caller := agentToolCaller(r)
-	jobs, err := s.Store.CommandJobs(r.Context(), caller.ID)
+	agentID := r.URL.Query().Get("agent_id")
+	if agentID == "" || agentID == caller.ID || agentID == "self" {
+		jobs, err := s.Store.CommandJobs(r.Context(), caller.ID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"commands": jobs})
+		return
+	}
+	target, err := s.Store.AgentRuntimeByID(r.Context(), agentID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			apiError(w, 404, "not_found", "no such agent")
+			return
+		}
+		fail(w, err)
+		return
+	}
+	if target.ProjectID != caller.ProjectID {
+		apiError(w, 404, "not_found", "no such agent")
+		return
+	}
+	if caller.Desired != "active" || !caller.IsLead && !caller.CanManage {
+		apiError(w, 403, "forbidden", "only an active lead or the flow's coordinator lists another agent's commands")
+		return
+	}
+	jobs, err := s.Store.CommandJobs(r.Context(), agentID)
 	if err != nil {
 		fail(w, err)
 		return

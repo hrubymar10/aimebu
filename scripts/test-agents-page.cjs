@@ -582,6 +582,47 @@ async function main() {
     await page.close();
   }
 
+  // A stop of an agent with open run_command jobs is refused (agent_has_running_commands): the panel shows the refusal's
+  // message (it names the jobs) in a confirmation and, on confirm, repeats the stop with cancel_commands; the card follows the answer.
+  {
+    const page = await mount();
+    await show(page, 'r1', [agent('a1', 'ada', { desired_rev: 2 })]);
+    await page.$eval('[data-agent-id=a1] .agent-act-stop', node => node.click());
+    const control = await waitRequest(page, 'POST', '/api/agents/a1/control');
+    assert.deepEqual(await page.evaluate(index => window.__requests[index].body, control), { desired: 'stopped', rev: 2 });
+    await answer(page, control, 409, { message: 'agent still has open run_command jobs: cmd-1 (build, running), cmd-2 (serve, queued). Repeat the stop with cancel_commands to end them too.', error: 'agent_has_running_commands' });
+    await settle(page);
+    const dialog = () => page.$eval('#app-dialog', node => ({ open: node.open, title: node.querySelector('#app-dialog-title')?.textContent, body: node.querySelector('.app-dialog-message')?.textContent, confirm: node.querySelector('.app-dialog-ok')?.textContent }));
+    assert.deepEqual([(await dialog()).open, (await dialog()).title, (await dialog()).confirm], [true, 'Please confirm', 'Stop and cancel']);
+    assert.match((await dialog()).body, /cmd-1 \(build, running\), cmd-2 \(serve, queued\)/);
+    await page.$eval('#app-dialog .app-dialog-ok', node => node.click());
+    const retry = await waitRequest(page, 'POST', '/api/agents/a1/control');
+    assert.deepEqual(await page.evaluate(index => window.__requests[index].body, retry), { desired: 'stopped', rev: 2, cancel_commands: true });
+    await answer(page, retry, 200, agent('a1', 'ada', { desired: 'stopped', observed: 'stopped', desired_rev: 3 }));
+    const stopped = [agent('a1', 'ada', { desired: 'stopped', observed: 'stopped', desired_rev: 3 })];
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, stopped);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents'), 200, stopped);
+    await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
+    await settle(page);
+    assert.deepEqual(await cards(page), [['a1', 'ada', 'stopped']]);
+    await page.close();
+  }
+
+  // A decline of the confirmation sends no second stop and the card stays as it was.
+  {
+    const page = await mount();
+    await show(page, 'r1', [agent('a1', 'ada', { desired_rev: 2 })]);
+    await page.$eval('[data-agent-id=a1] .agent-act-stop', node => node.click());
+    const control = await waitRequest(page, 'POST', '/api/agents/a1/control');
+    await answer(page, control, 409, { message: 'agent still has open run_command jobs: cmd-1 (build, running). Repeat the stop with cancel_commands to end them too.', error: 'agent_has_running_commands' });
+    await settle(page);
+    await page.$eval('#app-dialog .app-dialog-cancel', node => node.click());
+    await settle(page);
+    assert.equal(await count(page, 'POST', '/api/agents/a1/control'), 1, 'a decline sends no second stop');
+    assert.deepEqual(await cards(page), [['a1', 'ada', 'idle']]);
+    await page.close();
+  }
+
   // A viewer or a closed room cannot spawn; the button follows the room the panel shows.
   {
     const page = await mount({ role: 'viewer' });

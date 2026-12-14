@@ -198,11 +198,11 @@ export class HttpAgentSource {
     const card = await request(`/api/agents/${encodeURIComponent(id)}/compact`, { method: 'POST', body: { rev: current.desired_rev } });
     this.agents.set(id, card); await this.changed(); return this.normalize(card);
   }
-  async control(id, action) {
+  async control(id, action, { cancelCommands } = {}) {
     const current = this.agents.get(id);
     if (!current) throw new Error('Agent not found');
     const desired = { stop: 'stopped', pause: 'not_accepting', reactivate: 'active', 'start-fresh': 'active' }[action];
-    const card = await request(`/api/agents/${id}/control`, { method: 'POST', body: { desired, rev: current.desired_rev, ...(action === 'start-fresh' ? { start_fresh: true } : {}) } });
+    const card = await request(`/api/agents/${id}/control`, { method: 'POST', body: { desired, rev: current.desired_rev, ...(action === 'start-fresh' ? { start_fresh: true } : {}), cancel_commands: cancelCommands } });
     this.agents.set(id, card); await this.changed(); return this.normalize(card);
   }
   async onEvent(event) {

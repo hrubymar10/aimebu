@@ -783,7 +783,34 @@ func (s *Store) ProjectToolHeadroom(ctx context.Context, projectID string) (Proj
 	return result, nil
 }
 
+// AuthorizeAgentStopAsTool runs, read-only, the refusals a stop_agent stop answers before anything about its target's commands is
+// read: the target's lead cap, the actor's standing in the target's project (authorizeSpawnActor) and the team-flow rule. The
+// server's stop route runs it before the open-commands guard, so a caller who may not stop the agent at all gets the same refusal
+// it got before the guard existed, and never an answer naming another project's jobs.
+func (tx *Tx) AuthorizeAgentStopAsTool(agentID, actorID string) error {
+	var targetLead bool
+	var targetProjectID, targetRoleKey string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead,a.project_id,r.role_key FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, agentID).Scan(&targetLead, &targetProjectID, &targetRoleKey); err != nil {
+		return err
+	}
+	if targetLead && agentID != actorID {
+		return ErrForbidden
+	}
+	if err := tx.authorizeSpawnActor(targetProjectID, "agent", actorID, false); err != nil {
+		return err
+	}
+	if actorID != agentID {
+		if err := tx.flowActorMayTargetAgent(targetProjectID, actorID, agentID, targetRoleKey, "stop"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (tx *Tx) StopAgentAsTool(agentID, actorID string, rev int64) (AgentCard, error) {
+	if err := tx.AuthorizeAgentStopAsTool(agentID, actorID); err != nil {
+		return AgentCard{}, err
+	}
 	var targetLead bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, agentID).Scan(&targetLead); err != nil {
 		return AgentCard{}, err

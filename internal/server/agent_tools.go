@@ -360,6 +360,9 @@ type agentSpawnRequest struct {
 // agentStopRequest is the body of POST /api/agent/agents/{id}/stop, the stop_agent tool.
 type agentStopRequest struct {
 	Rev int64 `json:"rev"`
+	// CancelCommands accepts the ending of the agent's open run_command jobs: without it a stop of an agent that still has one is
+	// refused with 409 agent_has_running_commands, naming the jobs.
+	CancelCommands bool `json:"cancel_commands"`
 }
 
 type agentCompactRequest struct {
@@ -570,12 +573,29 @@ func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	requestBytes, _ := json.Marshal(struct {
-		AgentID string `json:"agent_id"`
-		Rev     int64  `json:"rev"`
-	}{id, req.Rev})
+		AgentID        string `json:"agent_id"`
+		Rev            int64  `json:"rev"`
+		CancelCommands bool   `json:"cancel_commands"`
+	}{id, req.Rev, req.CancelCommands})
 	digestBytes := sha256.Sum256(requestBytes)
 	result, reused, err := s.Store.WithRequestKey(r.Context(), store.RequestKey{ActorKind: "agent", ActorID: caller.ID,
 		Kind: "control", Key: key, Digest: hex.EncodeToString(digestBytes[:])}, func(tx *store.Tx) (string, error) {
+		// Who may stop this agent is decided first (AuthorizeAgentStopAsTool), so a caller who may not gets the refusal it got before
+		// the guard existed; the guard then runs inside the stop's own transaction, so a job that starts between the check and the
+		// stop cannot slip past it.
+		if err := tx.AuthorizeAgentStopAsTool(id, caller.ID); err != nil {
+			return "", err
+		}
+		if jobs, err := tx.OpenAgentCommands(id); err != nil {
+			return "", err
+		} else if len(jobs) > 0 {
+			if !req.CancelCommands {
+				return "", &store.AgentCommandsOpenError{Jobs: jobs}
+			}
+			if err := tx.CancelAgentQueuedCommands(id, store.CommandCancelledBeforeStart); err != nil {
+				return "", err
+			}
+		}
 		updated, err := tx.StopAgentAsTool(id, caller.ID, req.Rev)
 		if err != nil {
 			return "", err
@@ -584,6 +604,11 @@ func (s *Server) agentToolStop(w http.ResponseWriter, r *http.Request) {
 		return string(encoded), err
 	})
 	if err != nil {
+		var open *store.AgentCommandsOpenError
+		if errors.As(err, &open) {
+			apiError(w, http.StatusConflict, "agent_has_running_commands", open.Error())
+			return
+		}
 		spawnError(w, err)
 		return
 	}

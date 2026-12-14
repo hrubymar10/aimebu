@@ -1682,7 +1682,13 @@ agent's checkout, while a chat with an agent of another project (a cross-project
 lead-to-lead chat included) is refused (`scope_mismatch`, 403 `forbidden`) with what is wrong and what to do: run the command with a room of the agent's own project (the refusal names the destination: the `room_id` given, or by default the room that woke the turn) — the
 scope is the agent and its checkout, not the room's project, and one project's
 output never lands in another project's room. `list_commands`, `command_log` and
-`cancel_command` list, read and end them; at most two run at a time per agent. An active lead or dispatcher may also cancel any command of its project (a runaway job of a stuck worker would otherwise hold the test lock): the room gets a system notice naming who cancelled it, and the job's own agent is woken by the end as usual. A worker still cancels only its own commands.
+`cancel_command` list, read and end them; at most two run at a time per agent.
+`list_commands` takes an optional `agent_id`: an active lead or the flow's dispatcher may list another agent of
+its project's jobs (a worker listing another agent's is 403 `forbidden`, an unknown or foreign id 404). A stop
+of an agent that still has a job `queued` or `running` is refused with 409 `agent_has_running_commands` naming
+the jobs, and goes through only when repeated with `cancel_commands:true`, which also cancels the queued jobs —
+a lead ending a worker never silently kills a long command it did not know about, and the person's Stop button
+shows the refusal's message in a confirmation the same way. An active lead or dispatcher may also cancel any command of its project (a runaway job of a stuck worker would otherwise hold the test lock): the room gets a system notice naming who cancelled it, and the job's own agent is woken by the end as usual. A worker still cancels only its own commands.
 After starting a command, end the turn; its completion wakes the agent. A
 `command_log` read of a running job advises this when repeated without new
 output, and escalates after three unchanged repeats in the same turn.

@@ -108,7 +108,9 @@ var catalog = []tool{
 		"room_id":         map[string]string{"type": "string", "description": "Where the completion note goes; defaults to the room your current turn runs in"},
 		"request_key":     map[string]string{"type": "string", "description": "Stable idempotency key for this spawn request"},
 	}, "required": []string{"cmd", "request_key"}}},
-	{"list_commands", "List the commands you started outside your turn, running and finished: state, exit code, duration and the log path.", empty},
+	{"list_commands", "List the commands you started outside your turn, running and finished: state, exit code, duration and the log path. An active lead or the flow's coordinator may pass agent_id to list another agent of its project's jobs instead (a worker only ever lists its own).", map[string]any{"type": "object", "properties": map[string]any{
+		"agent_id": map[string]string{"type": "string", "description": "List this agent's jobs instead of your own; an active lead or the flow's coordinator of the agent's project only"},
+	}, "required": []string{}}},
 	{"command_log", "Read a bounded tail of the full log of one of your commands. For a running job, do not poll; end your turn. Its completion will wake you.", map[string]any{"type": "object", "properties": map[string]any{
 		"job_id": map[string]string{"type": "string"}, "lines": map[string]string{"type": "integer"}, "max_bytes": map[string]string{"type": "integer"},
 	}, "required": []string{"job_id"}}},
@@ -192,9 +194,10 @@ var catalog = []tool{
 		"approved_by": map[string]string{"type": "string", "description": "Number or id of a person's approval message for a choice outside the role's default pool. Ask the person to put this marker on its own line: approve-model tool=<tool> variant=<variant> model=<model>. The model may be its id or launcher label; docker aliases harness-docker. For a disabled role the marker is approve-role role=<role_key>. The refusal prints the exact marker to quote to the person. Free text approves nothing."},
 		"request_key": map[string]string{"type": "string", "description": "Stable idempotency key for this spawn request"},
 	}, "required": []string{"room_id", "request_key", "role_key"}}},
-	{"stop_agent", "Active lead, or the flow's coordinator (the dispatcher). Stop a non-lead agent in your project that you manage (one the flow lets you manage, one you spawned, or one in a room you created), or yourself, using the current desired_rev. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
+	{"stop_agent", "Active lead, or the flow's coordinator (the dispatcher). Stop a non-lead agent in your project that you manage (one the flow lets you manage, one you spawned, or one in a room you created), or yourself, using the current desired_rev. An agent with a running or queued run_command job is not stopped quietly: the stop is refused with 409 agent_has_running_commands naming the jobs, and goes through only with cancel_commands true, which ends them. Use a stable request_key when retrying.", map[string]any{"type": "object", "properties": map[string]any{
 		"agent_id": map[string]string{"type": "string"}, "rev": map[string]string{"type": "integer"},
-		"request_key": map[string]string{"type": "string", "description": "Stable idempotency key for this stop request"},
+		"cancel_commands": map[string]string{"type": "boolean", "description": "End the agent's open run_command jobs with it. Without it a stop of an agent that still has one is refused (409 agent_has_running_commands, naming the jobs)"},
+		"request_key":     map[string]string{"type": "string", "description": "Stable idempotency key for this stop request"},
 	}, "required": []string{"agent_id", "rev", "request_key"}}},
 	{"compact_agent", "Compact your own session, or (leader/dispatcher) one you manage. It runs after the current turn ends and before the next one; it never interrupts a turn.", map[string]any{"type": "object", "properties": map[string]any{
 		"agent_id":    map[string]string{"type": "string", "description": "Target agent id; omit it to compact your own session — self is your own id"},
@@ -326,7 +329,7 @@ func writeRPC(w *bufio.Writer, id, result, rpcError any) error {
 // never the message text; any other code, an answer without one, and every 5xx is not self-correctable and carries the hint.
 var selfCorrectCodes = map[string]bool{
 	"invalid_request": true, "invalid_answer": true, "invalid_attachment": true, "invalid_scope": true, "invalid_kind": true,
-	"stale_rev": true, "idempotency_conflict": true, "shared_room_exists": true,
+	"stale_rev": true, "idempotency_conflict": true, "shared_room_exists": true, "agent_has_running_commands": true,
 }
 
 // httpFailure adds the shared hint to server failures that the agent cannot correct.
@@ -501,6 +504,12 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		}
 	case "list_commands":
 		path = "/api/agent/commands"
+		if agentID := getString("agent_id"); agentID != "" {
+			if agentID != "self" && !agentIDPattern.MatchString(agentID) {
+				return toolResult("invalid agent_id", true)
+			}
+			path += "?" + url.Values{"agent_id": []string{agentID}}.Encode()
+		}
 	case "reorientation":
 		path = "/api/agent/reorientation"
 	case "command_log", "cancel_command":
@@ -795,7 +804,7 @@ func (s Server) call(ctx context.Context, name string, raw json.RawMessage) any 
 		if json.Unmarshal(args["rev"], &revision) != nil {
 			return toolResult("rev must be an integer", true)
 		}
-		body = map[string]any{"rev": revision}
+		body = map[string]any{"rev": revision, "cancel_commands": getBool("cancel_commands")}
 	case "compact_agent":
 		agentID := getString("agent_id")
 		if agentID == "" {

@@ -152,14 +152,23 @@ export class AgentsStore {
     } finally { this.patchOutput(token, { loading: false }); }
   }
 
-  // A call belongs to the room it was made in: its refusal, and the read after it, are dropped once the panel moved on.
-  async control(id, action) {
+  // A call belongs to the room it was made in: its refusal, and the read after it, are dropped once the panel moved on. A stop the
+  // server refused with agent_has_running_commands — its message names the open jobs — is confirmed and repeated with cancel_commands.
+  async control(id, action, { cancelCommands } = {}) {
     const generation = this.generation;
     this.onError('');
     try {
-      await this.source.control(id, action);
+      await this.source.control(id, action, { cancelCommands });
       if (this.alive && generation === this.generation) await this.refresh();
-    } catch (error) { if (this.alive && generation === this.generation) this.onError(error.message); }
+    } catch (error) {
+      if (!this.alive || generation !== this.generation) return;
+      // A stop the guard refused asks once more (a retry that is refused again — new jobs went off in between — asks again); any
+      // other failure, and a decline, shows the error.
+      if (error.code === 'agent_has_running_commands' &&
+          await confirmDialog(error.message, { confirm: 'Stop and cancel', danger: true }))
+        return this.control(id, action, { cancelCommands: true });
+      this.onError(error.message);
+    }
   }
 
   async clearContext(agent) {

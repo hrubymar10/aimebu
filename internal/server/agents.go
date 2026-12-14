@@ -1635,6 +1635,10 @@ func spawnError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "invalid_scope", "bulk controls are unavailable in private chats")
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, 403, "forbidden", "actor is not allowed to manage this agent")
+	case errors.As(err, new(*store.AgentCommandsOpenError)):
+		var open *store.AgentCommandsOpenError
+		_ = errors.As(err, &open)
+		apiError(w, 409, "agent_has_running_commands", open.Error())
 	case errors.Is(err, store.ErrHomeLeadOnly):
 		apiError(w, 409, "home_is_lead_only", "this project's home room accepts only lead roles; spawn other agents into a task room such as general, or turn off Home room: lead only in the project settings")
 	case errors.Is(err, store.ErrRoleOccupied):
@@ -1681,6 +1685,9 @@ func (s *Server) agentControl(w http.ResponseWriter, r *http.Request) {
 		Desired    string `json:"desired"`
 		Rev        int64  `json:"rev"`
 		StartFresh bool   `json:"start_fresh"`
+		// CancelCommands accepts the ending of the agent's open run_command jobs: without it a stop of an agent that still has one is
+		// refused with 409 agent_has_running_commands, naming the jobs (the refusal's message is what the UI's Stop confirmation shows).
+		CancelCommands bool `json:"cancel_commands"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -1781,6 +1788,19 @@ func (s *Server) agentControl(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.Store.Tx(r.Context(), func(tx *store.Tx) error {
 		var err error
+		if req.Desired == "stopped" {
+			// The guard runs inside the stop's own transaction, so a job that starts between the check and the stop cannot slip past it.
+			if jobs, jobErr := tx.OpenAgentCommands(id); jobErr != nil {
+				return jobErr
+			} else if len(jobs) > 0 {
+				if !req.CancelCommands {
+					return &store.AgentCommandsOpenError{Jobs: jobs}
+				}
+				if err := tx.CancelAgentQueuedCommands(id, store.CommandCancelledBeforeStart); err != nil {
+					return err
+				}
+			}
+		}
 		if req.StartFresh {
 			updated, err = tx.StartAgentFresh(id, userID(r), req.Rev)
 		} else {

@@ -37,13 +37,15 @@ const (
 // An end the server infers, rather than one the machine reported, is recorded with one of these errors. The machine's own evidence (a late
 // start, a reported end) still corrects it, so an inference never hides what really happened.
 const (
-	commandNeverStarted         = "the machine never started this command"
-	commandCancelledBeforeStart = "cancelled before the machine confirmed its start"
+	commandNeverStarted = "the machine never started this command"
+	// CommandCancelledBeforeStart is the error of a job cancelled before its machine confirmed its start: the server closed the row
+	// itself (a cancel_command of a queued job, or a stop with cancel_commands), and the machine's own evidence may still replace it.
+	CommandCancelledBeforeStart = "cancelled before the machine confirmed its start"
 )
 
 // commandEndInferred says whether a job's end was inferred by the server, so the machine's own report may still replace it.
 func commandEndInferred(job CommandJob) bool {
-	return (job.State == "failed" && job.Error == commandNeverStarted) || (job.State == "cancelled" && job.Error == commandCancelledBeforeStart)
+	return (job.State == "failed" && job.Error == commandNeverStarted) || (job.State == "cancelled" && job.Error == CommandCancelledBeforeStart)
 }
 
 // CommandJob is one long command an agent started outside its turn. It runs under the supervisor in the agent's own checkout, and its
@@ -413,10 +415,10 @@ func (s *Store) CancelCommand(ctx context.Context, id string) (CommandJob, error
 			return nil // only a job that never started is cancelled here; a running one ends on its machine's report
 		}
 		if _, err := tx.Exec(`UPDATE command_job SET state='cancelled',error=?,ended_at=? WHERE id=?`,
-			commandCancelledBeforeStart, timestamp(), id); err != nil {
+			CommandCancelledBeforeStart, timestamp(), id); err != nil {
 			return err
 		}
-		job.State, job.Error, job.EndedAt = "cancelled", commandCancelledBeforeStart, timestamp()
+		job.State, job.Error, job.EndedAt = "cancelled", CommandCancelledBeforeStart, timestamp()
 		_, err = tx.AppendEvent(Event{Kind: "command_finished", ProjectID: job.ProjectID, RoomID: job.RoomID,
 			AgentID: job.AgentID, PayloadJSON: payloadJSON(map[string]string{"job_id": job.ID, "label": job.Label,
 				"state": "cancelled", "not_woken": "cancelled_before_start"})})
@@ -444,6 +446,140 @@ func (s *Store) CommandJobs(ctx context.Context, agentID string) ([]CommandJob, 
 		jobs = append(jobs, job)
 	}
 	return jobs, rows.Err()
+}
+
+// PersonOpenAgentCommands lists the open run_command jobs of one agent for a person. It answers them only when the person has room
+// access to the agent — a member of its project who is its owner or operator, or has a seat in one of its non-chat rooms, or a person
+// with a footing in one of its chats between agents (the rule of UserRoomAccess, over every room the agent is still in). An unknown
+// agent answers ErrForbidden, like one the person may not see, so the answer does not tell a stranger which agent ids exist.
+func (s *Store) PersonOpenAgentCommands(ctx context.Context, agentID, userID string) ([]CommandJob, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return nil, err
+	}
+	var jobs []CommandJob
+	err := s.Tx(ctx, func(tx *Tx) error {
+		var exists int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM agent WHERE id=?`, agentID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return ErrForbidden
+		}
+		var allowed int
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM room r JOIN room_member rm ON rm.room_id=r.id
+			AND rm.member_kind='agent' AND rm.member_id=? AND rm.left_at IS NULL
+			WHERE (r.project_id<>`+agentDMProjectSQL+` AND r.kind<>'dm'
+				AND EXISTS (SELECT 1 FROM membership pm WHERE pm.project_id=r.project_id AND pm.user_id=?)
+				AND (r.restricted=0 OR EXISTS (SELECT 1 FROM membership oversight WHERE oversight.project_id=r.project_id
+					AND oversight.user_id=? AND oversight.role IN ('owner','operator'))
+				OR EXISTS (SELECT 1 FROM room_member um WHERE um.room_id=r.id AND um.member_kind='user' AND um.member_id=? AND um.left_at IS NULL)))
+			OR (r.project_id=`+agentDMProjectSQL+`
+				AND EXISTS (SELECT 1 FROM room_member um WHERE um.room_id=r.id AND um.member_kind='user' AND um.member_id=? AND um.left_at IS NULL)
+				AND `+agentDMEligibleSQL+")", agentID, userID, userID, userID, userID, userID).Scan(&allowed); err != nil {
+			return err
+		}
+		if allowed == 0 {
+			return ErrForbidden
+		}
+		var err error
+		jobs, err = tx.OpenAgentCommands(agentID)
+		return err
+	})
+	return jobs, err
+}
+
+// AgentCommandsOpenError refuses a stop of an agent that still has open run_command jobs: the jobs it names would be ended with it,
+// so the stop goes through only when the caller asks for that explicitly (cancel_commands).
+type AgentCommandsOpenError struct {
+	Jobs []CommandJob
+}
+
+func (e *AgentCommandsOpenError) Error() string {
+	names := make([]string, 0, len(e.Jobs))
+	for _, job := range e.Jobs {
+		name := job.ID + " (" + job.State + ")"
+		if job.Label != "" {
+			name = job.ID + " (" + job.Label + ", " + job.State + ")"
+		}
+		names = append(names, name)
+	}
+	return fmt.Sprintf("the agent still has %d open run_command job(s): %s; stopping it would end them, so repeat the stop with cancel_commands to end them too",
+		len(e.Jobs), strings.Join(names, ", "))
+}
+
+// OpenAgentCommands lists the run_command jobs of one agent the server still counts as queued or running, oldest first: the jobs a
+// stop of that agent would end.
+func (s *Store) OpenAgentCommands(ctx context.Context, agentID string) ([]CommandJob, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+commandColumns+` FROM command_job WHERE agent_id=? AND state IN ('queued','running') ORDER BY created_at,id`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanCommandRows(rows)
+}
+
+// OpenAgentCommands (on a Tx) lists the run_command jobs of one agent the server still counts as queued or running, oldest first: the
+// jobs a stop of that agent would end. It runs inside the caller's transaction, so the check and the stop it guards see one state.
+func (tx *Tx) OpenAgentCommands(agentID string) ([]CommandJob, error) {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT `+commandColumns+` FROM command_job WHERE agent_id=? AND state IN ('queued','running') ORDER BY created_at,id`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanCommandRows(rows)
+}
+
+func scanCommandRows(rows *sql.Rows) ([]CommandJob, error) {
+	var jobs []CommandJob
+	for rows.Next() {
+		job, err := scanCommand(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
+// CancelAgentQueuedCommands cancels, inside the caller's transaction, every queued job of an agent whose stop was accepted with
+// cancel_commands: a start that was never confirmed cannot be killed by the machine (it knows no job yet), so the server closes the row
+// itself, the way CancelCommand does. A late start is still killed: the machine's answer to a job the store already ended fails the row
+// only if it was still open, and the running jobs the machine does know are killed by the stop control as usual.
+func (tx *Tx) CancelAgentQueuedCommands(agentID, reason string) error {
+	rows, err := tx.tx.QueryContext(tx.ctx, `SELECT id,project_id,room_id,label FROM command_job WHERE agent_id=? AND state='queued' ORDER BY created_at,id`, agentID)
+	if err != nil {
+		return err
+	}
+	type queued struct{ id, projectID, roomID, label string }
+	jobs := []queued{}
+	for rows.Next() {
+		var job queued
+		if err := rows.Scan(&job.id, &job.projectID, &job.roomID, &job.label); err != nil {
+			rows.Close()
+			return err
+		}
+		jobs = append(jobs, job)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if _, err := tx.Exec(`UPDATE command_job SET state='cancelled',error=?,ended_at=? WHERE id=? AND state='queued'`,
+			reason, timestamp(), job.id); err != nil {
+			return err
+		}
+		if _, err := tx.AppendEvent(Event{Kind: "command_finished", ProjectID: job.projectID, RoomID: job.roomID,
+			PayloadJSON: payloadJSON(map[string]string{"job_id": job.id, "label": job.label, "state": "cancelled",
+				"reason": "agent_stopped", "not_woken": "agent_stopped"})}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // OpenCommandJobs lists the jobs of one machine the server still counts as queued or running: what a hung supervisor may be running.
