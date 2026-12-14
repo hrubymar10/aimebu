@@ -41,6 +41,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
+	"github.com/hrubymar10/aimebu/v2/internal/commandguard"
 )
 
 // SupportedVersion is the OpenCode release this adapter's event parsing and
@@ -194,6 +195,13 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		servers["aimebu"] = map[string]any{
 			"type": "remote", "url": endpoint, "headers": map[string]string{"Authorization": authorization}, "enabled": true}
 		config["mcp"] = servers
+		// The project's command guard: each pattern is its own `permission.bash` key, "deny", matched by OpenCode against the whole command
+		// string exactly as the pattern was written (the dialect is the same anchored glob). A catch-all key would deny every command, and
+		// OpenCode takes the last matching rule, so a project's own patterns are the only ones here. A denied call fails inside the tool, the
+		// process is never started, and the model reads the shared refusal (internal/commandguard).
+		if permission := commandguard.OpenCodePermission(spec.Agent.CommandGuardPatterns); permission != nil {
+			config["permission"] = map[string]any{"bash": permission}
+		}
 	} else {
 		// Diagnostic and correction turns may read but never act: the tools
 		// that act are denied, which removes them from the model's tool list.

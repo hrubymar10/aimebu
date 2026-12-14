@@ -332,9 +332,17 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 			if err := tx.recordTurnEffortSelection(special.ID, tool, effortPreference); err != nil {
 				return err
 			}
+			// The command guard is generated on normal turns only: a correction or diagnostic turn may not act at all (its harness denies bash),
+			// so the guard text would be dead weight there and a place for the two rules to disagree (internal/commandguard).
+			var commandGuard []string
+			if special.Mode == "normal" {
+				if commandGuard, err = tx.commandGuardPatterns(projectID); err != nil {
+					return err
+				}
+			}
 			delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: special.ID, Providers: providers,
 				Mode: adapter.Mode(special.Mode), ParentTurnID: special.ParentTurnID, Notes: specialNotes,
-				Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference}, Context: contextJSON, AllowedTools: allowedTools,
+				Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference, CommandGuardPatterns: commandGuard}, Context: contextJSON, AllowedTools: allowedTools,
 				NativeSessionHandle: handle, NativeSessionStarted: started, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer, CompactSession: special.CompactSession}
 			if delivery.CompactRequestID, err = tx.pendingCompactRequest(agentID, generation); err != nil {
 				return err
@@ -725,8 +733,12 @@ func (s *Store) PrepareDispatch(ctx context.Context, agentID, afterRoom string) 
 		if err != nil {
 			return err
 		}
+		commandGuard, err := tx.commandGuardPatterns(projectID)
+		if err != nil {
+			return err
+		}
 		delivery = protocol.Delivery{AgentID: agentID, Generation: generation, DesiredRev: desiredRev, TurnID: turn.ID, Mode: adapter.ModeNormal, Notes: notes, Providers: providers,
-			Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference}, Context: contextJSON,
+			Agent: adapter.AgentSpec{ID: agentID, Tool: tool, Variant: variant, LauncherID: launcherID, Model: model, Provider: provider, Effort: effortPreference, CommandGuardPatterns: commandGuard}, Context: contextJSON,
 			NativeSessionHandle: handle, NativeSessionStarted: started, ImportLegacySession: legacyCopy, ForkSession: forking, CheckoutPath: checkoutPath, LaunchPath: launchPath, AgentIsLead: lead, AgentIsReviewer: reviewer}
 		if delivery.CompactRequestID, err = tx.pendingCompactRequest(agentID, generation); err != nil {
 			return err

@@ -2536,7 +2536,7 @@ DROP TABLE request_key_192_old;
 -- keep each lookup to the rows it means.
 CREATE INDEX IF NOT EXISTS usage_record_cost_missing ON usage_record(model) WHERE cost_est IS NULL;
 CREATE INDEX IF NOT EXISTS event_pricing_missing ON event(project_id, seq) WHERE kind='pricing_missing';
-`}, {196, roleResearcherConfigReadMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent).
+`}, {196, roleResearcherConfigReadMigration()}, {197, ``}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns).
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.
@@ -2880,6 +2880,21 @@ func ensureCommitGuardPatterns(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// ensureCommandGuardPatterns adds settings_project.command_guard_patterns unless a database already has it: the project's command guard, one
+// anchored glob per line (internal/commandguard), carried into each turn's harness so a matching inline bash command is refused. Empty by
+// default, which ships the guard off: no project blocks a command until its owner writes a pattern.
+func ensureCommandGuardPatterns(ctx context.Context, tx *sql.Tx) error {
+	var present int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('settings_project') WHERE name='command_guard_patterns'`).Scan(&present); err != nil {
+		return err
+	}
+	if present > 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE settings_project ADD COLUMN command_guard_patterns TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
 // ensureCommandEnvNames adds settings_project.command_env_names unless a database already has it, and seeds it with the Go toolchain names the
 // basic command allowlist carried before them (internal/adapter.CommandEnvNamesGo): the project setting "Environment passed to commands"
 // (internal/adapter.ParseCommandEnvNames). Seeding only when the column is added keeps a project that later emptied its list empty across a
@@ -3194,6 +3209,9 @@ func migrateUpTo(ctx context.Context, db *sql.DB, limit int) error {
 		}
 		if err == nil && m.version == 193 {
 			err = ensureCompactRequesterColumns(ctx, tx)
+		}
+		if err == nil && m.version == 197 {
+			err = ensureCommandGuardPatterns(ctx, tx)
 		}
 		var droppedRoomLimits []string
 		if err == nil && strings.Contains(m.sql, roomLimitsMarker) {

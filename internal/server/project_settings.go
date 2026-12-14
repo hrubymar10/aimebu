@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/commandguard"
 	"github.com/hrubymar10/aimebu/v2/internal/commitguard"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/worktree"
@@ -32,6 +33,7 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 		WorkerRecoveryEscalateMinutes  *int    `json:"worker_recovery_escalate_minutes"`
 		WorkerIdleNoticeMinutes        *int    `json:"worker_idle_notice_minutes"`
 		CommitGuardPatterns            *string `json:"commit_guard_patterns"`
+		CommandGuardPatterns           *string `json:"command_guard_patterns"`
 		CommandEnvNames                *string `json:"command_env_names"`
 		UsageSkipThreshold             *int    `json:"usage_skip_threshold"`
 		ReclaimableBuildDirs           *string `json:"reclaimable_build_dirs"`
@@ -39,7 +41,7 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil && req.CommandEnvNames == nil && req.UsageSkipThreshold == nil && req.ReclaimableBuildDirs == nil {
+	if req.AutoResumeAfterCleanDiagnostic == nil && req.WorktreeMode == nil && req.HomeLeadOnly == nil && req.MaxLiveAgents == nil && req.ReviewerAgents == nil && req.WorkerRecoveryToLead == nil && req.WorkerRecoveryEscalateMinutes == nil && req.WorkerIdleNoticeMinutes == nil && req.CommitGuardPatterns == nil && req.CommandGuardPatterns == nil && req.CommandEnvNames == nil && req.UsageSkipThreshold == nil && req.ReclaimableBuildDirs == nil {
 		apiError(w, 400, "invalid_request", "a project setting is required")
 		return
 	}
@@ -75,6 +77,16 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	if req.CommandGuardPatterns != nil {
+		if _, err := commandguard.ParseSetting(*req.CommandGuardPatterns); err != nil {
+			if errors.Is(err, commandguard.ErrSettingTooLarge) {
+				apiError(w, 400, "invalid_request", "command_guard_patterns must be at most "+strconv.Itoa(commandguard.MaxSettingBytes>>10)+" KiB")
+			} else {
+				apiError(w, 400, "invalid_request", "command_guard_patterns: "+err.Error())
+			}
+			return
+		}
+	}
 	if req.CommandEnvNames != nil {
 		if _, err := adapter.ParseCommandEnvNames(*req.CommandEnvNames); err != nil {
 			apiError(w, 400, "invalid_request", "command_env_names: "+err.Error())
@@ -91,7 +103,7 @@ func (s *Server) projectRecoverySettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns, CommandEnvNames: req.CommandEnvNames, UsageSkipThreshold: req.UsageSkipThreshold, ReclaimableBuildDirs: req.ReclaimableBuildDirs})
+	settings, err := s.Store.SetProjectRecoverySettings(r.Context(), projectID, userID(r), store.ProjectSettingsUpdate{AutoResumeAfterCleanDiagnostic: req.AutoResumeAfterCleanDiagnostic, WorktreeMode: req.WorktreeMode, HomeLeadOnly: req.HomeLeadOnly, MaxLiveAgents: req.MaxLiveAgents, ReviewerAgents: req.ReviewerAgents, WorkerRecoveryToLead: req.WorkerRecoveryToLead, WorkerRecoveryEscalateMinutes: req.WorkerRecoveryEscalateMinutes, WorkerIdleNoticeMinutes: req.WorkerIdleNoticeMinutes, CommitGuardPatterns: req.CommitGuardPatterns, CommandGuardPatterns: req.CommandGuardPatterns, CommandEnvNames: req.CommandEnvNames, UsageSkipThreshold: req.UsageSkipThreshold, ReclaimableBuildDirs: req.ReclaimableBuildDirs})
 	if err != nil {
 		fail(w, err)
 		return

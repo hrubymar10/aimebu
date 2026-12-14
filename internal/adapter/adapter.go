@@ -29,6 +29,11 @@ type AgentSpec struct {
 	// fingerprint through the arguments it adds, so a changed preference ends
 	// the warm process rather than silently switching its level.
 	Effort *string `json:"effort,omitempty"`
+	// CommandGuardPatterns is the agent's project's command guard (internal/commandguard): anchored globs over the whole bash command the
+	// harness must refuse and send through the aimebu run_command tool instead. The store sets it on normal turns only, so a correction or
+	// diagnostic turn never carries it; empty means the project ships no pattern, and only the Pi turn's default bash timeout applies. It is
+	// part of the warm fingerprint through the arguments and files it produces, so a changed setting reaches the next turn of a warm process.
+	CommandGuardPatterns []string `json:"command_guard_patterns,omitempty"`
 }
 
 // CustomProvider is an OpenAI-compatible endpoint an OpenCode turn runs its model on: the owner's setting for the harness, carried with

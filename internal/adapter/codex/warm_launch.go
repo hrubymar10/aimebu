@@ -111,6 +111,11 @@ func (a *Adapter) prepareWarm(spec adapter.TurnSpec) (warmLaunch, error) {
 			return warmLaunch{}, err
 		}
 		l.config = data
+		// A warm Codex reads the generated command-guard rules once, at startup like its config, so a changed guard has to end that process: the
+		// rules text is part of what the fingerprint hashes (internal/commandguard).
+		if rules, err := os.ReadFile(filepath.Join(runtimeDir, "rules", "aimebu-guard.rules")); err == nil {
+			l.config = append(append([]byte(nil), data...), rules...)
+		}
 		if spec.AgentTools != nil {
 			l.key = adapter.AgentKeyEnv + "=" + spec.AgentTools.Key
 		}

@@ -27,6 +27,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/agenttools"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
+	"github.com/hrubymar10/aimebu/v2/internal/commandguard"
 )
 
 type Adapter struct {
@@ -256,6 +257,15 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 		if err := writePrivate(filepath.Join(agentDir, "mcp.json"), config); err != nil {
 			return nil, err
 		}
+		// The project's command guard: one generated extension, loaded explicitly, that blocks a matching bash tool call with the shared refusal
+		// and gives every bash call a default timeout when the model named none. It is written on every turn that acts (a correction or
+		// diagnostic turn may not run bash at all), into the private agent directory, so a changed setting reaches the next turn even in a warm
+		// process; the Docker layer leaves a real file there alone (internal/commandguard).
+		guardArgs, err := writeCommandGuardExtension(spec, agentDir)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, guardArgs...)
 		// The bounded Ollama Cloud model is supplied by the user's installed
 		// provider extension. Load only that extension into this private Pi
 		// agent directory; do not import the user's other packages.
@@ -348,6 +358,28 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	}()
 	go t.run(stdout, stderr)
 	return t, nil
+}
+
+// commandGuardExtensionFile is the name the generated command-guard extension has in the private agent directory: a real file there, not a
+// directory entry the Docker layer links from the container's own agent directory, so the person's extensions are neither replaced nor hidden.
+const commandGuardExtensionFile = "aimebu-command-guard.ts"
+
+// writeCommandGuardExtension writes the guard extension into the private agent directory and returns the --extension arguments that load it, as
+// the harness has to see the path (a Docker turn's container may see the checkout, and this directory, under another prefix). It is written
+// even for a project with no pattern: the extension's default bash timeout is the other half of the guard (internal/commandguard).
+func writeCommandGuardExtension(spec adapter.TurnSpec, agentDir string) ([]string, error) {
+	if agentDir == "" {
+		return nil, nil
+	}
+	host := filepath.Join(agentDir, commandGuardExtensionFile)
+	if err := writePrivate(host, []byte(commandguard.PiExtension(spec.Agent.CommandGuardPatterns))); err != nil {
+		return nil, err
+	}
+	visible, err := adapter.VisiblePath(spec, host)
+	if err != nil {
+		return nil, err
+	}
+	return []string{"--extension", visible}, nil
 }
 
 func ollamaCloudExtension() string {

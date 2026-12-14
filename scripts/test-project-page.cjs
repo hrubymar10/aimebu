@@ -1052,7 +1052,7 @@ async function main() {
       await ready(page);
       await page.waitForSelector('#project-commit-guard');
       assert.equal(await page.$eval('#project-commit-guard', el => el.value), '# mine\nfirst-word\n');
-      assert.deepEqual(await page.$eval('#project-commit-guard-save', el => [el.disabled, el.title, el.getAttribute('aria-label'), el.textContent.trim(), !!el.querySelector('.icon-mask-check')]), [true, 'Save commit guard patterns', 'Save commit guard patterns', '', true], 'an unchanged field cannot be saved; the button is an icon with a tooltip');
+      assert.deepEqual(await page.$eval('#project-commit-guard-save', el => [el.disabled, el.title, el.getAttribute('aria-label'), el.textContent.trim(), !!el.querySelector('.icon-mask-check')]), [true, 'Save Commit guard patterns', 'Save Commit guard patterns', '', true], 'an unchanged field cannot be saved; the button is an icon with a tooltip');
       await page.$eval('#project-commit-guard', el => { el.value = 'first-word\nsecond-(word'; el.dispatchEvent(new Event('input', { bubbles: true })); });
       await page.waitForFunction(() => !document.querySelector('#project-commit-guard-save').disabled);
       await page.evaluate(() => { const real = window.__project.store.source.update; window.__project.store.source.update = async () => { throw new Error('commit_guard_patterns: line 2 is not a valid regular expression'); }; window.__realUpdate = real; });
@@ -1076,6 +1076,31 @@ async function main() {
       const viewer = await mount({ role: 'viewer', settings: { worktree_mode: 'auto', commit_guard_patterns: 'saved-word\n' } });
       await viewer.waitForFunction(() => document.querySelector('#project-commit-guard')?.value === 'saved-word\n');
       assert.deepEqual(await viewer.evaluate(() => [document.querySelector('#project-commit-guard').disabled, document.querySelector('#project-commit-guard-save').disabled]), [true, true]);
+      await viewer.close();
+    }
+    // The command guard field: it shows the saved patterns, saves the text with the icon button, keeps the text when the server refuses a save,
+    // and is read-only for someone who cannot edit the project.
+    {
+      const page = await mount({ settings: { worktree_mode: 'auto', command_guard_patterns: '# overnight hang\n*cargo test*\n' } });
+      await ready(page);
+      await page.waitForSelector('#project-command-guard');
+      assert.equal(await page.$eval('#project-command-guard', el => el.value), '# overnight hang\n*cargo test*\n');
+      assert.deepEqual(await page.$eval('#project-command-guard-save', el => [el.disabled, el.title, el.getAttribute('aria-label'), !!el.querySelector('.icon-mask-check')]), [true, 'Save Command guard patterns', 'Save Command guard patterns', true], 'an unchanged field cannot be saved; the button is an icon with a tooltip');
+      await page.$eval('#project-command-guard', el => { el.value = '*cargo test*\n*go test*\n'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForFunction(() => !document.querySelector('#project-command-guard-save').disabled);
+      await page.evaluate(() => { const real = window.__project.store.source.update; window.__project.store.source.update = async () => { throw new Error('command_guard_patterns must be at most 32 KiB'); }; window.__realGuardUpdate = real; });
+      await page.$eval('#project-command-guard-save', el => el.click());
+      await page.waitForFunction(() => document.querySelector('#project-settings-error').textContent.includes('32 KiB'));
+      assert.equal(await page.$eval('#project-command-guard', el => el.value), '*cargo test*\n*go test*\n', 'the text stays for the person to fix');
+      await page.evaluate(() => { window.__project.store.source.update = window.__realGuardUpdate; });
+      await page.$eval('#project-command-guard-save', el => el.click());
+      await page.waitForFunction(() => document.querySelector('#project-settings-error').textContent === '' && document.querySelector('#project-command-guard-save').disabled);
+      assert.deepEqual((await page.evaluate(() => window.__calls.filter(call => call[0] === 'update'))).at(-1), ['update', 'p1', { command_guard_patterns: '*cargo test*\n*go test*\n' }]);
+      assert.equal(await page.$eval('#project-command-guard', el => el.value), '*cargo test*\n*go test*\n');
+      await page.close();
+      const viewer = await mount({ role: 'viewer', settings: { worktree_mode: 'auto', command_guard_patterns: 'saved-word\n' } });
+      await viewer.waitForFunction(() => document.querySelector('#project-command-guard')?.value === 'saved-word\n');
+      assert.deepEqual(await viewer.evaluate(() => [document.querySelector('#project-command-guard').disabled, document.querySelector('#project-command-guard-save').disabled]), [true, true]);
       await viewer.close();
     }
     // The environment-passed-to-commands field: it shows the saved names, saves the text with the icon button, keeps the text when the server

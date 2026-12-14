@@ -232,6 +232,12 @@ func TestNativeMCPAndDockerIsolation(t *testing.T) {
 					}
 					continue
 				}
+				if entry.Name() == commandGuardExtensionFile {
+					if entry.Type()&os.ModeSymlink != 0 {
+						t.Fatal("the command-guard extension must be the adapter's own file, not a link")
+					}
+					continue
+				}
 				if realEntries[entry.Name()] {
 					if entry.Type()&os.ModeSymlink != 0 {
 						t.Fatalf("a real %s in the private directory must be left alone, not replaced by a link", entry.Name())

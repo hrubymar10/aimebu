@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"strconv"
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/commandguard"
 	"github.com/hrubymar10/aimebu/v2/internal/commitguard"
 	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
@@ -27,6 +29,10 @@ type ProjectRecoverySettings struct {
 	WorkerIdleNoticeMinutes int `json:"worker_idle_notice_minutes"`
 	// CommitGuardPatterns is the project's own commit-guard list: one regular expression per line, `#` comments allowed (internal/commitguard).
 	CommitGuardPatterns string `json:"commit_guard_patterns"`
+	// CommandGuardPatterns is the project's command guard: one anchored glob per line, `#` comments allowed (internal/commandguard). A
+	// matching bash command is refused in each turn's harness, so it has to run through the aimebu run_command tool instead. Empty by
+	// default: nothing ships enabled.
+	CommandGuardPatterns string `json:"command_guard_patterns"`
 	// CommandEnvNames is the project's "Environment passed to commands" setting: the comma-separated variable names an agent's run_command job
 	// is additionally given from the supervisor's own environment (internal/adapter.ParseCommandEnvNames; validated on save, migration 179
 	// seeded it with the Go toolchain names).
@@ -50,6 +56,7 @@ type ProjectSettingsUpdate struct {
 	WorkerRecoveryEscalateMinutes  *int
 	WorkerIdleNoticeMinutes        *int
 	CommitGuardPatterns            *string
+	CommandGuardPatterns           *string
 	CommandEnvNames                *string
 	UsageSkipThreshold             *int
 	ReclaimableBuildDirs           *string
@@ -63,6 +70,48 @@ func (s *Store) ProjectCommitGuardPatterns(ctx context.Context, projectID string
 		return "", nil
 	}
 	return text, err
+}
+
+// ProjectCommandGuardPatterns is the project's command-guard patterns as a turn carries them, in the order the person wrote them: empty when
+// it has no settings row or no pattern. The save path validates the whole text and refuses a line the dialect cannot parse, but a line that
+// reached the table anyway (a row an older build saved, or a hand edit) only costs its own line: the read skips it with a warning and keeps
+// the rest, so one bad comma cannot switch the whole guard off.
+func (s *Store) ProjectCommandGuardPatterns(ctx context.Context, projectID string) ([]string, error) {
+	var text string
+	err := s.db.QueryRowContext(ctx, `SELECT command_guard_patterns FROM settings_project WHERE project_id=?`, projectID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return lenientGuardPatterns(projectID, text)
+}
+
+// commandGuardPatterns is ProjectCommandGuardPatterns inside a dispatch transaction: the patterns the turn's harness carries.
+func (tx *Tx) commandGuardPatterns(projectID string) ([]string, error) {
+	var text string
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT command_guard_patterns FROM settings_project WHERE project_id=?`, projectID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return lenientGuardPatterns(projectID, text)
+}
+
+// lenientGuardPatterns parses a stored command-guard setting the lenient way and logs each line the dialect had to skip: the log names the
+// line number so a person can find the row, and carries no pattern text, like the rest of the guard's logs.
+func lenientGuardPatterns(projectID, text string) ([]string, error) {
+	patterns, skipped, err := commandguard.ParseSettingLenient(text)
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range skipped {
+		log.Printf("project %s: command guard pattern line %d dropped (a pattern may not contain a comma)", projectID, line)
+	}
+	return patterns, nil
 }
 
 // ProjectCommandEnvNames is the project's "Environment passed to commands" list as it reaches a command frame: the names the setting names,
@@ -139,8 +188,8 @@ func (s *Store) GetProjectRecoverySettings(ctx context.Context, projectID, userI
 		return ProjectRecoverySettings{}, err
 	}
 	var settings ProjectRecoverySettings
-	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_env_names,usage_skip_threshold,reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).
-		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold, &settings.ReclaimableBuildDirs)
+	err := s.db.QueryRowContext(ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_guard_patterns,command_env_names,usage_skip_threshold,reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).
+		Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold, &settings.ReclaimableBuildDirs)
 	if err == nil {
 		err = s.fillReviewerSettings(ctx, &settings)
 	}
@@ -167,6 +216,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 	}
 	if update.CommitGuardPatterns != nil {
 		if _, err := commitguard.ParseSetting(*update.CommitGuardPatterns); err != nil {
+			return ProjectRecoverySettings{}, ErrInvalidTransition
+		}
+	}
+	if update.CommandGuardPatterns != nil {
+		if _, err := commandguard.ParseSetting(*update.CommandGuardPatterns); err != nil {
 			return ProjectRecoverySettings{}, ErrInvalidTransition
 		}
 	}
@@ -235,6 +289,11 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				return err
 			}
 		}
+		if update.CommandGuardPatterns != nil {
+			if _, err := tx.Exec(`UPDATE settings_project SET command_guard_patterns=? WHERE project_id=?`, *update.CommandGuardPatterns, projectID); err != nil {
+				return err
+			}
+		}
 		if update.CommandEnvNames != nil {
 			if _, err := tx.Exec(`UPDATE settings_project SET command_env_names=? WHERE project_id=?`, *update.CommandEnvNames, projectID); err != nil {
 				return err
@@ -262,8 +321,8 @@ func (s *Store) SetProjectRecoverySettings(ctx context.Context, projectID, userI
 				}
 			}
 		}
-		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_env_names,usage_skip_threshold,reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).
-			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold, &settings.ReclaimableBuildDirs); err != nil {
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT auto_resume_after_clean_diagnostic,worktree_mode,home_lead_only,max_live_agents,reviewer_agents,worker_recovery_to_lead,worker_recovery_escalate_minutes,worker_idle_notice_minutes,commit_guard_patterns,command_guard_patterns,command_env_names,usage_skip_threshold,reclaimable_build_dirs FROM settings_project WHERE project_id=?`, projectID).
+			Scan(&settings.AutoResumeAfterCleanDiagnostic, &settings.WorktreeMode, &settings.HomeLeadOnly, &settings.MaxLiveAgents, &settings.ReviewerAgents, &settings.WorkerRecoveryToLead, &settings.WorkerRecoveryEscalateMinutes, &settings.WorkerIdleNoticeMinutes, &settings.CommitGuardPatterns, &settings.CommandGuardPatterns, &settings.CommandEnvNames, &settings.UsageSkipThreshold, &settings.ReclaimableBuildDirs); err != nil {
 			return err
 		}
 		if err := tx.fillReviewerSettings(&settings); err != nil {

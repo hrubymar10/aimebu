@@ -21,6 +21,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/prompt"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
+	"github.com/hrubymar10/aimebu/v2/internal/commandguard"
 	"github.com/hrubymar10/aimebu/v2/internal/harness"
 )
 
@@ -73,6 +74,16 @@ const (
 	backgroundTasksEnvVar = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 	backgroundTasksEnv    = backgroundTasksEnvVar + "=1"
 )
+
+// commandGuardRules is the project's command guard as --disallowedTools additions, each one preceded by a comma: empty for a project with no
+// pattern, so the turn's own list is passed unchanged (internal/commandguard).
+func commandGuardRules(patterns []string) string {
+	rules := commandguard.ClaudeDisallowedTools(patterns)
+	if rules == "" {
+		return ""
+	}
+	return "," + rules
+}
 
 var systemDeltas = prompt.Deltas{
 	Opening:     "Complete this aimebu turn from the JSON supplied on standard input.",
@@ -327,8 +338,10 @@ func (a *Adapter) prepare(spec adapter.TurnSpec, warm bool) (*launch, error) {
 	} else {
 		if spec.Mode == adapter.ModeNormal {
 			// Not strict: the person's own MCP servers and connectors stay available to the agent, as in their terminal. The --mcp-config entry
-			// is toolboxServer, and a v1 bus named aimebu, of any scope, is denied (see toolboxServer).
-			args = append(args, "--disallowedTools", normalDisallowedTools)
+			// is toolboxServer, and a v1 bus named aimebu, of any scope, is denied (see toolboxServer). The project's command guard follows as
+			// `Bash(<pattern>)` entries on the same list: a denied Bash call never starts, and the model reads the shared refusal
+			// (internal/commandguard).
+			args = append(args, "--disallowedTools", normalDisallowedTools+commandGuardRules(spec.Agent.CommandGuardPatterns))
 			if spec.IsolateUserMCP {
 				// The eval: only the --mcp-config entry below, none of the person's connectors or servers.
 				args = append(args, "--strict-mcp-config")

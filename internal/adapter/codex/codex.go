@@ -27,6 +27,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/prompt"
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
+	"github.com/hrubymar10/aimebu/v2/internal/commandguard"
 	"github.com/hrubymar10/aimebu/v2/internal/harness"
 	"github.com/hrubymar10/aimebu/v2/internal/pricing"
 )
@@ -405,7 +406,12 @@ func (a *Adapter) prepareRuntime(spec adapter.TurnSpec, own userMCP) (string, er
 		return "", err
 	}
 	if a.variant() == "docker" {
+		// A Docker turn's CODEX_HOME is the container's own (--ignore-user-config keeps its config out), so the generated per-agent directory
+		// here is only the turn's schema and file drop: there is no CODEX_HOME on this machine to write a rules file into.
 		return dir, nil
+	}
+	if err := writeCommandGuardRules(dir, spec.Agent.CommandGuardPatterns); err != nil {
+		return "", err
 	}
 	config, err := codexConfig(spec)
 	if err != nil {
@@ -432,6 +438,28 @@ func (a *Adapter) prepareRuntime(spec adapter.TurnSpec, own userMCP) (string, er
 		return "", err
 	}
 	return dir, nil
+}
+
+// writeCommandGuardRules writes the project's command guard into the private CODEX_HOME, where Codex reads its execpolicy rules: one
+// `prefix_rule` per pattern it can carry, forbidden with the shared refusal. Codex matches literal command prefixes only, so a pattern that
+// starts with a wildcard cannot be carried there and is skipped; the shared refusal is the documentation the agent reads
+// (internal/commandguard). A guard with nothing to carry removes the file, so a setting the owner emptied stops applying at the next turn.
+func writeCommandGuardRules(dir string, patterns []string) error {
+	path := filepath.Join(dir, "rules", "aimebu-guard.rules")
+	rules := commandguard.CodexRules(patterns)
+	if rules == "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if existing, err := os.ReadFile(path); err == nil && string(existing) == rules {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return writePrivate(path, []byte(rules))
 }
 
 func codexConfig(spec adapter.TurnSpec) ([]byte, error) {

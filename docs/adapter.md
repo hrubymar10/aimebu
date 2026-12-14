@@ -1617,3 +1617,53 @@ above names the rule).
 - **Too-old git** (before 2.54): no guard at all, with the notice of the main-checkout guard above.
 - **Limits:** `git commit --no-verify` skips both hooks, and an agent can unset its environment. This is a slip guard, not a security
   boundary; the owner's pre-push hook stays the last line. Pattern syntax is Go's, not POSIX's, in the rare case they differ.
+
+## Command guard
+
+A command an agent runs inline in its harness's bash tool runs in that tool's own process group and pipe, so a command that never returns
+hangs the turn: two agents ran `timeout -k 10 300 cargo test ... | tail -8` inline, the test binaries outlived the timeout and held the pipe
+open, and each turn ran into its 1h30 cap (about three worker-hours). A brief asking for `run_command` did not hold, so the guard is
+generated from a project setting and carried by the harness itself.
+
+- **The setting.** `command_guard_patterns` in the project settings (`PUT /api/projects/{project}/settings`, docs/api.md; Project
+  settings, "Command guard"), stored in `settings_project` (migration 197). Like the project's commit-guard list it is one pattern per line,
+  `#` comment lines and blank lines ignored, white space around a line trimmed, at most 32 KiB; an empty setting ships nothing enabled, and a
+  new project starts empty. The store reads the text on every turn (internal/commandguard) and carries the patterns on `AgentSpec` to the
+  supervisor, which holds no project settings of its own.
+- **The dialect.** A pattern is an anchored glob over the WHOLE command string: `*` matches any run of characters, everything else is a
+  literal, and there is no regex, no escape and no case folding. `*cargo test*` refuses `timeout -k 10 300 cargo test ./... | tail -8`;
+  `cargo test` refuses only that exact command. A pattern is matched as the harness reports the command, with nothing trimmed. The refusal is
+  the same sentence everywhere: "This command is blocked in the bash tool by the project's command guard; run it through the aimebu
+  run_command tool."
+- **Normal turns only.** A correction or diagnostic turn may not act (its harness denies bash), so the guard text is generated for a normal
+  turn and never for those: a second rule that disagreed with the harness's own denial would be worse than none.
+- **The carriers, one per harness.** Each harness gets the guard the way that harness can take it, and each has its own limit:
+  - **OpenCode:** the patterns become the keys of `permission.bash` in the inline `OPENCODE_CONFIG_CONTENT` document, each `"deny"`, and
+    never a catch-all `"*"` key (the last matching rule wins, so one `"*"` would swallow the rest). OpenCode matches the pattern against the
+    whole command string, the same dialect. A denied call fails inside the tool before the process starts, and the model reads the refusal as
+    the tool's error. The map is asserted in a test; if the `opencode` binary is installed a test also asks `opencode debug agent build`
+    what it resolves, in an isolated HOME with no model call.
+  - **Pi:** one generated extension, `aimebu-command-guard.ts`, is written into the turn's private agent directory (a real file, which the
+    Docker layer leaves alone and which is loaded with `--extension`, on native and Docker turns alike, by the path the harness sees). It
+    blocks a matching bash call through the `tool_call` hook (`{block: true, reason: <refusal>}`) and, whatever the project's patterns, gives
+    a bash call whose model named no timeout a default of 600 seconds, so an inline command that never returns ends in ten minutes instead.
+    The file is written on every normal turn, so a changed setting reaches a warm process on its next turn.
+  - **Codex:** `$CODEX_HOME/rules/aimebu-guard.rules` in the generated per-agent home, one `prefix_rule(pattern=[...], decision="forbidden",
+    justification=<refusal>)` per pattern. Codex matches literal command prefixes only, so a glob is translated into its literal leading
+    tokens and a pattern that starts with `*` is skipped there (documented in the generated file's comment; the file is removed when the
+    setting is emptied). A pattern with no `*` becomes all of its words and therefore matches a little more broadly than the glob did. The
+    guard applies to a native Codex turn; a Docker turn runs with the container's own `CODEX_HOME`, which this machine cannot write, so it
+    carries no rules file. A warm Codex reads its rules once, at startup, so the rules text is part of the warm fingerprint and a changed
+    guard ends that process. If the `codex` binary is installed a test runs `codex execpolicy check -r <file> <tokens>` against the generated
+    file.
+  - **Claude Code:** `Bash(<pattern>)` entries appended to the normal turn's existing `--disallowedTools` value, so a denied bash call never
+    starts. A changed setting changes that argument, which ends a warm process through its fingerprint.
+- **Verified offline only.** These carriers are asserted by unit tests only (the generated configuration, the generated extension and rules
+  files, the argument list, and the harness's own rule parser and config printer where the binary is installed). Whether Claude Code's
+  `Bash(...)` rule matches a `timeout`-prefixed command, whether it holds under `bypassPermissions`, and whether Codex's `forbidden` holds
+  under `--dangerously-bypass-approvals-and-sandbox` are checked against the running harnesses by hand, not by a test: no test here starts a
+  harness against a model.
+- **It is a slip guard, not a security boundary**, like the commit guard. An agent can pass the same command through `run_command` (which is
+  the point), rename it into a script, or use another tool; the guard makes the obvious inline slip unprofitable, and it leaves a project
+  that does not set a pattern exactly as it was — except on Pi, whose extension is written even then, so every bash call still gets the
+  600-second default timeout the carrier above describes.
