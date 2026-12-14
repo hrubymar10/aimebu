@@ -148,8 +148,9 @@ func probeFolders(first string, more []string) []string {
 	return dirs
 }
 
-// dirExists says whether a folder a launcher is asked from is still on this machine.
-func dirExists(dir string) bool {
+// dirExists says whether a folder a launcher is asked from is still on this machine. It is a variable so a test can block or fail the
+// stat: probing must never hold the client mutex while a stat of a stalled mount is pending.
+var dirExists = func(dir string) bool {
 	info, err := os.Stat(dir)
 	return err == nil && info.IsDir()
 }
@@ -292,7 +293,7 @@ func (c *Client) startLauncherReprobe(ctx context.Context) {
 // Recheck unresolved container versions sequentially and report only a changed row.
 func (c *Client) reprobeUnknownLaunchers(ctx context.Context, timedOutOnly bool) {
 	c.mu.Lock()
-	dirs := probeFolders(c.harnessProbeDir, c.harnessProbeMore)
+	first, more := c.harnessProbeDir, c.harnessProbeMore
 	var pending []protocol.LauncherRow
 	for _, row := range c.Launchers {
 		if row.Containerized && row.ResolvedCommand != "" && row.Version == "" && row.VersionProblem != "" && (!timedOutOnly || row.VersionProblem == versionTimedOut) {
@@ -300,6 +301,8 @@ func (c *Client) reprobeUnknownLaunchers(ctx context.Context, timedOutOnly bool)
 		}
 	}
 	c.mu.Unlock()
+	// The stats run outside the mutex: a stalled mount must not hold up every other caller of c.mu.
+	dirs := probeFolders(first, more)
 	if len(dirs) == 0 {
 		return
 	}
@@ -468,12 +471,15 @@ func preflightLauncher(ctx context.Context, def protocol.LauncherDefinition, row
 // project folders.
 func (c *Client) probeDirs() []string {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	dirs := probeFolders(c.harnessProbeDir, c.harnessProbeMore)
+	first, more := c.harnessProbeDir, c.harnessProbeMore
+	c.mu.Unlock()
+	// The stats run outside the mutex: a stalled mount (a dead NFS or network share) must not hold up every other caller of c.mu.
+	dirs := probeFolders(first, more)
 	// The checkout an earlier spawn remembered is forgotten once it is gone, so nothing keeps asking from a folder that was removed with its
-	// room's worktree; the machine's project folders are still tried.
-	if c.harnessProbeDir != "" && !dirExists(c.harnessProbeDir) {
-		c.harnessProbeDir = ""
+	// room's worktree; the machine's project folders are still tried. forgetProbeDir re-checks under the mutex, so a checkout set
+	// in between is kept.
+	if first != "" && !dirExists(first) {
+		c.forgetProbeDir(first)
 	}
 	return dirs
 }

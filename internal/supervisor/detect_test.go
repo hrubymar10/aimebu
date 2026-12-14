@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -786,6 +787,106 @@ exec sh -c "$HARNESS_DOCKER_RUN_COMMAND"`)
 	if left := client.probeDirs(); len(left) != 1 || left[0] != project {
 		t.Fatalf("probe folders after the removal: %v", left)
 	}
+}
+
+// A probe stat of a stalled mount (a dead NFS or network share) must not hold the client mutex: probeDirs copies the configured folders
+// under the lock, stats them outside it, and takes the lock again only to forget a checkout that is gone. Another caller of the mutex
+// must get it while a stat blocks.
+func TestProbeDirsStatDoesNotHoldTheClientMutex(t *testing.T) {
+	project := t.TempDir()
+	client := &Client{ConfigDir: t.TempDir(), harnessProbeDir: project}
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var unblock sync.Once
+	previous := dirExists
+	dirExists = func(dir string) bool {
+		if dir == project {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		return previous(dir)
+	}
+	t.Cleanup(func() {
+		dirExists = previous
+		unblock.Do(func() { close(release) })
+	})
+	probing := make(chan struct{})
+	go func() {
+		client.probeDirs()
+		close(probing)
+	}()
+	<-entered
+	taken := make(chan struct{})
+	go func() {
+		client.mu.Lock()
+		client.mu.Unlock()
+		close(taken)
+	}()
+	select {
+	case <-taken:
+	case <-time.After(2 * time.Second):
+		t.Fatal("c.mu is still held while a probe stat is blocked")
+	}
+	// The mutex is free while the stat is still blocked. Unblock the probe before waiting for it: the blocker must never be held
+	// past the wait for the probe to finish, or the green path would deadlock against its own cleanup.
+	unblock.Do(func() { close(release) })
+	<-probing
+	if client.harnessProbeDir != project {
+		t.Fatalf("the checkout was forgotten while it still exists: %q", client.harnessProbeDir)
+	}
+}
+
+// A probe stat of a stalled mount during a launcher reprobe must not hold the client mutex either: reprobeUnknownLaunchers copies the
+// configured folders under the lock and stats them outside it, so another caller of the mutex gets it while a stat blocks.
+func TestReprobeUnknownLaunchersStatDoesNotHoldTheClientMutex(t *testing.T) {
+	project := t.TempDir()
+	client := &Client{ConfigDir: t.TempDir(), harnessProbeDir: project, Launchers: []protocol.LauncherRow{{
+		LauncherDefinition: protocol.LauncherDefinition{ID: "l1", Tool: "codex", Containerized: true},
+		ResolvedCommand:    "codex-docker",
+		VersionProblem:     "anything",
+	}}}
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var unblock sync.Once
+	previous := dirExists
+	dirExists = func(dir string) bool {
+		if dir == project {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		return previous(dir)
+	}
+	t.Cleanup(func() {
+		dirExists = previous
+		unblock.Do(func() { close(release) })
+	})
+	probing := make(chan struct{})
+	go func() {
+		client.reprobeUnknownLaunchers(t.Context(), false)
+		close(probing)
+	}()
+	<-entered
+	taken := make(chan struct{})
+	go func() {
+		client.mu.Lock()
+		client.mu.Unlock()
+		close(taken)
+	}()
+	select {
+	case <-taken:
+	case <-time.After(2 * time.Second):
+		t.Fatal("c.mu is still held while a reprobe stat is blocked")
+	}
+	// The mutex is free while the stat is still blocked. Unblock the reprobe before waiting for it: the blocker must never be held
+	// past the wait for the reprobe to finish, or the green path would deadlock against its own cleanup.
+	unblock.Do(func() { close(release) })
+	<-probing
 }
 
 func TestDetectContainerOpenCodeKeepsConfigurationInsideContainer(t *testing.T) {
