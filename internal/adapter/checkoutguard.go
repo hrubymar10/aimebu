@@ -16,7 +16,8 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/cmdprobe"
 )
 
-// The checkout guard keeps an agent's git from moving HEAD or a branch in a main checkout that is not its own. A task agent works in a worktree under
+// The checkout guard keeps an agent's git from moving HEAD or a branch in the project's main checkout, which is foreign to every non-lead
+// agent even when that main checkout is the agent's own checkout (an agent without a worktree, a dispatcher's case). A task agent works in a worktree under
 // the project's main checkout, and the main checkout is the owner's (his server builds from it); a Docker launcher mounts folders at their host
 // paths, so the main checkout is writable from the container, and a native agent has no sandbox at all. The guard is git's own: environment
 // variables (GIT_CONFIG_COUNT/KEY/VALUE) define a config-based hook on the reference-transaction event, which git runs in addition to the
@@ -44,7 +45,13 @@ const checkoutGuardEnvName = "AIMEBU_GUARD_CHECKOUT"
 // Every other repository, a scratch repo a test fixture builds and a clone of the agent's own checkout included, has a common git
 // directory of its own and is never refused: the environment reaches every subprocess of the agent, so a guard on every standalone checkout would
 // fail the agent's own tests. A linked worktree is never refused: an agent adds its own (`git worktree add` writes the new worktree's HEAD from
-// inside it) and the main checkout is what the guard protects. A checkout that is no git repository, or a git that cannot tell, refuses nothing.
+// inside it) and the main checkout is what the guard protects. The main checkout is foreign to every non-lead agent, even when it is that
+// agent's own checkout (an agent without a worktree, a dispatcher's case): the own-checkout exemption is the linked worktree's alone, told
+// apart by its git directory differing from the common one. `git worktree add` from that own main checkout stays allowed, told apart by what
+// the transaction moves rather than by any environment variable: the transaction that creates the new worktree's HEAD runs in the main checkout
+// with GIT_DIR unset and reads HEAD 0000-><sha>, just like `git checkout --detach <sha>` does, but at that moment `.git/worktrees/<name>`
+// exists without its HEAD file yet, whereas a detach finds every registered worktree's HEAD in place. A checkout that is no git repository,
+// or a git that cannot tell, refuses nothing.
 //
 // The hook is assembled as checkoutGuardHead (everything through the held-branch rule, shared by every agent) + the own-checkout exit
 // (checkoutGuardOwnExit, or the reviewer's reviewerGuardOwnCheck) + the tail (checkoutGuardTail, or the reviewer's reviewerGuardTail).
@@ -53,7 +60,7 @@ const checkoutGuardHead = `g() { [ "$1" = prepared ] || return 0; [ -n "$` + che
 	`owncd=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$` + checkoutGuardEnvName + `" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; ` +
 	`here=$(git rev-parse --show-toplevel 2>/dev/null) || return 0; ` +
 	`gd=$(git rev-parse --absolute-git-dir 2>/dev/null) || return 0; cd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; [ "$cd" -ef "$owncd" ] || return 0; ` +
-	`moves=; held=; while read -r old new ref; do case "$ref" in HEAD|refs/heads/*) ;; *) continue;; esac; moves="$moves $ref"; ` +
+	`moves=; headold=; held=; while read -r old new ref; do case "$ref" in HEAD|refs/heads/*) ;; *) continue;; esac; moves="$moves $ref"; [ "$ref" = HEAD ] && headold=$old; ` +
 	`case "$ref" in refs/heads/held/*) ;; *) continue;; esac; ` +
 	`cur=$(git rev-parse --verify --quiet "$ref" 2>/dev/null) || cur=; ` +
 	`if [ -n "$cur" ] && [ "$new" != "$cur" ]; then ` +
@@ -61,9 +68,21 @@ const checkoutGuardHead = `g() { [ "$1" = prepared ] || return 0; [ -n "$` + che
 	`if [ -n "$held" ]; then for r in $held; do ` +
 	`echo "aimebu: refused (held-branch rule): the held branch $r already exists, and an agent never deletes, renames, moves or force-updates it. Pin your work as a new held/ name instead; the lead unpins and repins." >&2; done; return 1; fi; `
 
-// checkoutGuardOwnExit ends the shared part of the hook for an agent that is not a reviewer: when git runs in the agent's own checkout, every
-// ref move through it is the agent's own business (a commit there moves its branch, a detach moves its HEAD), however the move is spelled.
-const checkoutGuardOwnExit = `[ "$here" -ef "$own" ] && return 0; `
+// checkoutGuardOwnExit ends the shared part of the hook for an agent that is not a reviewer. In the agent's own linked worktree (its git
+// directory is not the common one) every ref move is the agent's own business (a commit there moves its branch, a detach moves its HEAD),
+// however the move is spelled. Its own main checkout is not: the main checkout is foreign to a non-lead agent even when AIMEBU_GUARD_CHECKOUT
+// names it, so a move of HEAD or a branch there is refused, with the scratch-worktree way out — except the one HEAD creation `git worktree
+// add` makes: a transaction whose only move is HEAD created from 0000 while a directory under the common git directory's worktrees/ is
+// still missing its HEAD file, the half-built worktree `git worktree add` has at that point. A detach of the main checkout's HEAD also reads
+// 0000-><sha> (HEAD stops being symbolic), but every worktree there already has its HEAD, and with no linked worktree at all the glob
+// matches nothing and the literal pattern is not a directory (test -d skips it), so a detach is refused in both cases. A crashed add
+// leaving a HEAD-less worktree directory does let one direct-real-git detach through; the shim still refuses checkout itself.
+const checkoutGuardOwnExit = `if [ "$here" -ef "$own" ]; then ` +
+	`[ "$gd" -ef "$cd" ] || return 0; ` +
+	`[ -n "$moves" ] || return 0; ` +
+	`if [ "$moves" = " HEAD" ] && [ "$headold" = 0000000000000000000000000000000000000000 ]; then ` +
+	`for wtd in "$cd"/worktrees/*/; do [ -d "$wtd" ] && [ ! -e "$wtd/HEAD" ] && return 0; done; fi; ` +
+	`echo "aimebu: refused: $here is the project's main checkout, which is never a non-lead agent's to move; make a scratch worktree with 'git worktree add <tmp> <sha>' (detached) or use a temporary clone, and move HEAD or a branch there." >&2; return 1; fi; `
 
 // reviewerGuardOwnCheck replaces checkoutGuardOwnExit for a reviewer. Even in its own checkout a branch that another worktree of this
 // repository has checked out is not the reviewer's to move: low-level plumbing (`git update-ref refs/heads/<branch>`) does not check

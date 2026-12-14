@@ -28,8 +28,12 @@ import (
 // the shim on PATH, so a missing value means the environment was stripped — the shim never runs git unguarded. The script starts with `#!/bin/sh`, so a caller that runs it without a shell (Go's exec, Node's execFileSync, `go build`) gets it run, not ENOEXEC. Global options are parsed before the subcommand (`-C`,
 // `-c name=value`, `--git-dir`, `--work-tree`, any other `-*`: all but `-C`, which the shim's own `cd` applies one by one, are put back in front of the arguments of the git it execs), the resolved working tree is compared by file identity (`test -ef`), like the hook's, and
 // the subcommand is resolved through its aliases, from the command line and from the repository config, before it is classified; an alias
-// that starts with `!` runs a shell, so it is refused like the subcommand it hides. A worker loses only the main checkout: a linked
-// worktree of the project, its own included, and every repository of its own go through, as does every read. One subcommand is refused
+// that starts with `!` runs a shell, so it is refused like the subcommand it hides. A non-lead agent loses the main checkout even when that
+// main checkout is its own AIMEBU_GUARD_CHECKOUT (an agent without a worktree, a dispatcher's case): the own-checkout exemption is a linked
+// worktree's alone, told apart by its git directory differing from the common one. A linked worktree of the project, the agent's own
+// included, and every repository of its own go through, as does every read, and so does `git worktree add`, which the refusal names as the
+// way to make a scratch worktree from the main checkout (the hook tells that HEAD creation from a detach by the half-built worktree, not by
+// anything the shim sets). One subcommand is refused
 // before any of that: `git stash` in every subcommand form (also behind leading options, through an alias that resolves to it, and in a
 // repository of the agent's own) leaves through a gate that runs before the checkout identity is resolved, because the stash is shared by
 // every worktree of the repository — no checkout identity can make a stash entry safe to push or pop. A reviewer, marked by
@@ -132,12 +136,19 @@ if [ -n "$GIT_INDEX_FILE" ]; then
 fi
 if [ -n "$AIMEBU_GUARD_REVIEWER" ]; then
   refused() { echo "aimebu: refused: git $1 would change the working files or index of $here, which is not your checkout, and a reviewer never changes another checkout's files or index. Your own checkout is $own." >&2; exit 128; }
-else
   [ "$here" -ef "$own" ] && run "$@"
+else
+  # The own-checkout exemption is a linked worktree's alone: the main checkout is always foreign to a non-lead agent, even when
+  # AIMEBU_GUARD_CHECKOUT is the main checkout itself (an agent without a worktree, the dispatcher's case). A linked worktree is told
+  # apart by its git directory (per-worktree) differing from the common one.
+  [ "$here" -ef "$own" ] && [ ! "$gd" -ef "$cd" ] && run "$@"
   [ "$gd" -ef "$cd" ] || run "$@"
-  refused() { echo "aimebu: refused: $here is a main checkout that is not yours, and an agent never changes its working files or index with git $1. Work in your task worktree: $own" >&2; exit 128; }
+  if [ "$here" -ef "$own" ]; then
+    refused() { echo "aimebu: refused: $here is the project's main checkout, and a non-lead agent never changes its working files, index, HEAD or a branch there with git $1. Make a scratch worktree with 'git worktree add <tmp> <sha>' (detached) and run git $1 in it, or work in a temporary clone." >&2; exit 128; }
+  else
+    refused() { echo "aimebu: refused: $here is a main checkout that is not yours, and an agent never changes its working files or index with git $1. Work in your task worktree: $own" >&2; exit 128; }
+  fi
 fi
-[ "$here" -ef "$own" ] && run "$@"
 cmd=$1
 [ -n "$cmd" ] || run "$@"
 depth=0
@@ -151,6 +162,9 @@ while [ "$depth" -lt 5 ]; do
   depth=$((depth + 1))
 done
 case "$cmd" in
+  # From its own main checkout an agent makes the scratch worktree the refusal above names; the hook allows that one HEAD creation because it
+  # comes from 'git worktree add' itself (a registered worktree still missing its HEAD), not from any marker this shim sets.
+  worktree) run "$@";;
   checkout|switch|restore|reset|merge|rebase|revert|cherry-pick|am|clean|rm|mv|commit|add|stage|pull|apply|update-index|read-tree) refused "$cmd";;
   sparse-checkout)
     case "$2" in

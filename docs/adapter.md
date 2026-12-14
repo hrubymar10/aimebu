@@ -1477,16 +1477,24 @@ opencode, vibe; native, Docker, warm) therefore adds a guard to the agent's proc
 `reference-transaction` hook (`hook.aimebu-guard.*`, git 2.54+) and `AIMEBU_GUARD_CHECKOUT` is set to the agent's checkout as its
 process sees it. The hook does not read that variable from the environment: `CheckoutGuardEnv` puts the checkout in front of the hook
 command (`guardHookFor`, internal/adapter/checkoutguard.go), so an `AIMEBU_GUARD_CHECKOUT` the agent sets itself (to the main checkout, say) changes nothing the hook
-guards. In the `prepared` phase the hook refuses a transaction that moves `HEAD` or a `refs/heads/*` branch when the working tree git runs in is the main working
-tree (its git directory is the common one) of the repository the agent's own checkout belongs to, and not the agent's own checkout; the hook compares
+guards. In the `prepared` phase the hook refuses a transaction that moves `HEAD` or a `refs/heads/*` branch in the project's main working
+tree (its git directory is the common one) of the repository the agent's own checkout belongs to. The main checkout is foreign to every
+non-lead agent even when it is that agent's own checkout (an agent without a worktree: the dispatcher's case), so the own-checkout exemption
+is the linked worktree's alone, told apart by its git directory differing from the common one; the hook compares
 directories by file identity (`test -ef`: same device and inode), never by path string, so one checkout reached through two paths (a firmlink, a bind mount, a symlinked
 parent) is one checkout:
-`git checkout`, `switch`, `commit`, `reset` and `branch` fail in the project's main checkout, with a message that names the agent's own worktree. The hook needs a shell whose `[` supports `-ef`; on one that lacks it `[` exits 2 and the hook fails
+`git checkout`, `switch`, `commit`, `reset` and `branch` fail in the project's main checkout, with a message that names the agent's own worktree or, when the main checkout is the agent's own checkout, the scratch worktree or temporary clone to use instead. The hook needs a shell whose `[` supports `-ef`; on one that lacks it `[` exits 2 and the hook fails
 open (allows the move), as it does for any check git cannot answer. A repository
 of its own is never refused — the guard's variables reach every subprocess of the agent, so a scratch repository a test fixture builds, or a clone of the
 agent's own checkout, must work; only the main checkout of the project's own repository is refused. A linked worktree is never refused by that half, so everything in the agent's own worktree works, `git worktree add`
-(from its own checkout, for a scratch worktree) included; reading is never refused. `git worktree add` run inside the main checkout
-is refused like any other ref move there.
+(from its own checkout, for a scratch worktree) included; reading is never refused. `git worktree add` run inside a main checkout that is not
+the agent's own is refused like any other ref move there; from the agent's own main checkout the hook lets the one HEAD creation `git
+worktree add` makes through (a transaction whose only move is HEAD created from zero while a worktree registered under the common git
+directory still lacks its HEAD file — a `git checkout --detach` there also reads zero to a SHA, but finds every registered worktree's HEAD in
+place, and with no linked worktree at all the `worktrees/*/` glob matches nothing and allows nothing, so a detach is refused in both cases;
+no branch moves and no environment marker is involved), so the scratch-worktree way out of the refusal works. The limit of that test is a
+crashed `git worktree add` that leaves a HEAD-less `worktrees/<name>` directory: until it is pruned or removed, one direct-real-git
+`checkout --detach` in the main checkout passes the hook (the shim still refuses `checkout` itself, so that takes a deliberate shim bypass).
 The same hook also freezes the lead's held pins, in every working tree of the project's repository (the main checkout and every worktree, the agent's own included, because the refs are shared): a transaction that
 deletes, renames, moves or force-updates a `refs/heads/held/*` branch that already exists is refused with a message that names the rule, while creating a new `held/*` branch stays allowed. The hook checks existence
 itself (`git rev-parse --verify`) instead of trusting the event's old value, which is the caller's expectation, not the ref's current one — a `git branch -f` of an existing branch reports the zero OID. An update that
@@ -1504,8 +1512,11 @@ agent's `PATH` (native turns and native `run_command` jobs; `gitShimEnv`). The s
 `-C`, `--git-dir`, `--work-tree` parsed, and every global option but `-C`, which the shim's own `cd` applies, passed on to the git it execs; `GIT_DIR`/`GIT_WORK_TREE` honored, by the real git it execs for the probe) and refuses the
 tree-writing subcommands — `checkout`, `switch`, `restore`, `reset`, `merge`, `rebase`, `revert`, `cherry-pick`, `am`, `clean`, `rm`, `mv`,
 `commit`, `add`, `stage`, `pull`, `apply`, `update-index`, `read-tree`, and every `sparse-checkout` form but the read-only
-`list` — before git runs, when the tree is the project's main checkout and not the agent's own checkout, so the files and the index
-stay exactly what they were. One subcommand is refused earlier still, before the checkout identity is resolved and in every checkout the
+`list` — before git runs, when the tree is the project's main checkout, even when that main checkout is the agent's own
+`AIMEBU_GUARD_CHECKOUT` (an agent without a worktree; only a linked worktree, whose git directory differs from the common one, is exempt),
+so the files and the index stay exactly what they were. The refusal names a scratch worktree, `git worktree add <tmp> <sha>` (detached),
+or a temporary clone; `git worktree add` from the agent's own main checkout is allowed because the hook sees its HEAD creation as such (above),
+not because the shim marks it. One subcommand is refused earlier still, before the checkout identity is resolved and in every checkout the
 agent works in, its own worktree and a repository of its own included: `git stash`, in every subcommand form (`stash`,
 `stash push/save/pop/apply/drop/clear/list/show/branch/create/store`), also behind leading options (`-C`, `-c name=value`,
 `--git-dir`), through an alias that resolves to it, and for a reviewer like for a worker — the stash is shared by every worktree of the
@@ -1530,9 +1541,10 @@ unguarded (the test helper `internal/testenv` strips the guard variables and the
 keeps the shim but loses the variable gets the explicit refusal). Past that check the shim does not read the variable: `gitShimScriptFor`
 (internal/adapter/gitshim.go) writes the agent's checkout into the script, which assigns it over any value the environment carries, so a
 value the agent sets to the main checkout is ignored. The shim is a slip guard: an agent that unsets its git config variables or drops the
-shim from `PATH` is past it, and so is one that edits `<checkout>/.aimebu/guard/git` in its own worktree. A worker loses
-only the main checkout: a linked worktree of the project, its own included, and every repository of its own go through, as does every
-read — the stash refusal above is the one rule that reaches every checkout the shim sees. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own, like the reviewer's hook. A
+shim from `PATH` is past it, and so is one that edits `<checkout>/.aimebu/guard/git` in its own worktree. A non-lead agent loses
+the main checkout, its own included (a dispatcher has no worktree, so its `AIMEBU_GUARD_CHECKOUT` is the main checkout): a linked
+worktree of the project, the agent's own or another's, and every repository of its own go through, as does every read — the stash refusal
+above is the one rule that reaches every checkout the shim sees. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own, like the reviewer's hook. A
 Docker `run_command` job gets the shim as a `PATH` prefix the supervisor exports at the start of the job's command line
 (`exportForwardedEnv`, internal/supervisor/commands.go, from `AIMEBU_GUARD_SHIMDIR`), because a launcher's session refuses to forward
 `PATH` itself. A Docker turn's launcher is given `HARNESS_DOCKER_PATH_PREPEND=<shim directory>` in its own environment
@@ -1570,8 +1582,8 @@ Leads are exempt from this guard (a lead fast-forwards master in the main checko
 delivery carries the lead capability its role row names (`cap_is_lead`, as `agent_is_lead` on the S→M `deliver`, which the supervisor puts
 on the turn spec). `DeliverFrame` and `Frame.Delivery` carry that flag and `agent_is_reviewer` across the wire, including a resumed or warm
 turn; a context that names the `lead` role key is exempt too, which a supervisor that gets no field falls back to; an older
-supervisor ignores the field. Dispatchers and every other role are guarded. A turn with no
-agent (a probe) and a diagnostic turn get no guard. A git older than 2.54 ignores the variables, so the adapter runs
+supervisor ignores the field. Dispatchers and every other role are guarded, a dispatcher's own main checkout included (it has no
+worktree). A turn with no agent (a probe) and a diagnostic turn get no guard. A git older than 2.54 ignores the variables, so the adapter runs
 `git --version` once per machine (native) or per launcher (`HARNESS_DOCKER_RUN_COMMAND`, Docker); the probe runs synchronously
 on the agent's first turn for that machine or launcher, and its answer is cached after it. When the version is known and older it adds
 no guard (the commit guard below included), logs `adapter: the git guards (main-checkout, commit) are not active for agent <id>: <reason>`,

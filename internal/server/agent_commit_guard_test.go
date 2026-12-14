@@ -138,23 +138,36 @@ func TestCommitGuardHooksAgainstTheRoute(t *testing.T) {
 	patterns := filepath.Join(t.TempDir(), "patterns")
 	t.Setenv(commitguard.EnvPatterns, patterns)
 
-	repo, err := filepath.EvalSymlinks(t.TempDir())
+	// The worker's checkout is a linked worktree of a temporary main repository, the shape a real checkout has: the main-checkout guard
+	// (internal/adapter/checkoutguard.go) refuses a ref move in the main checkout itself, and a standalone repository reads as that main
+	// checkout to it, so a fixture that commits in one would test the refusal, not the commit guard.
+	mainRepo, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	git := func(env []string, args ...string) (string, bool) {
+	repo := filepath.Join(t.TempDir(), "linked")
+	gitAt := func(dir string, env []string, args ...string) (string, bool) {
 		cmd := exec.Command("git", args...)
-		cmd.Dir = repo
+		cmd.Dir = dir
 		cmd.Env = os.Environ() // testenv.Isolate has dropped this agent's own guards (GIT_CONFIG_*, AIMEBU_GUARD_CHECKOUT, AIMEBU_COMMIT_GUARD_URL).
 		cmd.Env = append(cmd.Env, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t", "GIT_CONFIG_NOSYSTEM=1")
 		cmd.Env = append(cmd.Env, env...)
 		out, err := cmd.CombinedOutput()
 		return string(out), err == nil
 	}
+	git := func(env []string, args ...string) (string, bool) {
+		return gitAt(repo, env, args...)
+	}
 	for _, args := range [][]string{{"init", "-q", "-b", "master"}, {"commit", "-q", "--allow-empty", "-m", "one"}} {
-		if out, ok := git(nil, args...); !ok {
+		if out, ok := gitAt(mainRepo, nil, args...); !ok {
 			t.Fatalf("git %v: %s", args, out)
 		}
+	}
+	if out, ok := gitAt(mainRepo, nil, "worktree", "add", "--quiet", repo); !ok {
+		t.Fatalf("git worktree add: %s", out)
+	}
+	if repo, err = filepath.EvalSymlinks(repo); err != nil {
+		t.Fatal(err)
 	}
 	spec := adapter.TurnSpec{Agent: adapter.AgentSpec{ID: b.worker.ID}, CheckoutPath: repo, ContextJSON: []byte(`{"you_are":{"role":"worker"}}`)}
 	spec.AgentTools = &adapter.AgentToolsAccess{AgentID: b.worker.ID, ServerURL: b.http.URL, Key: b.workerKey, Command: "/x/aimebu"}

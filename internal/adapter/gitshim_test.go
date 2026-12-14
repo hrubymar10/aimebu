@@ -172,6 +172,62 @@ func TestGitShimLeavesTheMainCheckoutUntouched(t *testing.T) {
 	}
 }
 
+// An agent without a worktree (a dispatcher) has the project's main checkout as its own AIMEBU_GUARD_CHECKOUT; the shim used to let every
+// subcommand through there. Now its tree-writing list is refused in that own main checkout (a cherry-pick -n, which moves no ref and so
+// never reaches the hook, included), reading still works, and the scratch-worktree way out the refusal names still works: a detached
+// `git worktree add` from the main checkout is allowed, and the new linked worktree is the agent's to work in.
+func TestGitShimRefusesTheMainCheckoutForADispatcher(t *testing.T) {
+	main, _ := filesFixture(t)
+	env := shimmedEnv(t, main, "dispatcher")
+	before := checkoutState(t, main)
+	for _, line := range []string{
+		"git cherry-pick -n HEAD~1",
+		"git commit -q --allow-empty -m x",
+		"git reset -q --hard HEAD~1",
+		"git checkout -q HEAD~1",
+	} {
+		out, ok := shGit(t, main, env, line)
+		if ok || !strings.Contains(out, "project's main checkout") || !strings.Contains(out, "git worktree add <tmp> <sha>") || !strings.Contains(out, "temporary clone") {
+			t.Fatalf("%s in the dispatcher's own main checkout: ok=%t out=%q", line, ok, out)
+		}
+		if after := checkoutState(t, main); after != before {
+			t.Fatalf("%s changed the main checkout:\nbefore:\n%s\nafter:\n%s", line, before, after)
+		}
+	}
+	for _, line := range []string{"git log --oneline", "git show -s --format=%H HEAD", "git status --porcelain", "git rev-parse HEAD", "git diff --stat"} {
+		if out, ok := shGit(t, main, env, line); !ok {
+			t.Fatalf("%s in the dispatcher's own main checkout was refused: %s", line, out)
+		}
+	}
+	scratch := filepath.Join(filepath.Dir(main), "dispatcher-wt")
+	if out, ok := shGit(t, main, env, "git worktree add --detach "+scratch+" HEAD~1"); !ok {
+		t.Fatalf("git worktree add --detach from the dispatcher's own main checkout: %s", out)
+	}
+	if out, _ := shGit(t, scratch, env, "git rev-parse --abbrev-ref HEAD"); strings.TrimSpace(out) != "HEAD" {
+		t.Fatalf("the scratch worktree is not detached: %q", out)
+	}
+	if out, ok := shGit(t, scratch, env, "git checkout -q -b scratch/x"); !ok {
+		t.Fatalf("a new branch in the scratch worktree was refused: %s", out)
+	}
+}
+
+// Through the shim, from a main checkout with no linked worktree at all: `git worktree add --detach` passes (git registers the half-built
+// worktree before the HEAD transaction), and a tree-writing subcommand stays refused in that checkout.
+func TestGitShimAllowsFirstWorktreeAddInAMainCheckoutWithoutWorktrees(t *testing.T) {
+	main := mainOnlyFixture(t)
+	env := shimmedEnv(t, main, "dispatcher")
+	scratch := filepath.Join(filepath.Dir(main), "first-wt")
+	if out, ok := shGit(t, main, env, "git worktree add --detach "+scratch+" HEAD~1"); !ok {
+		t.Fatalf("shimmed git worktree add --detach with no linked worktree: %s", out)
+	}
+	if out, _ := shGit(t, scratch, env, "git rev-parse --abbrev-ref HEAD"); strings.TrimSpace(out) != "HEAD" {
+		t.Fatalf("the first scratch worktree is not detached: %q", out)
+	}
+	if out, ok := shGit(t, main, env, "git checkout -q --detach HEAD~1"); ok || !strings.Contains(out, "project's main checkout") {
+		t.Fatalf("shimmed checkout --detach in the main checkout: ok=%t out=%q", ok, out)
+	}
+}
+
 // Every subcommand that writes a working tree or an index is refused in the
 // main checkout before git runs, and the checkout is exactly what it was
 // after each refusal; the same shapes stay allowed in the agent's own

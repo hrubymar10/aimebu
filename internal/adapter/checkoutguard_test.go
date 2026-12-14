@@ -56,6 +56,29 @@ func guardFixture(t *testing.T) (main, worktree string) {
 	return main, filepath.Join(main, ".aimebu", "wt")
 }
 
+// mainOnlyFixture builds a project repository whose main checkout has no linked worktree at all: the state a project is in before any
+// task worktree exists. A fixture that always has a worktree hides what the worktrees/*/ glob does when nothing matches.
+func mainOnlyFixture(t *testing.T) string {
+	t.Helper()
+	if !hostGitHooks().ok() {
+		t.Skip("git older than 2.54: no config-based hooks")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(root, "main")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "master"}, {"commit", "-q", "--allow-empty", "-m", "one"}, {"commit", "-q", "--allow-empty", "-m", "two"}} {
+		if out, ok := gitIn(t, main, nil, args...); !ok {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+	return main
+}
+
 func workerSpec(worktree, role string) TurnSpec {
 	return TurnSpec{Agent: AgentSpec{ID: "agt_guard_" + role}, CheckoutPath: worktree, ContextJSON: []byte(`{"you_are":{"id":"agt_1","role":"` + role + `"}}`)}
 }
@@ -84,6 +107,79 @@ func TestCheckoutGuardRefusesTheMainCheckoutForAWorker(t *testing.T) {
 	// Reading is not refused anywhere.
 	if out, ok := gitIn(t, main, env, "log", "--oneline"); !ok {
 		t.Errorf("git log in main: %s", out)
+	}
+}
+
+// An agent whose own checkout IS the project's main checkout (no worktree: the dispatcher's case) is now refused there like every other
+// non-lead agent: commit, reset, checkout, switch and branch moves are refused, reads pass, and the scratch-worktree way out the refusal
+// names still works. The hook lets a detached `git worktree add` through by the half-built worktree it finds under worktrees/, not by any
+// marker; a branch-creating one stays a branch move and is refused.
+func TestCheckoutGuardRefusesTheMainCheckoutForADispatcher(t *testing.T) {
+	main, _ := guardFixture(t)
+	env := CheckoutGuardEnv(workerSpec(main, "dispatcher"), nil, false, "")
+	for _, args := range [][]string{
+		{"commit", "-q", "--allow-empty", "-m", "x"},
+		{"reset", "-q", "--soft", "HEAD~1"},
+		{"checkout", "-q", "--detach"},
+		{"checkout", "-q", "-b", "fix/x"},
+		{"switch", "--detach", "-q"},
+		{"branch", "stray"},
+	} {
+		out, ok := gitIn(t, main, env, args...)
+		if ok || !strings.Contains(out, "project's main checkout") {
+			t.Errorf("git %v in the dispatcher's own main checkout: ok=%t out=%q", args, ok, out)
+		}
+	}
+	if out, _ := gitIn(t, main, nil, "rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(out) != "master" {
+		t.Fatalf("main moved: %q", out)
+	}
+	for _, args := range [][]string{{"log", "--oneline"}, {"show", "-s", "--format=%H", "HEAD"}, {"status", "--porcelain"}, {"rev-parse", "HEAD"}, {"diff", "--stat"}} {
+		if out, ok := gitIn(t, main, env, args...); !ok {
+			t.Errorf("reading git %v in the dispatcher's main checkout was refused: %s", args, out)
+		}
+	}
+	// The old AIMEBU_GUARD_WORKTREE marker was a bypass: with it set, a real git detached the main checkout's HEAD without the shim
+	// ever seeing a `worktree` invocation. The variable means nothing now; the detach is refused and HEAD stays on master.
+	bypass := append(append([]string{}, env...), "AIMEBU_GUARD_WORKTREE=1")
+	if out, ok := gitIn(t, main, bypass, "checkout", "-q", "--detach", "HEAD~1"); ok || !strings.Contains(out, "project's main checkout") {
+		t.Fatalf("AIMEBU_GUARD_WORKTREE=1 git checkout --detach in the dispatcher's main checkout: ok=%t out=%q", ok, out)
+	}
+	if out, _ := gitIn(t, main, nil, "rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(out) != "master" {
+		t.Fatalf("main HEAD moved by the marker bypass: %q", out)
+	}
+	// The one HEAD creation `git worktree add --detach` makes is allowed without any marker, told apart by the worktree it is still
+	// building (its admin directory exists, its HEAD file does not yet); a branch-creating worktree add moves a branch and is refused.
+	scratch := filepath.Join(filepath.Dir(main), "dispatcher-scratch")
+	if out, ok := gitIn(t, main, env, "worktree", "add", "--detach", scratch, "HEAD~1"); !ok {
+		t.Fatalf("git worktree add --detach from the dispatcher's own main checkout was refused: %s", out)
+	}
+	if out, ok := gitIn(t, main, env, "worktree", "add", "-b", "via-main", filepath.Join(filepath.Dir(main), "dispatcher-branch-wt"), "HEAD"); ok || !strings.Contains(out, "project's main checkout") {
+		t.Fatalf("a branch-creating worktree add in the dispatcher's main checkout: ok=%t out=%q", ok, out)
+	}
+}
+
+// A main checkout with NO linked worktree must still refuse a real-git HEAD detach: the worktrees/*/ glob matches nothing, and the
+// unmatched literal pattern must not count as a half-built worktree. A first `git worktree add --detach` from exactly that checkout passes
+// because git creates worktrees/<name> before the HEAD transaction; a second add next to one complete worktree passes too.
+func TestCheckoutGuardRefusesDetachInAMainCheckoutWithoutWorktrees(t *testing.T) {
+	main := mainOnlyFixture(t)
+	env := CheckoutGuardEnv(workerSpec(main, "dispatcher"), nil, false, "")
+	if out, ok := gitIn(t, main, env, "checkout", "-q", "--detach", "HEAD~1"); ok || !strings.Contains(out, "project's main checkout") {
+		t.Fatalf("real-git checkout --detach with no linked worktree: ok=%t out=%q", ok, out)
+	}
+	if out, _ := gitIn(t, main, nil, "rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(out) != "master" {
+		t.Fatalf("main HEAD moved with no linked worktree: %q", out)
+	}
+	first := filepath.Join(filepath.Dir(main), "first-wt")
+	if out, ok := gitIn(t, main, env, "worktree", "add", "--detach", first, "HEAD~1"); !ok {
+		t.Fatalf("first git worktree add --detach from a main checkout without worktrees: %s", out)
+	}
+	second := filepath.Join(filepath.Dir(main), "second-wt")
+	if out, ok := gitIn(t, main, env, "worktree", "add", "--detach", second, "HEAD"); !ok {
+		t.Fatalf("second git worktree add --detach next to one complete worktree: %s", out)
+	}
+	if out, ok := gitIn(t, main, env, "checkout", "-q", "--detach", "HEAD~1"); ok || !strings.Contains(out, "project's main checkout") {
+		t.Fatalf("real-git checkout --detach with complete worktrees: ok=%t out=%q", ok, out)
 	}
 }
 
@@ -199,7 +295,7 @@ func TestCheckoutGuardWithATooOldGitSaysSoOnce(t *testing.T) {
 }
 
 // An agent may create worktrees from its own checkout (the new worktree's HEAD and branch are written from inside it), commit in them and
-// move branches there, and its git may work in another worktree of the project; only a main checkout that is not its own is refused.
+// move branches there, and its git may work in another worktree of the project; the project's main checkout is refused, even its own.
 func TestCheckoutGuardAllowsWorktreeAdd(t *testing.T) {
 	main, worktree := guardFixture(t)
 	env := CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, "")
@@ -309,8 +405,9 @@ func aliasGit(t *testing.T, root, alias string) []string {
 	return []string{"GIT_EXEC_PATH=" + dir}
 }
 
-// One checkout reached through two paths is one checkout: an agent whose own checkout is the main checkout, named through a symlinked
-// path, is not refused there, while a different main checkout of the project (the agent's own is its worktree) still is.
+// One checkout reached through two paths is one checkout: an agent's own linked worktree, named through a symlinked path, is still not
+// refused there, while its own main checkout (named through the same alias) is refused like any other main checkout, because the main
+// checkout is foreign to a non-lead agent even when it is the agent's own.
 func TestCheckoutGuardTreatsTwoPathsToOneCheckoutAsOne(t *testing.T) {
 	main, worktree := guardFixture(t)
 	root := filepath.Dir(main)
@@ -319,16 +416,17 @@ func TestCheckoutGuardTreatsTwoPathsToOneCheckoutAsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	shim := aliasGit(t, root, alias)
-	env := append(CheckoutGuardEnv(workerSpec(main, "worker"), nil, false, ""), shim...)
-	if out, ok := gitIn(t, main, env, "commit", "-q", "--allow-empty", "-m", "own main"); !ok {
-		t.Fatalf("the agent's own main checkout, spelled through another path, was refused: %s", out)
+	env := append(CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, ""), shim...)
+	if out, ok := gitIn(t, worktree, env, "commit", "-q", "--allow-empty", "-m", "own worktree"); !ok {
+		t.Fatalf("the agent's own worktree, spelled through another path, was refused: %s", out)
+	}
+	env = append(CheckoutGuardEnv(workerSpec(main, "worker"), nil, false, ""), shim...)
+	if out, ok := gitIn(t, main, env, "commit", "-q", "--allow-empty", "-m", "own main"); ok || !strings.Contains(out, "project's main checkout") {
+		t.Fatalf("the agent's own main checkout, spelled through another path, was allowed: ok=%t out=%q", ok, out)
 	}
 	env = append(CheckoutGuardEnv(workerSpec(worktree, "worker"), nil, false, ""), shim...)
 	if out, ok := gitIn(t, main, env, "commit", "-q", "--allow-empty", "-m", "foreign"); ok || !strings.Contains(out, "main checkout that is not yours") {
 		t.Fatalf("a different main checkout was allowed: ok=%t out=%q", ok, out)
-	}
-	if out, ok := gitIn(t, worktree, env, "commit", "-q", "--allow-empty", "-m", "own worktree"); !ok {
-		t.Fatalf("the agent's own worktree was refused: %s", out)
 	}
 }
 

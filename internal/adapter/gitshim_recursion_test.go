@@ -259,19 +259,24 @@ func TestGitShimActiveEnvCannotBypassTheGuard(t *testing.T) {
 
 // A real workflow nests more than the old threshold of 3 allowed: `git rebase -x 'git commit --amend --no-edit'` reaches rebase (one shim),
 // exec commit (a second), a commit hook calling git (a third), and an alias or hook can add more. A commit whose pre-commit hook calls git
-// is the smallest true nesting; it must pass at depth 1 and 2, and a synthetic chain at deeper levels must pass up to 15.
+// is the smallest true nesting; it must pass at depth 1 and 2, and a synthetic chain at deeper levels must pass up to 15. The agent's own
+// checkout is a linked worktree: the project's main checkout is foreign to a non-lead agent, its own included, so a commit there is refused.
 func TestGitShimAllowsALegitimateNestedChain(t *testing.T) {
 	repo, bin := recursionFixture(t)
+	worktree := filepath.Join(filepath.Dir(repo), "wt")
+	if out, ok := gitIn(t, repo, nil, "worktree", "add", "-q", "-b", "task", worktree); !ok {
+		t.Fatalf("git worktree add: %s", out)
+	}
 	shimDir := filepath.Join(filepath.Dir(repo), "shim")
-	writeShim(t, shimDir, repo)
+	writeShim(t, shimDir, worktree)
 	sep := string(os.PathListSeparator)
 	shim := filepath.Join(shimDir, "git")
 	hook := "#!/bin/sh\ngit rev-parse --git-dir >/dev/null || exit 1\nexit 0\n"
 	if err := testenv.WriteExecutable(filepath.Join(repo, ".git", "hooks", "pre-commit"), []byte(hook), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := recursionEnv(t, shimDir+sep+bin, repo, "")
-	out, err, timedOut := runShimBounded(t, repo, shim, []string{"commit", "-q", "--allow-empty", "-m", "two"}, env, 10*time.Second)
+	env := recursionEnv(t, shimDir+sep+bin, worktree, "")
+	out, err, timedOut := runShimBounded(t, worktree, shim, []string{"commit", "-q", "--allow-empty", "-m", "two"}, env, 10*time.Second)
 	if timedOut {
 		t.Fatalf("a commit whose pre-commit hook calls git recursed and was killed at the 10s deadline (out=%q)", out)
 	}
