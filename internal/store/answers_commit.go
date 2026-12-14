@@ -401,7 +401,20 @@ func nullableList[T any](items []T, encoded []byte) any {
 	return string(encoded)
 }
 
+// attentionInbox writes the Inbox row for an agent's attention card (needs_attention without a structured ask, with or without proposed
+// answers or open questions). An agent whose manager would take its ask hands the card to the same manager (handCardToManager): the item
+// is hidden from the people's Inbox by lead_due_at, carries no attention mark, so an escalated card is an ordinary question item listed
+// in the people's Inbox in any room, and the manager is woken with the handover note. An agent with no manager keeps its card with the
+// people, marked attention as before.
 func (tx *Tx) attentionInbox(turn answerTurn, message Message, item answer.Message) error {
+	var projectID string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, turn.agentID).Scan(&projectID); err != nil {
+		return err
+	}
+	route, err := tx.workerAskManager(projectID, message.RoomID, turn.agentID)
+	if err != nil {
+		return err
+	}
 	options := struct {
 		Text            string                `json:"text"`
 		Options         []string              `json:"options"`
@@ -410,8 +423,13 @@ func (tx *Tx) attentionInbox(turn answerTurn, message Message, item answer.Messa
 		OpenQuestions   []answer.OpenQuestion `json:"open_questions,omitempty"`
 		Attention       bool                  `json:"attention"`
 	}{Text: message.Body, Options: item.ProposedAnswers, FreeText: true,
-		ProposedAnswers: item.ProposedAnswers, OpenQuestions: item.OpenQuestions, Attention: true}
-	return tx.insertAnswerInbox(turn, message, "question", options)
+		ProposedAnswers: item.ProposedAnswers, OpenQuestions: item.OpenQuestions, Attention: route.ID == ""}
+	itemID, err := tx.insertAnswerItem(turn, message, "question", options, route.ID == "")
+	if err != nil || route.ID == "" {
+		return err
+	}
+	_, err = tx.handCardToManager(itemID, projectID, message.RoomID, turn.agentID, turn.id, message.ID, route, "Attention card", message.Body)
+	return err
 }
 
 func rawList(items []json.RawMessage) string {
@@ -480,7 +498,11 @@ func (tx *Tx) askInbox(turn answerTurn, message Message, ask *answer.Ask) error 
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM agent WHERE id=?`, turn.agentID).Scan(&projectID); err != nil {
 		return err
 	}
-	handed, err := tx.handAskToManager(itemID, projectID, message.RoomID, turn.agentID, turn.id, message.ID, ask)
+	route, err := tx.workerAskManager(projectID, message.RoomID, turn.agentID)
+	if err != nil {
+		return err
+	}
+	handed, err := tx.handCardToManager(itemID, projectID, message.RoomID, turn.agentID, turn.id, message.ID, route, "Ask", ask.Text)
 	if err != nil || handed {
 		return err
 	}
@@ -490,13 +512,9 @@ func (tx *Tx) askInbox(turn answerTurn, message Message, ask *answer.Ask) error 
 	return err
 }
 
-func (tx *Tx) insertAnswerInbox(turn answerTurn, message Message, kind string, payload any) error {
-	_, err := tx.insertAnswerItem(turn, message, kind, payload, true)
-	return err
-}
-
 // insertAnswerItem writes the Inbox row for an agent-raised card. created says whether the ordinary inbox_item_created event rides the
-// insert: an ask that routing hands to a manager must not raise it, so its caller appends the event itself only when nobody took the item.
+// insert: a card routing hands to a manager (an ask, or an attention card) must not raise it, so its caller appends the event itself only
+// when nobody took the item, and handCardToManager raises the handover note and event instead.
 func (tx *Tx) insertAnswerItem(turn answerTurn, message Message, kind string, payload any, created bool) (string, error) {
 	// The item belongs to the asking agent's project, whatever room it asked in: a chat between agents has no members of its own to see it.
 	var projectID string

@@ -947,7 +947,9 @@ resolves the item, and reaches the requester as usual. "No longer pending" in
 chat marks a resolved or withdrawn item only. Existing open asks with such a
 later message are superseded once by migration 117.
 A message with `needs_attention`, `proposed_answers` or `open_questions` and no
-`ask` creates its item in any room (the chat shows the card's controls). An
+`ask` creates its item in any room (the chat shows the card's controls); an agent whose manager would take its ask hands the card to
+that manager first, as described under ask routing below, and the card reaches the people's Inbox only when the manager or the sweep
+escalates it. An
 attention card keeps the conversation rules: a later message from a person in
 the same room supersedes it only when it replies anywhere in the card's
 thread, or when it is a plain message and the room's only open card of this
@@ -1053,6 +1055,11 @@ dispatcher sweep escalates it after `worker_recovery_escalate_minutes`, or at on
 recovery-blocked or revoked, and emits `inbox_item_created` so the ordinary human card and notification appear. An ask from a
 lead, or from an agent with no manager (one spawned by a person, for instance), goes to the people as today. People still see the
 ask in its room while it waits for the manager; only the Inbox entry and the notification wait for escalation.
+An agent's attention card (a message with `needs_attention`, `proposed_answers` or `open_questions` and no `ask`) of the same
+non-lead agent is handed to the same manager the same way: while `lead_due_at` is set the item is hidden from the people's Inbox
+and a `worker_ask` note wakes the manager, who answers or escalates it with `answer_ask`, and the periodic sweep escalates it as
+for an ask. The handed item carries no `attention` mark, so once it is escalated it is an ordinary open question item listed in the
+people's Inbox in any room; an attention card from an agent with no manager keeps the mark as described above.
 A folder-boundary approval uses the same decision endpoint with
 `choice:"approve"|"deny"`. Only the project owner may decide it. The item
 includes `boundary_pending`, `boundary_machine`, `boundary_path`, and

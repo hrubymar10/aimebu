@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
-	"github.com/hrubymar10/aimebu/v2/internal/answer"
 )
 
 // workerAskWakeReason is the wake reason of the note that tells a manager an ask of its worker waits for it.
@@ -20,74 +19,82 @@ const workerAskWakeReason = "worker_ask"
 // the people's Inbox when the manager escalates it or the sweep does.
 var ErrAskWithManager = errors.New("ask is with its manager")
 
+// managerRoute is who takes an agent's ask or attention card: the manager agent, the room its handover note wakes it in, and the
+// deadline after which the sweep hands the item to the people. ID is empty when the item stays with the people.
+type managerRoute struct {
+	ID   string
+	Room string
+	Due  string
+}
+
 // workerAskManager is the ask-side twin of workerRecoveryLead, with one deliberate difference: no fallback to an arbitrary
 // active project lead. A worker recovery needs a decision from someone, so a person-spawned worker's recovery goes to a lead;
 // an ask belongs to whoever the asking agent answers to, so an agent spawned by a person (or by nobody) has no manager and its
 // ask goes to the people. The manager is the agent that spawned the asker (a lead, or a role that can spawn, such as a flow's
 // dispatcher) while it is active and healthy; a lead's own ask stays with the people, and worker_recovery_to_lead off leaves
-// every ask with the people.
-func (tx *Tx) workerAskManager(projectID, roomID, askerID string) (string, string, string, error) {
+// every ask with the people. An attention card of the same agent is handed over by the same test (messageForPersonSQL in
+// read_cursor.go repeats these conditions so the person's label appears exactly when no manager takes the card).
+func (tx *Tx) workerAskManager(projectID, roomID, askerID string) (managerRoute, error) {
 	var askerIsLead bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.cap_is_lead FROM agent a JOIN role r ON r.id=a.role_id WHERE a.id=?`, askerID).Scan(&askerIsLead); err != nil {
-		return "", "", "", err
+		return managerRoute{}, err
 	}
 	if askerIsLead {
-		return "", "", "", nil
+		return managerRoute{}, nil
 	}
 	var enabled bool
 	var minutes int
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT worker_recovery_to_lead,worker_recovery_escalate_minutes FROM settings_project WHERE project_id=?`, projectID).Scan(&enabled, &minutes); err != nil {
-		return "", "", "", err
+		return managerRoute{}, err
 	}
 	if !enabled {
-		return "", "", "", nil
+		return managerRoute{}, nil
 	}
 	var managerID string
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id FROM agent a JOIN role r ON r.id=a.role_id
 		WHERE a.id=(SELECT created_by FROM agent WHERE id=?) AND a.project_id=?
 		AND (r.cap_is_lead=1 OR r.cap_can_spawn=1) AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL`, askerID, projectID).Scan(&managerID)
 	if err == sql.ErrNoRows {
-		return "", "", "", nil
+		return managerRoute{}, nil
 	}
 	if err != nil {
-		return "", "", "", err
+		return managerRoute{}, err
 	}
 	managerRoom, err := tx.leadRoomFor(projectID, roomID, managerID)
 	if err != nil || managerRoom == "" {
-		return "", "", "", err
+		return managerRoute{}, err
 	}
-	return managerID, managerRoom, time.Now().UTC().Add(time.Duration(minutes) * time.Minute).Format(timestampLayout), nil
+	return managerRoute{ID: managerID, Room: managerRoom, Due: time.Now().UTC().Add(time.Duration(minutes) * time.Minute).Format(timestampLayout)}, nil
 }
 
-// handAskToManager routes a just-inserted agent ask to whoever manages the asking agent, the ask-side twin of handRecoveryToLead:
-// the same manager query (workerRecoveryLead), the same shared room for the wake note, the same hiding from the people's Inbox
-// while lead_due_at is set. It reports false when the ask stays with the people: the asker is a lead, routing is off, or no
-// active healthy manager exists.
-func (tx *Tx) handAskToManager(itemID, projectID, roomID, agentID, turnID, messageID string, ask *answer.Ask) (bool, error) {
-	managerID, managerRoom, due, err := tx.workerAskManager(projectID, roomID, agentID)
-	if err != nil || managerID == "" {
-		return false, err
+// handCardToManager routes a just-inserted agent ask or attention card to whoever manages the asking agent, the ask-side twin of
+// handRecoveryToLead: the same manager query (workerAskManager), the same shared room for the wake note, the same hiding from the
+// people's Inbox while lead_due_at is set. label names the card in the notices ("Ask", "Attention card") and text is its text.
+// It reports false when the card stays with the people: the asker is a lead, routing is off, or no active healthy manager exists.
+func (tx *Tx) handCardToManager(itemID, projectID, roomID, agentID, turnID, messageID string, route managerRoute, label, text string) (bool, error) {
+	if route.ID == "" {
+		return false, nil
 	}
-	if _, err := tx.Exec(`UPDATE inbox_item SET recovery_lead_id=?,lead_due_at=? WHERE id=?`, managerID, due, itemID); err != nil {
+	if _, err := tx.Exec(`UPDATE inbox_item SET recovery_lead_id=?,lead_due_at=? WHERE id=?`, route.ID, route.Due, itemID); err != nil {
 		return false, err
 	}
 	// Server-written notices name who they are about the same way agents do: `@agt_<id>` and `#room_<id>` tokens, so the
 	// entities table covers them and only the human view translates.
-	body := fmt.Sprintf("Ask handed to the manager for agent @%s in room #%s: %s Item ID: %s. answer_ask with a body answers it; escalate:true hands it to the people's Inbox.", agentID, roomID, sentenceEnd(ask.Text), itemID)
-	if managerRoom != roomID {
-		if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: "Ask handed to the manager", OnlyTargets: []string{}}); err != nil {
+	body := fmt.Sprintf("%s handed to the manager for agent @%s in room #%s: %s Item ID: %s. answer_ask with a body answers it; escalate:true hands it to the people's Inbox.", label, agentID, roomID, sentenceEnd(text), itemID)
+	if route.Room != roomID {
+		if _, err := tx.InsertMessage(Message{RoomID: roomID, AuthorKind: "system", AuthorID: "system", Body: label + " handed to the manager", OnlyTargets: []string{}}); err != nil {
 			return false, err
 		}
 	}
-	managerMessage, err := tx.InsertMessage(Message{RoomID: managerRoom, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{}})
+	managerMessage, err := tx.InsertMessage(Message{RoomID: route.Room, AuthorKind: "system", AuthorID: "system", Body: body, OnlyTargets: []string{}})
 	if err != nil {
 		return false, err
 	}
-	if _, err := tx.InsertNote(Note{AgentID: managerID, MessageID: managerMessage.ID, RoomID: managerRoom, WakeReason: workerAskWakeReason}); err != nil {
+	if _, err := tx.InsertNote(Note{AgentID: route.ID, MessageID: managerMessage.ID, RoomID: route.Room, WakeReason: workerAskWakeReason}); err != nil {
 		return false, err
 	}
 	_, err = tx.AppendEvent(Event{Kind: "ask_handed_to_manager", ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID,
-		PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID, "manager_id": managerID, "message_id": messageID})})
+		PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID, "manager_id": route.ID, "message_id": messageID})})
 	return err == nil, err
 }
 
