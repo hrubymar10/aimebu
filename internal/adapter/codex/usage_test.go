@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/goccy/go-json"
 
@@ -15,6 +16,10 @@ import (
 
 // usageOf runs a stand-in codex that prints the given turn.completed line and returns the usage event the adapter produced.
 func usageOf(t *testing.T, completed string) *adapter.Usage {
+	return usageOfModel(t, completed, "gpt-6-luna")
+}
+
+func usageOfModel(t *testing.T, completed, model string) *adapter.Usage {
 	t.Helper()
 	t.Setenv("AIMEBU_ALLOW_NATIVE", "1")
 	if runtime.GOOS == "windows" {
@@ -28,7 +33,7 @@ func usageOf(t *testing.T, completed string) *adapter.Usage {
 	}
 	a := New(filepath.Join(root, "runtime"))
 	a.Command, a.AuthPath = script, ""
-	turn, err := a.Start(context.Background(), adapter.TurnSpec{TurnID: "usage", Agent: adapter.AgentSpec{ID: "agt_usage", Model: "gpt-6-luna"}, Mode: adapter.ModeNormal, CheckoutPath: root, NotesJSON: json.RawMessage(`[]`)})
+	turn, err := a.Start(context.Background(), adapter.TurnSpec{TurnID: "usage", Agent: adapter.AgentSpec{ID: "agt_usage", Model: model}, Mode: adapter.ModeNormal, CheckoutPath: root, NotesJSON: json.RawMessage(`[]`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,5 +106,56 @@ func TestColdUsageReportsSessionTotals(t *testing.T) {
 	}
 	if usage.CostEstimate != nil && usage.CostSource != "estimated" {
 		t.Errorf("cost source = %q, want estimated", usage.CostSource)
+	}
+}
+
+// A warm turn's own delta is priced at the base rates too: the warm deltas and the cold totals must price one session the same way,
+// so the store never subtracts long-tier deltas from a base-rate cumulative total (a total that then falls below the remembered sum
+// and makes the session's later spend unknowable). Which request crossed the model's long-prompt threshold is as unknown here as it
+// is on the cold path, so the estimate stays at the base rates.
+func TestWarmUsagePricesCrossedDeltasAtTheBaseRate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	a, spec := warmSpec(t, warmHelperScript(t, "long-delta"))
+	w, err := a.StartWarm(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close(2 * time.Second)
+	turn, err := w.Run(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var usage *adapter.Usage
+	for event := range turn.Events() {
+		if event.Kind == adapter.EventUsage {
+			usage = event.Usage
+		}
+	}
+	turn.Wait()
+	if usage == nil {
+		t.Fatal("no usage event")
+	}
+	// gpt-6-sol at its base rates (2 in, 10 out per million), not its 272k long tier (4 in, 15 out), over the turn's own delta.
+	want := (280000*2 + 1000*10) / 1_000_000.0
+	if usage.CostEstimate == nil || math.Abs(*usage.CostEstimate-want) > 1e-12 {
+		t.Fatalf("price = %v, want the base-rate estimate %v", *usage.CostEstimate, want)
+	}
+}
+
+// A cold Codex report's figures are the thread's running totals, not one request's own: whether that request crossed the model's
+// long-prompt threshold is unknown, so the estimate prices the totals at the base rate and stays an estimate. A thread whose cumulative
+// input has crossed the threshold must not be repriced at the long rates: the store charges each turn the difference from the session's
+// previous total, and a total repriced at the long rates would charge the crossing turn with the whole history again.
+func TestColdUsagePricesCrossedTotalsAtTheBaseRate(t *testing.T) {
+	usage := usageOfModel(t, `{"type":"turn.completed","usage":{"input_tokens":280000,"cached_input_tokens":0,"output_tokens":1000}}`, "gpt-6-luna")
+	if !usage.TokensCumulative || usage.CostEstimate == nil {
+		t.Fatalf("cold usage = %+v", usage)
+	}
+	// gpt-6-luna at its base rates (0.1 in, 0.5 out per million), not its 272k long tier (0.2 in, 0.75 out), over the reported totals.
+	want := (280000*0.1 + 1000*0.5) / 1_000_000
+	if math.Abs(*usage.CostEstimate-want) > 1e-12 {
+		t.Fatalf("price = %v, want the base-rate estimate %v", *usage.CostEstimate, want)
 	}
 }

@@ -735,7 +735,11 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			}
 			usage := &adapter.Usage{TokensIn: input, TokensOut: output, TokensCacheRead: cached, TokensCacheWrite: written}
 			if consistent {
-				if cost := pricing.Estimate(t.model, input, output, cached, written); cost != nil {
+				// The figures are the thread's running totals, not one request's own: whether that request crossed the model's
+				// long-prompt threshold is unknown, so the estimate prices them at the base rate and stays an estimate. The store
+				// charges each turn the difference from the session's previous total, and totals priced at the base rate on both
+				// sides keep every difference a turn's own spend instead of repricing the whole history at the long rates.
+				if cost := pricing.EstimateAtBaseRate(t.model, input, output, cached, written); cost != nil {
 					usage.CostEstimate, usage.CostSource = cost, "estimated"
 				}
 			}

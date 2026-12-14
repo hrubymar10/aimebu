@@ -115,6 +115,9 @@ func TestCodexWarmHelper(t *testing.T) {
 		if mode == "resume-usage" || mode == "resume-usage-multi" {
 			total = map[string]int{"inputTokens": 1000, "outputTokens": 200, "cachedInputTokens": 100}
 		}
+		if mode == "long-delta" {
+			total = map[string]int{"inputTokens": 280000, "outputTokens": 1000, "cachedInputTokens": 0}
+		}
 		_ = writer.Encode(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"tokenUsage": map[string]any{"total": total, "last": map[string]int{"inputTokens": 100, "outputTokens": 20, "cachedInputTokens": 10}}}})
 		if mode == "resume-usage-multi" {
 			_ = writer.Encode(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"tokenUsage": map[string]any{

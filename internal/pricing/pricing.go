@@ -150,6 +150,19 @@ func Priced(model string) bool {
 // the whole turn's fresh input and output when the fresh input exceeds its
 // threshold.
 func Estimate(model string, input, output, cacheRead, cacheWrite *int64) *float64 {
+	return estimate(model, input, output, cacheRead, cacheWrite, true)
+}
+
+// EstimateAtBaseRate prices a report whose token counts are a harness
+// session's running totals rather than one request's own (a cold Codex
+// thread's turn.completed): whether that request crossed the model's
+// long-prompt threshold is unknown, so the base rate prices it and the
+// result stays an estimate.
+func EstimateAtBaseRate(model string, input, output, cacheRead, cacheWrite *int64) *float64 {
+	return estimate(model, input, output, cacheRead, cacheWrite, false)
+}
+
+func estimate(model string, input, output, cacheRead, cacheWrite *int64, longTier bool) *float64 {
 	rate, ok := list[model]
 	if !ok || input == nil || output == nil || *input < 0 || *output < 0 {
 		return nil
@@ -168,7 +181,7 @@ func Estimate(model string, input, output, cacheRead, cacheWrite *int64) *float6
 		write = *cacheWrite
 	}
 	inputRate, outputRate := rate.Input, rate.Output
-	if rate.LongPrompt != nil && *input > rate.LongPrompt.ThresholdInputTokens {
+	if longTier && rate.LongPrompt != nil && *input > rate.LongPrompt.ThresholdInputTokens {
 		inputRate, outputRate = rate.LongPrompt.Input, rate.LongPrompt.Output
 	}
 	cost := (float64(*input)*inputRate + float64(*output)*outputRate +

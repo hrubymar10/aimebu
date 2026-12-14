@@ -79,14 +79,15 @@ func TestClaudeCostIsPricedAsTheDifferenceFromTheSessionTotal(t *testing.T) {
 	if cost, _ := costOf(t, s, "d"); !near(cost, 0.0005) {
 		t.Errorf("the first report of a new session is %+v, want 0.0005", cost)
 	}
-	// A total that went down is unknown, never zero, but it is remembered: the next turn subtracts from it.
+	// A total that went down is unknown, never zero, and it never moves the baseline down: the remembered total stays the higher one,
+	// so a later turn above the old baseline is charged only its own spend instead of counting the already-charged history again.
 	record(nextTurn(t, s, f, "ses_next", 1), "e", cumulative(0.0004))
-	if cost, total := costOf(t, s, "e"); cost.Valid || !near(total, 0.0004) {
-		t.Errorf("a falling total: cost %+v total %+v, want unknown cost and a remembered 0.0004", cost, total)
+	if cost, total := costOf(t, s, "e"); cost.Valid || !near(total, 0.0005) {
+		t.Errorf("a falling total: cost %+v total %+v, want unknown cost and the baseline kept at 0.0005", cost, total)
 	}
 	record(nextTurn(t, s, f, "ses_next", 1), "g", cumulative(0.0009))
-	if cost, _ := costOf(t, s, "g"); !near(cost, 0.0005) {
-		t.Errorf("after the fall: %+v, want 0.0005", cost)
+	if cost, _ := costOf(t, s, "g"); !near(cost, 0.0004) {
+		t.Errorf("after the fall: %+v, want 0.0004", cost)
 	}
 	// A harness that reports each turn's own cost (not a running total) is recorded as it is, and its row derives the session's running
 	// total (the previous total plus its own), so a later cumulative report is priced against it instead of counting this turn again.
@@ -184,5 +185,41 @@ func TestMigrationStartsTheCostChainFromTheLastStoredClaudeCost(t *testing.T) {
 	}
 	if _, total := costOf(t, s, "new"); total.Float64 != 0.7 {
 		t.Fatalf("running the backfill again rewrote a remembered total: %+v", total)
+	}
+}
+
+// A session whose turns were priced two ways (the warm path before it priced at the base rates: a crossed turn's long-tier delta,
+// then the cold report's base-rate running total) leaves the reported total below the remembered sum. The baseline must not drop
+// with it: the remembered total stays the higher one, so the spend the session already charged is never counted again, and the
+// spend recorded so far still adds up to the total the session is remembered at.
+func TestUsageCostMixedWarmAndColdSequenceKeepsTheSpend(t *testing.T) {
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	record := func(turn Turn, id string, fields map[string]any) {
+		t.Helper()
+		if err := s.RecordTurnEvent(ctx, turn.ID, f.agent.ID, id, "usage", "", usageFrame(fields)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	near := func(got sql.NullFloat64, want float64) bool { return got.Valid && math.Abs(got.Float64-want) < 1e-9 }
+	// A warm crossed turn's long-tier delta (0.2/0.75 over 280k in, 1k out), then a warm turn below the threshold.
+	record(f.turn, "w1", map[string]any{"cost_estimate": 0.05675})
+	record(nextTurn(t, s, f, "ses_test", 0), "w2", map[string]any{"cost_estimate": 0.00125})
+	// The cold report prices the thread's running totals at the base rates (0.1/0.5 over 290k in, 1.5k out): below the sum.
+	record(nextTurn(t, s, f, "ses_test", 0), "c1", map[string]any{"cost_estimate": 0.02975, "cost_cumulative": true})
+	if cost, total := costOf(t, s, "c1"); cost.Valid || !near(total, 0.058) {
+		t.Fatalf("the cold report below the remembered sum: cost %+v total %+v, want unknown and the baseline kept at 0.058", cost, total)
+	}
+	record(nextTurn(t, s, f, "ses_test", 0), "w3", map[string]any{"cost_estimate": 0.00125})
+	if cost, total := costOf(t, s, "w3"); !near(cost, 0.00125) || !near(total, 0.05925) {
+		t.Fatalf("the turn after the fall: cost %+v total %+v, want 0.00125 of the kept baseline (0.05925)", cost, total)
+	}
+	var sum float64
+	if err := s.db.QueryRow(`SELECT SUM(cost_est) FROM usage_record`).Scan(&sum); err != nil {
+		t.Fatal(err)
+	}
+	if _, finalTotal := costOf(t, s, "w3"); math.Abs(sum-finalTotal.Float64) > 1e-9 {
+		t.Fatalf("the recorded spend %v does not add up to the remembered total %v: spend was lost or counted twice", sum, finalTotal)
 	}
 }

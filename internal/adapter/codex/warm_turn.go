@@ -363,7 +363,10 @@ func (t *codexWarmTurn) reportUsage() {
 	}
 	fresh := max(0, input-cached-writeCount)
 	usage := &adapter.Usage{TokensIn: &fresh, TokensOut: &output, TokensCacheRead: &cached, TokensCacheWrite: written}
-	if cost := pricing.Estimate(t.model, &fresh, &output, &cached, written); cost != nil {
+	// The warm turn's delta is priced at the base rates too: which request crossed the model's long-prompt threshold is as
+	// unknown here as it is on the cold path (the warm deltas and the cold totals must price one session the same way, or the
+	// store subtracts long-tier deltas from a base-rate cumulative total and the session's totals fall below its own sum).
+	if cost := pricing.EstimateAtBaseRate(t.model, &fresh, &output, &cached, written); cost != nil {
 		usage.CostEstimate, usage.CostSource = cost, "estimated"
 	}
 	// The person's config.toml names the context Codex auto-compacts at (compaction.go); the card divides the bar by it.

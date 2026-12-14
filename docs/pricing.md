@@ -17,6 +17,14 @@ The loader rejects an unknown field, a missing or negative rate, and a priced
 model without a source URL, so a malformed list fails at startup rather than
 serving wrong costs.
 
+Whether one request crossed a model's long-prompt threshold is often unknown,
+so both of Codex's report shapes are priced at the base rates: a cold thread's
+report carries the session's running totals, and a warm turn's delta is priced
+the same way, so one session never mixes long-tier deltas with base-rate
+totals. The estimate stays `estimated`, and the store charges each turn the
+difference from the session's previous total, so a session's spend adds up
+instead of repricing its history at the long rates.
+
 When a model gets a price after its turns were already stored, the server fills
 those historical costs once, in the background, after it starts listening: small
 batches, each in its own short transaction with a pause between them, so the

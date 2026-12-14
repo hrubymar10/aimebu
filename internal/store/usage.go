@@ -371,9 +371,9 @@ func ensureUsageThresholdColumn(ctx context.Context, tx *sql.Tx) error {
 // costSinceLastTotalInSession turns a session's running total into one report's own cost: a turn or a keep-alive ping known by its session.
 // The first report of a fresh session is its own cost. The first report of a session that continues earlier history the store never measured
 // (a native resume, a fork) has no baseline: its whole lifetime is not its own cost, so none is recorded and the row is marked estimated. A
-// difference that is negative (the harness restarted its count) is unknown, never zero, and a total is kept either way, so the next turn
-// subtracts from the latest one. It returns the report's cost (nil when unknown), the total to remember, and whether the cost is unknown
-// because the session's earlier total was never measured.
+// difference that is negative (the harness restarted its count, or earlier turns priced dearer than this base-rate total) is unknown, never
+// zero, and the baseline stays at the higher of the two totals, so the next turn is charged only its own spend. It returns the report's cost
+// (nil when unknown), the total to remember, and whether the cost is unknown because the session's earlier total was never measured.
 func (tx *Tx) costSinceLastTotalInSession(sessionID, agentID string, total float64) (*float64, *float64, bool, error) {
 	var previous sql.NullFloat64
 	err := tx.tx.QueryRowContext(tx.ctx, previousTotalSQL, agentID, sessionID).Scan(&previous)
@@ -416,7 +416,11 @@ func (tx *Tx) costSinceLastTotalInSession(sessionID, agentID string, total float
 	}
 	difference := total - previous.Float64
 	if difference < 0 {
-		return nil, &remembered, false, nil
+		// A total below the remembered one (the harness restarted its count, or earlier turns priced dearer than this base-rate
+		// total) must never move the baseline down: the next turn above the old baseline would charge spend that was already
+		// recorded. Keep the higher baseline and leave this report's own cost unknown, never zero.
+		highest := previous.Float64
+		return nil, &highest, false, nil
 	}
 	return &difference, &remembered, false, nil
 }
