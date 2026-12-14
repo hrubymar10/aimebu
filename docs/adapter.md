@@ -1472,9 +1472,15 @@ worktree's `.aimebu/.gitignore` ignores everything), so it never shows in `git s
 agent's `PATH` (native turns and native `run_command` jobs; `gitShimEnv`). The shim resolves the invocation's working tree (global options
 `-C`, `--git-dir`, `--work-tree` parsed, and every global option but `-C`, which the shim's own `cd` applies, passed on to the git it execs; `GIT_DIR`/`GIT_WORK_TREE` honored, by the real git it execs for the probe) and refuses the
 tree-writing subcommands — `checkout`, `switch`, `restore`, `reset`, `merge`, `rebase`, `revert`, `cherry-pick`, `am`, `clean`, `rm`, `mv`,
-`commit`, `add`, `stage`, `pull`, `apply`, `update-index`, `read-tree`, and every `stash` and `sparse-checkout` form but the read-only
-`list`/`show` — before git runs, when the tree is the project's main checkout and not the agent's own checkout, so the files and the index
-stay exactly what they were. It resolves the subcommand through its aliases (command-line `-c alias.x=...` and the repository's
+`commit`, `add`, `stage`, `pull`, `apply`, `update-index`, `read-tree`, and every `sparse-checkout` form but the read-only
+`list` — before git runs, when the tree is the project's main checkout and not the agent's own checkout, so the files and the index
+stay exactly what they were. One subcommand is refused earlier still, before the checkout identity is resolved and in every checkout the
+agent works in, its own worktree and a repository of its own included: `git stash`, in every subcommand form (`stash`,
+`stash push/save/pop/apply/drop/clear/list/show/branch/create/store`), also behind leading options (`-C`, `-c name=value`,
+`--git-dir`), through an alias that resolves to it, and for a reviewer like for a worker — the stash is shared by every worktree of the
+repository, so no checkout identity can make a stash entry safe to push or pop; the refusal names what to do instead (commit a WIP on
+your own branch, `git archive <rev> | tar -x -C <scratch dir>` for a pristine copy, `git show <rev>:<path>` for one file). It resolves
+the remaining subcommand through its aliases (command-line `-c alias.x=...` and the repository's
 `alias.*` config) before classifying, and an alias that starts with `!` runs a shell, so it is refused like the subcommand it hides. An
 index named through `GIT_INDEX_FILE` is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot
 write the main checkout's index through the variable. The shim finds the real git by searching `PATH` with every aimebu shim directory removed
@@ -1495,7 +1501,7 @@ keeps the shim but loses the variable gets the explicit refusal). Past that chec
 value the agent sets to the main checkout is ignored. The shim is a slip guard: an agent that unsets its git config variables or drops the
 shim from `PATH` is past it, and so is one that edits `<checkout>/.aimebu/guard/git` in its own worktree. A worker loses
 only the main checkout: a linked worktree of the project, its own included, and every repository of its own go through, as does every
-read. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own, like the reviewer's hook. A
+read — the stash refusal above is the one rule that reaches every checkout the shim sees. A reviewer (`AIMEBU_GUARD_REVIEWER`) loses every working tree of the project's repository but its own, like the reviewer's hook. A
 Docker `run_command` job gets the shim as a `PATH` prefix the supervisor exports at the start of the job's command line
 (`exportForwardedEnv`, internal/supervisor/commands.go, from `AIMEBU_GUARD_SHIMDIR`), because a launcher's session refuses to forward
 `PATH` itself. A Docker turn's launcher is given `HARNESS_DOCKER_PATH_PREPEND=<shim directory>` in its own environment

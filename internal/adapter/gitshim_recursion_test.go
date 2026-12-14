@@ -178,15 +178,16 @@ func runShimBounded(t *testing.T, dir, shim string, args, env []string, limit ti
 	return buf.String(), err, ctx.Err() == context.DeadlineExceeded
 }
 
-// Two different shim directories on PATH: each shim's `git rev-parse --show-toplevel` and `git stash list` must finish and reach the real
-// git. Before the lookup fix each shim called the other as the "real" git and never returned.
+// Two different shim directories on PATH: each shim's `git rev-parse --show-toplevel` and `git status --porcelain` must finish and reach
+// the real git. Before the lookup fix each shim called the other as the "real" git and never returned. (`git stash list` was the read
+// here until the stash refusal: every stash form is refused now, so a plain status stands in.)
 func TestGitShimNeverRecursesWithTwoShimDirsOnPath(t *testing.T) {
 	repo, bin := recursionFixture(t)
 	dirA, dirB := writeTwoShims(t, repo)
 	sep := string(os.PathListSeparator)
 	env := recursionEnv(t, dirA+sep+dirB+sep+bin, repo, "")
 	for _, shim := range []string{filepath.Join(dirA, "git"), filepath.Join(dirB, "git")} {
-		for _, args := range [][]string{{"rev-parse", "--show-toplevel"}, {"stash", "list"}} {
+		for _, args := range [][]string{{"rev-parse", "--show-toplevel"}, {"status", "--porcelain"}} {
 			out, err, timedOut := runShimBounded(t, repo, shim, args, env, 10*time.Second)
 			if timedOut {
 				t.Fatalf("%s %v recursed and was killed at the 10s deadline (out=%q): the lookup did not skip the other shim", shim, args, out)
@@ -201,7 +202,7 @@ func TestGitShimNeverRecursesWithTwoShimDirsOnPath(t *testing.T) {
 				continue
 			}
 			if got := strings.TrimSpace(out); got != "" {
-				t.Fatalf("%s stash list = %q, want empty", shim, got)
+				t.Fatalf("%s status --porcelain = %q, want empty", shim, got)
 			}
 		}
 	}

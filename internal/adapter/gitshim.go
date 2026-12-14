@@ -29,7 +29,10 @@ import (
 // `-c name=value`, `--git-dir`, `--work-tree`, any other `-*`: all but `-C`, which the shim's own `cd` applies one by one, are put back in front of the arguments of the git it execs), the resolved working tree is compared by file identity (`test -ef`), like the hook's, and
 // the subcommand is resolved through its aliases, from the command line and from the repository config, before it is classified; an alias
 // that starts with `!` runs a shell, so it is refused like the subcommand it hides. A worker loses only the main checkout: a linked
-// worktree of the project, its own included, and every repository of its own go through, as does every read. A reviewer, marked by
+// worktree of the project, its own included, and every repository of its own go through, as does every read. One subcommand is refused
+// before any of that: `git stash` in every subcommand form (also behind leading options, through an alias that resolves to it, and in a
+// repository of the agent's own) leaves through a gate that runs before the checkout identity is resolved, because the stash is shared by
+// every worktree of the repository — no checkout identity can make a stash entry safe to push or pop. A reviewer, marked by
 // AIMEBU_GUARD_REVIEWER, loses every working tree of the project's repository but its own, like the reviewer's hook. An index named
 // through GIT_INDEX_FILE is refused when it is not the current checkout's own, so a command run in the agent's worktree cannot write the
 // main checkout's index through the variable.
@@ -91,6 +94,28 @@ while [ $# -gt 0 ]; do
   esac
 done
 run() { eval "exec \"\$real\" $pre \"\$@\""; }
+stash_refused() {
+  echo "aimebu: refused: git stash writes the stash, and the stash is shared by every worktree of the repository, so a pop can take another agent's entry and a push leaves yours where any agent can pop it. Commit a WIP on your own branch instead, or take a pristine copy with 'git archive <rev> | tar -x -C <scratch dir>', or read one file with 'git show <rev>:<path>'." >&2
+  exit 128
+}
+c=$1
+[ -n "$c" ] || run "$@"
+depth=0
+while [ "$depth" -lt 5 ]; do
+  case "$c" in
+    stash) stash_refused;;
+  esac
+  alias=$("$real" $cargs config --get "alias.$c" 2>/dev/null) || break
+  [ -n "$alias" ] || break
+  case "$alias" in
+    \!*) break;;
+  esac
+  c=${alias%% *}
+  depth=$((depth + 1))
+done
+case "$c" in
+  stash) stash_refused;;
+esac
 envu="env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE"
 here=$("$real" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || run "$@"
 own=$($envu "$real" -C "$AIMEBU_GUARD_CHECKOUT" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || run "$@"
@@ -127,11 +152,6 @@ while [ "$depth" -lt 5 ]; do
 done
 case "$cmd" in
   checkout|switch|restore|reset|merge|rebase|revert|cherry-pick|am|clean|rm|mv|commit|add|stage|pull|apply|update-index|read-tree) refused "$cmd";;
-  stash)
-    case "$2" in
-      list|show) run "$@";;
-      *) refused "stash ${2:-push}";;
-    esac;;
   sparse-checkout)
     case "$2" in
       list) run "$@";;

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // shGit runs one shell line in dir with env (the process's environment plus
@@ -187,8 +188,6 @@ func TestGitShimRefusesEachTreeWritingSubcommand(t *testing.T) {
 		{"cherry-pick", "git cherry-pick HEAD~1"},
 		{"revert", "git revert --no-edit HEAD"},
 		{"am", "git am p.patch"},
-		{"stash", "git stash -q"},
-		{"stash apply", "git stash apply"},
 		{"clean", "git clean -qfd"},
 		{"rm", "git rm -q a.txt"},
 		{"mv", "git mv a.txt renamed.txt"},
@@ -238,10 +237,10 @@ func TestGitShimRefusesEachTreeWritingSubcommand(t *testing.T) {
 	}
 }
 
-// The read-only stash shapes, a run in the agent's own worktree (a commit, a
-// branch, a reset, a stash), a scratch repository and a clone all go through,
-// and the shim stays invisible to git status: the worktree is clean after the
-// shim is written, because .aimebu/ is ignored.
+// A run in the agent's own worktree (a commit, a branch, a reset), a scratch
+// repository and a clone all go through, and the shim stays invisible to git
+// status: the worktree is clean after the shim is written, because .aimebu/ is
+// ignored. Every git stash form is refused even here (the next test).
 func TestGitShimLetsTheAgentWork(t *testing.T) {
 	main, worktree := filesFixture(t)
 	env := shimmedEnv(t, worktree, "worker")
@@ -249,10 +248,8 @@ func TestGitShimLetsTheAgentWork(t *testing.T) {
 		{worktree, "git checkout -q -b shim/x"},
 		{worktree, "git checkout -q task"},
 		{worktree, "git reset -q --hard HEAD~1 && git reset -q --hard task"},
-		{worktree, "git stash list"},
 		{worktree, "echo more >> a.txt && git checkout -q task -- a.txt"},
 		{main, "git log --oneline"},
-		{main, "git stash list"},
 	} {
 		if out, ok := shGit(t, tc.dir, env, tc.line); !ok {
 			t.Fatalf("%s in %s: %s", tc.line, tc.dir, out)
@@ -274,6 +271,109 @@ func TestGitShimLetsTheAgentWork(t *testing.T) {
 	// The worktree keeps committing normally with the shim on PATH.
 	if out, ok := shGit(t, worktree, env, "echo again >> a.txt && git add a.txt && git commit -q -m again && git log --oneline -1"); !ok {
 		t.Fatalf("the worktree does not commit through the shim: %s", out)
+	}
+}
+
+// Every git stash form is refused in every checkout the agent works in — its own worktree, the project's main checkout, a scratch
+// repository of its own, a reviewer's own checkout — also behind leading options and through an alias that resolves to stash, before
+// git runs, with a message that says why (the stash is shared by every worktree of the repository) and what to do instead. The
+// classification the other refusals go through sits behind the allow-lines that let the agent's own worktree straight through, so the
+// stash gate runs before them; on the parent commit a stash push in the agent's own worktree went through and moved the change into the
+// shared stash. Every shim run is bounded like the recursion tests' (a 10s deadline and a process-group kill, writeShim through
+// testenv.WriteExecutable), because the stash gate sits inside the shim the recursion work made dangerous to run unbounded.
+func TestGitShimRefusesStashEverywhere(t *testing.T) {
+	main, worktree := mainWorktreeFixture(t)
+	bin := gitBinDir(t)
+	sep := string(os.PathListSeparator)
+	shimDir := filepath.Join(filepath.Dir(main), "shim")
+	writeShim(t, shimDir, worktree)
+	shim := filepath.Join(shimDir, "git")
+	env := recursionEnv(t, shimDir+sep+bin, worktree, "")
+	for name, value := range map[string]string{"alias.sv": "stash", "alias.s1": "s2", "alias.s2": "stash"} {
+		if out, ok := gitIn(t, main, nil, "config", name, value); !ok {
+			t.Fatalf("%s setup: %s", name, out)
+		}
+	}
+	scratch := filepath.Join(filepath.Dir(main), "scratch")
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "x"}} {
+		if out, ok := gitIn(t, scratch, nil, args...); !ok {
+			t.Fatalf("git %v in the scratch repository: %s", args, out)
+		}
+	}
+	reviewerTree := filepath.Join(filepath.Dir(main), "reviewer-wt")
+	if out, ok := gitIn(t, main, nil, "worktree", "add", "-q", "--detach", reviewerTree, "HEAD"); !ok {
+		t.Fatalf("reviewer worktree: %s", out)
+	}
+	reviewerShimDir := filepath.Join(filepath.Dir(main), "reviewer-shim")
+	writeShim(t, reviewerShimDir, reviewerTree)
+	renv := recursionEnv(t, reviewerShimDir+sep+bin, reviewerTree, "")
+	// The change the refused push was meant to take, written before the refusal so the test can watch it stay.
+	if err := os.WriteFile(filepath.Join(worktree, "a.txt"), []byte("two\nmore\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitDirEnv := append(append([]string{}, env...), "GIT_DIR="+main+"/.git")
+	for _, tc := range []struct {
+		name, dir string
+		env       []string
+		args      []string
+	}{
+		{"bare", worktree, env, []string{"stash"}},
+		{"push", worktree, env, []string{"stash", "push"}},
+		{"save", worktree, env, []string{"stash", "save", "wip"}},
+		{"pop", worktree, env, []string{"stash", "pop"}},
+		{"apply", worktree, env, []string{"stash", "apply"}},
+		{"drop", worktree, env, []string{"stash", "drop"}},
+		{"clear", worktree, env, []string{"stash", "clear"}},
+		{"list", worktree, env, []string{"stash", "list"}},
+		{"show", worktree, env, []string{"stash", "show"}},
+		{"branch", worktree, env, []string{"stash", "branch", "x"}},
+		{"create", worktree, env, []string{"stash", "create"}},
+		{"store", worktree, env, []string{"stash", "store", "HEAD"}},
+		{"in the main checkout", main, env, []string{"stash", "list"}},
+		{"-C at the worktree", main, env, []string{"-C", worktree, "stash"}},
+		{"-C at main", worktree, env, []string{"-C", main, "stash", "pop"}},
+		{"--git-dir at main", worktree, env, []string{"--git-dir=" + main + "/.git", "stash"}},
+		{"-c pair", worktree, env, []string{"-c", "core.abbrev=12", "stash"}},
+		{"GIT_DIR at main", worktree, gitDirEnv, []string{"stash", "list"}},
+		{"command-line alias", worktree, env, []string{"-c", "alias.sv=stash", "sv"}},
+		{"config alias", worktree, env, []string{"sv"}},
+		{"config alias chain", worktree, env, []string{"s1"}},
+		{"in a scratch repository", scratch, env, []string{"stash"}},
+		{"a reviewer in its own checkout", reviewerTree, renv, []string{"stash"}},
+		{"a reviewer in the worker's worktree", worktree, renv, []string{"stash", "pop"}},
+		{"a reviewer in the main checkout", main, renv, []string{"stash", "list"}},
+	} {
+		out, err, timedOut := runShimBounded(t, tc.dir, shim, tc.args, tc.env, 10*time.Second)
+		if timedOut {
+			t.Fatalf("%s (%v) timed out at the 10s deadline (out=%q)", tc.name, tc.args, out)
+		}
+		if err == nil {
+			t.Fatalf("%s (%v) ran git: %s", tc.name, tc.args, out)
+		}
+		if !strings.Contains(out, "aimebu: refused: git stash writes the stash") || !strings.Contains(out, "every worktree of the repository") || !strings.Contains(out, "git archive") || !strings.Contains(out, "git show") {
+			t.Fatalf("%s (%v) refusal = %q", tc.name, tc.args, out)
+		}
+	}
+	// Nothing reached the shared stash: the change the refused push was meant to take is still in the worktree, and the stash of the
+	// shared repository is empty.
+	if out, _ := gitIn(t, worktree, nil, "status", "--porcelain"); !strings.Contains(out, "M a.txt") {
+		t.Fatalf("the refused push did not leave the change in the worktree: %q", out)
+	}
+	if out, _ := gitIn(t, main, nil, "stash", "list"); strings.TrimSpace(out) != "" {
+		t.Fatalf("the shared stash is not empty after the refusals: %q", out)
+	}
+	// The alternatives the refusal names keep working through the shim.
+	for _, args := range [][]string{{"show", "HEAD:a.txt"}, {"archive", "HEAD"}, {"log", "--oneline", "--grep", "stash"}, {"status", "--porcelain"}} {
+		out, err, timedOut := runShimBounded(t, worktree, shim, args, env, 10*time.Second)
+		if timedOut {
+			t.Fatalf("git %v timed out at the 10s deadline (out=%q)", args, out)
+		}
+		if err != nil {
+			t.Fatalf("git %v through the shim was refused or failed: %v: %s", args, err, out)
+		}
 	}
 }
 
