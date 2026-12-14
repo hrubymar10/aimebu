@@ -360,6 +360,41 @@ func (tx *Tx) syncProviderLimitNotice(machineID, tool, login, projectID, roomID,
 			PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID, "kind": "usage_info"})})
 		return err
 	}
+	// One card per account lives in one project's room. A decide is scoped to the card's project (DecideProviderLimit), so after
+	// it the card can sit in a project with no paused agents left while the account's other agents still wait in another project:
+	// re-bind the card to a project that still has paused agents (the deciding project first, then the lowest project id), so
+	// every project with paused agents can act, and the count==0 branch above closes it when none are left.
+	var boundProject string
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT project_id FROM inbox_item WHERE id=?`, itemID).Scan(&boundProject); err != nil {
+		return err
+	}
+	var pausedInBound int
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM provider_limit p JOIN agent a ON a.id=p.agent_id
+		WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=? AND a.project_id=?`,
+		machineID, tool, login, boundProject).Scan(&pausedInBound); err != nil {
+		return err
+	}
+	if pausedInBound == 0 {
+		var newProject, newRoom, newAgent string
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.project_id,t.room_id,p.agent_id FROM provider_limit p JOIN agent a ON a.id=p.agent_id
+			JOIN turn t ON t.id=p.turn_id
+			WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=?
+			ORDER BY (a.project_id=?) DESC,a.project_id,p.agent_id LIMIT 1`,
+			machineID, tool, login, projectID).Scan(&newProject, &newRoom, &newAgent)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if _, err := tx.Exec(`UPDATE inbox_item SET project_id=?,room_id=?,agent_id=?,options_json=?,rev=rev+1 WHERE id=? AND state='open'`,
+				newProject, newRoom, newAgent, string(options), itemID); err != nil {
+				return err
+			}
+			// The update event carries the card's new home, so the project that now holds the card sees it move in.
+			_, err = tx.AppendEvent(Event{Kind: "inbox_item_updated", ProjectID: newProject, RoomID: newRoom, AgentID: newAgent, TurnID: turnID,
+				PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": itemID})})
+			return err
+		}
+	}
 	if _, err := tx.Exec(`UPDATE inbox_item SET options_json=?,rev=rev+1 WHERE id=? AND state='open'`, string(options), itemID); err != nil {
 		return err
 	}
@@ -537,11 +572,14 @@ func (s *Store) DecideProviderLimit(ctx context.Context, itemID, actorID, key, c
 			return "", err
 		}
 		ids := []string{agentID}
-		if err == nil {
+		hasNotice := err == nil
+		if hasNotice {
 			ids = nil
+			// The account's agents of the card's project: another project's agent on the same machine, tool and login has its own
+			// decision to make, and an abandon here must not abort its queued notes or lift its hold.
 			rows, err := tx.tx.QueryContext(tx.ctx, `SELECT p.agent_id FROM provider_limit p JOIN agent a ON a.id=p.agent_id
-				WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=? ORDER BY p.agent_id`,
-				machineID, tool, login)
+				WHERE a.machine_id=? AND p.tool=? AND COALESCE(p.login,'')=? AND a.project_id=? ORDER BY p.agent_id`,
+				machineID, tool, login, projectID)
 			if err != nil {
 				return "", err
 			}
@@ -557,6 +595,12 @@ func (s *Store) DecideProviderLimit(ctx context.Context, itemID, actorID, key, c
 			rows.Close()
 			if err != nil {
 				return "", err
+			}
+			if len(ids) == 0 {
+				// The card's project has no paused agents left (the sync re-binds the account card to a project that still has
+				// paused agents, so a live card is not expected to sit here): a decide would be a silent no-op while the account's
+				// other agents wait in another project's card. Refuse it, so a stale press is never mistaken for a decision.
+				return "", ErrNoPausedAgents
 			}
 		}
 		for _, id := range ids {

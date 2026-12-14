@@ -351,6 +351,8 @@ func (s *Server) decideRecovery(w http.ResponseWriter, r *http.Request) {
 			apiError(w, 404, "not_found", "inbox item or memory record no longer exists")
 		case errors.Is(err, store.ErrInvalidTransition):
 			apiError(w, 409, "invalid_transition", recoveryRefusalText(err))
+		case errors.Is(err, store.ErrNoPausedAgents):
+			apiError(w, 409, "no_paused_agents", "this account card has no paused agents in its project anymore; the account's other paused agents have their own card")
 		case errors.Is(err, store.ErrProjectArchived):
 			apiError(w, 409, "project_archived", "this project is archived: only Abandon is possible, and it ends with the agent stopped; reopen the project to continue")
 		default:

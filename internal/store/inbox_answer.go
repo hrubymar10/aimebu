@@ -15,6 +15,11 @@ var ErrAlreadyResolved = errors.New("already_resolved")
 var ErrAlreadyWithdrawn = errors.New("already_withdrawn")
 var ErrStaleInboxRev = errors.New("stale_rev")
 
+// ErrNoPausedAgents is the refusal of a provider-limit card decision whose card's project has no paused agents left: the account's
+// other paused agents have their own card (the sync re-binds the account card to a project that still has paused agents), so a
+// decide here would be a silent no-op.
+var ErrNoPausedAgents = errors.New("no_paused_agents")
+
 // AnswerInbox writes the reply, requester wake note, inbox transition and
 // event in one transaction. The request key protects retries after a lost
 // HTTP response; a replay returns the original message.

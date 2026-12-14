@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -764,5 +765,206 @@ func TestMigration171AddsTheProjectCommitGuardColumn(t *testing.T) {
 	var nonEmpty int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM settings_project WHERE commit_guard_patterns<>''`).Scan(&nonEmpty); err != nil || nonEmpty != 0 {
 		t.Fatalf("existing projects start with patterns: %d %v", nonEmpty, err)
+	}
+}
+
+// An abandon decides one project's card: the agents it touches are the ones of the card's project, even when another project's agent
+// shares the machine, the tool and the login — that project keeps its queued notes, its hold and its own open card.
+func TestProviderLimitAbandonStaysInTheCardsProject(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	f := seedExecution(t, s)
+	// A second project whose agent runs on the same machine with the same tool and login.
+	projectB, err := s.CreateProject(ctx, Project{Name: "other", Folder: "/tmp/other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomB, err := s.CreateRoom(ctx, Room{ProjectID: projectB.ID, Kind: "home", Title: "Home", CreatedBy: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageB, err := s.InsertMessage(ctx, Message{RoomID: roomB.ID, AuthorKind: "system", AuthorID: "system", Body: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path)
+		VALUES ('chk_other',?, 'mch_test',?)`, projectB.ID, filepath.Join(projectB.Folder, "checkout")); err != nil {
+		t.Fatal(err)
+	}
+	agentB, err := s.CreateAgent(ctx, Agent{
+		Slug: "other-worker", ProjectID: projectB.ID, RoleID: "role_test", Tool: "codex",
+		Variant: "native", Model: "test", Provider: "test", MachineID: "mch_test",
+		CheckoutID: "chk_other", KeyHash: "hash-other", CreatedBy: "usr_test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at)
+		VALUES ('ses_other',?,0,'fresh_with_history','now')`, agentB.ID); err != nil {
+		t.Fatal(err)
+	}
+	noteB, err := s.InsertNote(ctx, Note{AgentID: agentB.ID, MessageID: messageB.ID,
+		RoomID: roomB.ID, WakeReason: "human_message"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnB, err := s.RecordTurn(ctx, Turn{AgentID: agentB.ID, SessionID: "ses_other",
+		Generation: 0, RoomID: roomB.ID, Attempt: 1, Mode: "normal", Exec: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, f.room.ID, "agent", f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, roomB.ID, "agent", agentB.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_recovery','owner','hash','{}',?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	for _, projectID := range []string{f.project.ID, projectB.ID} {
+		if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_recovery','owner')`, projectID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, f.turn.ID, f.note.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, turnB.ID, noteB.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdmitTurn(ctx, Admission{TurnID: f.turn.ID, AgentID: f.agent.ID, MachineID: f.agent.MachineID, Generation: 0, DesiredRev: 0, NoteIDs: []string{f.note.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AckTurn(ctx, f.turn.ID, f.agent.ID, 0, "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdmitTurn(ctx, Admission{TurnID: turnB.ID, AgentID: agentB.ID, MachineID: agentB.MachineID, Generation: 0, DesiredRev: 0, NoteIDs: []string{noteB.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AckTurn(ctx, turnB.ID, agentB.ID, 0, "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	// Both agents hit the limit on the shared account: one open card per account, raised in the project whose agent was noticed first.
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0,
+		adapter.ExitInfo{ExitCode: 1, StderrTail: "Codex usage limit"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(ctx, turnB.ID, agentB.ID, 0,
+		adapter.ExitInfo{ExitCode: 1, StderrTail: "Codex usage limit"}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.InboxForUser(ctx, "usr_recovery")
+	if err != nil || len(items) != 1 || items[0].AgentID != f.agent.ID || items[0].ProjectID != f.project.ID {
+		t.Fatalf("items=%+v error=%v", items, err)
+	}
+	cardRev := items[0].Rev
+	decision, reused, err := s.DecideProviderLimit(ctx, items[0].ID, "usr_recovery", "abandon-key-a", "abandon", int(items[0].Rev))
+	if err != nil || reused || decision.Choice != "abandon" {
+		t.Fatalf("decision=%+v reused=%t error=%v", decision, reused, err)
+	}
+	// Project A: the note is aborted and the hold is lifted.
+	var noteState string
+	if err := s.db.QueryRow(`SELECT state FROM note WHERE id=?`, f.note.ID).Scan(&noteState); err != nil {
+		t.Fatal(err)
+	}
+	if noteState != "aborted" {
+		t.Fatalf("project A's note state=%s, want aborted", noteState)
+	}
+	var heldA int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM provider_limit WHERE agent_id=?`, f.agent.ID).Scan(&heldA); err != nil {
+		t.Fatal(err)
+	}
+	if heldA != 0 {
+		t.Fatalf("project A's provider limit remains: %d", heldA)
+	}
+	// Project B: untouched — its note stays queued and its hold stands, and the account's card re-folds to B's remaining agents.
+	if err := s.db.QueryRow(`SELECT state FROM note WHERE id=?`, noteB.ID).Scan(&noteState); err != nil {
+		t.Fatal(err)
+	}
+	if noteState != "queued" {
+		t.Fatalf("project B's note state=%s, want queued", noteState)
+	}
+	var heldB int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM provider_limit WHERE agent_id=?`, agentB.ID).Scan(&heldB); err != nil {
+		t.Fatal(err)
+	}
+	if heldB != 1 {
+		t.Fatalf("project B's provider limit: %d, want 1", heldB)
+	}
+	// The card is re-bound to the project that still has paused agents, so B's people hold the actionable card and A's stale
+	// press (the revision it read before deciding) is refused instead of answered.
+	var cardProject, cardRoom, cardAgent, cardState string
+	if err := s.db.QueryRow(`SELECT project_id,room_id,agent_id,state FROM inbox_item WHERE id=?`, items[0].ID).
+		Scan(&cardProject, &cardRoom, &cardAgent, &cardState); err != nil {
+		t.Fatal(err)
+	}
+	if cardProject != projectB.ID || cardRoom != roomB.ID || cardAgent != agentB.ID || cardState != "open" {
+		t.Fatalf("the account card stayed at project %s room %s agent %s state %s, want it re-bound to B's open card", cardProject, cardRoom, cardAgent, cardState)
+	}
+	if _, _, err := s.DecideProviderLimit(ctx, items[0].ID, "usr_recovery", "abandon-key-a-again", "abandon", int(cardRev)); !errors.Is(err, ErrStaleInboxRev) {
+		t.Fatalf("A's stale press answered %v, want ErrStaleInboxRev", err)
+	}
+	// B's press (the revision the re-bound card carries) works: B's note is aborted, B's hold is lifted, and with no paused
+	// agent left on the account the card closes instead of staying open with dead buttons.
+	items, err = s.InboxForUser(ctx, "usr_recovery")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("the re-bound card: items=%+v error=%v", items, err)
+	}
+	if _, reused, err := s.DecideProviderLimit(ctx, items[0].ID, "usr_recovery", "abandon-key-b", "abandon", int(items[0].Rev)); err != nil || reused {
+		t.Fatalf("B's decide: reused=%t error=%v", reused, err)
+	}
+	if err := s.db.QueryRow(`SELECT state FROM note WHERE id=?`, noteB.ID).Scan(&noteState); err != nil {
+		t.Fatal(err)
+	}
+	if noteState != "aborted" {
+		t.Fatalf("project B's note state=%s, want aborted by the re-bound card's decide", noteState)
+	}
+	items, err = s.InboxForUser(ctx, "usr_recovery")
+	if err != nil || len(items) != 0 {
+		t.Fatalf("the card stays open with no paused agent left: items=%+v error=%v", items, err)
+	}
+}
+
+// A press on a card whose project has no paused agents is refused with an explanation, never a silent no-op decision: the
+// account's other paused agents have their own card, and answering 201 here would leave the press looking decided.
+func TestProviderLimitDecideWithoutPausedAgentsIsRefused(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	f := seedExecution(t, s)
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_recovery','owner','hash','{}',?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO membership(project_id,user_id,role) VALUES (?,'usr_recovery','owner')`, f.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO turn_note(turn_id,note_id) VALUES (?,?)`, f.turn.ID, f.note.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, f.room.ID, "agent", f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdmitTurn(ctx, Admission{TurnID: f.turn.ID, AgentID: f.agent.ID, MachineID: f.agent.MachineID, Generation: 0, DesiredRev: 0, NoteIDs: []string{f.note.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AckTurn(ctx, f.turn.ID, f.agent.ID, 0, "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordProcessInfo(ctx, f.turn.ID, f.agent.ID, 0,
+		adapter.ExitInfo{ExitCode: 1, StderrTail: "Codex usage limit"}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.InboxForUser(ctx, "usr_recovery")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items=%+v error=%v", items, err)
+	}
+	// The limit is gone without the sync noticing (a hand-cleared row, an older build): the card's project has no paused agents.
+	if _, err := s.db.Exec(`DELETE FROM provider_limit WHERE agent_id=?`, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.DecideProviderLimit(ctx, items[0].ID, "usr_recovery", "abandon-key-dead", "abandon", int(items[0].Rev)); !errors.Is(err, ErrNoPausedAgents) {
+		t.Fatalf("a decide on a card with no paused agents in its project answered %v, want ErrNoPausedAgents", err)
 	}
 }
