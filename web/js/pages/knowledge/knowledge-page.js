@@ -1,6 +1,6 @@
 import { html, useState, useLayoutEffect, useRef, useMemo } from '../../ui.js';
 import { IconButton } from '../../components/icon-button.js';
-import { absoluteTime } from '../../time.js';
+import { absoluteTime, formatDate } from '../../time.js';
 import { Markdown } from '../../markdown-leaf.js';
 import { GLOBAL_SCOPES, VIEW_LABELS, VIEW_OPTIONS, awaitsApproval, emptyText, offNotice, recordKey, recordMeta, recordScope, usageCount, usageLevel, usageRows, usageShare } from './model.js';
 import { reviewDiff, splitReviewDiff } from './review-model.js';
@@ -21,7 +21,7 @@ function Record({ store, item, mode, names }) {
     setHeight(`${Math.min(field.scrollHeight + 2, 360)}px`);
     setMeasuring(false);
   }, [measuring]);
-  const when = item.updated_at ? new Date(item.updated_at).toLocaleDateString() : 'never';
+  const when = item.updated_at ? formatDate(item.updated_at) : 'never';
   return html`<div class="memory-row knowledge-record" data-id=${item.id}>
     <div class="memory-row-header"><span class="memory-scope-badge">${VIEW_LABELS[scope]}</span><code>${recordKey(item, mode, names)}</code><span class="memory-meta" data-time-tip=${absoluteTime(item.updated_at) || null}>${recordMeta(item, { mode, when })}</span></div>
     <textarea class="memory-textarea" ref=${box} rows="3" maxlength="2000" aria-label=${`Record ${item.id}`} readOnly=${!item._edit} style=${height && !measuring ? { height } : undefined} defaultValue=${item.body} onInput=${event => { setEdited(event.currentTarget.value !== item.body); setMeasuring(true); }}></textarea>

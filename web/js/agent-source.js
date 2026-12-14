@@ -4,6 +4,7 @@ import { OutputShare } from './agent-output-share.js';
 // What stands between an agent's id and a stream in the shared reader's key (an id has no space in it).
 const STREAM_KEY = ' ';
 import { uuid } from './uuid.js';
+import { formatClock } from './time.js';
 
 export class MockAgentSource {
   constructor(seed = false) { this.seed = seed; this.available = seed; this.agents = new Map(); this.listeners = new Set(); this.seeded = false; this.switchTimers = new Map(); }
@@ -215,7 +216,7 @@ export class HttpAgentSource {
       else if (['turn_finished', 'turn_process_exit', 'turn_lost', 'turn_never_started'].includes(event.kind) && this.turns.get(event.agent_id)?.turnID === event.turn_id) this.turns.delete(event.agent_id);
       if (payload.summary) this.activity.set(event.agent_id, { summary: payload.summary, turnID: event.turn_id, kind: event.kind, at: event.created_at });
       else if (label && !((event.kind === 'turn_process_exit' || event.kind === 'turn_finished') && previous?.turnID === event.turn_id && previous.kind === 'answer_committed')) {
-        const when = new Date(event.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const when = formatClock(event.created_at);
         this.activity.set(event.agent_id, { summary: `${label} ${when}`, turnID: event.turn_id, kind: event.kind, at: event.created_at });
       }
       if (event.kind.startsWith('agent_') || event.kind.startsWith('turn_') || event.kind.startsWith('answer_') || event.kind.startsWith('supervisor_') || event.kind.startsWith('provider_') || event.kind.startsWith('command_') || event.kind === 'activity' || event.kind === 'warm_process_ended') await this.changed(event);

@@ -1,6 +1,7 @@
-// scripts/test-harness-model.cjs runs this module in a vm, with model-order.js (its one import) loaded ahead of it.
+// scripts/test-harness-model.cjs runs this module in a vm, with model-order.js and time.js (its imports) loaded ahead of it.
 
 import { compareModelNames } from '../../model-order.js';
+import { formatDateTime } from '../../time.js';
 
 // The server refuses a list longer than this, so a longer detected list is cut to it rather than failing the save.
 export const MODELS_MAX = 1000;
@@ -118,7 +119,7 @@ export function detectInfo(filled) {
 }
 
 export const machineSummary = machine => machine?.approved === false ? 'Approval pending' :
-  machine?.last_seen ? `Last seen ${new Date(machine.last_seen).toLocaleString()}` : 'Never connected';
+  machine?.last_seen ? `Last seen ${formatDateTime(machine.last_seen)}` : 'Never connected';
 
 // The status word of a harness and the title of its tab in the list beside the detail.
 export const tabTitle = harness => `${harness.label || harness.name}: ${harnessStatus(harness)}, ${(harness.models || []).length} models`;

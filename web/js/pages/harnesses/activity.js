@@ -1,4 +1,5 @@
 import { html } from '../../ui.js';
+import { formatDateTime } from '../../time.js';
 
 export function Activity({ activity }) {
   if (!activity) return null;
@@ -6,7 +7,7 @@ export function Activity({ activity }) {
   return activity.map((change, index) => html`
     <article class="machine-activity-item" key=${change.id || index}>
       <strong>Harness ${change.action || 'updated'}</strong>
-      <span>${`${change.created_at ? new Date(change.created_at).toLocaleString() : ''}${change.actor ? ` · ${change.actor}` : ''}`}</span>
+      <span>${`${change.created_at ? formatDateTime(change.created_at) : ''}${change.actor ? ` · ${change.actor}` : ''}`}</span>
     </article>
   `);
 }

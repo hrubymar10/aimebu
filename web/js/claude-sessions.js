@@ -1,6 +1,6 @@
 // What the Claude Code session lists show of a session: pure helpers for the picker (pages/claude-sessions/) and the import dialog
 // (pages/claude-import/). Only the title Claude gave a session is shown, never what was said in it.
-import { relativeTime } from './time.js';
+import { relativeTime, formatDateTime } from './time.js';
 
 export function formatSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -37,7 +37,7 @@ export function rowTitles(sessions) {
   return sessions.map(session => {
     const title = session.title || 'Untitled session', at = new Date(session.modified_at || '');
     if (seen.get(title) < 2 || Number.isNaN(at.getTime())) return title;
-    return `${title} · ${at.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
+    return `${title} · ${formatDateTime(at, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
   });
 }
 

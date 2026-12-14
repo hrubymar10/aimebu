@@ -609,11 +609,14 @@ func (s *Store) DisplayMessagesForUser(ctx context.Context, userID string, messa
 
 // MentionEntity is one entry of an agent-facing entities table: an id the
 // stored body mentions and the name the reading agent is shown for it (empty
-// when the agent may not see one). Kind is "agent" or "person".
+// when the agent may not see one). Kind is "agent", "person" or "room". On a
+// person, TimeZone is the zone their dates and times render in (chosen zone,
+// else the browser zone last reported; empty when neither is stored).
 type MentionEntity struct {
-	ID   string
-	Name string
-	Kind string
+	ID       string
+	Name     string
+	Kind     string
+	TimeZone string
 }
 
 // mentionEntities builds the entities table of one stored body as the agent
@@ -671,7 +674,7 @@ func mentionEntities(ctx context.Context, q rowQuerier, readerID, readerProjectI
 		}
 	}
 	type holder struct {
-		id, name, projectID, kind string
+		id, name, projectID, kind, timeZone string
 	}
 	load := func(tokens []string, person bool) (map[string]holder, error) {
 		out := map[string]holder{}
@@ -684,10 +687,15 @@ func mentionEntities(ctx context.Context, q rowQuerier, readerID, readerProjectI
 			args[i] = token
 		}
 		table, column, nameColumn, projectColumn := "agent a", "a.id", "COALESCE(NULLIF(a.removed_slug,''),a.slug)", "a.project_id"
+		zoneColumn := "''"
 		if person {
 			table, column, nameColumn, projectColumn = "user u", "u.id", "u.login", "''"
+			// The zone the person's dates and times render in: their chosen IANA zone, else the zone their browser last
+			// reported (web/js/app.js reports it at sign-in). Empty when neither is stored; the agent then assumes UTC.
+			// NULLIF skips a stored empty value (the person's "Browser" default) so the fallback can speak.
+			zoneColumn = "COALESCE(NULLIF((SELECT value FROM user_preference p WHERE p.user_id=u.id AND p.key='time_zone'),''),NULLIF((SELECT value FROM user_preference p2 WHERE p2.user_id=u.id AND p2.key='browser_time_zone'),''),'')"
 		}
-		rows, err := q.QueryContext(ctx, "SELECT "+column+","+nameColumn+","+projectColumn+" FROM "+table+
+		rows, err := q.QueryContext(ctx, "SELECT "+column+","+nameColumn+","+projectColumn+","+zoneColumn+" FROM "+table+
 			" WHERE lower("+column+") IN ("+placeholders+")", args...)
 		if err != nil {
 			return nil, err
@@ -695,7 +703,7 @@ func mentionEntities(ctx context.Context, q rowQuerier, readerID, readerProjectI
 		defer rows.Close()
 		for rows.Next() {
 			var h holder
-			if err := rows.Scan(&h.id, &h.name, &h.projectID); err != nil {
+			if err := rows.Scan(&h.id, &h.name, &h.projectID, &h.timeZone); err != nil {
 				return nil, err
 			}
 			out[strings.ToLower(h.id)] = h
@@ -788,7 +796,7 @@ func mentionEntities(ctx context.Context, q rowQuerier, readerID, readerProjectI
 			if !ok || !addressable[h.id] {
 				continue
 			}
-			entity = MentionEntity{ID: h.id, Name: h.name, Kind: "person"}
+			entity = MentionEntity{ID: h.id, Name: h.name, Kind: "person", TimeZone: h.timeZone}
 		default:
 			continue
 		}

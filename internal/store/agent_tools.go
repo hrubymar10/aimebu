@@ -453,7 +453,7 @@ func (s *Store) AgentRoomHistory(ctx context.Context, agentID, projectID, roomID
 		}
 		r.m.Entities = make([]protocol.Entity, 0, len(entities))
 		for _, entity := range entities {
-			r.m.Entities = append(r.m.Entities, protocol.Entity{ID: entity.ID, Name: entity.Name, Kind: entity.Kind})
+			r.m.Entities = append(r.m.Entities, protocol.Entity{ID: entity.ID, Name: entity.Name, Kind: entity.Kind, TimeZone: entity.TimeZone})
 		}
 		all = append(all, r.m)
 	}

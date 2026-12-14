@@ -826,6 +826,10 @@ type Entity struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
 	Kind string `json:"kind"`
+	// TimeZone is the zone a person's dates and times are shown in (their chosen IANA zone, else the zone their browser
+	// last reported), so the agent writes times the way the person reads them. On person entities only, and omitted when
+	// neither is stored: the agent then assumes UTC.
+	TimeZone string `json:"time_zone,omitempty"`
 }
 
 type DeliveryAttachment struct {

@@ -1451,9 +1451,13 @@ Inbox, usage, events, settings
   the marker past it. Primary key room_id + agent_id; migration 96 creates it
   and fills it from the existing `message_not_woken` events.
 - **user_preference**(user_id, key, value, updated_at) — a person's interface
-  preferences (theme, notification sound, sidebar project order, and
+  preferences (theme, notification sound, sidebar project order,
   `join_agent_chats`, which joins the person to every chat between agents they
-  may join, off by default), following them across devices (migration 57).
+  may join, off by default, and the date and time display: `time_zone` (an
+  IANA zone, `''` for the browser's own), `time_format` (a regional locale
+  tag, `''` for the browser's), `time_hour12` (`12`, `24` or `''`) and
+  `browser_time_zone` (the zone the person's browser last reported, the
+  agents' fallback)), following them across devices (migration 57).
 - **user_quick_reaction**(user_id, slot 0..2, emoji) — a person's three quick
   reactions (the emoji in their message toolbar). No row exists until they save
   a choice; the defaults 👍 🆗 ✅ apply then. `user_id` references `user(id)`
@@ -3568,13 +3572,17 @@ message view, delivered notes and their quoted parents, the conversation log)
 keep the stored `@agt_<id>` and `@usr_<id>` bodies untouched — no translation
 to a name — and
 carry an `entities` table instead: one `{id,name,kind}` entry per distinct id
-the live prose mentions, in body order (`kind` is `agent` or `person`; an
-`@usr_<id>` an agent wrote is covered as a person). A name is present only
+the live prose mentions, in body order (`kind` is `agent`, `person` or `room`;
+an `@usr_<id>` an agent wrote is covered as a person). A name is present only
 when the reading agent may see it — an agent of its own project (its slug, or
 a removed agent's kept `removed_slug`), a member agent of a private chat
 between agents it sits in, or a person addressable in the message's room; an
 id whose holder is gone is left out entirely and the body keeps its stored
-text. The delivered prompt says to mention agents and people by id. Only the
+text. A `person` entry also carries `time_zone`: the IANA zone the person's
+dates and times render in (their account setting, else the zone their browser
+last reported at sign-in, else omitted), so an agent addressing the person
+writes times the way the person reads them; with none stored the agent assumes
+UTC. The delivered prompt says to mention agents and people by id. Only the
 web and the other human-facing paths translate: the room history and previews
 for people, the archive search snippets and the human message list rewrite
 each stored ID to `@<name>` — with the `-2` suffix in a duplicate room — and

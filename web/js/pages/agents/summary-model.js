@@ -19,8 +19,11 @@ export function span(ms) {
   return hours % 24 ? `${days}d ${hours % 24}h` : `${days}d`;
 }
 
+// scripts/test-agent-summary-model.cjs runs this module in a vm with time.js inlined.
+import { formatClock } from '../../time.js';
+
 const time = value => { const at = Date.parse(value || ''); return Number.isFinite(at) ? at : 0; };
-const clock = (at, format) => format ? format(at) : new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const clock = (at, format) => format ? format(at) : formatClock(at);
 
 // The state chip. The order decides when several hold: an offline machine explains everything else, a stopped agent is stopped, one that needs a
 // decision needs it before anything else, then working, sleeping, warm and idle.

@@ -6,10 +6,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// usage-format.js imports the percent formatter; both sources run in one scope with the import lines and export keywords stripped.
+// usage-format.js imports the percent and time formatters; all three sources run in one scope with the import lines and export keywords stripped.
 const strip = text => text.replace(/^import .*\n/gm, '').replace(/^export /gm, '');
-const source = strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'percent-text.js'), 'utf8')) + strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'usage-format.js'), 'utf8'));
-const context = vm.createContext({ Date });
+const source = strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'percent-text.js'), 'utf8')) +
+  strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'time.js'), 'utf8')) +
+  strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'usage-format.js'), 'utf8'));
+const context = vm.createContext({ Date, Intl });
 vm.runInContext(source + '\nglobalThis.api = { windowLabel, isMonthlyWindow, dailyTarget, dailyTargetText, sparkGeometry, shown, paceExplanation };', context);
 const f = context.api;
 

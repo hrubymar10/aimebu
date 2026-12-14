@@ -1,9 +1,55 @@
 import { html, useState, useRef, useLayoutEffect } from '../../ui.js';
 import { useAlive } from '../../hooks/use-alive.js';
 import { request } from '../../api.js';
+import { applyTimeSettings, detectedZone, formatDateTime, timeSettings } from '../../time.js';
+import { savePreference } from '../../preferences.js';
 import { passwordProblem, changedText, orderedSessions, othersCount, revokedText } from './model.js';
 
-const when = stamp => { const date = new Date(stamp); return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(); };
+const when = stamp => formatDateTime(stamp);
+
+// The date and time the page shows the person: an IANA zone ('' = the browser's own), a regional locale ('' = the browser's)
+// and a 12/24-hour override ('' = the browser's). Each is a server preference of the person, so it follows them across
+// browsers, and it is applied at once (time.js reads it at every render), with no reload.
+const ZONE_CHOICES = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
+const LOCALE_CHOICES = [['cs-CZ'], ['de-DE'], ['en-GB'], ['en-US'], ['es-ES'], ['fr-FR'], ['it-IT'], ['ja-JP'], ['pl-PL'], ['sk-SK']];
+
+function TimeSettings() {
+  const [zone, setZone] = useState(() => timeSettings().zone);
+  const [locale, setLocale] = useState(() => timeSettings().locale);
+  const [hour12, setHour12] = useState(() => timeSettings().hour12);
+  const apply = next => { applyTimeSettings(next); };
+  const onZone = value => { setZone(value); apply({ zone: value, locale, hour12 }); savePreference('time_zone', value); };
+  const onLocale = value => { setLocale(value); apply({ zone, locale: value, hour12 }); savePreference('time_format', value); };
+  const onHour12 = value => { setHour12(value); apply({ zone, locale, hour12: value }); savePreference('time_hour12', value); };
+  return html`<div class="settings-group" data-group="time" role="group" aria-label="Date and time">
+      <div class="settings-row">
+        <div class="settings-row-info"><label class="settings-label" for="account-time-zone">Time zone</label><span class="settings-desc" id="account-time-zone-desc">The zone every date and time in the app shows in.</span></div>
+        <div class="settings-control"><select class="settings-select" id="account-time-zone" aria-describedby="account-time-zone-desc" value=${zone} onChange=${event => onZone(event.currentTarget.value)}>
+          <option value="">Browser (detected: ${detectedZone() || 'unknown'})</option>
+          ${ZONE_CHOICES.map(name => html`<option key=${name} value=${name} selected=${name === zone}>${name}</option>`)}
+        </select></div>
+      </div>
+      <div class="settings-row">
+        <div class="settings-row-info"><label class="settings-label" for="account-time-format">Time format</label><span class="settings-desc" id="account-time-format-desc">The regional format dates and times read in.</span></div>
+        <div class="settings-control"><select class="settings-select" id="account-time-format" aria-describedby="account-time-format-desc" value=${locale} onChange=${event => onLocale(event.currentTarget.value)}>
+          <option value="">Browser</option>
+          ${LOCALE_CHOICES.map(([name]) => html`<option key=${name} value=${name} selected=${name === locale}>${name}</option>`)}
+        </select></div>
+      </div>
+      <div class="settings-row">
+        <div class="settings-row-info"><label class="settings-label" for="account-time-hour12">Hours</label><span class="settings-desc" id="account-time-hour12-desc">Overrides the locale's own choice.</span></div>
+        <div class="settings-control"><select class="settings-select" id="account-time-hour12" aria-describedby="account-time-hour12-desc" value=${hour12} onChange=${event => onHour12(event.currentTarget.value)}>
+          <option value="">Browser</option>
+          <option value="12" selected=${hour12 === '12'}>12-hour</option>
+          <option value="24" selected=${hour12 === '24'}>24-hour</option>
+        </select></div>
+      </div>
+      <div class="settings-row">
+        <div class="settings-row-info"><span class="settings-desc">Saved for your account; it follows you to every browser.</span></div>
+        <div class="settings-control"><span class="settings-desc" id="account-time-preview" data-time-group="time">Now: ${formatDateTime(Date.now())}</span></div>
+      </div>
+    </div>`;
+}
 
 // Settings -> Personal -> Account: the signed-in person changes their password (the others sessions are signed out, this one stays) and sees
 // where they are signed in, with a way to end one session or all the others.
@@ -57,6 +103,8 @@ export function AccountPage({ openToken }) {
 
   const rows = sessions ? orderedSessions(sessions) : [];
   return html`
+    <p class="settings-intro" data-group="time">How dates and times are shown for you, in every browser you sign in from</p>
+    <${TimeSettings} />
     <p class="settings-intro" data-group="password">Change your password and see where you are signed in</p>
     <form id="account-password-form" class="settings-group" role="group" aria-label="Password" data-group="password" onSubmit=${change}>
         <div class="settings-row">

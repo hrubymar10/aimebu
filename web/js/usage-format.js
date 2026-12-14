@@ -1,4 +1,5 @@
 import { percentText } from './percent-text.js';
+import { formatDateTime } from './time.js';
 
 export function percent(value) {
   const number = Number(value);
@@ -71,7 +72,7 @@ export function staleResetText(value, now = Date.now()) {
   const ms = Date.parse(value);
   if (!Number.isFinite(ms)) return '';
   if (ms <= now) return 'Reset passed';
-  return `Resets ${new Date(ms).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`;
+  return `Resets ${formatDateTime(ms, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`;
 }
 
 const SPARK_SPAN_MS = 48 * 3600000;
@@ -96,7 +97,7 @@ export function sparkGeometry(window, usedDisplay, now = Date.now()) {
   let marker = null;
   if (Number.isFinite(rejected) && rejected * 1000 >= now - SPARK_SPAN_MS && rejected >= points[0].t) {
     const x = Math.max(0, Math.min(width, ((rejected * 1000 - (now - SPARK_SPAN_MS)) / SPARK_SPAN_MS) * width));
-    marker = { x: x.toFixed(1), label: `Login rejected ${new Date(rejected * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` };
+    marker = { x: x.toFixed(1), label: `Login rejected ${formatDateTime(rejected * 1000, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` };
   }
   return { viewBox: `0 0 ${width} ${height}`, label: `${windowLabel(window.key)} over the last 48 hours: ${percentText(first)} to ${percentText(last)} ${usedDisplay ? 'used' : 'left'}`, points: coords.join(' '), end: coords[coords.length - 1].split(','), marker };
 }

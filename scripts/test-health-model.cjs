@@ -5,9 +5,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'health', 'model.js'), 'utf8');
-const context = vm.createContext({ Date, Number, Math });
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { healthExplanation, healthLabel, healthSentence, formatBytes, previewSummary, removedLine, badgeView, retentionDays };', context);
+// health/model.js imports the shared time formatter; the vm runs both sources in one scope with the import lines and export keywords stripped.
+const strip = text => text.replace(/^import .*\n/gm, '').replace(/^export /gm, '');
+const source = strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'time.js'), 'utf8')) +
+  strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'health', 'model.js'), 'utf8'));
+const context = vm.createContext({ Date, Number, Math, Intl });
+vm.runInContext(source + '\nglobalThis.api = { healthExplanation, healthLabel, healthSentence, formatBytes, previewSummary, removedLine, badgeView, retentionDays };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 

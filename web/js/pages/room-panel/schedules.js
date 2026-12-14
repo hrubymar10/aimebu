@@ -3,6 +3,7 @@ import { request } from '../../api.js';
 import { IconButton } from '../../components/icon-button.js';
 import { mountPreactPage } from '../mount-page.js';
 import { clearHost } from '../mount-host.js';
+import { formatDateTime } from '../../time.js';
 
 // Convert a wall-clock entry in an explicit IANA zone to its first matching
 // instant. A missing DST minute advances to the next valid local minute.
@@ -42,7 +43,7 @@ export const CRON_PRESETS = [['0 * * * *', 'Every hour'], ['0 9 * * *', 'Every d
 export function zonedLabel(iso, zone) {
   try {
     return new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' }).format(new Date(iso));
-  } catch { return new Date(iso).toLocaleString(); }
+  } catch { return formatDateTime(iso); }
 }
 
 // Every IANA zone the browser knows, offered as a searchable list on the Time zone field (typing narrows it; the server still checks the name).
@@ -129,7 +130,7 @@ export class SchedulesStore {
 }
 
 const rowText = item => {
-  const next = new Date(item.next_run_at).toLocaleString();
+  const next = formatDateTime(item.next_run_at);
   return `${item.body} → ${item.target_lead ? 'room lead' : item.target_agent_id} · ${item.kind === 'cron' ? `cron ${item.cron}` : item.kind} · ${item.timezone} · ${item.enabled ? `next ${next} (your time)` : 'paused'}${item.last_outcome ? ` · last ${item.last_outcome}${item.last_reason ? `: ${item.last_reason}` : ''}` : ''}`;
 };
 

@@ -8,7 +8,7 @@ import { maskEmail, maskName, maskNames, usagePrivacy, toggleUsagePrivacy } from
 import { toolOf, isSwitchable, sortProviders, providerConfigured, canEnable, movedOrder, profileKey, profileStatusLine, staleReason, switchView, affectedText } from './model.js';
 import { CopilotSetup, MistralSetup, OllamaSetup } from './provider-setup.js';
 import { profileActions } from './profile-actions.js';
-import { absoluteTime } from '../../time.js';
+import { absoluteTime, formatClock } from '../../time.js';
 
 // The Usages view (shared by Settings → Usages and the side panel): v1's usages panel, as it was drawn there (a tile per provider, its accounts one under the other, each limit a bar with a
 // number under it), carrying what v2 added in the places v1 would have put it: the expected-pace tick on the bar, a thin 48-hour line under it, the
@@ -25,7 +25,7 @@ export function toggleUsagesGroup() {
 }
 export const groupLabel = groupBy => (groupBy === 'active' ? 'Group usages by provider' : 'Show active profiles first');
 const MASKS = new Set(['codex', 'claude-code', 'github-copilot', 'mistral', 'ollama-cloud']);
-const time = date => date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const time = date => formatClock(date);
 const GROUP_ICON = html`<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M1.5 1h2v1H2v12h1.5v1h-2l-.5-.5v-13l.5-.5zm6 6h-2L5 6.5v-2l.5-.5h2l.5.5v2l-.5.5zM6 6h1V5H6v1zm7.5 1h-3l-.5-.5v-3l.5-.5h3l.5.5v3l-.5.5zM11 6h2V4h-2v2zm-3.5 6h-2l-.5-.5v-2l.5-.5h2l.5.5v2l-.5.5zM6 11h1v-1H6v1zm7.5 2h-3l-.5-.5v-3l.5-.5h3l.5.5v3l-.5.5zM11 12h2v-2h-2v2zm-1-2H8v1h2v-1zm0-5H8v1h2V5z"/></svg>`;
 
 // One window's block (bar, thin line, numbers, pace words): the Inbox's usage alert card draws the same one.

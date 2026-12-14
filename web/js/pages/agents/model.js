@@ -1,4 +1,6 @@
 // What the agent cards and the profile say, as plain functions of an agent, so the page only places the words.
+// scripts/test-agents-model.cjs runs this module in a vm with time.js inlined.
+import { formatClock } from '../../time.js';
 
 // A refresh keeps the record it already holds for an agent whose data is unchanged, so only a card that changed renders again.
 export function reconcile(previous, list) {
@@ -123,7 +125,7 @@ export function keepAliveOf(agent) {
   const dollars = value => (value < 0.01 ? '<$0.01' : `$${value.toFixed(value < 1 ? 2 : 1)}`);
   const cost = keep.estimate_usd != null ? `, up to ${keep.pings_per_stretch} pings after its last turn ≈ ${dollars(keep.estimate_usd)}` : '';
   // Only while pings are still planned: after the stretch ends the agent sleeps and the warning would read as spending that goes on.
-  const when = Date.parse(keep.last_ping_at || keep.last_at), time = Number.isFinite(when) ? new Date(when).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  const when = Date.parse(keep.last_ping_at || keep.last_at), time = Number.isFinite(when) ? formatClock(when, { hour12: false }) : '';
   const at = time ? ` at ${time}` : '';
   let warning = '';
   if (keep.stretch_active === true) {

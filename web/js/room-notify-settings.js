@@ -3,6 +3,7 @@
 import { html, render } from './ui.js';
 import { mountHost } from './pages/mount-host.js';
 import { NOTIFY_LEVELS, MUTE_CHOICES, muteUntil, mutedNow } from './room-notify.js';
+import { formatDateTime } from './time.js';
 
 function NotifySection({ room, level, muted, busy, saved, levelValue, muteValue, onLevel, onMute }) {
   return html`<h3 id="room-notify-title"><span class="icon-mask icon-mask-bell" aria-hidden="true"></span> Notifications</h3>
@@ -11,7 +12,7 @@ function NotifySection({ room, level, muted, busy, saved, levelValue, muteValue,
     </select></label>
     <p class="settings-intro" id="room-notify-help">${room ? level.help : ''}</p>
     <label>Mute <select id="room-notify-mute" disabled=${busy} value=${muteValue} onChange=${event => onMute(event.currentTarget.value)}>
-      ${room && muted && html`<option value="keep">Muted until ${new Date(room.muted_until).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</option>`}
+      ${room && muted && html`<option value="keep">Muted until ${formatDateTime(room.muted_until, { dateStyle: 'medium', timeStyle: 'short' })}</option>`}
       ${room && html`<option value="off">${muted ? 'Unmute' : 'Not muted'}</option>`}
       ${room && MUTE_CHOICES.map(({ value, label }) => html`<option key=${value} value=${value}>${label}</option>`)}
     </select></label>

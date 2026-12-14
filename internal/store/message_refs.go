@@ -152,7 +152,7 @@ func agentMessageByNo(ctx context.Context, q rowQuerier, agentID, projectID stri
 		return AgentMessage{}, err
 	}
 	for _, entity := range entities {
-		out.Entities = append(out.Entities, protocol.Entity{ID: entity.ID, Name: entity.Name, Kind: entity.Kind})
+		out.Entities = append(out.Entities, protocol.Entity{ID: entity.ID, Name: entity.Name, Kind: entity.Kind, TimeZone: entity.TimeZone})
 	}
 	return out, nil
 }
@@ -404,7 +404,7 @@ func noteEntities(ctx context.Context, q rowQuerier, agentID, projectID string, 
 				continue
 			}
 			seen[entity.ID] = true
-			out = append(out, protocol.Entity{ID: entity.ID, Name: entity.Name, Kind: entity.Kind})
+			out = append(out, protocol.Entity{ID: entity.ID, Name: entity.Name, Kind: entity.Kind, TimeZone: entity.TimeZone})
 		}
 	}
 	return out, nil

@@ -860,3 +860,55 @@ func TestSlugInUseNamesTheAgentHolder(t *testing.T) {
 		t.Fatalf("slug clash holder = %q (%v), want the agent's name", inUse.Holder, err)
 	}
 }
+
+// A person entity carries the zone the person's dates and times render in, so
+// the addressed agent writes times the way the person reads them: the chosen
+// IANA zone wins, the browser zone last reported is the fallback, and neither
+// stored leaves it empty (the agent then assumes UTC).
+func TestPersonEntityCarriesThePersonsTimeZone(t *testing.T) {
+	s, _ := testStore(t, Options{})
+	mentionSeed(t, s)
+	room := mentionRoom(t, s, "task", "zones")
+	wren := mentionAgent(t, s, "wren", room.ID)
+	setPrefs := func(userID string, prefs map[string]string) {
+		t.Helper()
+		if err := s.SetUserPreferences(context.Background(), userID, prefs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entityOf := func(body string) protocol.Entity {
+		t.Helper()
+		message := mentionPersonMessage(t, s, room.ID, body)
+		byNo, err := s.AgentMessageByNo(context.Background(), wren.ID, "prj_mentions", message.No)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(byNo.Entities) != 1 || byNo.Entities[0].Kind != "person" {
+			t.Fatalf("entities = %+v", byNo.Entities)
+		}
+		return byNo.Entities[0]
+	}
+
+	setPrefs("usr_pia", map[string]string{"time_zone": "Europe/Prague", "browser_time_zone": "America/New_York"})
+	if entity := entityOf("@usr_pia plan the window"); entity.TimeZone != "Europe/Prague" {
+		t.Fatalf("time zone = %q, want the person's chosen zone", entity.TimeZone)
+	}
+	setPrefs("usr_pia", map[string]string{"time_zone": ""})
+	if entity := entityOf("@usr_pia plan the window"); entity.TimeZone != "America/New_York" {
+		t.Fatalf("time zone = %q, want the browser zone last reported", entity.TimeZone)
+	}
+	setPrefs("usr_pia", map[string]string{"browser_time_zone": ""})
+	if entity := entityOf("@usr_pia plan the window"); entity.TimeZone != "" {
+		t.Fatalf("time zone = %q, want empty when nothing is stored", entity.TimeZone)
+	}
+	// An agent entity never carries a zone: the setting is a person's.
+	pia := mentionAgent(t, s, "pia", room.ID)
+	message := mentionPersonMessage(t, s, room.ID, "@"+pia.ID+" plan the window")
+	byNo, err := s.AgentMessageByNo(context.Background(), wren.ID, "prj_mentions", message.No)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byNo.Entities) != 1 || byNo.Entities[0].Kind != "agent" || byNo.Entities[0].TimeZone != "" {
+		t.Fatalf("agent entities = %+v", byNo.Entities)
+	}
+}

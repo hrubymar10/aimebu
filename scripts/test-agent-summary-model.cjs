@@ -6,8 +6,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'agents', 'summary-model.js'), 'utf8');
-const context = vm.createContext({ Date, Number, Math, JSON, Set, Object, Array, String });
+const strip = text => text.replace(/^import .*\n/gm, '').replace(/^export /gm, '');
+const source = strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'time.js'), 'utf8')) +
+  strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'agents', 'summary-model.js'), 'utf8'));
+const context = vm.createContext({ Date, Number, Math, JSON, Set, Object, Array, String, Intl });
 vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { SUMMARY_FLAGS, span, chipOf, summaryOf };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));

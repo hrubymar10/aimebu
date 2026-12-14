@@ -1,5 +1,6 @@
-// Imports only the percent formatter; scripts/test-quota-model.cjs runs this module in a vm with that import stripped.
+// Imports the percent and time formatters; scripts/test-quota-model.cjs runs this module in a vm with both imports stripped.
 import { percentText } from '../../percent-text.js';
+import { formatDateTime } from '../../time.js';
 
 export const TOOLS = [['claude', 'Claude'], ['codex', 'Codex']];
 export const RANGES = { session_max: [0, 100], weekly_max: [0, 100], new_profile_limit: [0, 100], drop_points: [1, 100], warmup_seconds: [0, 600], min_dwell_minutes: [0, 120] };
@@ -8,7 +9,7 @@ export const DEFAULT_LIMIT = 95;
 export const clone = value => JSON.parse(JSON.stringify(value));
 const canon = value => (Array.isArray(value) ? value.map(canon) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canon(value[key])])) : value);
 export const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
-export const when = value => { const date = value ? new Date(value) : null; return !date ? 'never' : Number.isNaN(date.getTime()) ? 'unknown' : date.toLocaleString(); };
+export const when = value => { const date = value ? new Date(value) : null; return !date ? 'never' : Number.isNaN(date.getTime()) ? 'unknown' : formatDateTime(date); };
 
 export function describeDecision(decision) {
   const route = decision.from && decision.to ? `${decision.from} → ${decision.to}` : decision.from || decision.to || '';

@@ -1,7 +1,7 @@
 import { applyChatPreferences, chatPreferenceState } from './chat-preferences.js';
 import { focusPopover, returnFocus } from './popover-focus.js';
 import { request } from './api.js';
-import { relativeTime, absoluteTime } from './time.js';
+import { relativeTime, absoluteTime, formatDateTime } from './time.js';
 import './time-tip.js';
 import { captureError } from './telemetry.js';
 import { html, render, useState, createPortal } from './ui.js';
@@ -113,7 +113,7 @@ export function describeEvent(event, names = {}) {
     let details = payload.hint ? String(payload.hint) : '';
     const seen = Date.parse(payload.first_seen);
     if (Number.isFinite(seen)) {
-      details += `${details ? ' ' : ''}First rejected at ${new Date(seen).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
+      details += `${details ? ' ' : ''}First rejected at ${formatDateTime(seen, { dateStyle: 'medium', timeStyle: 'short' })}`;
       if (payload.token_tail) details += ` (token hash tail ${payload.token_tail})`;
       details += '.';
     }

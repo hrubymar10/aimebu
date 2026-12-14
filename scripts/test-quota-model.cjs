@@ -5,10 +5,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// quota-model.js imports the percent formatter; the vm runs the two sources in one scope with the import lines and export keywords stripped.
+// quota-model.js imports the percent and time formatters; the vm runs the three sources in one scope with the import lines and export keywords stripped.
 const strip = text => text.replace(/^import .*\n/gm, '').replace(/^export /gm, '');
-const source = strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'percent-text.js'), 'utf8')) + strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'usages', 'quota-model.js'), 'utf8'));
-const context = vm.createContext({});
+const source = strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'percent-text.js'), 'utf8')) +
+  strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'time.js'), 'utf8')) +
+  strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'usages', 'quota-model.js'), 'utf8'));
+const context = vm.createContext({ Intl });
 vm.runInContext(source + '\nglobalThis.api = { TOOLS, RANGES, clone, same, when, percent: percentText, describeDecision, isDirty, isSavable, numberOf, boxText, numbersProblem, protectProfile, afterResetFor, addable, protectNames, watchChoices, orderEntry, moveEntry, decisionText, decisionProfiles, decisionAction, resetText, trippedText, focusFallbacks };', context);
 const plain = value => JSON.parse(JSON.stringify(value));
 const m = Object.fromEntries(Object.entries(context.api).map(([name, value]) => [name, typeof value === 'function' ? (...args) => { const out = value(...args); return out === undefined ? undefined : plain(out); } : plain(value)]));

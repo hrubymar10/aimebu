@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const load = name => fs.readFileSync(path.join(__dirname, '..', 'web', 'js', name), 'utf8').replace(/^import[^\n]*$/gm, '').replace(/^export /gm, '');
 const shared = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'model-order.js'), 'utf8');
 assert.ok(!/^import /m.test(shared), 'model-order.js stays import-free so it can run here');
-const source = load('model-order.js') + load('pages/harnesses/model.js');
+const source = load('model-order.js') + load('time.js') + load('pages/harnesses/model.js');
 const context = {};
 vm.createContext(context);
 vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { modelCount, modelCount, PROVIDERS_MAX, emptyProvider, editableProvider, addProvider, removeProvider, updateProvider, providersError, providersBody, providerInUse, removeWithModelsLabel, inUseMessage, keyState, suggestionState, addSuggestions, MODELS_MAX, familyName, harnessLabel, addFoundModels, detectionFailure, lines, pairs, harnessFromLauncher, harnessStatus, harnessTitle, persistedDefinition, formFromHarness, launcherBody, enabledBody, createBody, addModel, removeModel, updateModel, modelsError, initialModels, detectNotes, detectInfo, sortModels, machineSummary, FAMILIES, tabTitle, staleModelsMessage, chosenHarness, tabKeyTarget, defaultLabel };', context);

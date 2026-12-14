@@ -2,6 +2,7 @@ import { html, batch, signal, useLayoutEffect, useRef } from '../../ui.js';
 import { request } from '../../api.js';
 import { confirmDialog, promptDialog } from '../../dialogs.js';
 import { ACTION_LABELS, STATE_LABELS, formatBytes, previewSummary, removedLine, retentionDays } from './model.js';
+import { formatDateTime, formatDate } from '../../time.js';
 
 export class DiskUsage {
   constructor({ send = request } = {}) {
@@ -118,7 +119,7 @@ export function DiskSection({ disk }) {
   const report = disk.report.value, plan = disk.plan.value;
   if (!report) return html`<section class="health-disk" id="health-disk" aria-label="Disk usage" hidden></section>`;
   const peak = Math.max(...(report.projects || []).map(project => project.bytes), 1);
-  const last = report.last_cleanup ? `Last cleanup ${new Date(report.last_cleanup.created_at).toLocaleString()}: ${report.last_cleanup.reason}` : 'No cleanup has removed anything yet.';
+  const last = report.last_cleanup ? `Last cleanup ${formatDateTime(report.last_cleanup.created_at)}: ${report.last_cleanup.reason}` : 'No cleanup has removed anything yet.';
   return html`<section class="health-disk" id="health-disk" aria-label="Disk usage">
     <div class="health-disk-head"><strong>Disk</strong><span class="health-disk-total">${formatBytes(report.total_bytes)}</span><button type="button" class="btn health-disk-clean" title="Show what would be removed from disk; nothing goes until you confirm" onClick=${() => disk.preview()}>Clean up old data</button></div>
     ${report.low_disk && html`<p class="health-disk-warning">${`Only ${formatBytes(report.free_bytes)} free on this disk.`}</p>`}
@@ -129,7 +130,7 @@ export function DiskSection({ disk }) {
       <ul class="health-disk-kinds">${(report.categories || []).map(category => html`<li><span>${category.label}</span><span class="health-disk-size">${formatBytes(category.bytes)}</span></li>`)}</ul>
       ${report.machines?.length ? html`<h4>Agent logs on other machines</h4><ul class="health-disk-machines" aria-label="Agent logs on other machines">${report.machines.map(machine => html`<li data-machine=${machine.machine_id}><span>${machine.name || machine.machine_id}</span>
         <span class="health-disk-state">${machine.error || `${machine.agent_log_agents || 0} agent${machine.agent_log_agents === 1 ? '' : 's'}`}</span><span class="health-disk-size">${formatBytes(machine.agent_log_bytes)}</span></li>`)}</ul>` : null}
-      ${report.worktrees?.length ? html`<h4>Worktrees</h4><ul class="health-disk-worktrees">${report.worktrees.map(tree => html`<li data-state=${tree.state} title=${`${tree.path}${tree.last_activity ? ` · last change ${new Date(tree.last_activity).toLocaleDateString()}` : ''}`}>
+      ${report.worktrees?.length ? html`<h4>Worktrees</h4><ul class="health-disk-worktrees">${report.worktrees.map(tree => html`<li data-state=${tree.state} title=${`${tree.path}${tree.last_activity ? ` · last change ${formatDate(tree.last_activity)}` : ''}`}>
         <span>${tree.room || tree.room_id}</span><span class="health-disk-state" title=${tree.error || ''}>${tree.error || `${STATE_LABELS[tree.state] || tree.state}${tree.dirty_files ? ` (${tree.dirty_files} files)` : ''}`}</span><span class="health-disk-size">${formatBytes(tree.bytes)}</span>${tree.agent_id && html`<button type="button" class="btn health-worktree-remove" disabled=${tree.state === 'active'} title=${tree.state === 'active' ? 'An agent still works here: stop it first' : `Remove the worktree of ${tree.agent}`} onClick=${() => disk.removeAgentWorktree(tree)}>Remove</button>`}</li>`)}</ul>` : null}
       <p class="health-disk-foot">${`${formatBytes(report.free_bytes)} free of ${formatBytes(report.volume_bytes)}. ${last}`}</p>
       <${Schedule} disk=${disk} settings=${report.settings} /></details>

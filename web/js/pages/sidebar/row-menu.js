@@ -1,5 +1,6 @@
 import { html } from '../../ui.js';
 import { NOTIFY_LEVELS, MUTE_CHOICES, muteUntil, mutedNow } from '../../room-notify.js';
+import { formatDateTime } from '../../time.js';
 import { rowMenu } from './model.js';
 import { newRoomDialog } from './sidebar-list.js';
 
@@ -27,7 +28,7 @@ export function roomRowMenu(store, room) {
       { group: 'Notify me about', items: NOTIFY_LEVELS.map(item => ({ id: `notify-${item.value}`, label: item.label, title: item.help, checked: item.value === level, onSelect: () => store.setPreference(room, 'notify', item.value) })) },
       { separator: true },
       ...(muted
-        ? [{ id: 'unmute', label: `Unmute (muted until ${new Date(room.muted_until).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })})`, icon: 'bell', onSelect: () => store.setPreference(room, 'muted_until', '') }]
+        ? [{ id: 'unmute', label: `Unmute (muted until ${formatDateTime(room.muted_until, { dateStyle: 'medium', timeStyle: 'short' })})`, icon: 'bell', onSelect: () => store.setPreference(room, 'muted_until', '') }]
         : MUTE_CHOICES.map(choice => ({ id: `mute-${choice.value}`, label: choice.label, icon: 'bell-disabled', onSelect: () => store.setPreference(room, 'muted_until', muteUntil(choice.value).toISOString()) }))),
       { separator: true },
       { id: 'hide', label: 'Hide room', icon: 'eye-off', hidden: !plan.hide, onSelect: () => store.setPreference(room, 'hidden', true) },

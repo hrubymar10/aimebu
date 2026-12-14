@@ -17,7 +17,11 @@ function slice(startMarker, endMarker) {
   return source.slice(start, end);
 }
 
+// The shared time formatter the event details go through, inlined so the lifted describeEvent can call it.
+const timeSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'time.js'), 'utf8').replace(/^import .*\n/gm, '').replace(/^export /gm, '');
+
 const code = [
+  timeSource,
   slice('const labels = {', '// Payload fields worth showing'),
   slice('const detailKeys', 'export function describeEvent'),
   slice('export function describeEvent', 'const keep = 200;').replace('export function', 'function'),

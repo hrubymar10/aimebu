@@ -23,6 +23,12 @@ export const PREFERENCE_KEYS = {
   sidebar_preview: user => `aimebu2.ui.sidebar_preview.${user}`,
   join_agent_chats: user => `aimebu2.ui.join_agent_chats.${user}`,
   onboarding_step: user => `aimebu2.onboarding.step.${user}`,
+  // The person's date and time display (web/js/time.js applies them at every render): an IANA zone ('' = the browser's own),
+  // a locale tag ('' = the browser's) and a 12/24-hour override ('' = the browser's). The zone the browser last reported is
+  // saved server-side only (app.js reports it after sign-in; it is the agents' fallback), so it has no cache key here.
+  time_zone: user => `aimebu2.ui.time_zone.${user}`,
+  time_format: user => `aimebu2.ui.time_format.${user}`,
+  time_hour12: user => `aimebu2.ui.time_hour12.${user}`,
 };
 // How long a value may be on the server (a word or a number, except the manual project order, which is a list of ids).
 export const PREFERENCE_LIMITS = { sidebar_project_order: 32768 };

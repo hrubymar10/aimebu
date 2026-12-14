@@ -5,10 +5,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'claude-sessions.js'), 'utf8');
-const context = { relativeTime: iso => `ago(${iso})` };
+const strip = text => text.replace(/^import .*\n/gm, '').replace(/^export /gm, '');
+const source = strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'time.js'), 'utf8')) +
+  strip(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'claude-sessions.js'), 'utf8'));
+const context = { Intl };
 vm.createContext(context);
-vm.runInContext(source.replace(/^import .*$/gm, '').replace(/^export /gm, '')
+vm.runInContext(source
+  // The relative "used" age is stubbed after the real time.js is inlined, so the fact stays the same however old the fixture date is.
+  + '\nrelativeTime = iso => `ago(${iso})`;'
   + '\nglobalThis.api = { formatSize, sessionFacts, sessionFlags, listingStatus, rowTitles };', context);
 const { formatSize, sessionFacts, sessionFlags, listingStatus, rowTitles } = context.api;
 

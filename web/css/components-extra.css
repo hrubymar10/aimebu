@@ -1334,6 +1334,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 /* A sub page holds only its own block: the shell names the sub (data-sub) and the page's blocks carry data-group; one rule per sub. */
 #settings-dialog[data-sub="password"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="password"]),
 #settings-dialog[data-sub="sessions"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="sessions"]),
+#settings-dialog[data-sub="time"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="time"]),
 #settings-dialog[data-sub="refresh"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="refresh"]),
 #settings-dialog[data-sub="daily-limits"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="daily-limits"]),
 #settings-dialog[data-sub="message-retention"] .settings-cat-host:has(.settings-sub-back) ~ .settings-section > *:not([data-group="message-retention"]),

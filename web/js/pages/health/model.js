@@ -1,4 +1,5 @@
-// Import-free: scripts/test-health-model.cjs runs this module in a vm.
+// scripts/test-health-model.cjs runs this module in a vm with time.js inlined.
+import { formatDateTime } from '../../time.js';
 
 // Plain words for the short pill on an agent card (the internal state names stay in the API and the inspector).
 const labels = {
@@ -22,7 +23,7 @@ export function healthExplanation(flag) {
 
 export function healthLabel(flag) {
   const reset = new Date(flag.reset_at);
-  if (flag.code === 'out_of_quota' && flag.reset_at && !Number.isNaN(reset.getTime())) return `Out of quota until ${reset.toLocaleString()}`;
+  if (flag.code === 'out_of_quota' && flag.reset_at && !Number.isNaN(reset.getTime())) return `Out of quota until ${formatDateTime(reset)}`;
   return labels[flag.code] || flag.code;
 }
 
@@ -31,7 +32,7 @@ export function healthSentence(name, flag) {
     case 'stuck': return `${name} looks stuck`;
     case 'out_of_quota': {
       const reset = new Date(flag.reset_at);
-      return flag.reset_at && !Number.isNaN(reset.getTime()) ? `${name} is out of quota until ${reset.toLocaleString()}` : `${name} is out of quota`;
+      return flag.reset_at && !Number.isNaN(reset.getTime()) ? `${name} is out of quota until ${formatDateTime(reset)}` : `${name} is out of quota`;
     }
     case 'machine_offline': return `${name}'s machine is offline`;
     case 'held_answer': return `An answer to ${name} could not be delivered`;

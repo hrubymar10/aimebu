@@ -1,4 +1,5 @@
-// Import-free: scripts/test-project-model.cjs runs this module in a vm.
+// scripts/test-project-model.cjs runs this module in a vm with time.js inlined.
+import { formatDate, formatDateTime } from '../../time.js';
 
 export const money = value => `$${Number(value).toFixed(2)}`;
 
@@ -27,7 +28,7 @@ export const inheritText = (cap, unit) => `Inherit (default: ${cap == null ? 'no
 
 export function limitSummary(state, id) {
   if (!state) return id ? 'Loading today’s usage…' : '';
-  const day = new Date(state.day_start).toLocaleDateString();
+  const day = formatDate(state.day_start);
   const costLimit = state.daily_cost_cap == null ? 'no cap' : `${money(state.daily_cost_cap)} cap`;
   const turnLimit = state.daily_turn_cap == null ? 'no cap' : `${state.daily_turn_cap} cap`;
   const coverage = state.cost_coverage === 'known' ? 'reported' : state.cost_coverage === 'estimated' ? 'estimated' : state.cost_coverage === 'partial' ? (state.turns_with_estimated_cost ? 'partly estimated' : 'partly reported') : 'unreported';
@@ -62,7 +63,7 @@ export function detailsChanges(drafts, loaded, view) {
 export function lifecycleView(project, allowed) {
   const archived = !!project?.archived_at;
   return { show: !!project, archive: !!project && !archived, reopen: !!project && archived, remove: !!project, importer: !!project && !archived,
-    note: !project ? '' : !allowed ? 'Only the project owner or an admin can archive, reopen or delete a project.' : archived ? `Archived ${new Date(project.archived_at).toLocaleString()}. It is read-only.` : '' };
+    note: !project ? '' : !allowed ? 'Only the project owner or an admin can archive, reopen or delete a project.' : archived ? `Archived ${formatDateTime(project.archived_at)}. It is read-only.` : '' };
 }
 
 export function stopFailedNote(failed) {

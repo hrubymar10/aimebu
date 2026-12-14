@@ -1,9 +1,9 @@
 import { html } from '../../ui.js';
 import { IconButton } from '../../components/icon-button.js';
-import { relativeTime } from '../../time.js';
+import { relativeTime, formatDateTime } from '../../time.js';
 import { messageRows, profileNote, profileRows, senderFacts, startNotes } from './model.js';
 
-const date = value => (value ? `${relativeTime(value)} · ${new Date(value).toLocaleString()}` : '');
+const date = value => (value ? `${relativeTime(value)} · ${formatDateTime(value)}` : '');
 
 function Rows({ rows }) {
   return html`<div class="profile-facts-list">${rows.map(([label, value, mono]) => html`<div class="profile-fact" key=${label}><span class="profile-fact-label">${label}</span>${mono ? html`<code class="profile-fact-value">${value}</code>` : html`<span class="profile-fact-value">${value}</span>`}</div>`)}</div>`;

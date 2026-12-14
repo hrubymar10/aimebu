@@ -413,3 +413,44 @@ func TestJoinAgentChatsIsAPerAccountPreference(t *testing.T) {
 		t.Fatalf("the choice leaked to another person: %v", got)
 	}
 }
+
+func TestTimePreferenceRoundTrip(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	// The date and time settings save and read back: the zone, the format and the hour override, each validated.
+	resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{
+		"time_zone": "Europe/Prague", "time_format": "cs-CZ", "time_hour12": "24", "browser_time_zone": "America/New_York"}}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("put: %d", resp.StatusCode)
+	}
+	got := prefsOf(t, resp.Body, json.NewDecoder(resp.Body).Decode)
+	if got["time_zone"] != "Europe/Prague" || got["time_format"] != "cs-CZ" || got["time_hour12"] != "24" || got["browser_time_zone"] != "America/New_York" {
+		t.Fatalf("put result: %v", got)
+	}
+	// The browser default is the empty string, and it reads back as stored.
+	resp = f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{
+		"time_zone": "", "time_format": "", "time_hour12": ""}}, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("put empty: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	for name, value := range map[string]string{
+		"unknown zone":    "Mars/Olympus",
+		"zone too long":   "Europe/" + strings.Repeat("x", 60),
+		"bad locale":      "cs_CZ!!",
+		"bad hour choice": "13",
+		"locale too long": strings.Repeat("c", 40),
+	} {
+		resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"time_zone": value, "time_format": value, "time_hour12": value}}, true)
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Fatalf("%s (%q): %d, want 400", name, value, resp.StatusCode)
+		}
+	}
+	// The zone choices the agents fall back to keep their own validations: a browser zone is held to the same IANA check.
+	resp = f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"browser_time_zone": "Not/AZone"}}, true)
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("bad browser zone: %d", resp.StatusCode)
+	}
+}
