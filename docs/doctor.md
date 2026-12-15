@@ -224,8 +224,13 @@ its lock is only tested, not taken.
 - **custom provider keys** — shown when this machine's own OpenCode config declares a custom
   provider (the OpenAI-compatible package with a base URL) that names a key variable. Doctor reads
   that config where it runs (`$XDG_CONFIG_HOME` or `~/.config/opencode`, `opencode.json` or
-  `.jsonc`) and warns about each name that has no value in **its own** environment, where a turn on
-  that provider would be refused up front. Doctor sees the shell it runs in, so a supervisor started
+  `.jsonc`) and warns about each name that has no value where a turn through this machine's enabled
+  OpenCode launchers would resolve it, where a turn on that provider would be refused up front.
+  Doctor asks the paired server for those launchers' environment references (`env_refs`, variable
+  names only) and resolves each variable through them exactly as a turn does (the mapping wins
+  over the variable's own name); a key that resolves on some launchers but not others names the
+  launcher that would refuse it. When the paired server cannot be asked, doctor checks only the
+  direct variable in its own shell. Doctor sees the shell it runs in, so a supervisor started
   by a service manager may have another environment: the Settings → Agents → Harnesses & models key
   status shows what the running supervisor sees. Only whether a variable is set is reported, never a
   value.

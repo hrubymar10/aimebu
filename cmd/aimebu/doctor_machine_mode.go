@@ -70,7 +70,7 @@ func checkMachineMode(ctx context.Context, config serverConfig) []doctorCheck {
 			serverURL = "http://127.0.0.1:" + strconv.Itoa(config.port)
 		}
 		checks = append(checks, checkPairedServer(ctx, serverURL, *credential))
-		checks = append(checks, checkProviderKeys()...)
+		checks = append(checks, checkProviderKeys(ctx, serverURL, *credential)...)
 	}
 	return scopeAll(checks, scopeMachine)
 }
@@ -344,30 +344,67 @@ func checkPairedServer(ctx context.Context, serverURL string, credential hostMac
 	return doctorCheck{Name: name, Status: statusWarn, Description: fmt.Sprintf("%s answered HTTP %d to the approval check", serverURL, resp.StatusCode)}
 }
 
-// checkProviderKeys reads this machine's own OpenCode config and warns about a custom provider whose key variable has no value in this
-// environment, where a turn on that provider would be refused up front. It reads the same file a turn reads (opencodeconfig.Files), so it needs
-// no server: the names come from the config, never from aimebu's storage, and only whether each is set is reported.
-func checkProviderKeys() []doctorCheck {
+// providerLauncherEnvRefs is one enabled OpenCode launcher of this machine as the paired server reports it: the variable names its turns
+// resolve through the launcher's environment references (never values).
+type providerLauncherEnvRefs struct {
+	Label   string            `json:"label"`
+	EnvRefs map[string]string `json:"env_refs"`
+}
+
+// checkProviderKeys reads this machine's own OpenCode config and warns about a custom provider whose key variable has no value where a
+// turn through one of this machine's enabled OpenCode launchers would resolve it, where a turn on that provider would be refused up front. It
+// reads the same file a turn reads (opencodeconfig.Files), so the names come from the config, never from aimebu's storage; the launcher's
+// environment references come from the paired server's pair-status answer and are applied through adapter.EnvValue, as the supervisor does
+// (supervisor providerKeysAnswer). When the server cannot be asked, only the direct variables in this shell are checked. Only whether each
+// is set is reported, never a value.
+func checkProviderKeys(ctx context.Context, serverURL string, credential hostMachineCredential) []doctorCheck {
 	const name = "custom provider keys"
 	config, err := opencodeconfig.Read(opencodeconfig.Files())
 	if err != nil || config.Path == "" {
 		return nil
 	}
-	var keys []string
+	type keyRef struct{ name, provider string }
+	var keys []keyRef
 	for _, id := range config.ProviderIDs {
 		provider := config.Providers[id]
 		if provider.NPM == adapter.CustomProviderNPM && provider.BaseURL != "" && provider.KeyEnv != "" {
-			keys = append(keys, provider.KeyEnv+" (provider "+id+")")
+			keys = append(keys, keyRef{name: provider.KeyEnv, provider: id})
 		}
 	}
 	if len(keys) == 0 {
 		return nil
 	}
+	launchers := fetchProviderLaunchers(ctx, serverURL, credential)
+	if len(launchers) == 0 {
+		// No launcher list: check the direct variables only, as before.
+		launchers = []providerLauncherEnvRefs{{}}
+	}
 	var missing []string
 	for _, key := range keys {
-		env := strings.SplitN(key, " ", 2)[0]
-		if adapter.ProtectedKeyEnv(env) || adapter.EnvValue(env, nil) == "" {
-			missing = append(missing, key)
+		entry := fmt.Sprintf("%s (provider %s)", key.name, key.provider)
+		if adapter.ProtectedKeyEnv(key.name) {
+			missing = append(missing, entry)
+			continue
+		}
+		var failed []string
+		for _, launcher := range launchers {
+			if adapter.EnvValue(key.name, launcher.EnvRefs) == "" {
+				failed = append(failed, launcher.Label)
+			}
+		}
+		if len(failed) == 0 {
+			continue
+		}
+		if len(failed) == len(launchers) {
+			missing = append(missing, entry)
+			continue
+		}
+		for _, label := range failed {
+			if label == "" {
+				missing = append(missing, entry)
+			} else {
+				missing = append(missing, entry+" of "+label)
+			}
 		}
 	}
 	if len(missing) == 0 {
@@ -376,4 +413,34 @@ func checkProviderKeys() []doctorCheck {
 	sort.Strings(missing)
 	return []doctorCheck{{Name: name, Status: statusWarn, Description: "not set here: " + strings.Join(missing, ", "),
 		Hint: "A turn on that provider is refused up front until its key variable is set where the supervisor runs. Doctor sees this shell's environment; a supervisor started by a service manager has its own, so set it there (or in the harness's environment references)."}}
+}
+
+// fetchProviderLaunchers asks the paired server (with the machine's key, as the approval check does) for this machine's enabled OpenCode
+// launchers and their environment references. It returns nil when the server cannot be reached, has not approved the machine, or gives no
+// launchers: the caller then checks the direct variables only (the paired server check already reports the first two).
+func fetchProviderLaunchers(ctx context.Context, serverURL string, credential hostMachineCredential) []providerLauncherEnvRefs {
+	probe, cancel := context.WithTimeout(ctx, machineProbeTimeout)
+	defer cancel()
+	requestURL := strings.TrimRight(serverURL, "/") + "/api/machines/" + url.PathEscape(credential.MachineID) + "/pair-status"
+	req, err := http.NewRequestWithContext(probe, http.MethodGet, requestURL, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Authorization", "Bearer "+credential.Key)
+	resp, err := tlsclient.NewHTTPClient(machineProbeTimeout).Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var status struct {
+		Approved  bool                      `json:"approved"`
+		Launchers []providerLauncherEnvRefs `json:"launchers"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, machinePairStatusMax*16)).Decode(&status); err != nil || !status.Approved {
+		return nil
+	}
+	return status.Launchers
 }

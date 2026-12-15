@@ -341,8 +341,9 @@ func TestProviderLiveShowsTheMachinesConfig(t *testing.T) {
 	}
 }
 
-// The pairing status no longer carries key variables: aimebu stores none, so `aimebu doctor --machine` reads the machine's own OpenCode config
-// instead (see checkProviderKeys). The launcher's environment references stay, since those are aimebu's own.
+// The pairing status no longer carries provider key names: aimebu stores none, so `aimebu doctor --machine` reads the machine's own OpenCode
+// config instead (see checkProviderKeys). The enabled OpenCode launchers' environment references stay, since those are aimebu's own, and
+// doctor applies them as a turn does.
 func TestPairStatusCarriesNoProviderKeys(t *testing.T) {
 	t.Parallel()
 	f, harness, _ := providersFixture(t)
@@ -365,10 +366,17 @@ func TestPairStatusCarriesNoProviderKeys(t *testing.T) {
 		t.Fatalf("pair-status: %d %+v", resp.StatusCode, out)
 	}
 	launchers, _ := out["launchers"].([]any)
+	found := false
 	for _, item := range launchers {
 		entry := item.(map[string]any)
-		if refs, _ := entry["env_refs"].(map[string]any); refs["CORP_LLM_KEY"] == "HELD_KEY" && entry["id"] != harness.ID {
-			t.Fatalf("env refs are aimebu's own and stay: %+v", entry)
+		if entry["id"] == harness.ID {
+			found = true
+			if refs, _ := entry["env_refs"].(map[string]any); refs["CORP_LLM_KEY"] != "HELD_KEY" || entry["label"] == "" {
+				t.Fatalf("the launcher's environment references: %+v", entry)
+			}
 		}
+	}
+	if !found {
+		t.Fatalf("the enabled OpenCode launcher is missing: %+v", out)
 	}
 }

@@ -362,7 +362,8 @@ func TestDoctorMachineMode(t *testing.T) {
 }
 
 // A custom provider's key variable is read from this machine's own OpenCode config, never from aimebu's storage: doctor is run where the turns
-// run, so the file beside it is the truth. Only whether the variable is set is reported, never a value.
+// run, so the file beside it is the truth. The paired server supplies the enabled OpenCode launchers' environment references, which are applied
+// as a turn does. Only whether the variable is set is reported, never a value.
 func TestCheckProviderKeys(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
@@ -380,15 +381,25 @@ func TestCheckProviderKeys(t *testing.T) {
 		"corp-llm":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://llm.example.com/v1","apiKey":"{env:DOCTOR_CORP_KEY}"}},
 		"lab-llm":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"http://192.168.1.4:8080/v1","apiKey":"{env:DOCTOR_LAB_KEY}"}},
 		"inline-llm":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://x.example.com/v1","apiKey":"sk-value-must-not-be-printed"}}}}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/pair-status") || r.Header.Get("Authorization") != "Bearer secret-key" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, `{"approved":true,"launchers":[{"id":"mln_1","label":"OpenCode","env_refs":{}}]}`)
+	}))
+	defer server.Close()
+	credential := hostMachineCredential{MachineID: "mch1", Key: "secret-key"}
+	check := func() []doctorCheck { return checkProviderKeys(context.Background(), server.URL, credential) }
 	t.Setenv("DOCTOR_CORP_KEY", "sk-value-must-not-be-printed")
 	t.Setenv("DOCTOR_LAB_KEY", "")
-	checks := checkProviderKeys()
+	checks := check()
 	if len(checks) != 1 || checks[0].Status != statusWarn || !strings.Contains(checks[0].Description, "DOCTOR_LAB_KEY (provider lab-llm)") ||
 		strings.Contains(checks[0].Description, "DOCTOR_CORP_KEY") || checks[0].Hint == "" {
 		t.Fatalf("a missing key: %+v", checks)
 	}
 	t.Setenv("DOCTOR_LAB_KEY", "value")
-	checks = checkProviderKeys()
+	checks = check()
 	if len(checks) != 1 || checks[0].Status != statusOK || !strings.Contains(checks[0].Description, "2 key variable") {
 		t.Fatalf("all set: %+v", checks)
 	}
@@ -399,16 +410,87 @@ func TestCheckProviderKeys(t *testing.T) {
 	}
 	// A protected name is never judged by the environment: it is reported as unusable, and only names are ever printed.
 	config(`{"provider":{"open-llm":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"http://127.0.0.1:8080/v1","apiKey":"{env:PATH}"}}}}`)
-	if checks := checkProviderKeys(); len(checks) != 1 || checks[0].Status != statusWarn || !strings.Contains(checks[0].Description, "open-llm") {
+	if checks := check(); len(checks) != 1 || checks[0].Status != statusWarn || !strings.Contains(checks[0].Description, "open-llm") {
 		t.Fatalf("a protected name: %+v", checks)
 	}
 	// Nothing to say: a config without custom providers, and a machine with no config at all.
 	config(`{"provider":{"openai":{"models":{}}}}`)
-	if checks := checkProviderKeys(); len(checks) != 0 {
+	if checks := check(); len(checks) != 0 {
 		t.Fatalf("no custom provider: %+v", checks)
 	}
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if checks := checkProviderKeys(); len(checks) != 0 {
+	if checks := check(); len(checks) != 0 {
 		t.Fatalf("no config: %+v", checks)
+	}
+}
+
+// runMachineProviderKeyCheck runs `aimebu doctor --machine --json` against a temporary config root and fake paired server, and returns the
+// custom provider keys check.
+func runMachineProviderKeyCheck(t *testing.T, configJSON string, env map[string]string, pairStatus string) doctorCheck {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	folder := filepath.Join(dir, "opencode")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "opencode.json"), []byte(configJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+	root := t.TempDir()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/pair-status") || r.Header.Get("Authorization") != "Bearer key" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, pairStatus)
+	}))
+	defer server.Close()
+	writeMachineKey(t, root, "supervisor/machine.key", 0o600, hostMachineCredential{MachineID: "mch_1", Key: "key", ServerURL: server.URL})
+	t.Setenv("AIMEBU_CONFIG_DIR", root)
+	t.Setenv("AIMEBU_PORT", strconv.Itoa(testServerPort(t, server.URL)))
+	t.Setenv("AIMEBU_URL", "")
+	originalDetect, originalDocker := doctorDetectHarnesses, dockerReachable
+	t.Cleanup(func() { doctorDetectHarnesses, dockerReachable = originalDetect, originalDocker })
+	doctorDetectHarnesses = func(context.Context) []protocol.HarnessCandidate { return nil }
+	dockerReachable = func() bool { return false }
+	var stdout, stderr bytes.Buffer
+	doctorCommand(context.Background(), []string{"--machine", "--json"}, &stdout, &stderr)
+	var decoded doctorResult
+	if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
+		t.Fatalf("doctor output: %v\n%s%s", err, stdout.String(), stderr.String())
+	}
+	for _, check := range decoded.Checks {
+		if check.Name == "custom provider keys" {
+			return check
+		}
+	}
+	t.Fatalf("custom provider keys check missing:\n%s%s", stdout.String(), stderr.String())
+	return doctorCheck{}
+}
+
+// A key set only through the launcher's mapped variable is set, because a turn resolves it through the launcher's environment references.
+func TestCheckProviderKeysMappedVariableOnly(t *testing.T) {
+	check := runMachineProviderKeyCheck(t,
+		`{"provider":{"mapped-llm":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://llm.example.com/v1","apiKey":"{env:DOCTOR_MAPPED_KEY}"}}}}`,
+		map[string]string{"DOCTOR_MAPPED_KEY": "", "DOCTOR_MAPPED_SOURCE": "value"},
+		`{"approved":true,"launchers":[{"id":"mln_1","label":"OpenCode","env_refs":{"DOCTOR_MAPPED_KEY":"DOCTOR_MAPPED_SOURCE"}}]}`)
+	if check.Status != statusOK || !strings.Contains(check.Description, "1 key variable") {
+		t.Fatalf("a key set through the launcher's reference: %+v", check)
+	}
+}
+
+// A key set only under its direct name is not set when the launcher maps that name to another variable that is empty: the reference wins, as
+// it does when a turn starts.
+func TestCheckProviderKeysDirectVariableOnlyWhenLauncherMapsIt(t *testing.T) {
+	check := runMachineProviderKeyCheck(t,
+		`{"provider":{"mapped-llm":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://llm.example.com/v1","apiKey":"{env:DOCTOR_MAPPED_KEY}"}}}}`,
+		map[string]string{"DOCTOR_MAPPED_KEY": "value", "DOCTOR_MAPPED_SOURCE": ""},
+		`{"approved":true,"launchers":[{"id":"mln_1","label":"OpenCode","env_refs":{"DOCTOR_MAPPED_KEY":"DOCTOR_MAPPED_SOURCE"}}]}`)
+	if check.Status != statusWarn || !strings.Contains(check.Description, "DOCTOR_MAPPED_KEY (provider mapped-llm)") || strings.Contains(check.Description, "value") {
+		t.Fatalf("a direct key overridden by the launcher's reference: %+v", check)
 	}
 }

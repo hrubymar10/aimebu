@@ -1546,8 +1546,8 @@ declares is shown as a start that would fail, not removed on its own. Aimebu's
 database keeps no endpoint, key name or limit for a provider: migration 199
 dropped those columns, so the config on the machine is the only source.
 OpenCode model discovery runs in the same private config as a turn and asks each custom provider's own endpoint for its models, and
-`aimebu doctor` reads this machine's own OpenCode config: it warns about key variables that are not
-set, about a model with no context limit (a start that fails until `limit.context` is set), and about a saved
+`aimebu doctor` reads this machine's own OpenCode config: it warns about key variables that have no value where the enabled OpenCode
+launchers resolve them (directly or through the launcher's environment references), about a model with no context limit (a start that fails until `limit.context` is set), and about a saved
 provider the config no longer declares. Disabled or
 unavailable harnesses stay visible with a reason; they cannot be selected for
 spawn. Each change is shown in Activity. The supervisor validates definitions,

@@ -441,6 +441,25 @@ func (s *Server) machinePairStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := map[string]any{"approved": m.Approved, "name": m.Name}
+	if m.Approved {
+		// The machine's own OpenCode config names the custom providers' key variables, so aimebu stores none. The launchers' environment
+		// references are the machine's own too (variable names only, never values): `aimebu doctor --machine` applies them as a turn does.
+		launchers, err := s.Store.MachineLaunchers(r.Context(), m.ID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		refs := []map[string]any{}
+		for _, launcher := range launchers {
+			if launcher.Tool != "opencode" || !launcher.Enabled {
+				continue
+			}
+			refs = append(refs, map[string]any{"id": launcher.ID, "label": launcher.Label, "env_refs": launcher.EnvRefs})
+		}
+		if len(refs) > 0 {
+			answer["launchers"] = refs
+		}
+	}
 	writeJSON(w, 200, answer)
 }
 
