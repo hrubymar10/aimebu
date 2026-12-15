@@ -2016,6 +2016,20 @@ dialog:focus, dialog:focus-visible { outline: none; }
 
 /* The bar that asks for a reload after the server was replaced by another build (pages/banners/). */
 .update-bar { display: flex; align-items: center; justify-content: center; gap: var(--space-6); padding: var(--space-3) var(--space-6); background: var(--bg-tertiary); border-bottom: 1px solid var(--border); color: var(--text-primary); font-size: var(--font-lg); }
+/* The bar stands in the body above the app (pages/banners/page.js prepends it), so with the app at its full viewport height the page
+   overflowed by the bar's height: the composer and the side panels fell below the fold. While the bar shows, the body becomes a column
+   that hands the app what is left of the viewport, so bar + app stay one viewport; with the bar gone (a reload) the body is back to
+   normal and the app is full height again. The app's own grid and the phone's panel heights follow from the app's height. */
+body:has(> #update-bar:not([hidden])) { display: flex; flex-direction: column; height: 100dvh; }
+body:has(> #update-bar:not([hidden])) .app { flex: 1 1 0%; height: auto; min-height: 0; }
+@media (max-width: 700px) {
+  /* The phone's panels size themselves from the viewport (the 100dvh calcs in the phone blocks above); with the bar above the app they
+     size from the shrunken app instead, which has already given up the bar's height. The tab bar stays a fixed overlay, so its height
+     and the safe-area inset still come off the panel. */
+  body:has(> #update-bar:not([hidden])) .sidebar,
+  body:has(> #update-bar:not([hidden])) .chat,
+  body:has(> #update-bar:not([hidden])) .inbox-view { height: calc(100% - var(--bar-h, 53px) - var(--tabbar, 0px) - var(--sab, 0px)); }
+}
 
 /* Fixed column headers: the rooms column and the members column keep their header row (and the rooms filter) where it is, and only the list under
    it scrolls (v1: a non-scrolling header, a list that is the scroller). */

@@ -57,6 +57,7 @@ node scripts/test-emoji-page.cjs
 node scripts/test-quick-reactions-page.cjs
 node scripts/test-events-page.cjs
 node scripts/test-banners-page.cjs
+node scripts/test-update-bar-layout-page.cjs
 node scripts/test-columns-page.cjs
 node scripts/test-settings-release-page.cjs
 node scripts/test-settings-nav-page.cjs
