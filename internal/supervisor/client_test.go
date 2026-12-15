@@ -645,7 +645,7 @@ func TestUnrecordedExitIsHeldReportedAndRetried(t *testing.T) {
 	client.mu.Lock()
 	client.recordExit = journal.RecordExitInfo
 	client.mu.Unlock()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		client.mu.Lock()
 		held = len(client.unrecordedExits)
@@ -751,7 +751,7 @@ func TestHeldExitStopsWhenItsRowIsSettledByAnotherPath(t *testing.T) {
 	client.recordExit = func(context.Context, string, adapter.ExitInfo) error { return sql.ErrNoRows }
 	client.mu.Unlock()
 	client.holdUnrecordedExit(protocol.Delivery{AgentID: "agent", TurnID: "turn-held-settled"}, adapter.ExitInfo{ExitCode: 0, TerminalEvent: true})
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(waitGuard)
 	for {
 		client.mu.Lock()
 		held := len(client.unrecordedExits)
