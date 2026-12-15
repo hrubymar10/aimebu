@@ -67,8 +67,8 @@ async function main() {
     return page;
   };
   const room = (id, patch = {}) => ({ id, project_id: 'p1', kind: 'task', title: id, lifecycle: 'open', ...patch });
-  const waitRequest = async (page, method, requestPath) => {
-    await page.waitForFunction((method, requestPath) => window.__requests.some(request => !request.answered && request.method === method && request.path === requestPath), {}, method, requestPath);
+  const waitRequest = async (page, method, requestPath, timeout) => {
+    await page.waitForFunction((method, requestPath) => window.__requests.some(request => !request.answered && request.method === method && request.path === requestPath), timeout ? { timeout } : {}, method, requestPath);
     return page.evaluate((method, requestPath) => window.__requests.findIndex(request => !request.answered && request.method === method && request.path === requestPath), method, requestPath);
   };
   const answer = (page, index, status, body, headers) => page.evaluate((index, status, body, headers) => window.__answer(index, status, body, headers), index, status, body, headers);
@@ -150,8 +150,78 @@ async function main() {
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/members'), 200, people);
     await page.waitForFunction(() => document.querySelector('[data-agent-id=a1] .agent-compact-status')?.textContent.includes('queued'));
     assert.equal(await page.$eval('[data-agent-id=a1] .agent-compact', node => node.disabled), true, 'a pending request cannot be queued twice');
-    await refresh(page, 'r1', [{ ...compactable, compact: { status: 'failed', requested_by_id: 'usr_me', error: 'compact failed' } }]);
+    await refresh(page, 'r1', [{ ...compactable, compact: { status: 'failed', requested_by_id: 'usr_me', error: 'compact failed', expires_in_ms: 90000 } }]);
     assert.equal(await page.$eval('[data-agent-id=a1] .agent-compact-status', node => node.textContent), 'Manual compaction failed: compact failed');
+    await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 90000 } }]);
+    assert.equal(await page.$eval('[data-agent-id=a1] .agent-compact-status', node => node.textContent), 'Manual compaction completed');
+    // The card does not time the result line itself: even with its clock far past the server's window, only a refresh that
+    // no longer carries compact removes it.
+    await page.evaluate(() => { clearInterval(window.__panel.store.tick); window.__panel.store.now.value = Date.now() + 10 * 60 * 1000; });
+    await settle(page);
+    assert.equal(await page.$eval('[data-agent-id=a1] .agent-compact-status', node => node.textContent), 'Manual compaction completed', 'the compact result line does not hide on the card clock');
+    // The server sends the time left in the window; a browser clock skewed +10 or -10 minutes from the server's still re-reads
+    // once expires_in_ms passes, with no read before the delay and exactly one read that lets the line go.
+    const skewClock = ms => page.evaluate(ms => {
+      window.__realDateNow ??= Date.now.bind(Date);
+      Date.now = () => window.__realDateNow() + ms;
+      window.__panel.store.now.value = Date.now();
+    }, ms);
+    for (const [direction, skew] of [['ahead', 10 * 60 * 1000], ['behind', -10 * 60 * 1000]]) {
+      await skewClock(skew);
+      await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 1800 } }]);
+      const beforeTimer = await count(page, 'GET', '/api/rooms/r1/agents');
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
+      assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), beforeTimer, `${direction}: no re-fetch before expires_in_ms passes`);
+      const expiredIndex = await waitRequest(page, 'GET', '/api/rooms/r1/agents', 4000);
+      assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), beforeTimer + 1, `${direction}: the due result triggers one re-fetch`);
+      await answer(page, expiredIndex, 200, [compactable]);
+      await settle(page);
+      assert.equal(await page.$('[data-agent-id=a1] .agent-compact-status'), null, `${direction}: the line goes when the timed re-fetch answers without compact`);
+    }
+    await page.evaluate(() => { if (window.__realDateNow) Date.now = window.__realDateNow; window.__panel.store.now.value = Date.now(); });
+    // A refresh that still answers with the line arms again from its new server-relative value.
+    await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 1200 } }]);
+    const firstRearm = await waitRequest(page, 'GET', '/api/rooms/r1/agents', 4000);
+    await answer(page, firstRearm, 200, [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 1400 } }]);
+    await settle(page);
+    const afterRearm = await count(page, 'GET', '/api/rooms/r1/agents');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
+    assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterRearm, 'the re-armed timer waits for the new expires_in_ms');
+    const secondRearm = await waitRequest(page, 'GET', '/api/rooms/r1/agents', 4000);
+    assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterRearm + 1, 'the line re-arms one timer until it expires');
+    await answer(page, secondRearm, 200, [compactable]);
+    await settle(page);
+    assert.equal(await page.$('[data-agent-id=a1] .agent-compact-status'), null, 'the re-armed refresh lets the line go');
+    // A second state replaces the timer rather than stacking another one.
+    await refresh(page, 'r1', [{ ...compactable, compact: { status: 'failed', requested_by_id: 'usr_me', error: 'first', expires_in_ms: 1200 } }]);
+    await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 3000 } }]);
+    const afterSecond = await count(page, 'GET', '/api/rooms/r1/agents');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1800)));
+    assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterSecond, 'the earlier result timer was replaced, not stacked');
+    const replacedIndex = await waitRequest(page, 'GET', '/api/rooms/r1/agents', 3000);
+    assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterSecond + 1, 'one timer for the later result');
+    await answer(page, replacedIndex, 200, [compactable]);
+    await settle(page);
+    assert.equal(await page.$('[data-agent-id=a1] .agent-compact-status'), null, 'the replaced timer re-fetches at the later result time');
+    // A pending state and a missing result both clear the timer too.
+    for (const next of [{ ...compactable, compact: { status: 'pending', requested_by_id: 'usr_me' } }, compactable]) {
+      await refresh(page, 'r1', [{ ...compactable, compact: { status: 'failed', requested_by_id: 'usr_me', error: 'first', expires_in_ms: 1200 } }]);
+      await refresh(page, 'r1', [next]);
+      const beforeCancel = await count(page, 'GET', '/api/rooms/r1/agents');
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1500)));
+      assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), beforeCancel, 'a newer state clears the result timer');
+    }
+    // clear() and destroy() cancel the timer.
+    await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 1200 } }]);
+    await page.evaluate(() => window.__panel.store.clear());
+    const afterClear = await count(page, 'GET', '/api/rooms/r1/agents');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1500)));
+    assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterClear, 'clear() cancels the result timer');
+    await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 1200 } }]);
+    await page.evaluate(() => window.__panel.store.destroy());
+    const afterDestroy = await count(page, 'GET', '/api/rooms/r1/agents');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1500)));
+    assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterDestroy, 'destroy() cancels the result timer');
     await page.close();
   }
 

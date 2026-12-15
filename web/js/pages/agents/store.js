@@ -5,6 +5,12 @@ import { agentLabel } from '../../sender-identity.js';
 import { outputFailure, outputStatus, reconcile } from './model.js';
 
 const PROFILE_MAX_AGE_MS = 30000;
+// The card does not hide a compaction result on its own clock. The server sends the milliseconds left in the window
+// as compact.expires_in_ms, measured on the server clock, so a browser clock that differs from the server's cannot
+// move the re-read; the store re-reads the room's agents once that long passes and renders what the server sends.
+// A new state replaces this one timer, a refresh that still carries the result arms again from its new value, and a
+// tiny remaining delay is floored so rapid re-reads cannot spin.
+const COMPACT_REFRESH_MIN_DELAY_MS = 1000;
 
 // The agents of the room on show, the people next to them and the open profile. Every read carries the generation of the room it was
 // asked in; a room change, a reset or destroy() ends it, so an answer for a view that is gone draws nothing.
@@ -24,13 +30,38 @@ export class AgentsStore {
     this.mobileOpen = signal(false);
     this.remoteEnabled = signal(true); // whether the server force-enables remote machines; the card warns about an agent on a disabled one
     this.room = null; this.cardsRoomID = null; this.generation = 0; this.profileLoadedAt = 0; this.outputToken = 0; this.listTicket = 0; this.humansTicket = 0; this.profileTicket = 0; this.remoteFor = '';
-    this.alive = true;
+    this.alive = true; this.compactRefreshTimer = 0;
     this.tick = setInterval(() => { this.now.value = Date.now(); }, 1000);
   }
 
   clear() {
+    this.clearCompactRefresh();
     batch(() => { this.agents.value = new Map(); this.humans.value = []; this.loaded.value = false; this.profileId.value = null; this.profileData.value = null; this.output.value = null; });
     this.outputToken++;
+  }
+
+  clearCompactRefresh() {
+    if (this.compactRefreshTimer) { clearTimeout(this.compactRefreshTimer); this.compactRefreshTimer = 0; }
+  }
+
+  // One timer for the earliest compaction result due to expire. Every fresh state clears the old timer first, so two
+  // results (or a result followed by a pending or removed card) never stack timers.
+  scheduleCompactRefresh() {
+    this.clearCompactRefresh();
+    if (!this.alive) return;
+    let due = null;
+    for (const agent of this.agents.peek().values()) {
+      const compact = agent.compact;
+      if (!compact || (compact.status !== 'done' && compact.status !== 'failed')) continue;
+      const expires = compact.expires_in_ms;
+      if (!Number.isFinite(expires)) continue;
+      if (due === null || expires < due) due = expires;
+    }
+    if (due === null) return;
+    this.compactRefreshTimer = setTimeout(() => {
+      this.compactRefreshTimer = 0;
+      if (this.alive) void this.refresh({ humans: false }).catch(() => {});
+    }, Math.max(due, COMPACT_REFRESH_MIN_DELAY_MS));
   }
 
   // Room facts change before the chat and the agent list finish loading. A new room retires the old cards at once.
@@ -75,6 +106,7 @@ export class AgentsStore {
     // Two reads for the same room can finish in either order: only the newest may draw.
     if (!this.alive || generation !== this.generation || this.room?.id !== roomID || ticket !== this.listTicket) return;
     batch(() => { this.agents.value = reconcile(this.agents.peek(), list); this.loaded.value = true; this.available.value = this.source.available !== false; });
+    this.scheduleCompactRefresh();
     this.onCards();
     this.onSync();
     this.loadRemoteMachines(roomID);
@@ -199,5 +231,5 @@ export class AgentsStore {
     } catch (error) { if (this.alive && generation === this.generation) this.onError(error.message); }
   }
 
-  destroy() { this.alive = false; this.generation++; this.outputToken++; this.profileTicket++; clearInterval(this.tick); }
+  destroy() { this.alive = false; this.generation++; this.outputToken++; this.profileTicket++; this.clearCompactRefresh(); clearInterval(this.tick); }
 }

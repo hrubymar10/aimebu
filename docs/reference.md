@@ -1647,7 +1647,13 @@ the request as failed and lets the turn start; the requester gets a notice.
 On an agent card, a project owner or operator, or a person who shares a room
 with the agent, can choose **Compact now**. It uses the same queue and
 refusals. The card shows the pending request and its eventual result; a
-person's result also appears in system events.
+person's result also appears in system events. A completed or failed result
+stays on the card for at most two minutes, the same window as a finished
+switch line, and goes sooner once a newer turn of the agent has been
+dispatched. The result carries `expires_in_ms` (the milliseconds left in the
+window computed on the server clock at response time); a card already open
+re-reads the room's agents once that long passes, and renders only what the
+API sends rather than hiding the line on its own clock.
 Codex compaction resumes the stored thread and waits for the app-server's
 `thread/compacted` notification (it reports no token counts). OpenCode
 compaction runs the harness's `/session/{id}/summarize` endpoint against the

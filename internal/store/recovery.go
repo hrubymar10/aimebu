@@ -158,6 +158,7 @@ const (
 
 var resourceRetryDelays = [...]time.Duration{time.Minute, 3 * time.Minute, 10 * time.Minute}
 
+// resourceNow is the store's injectable UTC clock for retry timing and short-lived card lines.
 func (s *Store) resourceNow() time.Time {
 	if s.resourceRetryNow != nil {
 		return s.resourceRetryNow().UTC()

@@ -44,7 +44,7 @@ type Options struct {
 }
 
 type Store struct {
-	resourceRetryNow func() time.Time // injectable clock for delayed retry tests
+	resourceRetryNow func() time.Time // injectable clock for delayed retry and card-line expiry tests
 	uncachedLimitNow func() time.Time // injectable clock for the uncached-tokens cool-down tests
 	db               *sql.DB
 	readDB           *sql.DB

@@ -16,9 +16,10 @@ import (
 const switchHandoffWindow = 3 * time.Minute
 const switchOverallWindow = 15 * time.Minute
 
-// switchStartedVisibleWindow is how long a card says a finished switch started ("New session started: …"). Past it the line
-// goes, on the server and on a card already open in a browser, so a reload does not bring it back. The two minutes are the
-// owner decision; the handoff record itself stays for history, and only the card line goes.
+// switchStartedVisibleWindow is how long a card says a finished switch started ("New session started: …") and how long a
+// manual compaction result stays on the card. Past it the server stops sending the line, so a reload does not bring it back
+// (the switch line also hides itself on a card already open in a browser). The two minutes are the owner decision; the
+// handoff record itself stays for history, and only the card line goes.
 const switchStartedVisibleWindow = 2 * time.Minute
 
 // ensureSwitchHandoffCompletedAtColumn adds the time a switch completed, the same way migration 188 adds its column, so a
@@ -35,13 +36,33 @@ func ensureSwitchHandoffCompletedAtColumn(ctx context.Context, tx *sql.Tx) error
 	return err
 }
 
-// switchStartedVisible reports whether a finished switch still says a new session started on the card: within
-// switchStartedVisibleWindow of the completion the completion pass recorded. A row that finished before migration 189 recorded no
-// time, and its switch ended before the window was measured, so one without a time is past it too. The parse accepts the trimmed
-// RFC3339Nano form too, so a completed_at written by another path (a test seed, an older build) cannot hide the line.
+// cardLineRemaining reports how much of switchStartedVisibleWindow is left for a short-lived card line written at
+// writtenAt, and whether the line is still visible at now. A missing or unparsable time is past the window too and reports
+// no remaining time. The parse accepts the trimmed RFC3339Nano form as well as the store's nine-digit layout, so a time
+// written by another path (a test seed, an older build) cannot hide the line.
+func cardLineRemaining(writtenAt string, now time.Time) (time.Duration, bool) {
+	written, err := time.Parse(time.RFC3339Nano, writtenAt)
+	if err != nil {
+		return 0, false
+	}
+	elapsed := now.Sub(written)
+	if elapsed > switchStartedVisibleWindow {
+		return 0, false
+	}
+	return switchStartedVisibleWindow - elapsed, true
+}
+
+// cardLineVisible reports whether a short-lived card line written at writtenAt is still visible at now.
+func cardLineVisible(writtenAt string, now time.Time) bool {
+	_, visible := cardLineRemaining(writtenAt, now)
+	return visible
+}
+
+// switchStartedVisible reports whether a finished switch still says a new session started on the card. A row that finished
+// before migration 189 recorded no time, and its switch ended before the window was measured, so one without a time is past it
+// too.
 func switchStartedVisible(completedAt string, now time.Time) bool {
-	completed, err := time.Parse(time.RFC3339Nano, completedAt)
-	return err == nil && now.Sub(completed) <= switchStartedVisibleWindow
+	return cardLineVisible(completedAt, now)
 }
 
 // SwitchHandoffBody is written by the outgoing agent or assembled from room history.
