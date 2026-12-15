@@ -184,7 +184,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .agent-context-fill { display: block; height: 100%; background: var(--accent); }
 .agent-context-value { min-width: 27px; text-align: right; font-variant-numeric: tabular-nums; }
 .agent-compact-status { display: block; color: var(--text-secondary); font-size: var(--font-xs); }
-.chat > .messages, .chat > .send-bar, .chat > .notification-banner, .chat > .update-banner { margin-right: var(--col); }
+.chat > .messages, .chat > .send-bar, .chat > .notification-banner, .chat > .update-banner, .chat > .chat-empty { margin-right: var(--col); }
 /* --col is the width the members column (and the Usages overview standing in for it) takes from the chat's right; a collapsed column and
    a chat with no room open reserve nothing (the Usages overview, which opens without a room, keeps its place). */
 .chat { --col: calc(var(--agents-w, 260px) + var(--gap, 0px)); }
@@ -407,7 +407,7 @@ button.harness-master-item[aria-selected="true"] { border-color: var(--accent); 
   /* The panel shown as the phone's Agents tab is closed by the tab, not by a ✕ of its own. */
   .agents-panel.mobile-open #agents-close { display: none; }
   .agents-panel header { gap: var(--space-4); }
-  .chat > .messages, .chat > .send-bar, .chat > .notification-banner, .chat > .update-banner { margin-right: 0; }
+  .chat > .messages, .chat > .send-bar, .chat > .notification-banner, .chat > .update-banner, .chat > .chat-empty { margin-right: 0; }
   .messages { padding: var(--space-6) var(--space-5); }
   .chat-msg-system { max-width: 100%; }
   .chat > header { padding: var(--space-4) var(--space-5); }
@@ -872,7 +872,8 @@ body:has(.import-v1-dialog[open]) #app-view { visibility: hidden; }
   .app.rooms-collapsed .chat > header > #edge-rooms-expand, .chat.agents-collapsed > header > #edge-agents-expand { display: inline-flex; }
   .chat > header > #edge-agents-expand { margin-left: auto; }
   .chat.agents-collapsed:has(> #usages-popover:not([hidden])) > .agents-panel { display: none; }
-  .chat.agents-collapsed:has(> #usages-popover:not([hidden])) > .messages, .chat.agents-collapsed:has(> #usages-popover:not([hidden])) > .send-bar { margin-right: calc(var(--agents-w, 260px) + var(--gap, 0px)); }
+  .chat.agents-collapsed:has(> #usages-popover:not([hidden])) > .messages, .chat.agents-collapsed:has(> #usages-popover:not([hidden])) > .send-bar,
+  .chat.agents-collapsed:has(> #usages-popover:not([hidden])) > .chat-empty { margin-right: calc(var(--agents-w, 260px) + var(--gap, 0px)); }
 }
 /* Room list (layouts A and B): the box on top, rows without always-visible actions, a chip for the project in the flat list. */
 .room-filter { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-4) 0 var(--space-5); padding: 0; border: 0; }

@@ -205,6 +205,47 @@ async function main() {
     assert.equal(errors.length, 0, `phone: nothing went wrong on the page: ${JSON.stringify(errors)}`);
     await page.close();
   }
+  // 6. The no-room card is centred in the VISIBLE chat pane: with the members column, or the Usages overview that stands in for it with no
+  // room open, the card keeps out of that column the way the messages and the composer do, and it stays centred with both panels closed,
+  // either one open alone, and on a phone, where both panels are overlays over a full-width chat.
+  {
+    const centre = page => page.evaluate(() => {
+      const chat = document.querySelector('.chat').getBoundingClientRect();
+      const usages = document.querySelector('#usages-popover');
+      // The pane is the chat panel as it is painted: its ring and background end at --col (`.chat::before/::after { right: var(--col) }`),
+      // one --gap short of the members column (or the Usages overview standing in for it), so the pane's right edge is that edge.
+      const gap = parseFloat(getComputedStyle(document.querySelector('.app')).getPropertyValue('--gap')) || 0;
+      const right = usages && !usages.hidden && usages.getClientRects().length ? usages.getBoundingClientRect().left - gap : chat.right;
+      const text = document.querySelector('#chat-empty-text').getBoundingClientRect();
+      return { paneCentre: (chat.left + right) / 2, textCentre: text.left + text.width / 2, off: text.left + text.width / 2 - (chat.left + right) / 2 };
+    });
+    const centred = (seen, what) => assert.ok(Math.abs(seen.off) <= 2, `${what}: the card sits in the pane's centre within 2px (off ${seen.off.toFixed(1)}px)`);
+    const page = await mount({ viewport: { width: 1280, height: 800 } });
+    // Both panels open: the list is open on a clean start; the Usages overview opens beside it.
+    await page.$eval('#usages-toggle', node => node.click());
+    await page.waitForFunction(() => !document.querySelector('#usages-popover')?.hidden);
+    centred(await centre(page), 'both panels open');
+    // The Usages overview alone: the rooms column collapsed, the overview still open.
+    await page.$eval('#rooms-toggle', node => node.click());
+    await page.waitForFunction(() => document.querySelector('#app-view').classList.contains('rooms-collapsed'));
+    centred(await centre(page), 'the Usages overview alone');
+    // Both closed: the overview closed again, the rooms column still collapsed.
+    await page.$eval('#usages-toggle', node => node.click());
+    await page.waitForFunction(() => document.querySelector('#usages-popover')?.hidden);
+    centred(await centre(page), 'both panels closed');
+    // The rooms list alone: the column opened again, no overview.
+    await page.$eval('#rooms-toggle', node => node.click());
+    await page.waitForFunction(() => !document.querySelector('#app-view').classList.contains('rooms-collapsed'));
+    centred(await centre(page), 'the rooms list alone');
+    await page.close();
+    // A phone: the panels are overlays, so the card centres in the full-width chat, with the list drawer and with the Usages sheet.
+    const phone = await mount({ viewport: { width: 390, height: 844 } });
+    centred(await centre(phone), 'phone, list drawer closed');
+    await phone.$eval('#usages-toggle', node => node.click());
+    await phone.waitForFunction(() => !document.querySelector('#usages-popover')?.hidden);
+    centred(await centre(phone), 'phone, Usages sheet open');
+    await phone.close();
+  }
 
   await browser.close();
   server.close();
