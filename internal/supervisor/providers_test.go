@@ -679,3 +679,81 @@ func TestLaunchProvidersRefuseAModelWithoutAContextLimit(t *testing.T) {
 		t.Fatalf("the generated limit of a context-only model: %+v", limit)
 	}
 }
+
+// A provider whose base URL is plain http to a host that is neither this machine nor a private network address would send the key
+// over the network in the clear, so the provider is refused, naming the file, the provider and the host — a turn and a model listing
+// alike. Plain http to this machine or a private address, and https anywhere, still start.
+func TestLaunchProvidersRefusePlainHTTPToAPublicHost(t *testing.T) {
+	body := func(baseURL string) string {
+		return fmt.Sprintf(`{"provider":{"corp":{"npm":"@ai-sdk/openai-compatible","name":"Corp LLM",
+			"options":{"baseURL":%q,"apiKey":"{env:CORP_KEY}"},
+			"models":{"fast":{"name":"Fast","limit":{"context":32000,"output":2000}}}}}}`, baseURL)
+	}
+	resolve := func(baseURL, model string) error {
+		t.Helper()
+		liveConfigFixture(t, body(baseURL))
+		config, err := liveProviders()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = provisionedProviders(config, []adapter.CustomProvider{{ID: "corp"}}, model)
+		return err
+	}
+	if err := resolve("http://api.example.com/v1", "corp/fast"); err == nil ||
+		!strings.Contains(err.Error(), "plain http") || !strings.Contains(err.Error(), "opencode.json") ||
+		!strings.Contains(err.Error(), `"corp"`) || !strings.Contains(err.Error(), "api.example.com") {
+		t.Fatalf("plain http to a public host on a turn: %v", err)
+	}
+	if err := resolve("http://api.example.com/v1", ""); err == nil || !strings.Contains(err.Error(), "plain http") {
+		t.Fatalf("plain http to a public host on a model listing: %v", err)
+	}
+	for _, allowed := range []string{
+		"http://127.0.0.1:8080/v1",
+		"http://[::1]:8080/v1",
+		"http://localhost:3000/v1",
+		"http://my.localhost:3000/v1",
+		"http://host.docker.internal:3000/v1",
+		"http://10.1.2.3:9000/v1",
+		"http://192.168.7.7:9000/v1",
+		"https://api.example.com/v1",
+	} {
+		if err := resolve(allowed, "corp/fast"); err != nil {
+			t.Fatalf("%s must start: %v", allowed, err)
+		}
+	}
+}
+
+// A base URL that carries credentials, a query or a fragment would put the credential into the launch config and the logs, so it is
+// refused, naming only the config file and the provider — never the URL itself or any part that could carry the secret.
+func TestLaunchProvidersRefuseAURLWithSecretPartsAndNeverPrintIt(t *testing.T) {
+	body := func(baseURL string) string {
+		return fmt.Sprintf(`{"provider":{"corp":{"npm":"@ai-sdk/openai-compatible","name":"Corp LLM",
+			"options":{"baseURL":%q,"apiKey":"{env:CORP_KEY}"},
+			"models":{"fast":{"name":"Fast","limit":{"context":32000,"output":2000}}}}}}`, baseURL)
+	}
+	resolve := func(baseURL, model string) error {
+		t.Helper()
+		liveConfigFixture(t, body(baseURL))
+		config, err := liveProviders()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = provisionedProviders(config, []adapter.CustomProvider{{ID: "corp"}}, model)
+		return err
+	}
+	for _, bad := range map[string]string{
+		"userinfo":    "https://user:secret@api.example.com/v1",
+		"query":       "https://api.example.com/v1?key=secret",
+		"fragment":    "https://api.example.com/v1#secret",
+		"bad scheme":  "ftp://user:secret@api.example.com/v1",
+		"unparseable": "://not a url",
+	} {
+		err := resolve(bad, "corp/fast")
+		if err == nil || !strings.Contains(err.Error(), `"corp"`) || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("%s must be refused and the URL never printed: %v", bad, err)
+		}
+		if err := resolve(bad, ""); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("%s must be refused on a listing and the URL never printed: %v", bad, err)
+		}
+	}
+}

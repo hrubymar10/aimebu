@@ -1219,8 +1219,13 @@ names a package other than `@ai-sdk/openai-compatible` (OpenCode installs a prov
 time), writes its key into the config as text instead of `{env:NAME}`, uses a key variable the
 harness uses itself (`PATH`, `OPENCODE_*`, `XDG_*`, …) or the key of one of OpenCode's own providers
 (`OPENAI_API_KEY`, …: the host's value of one would be sent to the custom base URL, in Docker and natively
-alike), or names an id with a slash or a URL that is not http(s). There is no silent fallback to a stale
-endpoint: a missing provider or model fails the start. A model the config declares without a context
+alike), names an id with a slash, a URL that is not http(s), one that carries credentials, a query or
+a fragment (the refusal names the file and the provider, never the URL: a credential in it would reach
+the launch config and the logs), or a plain-http URL to a host that is
+neither this machine (loopback, `localhost`, `host.docker.internal`) nor a private network address —
+plain http is only allowed there, https anywhere; the key would otherwise cross the network in the
+clear. There is no silent fallback to a stale endpoint: a missing provider
+or model fails the start. A model the config declares without a context
 limit fails the start too, naming the file, the provider and the model and the keys to set
 (`limit.context`, and `limit.output` too when the config declares none either): there is no fallback
 compaction point, and the Providers page and `aimebu doctor` name the same keys. A model the config

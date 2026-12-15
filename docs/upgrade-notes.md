@@ -71,6 +71,14 @@ the risk with `--insecure` (on the pairing command and on every later `aimebu su
 `--insecure` command when the server is reached over plain http at such an address. The server's own local supervisor, which dials loopback, is not affected.
 See [Supervisor](supervisor.md).
 
+## Custom provider endpoints must use https unless they are private
+
+A custom OpenCode provider whose base URL is plain `http` is now used only when its host is `localhost`, a `*.localhost` name,
+`host.docker.internal`, or an IP literal that is loopback or private (RFC 1918, or IPv6 unique-local). Any other host, including a
+LAN hostname such as `ollama.lan` and a Tailscale or other CGNAT address such as `100.101.102.103`, is refused at the start of a turn
+and at model listing, with an error that asks for https. Before the upgrade such a provider ran unchanged. Either serve it over
+https, or change its base URL to a private IP literal. See [Adapter](adapter.md) and [Supervisor](supervisor.md).
+
 ## Docker harnesses need a current harness-docker
 
 Claude's and Codex's Docker variants now hand the agent's key to the harness by name (`HARNESS_DOCKER_FORWARD_ENV`) instead of putting it in

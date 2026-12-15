@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -117,6 +119,22 @@ func provisionedProviders(config opencodeconfig.Config, delivered []adapter.Cust
 		if live.BaseURL == "" {
 			return nil, fmt.Errorf("the provider %q in %s has no base URL", provider.ID, path)
 		}
+		endpoint, err := url.Parse(live.BaseURL)
+		if err != nil || endpoint.Host == "" || endpoint.Hostname() == "" {
+			return nil, fmt.Errorf("the provider %q in %s has a base URL that is not a usable http(s) URL", provider.ID, path)
+		}
+		if endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.Opaque != "" {
+			return nil, fmt.Errorf("the provider %q in %s has a base URL that carries credentials, a query or a fragment", provider.ID, path)
+		}
+		switch endpoint.Scheme {
+		case "https":
+		case "http":
+			if !providerEndpointAllowsPlainHTTP(strings.ToLower(endpoint.Hostname())) {
+				return nil, fmt.Errorf("the provider %q in %s uses plain http to %s; plain http is only allowed for this machine (loopback, localhost, host.docker.internal) or a private network address; use https", provider.ID, path, endpoint.Hostname())
+			}
+		default:
+			return nil, fmt.Errorf("the provider %q in %s has a base URL whose scheme %q is not http(s)", provider.ID, path, endpoint.Scheme)
+		}
 		if live.InlineKey {
 			return nil, fmt.Errorf("the provider %q in %s writes its key into the config as text; use %q instead", provider.ID, path, `"apiKey": "{env:NAME}"`)
 		}
@@ -166,6 +184,16 @@ func liveModel(provider opencodeconfig.Provider, id string) (opencodeconfig.Mode
 		}
 	}
 	return opencodeconfig.Model{}, false
+}
+
+// providerEndpointAllowsPlainHTTP is true for a host a provider key may cross unencrypted: this machine (loopback, localhost),
+// the Docker host alias, or a private network address (a local model server). Any other host must use https.
+func providerEndpointAllowsPlainHTTP(host string) bool {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "host.docker.internal" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
 }
 
 func importOpencodeProviders(candidates []string) (protocol.ProviderImportAnswer, error) {
