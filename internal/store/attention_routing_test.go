@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // attentionCardItem reads the Inbox row an attention card raised in roomID for the item's author: the manager it was handed to, the
@@ -194,5 +195,170 @@ func TestAnEscalatedAttentionCardIsListedInTheInboxOfATaskRoom(t *testing.T) {
 	}
 	if view.AttentionOpen == 0 {
 		t.Fatalf("the task room does not wait for the person after the escalation: %+v", view)
+	}
+}
+
+// A card the routing record shows with the people keeps the room label whatever its manager's live state does. One created while the
+// manager was stopped is never routed and nothing re-routes it (the sweep only touches cards a manager holds), so the label keeps
+// showing it after the manager comes back, in step with the Inbox item that was there all along.
+func TestFinishedUnseenKeepsAnUnroutedCardWhenItsManagerComesBack(t *testing.T) {
+	s, f, owner, lead := askFixture(t)
+	ctx := context.Background()
+	if _, err := s.db.Exec(`UPDATE agent SET desired='stopped' WHERE id=?`, lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	if receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, attentionCardRaw(f.room.ID, "the pin is ready")); err != nil || receipt.Result != "committed" {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	itemID, manager, due, attention, _ := attentionCardItem(t, s, f.agent.ID, f.room.ID)
+	if manager != "" || due != "" || attention != 1 {
+		t.Fatalf("item=%s manager=%q due=%q attention=%d, want the card kept with the people", itemID, manager, due, attention)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.RoomForUserProject(ctx, f.project.ID, owner, f.room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.FinishedUnseen {
+		t.Fatal("the room does not say finished for the person, though no manager can take the card")
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET desired='active' WHERE id=?`, lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	view, err = s.RoomForUserProject(ctx, f.project.ID, owner, f.room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.FinishedUnseen {
+		t.Fatal("the room drops the card when its manager comes back, though the card never left the people's Inbox")
+	}
+	if items, err := s.InboxForUser(ctx, owner); err != nil || len(items) != 1 || items[0].ID != itemID {
+		t.Fatalf("people inbox=%+v err=%v, want the card", items, err)
+	}
+}
+
+// An escalated card reaches the people while its manager is healthy: the sweep hands it over and clears the deadline, and the label
+// follows that record instead of staying suppressed behind a manager that no longer holds the card.
+func TestFinishedUnseenShowsAnEscalatedCardWhileItsManagerIsHealthy(t *testing.T) {
+	s, f, owner, lead := askFixture(t)
+	ctx := context.Background()
+	if receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, attentionCardRaw(f.room.ID, "the pin is ready")); err != nil || receipt.Result != "committed" {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	itemID, manager, due, attention, _ := attentionCardItem(t, s, f.agent.ID, f.room.ID)
+	if manager != lead.ID || due == "" || attention != 0 {
+		t.Fatalf("item=%s manager=%q due=%q attention=%d, want the card with its manager", itemID, manager, due, attention)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := s.RoomForUserProject(ctx, f.project.ID, owner, f.room.ID); err != nil {
+		t.Fatal(err)
+	} else if view.FinishedUnseen {
+		t.Fatal("the room says finished for the person while the card waits for its manager")
+	}
+	if _, err := s.db.Exec(`UPDATE inbox_item SET lead_due_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, itemID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepWorkerAsks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var cleared string
+	if err := s.db.QueryRow(`SELECT COALESCE(lead_due_at,'') FROM inbox_item WHERE id=?`, itemID).Scan(&cleared); err != nil || cleared != "" {
+		t.Fatalf("lead_due_at=%q err=%v, want cleared by the sweep", cleared, err)
+	}
+	if items, err := s.InboxForUser(ctx, owner); err != nil || len(items) != 1 || items[0].ID != itemID {
+		t.Fatalf("people inbox=%+v err=%v, want the escalated card", items, err)
+	}
+	view, err := s.RoomForUserProject(ctx, f.project.ID, owner, f.room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.FinishedUnseen {
+		t.Fatal("the room keeps the escalated card suppressed behind its healthy manager")
+	}
+}
+
+// A manager that stops after taking a card leaves it recorded with itself until the sweep hands it over: the label follows the record
+// and stays down, in step with the Inbox that still hides the card.
+func TestFinishedUnseenStaysDownWhileTheCardWaitsForAStoppedManager(t *testing.T) {
+	s, f, owner, lead := askFixture(t)
+	ctx := context.Background()
+	if receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, attentionCardRaw(f.room.ID, "the pin is ready")); err != nil || receipt.Result != "committed" {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	itemID, manager, due, _, _ := attentionCardItem(t, s, f.agent.ID, f.room.ID)
+	if manager != lead.ID || due == "" {
+		t.Fatalf("item=%s manager=%q due=%q, want the card with its manager", itemID, manager, due)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := s.RoomForUserProject(ctx, f.project.ID, owner, f.room.ID); err != nil {
+		t.Fatal(err)
+	} else if view.FinishedUnseen {
+		t.Fatal("the room says finished for the person while the card waits for its manager")
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET desired='stopped' WHERE id=?`, lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.RoomForUserProject(ctx, f.project.ID, owner, f.room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.FinishedUnseen {
+		t.Fatal("the room says finished while the card is still recorded with its manager")
+	}
+	if items, err := s.InboxForUser(ctx, owner); err != nil || len(items) != 0 {
+		t.Fatalf("people inbox=%+v err=%v, want the card still hidden with its manager", items, err)
+	}
+}
+
+// The rule the recorded-routing label must not disturb: a managed agent's handoff card without an ask waits for its manager and marks
+// neither the room nor the agent card for the person, and a message that names the person marks both. An ask itself never reaches this
+// label (the answer pipeline drops needs_attention from a message that carries an ask), so the parity is about attention cards.
+func TestFinishedUnseenAttentionCardRoutingParity(t *testing.T) {
+	s, f, owner, lead := askFixture(t)
+	ctx := context.Background()
+	if receipt, err := applyCandidate(t, s, f.turn, f.agent.ID, 0, attentionCardRaw(f.room.ID, "the pin is ready")); err != nil || receipt.Result != "committed" {
+		t.Fatalf("receipt=%+v err=%v", receipt, err)
+	}
+	if itemID, manager, due, _, _ := attentionCardItem(t, s, f.agent.ID, f.room.ID); manager != lead.ID || due == "" {
+		t.Fatalf("item=%s manager=%q due=%q, want the card handed to the manager", itemID, manager, due)
+	}
+	if _, err := s.db.Exec(`UPDATE turn SET exec='exited',outcome='completed',settle='settled' WHERE id=?`, f.turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.RoomForUserProject(ctx, f.project.ID, owner, f.room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.FinishedUnseen {
+		t.Fatal("the room says finished for the person for a card its manager holds")
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: f.room.ID, AuthorKind: "agent", AuthorID: f.agent.ID, Body: "the pin is ready, @" + owner, OnlyTargets: []string{owner}}); err != nil {
+		t.Fatal(err)
+	}
+	view, err = s.RoomForUserProject(ctx, f.project.ID, owner, f.room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.FinishedUnseen {
+		t.Fatal("the room misses a message that names the person")
+	}
+	states, err := s.AgentRoomStates(ctx, f.room.ID, owner, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range states.Agents {
+		if state.Card.ID != f.agent.ID {
+			continue
+		}
+		if !state.Card.FinishedUnseen {
+			t.Fatal("the agent card misses a message that names the person")
+		}
+		break
 	}
 }

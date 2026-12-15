@@ -140,25 +140,34 @@ func (tx *Tx) readCounts(userID, roomID string, state *ReadState) error {
 }
 
 // messageForPersonSQL narrows a message row aliased fm to the ones meant for one person, whose user id is its single placeholder: the message
-// names them or replies to them (their id is in its targets), or it asks for attention and ask routing would hand that author's card to a
-// manager (ask_routing.go, workerAskManager). A worker's completion hands off to its coordinator, so it targets an agent and never matches,
-// and its attention card is the coordinator's to answer: the NOT EXISTS is the manager query workerAskManager runs, condition for condition
-// (a non-lead author; the agent that spawned it, active and healthy, with a lead or spawning role; worker_recovery_to_lead on; and a room
-// the handover note can reach it in), so the flag is set for the person exactly when no manager takes the card. "Finished, not yet seen" is
-// such a message from an agent that is not in a turn, after the person's read cursor: the state is derived from that cursor and stored
-// nowhere.
+// names them or replies to them (their id is in its targets), or it asks for attention and its card waits for a person. A worker's completion
+// hands off to its coordinator, so it targets an agent and never matches, and its attention card is the coordinator's to answer. Where the
+// card's routing is recorded, the label follows that record, so it agrees with the Inbox item and the attention count whatever the manager's
+// live state does: every committed attention message writes an inbox_item row (answers_commit.go, attentionInbox), whose recovery_lead_id
+// and lead_due_at ask routing fills once (ask_routing.go, handCardToManager) and only a handover to the people clears (the escalation sweep,
+// or the manager's own escalation), so an open card the row shows with the people marks the room, one that still carries a deadline waits
+// for its manager instead, and a settled card waits for nobody. A flagged message with no card of its own — one written outside the answer
+// pipeline — falls back to the manager test the row would have recorded, the query workerAskManager runs, condition for condition (a non-lead
+// author; the agent that spawned it, active and healthy, with a lead or spawning role; worker_recovery_to_lead on; and a room the handover
+// note can reach it in). The single correlated scan reads the message's cards once and answers through one CASE: no card rows judge the
+// manager test, an open card with no deadline means the people, and anything else — a routed card, or cards that have all settled — waits
+// for nobody. "Finished, not yet seen" is such a message from an agent that is not in a turn, after the person's read cursor: the state is
+// derived from that cursor and stored nowhere.
 const messageForPersonSQL = `(EXISTS (SELECT 1 FROM json_each(fm.targets_json) WHERE value=?)
-		OR (fm.needs_attention=1 AND NOT EXISTS (SELECT 1 FROM agent author
-			JOIN role author_role ON author_role.id=author.role_id
-			JOIN agent manager ON manager.id=author.created_by AND manager.project_id=author.project_id
-			JOIN role manager_role ON manager_role.id=manager.role_id
-			WHERE author.id=fm.author_id AND author_role.cap_is_lead=0
-				AND (manager_role.cap_is_lead=1 OR manager_role.cap_can_spawn=1)
-				AND manager.desired='active' AND manager.recovery_block=0 AND manager.revoked_at IS NULL
-				AND COALESCE((SELECT worker_recovery_to_lead FROM settings_project WHERE project_id=author.project_id),1)=1
-				AND (EXISTS (SELECT 1 FROM room_member rm WHERE rm.room_id=fm.room_id AND rm.member_kind='agent'
-						AND rm.member_id=manager.id AND rm.left_at IS NULL)
-					OR EXISTS (SELECT 1 FROM room home WHERE home.project_id=author.project_id AND home.kind='home')))))`
+		OR (fm.needs_attention=1 AND (SELECT CASE WHEN COUNT(*)=0 THEN NOT EXISTS (SELECT 1 FROM agent author
+							JOIN role author_role ON author_role.id=author.role_id
+							JOIN agent manager ON manager.id=author.created_by AND manager.project_id=author.project_id
+							JOIN role manager_role ON manager_role.id=manager.role_id
+							WHERE author.id=fm.author_id AND author_role.cap_is_lead=0
+								AND (manager_role.cap_is_lead=1 OR manager_role.cap_can_spawn=1)
+								AND manager.desired='active' AND manager.recovery_block=0 AND manager.revoked_at IS NULL
+								AND COALESCE((SELECT worker_recovery_to_lead FROM settings_project WHERE project_id=author.project_id),1)=1
+								AND (EXISTS (SELECT 1 FROM room_member rm WHERE rm.room_id=fm.room_id AND rm.member_kind='agent'
+										AND rm.member_id=manager.id AND rm.left_at IS NULL)
+									OR EXISTS (SELECT 1 FROM room home WHERE home.project_id=author.project_id AND home.kind='home')))
+					WHEN SUM(card.state='open' AND card.lead_due_at IS NULL)>0 THEN 1
+					ELSE 0 END
+			FROM inbox_item card WHERE card.message_id=fm.id AND card.kind IN ('question','approval')) = 1))`
 
 // openAttentionByRoom counts every open inbox entry the user can see per room, seen or not: a room still waits for a person while an
 // entry is open, whether or not they have looked at it.
