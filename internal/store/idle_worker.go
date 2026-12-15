@@ -15,9 +15,11 @@ const workerIdleWakeReason = "worker_idle"
 // partial one, with no command job of its own queued or running, no open ask to a person, no queued note for it, and that has then
 // stayed idle for the project's worker_idle_notice_minutes, gets its manager one note: the agent that spawned it (a lead, or a
 // role that can spawn, such as a flow's dispatcher) while it is active and healthy, otherwise an active project lead. The notice
-// is one system line in the manager's room (the worker's room when the manager is seated there, else the project's home room),
-// waking the manager with reason worker_idle. Quiet states are respected: a stopped, not-accepting, recovery-blocked or revoked agent, one still in a turn
-// or whose last turn has not settled, and a worker whose room is closing or closed give nothing. One notice per idle stretch: the
+// is one system line in a room the manager belongs to: the room of the worker's last turn while it is open and the manager is
+// seated there, else the worker's home room when it is open and the manager is seated there, else the manager's home seat or
+// oldest open seat (or an active lead's seat), waking the manager with reason worker_idle. Quiet states are respected: a stopped,
+// not-accepting, recovery-blocked or revoked agent, one still in a turn or whose last turn has not settled, and a worker whose
+// last-turn room and home room are both closing or closed give nothing. One notice per idle stretch: the
 // event names the turn the stretch ended with, so a new turn starts a new stretch. now is the clock; tests pass a pinned one.
 //
 // The candidate list is read outside a transaction and each agent is then judged in its own short one: the sweep runs every
@@ -143,19 +145,33 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	if queued {
 		return nil
 	}
-	workerRoom := homeRoom
-	if workerRoom == "" {
-		workerRoom = turnRoom
-	}
-	var open bool
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, workerRoom).Scan(&open); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+	roomOpen := func(roomID string) (bool, error) {
+		if roomID == "" {
+			return false, nil
 		}
+		var open bool
+		err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, roomID).Scan(&open)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return open, err
+	}
+	// Prefer the room of the worker's last turn; fall back to its home room only when that turn room is not open. The open check
+	// decides which room is chosen and then guards moving on, so a closing or closed room raises no notice.
+	workerRoom := turnRoom
+	open, err := roomOpen(workerRoom)
+	if err != nil {
 		return err
 	}
 	if !open {
-		return nil
+		workerRoom = homeRoom
+		open, err = roomOpen(workerRoom)
+		if err != nil {
+			return err
+		}
+		if !open {
+			return nil
+		}
 	}
 	var already bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE agent_id=? AND kind='worker_idle_notice' AND json_extract(payload_json,'$.turn_id')=?)`, agentID, turnID).Scan(&already); err != nil {
@@ -164,8 +180,12 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	if already {
 		return nil
 	}
+	lastRoom := turnRoom
+	if lastRoom == "" {
+		lastRoom = workerRoom
+	}
 	var lastNo sql.NullInt64
-	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT MAX(no) FROM message WHERE author_kind='agent' AND author_id=?`, agentID).Scan(&lastNo); err != nil {
+	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT MAX(no) FROM message WHERE author_kind='agent' AND author_id=? AND room_id=?`, agentID, lastRoom).Scan(&lastNo); err != nil {
 		return err
 	}
 	managerID, err := tx.workerIdleManager(agentID, projectID)
@@ -197,8 +217,8 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 			body += fmt.Sprintf(", last message #%d", lastNo.Int64)
 		}
 	}
-	// Reuse the last line only while the worker has written nothing after it in that room. A later worker message puts the old line
-	// above the new output; a fresh line makes the next notice visible in its proper place.
+	// Reuse the last line only while the worker has written nothing after it in the room of the turn being noticed. A later worker
+	// message puts the old line above the new output; a fresh line makes the next notice visible in its proper place.
 	var messageID, oldRoom string
 	err = tx.tx.QueryRowContext(tx.ctx, `SELECT json_extract(payload_json,'$.message_id'),room_id FROM event
 		WHERE agent_id=? AND kind='worker_idle_notice' ORDER BY seq DESC LIMIT 1`, agentID).Scan(&messageID, &oldRoom)
@@ -209,7 +229,7 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 		var workerPosted bool
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM message worker JOIN message notice ON notice.id=?
 			WHERE worker.room_id=? AND worker.author_kind='agent' AND worker.author_id=? AND worker.seq>notice.seq)`,
-			messageID, room, agentID).Scan(&workerPosted); err != nil {
+			messageID, lastRoom, agentID).Scan(&workerPosted); err != nil {
 			return err
 		}
 		if !workerPosted {

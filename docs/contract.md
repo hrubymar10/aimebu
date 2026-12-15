@@ -1775,21 +1775,25 @@ d) A **correction** turn has its own revision-1 receipt and settles its parent
   active and healthy (not stopped, not lost — a spawner mid-turn still gets
   the notice), otherwise an active project lead — one system line, "worker
   @<agent> managed by @<manager> idle since HH:MMZ with no handoff, last
-  message #N" (HH:MMZ in UTC; the #N clause is dropped when the agent never
-  posted), or, after a partial handoff, "worker @<agent> managed by @<manager>
+  message #N" (HH:MMZ in UTC; #N is the worker's last message in the room of
+  its last turn, and the #N clause is dropped when the agent never posted
+  there), or, after a partial handoff, "worker @<agent> managed by @<manager>
   idle since HH:MMZ after a partial handoff #N" (#N is the handoff message's
   number), in a room the manager belongs to —
-  the worker's room when the manager is seated there, else the manager's
-  home-room seat, else its oldest open seat in the project, else an active
-  lead's seat — waking it (reason `worker_idle`). Each idle stretch queues one
-  `worker_idle` note for the manager. The first stretch creates one system
-  message; a later stretch updates that message's idle time and turn in place
-  instead of adding a line, until the worker posts its own message in the room;
-  the next stretch after that creates a new message. The `worker_idle_notice`
+  the room of the worker's last turn while it is open and the manager is
+  seated there, else the worker's home room when it is open and the manager is
+  seated there, else the manager's home-room seat, else its oldest open seat in
+  the project, else an active lead's seat — waking it (reason `worker_idle`).
+  Each idle stretch queues one `worker_idle` note for the manager. The first
+  stretch creates one system message; a later stretch updates that message's
+  idle time and turn in place instead of adding a line, until the worker posts
+  its own message in the room of the turn being noticed; the next stretch after
+  that creates a new message. The `worker_idle_notice`
   event names the turn the stretch ended with and the message created or
   updated for it. A stopped, paused or recovery-blocked agent, one not observed
   idle, one whose last turn has not settled, an agent a person spawned, and a
-  worker whose room is closing or closed give none.
+  worker whose last-turn room and home room are both closing or closed give
+  none.
   Closing a task room stops every active worker whose task room it is and posts a system note in it: 'stopped because the room closed; resume with `resume_agent`'. A deliberate stop raises no recovery. Reactions never stop an agent. `resume_agent(agent_id, reason?)` lets the active lead or flow dispatcher reactivate a stopped worker in its task room while that room is open, closing, or closed (resuming cancels the closure and reopens the room in the same call, recording who reopened it and why in the room history: `room_close_cancelled` while closing, `room_reopened` once closed), restoring room membership and retaining its worktree and harness session; it rejects cross-project and removed-agent targets.
   When the agent's folder needs a boundary approval, `resume_agent` returns `status: "pending_approval"` with the approval id; `agent_resumed` is emitted only once the agent is activated.
   `resume_agent` does not cancel a closure that a person started; it returns 409 `room_closing_by_person` while the room is closing and after it has closed, until a person reopens it. A room whose row was removed answers 409 `room_removed`, and one whose worktree was removed answers 409 `room_worktree_removed`; both name the reason and say to spawn a new worker. `close_room`'s answer carries the grace: `closing` becomes `closed` when the 30-second grace period (`RoomCloseGrace`) ends with no running turn and no resumable worker — a room with nothing holding the close closes on the next sweep before that — and `resume_agent` can still cancel the closure or reopen the room afterwards; an idempotent replay of an answer stored before the grace was added carries neither field. A stale `lifecycle_rev` returns 409 `stale_rev` with the room's current `lifecycle_rev` in the body, so the caller can retry without listing rooms; `list_rooms` takes an optional `room_id` that narrows the answer to that one room (still only a room the caller is a member of; an unknown or foreign id answers an empty list), so one room's `lifecycle_rev` can be read without the whole list. A room that is the home room of an active lead or dispatcher of the project — or, with `cascade`, of a descendant room that would close in the same request — is refused with 409 `lead_home_room`, naming that agent: closing it would stop the agent, and a stopped lead or dispatcher cannot be resumed, so the room stays open; a worker's home room in a task room stays closable. A task room has no child rooms, so `cascade` closes only the room itself. Every one of these 409 messages names the reason and never points at an action the caller cannot take; where the caller can do something, it names that action.

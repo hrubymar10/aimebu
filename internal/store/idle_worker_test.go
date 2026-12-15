@@ -156,6 +156,114 @@ func TestIdleWorkerNoticesItsSpawner(t *testing.T) {
 	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:35Z with no handoff, last message #"+strconv.Itoa(int(message.No)))
 }
 
+// A worker that moved to another task room is noticed in the room of its last turn, not in its home room, even when the manager is
+// seated in both.
+func TestIdleWorkerNoticeGoesToTheLastTurnRoom(t *testing.T) {
+	t.Parallel()
+	s, project, homeRoom, one, lead := wakeFixture(t)
+	ctx := context.Background()
+	idleSpawner(t, s, one, lead)
+	turnRoom, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "turn", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, turnRoom.ID, "agent", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, homeRoom.ID, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	message, err := s.InsertMessage(ctx, Message{RoomID: turnRoom.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "working in my task room"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", turnRoom.ID, 20)
+	noticeRoom := expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:35Z with no handoff, last message #"+strconv.Itoa(int(message.No)))
+	if noticeRoom != turnRoom.ID {
+		t.Fatalf("notice room = %q, want the last turn's room %q (home room is %q)", noticeRoom, turnRoom.ID, homeRoom.ID)
+	}
+}
+
+// The notice names the worker's last message in the room of its last turn, never a later message the worker posted elsewhere.
+func TestIdleWorkerNoticeNamesLastMessageFromTheTurnRoom(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, lead := wakeFixture(t)
+	ctx := context.Background()
+	idleSpawner(t, s, one, lead)
+	other, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "other", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, other.ID, "agent", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.InsertMessage(ctx, Message{RoomID: room.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "working here"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: other.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "and later there"}); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 20)
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:35Z with no handoff, last message #"+strconv.Itoa(int(first.No)))
+}
+
+// The open check applies to the room chosen: a closed home room does not silence a notice while the last-turn room is open.
+func TestIdleWorkerNoticeUsesOpenTurnRoomWhenHomeRoomIsClosed(t *testing.T) {
+	t.Parallel()
+	s, project, homeRoom, one, lead := wakeFixture(t)
+	ctx := context.Background()
+	idleSpawner(t, s, one, lead)
+	turnRoom, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "turn", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, turnRoom.ID, "agent", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, homeRoom.ID, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closed' WHERE id=?`, homeRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	message, err := s.InsertMessage(ctx, Message{RoomID: turnRoom.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "working in my task room"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", turnRoom.ID, 20)
+	noticeRoom := expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:35Z with no handoff, last message #"+strconv.Itoa(int(message.No)))
+	if noticeRoom != turnRoom.ID {
+		t.Fatalf("notice room = %q, want the last turn's room %q", noticeRoom, turnRoom.ID)
+	}
+}
+
+// When the last-turn room is closing, the notice falls back to the open home room.
+func TestIdleWorkerNoticeFallsBackToHomeRoomWhenTurnRoomIsClosing(t *testing.T) {
+	t.Parallel()
+	s, project, homeRoom, one, lead := wakeFixture(t)
+	ctx := context.Background()
+	idleSpawner(t, s, one, lead)
+	turnRoom, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "turn", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, turnRoom.ID, "agent", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, homeRoom.ID, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE room SET lifecycle='closing' WHERE id=?`, turnRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", turnRoom.ID, 20)
+	noticeRoom := expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:35Z with no handoff")
+	if noticeRoom != homeRoom.ID {
+		t.Fatalf("notice room = %q, want the open home room %q", noticeRoom, homeRoom.ID)
+	}
+}
+
 // The notice waits for the whole interval: nineteen minutes raise nothing.
 func TestIdleWorkerKeepsQuietBeforeTheInterval(t *testing.T) {
 	t.Parallel()
@@ -226,6 +334,51 @@ func TestIdleWorkerNoticedOncePerStretch(t *testing.T) {
 	}
 	if messages != 2 {
 		t.Fatalf("messages after worker output = %d, want 2", messages)
+	}
+}
+
+// When the manager is not seated in the worker's last-turn room, the notice falls back to the manager's seat, yet a worker message in
+// the turn room still ends the reuse stretch: the next stretch creates a fresh line instead of updating the old one in place.
+func TestIdleWorkerNoticeStartsAFreshLineAfterWorkerPostsInItsTurnRoom(t *testing.T) {
+	t.Parallel()
+	s, project, homeRoom, one, _ := wakeFixture(t)
+	ctx := context.Background()
+	dispatcher := turnBudgetDispatcher(t, s, project, homeRoom, one.ID)
+	turnRoom, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "turn", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, turnRoom.ID, "agent", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", turnRoom.ID, 20)
+	noticeRoom := expectIdleNotice(t, s, one, dispatcher, "worker @"+one.ID+" managed by @"+dispatcher.ID+" idle since 10:35Z with no handoff")
+	if noticeRoom != homeRoom.ID {
+		t.Fatalf("notice room = %q, want the manager's fallback seat %q", noticeRoom, homeRoom.ID)
+	}
+	message, err := s.InsertMessage(ctx, Message{RoomID: turnRoom.ID, AuthorKind: "agent", AuthorID: one.ID, Body: "still working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", turnRoom.ID, 25)
+	if err := s.SweepIdleWorkers(ctx, idleNow); err != nil {
+		t.Fatal(err)
+	}
+	var messages int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE author_kind='system' AND body LIKE ?`, "worker @"+one.ID+" managed by %").Scan(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if messages != 2 {
+		t.Fatalf("messages after the worker posted in its turn room = %d, want 2", messages)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT m.body FROM note n JOIN message m ON m.id=n.message_id
+		WHERE n.agent_id=? AND n.wake_reason='worker_idle' ORDER BY m.no DESC LIMIT 1`, dispatcher.ID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	want := "worker @" + one.ID + " managed by @" + dispatcher.ID + " idle since 10:30Z with no handoff, last message #" + strconv.Itoa(int(message.No))
+	if body != want {
+		t.Fatalf("fresh notice body = %q, want %q", body, want)
 	}
 }
 
