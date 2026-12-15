@@ -91,6 +91,16 @@ func TestCreateRoomKeepsPurposeAndRefusesUnknown(t *testing.T) {
 	}
 }
 
+// The created-room notice names the room by its stored purpose; only an unknown purpose falls back to a plain "room".
+// The empty ask never reaches the helper for a stored room: CreateRoom normalizes it to the default, task.
+func TestRoomNoticeNounFallsBackToRoom(t *testing.T) {
+	for purpose, want := range map[string]string{"urgent": "room", RoomPurposeTask: "task room", RoomPurposeResearch: "research room", RoomPurposeGeneral: "general room"} {
+		if got := roomNoticeNoun(purpose); got != want {
+			t.Fatalf("roomNoticeNoun(%q) = %q, want %q", purpose, got, want)
+		}
+	}
+}
+
 // The person's room list says whether an agent is working in the room, and how many unread messages name the person or reply to them.
 func TestRoomListReportsWorkingAndAddressedUnread(t *testing.T) {
 	s, room, ctx := notifyFixture(t)

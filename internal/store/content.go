@@ -201,6 +201,17 @@ func ValidRoomPurpose(purpose string) bool {
 	return purpose == "" || purpose == RoomPurposeTask || purpose == RoomPurposeResearch || purpose == RoomPurposeGeneral
 }
 
+// roomNoticeNoun names a room in a notice: "<purpose> room" for a room created with one of the purposes,
+// plain "room" for an unknown one. An empty purpose never reaches it in a notice: CreateRoom stores the
+// empty ask as the default, task (see ValidRoomPurpose), so a room whose purpose was not named is a task room.
+func roomNoticeNoun(purpose string) string {
+	switch purpose {
+	case RoomPurposeTask, RoomPurposeResearch, RoomPurposeGeneral:
+		return purpose + " room"
+	}
+	return "room"
+}
+
 // GeneralRoomTitle is the task room every project starts with beside its home room.
 const GeneralRoomTitle = "general"
 

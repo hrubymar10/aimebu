@@ -174,6 +174,54 @@ func TestSystemNoticesStoreAgentAndRoomTokensAndNameThemForTheReader(t *testing.
 	}
 }
 
+// The created-room notice names the room by the purpose its creator asked for: a research room is not announced as a task room.
+func TestCreatedRoomNoticeNamesThePurpose(t *testing.T) {
+	t.Parallel()
+	s, f, _ := noticeOwnerFixture(t)
+	ctx := context.Background()
+	// The actor needs lead capability to create a room, the way TestSystemNoticesStoreAgentAndRoomTokensAndNameThemForTheReader sets it up.
+	if _, err := s.db.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,cap_is_lead) VALUES ('role_notice_lead','leader','Leader','body','leader',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET role_id='role_notice_lead' WHERE id=?`, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE project SET team_flow_key='' WHERE id=?`, f.project.ID); err != nil {
+		t.Fatal(err)
+	}
+	var created Room
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		created, err = tx.CreateTaskRoomAsTool(f.agent.ID, f.project.ID, f.room.ID, "Dig", RoomPurposeResearch)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var notice string
+	rows, err := s.db.Query(`SELECT body FROM message WHERE room_id=? AND author_kind='system' ORDER BY seq`, f.room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body == "@"+f.agent.ID+" created research room #"+created.ID {
+			notice = body
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if notice == "" {
+		t.Fatalf("no research notice in %q's system messages", f.room.ID)
+	}
+	if notice != "@"+f.agent.ID+" created research room #"+created.ID {
+		t.Fatalf("research notice: %q", notice)
+	}
+}
+
 // A schedule a person created keeps the login in its notices: person mentions are stored as written logins, and a login
 // is unique, so no token is needed. The agent target still becomes a token.
 func TestPersonScheduledNoteKeepsTheLoginAndTokensTheTarget(t *testing.T) {
