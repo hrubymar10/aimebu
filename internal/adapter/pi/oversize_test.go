@@ -147,9 +147,11 @@ func TestOversizedSessionIsCompactedBeforeTheTurn(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	var compaction *adapter.Compaction
+	var compactionSourceID string
 	for event := range turn.Events() {
 		if event.Kind == adapter.EventCompaction {
 			compaction = event.Compaction
+			compactionSourceID = event.SourceEventID
 		}
 	}
 	exit, err := turn.Wait()
@@ -161,6 +163,9 @@ func TestOversizedSessionIsCompactedBeforeTheTurn(t *testing.T) {
 	}
 	if compaction == nil || compaction.PreTokens != compactPreTokens || compaction.PostTokens != compactPostTokens {
 		t.Fatalf("compaction event=%+v, want %d → %d", compaction, compactPreTokens, compactPostTokens)
+	}
+	if compactionSourceID != "oversize:precompact" {
+		t.Fatalf("forced pre-start compaction source id=%q, want oversize:precompact", compactionSourceID)
 	}
 	rpc, err := os.ReadFile(rpcArgs)
 	if err != nil {

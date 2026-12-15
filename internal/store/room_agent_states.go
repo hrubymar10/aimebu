@@ -49,7 +49,7 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 			WHERE t.agent_id=a.id AND t.exec IN ('pending','running') ORDER BY t.rowid DESC, n.created_at ASC, n.rowid ASC LIMIT 1),'') ELSE '' END,
 		u.rowid IS NOT NULL,u.tokens_in,u.tokens_out,u.context_used,u.context_window,u.compaction_threshold,
 		teffort.effort_requested,teffort.effort_effective,teffort.effort_source,teffort.effort_provider_value,
-		COALESCE((SELECT json_extract(e.payload_json,'$.pre_tokens') FROM agent a2 JOIN event e ON e.agent_id=a2.id AND e.kind='agent_context_compacted'
+		COALESCE((SELECT json_extract(e.payload_json,'$.pre_tokens') FROM agent a2 JOIN event e ON e.agent_id=a2.id AND `+learnedCompactionPredicate+`
 			WHERE a2.project_id=a.project_id AND json_extract(e.payload_json,'$.tool')=a.tool AND json_extract(e.payload_json,'$.model')=a.model ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1),''),
 		(SELECT SUM(cost_est) FROM usage_record WHERE agent_id=a.id),
 		EXISTS(SELECT 1 FROM usage_record WHERE agent_id=a.id AND cost_est IS NOT NULL AND source='estimated'),
@@ -159,7 +159,7 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 					usage.compactionConfigured = &configured.Int64
 				}
 				// The card's memory bar divides by the first threshold that names one: the harness's configuration, the agent's
-				// last observed compaction, or the model window (resolveCompactionThreshold).
+				// last automatic compaction, or the model window (resolveCompactionThreshold).
 				resolveCompactionThreshold(usage, measuredTokenCount(learnedRaw.String))
 			}
 			st.Usage = usage

@@ -178,7 +178,7 @@ export function contextOf(usage) {
   const threshold = usage?.compaction_threshold, source = usage?.compaction_threshold_source;
   const usedKnown = Number.isFinite(used) && used >= 0, windowKnown = Number.isFinite(window) && window > 0;
   const thresholdKnown = Number.isFinite(threshold) && threshold > 0, known = usedKnown && (thresholdKnown || windowKnown);
-  const sourceWords = { compaction_threshold: 'compaction threshold', learned: 'learned from the last compaction on this model' };
+  const sourceWords = { compaction_threshold: 'compaction threshold', learned: 'learned from the last automatic compaction on this model' };
   const note = known && sourceWords[source] ? ` (${sourceWords[source]})` : known && (source === 'model_window' || !thresholdKnown) ? ' (compaction point not known yet)' : '';
   const number = amount => (Number.isFinite(amount) && amount >= 0 ? new Intl.NumberFormat().format(amount) : '—');
   const cost = Number.isFinite(usage?.cost_so_far) && usage.cost_so_far >= 0 ? `$${usage.cost_so_far.toFixed(usage.cost_so_far > 0 && usage.cost_so_far < 0.01 ? 4 : 2)}` : '—';

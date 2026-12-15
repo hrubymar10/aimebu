@@ -345,7 +345,7 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	t := &turn{id: spec.TurnID, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, resumedSession: spec.NativeSessionStarted,
 		cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), stderrCapture: spec.StderrSink, conv: adapter.ConversationFor(spec)}
 	if preCompaction != nil {
-		t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: preCompaction,
+		t.emit(adapter.Event{Kind: adapter.EventCompaction, SourceEventID: spec.TurnID + ":precompact", Compaction: preCompaction,
 			Summary: fmt.Sprintf("session compacted before the turn (%d → %d tokens); the stored session exceeded the model's declared window",
 				preCompaction.PreTokens, preCompaction.PostTokens)})
 	}

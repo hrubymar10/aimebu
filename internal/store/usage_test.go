@@ -237,6 +237,133 @@ func TestAgentUsageCompactionThresholdSources(t *testing.T) {
 	}
 }
 
+// The learned threshold is taught only by an automatic compaction: a newer manual compaction request or a
+// forced pre-start compaction (`compact_session` or the adapter's oversized-session check) must not replace the
+// automatic one, and a compaction on a turn that settled a requested compaction must not teach even without a
+// recorded trigger (events written before triggers were recorded). The single-agent read and the room card
+// agree on the result.
+func TestAgentUsageLearnedThresholdCountsOnlyAutomaticCompactions(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	f := seedExecution(t, s)
+	ctx := context.Background()
+	compact := func(turnID, sourceID string, pre, post int64) {
+		t.Helper()
+		frame, _ := json.Marshal(map[string]any{"type": "compaction", "source_event_id": sourceID, "compaction": map[string]any{"pre_tokens": pre, "post_tokens": post}})
+		if err := s.RecordTurnEvent(ctx, turnID, f.agent.ID, sourceID, "compaction", "", frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	usageFrame, _ := json.Marshal(map[string]any{"type": "usage", "usage": map[string]any{"context_used": 390000, "context_window": 1000000}})
+	if err := s.RecordTurnEvent(ctx, f.turn.ID, f.agent.ID, "auto-usage", "usage", "", usageFrame); err != nil {
+		t.Fatal(err)
+	}
+	// An automatic compaction fixes the learned threshold.
+	auto := f.turn.ID + ":0001"
+	compact(f.turn.ID, auto, 400000, 40000)
+	usage, err := s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("automatic compaction learned=%+v err=%v", usage, err)
+	}
+	// A newer manual compaction request does not replace it.
+	compact(f.turn.ID, "manual-cmp_req_1", 600000, 60000)
+	// A newer forced pre-start compaction on a compact_session turn does not replace it either.
+	forced, err := s.RecordTurn(ctx, Turn{AgentID: f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "exited", CompactSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact(forced.ID, forced.ID+":compact", 700000, 70000)
+	// So does the Pi adapter's forced oversized-session compaction before its turn.
+	oversize, err := s.RecordTurn(ctx, Turn{AgentID: f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "exited"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact(oversize.ID, oversize.ID+":precompact", 800000, 80000)
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("manual and forced compactions must not teach: %+v err=%v", usage, err)
+	}
+	// The stored events name the trigger the store derived for each.
+	for _, row := range []struct{ turnID, pre, want string }{
+		{f.turn.ID, "400k", "auto"},
+		{f.turn.ID, "600k", "manual"},
+		{forced.ID, "700k", "forced"},
+		{oversize.ID, "800k", "forced"},
+	} {
+		var trigger string
+		if err := s.db.QueryRow(`SELECT COALESCE(json_extract(payload_json,'$.trigger'),'')
+			FROM event WHERE kind='agent_context_compacted' AND turn_id=? AND json_extract(payload_json,'$.pre_tokens')=?`, row.turnID, row.pre).Scan(&trigger); err != nil {
+			t.Fatalf("event trigger for pre %s on %s: %v", row.pre, row.turnID, err)
+		}
+		if trigger != row.want {
+			t.Fatalf("trigger for pre %s on %s=%q, want %q", row.pre, row.turnID, trigger, row.want)
+		}
+	}
+	// A turn that settled a requested compaction teaches nothing, even an old event with no trigger, for either
+	// the person's done event or an agent's result event.
+	oldDone, err := s.RecordTurn(ctx, Turn{AgentID: f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "exited"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldAgent, err := s.RecordTurn(ctx, Turn{AgentID: f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "exited"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		turnID, settledKind, pre string
+	}{
+		{oldDone.ID, "agent_compact_done", "900k"},
+		{oldAgent.ID, "agent_context_compact_result", "950k"},
+	} {
+		payload := `{"pre_tokens":"` + row.pre + `","post_tokens":"90k","tool":"codex","model":"test"}`
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			if _, err := tx.AppendEvent(Event{Kind: "agent_context_compacted", ProjectID: f.project.ID, RoomID: f.room.ID, AgentID: f.agent.ID, TurnID: row.turnID, PayloadJSON: payload}); err != nil {
+				return err
+			}
+			_, err := tx.AppendEvent(Event{Kind: row.settledKind, ProjectID: f.project.ID, RoomID: f.room.ID, AgentID: f.agent.ID, TurnID: row.turnID, PayloadJSON: `{"status":"done"}`})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 400000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("an untriggered event on a settled turn must not teach: %+v err=%v", usage, err)
+	}
+	// An old event with no trigger on a turn that settled nothing still teaches.
+	oldAuto, err := s.RecordTurn(ctx, Turn{AgentID: f.agent.ID, SessionID: "ses_test", Generation: 0, RoomID: f.room.ID, Attempt: 1, Mode: "normal", Exec: "exited"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.AppendEvent(Event{Kind: "agent_context_compacted", ProjectID: f.project.ID, RoomID: f.room.ID, AgentID: f.agent.ID, TurnID: oldAuto.ID,
+			PayloadJSON: `{"pre_tokens":"300k","post_tokens":"30k","tool":"codex","model":"test"}`})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	usage, err = s.AgentUsage(ctx, f.agent.ID)
+	if err != nil || usage.CompactionThreshold == nil || *usage.CompactionThreshold != 300000 || usage.CompactionThresholdSource != "learned" {
+		t.Fatalf("an untriggered automatic event still teaches: %+v err=%v", usage, err)
+	}
+	// The room card's resolution reads the same rule.
+	if err := s.AddMember(ctx, f.room.ID, "agent", f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	states, err := s.AgentRoomStates(ctx, f.room.ID, "someone", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range states.Agents {
+		if state.Card.ID != f.agent.ID {
+			continue
+		}
+		if state.Usage == nil || state.Usage.CompactionThreshold == nil || *state.Usage.CompactionThreshold != 300000 || state.Usage.CompactionThresholdSource != "learned" {
+			t.Fatalf("the room card must apply the same filter: %+v", state.Usage)
+		}
+	}
+}
+
 // Learning is per harness and model, not per agent: the most recent compaction of the same harness and model from any agent
 // in the project is every such agent's learned threshold, so on a default-only install the first observed compaction fixes
 // every card on that model at once. A different model does not learn from it.

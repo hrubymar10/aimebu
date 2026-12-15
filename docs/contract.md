@@ -1333,7 +1333,8 @@ Inbox, usage, events, settings
   report (nil when its configuration names none, or the launch could not read it).
   The agent card's memory bar divides `context_used` by the first threshold that
   names one — this column, else the pre-compaction context of the most recent
-  compaction observed for the same harness and model from any agent in the project
+  automatic compaction (a manual request or a forced pre-start compaction does not
+  teach it) observed for the same harness and model from any agent in the project
   (`learned`; a harness compacts by harness and model, not per agent, so one
   agent's compaction teaches every card on that model), else `context_window`
   (`model_window`) — and says which of the three it used: a harness that compacts
@@ -3101,8 +3102,8 @@ CLI takes that same lock before opening the database to snapshot it.
   Code's own in-process default (which a default-only install compacts at) is never
   persisted, and no stream-json event reports it (the init, result and compaction
   events carry none) — so the card falls back to the threshold learned from the most
-  recent compaction of the same harness and model by any agent in the project, then
-  to the model window labelled "compaction point not known yet".
+  recent automatic compaction of the same harness and model by any agent in the
+  project, then to the model window labelled "compaction point not known yet".
 - M→S `answer{v, agent_id, generation, turn_id, answer_rev, digest,
   candidate}`. `candidate` is the raw final-answer string, including malformed
   output or an empty string. The digest covers its exact UTF-8 bytes. The

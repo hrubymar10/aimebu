@@ -135,13 +135,13 @@ assert.match(m.contextOf({ tokens_in: 12, tokens_cache_read: 90, tokens_cache_wr
 assert.equal(m.contextOf({ context_used: 300, context_window: 200 }).width, '100%', 'the bar never passes its end');
 assert.match(m.contextOf({ cost_so_far: 0.004 }).title, /\$0\.0040/);
 // A harness compacts below its model's window, so the bar divides by the compaction threshold when the card knows one, and says
-// which source named it: the harness's configuration, the most recent compaction of the same harness and model in the project,
-// or — labelled honestly, since a default-only install's window is not where the harness compacts — "compaction point not known yet".
+// which source named it: the harness's configuration, the last automatic compaction of the same harness and model in the
+// project, or — labelled honestly, since a default-only install's window is not where the harness compacts — "compaction point not known yet".
 const threshold = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000, compaction_threshold_source: 'compaction_threshold' }));
 assert.deepEqual([threshold.width, threshold.value], ['95%', '95%']);
 assert.equal(threshold.title, 'Context 380,000 / 400,000 tokens (compaction threshold) · Input — · Output — · Cost so far —');
 const learned = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 400000, compaction_threshold_source: 'learned' }));
-assert.match(learned.title, /Context 380,000 \/ 400,000 tokens \(learned from the last compaction on this model\)/);
+assert.match(learned.title, /Context 380,000 \/ 400,000 tokens \(learned from the last automatic compaction on this model\)/);
 const modelWindow = plain(m.contextOf({ context_used: 380000, context_window: 1000000, compaction_threshold: 1000000, compaction_threshold_source: 'model_window' }));
 assert.deepEqual([modelWindow.width, modelWindow.value], ['38%', '38%']);
 assert.match(modelWindow.title, /Context 380,000 \/ 1,000,000 tokens \(compaction point not known yet\)/);
