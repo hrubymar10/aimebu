@@ -199,7 +199,7 @@ var catalog = []tool{
 		"cancel_commands": map[string]string{"type": "boolean", "description": "End the agent's open run_command jobs with it. Without it a stop of an agent that still has one is refused (409 agent_has_running_commands, naming the jobs)"},
 		"request_key":     map[string]string{"type": "string", "description": "Stable idempotency key for this stop request"},
 	}, "required": []string{"agent_id", "rev", "request_key"}}},
-	{"compact_agent", "Compact your own session, or (leader/dispatcher) one you manage. It runs after the current turn ends and before the next one; it never interrupts a turn. Only a harness that supports explicit compaction can do this: pi, claude, codex (native or Docker), and native opencode; check list_agents can_compact, and an unsupported harness answers compaction_unsupported.", map[string]any{"type": "object", "properties": map[string]any{
+	{"compact_agent", "Compact your own session, or (leader/dispatcher) one you manage. It runs after the current turn ends and before the next one; it never interrupts a turn. Only a harness that supports explicit compaction can do this: pi, claude, codex (native or Docker), and opencode (native or Docker); check list_agents can_compact, and an unsupported harness answers compaction_unsupported.", map[string]any{"type": "object", "properties": map[string]any{
 		"agent_id":    map[string]string{"type": "string", "description": "Target agent id; omit it to compact your own session — self is your own id"},
 		"rev":         map[string]string{"type": "integer"},
 		"request_key": map[string]string{"type": "string"},

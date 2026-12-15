@@ -928,9 +928,9 @@ model. The server is reachable by every local process, so the adapter gives
 it a fresh random password through `OPENCODE_SERVER_PASSWORD` and authenticates
 every request; it refuses to compact if the server answers an unauthenticated
 request. The retained summary is the assistant message marked `summary`, and
-the adapter reports its output tokens as the post-compaction size. OpenCode's
-Docker variant is refused: its native session database lives inside the
-container, not on the host.
+the adapter reports its output tokens as the post-compaction size. The Docker
+variant runs the same requests through one driver inside the agent's container
+(see "OpenCode in Docker" below).
 Compaction threshold: Pi compacts at `contextWindow - reserveTokens` from the
 agent directory's settings. A turn's private agent directory gets a
 `compaction.modelOverrides` entry for the turn's model that pulls that threshold
@@ -1285,6 +1285,34 @@ each. The provider key comes from the environment (`OLLAMA_API_KEY` for the defa
 `ollama-cloud/gemma4:31b`; `AIMEBU_LIVE_OPENCODE_MODEL` names another `provider/model` whose key is among
 the forwarded variables), never from the person's home. The Docker variant still claims no capabilities:
 read-only turns, cancel and cost inside a container are not verified by it.
+
+An explicit compaction of a Docker OpenCode agent runs in the container, where the session database is.
+The adapter starts the launcher once in its command mode (`HARNESS_DOCKER_RUN_COMMAND`), running a single
+in-container driver: `node -e "$AIMEBU_OPENCODE_COMPACT_JS"`. The driver's source is embedded in the
+adapter and handed to the container in the forwarded variable the command names, so it never appears in
+an argument list; the fresh server password (`OPENCODE_SERVER_PASSWORD`) and the summarize arguments
+(`AIMEBU_OPENCODE_COMPACT_SESSION`, `AIMEBU_OPENCODE_COMPACT_PROVIDER`, `AIMEBU_OPENCODE_COMPACT_MODEL`
+and `AIMEBU_OPENCODE_COMPACT_DIRECTORY`: the session handle, the provider and model ids, the visible
+checkout directory) ride the same forward list,
+whose launcher limit of 64 names the adapter checks before it starts anything. A launcher without the
+`run_command` and `run_command_forward_env` features is refused with the update message before anything
+starts, as a turn without `forward_env` is. The driver starts `opencode serve --pure` on a free loopback
+port inside the container with the forwarded configuration and database, proves the server answers an
+unauthenticated request with 401 (and refuses to go on when it does not), measures the session's context
+before and after the summarize request with the same requests and token model as the native compaction,
+and prints exactly one JSON result line on its standard output — `{"ok":true}` with the before and
+after token counts, or an error class and a short message that never carries the password — then
+stops the server itself. The result line is the source of truth, and a line counts as a record only
+in the driver's own shape (`ok:true` with numeric counts, or a non-empty `error`): an error record
+is that error whatever the launcher's exit was, an ok record with a non-zero exit is still an error
+naming both, anything else the launcher or its container printed is not a result, and only without a
+record does the adapter fall back to the exit code, whose path the launcher hands through from the
+container (143 a stop, 125 a stop the launcher could not confirm — the container session may still run —
+and 126 an image whose session wrapper predates command mode, rebuild it). A cancelled compaction terminates the launcher's process group first, with a short
+`HARNESS_DOCKER_STOP_GRACE` for this one run, so the launcher stops the in-container server; the adapter
+kills the group only after its own grace has passed, never as the first answer, and reports the context's
+cancellation. The compaction never touches the host's runtime paths: the driver sees the same visible
+paths a Docker turn's environment carries.
 
 An agent turn does not see the person's own OpenCode configuration (the config folder is private and project
 config is off), so a provider defined only there, such as a custom OpenAI-compatible endpoint, is unavailable to

@@ -25,6 +25,10 @@ import (
 const (
 	// FeatureRunCommand is the launcher feature that runs HARNESS_DOCKER_RUN_COMMAND in the container instead of a harness.
 	FeatureRunCommand = "run_command"
+	// FeatureRunCommandForwardEnv is the launcher feature that hands a command
+	// run the variables named in HARNESS_DOCKER_FORWARD_ENV (`docker exec -e
+	// NAME`); an older launcher hands a command none.
+	FeatureRunCommandForwardEnv = "run_command_forward_env"
 	// FeatureTurnActivity is the launcher feature that prints a launch's exec ID (on request) and answers HARNESS_DOCKER_PROBE for it.
 	FeatureTurnActivity = "turn_activity"
 	// DockerReportExecIDEnv asks a launcher with turn_activity to print its exec ID line on stderr; without it nothing is printed.

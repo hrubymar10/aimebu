@@ -14,7 +14,7 @@ func TestSupportsExplicitCompactionByVariant(t *testing.T) {
 		{"codex", "native", true},
 		{"codex", "docker", true},
 		{"opencode", "native", true},
-		{"opencode", "docker", false},
+		{"opencode", "docker", true},
 		{"unknown", "native", false},
 	}
 	for _, c := range cases {

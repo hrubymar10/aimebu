@@ -388,7 +388,7 @@ func TestListAgentsReportsCompactionCapability(t *testing.T) {
 	for _, agent := range answer.Agents {
 		got[agent.ID] = agent.CanCompact
 	}
-	if !got[native.ID] || got[docker.ID] || !got[codex.ID] {
-		t.Fatalf("can_compact native=%t docker=%t codex=%t, want true, false, true", got[native.ID], got[docker.ID], got[codex.ID])
+	if !got[native.ID] || !got[docker.ID] || !got[codex.ID] {
+		t.Fatalf("can_compact native=%t docker=%t codex=%t, want true, true, true", got[native.ID], got[docker.ID], got[codex.ID])
 	}
 }

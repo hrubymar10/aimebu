@@ -214,9 +214,10 @@ type Compactor interface {
 }
 
 // SupportsExplicitCompaction is the server-side capability gate for manual
-// requests, per harness variant. OpenCode's native session lives in a database
-// inside the container for the Docker variant, so only the native variant can
-// be summarized from the host. Add a tool here when its adapter implements
+// requests, per harness variant. OpenCode summarizes its native session from
+// the host; the Docker variant runs the same requests through one driver in
+// the agent's container, via the launcher's command mode (docs/adapter.md,
+// "OpenCode in Docker"). Add a tool here when its adapter implements
 // Compactor.
 func SupportsExplicitCompaction(tool, variant string) bool {
 	switch tool {
@@ -225,7 +226,7 @@ func SupportsExplicitCompaction(tool, variant string) bool {
 	case "codex":
 		return variant == "native" || variant == "docker"
 	case "opencode":
-		return variant == "native"
+		return variant == "native" || variant == "docker"
 	}
 	return false
 }

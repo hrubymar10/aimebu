@@ -60,6 +60,11 @@ var environment = []envVar{
 	{[]string{"AIMEBU_COMMIT_GUARD_URL"}, []string{
 		"Internal: the server address an agent's commit hooks ask, set by the adapter in an agent's process; a person never sets it",
 		"(docs/adapter.md)"}, ""},
+	{[]string{"AIMEBU_OPENCODE_COMPACT_JS"}, []string{"Internal: the in-container compaction driver's source, passed to the Docker launcher by name; the adapter sets it for the driver, a person never sets it"}, ""},
+	{[]string{"AIMEBU_OPENCODE_COMPACT_SESSION"}, []string{"Internal: the OpenCode session the in-container compaction driver summarizes; the adapter sets it for the driver, a person never sets it"}, ""},
+	{[]string{"AIMEBU_OPENCODE_COMPACT_PROVIDER"}, []string{"Internal: the provider id the in-container compaction driver summarizes with; the adapter sets it for the driver, a person never sets it"}, ""},
+	{[]string{"AIMEBU_OPENCODE_COMPACT_MODEL"}, []string{"Internal: the model id the in-container compaction driver summarizes with; the adapter sets it for the driver, a person never sets it"}, ""},
+	{[]string{"AIMEBU_OPENCODE_COMPACT_DIRECTORY"}, []string{"Internal: the checkout path as the container sees it for the in-container compaction driver; the adapter sets it for the driver, a person never sets it"}, ""},
 	{[]string{"AIMEBU_OWNER_LOGIN", "AIMEBU_OWNER_PASSWORD"}, []string{"Bootstrap the owner account on first start (set both; without them the server prints a one-time setup token)", "AIMEBU_OWNER_PASSWORD stays environment-only: the server clears it after reading it"}, "server.owner_login,"},
 	{[]string{"AIMEBU_EMBEDDED_SUPERVISOR"}, []string{"Set 0 to run without the local supervisor; the host machine's Disabled setting also stops it"}, "server.embedded_supervisor"},
 	{[]string{"AIMEBU_FORCE_ENABLE_REMOTE_MACHINES"}, []string{"Set 1 on the server to force-enable remote machines, which v2.0 disables (they are experimental and return in v2.1)"}, "server.force_enable_remote_machines"},

@@ -51,8 +51,8 @@ func (a *Adapter) Compact(ctx context.Context, spec adapter.TurnSpec) (adapter.C
 	if spec.NativeSessionHandle == "" || !spec.NativeSessionStarted {
 		return adapter.Compaction{}, errors.New("explicit compaction needs a started native session")
 	}
-	if a.variant() != "native" {
-		return adapter.Compaction{}, errors.New("explicit compaction is available only for the native OpenCode variant")
+	if a.variant() == "docker" {
+		return a.compactDocker(ctx, spec)
 	}
 	providerID, modelID := splitModel(spec.Agent.Model)
 	if providerID == "" || modelID == "" {

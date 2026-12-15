@@ -1658,8 +1658,9 @@ Codex compaction resumes the stored thread and waits for the app-server's
 `thread/compacted` notification (it reports no token counts). OpenCode
 compaction runs the harness's `/session/{id}/summarize` endpoint against the
 agent's runtime database, with a fresh random password on the private server
-and basic auth on every request; its Docker variant is refused because the
-database lives inside the container. Claude Code print-mode `/compact` has
+and basic auth on every request; the Docker variant runs the same requests
+through one driver in the agent's container, via the launcher's command mode
+(docs/adapter.md, "OpenCode in Docker"). Claude Code print-mode `/compact` has
 fixture coverage but is unverified live.
 
 A reaction does not

@@ -338,16 +338,17 @@ func TestCompactNeedsAStartedSession(t *testing.T) {
 	}
 }
 
-func TestCompactIsNativeOnly(t *testing.T) {
-	_, err := NewDocker().Compact(context.Background(), adapter.TurnSpec{
-		TurnID:               "turn_compact",
-		Agent:                adapter.AgentSpec{ID: "agt_compact", Tool: "opencode", Variant: "docker", Model: "acme/big-model"},
-		NativeSessionHandle:  "ses_compact",
-		NativeSessionStarted: true,
-		CheckoutPath:         t.TempDir(),
-	})
-	if err == nil || !strings.Contains(err.Error(), "native") {
-		t.Fatalf("error = %v, want the native-only refusal", err)
+func TestCompactDockerNeedsTheCommandMode(t *testing.T) {
+	// A launcher that prints no features at all predates the probe; the
+	// compaction refuses it before anything starts.
+	root := t.TempDir()
+	path, record, _, _, _ := compactDockerLauncher(t, root, nil, "exit 0")
+	_, err := (&Adapter{Command: path, Variant: "docker"}).Compact(context.Background(), compactDockerSpec(t.TempDir(), path))
+	if err == nil || !strings.Contains(err.Error(), adapter.FeatureRunCommand) {
+		t.Fatalf("error = %v, want the refusal naming %s", err, adapter.FeatureRunCommand)
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Fatalf("the launcher ran the command despite the missing feature (record %v)", err)
 	}
 }
 
