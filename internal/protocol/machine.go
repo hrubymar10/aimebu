@@ -986,3 +986,8 @@ type AttachmentSaved struct {
 	MIME string `json:"mime"`
 	Size int    `json:"size"`
 }
+
+// SpawnRefusedUnconfirmed is the message of a spawn_result error the supervisor sends when it refuses a spawn because the
+// agent's previous process is not confirmed ended. The server treats only this message as a refusal the supervisor reports
+// itself; every other error spawn_result keeps its report.
+const SpawnRefusedUnconfirmed = "the agent's previous process could not be confirmed ended"

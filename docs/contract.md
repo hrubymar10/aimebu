@@ -2947,6 +2947,11 @@ CLI takes that same lock before opening the database to snapshot it.
 ### 4.2 Agent channel frames (bound to agent_id + generation)
 - M→S `spawn_result{v, req_id, agent_id, generation, result:"ok"|"error",
   message?}`
+  A supervisor's refusal because the agent's previous process is not confirmed
+  ended (result "error" with that message) is terminal for the generation; the
+  server records it and logs it, and answers no error frame — the refusal is
+  the supervisor's outcome, not a server error. Any other error spawn_result is
+  recorded and reported as a server error.
 - S→M `control{v, agent_id, generation, desired_state, desired_rev}` — acked
   by `ack{level:"control", ref:"<desired_rev>"}` so the server knows the
   newest rev is applied. A stop ack waits until any running process exits.

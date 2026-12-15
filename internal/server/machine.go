@@ -1129,6 +1129,14 @@ func (s *Server) handleAgentFrame(ctx context.Context, c *machineConn, frame pro
 			s.spawnMu.Lock()
 			delete(s.spawnKeys, fmt.Sprintf("%s/%d", frame.AgentID, frame.Generation))
 			s.spawnMu.Unlock()
+			// A supervisor's refusal of an unconfirmed previous process is the protocol working: it would not start a second
+			// process on a session whose previous process is unconfirmed, and it reports the outcome itself. The failure is
+			// recorded above and logged here; a report to telemetry or an error frame back would report the supervisor's own
+			// decision to it a second time. Every other error spawn_result is an unclassified failure and keeps its report.
+			if frame.Message == protocol.SpawnRefusedUnconfirmed {
+				log.Printf("spawn refused by the supervisor: agent=%s generation=%d reason=%s", frame.AgentID, frame.Generation, frame.Message)
+				return nil
+			}
 			return errors.New("spawn failed: " + frame.Message)
 		}
 		if err := s.Store.ConfirmSpawn(ctx, frame.AgentID, frame.Generation); err != nil {

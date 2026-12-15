@@ -704,8 +704,14 @@ never touched (`held/*` included).
 The server resends an unconfirmed active spawn after reconnect and
 periodically while the machine remains connected, at most 16 per pass; a
 retry with the same HTTP idempotency key also resends it. Stopped agents are
-excluded. An error `spawn_result` records a terminal failure for that
-generation, so pings do not resend it indefinitely. A `control` frame updates
+excluded. An error `spawn_result` records a terminal failure for that generation,
+so pings do not resend it indefinitely. A refusal (the supervisor declining to
+start a second process on a session whose previous process is unconfirmed) is
+the protocol working: the server records the failure and logs it locally
+(`agent`, `generation`, reason) and answers neither telemetry nor an error
+frame, since the supervisor reports the outcome itself. Any other error
+`spawn_result` (a launcher, harness, checkout or docker-only refusal) keeps its
+report as an unclassified failure. A `control` frame updates
 the desired revision. Stop
 cancels a running turn and confirms the stop only after its process exit;
 the server records such an exit as a cancelled turn and raises no recovery for

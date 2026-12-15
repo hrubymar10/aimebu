@@ -1163,7 +1163,7 @@ func (c *Client) applySpawn(frame protocol.Frame) protocol.Frame {
 		}
 	}
 	if !c.keepAliveForget(frame.AgentID) || !c.retireWarm(frame.AgentID, "the agent was spawned again") {
-		result.Result, result.Message = "error", "the agent's previous process could not be confirmed ended"
+		result.Result, result.Message = "error", protocol.SpawnRefusedUnconfirmed
 		return result
 	}
 	if err := c.setAgentKey(frame.AgentID, frame.AgentKey); err != nil {

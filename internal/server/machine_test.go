@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -763,6 +764,65 @@ func TestMachineRejectedFrameReachesSentry(t *testing.T) {
 	transport.mu.Unlock()
 	if len(events) != 1 || events[0].Level != sentry.LevelWarning || events[0].Tags["area"] != "machine" {
 		t.Fatalf("the rejected frame must reach Sentry once, as a machine warning: %+v", events)
+	}
+}
+
+// A supervisor's own refusal in spawn_result is the protocol working: it would not start a second process on a session whose previous
+// process is unconfirmed. The server records agent_spawn_failed for the generation and answers nothing — no Sentry report, no error
+// frame back. Not parallel: the reporter is process-wide.
+func TestMachineSpawnResultRefusalIsNotAServerError(t *testing.T) {
+	telemetry.ResetCaptured()
+	transport := &captureTransport{}
+	tel, err := telemetry.Init(telemetry.Config{DSN: "https://public@example.invalid/1", Environment: "test", Release: "v1", TracesSampleRate: 1}, transport)
+	if err != nil || tel == nil {
+		t.Fatalf("telemetry.Init: %v %v", tel, err)
+	}
+	t.Cleanup(tel.Close)
+	f := newFixture(t)
+	agent, _, _, _ := f.execution(t)
+	card, err := f.db.AgentCardByID(context.Background(), agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agent.ID, Generation: card.Generation}})
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.SpawnResult, AgentID: agent.ID, Generation: card.Generation,
+		ReqID: fmt.Sprintf("%s/%d", agent.ID, card.Generation), Result: "error",
+		Message: "the agent's previous process could not be confirmed ended"})
+	writeCtx, writeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer writeCancel()
+	if err := conn.Write(writeCtx, websocket.MessageText, raw); err != nil {
+		t.Fatal(err)
+	}
+	// No answer is the contract: a refusal the supervisor itself produced is not bounced back as an error frame. A frame that did
+	// arrive is read at once, so the deadline only ever runs out on the passing shape.
+	readCtx, readCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer readCancel()
+	if _, _, err := conn.Read(readCtx); err == nil {
+		t.Fatal("a refused spawn_result must not be answered with an error frame")
+	}
+	var failures int
+	reader, err := sql.Open("sqlite", "file:"+f.db.DBPath()+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := reader.QueryRow(`SELECT COUNT(*) FROM event WHERE agent_id=? AND kind='agent_spawn_failed'`, agent.ID).Scan(&failures); err != nil {
+		t.Fatal(err)
+	}
+	if failures != 1 {
+		t.Fatalf("the refusal must be recorded once as agent_spawn_failed, got %d", failures)
+	}
+	telemetry.Current().Flush(time.Second)
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	for _, event := range transport.events {
+		if len(event.Exception) == 0 {
+			continue
+		}
+		if strings.HasPrefix(event.Exception[0].Value, "agent frame spawn_result failed") {
+			t.Fatalf("the refused spawn_result reached Sentry: %s", event.Exception[0].Value)
+		}
 	}
 }
 
@@ -1977,5 +2037,30 @@ func TestMachineLateFrameForStoppedAgentIsExpected(t *testing.T) {
 	other := &machineConn{id: "mch_other", bound: map[string]int{agent.ID: 0}}
 	if code, expected := f.srv.authorizeAgentFrame(ctx, other, frame); code != "unauthorized" || expected {
 		t.Fatalf("another machine's frame must stay a reported unauthorized: code=%q expected=%v", code, expected)
+	}
+}
+
+func TestMachineSpawnResultOtherErrorKeepsItsReport(t *testing.T) {
+	f := newFixture(t)
+	agent, _, _, _ := f.execution(t)
+	card, err := f.db.AgentCardByID(context.Background(), agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := f.dialMachine(t, []protocol.HelloAgent{{AgentID: agent.ID, Generation: card.Generation}})
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.SpawnResult, AgentID: agent.ID, Generation: card.Generation,
+		ReqID: fmt.Sprintf("%s/%d", agent.ID, card.Generation), Result: "error", Message: "launcher unavailable: stub"})
+	writeCtx, writeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer writeCancel()
+	if err := conn.Write(writeCtx, websocket.MessageText, raw); err != nil {
+		t.Fatal(err)
+	}
+	// Only the refusal of an unconfirmed previous process is silent; any other error spawn_result is answered with its error
+	// frame, which is the report of an unclassified failure.
+	readCtx, readCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer readCancel()
+	if _, _, err := conn.Read(readCtx); err != nil {
+		t.Fatalf("an unclassified spawn_result error must keep its report (an error frame): %v", err)
 	}
 }
