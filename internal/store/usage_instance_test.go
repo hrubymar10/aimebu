@@ -100,10 +100,27 @@ func TestUsageInstanceTotalsSumAcrossProjects(t *testing.T) {
 	if len(sixty) != 3 || sixty[0].Label != "m3" || sixty[0].TokensIn == nil || *sixty[0].TokensIn != 500 || sixty[1].Label != "m2" || sixty[2].Label != "m1" {
 		t.Fatalf("60-minute models: %+v", sixty)
 	}
-	// The same rows read by range: `today` holds them all (the old turn is twenty minutes old), `all` too.
-	today, err := s.UsageInstanceTotals(ctx, "today")
-	if err != nil || today.Turns != 3 {
-		t.Fatalf("today: %+v %v", today, err)
+	// The same rows read by range. `today` starts at local midnight, so the twenty-minute-old fixture can fall before it;
+	// anchor the rows at today's start instead and read the range from that same instant, retrying if the day rolls over.
+	var today UsageInstanceTotals
+	var start time.Time
+	for {
+		start, _, _ = localUsageDay(time.Now())
+		anchor := start.Add(time.Minute).UTC().Format(timestampLayout)
+		if _, err := s.db.Exec(`UPDATE usage_record SET created_at=? WHERE source_event_id IN ('a1','a2','b1','c1')`, anchor); err != nil {
+			t.Fatal(err)
+		}
+		today, err = s.UsageInstanceTotals(ctx, "today")
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, _, _ := localUsageDay(time.Now())
+		if after.Equal(start) {
+			break
+		}
+	}
+	if today.Turns != 3 || today.Since != start.UTC().Format(timestampLayout) {
+		t.Fatalf("today: %+v", today)
 	}
 	all, err := s.UsageInstanceTotals(ctx, "all")
 	if err != nil || all.Turns != 3 || all.Since != "" {

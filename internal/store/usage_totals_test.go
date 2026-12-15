@@ -50,9 +50,26 @@ func TestUsageTotalsSumEachTurnOnceByRange(t *testing.T) {
 		if err != nil || all.Turns != 3 || all.TurnsWithCost != 2 || !near(all.Cost, 1.015) || all.Since != "" {
 			t.Fatalf("%s all: %+v %v", scope.kind, all, err)
 		}
-		today, err := s.UsageTotalsFor(ctx, scope.kind, scope.id, "today")
-		if err != nil || today.Turns != 2 {
-			t.Fatalf("%s today: %+v %v", scope.kind, today, err)
+		// `today` starts at local midnight, so anchor the recent rows inside today instead of relying on when the test runs.
+		var today UsageTotals
+		var start time.Time
+		for {
+			start, _, _ = localUsageDay(time.Now())
+			anchor := start.Add(time.Minute).UTC().Format(timestampLayout)
+			if _, err := s.db.Exec(`UPDATE usage_record SET created_at=? WHERE source_event_id IN ('a1','a2','b1')`, anchor); err != nil {
+				t.Fatal(err)
+			}
+			today, err = s.UsageTotalsFor(ctx, scope.kind, scope.id, "today")
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, _, _ := localUsageDay(time.Now())
+			if after.Equal(start) {
+				break
+			}
+		}
+		if today.Turns != 2 || today.Since != start.UTC().Format(timestampLayout) {
+			t.Fatalf("%s today: %+v", scope.kind, today)
 		}
 	}
 	// By role and by model: the dearest first, a group with no cost after, turns counted per group.
