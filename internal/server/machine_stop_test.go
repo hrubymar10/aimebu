@@ -46,7 +46,7 @@ func TestOfflineStopIsReplayedOnReconnectBeforeProjectDelete(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("archive: %d", resp.StatusCode)
 	}
-	// The machine is disconnected, so the stop cannot be applied: the wait is short here, and the answer must still name the machine.
+	// The machine is disconnected, so the stop cannot be applied: the delete answers at once, and the answer must still name the machine.
 	f.srv.ProjectStopWait = 50 * time.Millisecond
 	deleteProject := func() (int, string) {
 		t.Helper()

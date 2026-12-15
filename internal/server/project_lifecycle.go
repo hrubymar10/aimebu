@@ -184,7 +184,8 @@ func (s *Server) deleteStopWait() time.Duration {
 }
 
 // waitForProjectStops waits until no agent's stop is outstanding, and gives up after the wait with whatever is still pending, so the
-// answer can name it: a stop that lands while the request waits is never refused for being late.
+// answer can name it: a stop that lands while the request waits is never refused for being late. A stop whose machine has no live
+// connection cannot arrive while the request waits — the machine is told again when it reconnects — so that answer comes at once.
 func (s *Server) waitForProjectStops(ctx context.Context, projectID string) ([]store.PendingStop, error) {
 	deadline := time.Now().Add(s.deleteStopWait())
 	var pending []store.PendingStop
@@ -200,12 +201,27 @@ func (s *Server) waitForProjectStops(ctx context.Context, projectID string) ([]s
 		if len(pending) == 0 || !time.Now().Before(deadline) {
 			return pending, nil
 		}
+		if !s.aStopMachineIsConnected(pending) {
+			return pending, nil
+		}
 		select {
 		case <-ctx.Done():
 			return pending, nil
 		case <-time.After(deleteProjectStopPoll):
 		}
 	}
+}
+
+// aStopMachineIsConnected reports whether some pending stop's machine has a live connection (current or retiring) that could still apply
+// it while the request waits: an offline machine cannot apply a stop, so waiting for its report only delays the answer the person
+// needs before they bring the machine back or revoke it.
+func (s *Server) aStopMachineIsConnected(pending []store.PendingStop) bool {
+	for _, stop := range pending {
+		if len(s.machineConnections(stop.MachineID)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // projectDeleteWaitsOnStops answers a delete that a stop holds: the project stays archived and whole, and the person is told which agents

@@ -158,6 +158,63 @@ func TestDeleteOfALiveProjectAnswersAStopThatDoesNotCome(t *testing.T) {
 	}
 }
 
+// A stop whose machine is offline cannot arrive while the request waits — the machine is told again when it reconnects — so the delete
+// answers at once instead of holding the person on the full wait. A machine that IS connected still holds the delete
+// (TestDeleteOfALiveProjectFinishesOnceTheStopsAreApplied covers that wait).
+func TestDeleteOfALiveProjectDoesNotWaitForAStopItsOfflineMachineCannotApply(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	// The full production wait, so the test proves the answer does not wait it out.
+	f.srv.ProjectStopWait = 30 * time.Second
+	machine := &machineConn{id: f.machineID, sendQueue: make(chan protocol.Frame, 64), done: make(chan struct{}), bound: map[string]int{},
+		capabilities: []protocol.CapabilityReport{{Tool: "fake", Environment: adapter.Environment{Variant: "test"}}}}
+	f.srv.machineMu.Lock()
+	f.srv.machines[f.machineID] = machine
+	f.srv.machineMu.Unlock()
+	status, card, raw := f.spawnRequest(t, "offline-wait", "worker")
+	if status != 201 {
+		t.Fatalf("spawn %d %+v", status, raw)
+	}
+	// The machine goes offline before the archive, so the control cannot be sent and the stop cannot arrive until it reconnects.
+	f.srv.machineMu.Lock()
+	delete(f.srv.machines, f.machineID)
+	f.srv.machineMu.Unlock()
+	resp := f.request("POST", "/api/projects/"+f.project.ID+"/archive", nil, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("archive: %d", resp.StatusCode)
+	}
+	started := time.Now()
+	resp = f.request("DELETE", "/api/projects/"+f.project.ID, map[string]string{"name": f.project.Name}, true)
+	elapsed := time.Since(started)
+	var problem struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+		Pending []struct {
+			AgentID   string `json:"agent_id"`
+			AgentSlug string `json:"agent_slug"`
+			MachineID string `json:"machine_id"`
+			Machine   string `json:"machine"`
+		} `json:"pending"`
+	}
+	json.NewDecoder(resp.Body).Decode(&problem)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || problem.Error != "project_busy" {
+		t.Fatalf("an offline machine's stop must be answered with the pending stops, got %d %q", resp.StatusCode, problem.Error)
+	}
+	if len(problem.Pending) != 1 || problem.Pending[0].AgentSlug != card.Slug || problem.Pending[0].MachineID != f.machineID {
+		t.Fatalf("the answer must carry the agent and machine it waits on: %+v", problem.Pending)
+	}
+	if elapsed >= 15*time.Second {
+		t.Fatalf("the delete waited %s for a stop its offline machine cannot apply", elapsed)
+	}
+	project, err := f.db.ProjectByID(t.Context(), f.project.ID)
+	if err != nil || project.ArchivedAt == "" {
+		t.Fatalf("the project must stay archived for the retry: %+v %v", project, err)
+	}
+}
+
 func TestProjectArchiveReopenAndDelete(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
