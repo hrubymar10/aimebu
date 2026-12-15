@@ -901,6 +901,23 @@ func TestPersonEntityCarriesThePersonsTimeZone(t *testing.T) {
 	if entity := entityOf("@usr_pia plan the window"); entity.TimeZone != "" {
 		t.Fatalf("time zone = %q, want empty when nothing is stored", entity.TimeZone)
 	}
+	// A stored zone the browser rejects counts as unset, so the agent falls back instead of receiving Local.
+	setPrefs("usr_pia", map[string]string{"time_zone": "Local"})
+	if entity := entityOf("@usr_pia plan the window"); entity.TimeZone != "" {
+		t.Fatalf("time zone = %q, want empty for an invalid stored zone", entity.TimeZone)
+	}
+	setPrefs("usr_pia", map[string]string{"time_zone": "Local", "browser_time_zone": "America/New_York"})
+	if entity := entityOf("@usr_pia plan the window"); entity.TimeZone != "America/New_York" {
+		t.Fatalf("time zone = %q, want the browser zone when the stored choice is invalid", entity.TimeZone)
+	}
+	setPrefs("usr_pia", map[string]string{"time_zone": "Europe/Prague", "browser_time_zone": "Local"})
+	if entity := entityOf("@usr_pia plan the window"); entity.TimeZone != "Europe/Prague" {
+		t.Fatalf("time zone = %q, want the valid chosen zone despite an invalid browser zone", entity.TimeZone)
+	}
+	setPrefs("usr_pia", map[string]string{"time_zone": "Local", "browser_time_zone": "Factory"})
+	if entity := entityOf("@usr_pia plan the window"); entity.TimeZone != "" {
+		t.Fatalf("time zone = %q, want empty when both stored zones are invalid", entity.TimeZone)
+	}
 	// An agent entity never carries a zone: the setting is a person's.
 	pia := mentionAgent(t, s, "pia", room.ID)
 	message := mentionPersonMessage(t, s, room.ID, "@"+pia.ID+" plan the window")

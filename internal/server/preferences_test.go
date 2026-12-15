@@ -453,4 +453,48 @@ func TestTimePreferenceRoundTrip(t *testing.T) {
 	if resp.StatusCode != 400 {
 		t.Fatalf("bad browser zone: %d", resp.StatusCode)
 	}
+	// Zones time.LoadLocation accepts but the browser's Intl rejects are refused, for both the display zone and the reported one.
+	for _, zone := range []string{"Local", "Factory", "posixrules", "posix/UTC", "right/UTC"} {
+		for _, name := range []string{"time_zone", "browser_time_zone"} {
+			resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{name: zone}}, true)
+			resp.Body.Close()
+			if resp.StatusCode != 400 {
+				t.Fatalf("%s %q: %d, want 400", name, zone, resp.StatusCode)
+			}
+		}
+	}
+	// time_format takes RFC 5646 langtag values: variants, extensions and private use are allowed, malformed tags are not.
+	// Intl also refuses a four-letter language subtag, a repeated singleton and a repeated variant, so those are malformed here too.
+	for _, tag := range []string{"en-US-Latn", "abc-def", "ab-cd-ef", "en-GB-oed", "en_US", "en--US", "en-abcdefghi", "en-" + strings.Repeat("a", 62),
+		"abcd", "abcd-US", "en-u-ca-gregory-U-nu-latn", "sl-rozaj-ROZAJ"} {
+		resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"time_format": tag}}, true)
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Fatalf("time_format %q: %d, want 400", tag, resp.StatusCode)
+		}
+	}
+	for _, tag := range []string{"cs-CZ", "en-GB", "en-US", "en", "zh-Hans-CN", "de-419", "ca-ES-valencia", "de-DE-u-nu-latn"} {
+		resp := f.request("PUT", "/api/me/preferences", map[string]any{"preferences": map[string]string{"time_format": tag}}, true)
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("time_format %q: %d, want 200", tag, resp.StatusCode)
+		}
+	}
+	// A previously stored invalid zone reads back as unset rather than breaking the page.
+	me := f.request("GET", "/api/me", nil, false)
+	var user struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(me.Body).Decode(&user); err != nil {
+		t.Fatal(err)
+	}
+	me.Body.Close()
+	if err := f.db.SetUserPreferences(context.Background(), user.ID, map[string]string{"time_zone": "Local", "browser_time_zone": "Local"}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.request("GET", "/api/me/preferences", nil, false)
+	got = prefsOf(t, resp.Body, json.NewDecoder(resp.Body).Decode)
+	if got["time_zone"] != "" || got["browser_time_zone"] != "" {
+		t.Fatalf("stored invalid zones should read back unset: %v", got)
+	}
 }

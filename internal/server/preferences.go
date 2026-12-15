@@ -2,15 +2,106 @@ package server
 
 import (
 	"net/http"
-	"regexp"
 	"strconv"
-	"time"
+	"strings"
 
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
 
-// localeTagPattern accepts a BCP 47-style regional tag the settings picker offers (cs-CZ, en-GB), not any Unicode locale.
-var localeTagPattern = regexp.MustCompile(`^[a-zA-Z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$`)
+// validLocaleTag accepts the RFC 5646 langtag grammar: language, optional script, optional region, any number of
+// variants and extensions, and an optional private-use part, capped at 64 bytes. Every accepted tag is structurally
+// valid for the browser's Intl.
+func validLocaleTag(tag string) bool {
+	if tag == "" || len(tag) > 64 {
+		return false
+	}
+	parts := strings.Split(tag, "-")
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+	}
+	isAlpha := func(s string) bool { return allIn(s, isASCIIAlpha) }
+	isDigit := func(s string) bool { return allIn(s, isASCIIDigit) }
+	isAlnum := func(s string) bool { return allIn(s, isASCIIAlnum) }
+	i := 0
+	// The language subtag is alpha{2,3} or alpha{5,8} (UTS 35): Intl rejects a four-letter one.
+	if i >= len(parts) || !isAlpha(parts[i]) || !validLocaleLanguageLength(len(parts[i])) {
+		return false
+	}
+	i++
+	if i < len(parts) && len(parts[i]) == 4 && isAlpha(parts[i]) {
+		i++
+	}
+	if i < len(parts) && ((len(parts[i]) == 2 && isAlpha(parts[i])) || (len(parts[i]) == 3 && isDigit(parts[i]))) {
+		i++
+	}
+	// Intl rejects a repeated variant and a repeated singleton, compared without case.
+	seenVariants := map[string]bool{}
+	for i < len(parts) && validLocaleVariant(parts[i], isAlnum) {
+		variant := strings.ToLower(parts[i])
+		if seenVariants[variant] {
+			return false
+		}
+		seenVariants[variant] = true
+		i++
+	}
+	seenSingletons := map[string]bool{}
+	for i < len(parts) && len(parts[i]) == 1 && isAlnum(parts[i]) && parts[i] != "x" && parts[i] != "X" {
+		singleton := strings.ToLower(parts[i])
+		if seenSingletons[singleton] {
+			return false
+		}
+		seenSingletons[singleton] = true
+		i++
+		start := i
+		for i < len(parts) && len(parts[i]) >= 2 && len(parts[i]) <= 8 && isAlnum(parts[i]) {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	if i < len(parts) && (parts[i] == "x" || parts[i] == "X") {
+		i++
+		start := i
+		for i < len(parts) && len(parts[i]) >= 1 && len(parts[i]) <= 8 && isAlnum(parts[i]) {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	return i == len(parts)
+}
+
+// validLocaleLanguageLength reports whether a language subtag of n letters is one Intl accepts: two or three, or five to eight.
+func validLocaleLanguageLength(n int) bool {
+	return n == 2 || n == 3 || (n >= 5 && n <= 8)
+}
+
+func validLocaleVariant(part string, isAlnum func(string) bool) bool {
+	if !isAlnum(part) {
+		return false
+	}
+	if len(part) >= 5 && len(part) <= 8 {
+		return true
+	}
+	return len(part) == 4 && isASCIIDigit(part[0])
+}
+
+func allIn(s string, ok func(byte) bool) bool {
+	for i := 0; i < len(s); i++ {
+		if !ok(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlpha(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
+func isASCIIAlnum(b byte) bool { return isASCIIAlpha(b) || isASCIIDigit(b) }
 
 // userPrefNames are the personal interface preferences the server keeps per user. Layout state that belongs to one device
 // (panel widths, collapsed rooms) stays in the browser.
@@ -45,6 +136,11 @@ func (s *Server) preferencesGet(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	for _, name := range []string{"time_zone", "browser_time_zone"} {
+		if prefs[name] != "" && !store.ValidTimeZone(prefs[name]) {
+			prefs[name] = ""
+		}
 	}
 	writeJSON(w, 200, map[string]any{"preferences": prefs})
 }
@@ -103,12 +199,12 @@ func (s *Server) preferencesPut(w http.ResponseWriter, r *http.Request) {
 				apiError(w, 400, "invalid_preferences", name+" is too long for an IANA zone")
 				return
 			}
-			if _, err := time.LoadLocation(value); err != nil {
-				apiError(w, 400, "invalid_preferences", name+" is not an IANA time zone")
+			if !store.ValidTimeZone(value) {
+				apiError(w, 400, "invalid_preferences", name+" is not a browser IANA time zone")
 				return
 			}
 		}
-		if name == "time_format" && value != "" && !localeTagPattern.MatchString(value) {
+		if name == "time_format" && value != "" && !validLocaleTag(value) {
 			apiError(w, 400, "invalid_preferences", "time_format is not a locale tag")
 			return
 		}

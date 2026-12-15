@@ -54,6 +54,10 @@ applyTimeSettings({ zone: 'Europe/Prague', locale: 'en-US', hour12: '' });
 assert.match(formatDateTime(at), /3:07:09\s*PM/, `the US format keeps its 12-hour clock: ${formatDateTime(at)}`);
 applyTimeSettings({ zone: 'Europe/Prague', locale: 'en-US', hour12: '24' });
 assert.match(formatDateTime(at), /15:07:09/, `the 24-hour override wins over the locale: ${formatDateTime(at)}`);
+for (const locale of ['ca-ES-valencia', 'de-DE-u-nu-latn']) {
+  applyTimeSettings({ zone: 'Europe/Prague', locale, hour12: '24' });
+  assert.match(formatDateTime(at), /15:07:09/, `a variant or extension locale tag renders: ${locale}: ${formatDateTime(at)}`);
+}
 applyTimeSettings({ zone: '', locale: '', hour12: '24' });
 assert.match(formatDateTime(at), /9:07:09/, `with no zone the browser's own zone is kept: ${formatDateTime(at)}`);
 // The caller's own options hold when the setting does not name them: the agent card's keep-alive clock stays 24-hour by default.
@@ -61,4 +65,11 @@ assert.match(formatClock(at, { hour12: false }), /09:07/, `a caller's explicit h
 applyTimeSettings({ zone: '', locale: '', hour12: '' });
 assert.match(formatDateTime(at), /9:07:09/, `empty settings fall back to the browser's zone and format: ${formatDateTime(at)}`);
 assert.match(absoluteTime(at), /9:07:09/, `the tooltip reads the same way with empty settings: ${absoluteTime(at)}`);
+// A stored value this browser's Intl rejects never breaks rendering: Local and an invalid positional locale tag both fall back.
+applyTimeSettings({ zone: 'Local', locale: 'en-US-Latn', hour12: '24' });
+assert.match(formatDateTime(at), /9:07:09/, `a rejected stored zone and locale fall back to the browser's: ${formatDateTime(at)}`);
+assert.match(formatClock(at), /9:07/, `the clock still renders: ${formatClock(at)}`);
+assert.match(formatDate(at), /2026/, `the date still renders: ${formatDate(at)}`);
+assert.match(absoluteTime(at), /EST/, `the tooltip still renders: ${absoluteTime(at)}`);
+applyTimeSettings({ zone: '', locale: '', hour12: '' });
 console.log('time test passed');

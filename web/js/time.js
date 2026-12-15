@@ -28,12 +28,29 @@ function optionsFor(extra = {}) {
 
 const asDate = value => (value instanceof Date ? value : new Date(value));
 
+// A stored setting from an older save or the raw API may be one this browser's Intl rejects (Local, an unusual locale
+// tag): fall back to the browser's own locale and zone instead of throwing on every render.
+function formatWith(call, locale, options) {
+  try { return call(locale, options); }
+  catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    const rest = { ...options };
+    try { return call(undefined, rest); }
+    catch (retry) {
+      if (!(retry instanceof RangeError)) throw retry;
+      delete rest.timeZone;
+      delete rest.hour12;
+      return call(undefined, rest);
+    }
+  }
+}
+
 // The absolute date and time ("13. 12. 2026, 23:51:14" in cs-CZ): the shared formatter every absolute render goes through.
 export function formatDateTime(value, extra = {}) {
   const at = asDate(value);
   if (!value || Number.isNaN(at.getTime())) return '';
   const { locale, options } = optionsFor(extra);
-  return at.toLocaleString(locale, options);
+  return formatWith((loc, opts) => at.toLocaleString(loc, opts), locale, options);
 }
 
 // The clock time ("23:51" or "11:51 PM" by the setting).
@@ -41,7 +58,7 @@ export function formatClock(value, extra = {}) {
   const at = asDate(value);
   if (!value || Number.isNaN(at.getTime())) return '';
   const { locale, options } = optionsFor({ hour: 'numeric', minute: '2-digit', ...extra });
-  return at.toLocaleTimeString(locale, options);
+  return formatWith((loc, opts) => at.toLocaleTimeString(loc, opts), locale, options);
 }
 
 // The date without a time ("13. 12. 2026" in cs-CZ).
@@ -49,7 +66,7 @@ export function formatDate(value, extra = {}) {
   const at = asDate(value);
   if (!value || Number.isNaN(at.getTime())) return '';
   const { locale, options } = optionsFor(extra);
-  return at.toLocaleDateString(locale, options);
+  return formatWith((loc, opts) => at.toLocaleDateString(loc, opts), locale, options);
 }
 
 // Relative timestamps, ported from v1 relativeTime: seconds/minutes/hours/days,

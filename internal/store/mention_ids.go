@@ -674,7 +674,7 @@ func mentionEntities(ctx context.Context, q rowQuerier, readerID, readerProjectI
 		}
 	}
 	type holder struct {
-		id, name, projectID, kind, timeZone string
+		id, name, projectID, kind, timeZone, browserTimeZone string
 	}
 	load := func(tokens []string, person bool) (map[string]holder, error) {
 		out := map[string]holder{}
@@ -687,15 +687,15 @@ func mentionEntities(ctx context.Context, q rowQuerier, readerID, readerProjectI
 			args[i] = token
 		}
 		table, column, nameColumn, projectColumn := "agent a", "a.id", "COALESCE(NULLIF(a.removed_slug,''),a.slug)", "a.project_id"
-		zoneColumn := "''"
+		zoneColumns := "'',''"
 		if person {
 			table, column, nameColumn, projectColumn = "user u", "u.id", "u.login", "''"
 			// The zone the person's dates and times render in: their chosen IANA zone, else the zone their browser last
-			// reported (web/js/app.js reports it at sign-in). Empty when neither is stored; the agent then assumes UTC.
-			// NULLIF skips a stored empty value (the person's "Browser" default) so the fallback can speak.
-			zoneColumn = "COALESCE(NULLIF((SELECT value FROM user_preference p WHERE p.user_id=u.id AND p.key='time_zone'),''),NULLIF((SELECT value FROM user_preference p2 WHERE p2.user_id=u.id AND p2.key='browser_time_zone'),''),'')"
+			// reported (web/js/app.js reports it at sign-in). Invalid stored values count as unset, so an old Local or
+			// other browser-rejected zone falls through to the browser zone instead of reaching the agent.
+			zoneColumns = "COALESCE((SELECT value FROM user_preference p WHERE p.user_id=u.id AND p.key='time_zone'),''),COALESCE((SELECT value FROM user_preference p2 WHERE p2.user_id=u.id AND p2.key='browser_time_zone'),'')"
 		}
-		rows, err := q.QueryContext(ctx, "SELECT "+column+","+nameColumn+","+projectColumn+","+zoneColumn+" FROM "+table+
+		rows, err := q.QueryContext(ctx, "SELECT "+column+","+nameColumn+","+projectColumn+","+zoneColumns+" FROM "+table+
 			" WHERE lower("+column+") IN ("+placeholders+")", args...)
 		if err != nil {
 			return nil, err
@@ -703,8 +703,14 @@ func mentionEntities(ctx context.Context, q rowQuerier, readerID, readerProjectI
 		defer rows.Close()
 		for rows.Next() {
 			var h holder
-			if err := rows.Scan(&h.id, &h.name, &h.projectID, &h.timeZone); err != nil {
+			if err := rows.Scan(&h.id, &h.name, &h.projectID, &h.timeZone, &h.browserTimeZone); err != nil {
 				return nil, err
+			}
+			if !ValidTimeZone(h.timeZone) {
+				h.timeZone = ""
+				if ValidTimeZone(h.browserTimeZone) {
+					h.timeZone = h.browserTimeZone
+				}
 			}
 			out[strings.ToLower(h.id)] = h
 		}
