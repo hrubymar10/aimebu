@@ -1568,6 +1568,8 @@ func (s *Store) insightsConcurrency(ctx context.Context, projects []string, sinc
 	if err != nil {
 		return err
 	}
+	// Closed again after the scan loop so the open-turn lookup can use the connection; the defer covers the early returns.
+	defer rows.Close()
 	type turnRun struct {
 		id, agentID, role string
 		start, end        time.Time
@@ -1650,6 +1652,9 @@ func (s *Store) insightsConcurrency(ctx context.Context, projects []string, sinc
 		if run.open {
 			if at, ok := openEnds[run.id]; ok && at.After(run.start) {
 				end = at
+			} else if run.start.Before(since) {
+				// No usage record and it began before the range: nothing places it inside the range.
+				continue
 			} else {
 				// No usage record: the turn ends at the end of the slot containing its start, relative to the range, so an unaligned
 				// start still counts in exactly one slot; a start before the range ends before slot 0 and counts nowhere.

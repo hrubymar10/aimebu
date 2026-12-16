@@ -602,6 +602,24 @@ func TestUsageInsightsCapsAnOpenTurnAtItsLastUsageRecord(t *testing.T) {
 	}
 }
 
+// An open turn that began before the range and never reported usage has no evidence inside the range, so it counts in no slot; the
+// truncating slot arithmetic once put it in slot 0.
+func TestUsageInsightsOpenTurnBeforeTheRangeWithoutUsageCountsNowhere(t *testing.T) {
+	t.Parallel()
+	f := seedInsights(t)
+	probe := f.read(t, UsageInsightsOptions{})
+	since, err := time.Parse(timestampLayout, probe.Since)
+	if err != nil {
+		t.Fatalf("since %q: %v", probe.Since, err)
+	}
+	insightsSeedAgent(t, f.s, "agt_before", "before", f.project.ID, "role_test", "codex", "hosted")
+	insightsSeedSession(t, f.s, "ses_before", "agt_before", since.Add(-time.Hour))
+	insightsSeedOpenTurn(t, f.s, "trn_before", "agt_before", "ses_before", f.room.ID, since.Add(-5*time.Minute))
+	if got := f.read(t, UsageInsightsOptions{}).KPI.AgentsAtOnce; got.ActiveSlots != 0 || got.Peak != 0 {
+		t.Fatalf("a no-usage open turn from before the range counted: %+v", got)
+	}
+}
+
 // A weekly peak is observed when it was sampled, not at the end of the range.
 func TestUsageInsightsWeeklyPeakObservedAtItsSample(t *testing.T) {
 	t.Parallel()
