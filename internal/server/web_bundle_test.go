@@ -466,16 +466,17 @@ func TestAcceptsGzip(t *testing.T) {
 // across scripts under go test
 // -run TestTheBundleStaysWithinItsCeilings, so both ceilings go to the
 // next 1024 above the measure.
-// The rc.6 assembly (the accepted rc.6 pins on b305cd58: the spawn
-// refusal and its error cause classes, the unrecorded-exit flake fix,
-// doctor EnvRefs, time preference validation, the offline delete stop,
-// attention label routing, plain http provider refusal, server-clock
-// compaction card expiry, the room notice purpose, the learned threshold
-// from auto compactions, the idle-worker room and the opencode Docker
-// compaction) measures 627,163 entry bytes and 1,293,153 across scripts
-// under go test -run TestTheBundleStaysWithinItsCeilings, so both
-// ceilings go to the next 1024 above the measure.
-const entryCeiling = 627_712
+// The rc.6 integration (the accepted pins stacked on master e534072f:
+// the machine stop cause, the composer draft clear, the open-turn
+// concurrency cap, the Insights metric switch and whole-range quota
+// axis, the four-metric series, the Insights move into Usage and the
+// Accounts rename, the KPI and table alignment, and the eleven Insights
+// chart fixes) measures 628,161 entry bytes and 1,326,169 across
+// scripts under go test -run
+// TestTheBundleStaysWithinItsCeilings, so both ceilings go to the next
+// 1024 above the measure (entry 628,736 = 614 x 1024). This is a
+// ceiling-only commit: the stacked commits left the ceilings unchanged.
+const entryCeiling = 628_736
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -486,14 +487,12 @@ const entryCeiling = 627_712
 // measure 618,596 entry bytes and 1,278,447 across scripts on the
 // assembled tip, so the entry ceiling stands and the all-scripts ceiling
 // goes to the next 500 above.
-// The Usages -> Insights tab (web/js/pages/usages/insights-*.js, its own
-// lazily fetched chunk, the chart bands, the shortDate formatter, and its
-// first-paint loading state and range-switch abort) measures 627,163 entry
-// bytes and 1,314,327 across scripts: the entry ceiling stands, and the
-// all-scripts ceiling goes to the next 1 KiB above (1,314,816, from the
-// measured 1,314,327). This is a ceiling-only commit: the feature commit
-// left the ceiling unchanged.
-const allScriptsCeiling = 1_314_816
+// The rc.6 integration measures 628,161 entry bytes and 1,326,169
+// across scripts (the entry ceiling moves with it): the all-scripts
+// ceiling goes to the next 1 KiB above (1,327,104, from the measured
+// 1,326,169). This is a ceiling-only commit: the stacked commits left
+// the ceilings unchanged.
+const allScriptsCeiling = 1_327_104
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
