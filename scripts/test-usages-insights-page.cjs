@@ -505,6 +505,47 @@ async function main() {
       assert.deepEqual(failures, [], `the table and KPI fixes have failures: ${failures.join(' || ')}`);
     }
 
+    // ==== Worker B (charts, layout and phone): the assertions below are appended per item and owned here; the blocks above are not mine. ====
+
+    // A1: the Insights charts are not capped at 320px with their own scrollbar: the figure grows with its legend (two
+    // rows of series names stay readable) and the tab's own scroll carries it. The chat plan charts keep the capped,
+    // scrolling figure; this is scoped to .insights.
+    {
+      const wide = { ...data, daily_by_model: Array.from({ length: 8 }, (_, index) => ({ day: '2026-12-01', model: `model-${index}`, responses: 1, turns: 1, tokens: 10, tokens_in: 10, tokens_out: 5, tokens_cache_read: null, tokens_cache_write: null, cost: 1, agent_seconds: 30 })) };
+      const page = await mount(wide);
+      await page.waitForFunction(() => document.querySelector('#insights-daily .visual-plan-chart-legend'));
+      const layout = await page.evaluate(() => {
+        const figure = document.querySelector('#insights-daily .visual-plan-chart');
+        const style = getComputedStyle(figure);
+        const legend = figure.querySelector('.visual-plan-chart-legend');
+        return { maxHeight: style.maxHeight, overflowY: style.overflowY, height: figure.getBoundingClientRect().height,
+          clipped: figure.scrollHeight > figure.clientHeight, legendOverhang: legend.getBoundingClientRect().bottom - figure.getBoundingClientRect().bottom };
+      });
+      assert.equal(layout.maxHeight, 'none', 'the Insights chart is not capped at 320px');
+      assert.equal(layout.overflowY, 'visible', 'the Insights chart has no inner vertical scroller to trap the wheel and the swipe');
+      assert.equal(layout.clipped, false, 'the Insights figure does not clip its own content');
+      assert.ok(layout.height > 330, `the figure grows with its legend instead of scrolling (${layout.height}px)`);
+      assert.ok(layout.legendOverhang <= 0.5, `the second legend row is visible, not clipped (${layout.legendOverhang}px overhang)`);
+      await page.close();
+    }
+
+    // A3: the x ticks never overlap, also on a phone where a ten-character date is wider than the old 90px tick
+    // budget, and the always-drawn last label cannot sit on the regular tick before it.
+    {
+      const page = await mount(data);
+      await page.setViewport({ width: 360, height: 800 });
+      await page.waitForFunction(() => document.querySelector('#insights-quota .visual-plan-chart svg')?.getAttribute('width') === '360', undefined, { timeout: 5000 });
+      const worst = await page.evaluate(() => {
+        const ticks = [...document.querySelectorAll('#insights-quota .visual-plan-chart-x-tick')].map(node => node.getBoundingClientRect());
+        ticks.sort((a, b) => a.left - b.left);
+        let worst = 0;
+        for (let index = 1; index < ticks.length; index++) worst = Math.max(worst, ticks[index - 1].right - ticks[index].left);
+        return worst;
+      });
+      assert.ok(worst <= 0, `the quota chart's x ticks do not overlap at phone width (worst ${worst}px)`);
+      await page.close();
+    }
+
     assert.deepEqual(errors, [], `the page logged no errors: ${errors.join('; ')}`);
     console.log('test-usages-insights-page: ok');
   } finally {

@@ -108,7 +108,19 @@ export function Chart({ data, highlight = null, reference = null, palette = null
       });
     }
   });
-  const tickEvery = Math.max(1, Math.ceil(data.labels.length / Math.max(2, Math.floor(plotWidth / 90))));
+  // The x ticks: one every `every` labels, spaced so even the widest label fits between the tick centres — the old
+  // fixed 90px budget ignored the label's own width, so ten-character dates drew on top of each other on a phone —
+  // and the last label is always drawn: when it would sit on the regular tick before it, it takes that slot instead.
+  const widest = Math.max(...data.labels.map(label => Array.from(label).length)) * 9 + 8;
+  const every = Math.max(1, Math.ceil(data.labels.length / Math.max(2, Math.floor(plotWidth / Math.max(90, widest)))));
+  const lastLabel = data.labels.length - 1;
+  const tickAt = [];
+  for (let index = 0; index <= lastLabel; index += every) tickAt.push(index);
+  if (lastLabel % every !== 0) {
+    const previous = tickAt[tickAt.length - 1];
+    if ((lastLabel - previous) * groupWidth >= widest) tickAt.push(lastLabel);
+    else tickAt.splice(-1, 1, lastLabel);
+  }
   return html`<figure class="visual-plan-chart" data-kind=${data.kind} ref=${figure}>
     ${data.title ? html`<figcaption>${data.title}</figcaption>` : null}
     <svg width=${width} height=${height} role="img" aria-label=${summary}>
@@ -118,7 +130,7 @@ export function Chart({ data, highlight = null, reference = null, palette = null
       ${reference && Number.isFinite(Number(reference.value)) && Number(reference.value) >= scale.minimum && Number(reference.value) <= scale.maximum ? html`<g class="visual-plan-chart-reference"><line class="visual-plan-chart-reference-line" x1=${plot.left} x2=${width - plot.right} y1=${scale.y(Number(reference.value))} y2=${scale.y(Number(reference.value))} /><text class="visual-plan-chart-reference-label" x=${width - plot.right} y=${scale.y(Number(reference.value)) - 5} text-anchor="end">${reference.label || `${tickText(Number(reference.value))}${data.unit || ''}`}</text></g>` : null}
       <line class="visual-plan-chart-axis" x1=${plot.left} x2=${plot.left} y1=${plot.top} y2=${height - plot.bottom} />
       <line class="visual-plan-chart-axis" x1=${plot.left} x2=${width - plot.right} y1=${scale.y(0)} y2=${scale.y(0)} />
-      ${data.labels.map((label, index) => index % tickEvery === 0 || index === data.labels.length - 1 ? html`<text class="visual-plan-chart-x-tick" x=${plot.left + groupWidth * (index + .5)} y=${height - plot.bottom + 18} text-anchor="middle" aria-label=${label}><title>${label}</title>${shorten(label)}</text>` : null)}
+      ${data.labels.map((label, index) => tickAt.includes(index) ? html`<text class="visual-plan-chart-x-tick" x=${plot.left + groupWidth * (index + .5)} y=${height - plot.bottom + 18} text-anchor="middle" aria-label=${label}><title>${label}</title>${shorten(label)}</text>` : null)}
       ${data.x_label ? html`<text class="visual-plan-chart-axis-label" x=${plot.left + plotWidth / 2} y=${height - 4} text-anchor="middle">${data.x_label}</text>` : null}
       ${data.y_label ? html`<text class="visual-plan-chart-axis-label" transform=${`translate(16 ${plot.top + plotHeight / 2}) rotate(-90)`} text-anchor="middle">${data.y_label}</text>` : null}
       ${marks}
