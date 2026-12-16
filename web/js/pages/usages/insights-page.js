@@ -18,7 +18,11 @@ export class InsightsStore {
   constructor({ fetchInsights = null, tz = insightsZone() } = {}) {
     this.fetchInsights = fetchInsights || ((path, options) => request(path, options));
     this.tz = tz;
+    // The range the person asked for (wanted) and the range the figures on screen belong to (range). A range change
+    // starts the read at once but moves the highlight only when its answer lands: while the old range's figures are
+    // still shown, the old pill stays lit, so the numbers never read as if they were the new range's.
     this.range = signal(DEFAULT_RANGE);
+    this.wanted = signal(DEFAULT_RANGE);
     this.model = signal(null);
     this.error = signal('');
     this.loading = signal(true);
@@ -35,10 +39,10 @@ export class InsightsStore {
     this.controller = controller;
     batch(() => { this.loading.value = true; this.error.value = ''; });
     try {
-      const raw = await this.fetchInsights(insightsPath(this.range.peek(), this.tz), { signal: controller.signal });
+      const raw = await this.fetchInsights(insightsPath(this.wanted.peek(), this.tz), { signal: controller.signal });
       if (!this.alive || generation !== this.generation) return;
       const model = normalizeInsights(raw);
-      batch(() => { this.model.value = model; this.loading.value = false; this.controller = null; });
+      batch(() => { this.range.value = this.wanted.peek(); this.model.value = model; this.loading.value = false; this.controller = null; });
     } catch (failure) {
       if (!this.alive || generation !== this.generation) return;
       this.controller = null;
@@ -48,7 +52,7 @@ export class InsightsStore {
 
   setRange(range) {
     if (!RANGES.some(([key]) => key === range)) return this.load();
-    this.range.value = range;
+    this.wanted.value = range;
     return this.load();
   }
 

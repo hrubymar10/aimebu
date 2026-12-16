@@ -607,6 +607,20 @@ async function main() {
       await page.close();
     }
 
+    // F26: a range change keeps the old pill lit until its answer lands — the figures on screen belong to the lit
+    // range, never to the one still loading.
+    {
+      const page = await mount(data, { hold: true });
+      await page.waitForFunction(() => window.__requests.length === 1);
+      await page.evaluate(() => [...document.querySelectorAll('.insights-range-button')].find(button => button.textContent === 'Last 90 days').click());
+      await page.waitForFunction(() => window.__requests.length === 2);
+      const held = await page.evaluate(() => [...document.querySelectorAll('.insights-range-button')].map(button => button.getAttribute('aria-pressed')));
+      assert.deepEqual(held, ['false', 'true', 'false'], 'while the new range loads, the old range keeps the highlight');
+      await page.evaluate(answer => { window.__requests[1].resolve(answer); }, data);
+      await page.waitForFunction(() => [...document.querySelectorAll('.insights-range-button')].find(button => button.textContent === 'Last 90 days')?.getAttribute('aria-pressed') === 'true', undefined, { timeout: 5000 });
+      await page.close();
+    }
+
     assert.deepEqual(errors, [], `the page logged no errors: ${errors.join('; ')}`);
     console.log('test-usages-insights-page: ok');
   } finally {
