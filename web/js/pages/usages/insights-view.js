@@ -229,7 +229,7 @@ function ByWork({ byWork, metric }) {
 
 function Quota({ quota }) {
   if (!quota.available) return null;
-  const chart = quotaChart(quota);
+  const chart = dayLabels(quotaChart(quota, { tz: quota.tz || 'UTC', since: quota.since, until: quota.until }));
   const weeklyColumns = [
     { label: 'Tool', identity: true },
     { label: 'Account', wrap: true },

@@ -570,6 +570,8 @@ async function main() {
       const quotaMarks = await page.evaluate(selector => [...document.querySelectorAll(`${selector} .visual-plan-chart-mark`)].map(node => Math.round(node.getBoundingClientRect().height)), '#insights-quota');
       assert.deepEqual(quotaMarks.length, 1, 'the quota chart draws a mark per reading, a day without one stays a hole');
       assert.ok(quotaMarks.every(height => height > 2), 'no quota mark is a baseline hairline');
+      const quotaText = await page.evaluate(() => document.querySelector('#insights-quota .visual-plan-chart').textContent);
+      assert.ok(/4 labels/.test(quotaText) && quotaText.includes('Dec 3'), `the quota axis covers the whole range, in short day labels: ${quotaText}`);
       await page.close();
     }
 

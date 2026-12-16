@@ -250,3 +250,9 @@ assert.deepEqual(
 assert.equal(m.normalizeInsights({ by_harness: { codex: [{ model: 'gpt', responses: 5 }] } }).harnesses.codex[0].responses, 5, 'codex rows keep their responses count');
 assert.equal(m.normalizeInsights({ kpi: { accounts_seen: null } }).kpis.accountsSeen, null, 'a null accounts_seen stays unknown, never 0');
 console.log('test-usages-insights-model: ok');
+
+// The model hands the quota section the tab's zone and range, so the view buckets windows in that zone over the whole range's axis.
+{
+  const zoned = m.normalizeInsights({ tz: 'Europe/Prague', since: '2026-12-01T00:00:00Z', until: '2026-12-04T00:00:00Z', quota: { available: true, windows: [] } });
+  assert.deepEqual([zoned.quota.tz, zoned.quota.since, zoned.quota.until], ['Europe/Prague', '2026-12-01T00:00:00Z', '2026-12-04T00:00:00Z'], 'the quota section carries the tab zone and range');
+}

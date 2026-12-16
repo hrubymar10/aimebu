@@ -356,7 +356,7 @@ export function normalizeInsights(raw) {
       }),
     },
     byWork: roles(work),
-    quota: quota(source.quota),
+    quota: { ...quota(source.quota), tz: text(source.tz, ''), since: text(source.since, ''), until: text(source.until, '') },
     harnesses: {
       codex: harnessCodes(harnesses.codex),
       piOpenCode: harnessPiOpenCode(harnesses.pi_opencode),
