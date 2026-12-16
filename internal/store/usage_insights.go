@@ -1335,41 +1335,103 @@ func (s *Store) insightsConcurrency(ctx context.Context, projects []string, sinc
 	if out.Slots <= 0 {
 		return nil
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT t.agent_id,t.started_at,t.ended_at,COALESCE(NULLIF(r.role_key,''),'no role')
+	rows, err := s.readDB.QueryContext(ctx, `SELECT t.id,t.agent_id,t.started_at,t.ended_at,COALESCE(NULLIF(r.role_key,''),'no role')
 		FROM turn t JOIN agent a ON a.id=t.agent_id LEFT JOIN role r ON r.id=a.role_id
 		WHERE a.project_id IN (`+insightsPlaceholders(len(projects))+`) AND t.started_at IS NOT NULL AND t.started_at<? AND COALESCE(t.ended_at,?)>?`,
 		append(insightsProjectArgs(projects), until.UTC().Format(timestampLayout), until.UTC().Format(timestampLayout), since.UTC().Format(timestampLayout))...)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	type slotAgents struct{ all, leaders map[string]bool }
-	slots := make([]slotAgents, out.Slots)
-	for i := range slots {
-		slots[i] = slotAgents{all: map[string]bool{}, leaders: map[string]bool{}}
+	type turnRun struct {
+		id, agentID, role string
+		start, end        time.Time
+		open              bool
 	}
+	var runs []turnRun
 	for rows.Next() {
-		var agentID string
+		var run turnRun
 		var started string
 		var ended sql.NullString
-		var role string
-		if err := rows.Scan(&agentID, &started, &ended, &role); err != nil {
+		if err := rows.Scan(&run.id, &run.agentID, &started, &ended, &run.role); err != nil {
 			return err
 		}
 		start, err := time.Parse(timestampLayout, started)
 		if err != nil {
 			continue
 		}
-		end := until
+		run.start = start
+		run.end = until
 		if ended.Valid && ended.String != "" {
 			if parsed, err := time.Parse(timestampLayout, ended.String); err == nil {
-				end = parsed
+				run.end = parsed
+			}
+		} else {
+			run.open = true
+		}
+		if run.end.Before(run.start) {
+			run.end = run.start
+		}
+		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+
+	// An open turn (ended_at NULL, an orphaned or still-running one) is capped at its last usage record, the latest evidence it was
+	// alive, instead of running to the end of the range; a turn that never reported a usage record ends at the end of the slot
+	// containing its start, so a turn that never closed cannot inflate the median and the peak across the whole window.
+	openEnds := map[string]time.Time{}
+	openIDs := make([]string, 0, len(runs))
+	for _, run := range runs {
+		if run.open {
+			openIDs = append(openIDs, run.id)
+		}
+	}
+	sort.Strings(openIDs)
+	err = insightsChunked(openIDs, func(chunk []string) error {
+		args := make([]any, len(chunk))
+		for index, id := range chunk {
+			args[index] = id
+		}
+		found, err := s.readDB.QueryContext(ctx, `SELECT turn_id,MAX(created_at) FROM usage_record WHERE turn_id IN (`+insightsPlaceholders(len(chunk))+`) GROUP BY turn_id`, args...)
+		if err != nil {
+			return err
+		}
+		defer found.Close()
+		for found.Next() {
+			var id, created string
+			if err := found.Scan(&id, &created); err != nil {
+				return err
+			}
+			if at, err := time.Parse(timestampLayout, created); err == nil {
+				openEnds[id] = at
 			}
 		}
-		if end.Before(start) {
-			end = start
+		return found.Err()
+	})
+	if err != nil {
+		return err
+	}
+
+	type slotAgents struct{ all, leaders map[string]bool }
+	slots := make([]slotAgents, out.Slots)
+	for i := range slots {
+		slots[i] = slotAgents{all: map[string]bool{}, leaders: map[string]bool{}}
+	}
+	for _, run := range runs {
+		end := run.end
+		if run.open {
+			if at, ok := openEnds[run.id]; ok && at.After(run.start) {
+				end = at
+			} else {
+				// No usage record: the turn ends at the end of the slot containing its start, relative to the range, so an unaligned
+				// start still counts in exactly one slot; a start before the range ends before slot 0 and counts nowhere.
+				startSlot := int(run.start.Sub(since) / slot)
+				end = since.Add(time.Duration(startSlot+1) * slot)
+			}
 		}
-		first := int(start.Sub(since) / slot)
+		first := int(run.start.Sub(since) / slot)
 		last := int((end.Add(-time.Nanosecond)).Sub(since) / slot)
 		if first < 0 {
 			first = 0
@@ -1381,14 +1443,11 @@ func (s *Store) insightsConcurrency(ctx context.Context, projects []string, sinc
 			if index < 0 {
 				continue
 			}
-			slots[index].all[agentID] = true
-			if role == "leader" {
-				slots[index].leaders[agentID] = true
+			slots[index].all[run.agentID] = true
+			if run.role == "leader" {
+				slots[index].leaders[run.agentID] = true
 			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
 	}
 	// Only the slots somebody worked in say what "typical" is; a range that is mostly idle would otherwise report zero.
 	alls := make([]int, 0, len(slots))

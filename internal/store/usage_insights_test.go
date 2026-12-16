@@ -17,6 +17,16 @@ func insightsSeedTurn(t *testing.T, s *Store, id, agentID, sessionID, roomID str
 	}
 }
 
+// insightsSeedOpenTurn inserts one turn that never ended, so the concurrency figures have an open turn to read.
+func insightsSeedOpenTurn(t *testing.T, s *Store, id, agentID, sessionID, roomID string, started time.Time) {
+	t.Helper()
+	if _, err := s.db.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,outcome,settle,started_at,ended_at)
+		VALUES (?,?,?,0,?,1,'normal','running','none','pending',?,NULL)`, id, agentID, sessionID, roomID,
+		started.UTC().Format(timestampLayout)); err != nil {
+		t.Fatalf("seed open turn %s: %v", id, err)
+	}
+}
+
 // insightsSeedSession inserts one session started at a known instant.
 func insightsSeedSession(t *testing.T, s *Store, id, agentID string, started time.Time) {
 	t.Helper()
@@ -553,6 +563,40 @@ func TestUsageInsightsQuotaWindowTimesDoNotMoveWithTheZone(t *testing.T) {
 	prague := quotaInsightsAt(t, "Europe/Prague", "2026-06-15T09:05:00Z", 91).Quota.Windows[0]
 	if utc.Start != prague.Start || utc.End != prague.End {
 		t.Fatalf("the window moved with the zone: UTC %s..%s, Prague %s..%s", utc.Start, utc.End, prague.Start, prague.End)
+	}
+}
+
+// An open turn (ended_at NULL) is counted only up to its last usage record — or only to the end of the slot it started in when it never
+// reported one — never until the end of the range, which would let one turn that never closed inflate the median and the peak across the
+// whole window.
+func TestUsageInsightsCapsAnOpenTurnAtItsLastUsageRecord(t *testing.T) {
+	t.Parallel()
+	f := seedInsights(t)
+	s := f.s
+	day := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	insightsSeedAgent(t, s, "agt_open", "open", f.project.ID, "role_test", "codex", "hosted")
+	insightsSeedAgent(t, s, "agt_orphan", "orphan", f.project.ID, "role_test", "claude", "hosted")
+	insightsSeedAgent(t, s, "agt_late", "late", f.project.ID, "role_test", "codex", "hosted")
+	insightsSeedSession(t, s, "ses_open", "agt_open", day.Add(7*time.Hour))
+	insightsSeedSession(t, s, "ses_orphan", "agt_orphan", day.Add(9*time.Hour))
+	insightsSeedSession(t, s, "ses_late", "agt_late", day.Add(11*time.Hour))
+	insightsSeedOpenTurn(t, s, "trn_open", "agt_open", "ses_open", f.room.ID, day.Add(8*time.Hour))
+	insightsSeedOpenTurn(t, s, "trn_orphan", "agt_orphan", "ses_orphan", f.room.ID, day.Add(10*time.Hour))
+	// An unaligned start: five minutes into the ten-minute slot that begins at 11:00, and no usage record at all.
+	insightsSeedOpenTurn(t, s, "trn_late", "agt_late", "ses_late", f.room.ID, day.Add(11*time.Hour+5*time.Minute))
+	insightsSeedUsage(t, s, f.project.ID, insightUsageRow{id: "use_open_1", agentID: "agt_open", roomID: f.room.ID, turnID: "trn_open", model: "gpt-6-sol",
+		at: day.Add(8*time.Hour + 5*time.Minute), in: insightsInt(10), out: insightsInt(1)})
+	insightsSeedUsage(t, s, f.project.ID, insightUsageRow{id: "use_open_2", agentID: "agt_open", roomID: f.room.ID, turnID: "trn_open", model: "gpt-6-sol",
+		at: day.Add(8*time.Hour + 25*time.Minute), in: insightsInt(10), out: insightsInt(1)})
+	out := f.read(t, UsageInsightsOptions{})
+	atOnce := out.KPI.AgentsAtOnce
+	// trn_open runs 08:00 to its last usage record 08:25 — three ten-minute slots; trn_orphan has no usage record, so only its start
+	// slot; trn_late starts 11:05 with no usage record and also counts in exactly one slot, the one it started in.
+	if atOnce.ActiveSlots != 5 || atOnce.Peak != 1 || atOnce.Typical != 1 {
+		t.Fatalf("concurrency: %+v", atOnce)
+	}
+	if atOnce.Leaders.Peak != 0 || atOnce.Workers.Peak != 1 || atOnce.Workers.Typical != 1 {
+		t.Fatalf("concurrency by role: %+v", atOnce)
 	}
 }
 

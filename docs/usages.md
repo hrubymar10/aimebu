@@ -606,7 +606,10 @@ The tab shows:
 
 - KPI tiles: value at list prices with its coverage, turns/responses and the
   accounts and projects seen, agents at once (the median over ten-minute slots
-  that had someone working plus the peak, split into leaders and workers),
+  that had someone working plus the peak, split into leaders and workers; an
+  open turn, one whose `ended_at` is still NULL, is counted only up to its last
+  usage record, or only to the end of the slot it started in when it never
+  reported one, so a turn that never closed cannot inflate the figures),
   account switches (manual and automatic, `null` when accounts are hidden) with
   limit stops, the peak weekly quota per tool and account, and worker/reviewer
   session counts.
