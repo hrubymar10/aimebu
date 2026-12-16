@@ -546,6 +546,33 @@ async function main() {
       await page.close();
     }
 
+    // C10/C11: a day without a reading is an empty slot — no bar at all, kept apart from a reported zero, which
+    // still draws its one-pixel mark. The switches chart's axis is the whole range and its title names the peak.
+    {
+      const gapped = { ...data,
+        since: '2026-11-30T00:00:00Z', until: '2026-12-03T00:00:00Z',
+        switches_by_day: [
+          { day: '2026-12-01', automatic: 2, manual: null, limit_stops: 1 },
+          { day: '2026-12-02', automatic: null, manual: null, limit_stops: 1 },
+        ],
+        quota: { ...data.quota, windows: [
+          { tool: 'claude', account: 'main', start: '2026-12-01T10:00:00Z', end: '2026-12-01T15:00:00Z', session_peak: 80, weekly_peak: 80, over_ninety_percent: false },
+        ] } };
+      const page = await mount(gapped);
+      await page.waitForFunction(() => document.querySelector('#insights-quota .visual-plan-chart svg') && document.querySelector('#insights-switches .visual-plan-chart svg'));
+      const drawn = await page.evaluate(selector => [...document.querySelectorAll(`${selector} .visual-plan-chart-mark`)].map(node => Math.round(node.getBoundingClientRect().height)), '#insights-switches');
+      // The switches axis is the four days of the range: automatic has a hole on Dec 2 and the empty days draw
+      // nothing, limit stops keeps its two reported figures, so three marks; the title names the peak day.
+      assert.deepEqual(drawn.length, 3, 'the switches chart draws a mark per reported figure, the days without one left empty');
+      assert.match(await page.evaluate(() => document.querySelector('#insights-switches .visual-plan-chart figcaption')?.textContent || ''), /, peak /, 'the switches title names the peak day');
+      // The quota axis is the four days of the range with one window: one real mark, the days without a window
+      // draw nothing instead of a one-pixel bar at the baseline that reads as 0%.
+      const quotaMarks = await page.evaluate(selector => [...document.querySelectorAll(`${selector} .visual-plan-chart-mark`)].map(node => Math.round(node.getBoundingClientRect().height)), '#insights-quota');
+      assert.deepEqual(quotaMarks.length, 1, 'the quota chart draws a mark per reading, a day without one stays a hole');
+      assert.ok(quotaMarks.every(height => height > 2), 'no quota mark is a baseline hairline');
+      await page.close();
+    }
+
     assert.deepEqual(errors, [], `the page logged no errors: ${errors.join('; ')}`);
     console.log('test-usages-insights-page: ok');
   } finally {

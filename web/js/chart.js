@@ -26,13 +26,20 @@ const plot = { left: 70, right: 20, top: 18, bottom: 36 };
 const plotHeight = height - plot.top - plot.bottom;
 const tickText = value => new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 }).format(value);
 
+// A null (or undefined) value is a hole: a day without a reading. It bounds nothing, stacks nothing, and the
+// drawing leaves it out. The chat plan's validator never lets a null through, so holes are drawing-only for
+// callers that pass one.
+const isReal = value => value !== null && value !== undefined;
+
 function scaleFor(data) {
   let low = 0, high = 0;
+  const real = isReal;
   if (data.kind === 'stacked_bar') {
     for (let index = 0; index < data.labels.length; index++) {
       let positive = 0, negative = 0;
       for (const series of data.series) {
         const value = series.values[index];
+        if (!real(value)) continue;
         if (value >= 0) positive += value; else negative += value;
       }
       if (!Number.isFinite(positive) || !Number.isFinite(negative)) return null;
@@ -40,6 +47,7 @@ function scaleFor(data) {
     }
   } else {
     for (const series of data.series) for (const value of series.values) {
+      if (!real(value)) continue;
       low = Math.min(low, value); high = Math.max(high, value);
     }
   }
@@ -87,14 +95,25 @@ export function Chart({ data, highlight = null, reference = null, palette = null
   };
   data.series.forEach((series, seriesIndex) => {
     if (data.kind === 'line') {
-      const points = series.values.map((value, index) => `${plot.left + groupWidth * (index + .5)},${scale.y(value)}`).join(' ');
-      marks.push(html`<polyline class="visual-plan-chart-line" points=${points} fill="none" stroke=${seriesColors[seriesIndex % seriesColors.length]} stroke-width="2.5" />`);
+      // A null breaks the line: each run of real values is its own polyline, and a hole draws no point.
+      let run = [];
+      const flush = () => {
+        if (run.length > 1) {
+          const points = run.map(([x, y]) => `${x},${y}`).join(' ');
+          marks.push(html`<polyline class="visual-plan-chart-line" points=${points} fill="none" stroke=${seriesColors[seriesIndex % seriesColors.length]} stroke-width="2.5" />`);
+        }
+        run = [];
+      };
       series.values.forEach((value, index) => {
+        if (!isReal(value)) { flush(); return; }
+        run.push([plot.left + groupWidth * (index + .5), scale.y(value)]);
         const x = plot.left + groupWidth * (index + .5), y = scale.y(value);
         point(series, seriesIndex, index, x, y, value, (attrs, color, label) => html`<circle class="visual-plan-chart-mark" cx=${x} cy=${y} r="5" fill=${color} ...${attrs}><title>${label}</title></circle>`);
       });
+      flush();
     } else {
       series.values.forEach((value, index) => {
+        if (!isReal(value)) return; // a hole: no bar, no tooltip, the axis slot stays empty
         let start = 0;
         if (data.kind === 'stacked_bar') for (let before = 0; before < seriesIndex; before++) {
           const previous = data.series[before].values[index];

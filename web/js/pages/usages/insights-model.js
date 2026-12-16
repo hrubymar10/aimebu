@@ -163,6 +163,25 @@ function switches(raw) {
   return { days, series: candidates.filter(row => row.values.length && !allNull(row.values)) };
 }
 
+// Every calendar day from `from` to `to` (Y-M-D day keys in the tab's zone), earliest to latest, falling back to the
+// sorted days the rows themselves name when the range is missing or wider than a chart can carry. Shared by the
+// switches and the quota chart, which must draw the same axis the range names.
+function rangeDays(from, to, fallback) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(to || '')) return [...new Set(fallback)].sort();
+  const start = Date.UTC(Number(from.slice(0, 4)), Number(from.slice(5, 7)) - 1, Number(from.slice(8, 10)));
+  const end = Date.UTC(Number(to.slice(0, 4)), Number(to.slice(5, 7)) - 1, Number(to.slice(8, 10)));
+  if (end < start || end - start > 100 * 86400000) return [...new Set(fallback)].sort();
+  const days = [];
+  for (let at = start; at <= end; at += 86400000) days.push(new Date(at).toISOString().slice(0, 10));
+  return days;
+}
+
+// A Y-M-D day key as a short label through the one formatter, read at noon UTC so a zone edge cannot move the day.
+function shortDay(key) {
+  const at = new Date(`${key}T12:00:00Z`);
+  return Number.isNaN(at.getTime()) ? key : formatDate(at, { timeZone: 'UTC', month: 'short', day: 'numeric' });
+}
+
 function roles(work) {
   const byRoleTable = list(work.table).map(row => {
     const source = record(row);
@@ -317,6 +336,9 @@ export function normalizeInsights(raw) {
     timeOfDay: hours(source.time_of_day),
     switches: {
       ...switches(source.switches_by_day),
+      since: text(source.since, ''),
+      until: text(source.until, ''),
+      tz: text(source.tz, ''),
       accounts: list(source.cost_by_account).map(row => {
         const account = record(row);
         return { account: text(account.account, 'Unknown account'), value: num(account.cost) };
@@ -408,11 +430,39 @@ export function hoursMetricChart(model, metric) {
 }
 
 export function switchesChart(model) {
-  if (!model.days.length || !model.series.length) return null;
+  if (!model.series.length) return null;
+  // The axis is the whole range the answer names, bucketed into the tab's zone like every other day key, earliest
+  // to latest, whether or not a day had an event: a day without one is an empty slot (null), never 0 — an
+  // unreported day is kept apart from a reported zero. Without a usable range the days the events name are the
+  // axis, as before.
+  const keyOf = dayKeyIn(model.tz);
+  const axis = rangeDays(keyOf(model.since), keyOf(model.until), model.days);
+  if (!axis.length) return null;
+  const position = new Map(model.days.map((day, index) => [day, index]));
+  const series = model.series.map(row => ({ name: row.name, values: axis.map(day => {
+    const at = position.get(day);
+    return at === undefined ? null : row.values[at];
+  }) }));
+  const totals = axis.map((_, index) => sum(series.map(row => row.values[index] === null ? 0 : row.values[index])));
+  const peak = totals.reduce((best, value, index) => value > totals[best] ? index : best, 0);
   return {
-    kind: 'stacked_bar', title: 'Switches and limit stops per day', x_label: 'Day', y_label: 'Count',
-    labels: model.days,
-    series: model.series.map(row => ({ name: row.name, values: model.days.map((_, index) => num(row.values[index]) ?? 0) })),
+    kind: 'stacked_bar', title: `Switches and limit stops per day, peak ${shortDay(axis[peak])}`,
+    x_label: 'Day', y_label: 'Count', labels: axis, series,
+  };
+}
+
+// The zone's calendar day for one instant, as a stable Y-M-D key: three formatDate calls with the caller-named
+// zone (the one formatter keeps a zone the caller names, see optionsFor), the numeric parts picked out of the
+// formatted strings so the person's locale cannot move the order, and latin digits forced so a locale whose
+// calendar names the year differently (Buddhist Era) still gives the plain number. The quota and the switches
+// chart bucket with the same key, so their axes name the same days the tab's other day keys name.
+function dayKeyIn(zone) {
+  const options = { timeZone: zone || 'UTC', calendar: 'gregory', numberingSystem: 'latn' };
+  return value => {
+    const year = (formatDate(value, { ...options, year: 'numeric' }).match(/\d{4}/) || [''])[0];
+    const month = (formatDate(value, { ...options, month: '2-digit' }).match(/\d{1,2}/) || [''])[0];
+    const day = (formatDate(value, { ...options, day: '2-digit' }).match(/\d{1,2}/) || [''])[0];
+    return year && month && day ? `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}` : '';
   };
 }
 
@@ -420,18 +470,7 @@ export function switchesChart(model) {
 // not the window's raw UTC date), and the whole axis the range names: every day from `since` to `until` is on it,
 // with a day without a reading a hole (null), never 0.
 export function quotaChart(model, { tz = 'UTC', since = '', until = '' } = {}) {
-  const zone = tz || 'UTC';
-  // The zone's calendar day for one instant, as a stable Y-M-D key: three formatDate calls with the caller-named
-  // zone (the one formatter keeps a zone the caller names, see optionsFor), the numeric parts picked out of the
-  // formatted strings so the person's locale cannot move the order, and latin digits forced so a locale whose
-  // calendar names the year differently (Buddhist Era) still gives the plain number.
-  const dayKey = value => {
-    const options = { timeZone: zone, calendar: 'gregory', numberingSystem: 'latn' };
-    const year = (formatDate(value, { ...options, year: 'numeric' }).match(/\d{4}/) || [''])[0];
-    const month = (formatDate(value, { ...options, month: '2-digit' }).match(/\d{1,2}/) || [''])[0];
-    const day = (formatDate(value, { ...options, day: '2-digit' }).match(/\d{1,2}/) || [''])[0];
-    return year && month && day ? `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}` : '';
-  };
+  const dayKey = dayKeyIn(tz);
   const days = [], accounts = [], cells = new Map();
   for (const window of model.windows) {
     if (window.sessionPeak === null || !window.start) continue;
@@ -455,16 +494,4 @@ export function quotaChart(model, { tz = 'UTC', since = '', until = '' } = {}) {
     x_label: 'Day', y_label: 'Used', unit: '%', labels: kept,
     series: accounts.map(account => ({ name: account, values: kept.map(day => cells.get(day)?.get(account) ?? null) })),
   };
-}
-
-// Every calendar day from `from` to `to` (Y-M-D day keys in the tab's zone), earliest to latest, falling back to the
-// sorted days the windows themselves name when the range is missing or wider than the chart can carry.
-function rangeDays(from, to, fallback) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(to || '')) return [...new Set(fallback)].sort();
-  const start = Date.UTC(Number(from.slice(0, 4)), Number(from.slice(5, 7)) - 1, Number(from.slice(8, 10)));
-  const end = Date.UTC(Number(to.slice(0, 4)), Number(to.slice(5, 7)) - 1, Number(to.slice(8, 10)));
-  if (end < start || end - start > 100 * 86400000) return [...new Set(fallback)].sort();
-  const days = [];
-  for (let at = start; at <= end; at += 86400000) days.push(new Date(at).toISOString().slice(0, 10));
-  return days;
 }

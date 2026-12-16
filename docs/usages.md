@@ -623,8 +623,10 @@ The tab shows:
   the server did not report is `unknown`, never `0`.
 - Cost per hour (0–23) as bars, with 19:00–07:00 shaded, and the weekend /
   weekday-evening / weekday-working cost, responses and share of the cost.
-- Switches and limit stops per day as stacked bars, plus cost per account when
-  the API reports it.
+- Switches and limit stops per day as stacked bars over the whole range the
+  API names, earliest to latest, with a day without an event left empty (a
+  hole, never `0`), the peak day named in the title, plus cost per account
+  when the API reports it.
 - Cost by project, top rooms (columns Room, active metric, Turns, Responses;
   long room names wrap and no project column is shown), the cost share by role,
   sessions by role and harness as stacked bars, and the role-and-harness

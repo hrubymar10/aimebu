@@ -140,6 +140,15 @@ assert.equal(hourly.title, 'Cost by hour of day');
 assert.deepEqual(m.NIGHT_HOURS, [0, 1, 2, 3, 4, 5, 6, 19, 20, 21, 22, 23], '19:00-07:00 is the shaded half of the day');
 const switching = m.switchesChart(model.switches);
 assert.deepEqual([switching.kind, switching.series.length], ['stacked_bar', 2]);
+assert.deepEqual(switching.labels.length, 31, 'the switches axis is the whole range, not only the days with events');
+assert.deepEqual(switching.series.map(row => row.values.at(-1)), [null, null], 'a day without an event is an empty slot on the axis, never a 0');
+// The range's edges need not line up with an event day: the axis starts at the range's first day whatever the events do.
+const sparseSwitches = m.normalizeInsights({ since: '2026-11-30T00:00:00Z', until: '2026-12-03T00:00:00Z', switches_by_day: [{ day: '2026-12-02', automatic: 2, manual: null, limit_stops: 0 }] });
+const sparseChart = m.switchesChart(sparseSwitches.switches);
+assert.deepEqual(sparseChart.labels, ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03'], 'the switches axis starts at the range, even when no event names its first day');
+assert.deepEqual(sparseChart.series.map(row => row.values), [[null, null, 2, null], [null, null, 0, null]], 'the event day keeps its figures — a reported zero included — and the days without one stay empty slots');
+assert.match(sparseChart.title, /, peak /, 'the peak day is named in the title');
+assert.deepEqual(m.switchesChart({ days: [], series: [], since: '', until: '' }), null, 'no events and no range draw no switches chart');
 const quota = m.quotaChart(model.quota, { tz: 'Europe/Prague', since: '2026-12-01T00:00:00Z', until: '2026-12-02T00:00:00Z' });
 assert.deepEqual([quota.kind, quota.labels, quota.series.map(row => [row.name, row.values]), quota.unit],
   ['bar', ['2026-12-01', '2026-12-02'], [['a@example.test', [92, null]]], '%'], 'the quota chart is one series per account over the whole range, every day of it on the axis');
