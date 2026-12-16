@@ -486,7 +486,14 @@ const entryCeiling = 627_712
 // measure 618,596 entry bytes and 1,278,447 across scripts on the
 // assembled tip, so the entry ceiling stands and the all-scripts ceiling
 // goes to the next 500 above.
-const allScriptsCeiling = 1_293_312
+// The Usages -> Insights tab (web/js/pages/usages/insights-*.js, its own
+// lazily fetched chunk, the chart bands, the shortDate formatter, and its
+// first-paint loading state and range-switch abort) measures 627,163 entry
+// bytes and 1,314,327 across scripts: the entry ceiling stands, and the
+// all-scripts ceiling goes to the next 1 KiB above (1,314,816, from the
+// measured 1,314,327). This is a ceiling-only commit: the feature commit
+// left the ceiling unchanged.
+const allScriptsCeiling = 1_314_816
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
