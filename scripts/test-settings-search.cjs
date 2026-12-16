@@ -30,7 +30,7 @@ assert.ok(paths('docker').includes('Agents › Agent runtime › Only run agents
 assert.equal(find('roles')[0].kind, 'category', 'a category named by the query comes before the settings that mention it');
 assert.equal(find('roles')[0].path, 'Agents › Roles');
 // Every word must match (in any field), so more words narrow.
-assert.ok(paths('cost cap').includes('Server › Accounts & usage › Cost cap ($)'));
+assert.ok(paths('cost cap').includes('Server › Accounts › Cost cap ($)'));
 assert.deepEqual(paths('theme zebra'), [], 'a word that matches nothing finds nothing');
 assert.deepEqual(paths('qqqzzz'), [], 'not found');
 // Name beats keyword beats description.
@@ -43,12 +43,17 @@ assert.equal(find('prompt', {}).some(result => result.category.id === 'prompts')
 assert.deepEqual(paths('invite', { usagesHidden: true, users: 'hidden' }).filter(item => item.includes('Users')), [], 'Users is not found once the access check refuses it');
 assert.equal(find('export settings', {}).length, 0, 'Backup & restore is not found for someone who may not open it');
 assert.ok(find('export settings', { admin: true }).length > 0, 'and is for an admin');
-assert.equal(find('usage warning', { usagesHidden: true }).some(result => result.category.id === 'usages'), false, 'a refused usage read hides Accounts & usage from search too');
+assert.equal(find('usage warning', { usagesHidden: true }).some(result => result.category.id === 'usages'), false, 'a refused usage read hides Accounts from search too');
 // Every setting is found by its own name.
 for (const category of CATEGORIES) for (const result of find(category.title)) assert.ok(result.score > 0);
 const all = find('a'.repeat(0) + 'e');
 assert.ok(all.length > 20, 'a common letter finds many');
 console.log('settings search tests passed');
+
+// The Insights view moved into the Usage category, and a search for it finds the category there.
+const insights = find('insights').find(result => result.kind === 'category' && result.category.id === 'usage');
+assert.ok(insights, 'searching "insights" finds the Usage category');
+assert.equal(insights?.path, 'Server › Usage');
 
 // The Harnesses category is shown as "Harnesses & models" (its id, and so its address, stay `harnesses`), and "models" finds it.
 assert.equal(CATEGORIES.find(category => category.id === 'harnesses').title, 'Harnesses & models');

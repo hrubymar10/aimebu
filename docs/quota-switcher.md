@@ -194,7 +194,7 @@ warm-up before it acts.
 ## Account limits and holds
 
 The owner edits one Session % and Weekly % pair for each account in Settings →
-Server → Accounts & usage → Automatic account switching. The two windows are
+Server → Accounts → Automatic account switching. The two windows are
 independent. At or above a positive limit, that account is exhausted. Zero
 means no limit for that window, even if the provider does not report it. Equal
 limits, including 99/99, are valid; 100 is valid. The collapsed new-profile

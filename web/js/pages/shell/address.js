@@ -82,7 +82,19 @@ export class SettingsAddress {
     const state = event?.state?.[this.marker];
     this.depth = Number.isInteger(state) ? state : this.depth;
     this.path = this.host.pathOf(target); this.trail[this.depth] = this.path;
-    if (!dialog.open) { this.deep = !Number.isInteger(state) || state === 0; void this.host.open(this.path, { fromAddress: true }); return; }
+    if (!dialog.open) {
+      this.deep = !Number.isInteger(state) || state === 0;
+      // The entry a link opened carries the address of the level the dialog resolves the link to (a moved page's new
+      // address, a hidden category's list), the way enter() replaces it for the other opens: one address per entry, so
+      // Back and a copied link read what is shown. A history entry reached by Back or Forward keeps its own address.
+      const shown = this.host.resolve(this.path), path = this.host.pathOf(shown);
+      if (this.deep && path !== this.path) {
+        this.path = path; this.trail[this.depth] = path;
+        history.replaceState({ [this.marker]: 0 }, '', `${location.pathname}${location.search}#${path}`);
+      }
+      void this.host.open(this.path, { fromAddress: true });
+      return;
+    }
     this.host.show(this.host.resolve(this.path));
   }
   // Back with edits unsaved asks like the close button does; keeping them puts the address back.

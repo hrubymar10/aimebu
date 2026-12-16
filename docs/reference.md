@@ -651,7 +651,7 @@ agent tools.
 
 ## Usage, limits and account switching
 
-Settings → Server → Accounts & usage shows Codex, Claude Code, GitHub Copilot, Mistral, and
+Settings → Server → Accounts shows Codex, Claude Code, GitHub Copilot, Mistral, and
 Ollama Cloud usage snapshots. Codex and Claude use local OAuth files; the
 other providers are configured in Settings. Provider secrets stay in the
 private `usages/config.json` under the v2 config root. Usage polling never
@@ -668,10 +668,10 @@ one Session % and Weekly % limit in the switcher; reaching either holds new turn
 on the active account, and a persisted `limit_guard_reached` event alerts the owner
 once until usage falls below the limit. Separately, **daily limits** cap what a
 project may spend in a day (cost and turns, all its rooms together): the owner sets a
-default in Settings → Server → Accounts & usage, and each project inherits it, sets its own, or has no
+default in Settings → Server → Accounts, and each project inherits it, sets its own, or has no
 limit in Project settings. Fresh provider windows at or below 20% and 10%
 remaining create global Inbox alerts for the owner and global admins. The
-owner can change those thresholds in Settings → Server → Accounts & usage; only the owner sees
+owner can change those thresholds in Settings → Server → Accounts; only the owner sees
 account details or changes anything there, and global admins can open the
 Usages view read-only (limits and profile names, nothing that names an account
 or how it signs in). See
@@ -708,7 +708,7 @@ shows the chosen category: its icon, name and a line about it, its subcategories
 categories, then one category under a ← button and a centred title.
 
 - **Personal:** Appearance (theme, room preview), Chat (system events, debug inspector, join agent chats automatically: joins you to every agent chat you may join, now and as new ones start, and leaves your existing joins alone when turned off), Notifications, Account (password, signed-in sessions, date and time).
-- **Server:** Users & invites, Accounts & usage, Usage (owner or admin), Telemetry, Storage & performance (message expiry, prompt cache), Backup & restore (owner or admin).
+- **Server:** Users & invites, Accounts, Usage (owner or admin), Telemetry, Storage & performance (message expiry, prompt cache), Backup & restore (owner or admin).
 - **Agents** (owner or admin, except Agent runtime, which everyone can read): Roles, Prompts, Macros, Harnesses & models, Machines, Agent runtime.
 
 The box above the sections searches every setting by name, description and keywords, in categories you have not opened. A result shows its path (Agents ›
@@ -1043,7 +1043,7 @@ Long commands started with `run_command` are not cut and keep the old
 supervisor up until they end. 0 waits for the turns without limit.
 A Codex agent warms within the same Keep agents
 warm window as Claude Code; there is no separate switch for it. It works with a ChatGPT subscription once
-token auto-refresh is on (Settings → Server → Accounts & usage), or with an API key; otherwise it
+token auto-refresh is on (Settings → Server → Accounts), or with an API key; otherwise it
 runs cold. Its card shows warm or sleeping from the
 supervisor's report. Full credentials with a refresh token run cold.
 The New project button (+) sits to the right of the Filter rooms box. Its dialog takes a project name and a workspace folder path: a path that is not there yet is answered with the reason and a Create folder offer beside it, and choosing it has the server make the path (all the missing levels, 0755) on its own machine before it creates the project, while a relative path or a path that runs through a file keeps the plain reason. Typing in the folder field takes the offer back. The room header
@@ -1198,7 +1198,7 @@ one first with an ACTIVE badge; every profile with its token-expiry icon, a SWIT
 inactive ones, and its plan), Session/Weekly bars with the expected-pace
 tick, "N% left" with the reset countdown, and the reserve/deficit line. The group button lists
 each provider's active profile first, then a divider and the other profiles (remembered in this
-browser); with no provider enabled the column offers an Open Settings → Usages button. Settings → Server → Accounts & usage and this column draw the same view: v1's tiles (the layout above, in a grid on the page), with the 48-hour line as a hairline under each bar; on the page each tile has a gear that holds Enable, order, Add profile and the credential forms, and the column is view-only apart from Switch. The one-row composer
+browser); with no provider enabled the column offers an Open Settings → Usages button. Settings → Server → Accounts and this column draw the same view: v1's tiles (the layout above, in a grid on the page), with the 48-hour line as a hairline under each bar; on the page each tile has a gear that holds Enable, order, Add profile and the credential forms, and the column is view-only apart from Switch. The one-row composer
 grows as text is entered, sends with Enter, and
 inserts a newline with Shift+Enter. On a phone or an iPad with no fine pointer (touch only: `(hover: none) and (pointer: coarse)`, read at every key, so an iPad with a trackpad or keyboard acts like a desktop) Enter makes a new line in the room and the thread composers and only the send button sends; an open picker still takes Enter. Pressing ↑ in an empty composer (or with the
 caret at its start) recalls your earlier messages in that room, newest first;

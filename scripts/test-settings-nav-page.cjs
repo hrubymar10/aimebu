@@ -72,6 +72,17 @@ async function main() {
     assert.deepEqual([(await state()).hash, (await state()).category], ['#settings/server/usages', 'usages']);
     await click('#settings-close');
 
+    // An old Insights link under the Accounts route follows the view to the Usage category; a plain Accounts link stays.
+    {
+      const linked = await server.open({ width: 1280, height: 900, context });
+      await gotoPage(linked, `${server.origin}/#settings/server/usages/insights`);
+      await linked.waitForFunction(() => document.querySelector('#settings-dialog').open);
+      await settle(linked);
+      assert.equal((await state(linked)).hash, '#settings/server/usage', 'an old Insights link lands on the Usage category');
+      await click('#settings-close', linked);
+      await linked.close();
+    }
+
     // A link opens Settings where it points, with no room entry behind it, and closing it does not leave the app: the entry becomes the room's.
     {
       const linked = await server.open({ width: 1280, height: 900, context });

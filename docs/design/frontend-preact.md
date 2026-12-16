@@ -459,7 +459,7 @@ Done so far: Prompts (`web/js/pages/prompts/`), Macros (`web/js/pages/macros/`),
   a held-request page test; there is no registry, experiment or A/B step. The shell's interface to each section (`tab`,
   `section`, `open()`) was unchanged until the shell itself moved, last: its header and nav are now Preact, the pages no longer make
   their own tabs, and `settings.js` keeps the open flow, the keyboard shortcuts and the rights it hands to the shell.
-- A category with sub-sections (Account, Accounts & usage, Storage & performance, and the room settings' Agents, Limits & usage,
+- A category with sub-sections (Account, Accounts, Storage & performance, and the room settings' Agents, Limits & usage,
   Memory & notes and Workspace) drills down like iOS Settings instead of jumping to anchors on its page: the category shows the
   rows that belong to no group, then one navigation row per group, and each group is a page of its own (`data-group` on the page's
   blocks, the shell's `[data-sub]` rules take the rest out). Every level has its own address (`settings/<section>/<category>[/<sub>]`

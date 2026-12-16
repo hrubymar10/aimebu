@@ -18,12 +18,12 @@ unsupported state version fails loudly;
 there is no automatic profile conversion or merge between roots.
 
 The automatic account switcher has one Session % and Weekly % limit per account.
-The owner edits these in Settings → Server → Accounts & usage; a limit of 0
+The owner edits these in Settings → Server → Accounts; a limit of 0
 leaves that window unbounded. Reaching either limit holds new turns on the
 active account, while a running turn finishes. See [automatic account
 switching](quota-switcher.md#account-limits-and-holds).
 
-For a fresh root, enable the switcher in Settings → Server → Accounts & usage, then **Import
+For a fresh root, enable the switcher in Settings → Server → Accounts, then **Import
 current login** before switching. Import adopts the live login as a profile.
 The Switch account confirmation lists affected agents by their own room, with a
 count for each role. Each agent is counted once, even when it belongs to other
@@ -58,7 +58,7 @@ live login, so the CLI asks `Proceed? [y/N]` first. Pass `-y` / `--yes` to
 skip the prompt; without a terminal on stdin the command refuses and asks for
 `-y`. `aimebu switcher remove <tool> <profile>` deletes an inactive profile
 without a prompt. In the UI, removing an active profile asks for confirmation.
-The open Settings → Server → Accounts & usage view refetches after a web removal. The server also
+The open Settings → Server → Accounts view refetches after a web removal. The server also
 detects profile names changed by the CLI on its five-second usage scan and
 notifies open views; a removed profile disappears without reloading the page.
 Two buttons look alike and do different things. The **X** on a row of
@@ -85,7 +85,7 @@ them without refreshing the incoming profile. It still uses the normal safe
 swap or token-only fan-out, never clears a credential because it is expired,
 and may leave the selected account needing a fresh login. The CLI asks for
 confirmation; `-y` skips the prompt. The owner can choose **Install anyway**
-on a profile with a `reauth_required` alert in Settings → Server → Accounts & usage. The switch
+on a profile with a `reauth_required` alert in Settings → Server → Accounts. The switch
 API accepts `{"name":"<profile>","force":true}`. Ordinary switches still
 refresh due incoming profiles before installing them.
 
@@ -94,7 +94,7 @@ and switching with no active profile points at `aimebu switcher import` first.
 Usage mistakes exit 2; failed operations exit 1.
 
 Renaming a profile (`POST /api/switcher/<tool>/profiles/<name>/rename` with
-`{"name": "<new>"}`, or **Rename** on the profile card in Settings → Server → Accounts & usage) is
+`{"name": "<new>"}`, or **Rename** on the profile card in Settings → Server → Accounts) is
 allowed while the profile is active and while agents run: only the stored
 profile moves, never the live credential file. The profile's backups and
 rotated-credential rescue files move with it, and a destination name that

@@ -76,7 +76,7 @@ async function main() {
       await page.close();
     }
     // What the account may see: the owner everything; an admin everything too (Usages read-only); anyone else their own settings, Telemetry and the General blocks that
-    // were always theirs, none of the instance's; a refused usage read takes Accounts & usage; the Users category holds its place while it waits, then shows or goes.
+    // were always theirs, none of the instance's; a refused usage read takes Accounts; the Users category holds its place while it waits, then shows or goes.
     {
       const page = await mount();
       assert.equal(await page.$eval('#settings-users-tab', el => [el.classList.contains('settings-tab-pending'), el.getAttribute('aria-hidden'), el.tabIndex].join()), 'true,true,-1', 'Users waits for the access check');
@@ -89,7 +89,7 @@ async function main() {
       await rights(page, { owner: true, admin: false });
       await page.evaluate(() => window.__shell.store.hideUsages());
       await settle(page);
-      assert.deepEqual(await nav(page), without(everything, 'usages'), 'a refused usage read takes Accounts & usage away');
+      assert.deepEqual(await nav(page), without(everything, 'usages'), 'a refused usage read takes Accounts away');
       await page.evaluate(() => window.__shell.store.setUser());
       await settle(page);
       assert.deepEqual(await nav(page), everything, 'signing in shows it again');
@@ -126,14 +126,14 @@ async function main() {
       assert.equal(await page.evaluate(() => window.__selected.at(-1)), 'settings/server/storage/prompt-cache');
       await page.close();
     }
-    // A category whose entry is not shown is never the selection: Accounts & usage for someone who is neither owner nor admin opens the first category, not a blank
+    // A category whose entry is not shown is never the selection: Accounts for someone who is neither owner nor admin opens the first category, not a blank
     // page; rights that take the selected category away put the selection back on Appearance; one the account may have is kept.
     {
       const page = await mount();
       const state = () => page.evaluate(() => ({ category: window.__shell.store.category.value, title: document.querySelector('#settings-title').textContent, shown: [...document.querySelectorAll('#settings-dialog .settings-body > section')].filter(node => !node.hidden).map(node => node.id) }));
       await rights(page, { owner: false, admin: true });
       await page.evaluate(() => window.__shell.store.select('usages'));
-      assert.equal((await state()).category, 'usages', 'an admin has Accounts & usage (read-only)');
+      assert.equal((await state()).category, 'usages', 'an admin has Accounts (read-only)');
       await rights(page, { owner: false, admin: false });
       assert.deepEqual(await state(), { category: 'appearance', title: 'Appearance', shown: ['settings-general'] }, 'rights that take the selected category away put the selection on Appearance');
       await page.evaluate(() => window.__shell.store.select('usages'));
@@ -144,7 +144,7 @@ async function main() {
       assert.equal((await state()).category, 'roles', 'a category the admin may have is kept');
       await page.evaluate(() => { window.__shell.store.setRights({ owner: true, admin: true }); window.__shell.store.select('usages'); window.__shell.store.hideUsages(); });
       await settle(page);
-      assert.equal((await state()).category, 'appearance', 'a refused usage read moves the selection off Accounts & usage');
+      assert.equal((await state()).category, 'appearance', 'a refused usage read moves the selection off Accounts');
       await page.close();
     }
     // One width for every category on a desktop: the pane never grows over the top bar.

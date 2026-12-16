@@ -750,7 +750,7 @@ For the first turn of a resumed thread, token usage is the change in thread
 totals from the first update's pre-turn baseline, so multiple model requests
 in that turn are counted without charging prior history.
 Codex warm mode works with a ChatGPT subscription once token auto-refresh is
-on (Settings → Server → Accounts & usage), or with an API key; otherwise the agent runs cold. The
+on (Settings → Server → Accounts), or with an API key; otherwise the agent runs cold. The
 eligible `auth.json` is token-only (no refresh token), or holds an API key
 without refresh credentials. A full Codex login runs cold and logs
 "Codex warm needs token-only credentials" once per credential stamp and

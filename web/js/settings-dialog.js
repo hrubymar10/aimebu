@@ -89,7 +89,7 @@ export class SettingsDialog {
     this.shell.store.setUser();
     if (parsePath(location.hash) && !this.dialog.open) queueMicrotask(() => { if (this.userID === userID) void this.address.follow(); }); // opened by a link
     this.general.setUser(userID);
-    this.usages.setUser(userID);
+    this.usageSettings.setUser(userID);
   }
   // Settings opens on General; the usages column's own Settings button asks for the Usages section.
   async open(section = '', options = {}) {

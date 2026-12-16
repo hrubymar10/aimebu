@@ -266,7 +266,7 @@ people reach for most:
 | `AIMEBU_DEBUG_PPROF` | off | Set to `1` to serve Go's pprof handlers under `/api/debug/pprof/` (owner or admin session; see [the API guide](docs/api.md)). |
 
 `aimebu help` lists every variable with its default and meaning. Behaviour
-that is set in the UI (Settings → Personal, Server and Agents: Appearance, Harnesses & models, Roles, Accounts & usage, Prompts,
+that is set in the UI (Settings → Personal, Server and Agents: Appearance, Harnesses & models, Roles, Accounts, Prompts,
 Telemetry) is described in the [feature reference](docs/reference.md).
 
 ## For AI agents: the tools

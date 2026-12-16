@@ -22,9 +22,9 @@ export const CATEGORIES = [
     subs: [{ id: 'password', title: 'Password', group: 'Password', anchor: 'account-current-password' }, { id: 'sessions', title: 'Sessions', group: 'Sessions', anchor: 'account-sessions' }, { id: 'time', title: 'Date and time', group: 'Date and time', anchor: 'account-time-zone' }] },
   { id: 'users', section: 'server', title: 'Users & invites', icon: 'users', page: 'users', description: 'Who has access to a project and the invitations' },
   { id: 'network', section: 'server', title: 'Network & HTTPS', icon: 'globe-lock', page: 'general', rights: 'owner', blocks: ['tls-settings'], description: 'HTTPS certificate and network redirects' },
-  { id: 'usages', section: 'server', title: 'Accounts & usage', icon: 'chart', page: 'usages', description: 'Tool accounts, usage limits and automatic switching',
+  { id: 'usages', section: 'server', title: 'Accounts', icon: 'chart', page: 'usages', description: 'Tool accounts, usage limits and automatic switching',
     subs: [{ id: 'refresh', title: 'Refresh and alerts', group: 'Refresh and alerts', anchor: 'usage-refresh-interval' }, { id: 'daily-limits', title: 'Daily limits per project', group: 'Daily limits per project', anchor: 'default-cost-cap' }] },
-  { id: 'usage', section: 'server', title: 'Usage', icon: 'coins', page: 'usage', description: 'What every project\u2019s turns spent on the whole instance' },
+  { id: 'usage', section: 'server', title: 'Usage', icon: 'coins', page: 'usage', description: 'What every project\u2019s turns spent on the whole instance, with the Insights charts' },
   { id: 'telemetry', section: 'server', title: 'Telemetry', icon: 'activity', page: 'telemetry', description: 'What error and performance data is sent, and where' },
   { id: 'config', section: 'server', title: 'Config file', icon: 'scroll-text', page: 'config', rights: 'config', description: 'The settings file at ~/.aimebu/config.toml: every value, where it came from, and saving' },
   { id: 'storage', section: 'server', title: 'Storage & performance', icon: 'database', page: 'general', rights: 'general', blocks: ['message-retention', 'prompt-cache'],
@@ -113,6 +113,10 @@ export const SETTINGS = [
   { anchor: 'machines-list', category: 'machines', group: 'Machines', name: 'Machines', description: 'The computers agents run on; pair, approve or revoke one.', keywords: ['pair', 'supervisor', 'approve', 'revoke', 'host', 'computer'] },
 ];
 
+// Where an old address lands now: the Insights view moved from the Accounts category to Usage, so a link that named
+// it under the old route follows it (the Accounts route itself stays where it was).
+export const REDIRECTS = { 'server/usages/insights': 'server/usage' };
+
 // Settings.open(section) took one of the ten page names; they keep working and land on the category that now holds the page.
 export const ALIASES = {
   general: 'personal/appearance', usages: 'server/usages', usage: 'server/usage', notifications: 'personal/notifications', telemetry: 'server/telemetry', account: 'personal/account', roles: 'agents/roles',
@@ -147,12 +151,15 @@ export function createRegistry({ sections, categories, settings, aliases = {}, s
   // A page name from an old call (settings.open('usages')) or a path, as {section, category, sub}.
   const resolveTarget = value => {
     const parsed = parsePath(value);
-    if (parsed) return parsed;
+    if (parsed) {
+      const moved = REDIRECTS[`${parsed.section}/${parsed.category}${parsed.sub ? `/${parsed.sub}` : ''}`];
+      return moved ? parsePath(`settings/${moved}`) : parsed;
+    }
     const alias = aliases[value];
     return alias ? parsePath(`settings/${alias}`) : { section: '', category: '', sub: '' };
   };
   return {
-    sections, categories, settings, aliases, sectionInPath, categoryById: categoryOf, sectionOf, categoriesOf: section => categories.filter(category => category.section === section),
+    sections, categories, settings, aliases, redirects: REDIRECTS, sectionInPath, categoryById: categoryOf, sectionOf, categoriesOf: section => categories.filter(category => category.section === section),
     categoryPath, settingCategory, settingPath, parsePath, resolveTarget,
   };
 }

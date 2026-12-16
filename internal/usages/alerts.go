@@ -710,7 +710,7 @@ func loginHint(provider string, profile Profile) string {
 	if hint := strings.TrimSpace(profile.Error); hint != "" {
 		return hint
 	}
-	return "Sign in again in Settings → Server → Accounts & usage."
+	return "Sign in again in Settings → Server → Accounts."
 }
 
 // addRejectedAlert raises the episode's Inbox item. Its id carries the

@@ -124,12 +124,18 @@ assert.equal(api.parsePath('room_01ABC'), null, 'a room id is not a settings pat
 assert.equal(api.parsePath('settingsx/personal'), null);
 assert.deepEqual(plain(api.resolveTarget('usages')), { section: 'server', category: 'usages', sub: '' }, 'the old page names resolve');
 assert.deepEqual(plain(api.resolveTarget('nope')), { section: '', category: '', sub: '' });
+
+// The Insights view moved from the Accounts category to Usage: a link that named it under the old route follows it,
+// and the Accounts route itself stays where it was.
+assert.equal(CATEGORIES.find(category => category.id === 'usages').title, 'Accounts', 'the category is named Accounts (its id and address stay usages)');
+assert.deepEqual(plain(api.resolveTarget('settings/server/usages/insights')), { section: 'server', category: 'usage', sub: '' }, 'an old Insights link under the Accounts route lands on Usage');
+assert.deepEqual(plain(api.resolveTarget('settings/server/usages')), { section: 'server', category: 'usages', sub: '' }, 'a plain Accounts link stays on the Accounts category');
 assert.equal(api.settingPath(SETTINGS.find(setting => setting.anchor === 'prompt-mentions')), 'Agents › Prompts › Mentions');
 
 // Rights: today's rules, per category.
 const shownFor = rights => plain(CATEGORIES.filter(category => !tabHidden(api.categoryRights(category), { owner: false, admin: false, usagesHidden: false, users: 'shown', ...rights })).map(category => category.id));
 assert.equal(shownFor({ owner: true }).length, CATEGORIES.length, 'the owner sees every category');
 assert.deepEqual(shownFor({ usagesHidden: true }), ['appearance', 'chat', 'notifications', 'account', 'users', 'telemetry', 'storage', 'isolation'], 'anyone else keeps their own settings, Users (once the access check allows) and what the General page always showed');
-assert.equal(shownFor({ admin: true, usagesHidden: true }).includes('usages'), false, 'a refused usage read takes Accounts & usage away');
+assert.equal(shownFor({ admin: true, usagesHidden: true }).includes('usages'), false, 'a refused usage read takes Accounts away');
 assert.equal(shownFor({ admin: true }).includes('backup'), true, 'an admin exports the backup');
 console.log('settings registry tests passed');

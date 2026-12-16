@@ -1,6 +1,6 @@
 # Usage snapshots
 
-Settings → Server → Accounts & usage shows five provider tiles: Codex, Claude Code, GitHub
+Settings → Server → Accounts shows five provider tiles: Codex, Claude Code, GitHub
 Copilot, Mistral, and Ollama Cloud. The owner can enable providers, change
 their order, set the refresh interval (default 120 seconds, minimum 15),
 choose percent left or used, and refresh snapshots on demand. The cards are visible to the
@@ -50,8 +50,8 @@ visible before it distorts the totals.
 
 ## Insights
 
-`GET /api/usages/insights?range=7d|30d|90d&tz=<IANA zone>` is the Usage tab's
-Insights view: the same figures the tab shows, in one document, scoped to the
+`GET /api/usages/insights?range=7d|30d|90d&tz=<IANA zone>` is the Insights
+view's document: the same figures the view shows, in one document, scoped to the
 projects the caller belongs to, with what the data cannot answer listed in
 `gaps`. The cost per account and the switches' manual count are among those
 gaps, because a usage record names no login and a manual switch leaves no
@@ -60,7 +60,7 @@ admins' only.
 
 ## Remaining-quota alerts
 
-Settings → Server → Accounts & usage sets global warning and critical thresholds (20% and 10%
+Settings → Server → Accounts sets global warning and critical thresholds (20% and 10%
 remaining by default; each must be between 1 and 99, with warning above
 critical). Each fresh, successful provider window that reaches a threshold
 opens a global Inbox alert for the owner and global admins. The alert shows
@@ -69,7 +69,7 @@ inline. The owner alone gets an **Open Usages** action, which opens the Usages s
 `GET /api/usages` is the owner's whole snapshot; a global admin reads a redacted one (the limits and the profile names, nothing that names an account or how it signs in) and sees the cards read-only, and every change stays owner-only. Inbox alerts omit email and credentials.
 The five-second background scan also notices switcher profiles added, renamed
 or removed by a separate CLI process. It drops removed profile snapshots and
-pushes a transient update so an open Settings → Server → Accounts & usage view refetches its
+pushes a transient update so an open Settings → Server → Accounts view refetches its
 switcher list and usage cards. A profile whose deletion failed is still a
 profile, so it keeps its usage card; the card's row shows why the delete failed
 (see [switcher.md](switcher.md)), and a profile that was deleted is never
@@ -241,7 +241,7 @@ not lost; a literal `null` is also refused. Fix the field in the file first.
 
 ## Opt-in usage alerts
 
-Settings → Server → Accounts & usage offers three opt-in alert toggles.
+Settings → Server → Accounts offers three opt-in alert toggles.
 Each is off by default, posts its own change to
 `POST /api/usages/settings`, and is stored in `usages/config.json`
 (`alert_pace_enabled`, `alert_reset_notice_enabled`, `alert_expiry_enabled`).
@@ -296,7 +296,7 @@ Claude Code; a Claude login whose Keychain read was refused is told to allow
 access to the `Claude Code-credentials` item and restart the server instead,
 because its login is not lost; the other providers repeat their own rejection
 message, which
-names the fix in Settings → Server → Accounts & usage). An inactive stored
+names the fix in Settings → Server → Accounts). An inactive stored
 profile gets the bell event only, no Inbox item; if it becomes active while
 still rejected, the item opens then. The episode raises once: further
 rejected polls add nothing, also after a server restart while the episode is
@@ -322,7 +322,7 @@ the group-by choice), and draws at a compact density.
 
 ## Auto-refresh tokens (Account maintenance)
 
-Settings → Server → Accounts & usage → Account maintenance has an **Auto-refresh tokens** toggle
+Settings → Server → Accounts → Account maintenance has an **Auto-refresh tokens** toggle
 (`token_auto_refresh` in `usages/config.json`, `POST /api/usages/settings`). It is
 the normal way to move an install to the token-copy model of
 [switcher.md](switcher.md): on, aimebu becomes the only thing that refreshes the
@@ -357,7 +357,7 @@ Codex migration scans for running processes, the server asks the host
 supervisor to retire idle Codex app-server processes. If their end cannot be
 confirmed, migration waits and retries.
   Codex warm mode works with a ChatGPT subscription once token auto-refresh is
-  on (Settings → Server → Accounts & usage), or with an API key; otherwise the agent runs cold.
+  on (Settings → Server → Accounts), or with an API key; otherwise the agent runs cold.
   Token-copy migration makes the subscription login eligible by writing a
   token-only target with no refresh token. A full Codex login runs cold even
   when the owner enables warm mode.
@@ -393,7 +393,7 @@ confirmed, migration waits and retries.
 
 ## Scheduled idle-account warmup (Account maintenance)
 
-Settings → Server → Accounts & usage → Account maintenance also offers **Warm idle Claude and Codex
+Settings → Server → Accounts → Account maintenance also offers **Warm idle Claude and Codex
 accounts** (`warmup_mode` and `warmup_schedule` in `usages/config.json`). Warmup
 runs only while Auto-refresh tokens is on and at least one tool has completed its
 token-copy migration. `off` is the default. `force` warms every eligible
@@ -436,7 +436,7 @@ never started records no attempt.
 
 ## Automatic account switching (Settings)
 
-Settings → Server → Accounts & usage → **Automatic account switching** is the owner's control panel for
+Settings → Server → Accounts → **Automatic account switching** is the owner's control panel for
 the quota switcher (the rules and the runner are described in
 [quota-switcher.md](quota-switcher.md)). It appears only for an owner while the account
 switcher is enabled, and is hidden if the server does not serve it. Per tool (Claude,
@@ -485,7 +485,7 @@ reconnect's `ready` frame, and on the first usage hint after each connection;
 the owner also refreshes the Health hold badge. Stored Inbox items follow their
 own event stream updates;
 the owner also re-reads `GET /api/usages`, so an
-open Settings → Server → Accounts & usage panel updates without a reload. While a field in the
+open Settings → Server → Accounts panel updates without a reload. While a field in the
 panel has focus the reload is held so typing is not lost, and it runs once focus
 leaves; a push that arrives during a reload triggers one more reload afterwards.
 The top-bar Usages icon opens the same data (every configured provider and
@@ -499,7 +499,7 @@ in this browser. Each profile shows v1's token-expiry icon (healthy, expiring, e
 `GET /api/credentials/targets`, owner only) and, when the account switcher is on, a SWITCH pill on
 the inactive ones that confirms and calls `POST /api/switcher/{tool}/use`.
 
-The panel and Settings → Server → Accounts & usage draw the same view (v1's tiles: a tile per provider, its accounts one under the other, each limit a
+The panel and Settings → Server → Accounts draw the same view (v1's tiles: a tile per provider, its accounts one under the other, each limit a
 bar with the expected-pace tick, a hairline of the last 48 hours, the numbers, the pace words and the daily target, the credits under the account),
 from a store of the panel's own. In Settings the owner also gets a gear on each tile (Enable, order, Add profile, Import, the credential setup forms),
 rename and delete on an account, and Install anyway for an account that needs re-authentication. The panel is view-only as v1's was: none of those, only
@@ -507,7 +507,7 @@ Switch on an inactive profile (no Install anyway either), the header's refresh a
 counts as none and the figures still show. With every provider off the panel offers an Open Settings → Usages button. A push is held while a field has focus, so a setup form being typed is not redrawn.
 
 The top-bar usages column (the owner and global admins; Refresh and Switch are the owner's) follows the same push while it is
-open, and its Refresh button calls the same forced refresh as Settings → Server → Accounts & usage
+open, and its Refresh button calls the same forced refresh as Settings → Server → Accounts
 (`POST /api/usages/refresh`), then re-reads the overview. Inside the cooldown it
 keeps what it shows and says how long to wait; the cooldown is shared with
 Settings.
@@ -536,7 +536,7 @@ says so on stderr when no snapshot exists or the cache is older than twice the
 refresh interval. Cached values are shown as written (`stale` as the server
 marked it). `GET /api/usages` stays the source of live data.
 
-In Settings → Server → Accounts & usage and in the header popover, a profile whose data is older
+In Settings → Server → Accounts and in the header popover, a profile whose data is older
 than twice the refresh interval (never less than five minutes) is shown as
 stale: its bars and figures are grey, it claims no pace, its reset is the time
 it was due or "Reset passed" instead of a ticking countdown, and a line says
@@ -546,7 +546,7 @@ the age of its oldest profile, so it never claims to be fresher than a card
 below it.
 
 Each window also carries a short history, drawn as a sparkline under its bar
-in Settings → Server → Accounts & usage and in the header popover. The server keeps a bounded
+in Settings → Server → Accounts and in the header popover. The server keeps a bounded
 ring per provider, profile and window in `usages/history.json` (mode 0600, not
 in SQLite): one sample of the used percentage at most every 15 minutes, only
 from a fresh successful snapshot (a stale or failed read leaves a gap, not a
@@ -593,8 +593,10 @@ period, not a measurement of today's usage or an alert threshold.
 
 ## Insights
 
-Settings → Usages has two tabs: **Accounts** (the provider cards and the account
-switcher described above) and **Insights**. Insights reads
+Settings → Server → Usage has two tabs: **Usage** (the instance-wide totals
+described above) and **Insights**. (The Accounts section, formerly "Accounts &
+usage", keeps its `usages` route and no longer holds this tab; an old
+`#settings/server/usages/insights` link lands on Usage.) Insights reads
 `GET /api/usages/insights?range=<7d|30d|90d>&tz=<IANA zone>` — one JSON for every
 section — and redraws on a range change (the default is 30 days). Until the
 saved profile zone is sent as `tz` (the browser's zone only when none is saved);

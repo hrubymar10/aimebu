@@ -1,6 +1,6 @@
 # Ollama Cloud usage
 
-Settings → Server → Accounts & usage → Ollama Cloud accepts a browser `Cookie` request header
+Settings → Server → Accounts → Ollama Cloud accepts a browser `Cookie` request header
 from `ollama.com/settings`, an API key, or both. **Auto** tries the cookie for
 quota data and falls back to the API key; **Cookie** only uses the browser
 header; **API key** only reads the balance endpoint. A rejected key (HTTP 401

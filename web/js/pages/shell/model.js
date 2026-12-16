@@ -1,7 +1,7 @@
 // Import-free: scripts/test-shell-model.cjs runs this module in a vm.
 
 // 'agents' is the caption that starts the second group.
-export const TABS = [['general', 'General'], ['usages', 'Usages'], ['usage', 'Usage'], ['notifications', 'Notifications'], ['account', 'Account'], ['telemetry', 'Telemetry'], ['config', 'Config file'], ['roles', 'Roles'], ['users', 'Users'],
+export const TABS = [['general', 'General'], ['usages', 'Accounts'], ['usage', 'Usage'], ['notifications', 'Notifications'], ['account', 'Account'], ['telemetry', 'Telemetry'], ['config', 'Config file'], ['roles', 'Roles'], ['users', 'Users'],
   ['prompts', 'Prompts'], ['macros', 'Macros'], ['agents'], ['machines', 'Machines'], ['harnesses', 'Harnesses & models']];
 
 const INSTANCE = new Set(['roles', 'prompts', 'macros', 'machines', 'harnesses', 'usage']);
