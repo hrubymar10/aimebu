@@ -127,9 +127,29 @@ assert.deepEqual([hourly.kind, hourly.labels[0], hourly.labels[23], hourly.serie
 assert.deepEqual(m.NIGHT_HOURS, [0, 1, 2, 3, 4, 5, 6, 19, 20, 21, 22, 23], '19:00-07:00 is the shaded half of the day');
 const switching = m.switchesChart(model.switches);
 assert.deepEqual([switching.kind, switching.series.length], ['stacked_bar', 2]);
-const quota = m.quotaChart(model.quota, (window, index) => `${index}:${window.account}`);
-assert.deepEqual([quota.kind, quota.labels, quota.series[0].values, quota.unit], ['bar', ['0:a@example.test'], [92], '%']);
-assert.equal(m.quotaChart({ windows: [{ sessionPeak: null }] }, String), null, 'no window has a peak to draw');
+const quota = m.quotaChart(model.quota);
+assert.deepEqual([quota.kind, quota.labels, quota.series.map(row => [row.name, row.values]), quota.unit],
+  ['bar', ['2026-12-01'], [['a@example.test', [92]]], '%'], 'the quota chart is one series per account over the whole range');
+assert.equal(m.quotaChart({ windows: [{ sessionPeak: null }] }), null, 'no window has a peak to draw');
+// More windows than the old first-60 cut: the chart covers every day, one series per account, with a gap left null.
+const long = { windows: [] };
+for (let day = 1; day <= 70; day++) {
+  long.windows.push({ tool: 'claude', account: 'a@example.test', start: `2026-12-${String(day).padStart(2, '0')}T00:00:00Z`, sessionPeak: 10 + day });
+  if (day % 2 === 0) long.windows.push({ tool: 'claude', account: 'b@example.test', start: `2026-12-${String(day).padStart(2, '0')}T05:00:00Z`, sessionPeak: 20 });
+}
+const spread = m.quotaChart(long);
+assert.equal(spread.labels.length, 70, 'the chart covers the whole range, not the first 60 windows');
+assert.equal(spread.series.length, 2, 'one series per account');
+assert.deepEqual(spread.series.map(row => row.name), ['a@example.test', 'b@example.test']);
+assert.equal(spread.series[0].values[69], 80, 'the last day is drawn');
+assert.equal(spread.series[1].values[0], null, 'a day without a reading is a hole, never 0');
+assert.equal(spread.series[0].values.filter(value => value !== null).length, 70, 'every day of the single-account series is drawn');
+// Over the answer validator's caps the chart says what it cut instead of silently dropping windows: many windows over many
+// days and several accounts, so days × accounts passes the 200-label cap.
+const huge = { windows: Array.from({ length: 300 }, (_, index) => ({ tool: 'claude', account: `acct-${index % 9}`, start: `2026-12-${String(1 + Math.floor(index / 9)).padStart(2, '0')}T00:00:00Z`, sessionPeak: index })) };
+const quotaCapped = m.quotaChart(huge);
+assert.ok(quotaCapped.labels.length * quotaCapped.series.length <= 200, 'the chart stays under the validator caps');
+assert.match(quotaCapped.title, /first \d+ of \d+ days/, 'a cut is named, never silent');
 
 // Missing sections normalize to empty ones instead of throwing.
 const blank = m.normalizeInsights({});

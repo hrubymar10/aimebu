@@ -60,9 +60,17 @@ const data = {
   },
   quota: {
     available: true, samples: 3,
-    windows: [{ tool: 'claude', account: 'main', start: '2026-12-01T10:00:00Z', end: '2026-12-01T15:00:00Z', session_peak: 92, weekly_peak: 91.2, over_ninety_percent: true }],
+    // More windows than the old first-60 cut, spread over several days and two accounts: the chart must draw the whole range.
+    windows: (() => {
+      const windows = [];
+      for (let day = 1; day <= 40; day++) {
+        windows.push({ tool: 'claude', account: 'main', start: `2026-12-${String(day).padStart(2, '0')}T10:00:00Z`, end: `2026-12-${String(day).padStart(2, '0')}T15:00:00Z`, session_peak: 80 + (day % 20), weekly_peak: 91.2, over_ninety_percent: day % 20 >= 10 });
+        windows.push({ tool: 'claude', account: 'spare', start: `2026-12-${String(day).padStart(2, '0')}T15:00:00Z`, end: `2026-12-${String(day).padStart(2, '0')}T20:00:00Z`, session_peak: 40, weekly_peak: 40, over_ninety_percent: false });
+      }
+      return windows;
+    })(),
     weekly_peak: [{ tool: 'claude', account: 'main', percent: 91.2, observed: '2026-12-01T10:00:00Z' }],
-    windows_at_or_above_90_percent: 1,
+    windows_at_or_above_90_percent: 10,
   },
   by_harness: {
     codex: [{ model: 'gpt', sessions: 1, tokens_in: 10, tokens_cache_read: 5, tokens_out: 2, cost: 0.4, accounts: null }],
@@ -72,6 +80,8 @@ const data = {
 };
 
 async function main() {
+  // Every seeded quota window has a session peak, so the chart's mark count must equal the whole list.
+  const fixtureWindowCount = () => data.quota.windows.length;
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
@@ -148,6 +158,9 @@ async function main() {
       // The night hours are shaded and the quota chart carries the 100% line.
       assert.equal(await page.evaluate(() => document.querySelectorAll('#insights-time .visual-plan-chart-highlight').length), 12, '19:00-07:00 is shaded');
       assert.equal(await page.evaluate(() => !!document.querySelector('#insights-quota .visual-plan-chart-reference-line')), true, 'the quota chart has the dashed 100% line');
+      // The quota chart covers the whole range, one series per account, not the first 60 windows.
+      assert.equal(await page.evaluate(() => document.querySelectorAll('#insights-quota .visual-plan-chart-mark').length), fixtureWindowCount(), 'every window with a peak is drawn');
+      assert.equal(await page.evaluate(() => [...document.querySelectorAll('#insights-quota .visual-plan-chart-legend span')].length), 2, 'one series per account');
       // The gaps box is rendered from the API's list.
       assert.match(await page.$eval('#insights-gaps', el => el.textContent), /Turns without token counts \(3\)/);
       await page.close();

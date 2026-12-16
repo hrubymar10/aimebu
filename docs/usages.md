@@ -622,12 +622,14 @@ The tab shows:
   the API reports it.
 - Cost by project, top rooms, the cost share by role, sessions by role and
   harness as stacked bars, and the role-and-harness sessions/agents/cost table.
-- The quota peak in each five-hour window as bars with a dashed 100% line, the
-  weekly peaks and the number of windows at or above 90%. Five-hour windows sit
+- The quota peak by day as bars with a dashed 100% line, one series per account
+  over the whole range (a day without a reading is a hole, not 0), the weekly
+  peaks and the number of windows at or above 90%. Five-hour windows sit
   on the Unix epoch (every five hours counted from 1970-01-01 UTC), and a weekly
   peak's time is the sample it came from, not the end of the range. The whole quota
   section is hidden unless the API says `quota.available`, so a worker never
-  sees another account's limits.
+  sees another account's limits. The chart never truncates silently: if a range
+  ever exceeds the chart's caps, its title says `first N of M days`.
 - Per-harness tables for Codex and for pi/opencode; a `null` token count or
   account count is `unknown`.
 - A "What the data can't answer" box built from the API's `gaps` list (each gap

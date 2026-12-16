@@ -123,14 +123,13 @@ function ByWork({ byWork }) {
 
 function Quota({ quota }) {
   if (!quota.available) return null;
-  const label = (window, index) => `${[window.tool, window.account].filter(Boolean).join(' · ') || `#${index + 1}`} ${clockTime(window.start) || ''}`.trim();
-  const chart = quotaChart(quota, label);
+  const chart = quotaChart(quota);
   const weeklyColumns = ['Tool', 'Account', 'Weekly peak', 'Observed'];
   const weeklyRows = quota.weeklyPeak.map(row => [row.tool || UNKNOWN, row.account || UNKNOWN, percent(row.percent), row.observed ? clockTime(row.observed) || row.observed : UNKNOWN]);
   const windowColumns = ['Tool', 'Account', 'Start', 'End', 'Session peak', 'Weekly peak', 'At or above 90%'];
   const windowRows = quota.windows.map(row => [row.tool || UNKNOWN, row.account || UNKNOWN, clockTime(row.start) || UNKNOWN, clockTime(row.end) || UNKNOWN, percent(row.sessionPeak), percent(row.weeklyPeak), row.over90 ? 'yes' : 'no']);
   const empty = !chart && !weeklyRows.length && !windowRows.length;
-  return html`<${Section} id="quota" title="Quota peak in each 5-hour window" empty=${empty} note=${`Windows at or above 90%: ${count(quota.atOrAbove90)}`}>
+  return html`<${Section} id="quota" title="Quota peak by day" empty=${empty} note=${`Windows at or above 90%: ${count(quota.atOrAbove90)}`}>
     ${chart ? html`<${ChartSlot} data=${chart} reference=${{ value: 100, label: '100%' }} />` : null}
     <details class="insights-table-alt"><summary>Table: quota windows</summary><${Table} caption="Quota windows" columns=${windowColumns} rows=${windowRows} /></details>
     <${Table} caption="Weekly quota peaks" columns=${weeklyColumns} rows=${weeklyRows} />

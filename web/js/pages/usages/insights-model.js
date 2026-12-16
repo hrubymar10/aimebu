@@ -322,12 +322,23 @@ export function switchesChart(model) {
   };
 }
 
-export function quotaChart(model, label, limit = 60) {
-  const windows = model.windows.filter(window => window.sessionPeak !== null).slice(0, limit);
-  if (!windows.length) return null;
+export function quotaChart(model) {
+  const days = [], accounts = [], cells = new Map();
+  for (const window of model.windows) {
+    if (window.sessionPeak === null || !window.start) continue;
+    const day = window.start.slice(0, 10), account = window.account || window.tool || 'unknown';
+    if (!cells.has(day)) { cells.set(day, new Map()); days.push(day); }
+    const row = cells.get(day);
+    row.set(account, Math.max(row.get(account) ?? 0, Number(window.sessionPeak) || 0));
+    if (!accounts.includes(account)) accounts.push(account);
+  }
+  if (!days.length) return null;
+  // The answer validator caps labels x series at 200, so cut whole days off the end and say so instead of dropping windows silently.
+  const keep = Math.min(days.length, Math.max(1, Math.floor(200 / accounts.length)));
+  const kept = days.slice(0, keep);
   return {
-    kind: 'bar', title: 'Quota peak in each 5-hour window', x_label: 'Window', y_label: 'Used', unit: '%',
-    labels: windows.map((window, index) => label(window, index)),
-    series: [{ name: 'Peak', values: windows.map(window => num(window.sessionPeak) ?? 0) }],
+    kind: 'bar', title: keep < days.length ? `Quota peak by day, first ${keep} of ${days.length} days` : 'Quota peak by day',
+    x_label: 'Day', y_label: 'Used', unit: '%', labels: kept,
+    series: accounts.map(account => ({ name: account, values: kept.map(day => cells.get(day).get(account) ?? null) })),
   };
 }
