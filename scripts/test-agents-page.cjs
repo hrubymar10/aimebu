@@ -138,6 +138,41 @@ async function main() {
     const page = await mount({ owner: false, role: 'viewer' });
     const compactable = agent('a1', 'ada', { tool: 'pi', can_compact: true });
     await show(page, 'r1', [compactable, agent('a2', 'bert', { tool: 'pi', can_compact: false })]);
+    // The store arms its compact refresh as a setTimeout, so run the long timers on a controllable clock: the
+    // assertions advance to the due instant and read the armed state instead of sleeping, which a loaded page can
+    // overrun past a timer. Short timers (settle) stay real.
+    await page.evaluate(() => {
+      const realSetTimeout = window.setTimeout.bind(window), realClearTimeout = window.clearTimeout.bind(window);
+      let now = 0, next = 1;
+      const timers = new Map();
+      window.setTimeout = (callback, delay = 0, ...args) => {
+        const ms = Number(delay) || 0;
+        if (ms < 1000) return realSetTimeout(callback, ms, ...args);
+        const id = `compact-${next++}`;
+        timers.set(id, { callback, args, delay: ms, due: now + ms });
+        return id;
+      };
+      window.clearTimeout = id => { if (!timers.delete(id)) realClearTimeout(id); };
+      window.__compactTimers = {
+        pending: () => [...timers.values()].sort((left, right) => left.due - right.due).map(timer => [timer.delay, timer.due - now]),
+        advance: ms => {
+          const end = now + ms;
+          for (;;) {
+            let dueID = '', due = null;
+            for (const [id, timer] of timers) if (timer.due <= end && (!due || timer.due < due.due)) { dueID = id; due = timer; }
+            if (!due) break;
+            timers.delete(dueID);
+            now = due.due;
+            due.callback(...due.args);
+          }
+          now = end;
+        },
+        restore: () => { window.setTimeout = realSetTimeout; window.clearTimeout = realClearTimeout; delete window.__compactTimers; },
+      };
+    });
+    const pendingTimers = () => page.evaluate(() => window.__compactTimers.pending());
+    const waitTimers = expected => page.waitForFunction(expected => JSON.stringify(window.__compactTimers.pending()) === JSON.stringify(expected), {}, expected);
+    const advanceTimers = ms => page.evaluate(ms => window.__compactTimers.advance(ms), ms);
     assert.equal(await page.$('[data-agent-id=a2] .agent-compact'), null, 'the outsider has no compact action');
     assert.deepEqual(await page.$eval('[data-agent-id=a1] .agent-compact', node => [node.title, node.querySelector('svg')?.tagName.toLowerCase(), node.disabled]),
       ['Compact now: queue native-session compaction before the next turn', 'svg', false]);
@@ -169,9 +204,12 @@ async function main() {
     for (const [direction, skew] of [['ahead', 10 * 60 * 1000], ['behind', -10 * 60 * 1000]]) {
       await skewClock(skew);
       await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 1800 } }]);
+      await waitTimers([[1800, 1800]]);
+      assert.deepEqual(await pendingTimers(), [[1800, 1800]], `${direction}: the timer is armed from expires_in_ms`);
       const beforeTimer = await count(page, 'GET', '/api/rooms/r1/agents');
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
+      await advanceTimers(1799);
       assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), beforeTimer, `${direction}: no re-fetch before expires_in_ms passes`);
+      await advanceTimers(1);
       const expiredIndex = await waitRequest(page, 'GET', '/api/rooms/r1/agents', 4000);
       assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), beforeTimer + 1, `${direction}: the due result triggers one re-fetch`);
       await answer(page, expiredIndex, 200, [compactable]);
@@ -181,12 +219,17 @@ async function main() {
     await page.evaluate(() => { if (window.__realDateNow) Date.now = window.__realDateNow; window.__panel.store.now.value = Date.now(); });
     // A refresh that still answers with the line arms again from its new server-relative value.
     await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 1200 } }]);
+    await waitTimers([[1200, 1200]]);
+    await advanceTimers(1200);
     const firstRearm = await waitRequest(page, 'GET', '/api/rooms/r1/agents', 4000);
     await answer(page, firstRearm, 200, [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 1400 } }]);
     await settle(page);
+    await waitTimers([[1400, 1400]]);
+    assert.deepEqual(await pendingTimers(), [[1400, 1400]], 'the re-armed timer uses the new expires_in_ms');
     const afterRearm = await count(page, 'GET', '/api/rooms/r1/agents');
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
+    await advanceTimers(1399);
     assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterRearm, 'the re-armed timer waits for the new expires_in_ms');
+    await advanceTimers(1);
     const secondRearm = await waitRequest(page, 'GET', '/api/rooms/r1/agents', 4000);
     assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterRearm + 1, 'the line re-arms one timer until it expires');
     await answer(page, secondRearm, 200, [compactable]);
@@ -194,10 +237,14 @@ async function main() {
     assert.equal(await page.$('[data-agent-id=a1] .agent-compact-status'), null, 'the re-armed refresh lets the line go');
     // A second state replaces the timer rather than stacking another one.
     await refresh(page, 'r1', [{ ...compactable, compact: { status: 'failed', requested_by_id: 'usr_me', error: 'first', expires_in_ms: 1200 } }]);
+    await waitTimers([[1200, 1200]]);
     await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 3000 } }]);
+    await waitTimers([[3000, 3000]]);
+    assert.deepEqual(await pendingTimers(), [[3000, 3000]], 'the earlier result timer was replaced, not stacked');
     const afterSecond = await count(page, 'GET', '/api/rooms/r1/agents');
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1800)));
+    await advanceTimers(2999);
     assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterSecond, 'the earlier result timer was replaced, not stacked');
+    await advanceTimers(1);
     const replacedIndex = await waitRequest(page, 'GET', '/api/rooms/r1/agents', 3000);
     assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterSecond + 1, 'one timer for the later result');
     await answer(page, replacedIndex, 200, [compactable]);
@@ -206,22 +253,30 @@ async function main() {
     // A pending state and a missing result both clear the timer too.
     for (const next of [{ ...compactable, compact: { status: 'pending', requested_by_id: 'usr_me' } }, compactable]) {
       await refresh(page, 'r1', [{ ...compactable, compact: { status: 'failed', requested_by_id: 'usr_me', error: 'first', expires_in_ms: 1200 } }]);
+      await waitTimers([[1200, 1200]]);
       await refresh(page, 'r1', [next]);
+      await waitTimers([]);
+      assert.deepEqual(await pendingTimers(), [], 'a newer state clears the result timer');
       const beforeCancel = await count(page, 'GET', '/api/rooms/r1/agents');
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1500)));
+      await advanceTimers(1500);
       assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), beforeCancel, 'a newer state clears the result timer');
     }
     // clear() and destroy() cancel the timer.
     await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 1200 } }]);
+    await waitTimers([[1200, 1200]]);
     await page.evaluate(() => window.__panel.store.clear());
+    await waitTimers([]);
     const afterClear = await count(page, 'GET', '/api/rooms/r1/agents');
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1500)));
+    await advanceTimers(1500);
     assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterClear, 'clear() cancels the result timer');
     await refresh(page, 'r1', [{ ...compactable, compact: { status: 'done', requested_by_id: 'usr_me', expires_in_ms: 1200 } }]);
+    await waitTimers([[1200, 1200]]);
     await page.evaluate(() => window.__panel.store.destroy());
+    await waitTimers([]);
     const afterDestroy = await count(page, 'GET', '/api/rooms/r1/agents');
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1500)));
+    await advanceTimers(1500);
     assert.equal(await count(page, 'GET', '/api/rooms/r1/agents'), afterDestroy, 'destroy() cancels the result timer');
+    await page.evaluate(() => window.__compactTimers.restore());
     await page.close();
   }
 
