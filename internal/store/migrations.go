@@ -2555,7 +2555,13 @@ CREATE TABLE harness_provider_ids (
 INSERT INTO harness_provider_ids(launcher_id,id,position) SELECT launcher_id,id,position FROM harness_provider;
 DROP TABLE harness_provider;
 ALTER TABLE harness_provider_ids RENAME TO harness_provider;
-`}, {200, roleNeedsAttentionEtiquetteMigration()}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c).
+`}, {200, roleNeedsAttentionEtiquetteMigration()}, {201, `
+-- The Usage Insights tab reads a time range of usage_record across the projects one person may see, and the switch and limit events of the
+-- same range. usage_record's indexes all lead with a scope column, so a range over several projects scanned the whole table; the switch and
+-- limit counts filter event by kind and time, which the seq index cannot serve.
+CREATE INDEX IF NOT EXISTS usage_record_time ON usage_record(created_at);
+CREATE INDEX IF NOT EXISTS event_kind_time ON event(kind, created_at);
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903).
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

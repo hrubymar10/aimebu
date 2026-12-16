@@ -48,6 +48,16 @@ background, and marks them estimated: they count in the totals and in the
 `pricing_missing` system event, so a gap that would leave turns uncosted is
 visible before it distorts the totals.
 
+## Insights
+
+`GET /api/usages/insights?range=7d|30d|90d&tz=<IANA zone>` is the Usage tab's
+Insights view: the same figures the tab shows, in one document, scoped to the
+projects the caller belongs to, with what the data cannot answer listed in
+`gaps`. The cost per account and the switches' manual count are among those
+gaps, because a usage record names no login and a manual switch leaves no
+durable record; the account and quota sections are the owner's and the global
+admins' only.
+
 ## Remaining-quota alerts
 
 Settings → Server → Accounts & usage sets global warning and critical thresholds (20% and 10%
@@ -580,3 +590,123 @@ period, not a measurement of today's usage or an alert threshold.
 - [GitHub Copilot setup and quota shapes](github-copilot.md)
 - [Mistral Vibe quota and spend](mistral.md)
 - [Ollama Cloud cookie and API-key modes](ollama-cloud.md)
+
+## Insights
+
+Settings → Usages has two tabs: **Accounts** (the provider cards and the account
+switcher described above) and **Insights**. Insights reads
+`GET /api/usages/insights?range=<7d|30d|90d>&tz=<IANA zone>` — one JSON for every
+section — and redraws on a range change (the default is 30 days). Until the
+saved profile zone is sent as `tz` (the browser's zone only when none is saved);
+every day, hour and quota-window time the tab prints goes through the app's own
+formatter (`web/js/time.js`). A date-only day label is the calendar day in every
+zone.
+
+The tab shows:
+
+- KPI tiles: value at list prices with its coverage, turns/responses and the
+  accounts and projects seen, agents at once (the median over ten-minute slots
+  that had someone working plus the peak, split into leaders and workers),
+  account switches (manual and automatic, `null` when accounts are hidden) with
+  limit stops, the peak weekly quota per tool and account, and worker/reviewer
+  session counts.
+- Daily cost by model as stacked bars, with a table of turns/responses, input,
+  cache writes, cache reads, output, value and cache-read share. A token count
+  the server did not report is `unknown`, never `0`.
+- Cost per hour (0–23) as bars, with 19:00–07:00 shaded, and the weekend /
+  weekday-evening / weekday-working cost, responses and share of the cost.
+- Switches and limit stops per day as stacked bars, plus cost per account when
+  the API reports it.
+- Cost by project, top rooms, the cost share by role, sessions by role and
+  harness as stacked bars, and the role-and-harness sessions/agents/cost table.
+- The quota peak in each five-hour window as bars with a dashed 100% line, the
+  weekly peaks and the number of windows at or above 90%. Five-hour windows sit
+  on the Unix epoch (every five hours counted from 1970-01-01 UTC), and a weekly
+  peak's time is the sample it came from, not the end of the range. The whole quota
+  section is hidden unless the API says `quota.available`, so a worker never
+  sees another account's limits.
+- Per-harness tables for Codex and for pi/opencode; a `null` token count or
+  account count is `unknown`.
+- A "What the data can't answer" box built from the API's `gaps` list (each gap
+  is a label with an optional count).
+
+Each chart is drawn by the shared `web/js/chart.js` (with its per-segment
+tooltip and aria label) and each has a table alternative in a `<details>`. The
+table carries the totals and splits behind its chart; the daily chart's
+per-day, per-model values and the hourly chart's 24 values are read from the
+chart's labelled marks, not from the table. The tab itself is a lazily
+fetched chunk (`web/js/pages/usages/insights-page.js`), like the other heavy
+pages; the entry keeps only the tab list. The tab is busy from its first paint,
+before the first answer, and draws a loading state from that moment; the range
+selector stays usable while a read is in flight, and switching the range aborts
+the previous request through its `AbortSignal` (so the server stops the query
+through the request context) and keeps only the last answer. Empty and error
+states replace the view, and the styles use the theme tokens, so the
+high-contrast themes keep the text and table rules readable.
+
+The JSON the tab expects (a field the server omits or sends as `null` stays
+`unknown` in the tables; a missing chart segment is drawn as 0; lists are `[]`
+and never `null`):
+
+```
+{
+  "range": "30d", "tz": "Europe/Prague", "since": "…", "until": "…",
+  "kpi": {
+    "cost": 0, "cost_coverage": "known|estimated|partial|unknown",
+    "turns": 0, "responses": 0,
+    "agents_at_once": {"typical": 0, "peak": 0, "slot_minutes": 10,
+      "slots": 0, "active_slots": 0,
+      "leaders": {"typical": 0, "peak": 0}, "workers": {"typical": 0, "peak": 0}},
+    "switches": {"automatic": 0, "manual": null, "limit_stops": 0},
+    "peak_weekly_quota": [{"tool": "…", "account": "…", "percent": 0,
+      "observed": "…"}],
+    "sessions": {"worker": 0, "reviewer": 0}, "partial": false,
+    "accounts_seen": 0, "projects": 0
+  },
+  "daily_by_model": [{"day": "2026-12-01", "model": "…", "responses": 0,
+    "tokens_in": 0, "tokens_out": 0, "tokens_cache_read": 0,
+    "tokens_cache_write": null, "cost": 0}],
+  "by_model": [{"model": "…", "turns": 0, "responses": 0, "tokens_in": 0,
+    "tokens_out": 0, "tokens_cache_read": 0, "tokens_cache_write": null,
+    "cost": 0, "cost_estimated": false, "cache_read_share": 0}],
+  "time_of_day": {
+    "hours": [{"hour": 0, "cost": 0, "responses": 0}],
+    "weekends": {"cost": 0, "responses": 0, "share": 0},
+    "weekday_evenings_nights": {"cost": 0, "responses": 0, "share": 0},
+    "weekday_working": {"cost": 0, "responses": 0, "share": 0}
+  },
+  "switches_by_day": [{"day": "2026-12-01", "automatic": 0, "manual": null,
+    "limit_stops": 0}],
+  "cost_by_account": [],
+  "by_work": {
+    "by_project": [{"id": "…", "label": "…", "turns": 0, "responses": 0,
+      "cost": 0}],
+    "top_rooms": [{"id": "…", "label": "…", "project_id": "…", "turns": 0,
+      "responses": 0, "cost": 0}],
+    "by_role": [{"role": "worker", "responses": 0, "sessions": 0,
+      "cost": 0, "share": 0}],
+    "sessions_by_role_harness": [{"role": "…", "harness": "…",
+      "sessions": 0}],
+    "table": [{"role": "…", "harness": "…", "sessions": 0, "agents": 0,
+      "workers": null, "cost": 0}]
+  },
+  "quota": {
+    "available": false, "samples": 0,
+    "windows": [{"tool": "…", "account": "…", "start": "…", "end": "…",
+      "session_peak": null, "weekly_peak": null,
+      "over_ninety_percent": false}],
+    "weekly_peak": [{"tool": "…", "account": "…", "percent": 0,
+      "observed": "…"}],
+    "windows_at_or_above_90_percent": 0
+  },
+  "by_harness": {
+    "codex": [{"model": "…", "sessions": 0, "tokens_in": 0,
+      "tokens_cache_read": 0, "tokens_out": 0, "cost": 0,
+      "accounts": null}],
+    "pi_opencode": [{"harness": "pi", "model": "…", "provider": "…",
+      "sessions": 0, "responses": 0, "tokens": null,
+      "share_turns_without_tokens": 0}]
+  },
+  "gaps": [{"key": "turns_without_tokens", "label": "…", "count": 0}]
+}
+```

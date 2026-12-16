@@ -65,7 +65,7 @@ func init() {
 		"GET /api/projects", "GET /api/inbox", "GET /api/events", "GET /api/events/cursor", "GET /api/system-events", "GET /api/agent-dms",
 		"GET /api/team-flows", "GET /api/team-flows/recommended-models", "GET /api/roles", "GET /api/users", "GET /api/macros",
 		"GET /api/prompts", "GET /api/spawn-catalog", "GET /api/machines", "GET /api/machine", "GET /api/machines/directories",
-		"GET /api/cron/preview", "GET /api/credentials/targets", "GET /api/usages", "GET /api/limit-guard", "GET /api/quota-switcher",
+		"GET /api/cron/preview", "GET /api/credentials/targets", "GET /api/usages", "GET /api/usages/insights", "GET /api/limit-guard", "GET /api/quota-switcher",
 		"GET /api/switcher", "GET /api/sounds", "GET /api/usage-limit-default")
 	allow("an instance-wide setting or action for the owner and global admins (or the project owner when it creates something of its own): the answer to anyone else is 403 by the handler's own guard, and none of it takes a project id in the path",
 		"POST /api/projects", "POST /api/roles", "POST /api/cleanup", "GET /api/cleanup/log", "GET /api/cleanup/settings", "PUT /api/cleanup/settings",

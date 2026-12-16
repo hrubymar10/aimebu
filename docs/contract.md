@@ -1343,9 +1343,28 @@ Inbox, usage, events, settings
   not known yet", never as the compaction point.
   Indexed by
   (agent_id, created_at), (room_id, created_at), (project_id, created_at) and (turn_id) (migration 75),
+  and by (created_at) for the usage insights range (migration 201),
   with turn(room_id, started_at) and room(project_id), so the limit checks, the
   agent card and the profile never scan the table; a test asks SQLite for
   each plan
+- **`GET /api/usages/insights?range=7d|30d|90d&tz=<IANA zone>`** answers one
+  document for the Usage tab's Insights view: the KPI tiles, the daily cost by
+  model and the model table, the cost per hour and the weekend,
+  evening-and-night and working-hours splits, the switches and limit stops per
+  day, the cost by project, room and role with the sessions by role and harness,
+  the quota peaks in each five-hour window per account, the per-harness tables,
+  and the list of what the data cannot answer. `range` defaults to `30d` and an
+  unknown value answers `400`; `tz` defaults to `UTC` and an unknown IANA zone
+  answers `400`. Days and hours are bucketed in `tz`. Every figure comes from
+  aimebu's own data: `usage_record`, `turn`, the agent's role and harness, the
+  provider-limit and quota-switch events, and the quota switcher's decision
+  journal. A token count nobody reported is `null`, never `0`, and so is any
+  figure that cannot be known. The route requires a signed-in person and reads
+  only the projects that person belongs to; another project's name or room never
+  appears. The account and quota sections are filled only for the owner and the
+  global admins; anyone else reads `quota.available: false`, an empty
+  `kpi.peak_weekly_quota`, `switches.automatic: 0` and the `accounts_restricted`
+  gap. The route reads the read pool, never the write lock.
 - **event**(id, seq UNIQUE, kind, project_id?, room_id?, agent_id?,
   turn_id?, payload_json, created_at, raw_hash?) — same transaction as the change;
   `raw_hash` is the sha256 of a supervisor event's raw frame, for the replay-conflict check (migration 155); NULL on every other event and on rows written before the migration, which are checked against the frame their payload still carries

@@ -1,0 +1,442 @@
+{
+  "range": "30d",
+  "tz": "Europe/Prague",
+  "since": "2026-05-16T20:00:00.000000000Z",
+  "until": "2026-06-15T20:00:00.000000000Z",
+  "kpi": {
+    "cost": 2,
+    "cost_coverage": "partial",
+    "turns": 3,
+    "responses": 3,
+    "agents_at_once": {
+      "typical": 1,
+      "peak": 2,
+      "slot_minutes": 10,
+      "slots": 4320,
+      "active_slots": 4,
+      "leaders": {
+        "typical": 0,
+        "peak": 1
+      },
+      "workers": {
+        "typical": 1,
+        "peak": 1
+      }
+    },
+    "switches": {
+      "automatic": 1,
+      "manual": null,
+      "limit_stops": 1
+    },
+    "peak_weekly_quota": [
+      {
+        "tool": "claude",
+        "account": "alpha",
+        "percent": 45,
+        "observed": "2026-06-15T09:05:00.000000000Z"
+      },
+      {
+        "tool": "claude",
+        "account": "beta",
+        "percent": 91,
+        "observed": "2026-06-15T09:05:00.000000000Z"
+      }
+    ],
+    "sessions": {
+      "worker": 2,
+      "reviewer": 1
+    },
+    "partial": false,
+    "accounts_seen": 2,
+    "projects": 1
+  },
+  "daily_by_model": [
+    {
+      "day": "2026-06-13",
+      "model": "unlisted-model",
+      "responses": 1,
+      "tokens_in": 5,
+      "tokens_out": 1,
+      "tokens_cache_read": null,
+      "tokens_cache_write": null,
+      "cost": null
+    },
+    {
+      "day": "2026-06-15",
+      "model": "gpt-6-sol",
+      "responses": 2,
+      "tokens_in": 100,
+      "tokens_out": 10,
+      "tokens_cache_read": 900,
+      "tokens_cache_write": null,
+      "cost": 2
+    }
+  ],
+  "by_model": [
+    {
+      "model": "gpt-6-sol",
+      "turns": 2,
+      "responses": 2,
+      "tokens_in": 100,
+      "tokens_out": 10,
+      "tokens_cache_read": 900,
+      "tokens_cache_write": null,
+      "cost": 2,
+      "cost_estimated": false,
+      "cache_read_share": 0.9
+    },
+    {
+      "model": "unlisted-model",
+      "turns": 1,
+      "responses": 1,
+      "tokens_in": 5,
+      "tokens_out": 1,
+      "tokens_cache_read": null,
+      "tokens_cache_write": null,
+      "cost": null,
+      "cost_estimated": false,
+      "cache_read_share": null
+    }
+  ],
+  "time_of_day": {
+    "hours": [
+      {
+        "hour": 0,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 1,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 2,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 3,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 4,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 5,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 6,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 7,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 8,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 9,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 10,
+        "cost": 1.5,
+        "responses": 1
+      },
+      {
+        "hour": 11,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 12,
+        "cost": null,
+        "responses": 1
+      },
+      {
+        "hour": 13,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 14,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 15,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 16,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 17,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 18,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 19,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 20,
+        "cost": 0.5,
+        "responses": 1
+      },
+      {
+        "hour": 21,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 22,
+        "cost": null,
+        "responses": 0
+      },
+      {
+        "hour": 23,
+        "cost": null,
+        "responses": 0
+      }
+    ],
+    "weekends": {
+      "cost": null,
+      "responses": 1,
+      "share": null
+    },
+    "weekday_evenings_nights": {
+      "cost": 0.5,
+      "responses": 1,
+      "share": 0.25
+    },
+    "weekday_working": {
+      "cost": 1.5,
+      "responses": 1,
+      "share": 0.75
+    }
+  },
+  "switches_by_day": [
+    {
+      "day": "2026-06-15",
+      "automatic": 1,
+      "manual": null,
+      "limit_stops": 1
+    }
+  ],
+  "cost_by_account": [],
+  "by_work": {
+    "by_project": [
+      {
+        "id": "prj_01M9TBJTV4EWDVTGVCBNSRZ2K4",
+        "label": "test",
+        "turns": 3,
+        "responses": 3,
+        "cost": 2
+      }
+    ],
+    "top_rooms": [
+      {
+        "id": "room_01M9TBJV0P3KH09GD35191Z757",
+        "label": "Home",
+        "project_id": "prj_01M9TBJTV4EWDVTGVCBNSRZ2K4",
+        "turns": 3,
+        "responses": 3,
+        "cost": 2
+      }
+    ],
+    "by_role": [
+      {
+        "role": "leader",
+        "responses": 1,
+        "sessions": 1,
+        "cost": 1.5,
+        "share": 0.75
+      },
+      {
+        "role": "worker",
+        "responses": 2,
+        "sessions": 2,
+        "cost": 0.5,
+        "share": 0.25
+      }
+    ],
+    "sessions_by_role_harness": [
+      {
+        "role": "leader",
+        "harness": "codex",
+        "sessions": 1
+      },
+      {
+        "role": "reviewer",
+        "harness": "claude",
+        "sessions": 1
+      },
+      {
+        "role": "worker",
+        "harness": "codex",
+        "sessions": 1
+      },
+      {
+        "role": "worker",
+        "harness": "pi",
+        "sessions": 1
+      }
+    ],
+    "table": [
+      {
+        "role": "leader",
+        "harness": "codex",
+        "sessions": 1,
+        "agents": 1,
+        "workers": 2,
+        "cost": 1.5
+      },
+      {
+        "role": "reviewer",
+        "harness": "claude",
+        "sessions": 1,
+        "agents": 1,
+        "workers": null,
+        "cost": null
+      },
+      {
+        "role": "worker",
+        "harness": "codex",
+        "sessions": 1,
+        "agents": 1,
+        "workers": null,
+        "cost": 0.5
+      },
+      {
+        "role": "worker",
+        "harness": "pi",
+        "sessions": 1,
+        "agents": 1,
+        "workers": null,
+        "cost": null
+      }
+    ]
+  },
+  "quota": {
+    "available": true,
+    "samples": 1,
+    "windows": [
+      {
+        "tool": "claude",
+        "account": "alpha",
+        "start": "2026-06-15T09:00:00.000000000Z",
+        "end": "2026-06-15T14:00:00.000000000Z",
+        "session_peak": 92,
+        "weekly_peak": 45,
+        "over_ninety_percent": true
+      },
+      {
+        "tool": "claude",
+        "account": "beta",
+        "start": "2026-06-15T09:00:00.000000000Z",
+        "end": "2026-06-15T14:00:00.000000000Z",
+        "session_peak": 20,
+        "weekly_peak": 91,
+        "over_ninety_percent": false
+      }
+    ],
+    "weekly_peak": [
+      {
+        "tool": "claude",
+        "account": "alpha",
+        "percent": 45,
+        "observed": "2026-06-15T09:05:00.000000000Z"
+      },
+      {
+        "tool": "claude",
+        "account": "beta",
+        "percent": 91,
+        "observed": "2026-06-15T09:05:00.000000000Z"
+      }
+    ],
+    "windows_at_or_above_90_percent": 1
+  },
+  "by_harness": {
+    "codex": [
+      {
+        "model": "gpt-6-sol",
+        "sessions": 2,
+        "tokens_in": 100,
+        "tokens_cache_read": 900,
+        "tokens_out": 10,
+        "cost": 2,
+        "accounts": null
+      }
+    ],
+    "pi_opencode": [
+      {
+        "harness": "pi",
+        "model": "unlisted-model",
+        "provider": "local",
+        "sessions": 1,
+        "responses": 1,
+        "tokens": 6,
+        "share_turns_without_tokens": 0
+      }
+    ]
+  },
+  "gaps": [
+    {
+      "key": "turns_without_tokens",
+      "label": "turns that reported no token counts",
+      "count": 1
+    },
+    {
+      "key": "responses_without_tokens",
+      "label": "responses that reported no token counts",
+      "count": 1
+    },
+    {
+      "key": "responses_without_cost",
+      "label": "responses whose cost is unknown",
+      "count": 1
+    },
+    {
+      "key": "models_without_price",
+      "label": "models without a price in the price list",
+      "count": 1
+    },
+    {
+      "key": "responses_without_account",
+      "label": "a usage record names no account (login), so cost per account cannot be computed",
+      "count": null
+    },
+    {
+      "key": "manual_switches_unrecorded",
+      "label": "a manual account switch leaves no durable record; only the latest manual choice is known",
+      "count": null
+    },
+    {
+      "key": "quota_readings_sparse",
+      "label": "quota percentages come from switch decisions only, which keep the last 50 per tool, so a quiet week has no reading",
+      "count": 1
+    }
+  ]
+}
