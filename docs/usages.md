@@ -633,6 +633,15 @@ The tab shows:
   targets, the key figures are two short cards per row, and a chart too
   narrow to spare words for its y-axis title drops the title (the tick
   figures keep the unit); on a wide screen the title is back.
+- One heading per section: the section's heading is the only place its name
+  prints — a chart inside it keeps the name in its accessible label, a
+  table inside a details keeps the toggle's summary, and a harness table's
+  caption is the heading itself.
+- The charts draw with categorical colours only (no series reads as disabled
+  text), and a session role whose whole total is a sliver of the biggest
+  role's folds into one `Other` series; the tables keep every role. Under
+  the high-contrast themes the chart grid sits a step below the series'
+  brightness and the main series carries a dashed outline as its pattern.
 - Switches and limit stops per day as stacked bars over the whole range the
   API names, earliest to latest, with a day without an event left empty (a
   hole, never `0`), the peak day named in the title, plus cost per account

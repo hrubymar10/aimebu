@@ -12,6 +12,11 @@ import {
 // bar segment and the aria label; each chart is followed by the same figures as a table, inside a <details>.
 const ChartSlot = lazyComponent(() => import('../../chart.js').then(module => module.Chart), 'chart');
 
+// The Insights charts draw with categorical colours only, so no series reads as disabled text in any theme; the chat
+// plan's charts pass no palette and keep the shared default list, which still carries the two text colours.
+const INSIGHTS_PALETTE = ['var(--accent)', 'var(--green-text)', 'var(--orange)', 'var(--purple)', 'var(--red)', 'var(--accent-hover)'];
+const InsightsChart = props => html`<${ChartSlot} ...${props} palette=${INSIGHTS_PALETTE} />`;
+
 const compactNumber = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const fullCount = new Intl.NumberFormat('en-US');
 const value = number => number === null || number === undefined ? UNKNOWN : number;
@@ -54,7 +59,7 @@ function cellValue(cell) {
   return cell !== null && typeof cell === 'object' && !Array.isArray(cell) ? cell : { text: cell };
 }
 
-function Table({ caption, columns, rows }) {
+function Table({ caption, captionId, columns, rows }) {
   if (!rows.length) return null;
   const specs = columns.map(columnSpec);
   const identity = specs.findIndex(column => column.identity);
@@ -68,7 +73,7 @@ function Table({ caption, columns, rows }) {
     index === primaryIndex ? 'is-primary' : '',
   ].filter(Boolean).join(' ');
   return html`<div class="insights-table-wrap"><table class="insights-table">
-    <caption>${caption}</caption>
+    ${caption ? html`<caption id=${captionId}>${caption}</caption>` : null}
     <thead><tr>${specs.map(spec => html`<th scope="col" class=${spec.numeric ? 'is-num' : null}>${spec.label}</th>`)}</tr></thead>
     <tbody>${rows.map(row => html`<tr>${row.map((cell, index) => {
       const spec = specs[index] || { label: '' };
@@ -90,8 +95,8 @@ function Section({ id, title, empty, note, children }) {
 function ChartWithTable({ id, title, data, highlight = null, reference = null, columns, rows }) {
   const empty = !data && !rows.length;
   return html`<${Section} id=${id} title=${title} empty=${empty}>
-    ${data ? html`<${ChartSlot} data=${data} highlight=${highlight} reference=${reference} />` : null}
-    ${rows.length ? html`<details class="insights-table-alt"><summary>Table: ${title}</summary><${Table} caption=${title} columns=${columns} rows=${rows} /></details>` : null}
+    ${data ? html`<${InsightsChart} data=${data} highlight=${highlight} reference=${reference} caption=${false} />` : null}
+    ${rows.length ? html`<details class="insights-table-alt"><summary>Table: ${title}</summary><${Table} columns=${columns} rows=${rows} /></details>` : null}
   <//>`;
 }
 
@@ -181,9 +186,9 @@ function TimeOfDay({ timeOfDay, metric }) {
   const chart = hoursMetricChart(timeOfDay, metric);
   return html`<section class="insights-section" id="insights-time" aria-labelledby="insights-time-title">
     <h4 id="insights-time-title">Time of day</h4>
-    ${chart ? html`<${ChartSlot} data=${chart} highlight=${NIGHT_HOURS} />` : html`<p class="insights-empty" role="note">No hourly ${rule.y_label.toLowerCase()} in this range.</p>`}
+    ${chart ? html`<${InsightsChart} data=${chart} highlight=${NIGHT_HOURS} />` : html`<p class="insights-empty" role="note">No hourly ${rule.y_label.toLowerCase()} in this range.</p>`}
     <p class="settings-desc">19:00–07:00 is shaded.</p>
-    <details class="insights-table-alt"><summary>Table: ${rule.y_label.toLowerCase()} by period</summary><${Table} caption=${`${rule.y_label} by period`} columns=${columns} rows=${rows} /></details>
+    <details class="insights-table-alt"><summary>Table: ${rule.y_label.toLowerCase()} by period</summary><${Table} columns=${columns} rows=${rows} /></details>
   </section>`;
 }
 
@@ -196,8 +201,8 @@ function SwitchCosts({ switches }) {
   ];
   const dayRows = switches.days.map((day, index) => [shortDate(day) || day, ...switches.series.map(row => countCell(row.values[index]))]);
   return html`<${Section} id="switches" title="Switches and limit stops per day" empty=${empty}>
-    ${chart ? html`<${ChartSlot} data=${chart} />` : null}
-    ${dayRows.length ? html`<details class="insights-table-alt"><summary>Table: switches and limit stops per day</summary><${Table} caption="Switches and limit stops per day" columns=${dayColumns} rows=${dayRows} /></details>` : null}
+    ${chart ? html`<${InsightsChart} data=${chart} />` : null}
+    ${dayRows.length ? html`<details class="insights-table-alt"><summary>Table: switches and limit stops per day</summary><${Table} columns=${dayColumns} rows=${dayRows} /></details>` : null}
     <${Table} caption="Cost per account" columns=${[{ label: 'Account', identity: true, wrap: true }, { label: 'Value', numeric: true, primary: true }]} rows=${switches.accounts.map(row => [row.account, money(row.value)])} />
   <//>`;
 }
@@ -213,8 +218,8 @@ function ByWork({ byWork, metric }) {
   ];
   return html`<section class="insights-section" id="insights-kind" aria-labelledby="insights-kind-title">
     <h4 id="insights-kind-title">By kind of work</h4>
-    ${byWork.chart ? html`<${ChartSlot} data=${byWork.chart} />` : null}
-    ${byWork.chart ? html`<details class="insights-table-alt"><summary>Table: sessions by role and harness</summary><${Table} caption="Sessions by role and harness" columns=${sessionsColumns} rows=${sessionsRows} /></details>` : null}
+    ${byWork.chart ? html`<${InsightsChart} data=${byWork.chart} />` : null}
+    ${byWork.chart ? html`<details class="insights-table-alt"><summary>Table: sessions by role and harness</summary><${Table} columns=${sessionsColumns} rows=${sessionsRows} /></details>` : null}
     <${Table} caption=${`${rule.y_label} by project`} columns=${[{ label: 'Project', identity: true, wrap: true }, { label: 'Turns', numeric: true }, { label: 'Responses', numeric: true }, { label: rule.y_label, numeric: true, primary: true }]} rows=${byWork.projects.map(row => [row.label, countCell(row.turns), countCell(row.responses), metricCell(metric, rule.pick(row))])} />
     <${Table} caption=${`Top rooms by ${rule.y_label.toLowerCase()}`} columns=${[{ label: 'Room', identity: true, wrap: true }, { label: rule.y_label, numeric: true, primary: true }, { label: 'Turns', numeric: true }, { label: 'Responses', numeric: true }]} rows=${byWork.rooms.map(row => [row.label, metricCell(metric, rule.pick(row)), countCell(row.turns), countCell(row.responses)])} />
     <${Table} caption=${`${rule.y_label} share by role`} columns=${[{ label: 'Role', identity: true }, { label: 'Responses', numeric: true }, { label: 'Sessions', numeric: true }, { label: rule.y_label, numeric: true, primary: true }, { label: 'Share', numeric: true }]} rows=${byWork.byRole.map(row => [row.role, countCell(row.responses), countCell(row.sessions), metricCell(metric, rule.pick(row)), share(row.share)])} />
@@ -244,16 +249,22 @@ function Quota({ quota }) {
   const windowRows = quota.windows.map(row => [row.tool || UNKNOWN, row.account || UNKNOWN, clockTime(row.start) || UNKNOWN, clockTime(row.end) || UNKNOWN, percent(row.sessionPeak), percent(row.weeklyPeak), row.over90 ? 'yes' : 'no']);
   const empty = !chart && !weeklyRows.length && !windowRows.length;
   return html`<${Section} id="quota" title="Quota peak by day" empty=${empty} note=${`Windows at or above 90%: ${count(quota.atOrAbove90)}`}>
-    ${chart ? html`<${ChartSlot} data=${chart} reference=${{ value: 100, label: '100%' }} />` : null}
-    <details class="insights-table-alt"><summary>Table: quota windows</summary><${Table} caption="Quota windows" columns=${windowColumns} rows=${windowRows} /></details>
+    ${chart ? html`<${InsightsChart} data=${chart} reference=${{ value: 100, label: '100%' }} />` : null}
+    <details class="insights-table-alt"><summary>Table: quota windows</summary><${Table} columns=${windowColumns} rows=${windowRows} /></details>
     <${Table} caption="Weekly quota peaks" columns=${weeklyColumns} rows=${weeklyRows} />
   <//>`;
 }
 
 function HarnessTable({ id, title, columns, rows }) {
-  return html`<${Section} id=${id} title=${title} empty=${!rows.length}>
-    <${Table} caption=${title} columns=${columns} rows=${rows} />
-  <//>`;
+  // The table's caption is the section's one heading, and the accessible name points at it; an empty harness keeps
+  // the plain heading so its empty note still has one above it.
+  if (!rows.length) return html`<section class="insights-section" id=${`insights-${id}`} aria-labelledby=${`insights-${id}-title`}>
+    <h4 id=${`insights-${id}-title`}>${title}</h4>
+    <p class="insights-empty" role="note">No data for this range.</p>
+  </section>`;
+  return html`<section class="insights-section" id=${`insights-${id}`} aria-labelledby=${`insights-${id}-title`}>
+    <${Table} caption=${title} captionId=${`insights-${id}-title`} columns=${columns} rows=${rows} />
+  </section>`;
 }
 
 function Harnesses({ harnesses }) {

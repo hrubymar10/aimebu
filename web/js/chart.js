@@ -66,8 +66,10 @@ function scaleFor(data) {
 const shorten = label => Array.from(label).length > 15 ? `${Array.from(label).slice(0, 14).join('')}…` : label;
 
 // `highlight` shades whole label groups (the hours a range treats as night); `reference` draws a dashed line at a value
-// (a 100% quota ceiling). Both are drawing-only and optional, so the visual-plan charts draw exactly as before.
-export function Chart({ data, highlight = null, reference = null, palette = null }) {
+// (a 100% quota ceiling); `caption` false skips the figure's figcaption for a caller whose own heading already says the
+// title (the aria label keeps it). All three are drawing-only and optional, so the visual-plan charts draw exactly as
+// before.
+export function Chart({ data, highlight = null, reference = null, palette = null, caption = true }) {
   const seriesColors = Array.isArray(palette) && palette.length ? palette : colors;
   const [active, setActive] = useState(null);
   const figure = useRef(null);
@@ -100,7 +102,7 @@ export function Chart({ data, highlight = null, reference = null, palette = null
       const flush = () => {
         if (run.length > 1) {
           const points = run.map(([x, y]) => `${x},${y}`).join(' ');
-          marks.push(html`<polyline class="visual-plan-chart-line" points=${points} fill="none" stroke=${seriesColors[seriesIndex % seriesColors.length]} stroke-width="2.5" />`);
+          marks.push(html`<polyline class=${`visual-plan-chart-line visual-plan-chart-series-${seriesIndex}`} points=${points} fill="none" stroke=${seriesColors[seriesIndex % seriesColors.length]} stroke-width="2.5" />`);
         }
         run = [];
       };
@@ -108,7 +110,7 @@ export function Chart({ data, highlight = null, reference = null, palette = null
         if (!isReal(value)) { flush(); return; }
         run.push([plot.left + groupWidth * (index + .5), scale.y(value)]);
         const x = plot.left + groupWidth * (index + .5), y = scale.y(value);
-        point(series, seriesIndex, index, x, y, value, (attrs, color, label) => html`<circle class="visual-plan-chart-mark" cx=${x} cy=${y} r="5" fill=${color} ...${attrs}><title>${label}</title></circle>`);
+        point(series, seriesIndex, index, x, y, value, (attrs, color, label) => html`<circle class=${`visual-plan-chart-mark visual-plan-chart-series-${seriesIndex}`} cx=${x} cy=${y} r="5" fill=${color} ...${attrs}><title>${label}</title></circle>`);
       });
       flush();
     } else {
@@ -123,7 +125,7 @@ export function Chart({ data, highlight = null, reference = null, palette = null
         const x = plot.left + groupWidth * (index + .14) + (data.kind === 'bar' ? seriesIndex * barWidth : 0);
         const y = Math.min(scale.y(start), scale.y(start + value));
         const barHeight = Math.max(1, Math.abs(scale.y(start + value) - scale.y(start)));
-        point(series, seriesIndex, index, x + barWidth / 2, y, value, (attrs, color, label) => html`<rect class="visual-plan-chart-mark" x=${x} y=${y} width=${barWidth} height=${barHeight} fill=${color} ...${attrs}><title>${label}</title></rect>`);
+        point(series, seriesIndex, index, x + barWidth / 2, y, value, (attrs, color, label) => html`<rect class=${`visual-plan-chart-mark visual-plan-chart-series-${seriesIndex}`} x=${x} y=${y} width=${barWidth} height=${barHeight} fill=${color} ...${attrs}><title>${label}</title></rect>`);
       });
     }
   });
@@ -141,7 +143,7 @@ export function Chart({ data, highlight = null, reference = null, palette = null
     else tickAt.splice(-1, 1, lastLabel);
   }
   return html`<figure class="visual-plan-chart" data-kind=${data.kind} ref=${figure}>
-    ${data.title ? html`<figcaption>${data.title}</figcaption>` : null}
+    ${data.title && caption ? html`<figcaption>${data.title}</figcaption>` : null}
     <svg width=${width} height=${height} role="img" aria-label=${summary}>
       <title>${summary}</title>
       ${Array.isArray(highlight) ? highlight.filter(index => index >= 0 && index < data.labels.length).map(index => html`<rect class="visual-plan-chart-highlight" x=${plot.left + groupWidth * index} y=${plot.top} width=${groupWidth} height=${plotHeight} />`) : null}

@@ -133,7 +133,7 @@ async function main() {
       assert.match(await page.$eval('.insights-kpis', el => el.textContent), /4 \/ 9/, 'the agents-at-once typical and peak are shown');
       // The null token count in beta's row is "unknown", never 0; alpha's reported counts are numbers.
       const beta = await page.evaluate(() => {
-        const table = [...document.querySelectorAll('#insights-daily table')].find(table => table.caption?.textContent === 'Daily tokens by model');
+        const table = document.querySelector('#insights-daily details table');
         const row = [...table.tBodies[0].rows].find(row => row.cells[0].textContent === 'beta');
         return [...row.cells].map(cell => cell.textContent);
       });
@@ -524,7 +524,7 @@ async function main() {
       assert.equal(layout.maxHeight, 'none', 'the Insights chart is not capped at 320px');
       assert.equal(layout.overflowY, 'visible', 'the Insights chart has no inner vertical scroller to trap the wheel and the swipe');
       assert.equal(layout.clipped, false, 'the Insights figure does not clip its own content');
-      assert.ok(layout.height > 330, `the figure grows with its legend instead of scrolling (${layout.height}px)`);
+      assert.ok(layout.height > 290, `the figure grows with its legend instead of scrolling (${layout.height}px)`);
       assert.ok(layout.legendOverhang <= 0.5, `the second legend row is visible, not clipped (${layout.legendOverhang}px overhang)`);
       await page.close();
     }
@@ -648,6 +648,82 @@ async function main() {
       assert.match(await state(), /usage-tab-insights:true:0:focus/, 'End jumps to the last tab');
       await page.keyboard.press('Home');
       assert.match(await state(), /usage-tab-usage:true:0:focus/, 'Home jumps to the first tab');
+      await page.close();
+    }
+
+    // A2: one visible heading per section — the daily chart's figcaption repeated its section h4 word for word, the
+    // details tables repeated their summaries, and the harness tables' captions repeated their h4. The chart keeps
+    // its accessible name.
+    {
+      const page = await mount(data);
+      await page.waitForFunction(() => document.querySelector('#insights-daily .visual-plan-chart svg') && document.querySelector('#insights-codex table') && document.querySelector('#insights-time .visual-plan-chart svg'));
+      const headings = await page.evaluate(() => ({
+        dailyHeading: document.querySelector('#insights-daily h4')?.textContent || '',
+        dailyFigcaption: document.querySelector('#insights-daily .visual-plan-chart figcaption')?.textContent || null,
+        dailyAria: document.querySelector('#insights-daily .visual-plan-chart svg')?.getAttribute('aria-label') || '',
+        dailyTableCaption: document.querySelector('#insights-daily details table caption')?.textContent || null,
+        codexHeading: document.querySelector('#insights-codex h4')?.textContent || null,
+        codexCaption: document.querySelector('#insights-codex table caption')?.textContent || null,
+        codexNamedBy: document.querySelector('#insights-codex')?.getAttribute('aria-labelledby') || '',
+        codexCaptionId: document.querySelector('#insights-codex table caption')?.id || '',
+        timeFigcaption: document.querySelector('#insights-time .visual-plan-chart figcaption')?.textContent || null,
+      }));
+      assert.equal(headings.dailyFigcaption, null, 'the daily chart does not print its section heading again as a figcaption');
+      assert.match(headings.dailyAria, /Daily/, 'the daily chart keeps its accessible name');
+      assert.equal(headings.dailyTableCaption, null, 'the daily table does not repeat its summary as a caption');
+      assert.equal(headings.codexHeading, null, 'the Codex section has no h4 beside its caption');
+      assert.equal(headings.codexCaption, 'Codex', 'the Codex caption is the section one visible heading');
+      assert.equal(headings.codexNamedBy, headings.codexCaptionId, 'the accessible name is the caption');
+      assert.match(headings.timeFigcaption || '', /\(Europe\/Prague\)/, 'a chart whose caption adds information keeps it');
+      await page.close();
+    }
+
+    // E19: the series colours are categorical only — no series draws in a text colour that reads as disabled.
+    {
+      const many = { ...data, by_work: { ...data.by_work, sessions_by_role_harness: [
+        { role: 'worker', harness: 'pi', sessions: 100 }, { role: 'worker', harness: 'codex', sessions: 90 },
+        { role: 'reviewer', harness: 'pi', sessions: 80 }, { role: 'reviewer', harness: 'codex', sessions: 70 },
+        { role: 'leader', harness: 'pi', sessions: 60 }, { role: 'leader', harness: 'codex', sessions: 50 },
+        { role: 'auditor', harness: 'pi', sessions: 40 }, { role: 'auditor', harness: 'codex', sessions: 30 },
+        { role: 'observer', harness: 'pi', sessions: 20 }, { role: 'observer', harness: 'codex', sessions: 10 },
+        { role: 'helper', harness: 'pi', sessions: 5 }, { role: 'helper', harness: 'codex', sessions: 5 },
+      ] } };
+      const page = await mount(many);
+      await page.waitForFunction(() => document.querySelectorAll('#insights-kind .visual-plan-chart-legend i').length >= 6);
+      const colours = await page.evaluate(() => {
+        const fills = [...document.querySelectorAll('#insights-kind .visual-plan-chart-legend i')].map(node => getComputedStyle(node).backgroundColor);
+        const textPrimary = getComputedStyle(document.documentElement).getPropertyValue('--text-primary').trim();
+        const textSecondary = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim();
+        return { fills, textPrimary, textSecondary };
+      });
+      const rgb = hex => `rgb(${hex.match(/\w\w/g).slice(0, 3).map(pair => parseInt(pair, 16)).join(', ')})`;
+      assert.ok(!colours.fills.includes(rgb(colours.textPrimary)) && !colours.fills.includes(rgb(colours.textSecondary)), 'no series draws in a text colour');
+      await page.close();
+    }
+
+    // E20: under high contrast the grid sits below the series' brightness and the main series carries a dashed
+    // outline as its pattern; a sliver role folds into Other instead of drawing a hairline.
+    {
+      const slivered = { ...data, by_work: { ...data.by_work, sessions_by_role_harness: [
+        { role: 'worker', harness: 'pi', sessions: 500 },
+        { role: 'leader', harness: 'pi', sessions: 100 },
+        { role: 'reviewer', harness: 'pi', sessions: 8 },
+      ] } };
+      const page = await mount(slivered);
+      await page.waitForFunction(() => document.querySelector('#insights-kind .visual-plan-chart svg'));
+      const series = await page.evaluate(() => [...document.querySelectorAll('#insights-kind .visual-plan-chart-legend span')].map(node => node.textContent));
+      assert.deepEqual(series, ['worker', 'leader', 'Other'], 'a sliver role folds into Other in the drawn chart');
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'high-contrast-dark'; });
+      const hc = await page.evaluate(() => ({
+        grid: getComputedStyle(document.querySelector('#insights-kind .visual-plan-chart-grid')).stroke,
+        dash: getComputedStyle(document.querySelector('#insights-kind .visual-plan-chart-series-0')).strokeDasharray,
+        border: getComputedStyle(document.documentElement).getPropertyValue('--border').trim(),
+      }));
+      const rgb = hex => `rgb(${hex.match(/\w\w/g).slice(0, 3).map(pair => parseInt(pair, 16)).join(', ')})`;
+      assert.notEqual(hc.grid, rgb(hc.border), 'the high-contrast grid is no longer at the border brightness');
+      assert.notEqual(hc.dash, 'none', 'the main series carries a dashed pattern under high contrast');
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#insights-kind .visual-plan-chart-series-0')).strokeDasharray), 'none', 'the pattern is only for high contrast');
       await page.close();
     }
 

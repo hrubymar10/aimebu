@@ -210,11 +210,18 @@ function roles(work) {
   const sessionTotals = role => harnesses.map(harness => sum(links.filter(row => row.role === role && row.harness === harness).map(row => row.sessions)));
   // The chart's series are the roles that actually have sessions, biggest first: a role without a session would only
   // draw a hairline (the draw never leaves a fully empty slot invisible otherwise) and a pale late colour, so it is
-  // folded out here — the tables beside the chart keep every role. The chat plan charts are untouched by this.
+  // folded out here — the tables beside the chart keep every role. A role whose whole total is a sliver of the
+  // biggest one's (under a twentieth of it) folds into one "Other" series at the end: a hairline beside full bars
+  // reads as a rendering mistake, and the tables keep its name and figures. The chat plan charts are untouched.
   const chartRoles = roleNames
     .map(role => ({ role, values: sessionTotals(role) }))
     .filter(row => row.values.some(value => value > 0))
     .sort((a, b) => sum(b.values) - sum(a.values));
+  const biggest = chartRoles.length ? sum(chartRoles[0].values) : 0;
+  const series = chartRoles.filter(row => sum(row.values) * 20 >= biggest);
+  const slivers = chartRoles.filter(row => sum(row.values) * 20 < biggest);
+  const chartSeries = series.map(row => ({ name: row.role, values: row.values }));
+  if (slivers.length) chartSeries.push({ name: 'Other', values: harnesses.map((_, index) => sum(slivers.map(row => row.values[index] || 0))) });
   return {
     projects: list(work.by_project).map(row => {
       const source = record(row);
@@ -228,8 +235,8 @@ function roles(work) {
       const source = record(row);
       return { role: text(source.role, 'No role'), responses: num(source.responses), turns: num(source.turns), tokens: num(source.tokens), sessions: num(source.sessions), value: num(source.cost), agent_seconds: num(source.agent_seconds), share: num(source.share) };
     }),
-    chart: harnesses.length && chartRoles.length
-      ? { kind: 'stacked_bar', title: 'Sessions by role and harness', x_label: 'Harness', y_label: 'Sessions', labels: harnesses, series: chartRoles.map(row => ({ name: row.role, values: row.values })) }
+    chart: harnesses.length && chartSeries.length
+      ? { kind: 'stacked_bar', title: 'Sessions by role and harness', x_label: 'Harness', y_label: 'Sessions', labels: harnesses, series: chartSeries }
       : null,
     links,
     roleTable: byRoleTable,

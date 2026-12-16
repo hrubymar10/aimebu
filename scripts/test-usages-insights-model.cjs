@@ -113,6 +113,20 @@ const sparse = m.normalizeInsights({ by_work: { sessions_by_role_harness: [
   { role: 'idle', harness: 'pi', sessions: 0 },
 ] } });
 assert.deepEqual(sparse.byWork.chart.series.map(row => [row.name, row.values]), [['reviewer', [9]], ['worker', [1]]], 'the sessions chart drops the roles without a session and orders the rest by size');
+// A role whose whole total is a sliver of the biggest one's folds into one "Other" series: a hairline beside full
+// bars reads as a rendering mistake; the tables keep its name and figures.
+const slivered = m.normalizeInsights({ by_work: { sessions_by_role_harness: [
+  { role: 'worker', harness: 'pi', sessions: 500 },
+  { role: 'leader', harness: 'pi', sessions: 100 },
+  { role: 'reviewer', harness: 'pi', sessions: 8 },
+] } });
+assert.deepEqual(slivered.byWork.chart.series.map(row => [row.name, row.values]), [['worker', [500]], ['leader', [100]], ['Other', [8]]], 'a sliver role folds into Other, and the main roles keep their order');
+const evenRoles = m.normalizeInsights({ by_work: { sessions_by_role_harness: [
+  { role: 'worker', harness: 'pi', sessions: 100 }, { role: 'reviewer', harness: 'pi', sessions: 90 },
+  { role: 'leader', harness: 'pi', sessions: 80 }, { role: 'auditor', harness: 'pi', sessions: 70 },
+  { role: 'observer', harness: 'pi', sessions: 60 }, { role: 'helper', harness: 'pi', sessions: 50 },
+] } });
+assert.deepEqual(evenRoles.byWork.chart.series.map(row => row.name), ['worker', 'reviewer', 'leader', 'auditor', 'observer', 'helper'], 'roles within a twentieth of the biggest are not folded');
 assert.deepEqual(model.quota.windows.map(window => window.sessionPeak), [92, null], 'a window without a session peak is kept for the table but not charted');
 assert.deepEqual(model.harnesses.piOpenCode.map(row => [row.harness, row.model, row.provider, row.tokens, row.shareWithoutTokens]), [['pi', 'glm', 'vendor', null, 0.25]]);
 assert.equal(model.harnesses.codex[0].accounts, null, 'null accounts stay unknown, not 0');

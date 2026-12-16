@@ -1582,4 +1582,10 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .insights .visual-plan-chart-highlight { fill: var(--insights-chart-shade, var(--bg-hover)); opacity: 1; }
 [data-theme="high-contrast-dark"] .insights .visual-plan-chart-highlight { fill: var(--insights-chart-shade-hc, #2e2e2e); opacity: 1; }
 .insights .visual-plan-chart { max-height: none; overflow-y: visible; }
+/* High contrast: the grid sits a step below the series' brightness instead of at it, and the main series carries a
+   dashed outline as its pattern, so the charts read by more than colour alone. Scoped to the Insights charts; the
+   chat plan's styles are untouched. */
+[data-theme="high-contrast-dark"] .insights .visual-plan-chart-grid { stroke: #3a3a3a; }
+[data-theme="high-contrast-light"] .insights .visual-plan-chart-grid { stroke: #b8b8b8; }
+[data-theme^="high-contrast"] .insights .visual-plan-chart-series-0 { stroke: var(--bg-primary); stroke-width: 1.5; stroke-dasharray: 3 3; }
 }
