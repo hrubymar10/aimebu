@@ -25,6 +25,7 @@ assert.equal(m.insightsPath('nonsense', ''), '/api/usages/insights?range=30d&tz=
 assert.deepEqual([m.formatTokens(null), m.formatTokens(undefined), m.formatTokens(0), m.formatTokens(1234)], ['unknown', 'unknown', '0', '1,234']);
 assert.deepEqual([m.formatCount(null), m.formatCount(0)], ['unknown', '0']);
 assert.deepEqual([m.formatValue(null), m.formatValue(0), m.formatValue(1.5), m.formatValue(0.002)], ['unknown', '$0.00', '$1.50', '$0.0020']);
+assert.deepEqual([m.formatValue(4638.66), m.formatValue(1234567.89)], ['$4,638.66', '$1,234,567.89'], 'a large value groups its thousands');
 assert.deepEqual([m.formatPercent(null), m.formatPercent(42.04), m.formatPercent(99.96), m.formatPercent(100)], ['unknown', '42%', '99.9%', '100%']);
 assert.deepEqual([m.formatShare(null), m.formatShare(0.5), m.formatShare(50)], ['unknown', '50.0%', '50.0%']);
 

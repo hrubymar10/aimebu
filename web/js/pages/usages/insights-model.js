@@ -58,7 +58,10 @@ export function formatTokens(value) {
 
 export function formatValue(value) {
   if (!Number.isFinite(value) || value < 0) return UNKNOWN;
-  return `$${value.toFixed(value > 0 && value < 0.01 ? 4 : 2)}`;
+  // Thousands separators like every other whole figure (formatTokens), so $4,638.66 does not read as a jumble;
+  // a fraction of a cent keeps its four decimals and stays ungrouped.
+  if (value > 0 && value < 0.01) return `$${value.toFixed(4)}`;
+  return `$${new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)}`;
 }
 
 // The same rule as every other usage percentage (percent-text.js): a whole value shows no decimal, and a value under
