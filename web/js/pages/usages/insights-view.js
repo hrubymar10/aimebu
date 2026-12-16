@@ -1,6 +1,6 @@
 import { html } from '../../ui.js';
 import { lazyComponent } from '../../lazy.js';
-import { clockTime, shortDate } from '../../time.js';
+import { absoluteTime, shortDate } from '../../time.js';
 import {
   UNKNOWN, formatCount, formatPercent, formatShare, formatTokens, formatValue,
   METRICS, DEFAULT_METRIC,
@@ -236,7 +236,7 @@ function Quota({ quota }) {
     { label: 'Weekly peak', numeric: true, primary: true },
     { label: 'Observed' },
   ];
-  const weeklyRows = quota.weeklyPeak.map(row => [row.tool || UNKNOWN, row.account || UNKNOWN, percent(row.percent), row.observed ? clockTime(row.observed) || row.observed : UNKNOWN]);
+  const weeklyRows = quota.weeklyPeak.map(row => [row.tool || UNKNOWN, row.account || UNKNOWN, percent(row.percent), row.observed ? absoluteTime(row.observed) || row.observed : UNKNOWN]);
   const windowColumns = [
     { label: 'Tool', identity: true },
     { label: 'Account', wrap: true },
@@ -246,7 +246,10 @@ function Quota({ quota }) {
     { label: 'Weekly peak', numeric: true },
     { label: 'At or above 90%', numeric: true },
   ];
-  const windowRows = quota.windows.map(row => [row.tool || UNKNOWN, row.account || UNKNOWN, clockTime(row.start) || UNKNOWN, clockTime(row.end) || UNKNOWN, percent(row.sessionPeak), percent(row.weeklyPeak), row.over90 ? 'yes' : 'no']);
+  // The window bounds carry their date too: a five-hour window can start on one calendar day and end on the next,
+  // so a bare clock time reads as the same day and can even print the end before the start. absoluteTime is the one
+  // absolute formatter, the person's zone and 24-hour choice included.
+  const windowRows = quota.windows.map(row => [row.tool || UNKNOWN, row.account || UNKNOWN, absoluteTime(row.start) || UNKNOWN, absoluteTime(row.end) || UNKNOWN, percent(row.sessionPeak), percent(row.weeklyPeak), row.over90 ? 'yes' : 'no']);
   const empty = !chart && !weeklyRows.length && !windowRows.length;
   return html`<${Section} id="quota" title="Quota peak by day" empty=${empty} note=${`Windows at or above 90%: ${count(quota.atOrAbove90)}`}>
     ${chart ? html`<${InsightsChart} data=${chart} reference=${{ value: 100, label: '100%' }} />` : null}

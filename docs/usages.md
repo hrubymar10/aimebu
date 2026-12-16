@@ -657,7 +657,10 @@ The tab shows:
   over the whole range (a day without a reading is a hole, not 0), the weekly
   peaks and the number of windows at or above 90%. Five-hour windows sit
   on the Unix epoch (every five hours counted from 1970-01-01 UTC), and a weekly
-  peak's time is the sample it came from, not the end of the range. The whole quota
+  peak's time is the sample it came from, not the end of the range. The quota
+  tables' times carry a date and a 24-hour clock in the profile zone (the
+  shared absolute formatter): a window can start on one calendar day and end
+  on the next. The whole quota
   section is hidden unless the API says `quota.available`, so a worker never
   sees another account's limits. The chart's day keys are bucketed in the same
   zone the tab's other day keys use, the axis covers every day of the chosen

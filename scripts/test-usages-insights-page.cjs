@@ -101,7 +101,7 @@ async function main() {
     await page.evaluate(async (answer, reject, hold, tz, ownZone, zone) => {
       const { render, html } = await import('/js/ui.js');
       const { InsightsPanel } = await import('/js/pages/usages/insights-page.js');
-      if (zone !== null) (await import('/js/time.js')).applyTimeSettings({ zone });
+      if (zone !== null) (await import('/js/time.js')).applyTimeSettings({ zone, hour12: '24' });
       window.__data = answer; window.__paths = []; window.__requests = []; window.__reject = reject; window.__hold = hold;
       const fetchInsights = (path, options = {}) => {
         window.__paths.push(path);
@@ -741,6 +741,39 @@ async function main() {
       await empty.waitForFunction(() => document.querySelector('.insights-range .is-active'));
       assert.equal(await empty.$('.insights-range-since'), null, 'the hint stays hidden when the answer carries no first_record');
       await empty.close();
+    }
+
+    // The quota tables' times carry a date and a 24-hour clock in the profile zone (C12's Observed item): a weekly
+    // peak read '10:33 PM' with no date, and a five-hour window can start on one day and end on the next, so a bare
+    // clock time can even print the end before the start. All three cells go through the one absolute formatter.
+    {
+      const zoned = { ...data, quota: { ...data.quota,
+        weekly_peak: [{ tool: 'claude', account: 'main', percent: 91.2, observed: '2026-12-01T22:33:00Z' }],
+        windows: [
+          { tool: 'claude', account: 'main', start: '2026-12-01T10:00:00Z', end: '2026-12-01T15:00:00Z', session_peak: 80, weekly_peak: 80, over_ninety_percent: false },
+          // Unaligned boundary: 23:40Z is Dec 1 in UTC but already Dec 2 at 00:40 in Prague; the window ends the
+          // next calendar day there, and the start must still sort before the end.
+          { tool: 'claude', account: 'spare', start: '2026-12-01T23:40:00Z', end: '2026-12-02T00:40:00Z', session_peak: 60, weekly_peak: 60, over_ninety_percent: false },
+        ] } };
+      const page = await mount(zoned, { zone: 'Europe/Prague' });
+      await page.waitForFunction(() => document.querySelector('#insights-quota table'));
+      const cells = await page.evaluate(() => {
+        const rows = table => [...table.tBodies[0].rows].map(row => [...row.cells].map(cell => cell.textContent));
+        const weekly = [...document.querySelectorAll('#insights-quota table')].find(table => table.caption?.textContent === 'Weekly quota peaks');
+        const windows = [...document.querySelectorAll('#insights-quota table')].find(table => !table.caption || table.caption.textContent !== 'Weekly quota peaks');
+        return { weekly: rows(weekly), windows: rows(windows) };
+      });
+      const observed = cells.weekly[0][3];
+      assert.match(observed, /Dec/, 'the Observed cell names the date');
+      assert.match(observed, /2026/, 'the Observed cell names the year');
+      assert.doesNotMatch(observed, /AM|PM/, 'the Observed cell is a 24-hour time');
+      assert.match(observed, /23:33/, 'the Observed cell is the instant in the profile zone');
+      const start = cells.windows[1][2], end = cells.windows[1][3];
+      assert.match(start, /Dec 2/, 'a 23:40Z window starts on the profile zone\'s next calendar day');
+      assert.match(end, /Dec 2/, 'its end is the following calendar day in the profile zone too');
+      assert.ok(start.length > 5 && end.length > 5, 'the window bounds carry a date, not a bare clock time');
+      assert.doesNotMatch(start + end, /AM|PM/, 'the window bounds are 24-hour times');
+      await page.close();
     }
 
     assert.deepEqual(errors, [], `the page logged no errors: ${errors.join('; ')}`);
