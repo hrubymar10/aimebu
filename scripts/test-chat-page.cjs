@@ -1457,6 +1457,27 @@ async function main() {
     assert.deepEqual(names, ['opal (removed)', 'Agent 456789', 'old-bot'], 'a removed agent is named and marked; an agent with no name stays an id');
     await page.close();
   }
+  // A second answer typed while the first is still out is neither lost nor posted: it stays in the composer, and the first answer's
+  // outcome does not wipe it.
+  {
+    const page = await mount();
+    await page.evaluate(() => { window.__data.rooms.rm_a.messages[119] = { ...window.__data.rooms.rm_a.messages[119], author_kind: 'agent', author_id: 'agt_zed', author_name: 'zed', body: 'Which one?', proposed_answers: ['alpha', 'beta'] }; window.__answered = []; });
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.evaluate(() => {
+      window.__chat.agents = new Map([['agt_zed', { slug: 'zed' }]]);
+      window.__chat.setInbox({ answer: async (item, text) => { window.__answered.push([item.id, text]); await new Promise(resolve => { window.__releaseAnswer = resolve; }); return true; } });
+      window.__chat.updateAnswerControls([{ id: 'inb_1', rev: 1, kind: 'question', message_id: 'rm_a_m120', proposed_answers: ['alpha', 'beta'], options: [], free_text: false, can_decide: true }]);
+    });
+    await page.waitForSelector('#messages [data-message-id=rm_a_m120] .proposed-answer-btn');
+    await page.$eval('#messages [data-message-id=rm_a_m120] .proposed-answer-btn', button => button.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true, cancelable: true })));
+    await typeDraft(page, '@zed beta'); await submit(page);
+    await page.waitForFunction(() => window.__answered.length === 1);
+    await typeDraft(page, '@zed alpha'); await submit(page); await page.evaluate(() => window.__sending);
+    assert.deepEqual([await draftText(page), await page.evaluate(() => window.__answered.length), (await posts(page)).length], ['@zed alpha', 1, 0], 'a second answer sent while the first is out keeps its text and posts nothing');
+    await page.evaluate(() => window.__releaseAnswer()); await settle(page);
+    assert.deepEqual([await draftText(page), await page.evaluate(() => window.__answered.length)], ['@zed alpha', 1], 'the first answer finishing does not drop the second text');
+    await page.close();
+  }
   // says so, keeps the text and posts nothing.
   {
     const page = await mount();

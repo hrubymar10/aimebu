@@ -663,10 +663,11 @@ export class ChatStore {
     if (!this.alive || !this.host.room) return;
     const input = this.host.sendInput(); if (!input) return;
     const room = this.host.room.id, session = this.sessionGeneration, { body, reply, attachments } = input;
+    if (this.host.answerInFlight(reply, attachments, body)) return; // keeps the typed text; nothing is cleared or posted
     const token = this.host.beginSend();
     let sentID = null;
     try {
-      if (await this.host.sendAsAnswer(reply, attachments, body, () => this.current(session, room))) return;
+      if (await this.host.sendAsAnswer(reply, attachments, body, () => this.current(session, room), token)) return;
       const message = await request(`/api/rooms/${room}/messages`, { method: 'POST', body: { body, attachments, ...(reply ? { reply_to: reply.id } : {}) } });
       sentID = message.id;
       if (this.current(session, room)) {

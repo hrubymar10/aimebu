@@ -925,7 +925,14 @@ export class Chat {
     this.draft.value = ''; if (this.recall) this.recall.index = null; this.resizeDraft();
     return token;
   }
-  async sendAsAnswer(reply, attachments, body, current) {
+  // True while an answer is still out and the composer's text would answer the same ask: the send then does nothing at all, so the
+  // text stays in the composer and the answer in flight keeps its own snapshot.
+  answerInFlight(reply, attachments, body) {
+    if (!this.answering) return false;
+    const open = reply && !attachments.length ? this.answerItems?.get(reply.id) : null;
+    return !!(open && this.answersThroughInbox(open, reply, body));
+  }
+  async sendAsAnswer(reply, attachments, body, current, token) {
     // A reply resolves a plain free-text ask, or a structured draft explicitly started from its controls.
     const open = reply && !attachments.length ? this.answerItems?.get(reply.id) : null;
     if (!(open && this.answersThroughInbox(open, reply, body))) return false;
@@ -935,7 +942,7 @@ export class Chat {
       // Only a confirmed answer clears the draft; a card that is already pending answers undefined, and a refusal answers false.
       if (await this.inbox.answer(open, body.trim()) !== true) throw new Error('Could not send the answer');
     } finally { this.answering = false; }
-    if (current()) { this.pendingDraft = null; if (this.recall) this.recall.index = null; this.resizeDraft(); this.setReply(null); }
+    if (current()) { if (this.pendingDraft?.token === token) this.pendingDraft = null; if (this.recall) this.recall.index = null; this.resizeDraft(); this.setReply(null); }
     return true;
   }
   sentMessage(token) {
