@@ -622,7 +622,9 @@ The tab shows:
   cache writes, cache reads, output, value and cache-read share. A token count
   the server did not report is `unknown`, never `0`. Money figures group their
   thousands (`$4,638.66`).
-- Cost per hour (0–23) as bars, with 19:00–07:00 shaded, and the weekend /
+- Cost per hour (0–23) as bars, with 19:00–07:00 shaded — the hours are a
+  24-hour clock in the zone the answer names, and the chart names that zone in
+  its title and axis — and the weekend /
   weekday-evening / weekday-working cost, responses and share of the cost.
 - Switches and limit stops per day as stacked bars over the whole range the
   API names, earliest to latest, with a day without an event left empty (a

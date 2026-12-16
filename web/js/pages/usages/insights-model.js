@@ -336,7 +336,7 @@ export function normalizeInsights(raw) {
       sessions: { worker: num(sessions.worker), reviewer: num(sessions.reviewer) },
     },
     daily: { ...daily(source.daily_by_model), table: modelTable(source.by_model) },
-    timeOfDay: hours(source.time_of_day),
+    timeOfDay: { ...hours(source.time_of_day), tz: text(source.tz, '') },
     switches: {
       ...switches(source.switches_by_day),
       since: text(source.since, ''),
@@ -414,7 +414,7 @@ export function metricFormat(metric, value) {
 export function hoursChart(model) {
   if (!model.hours.some(value => value !== null)) return null;
   return {
-    kind: 'bar', title: 'Cost by hour of day', x_label: 'Hour', y_label: 'Value', unit: '$',
+    kind: 'bar', title: hourTitle('Cost by hour of day', model.tz), x_label: hourZone('Hour', model.tz), y_label: 'Cost', unit: '$',
     labels: model.hours.map((_, hour) => String(hour).padStart(2, '0')),
     series: [{ name: 'Cost', values: model.hours.map(value => num(value) ?? 0) }],
   };
@@ -426,11 +426,16 @@ export function hoursMetricChart(model, metric) {
   const rule = METRIC_RULES[metric] || METRIC_RULES[DEFAULT_METRIC];
   if (!model.hours.some(value => value !== null && rule.pick(value) !== null)) return null;
   return {
-    kind: 'bar', title: `${rule.y_label} by hour of day`, x_label: 'Hour', y_label: rule.y_label, unit: rule.unit,
+    kind: 'bar', title: hourTitle(`${rule.y_label} by hour of day`, model.tz), x_label: hourZone('Hour', model.tz), y_label: rule.y_label, unit: rule.unit,
     labels: model.hours.map((_, hour) => String(hour).padStart(2, '0')),
     series: [{ name: rule.y_label, values: model.hours.map(value => (value ? rule.pick(value) : null) ?? 0) }],
   };
 }
+
+// The hours are a 24-hour clock (the labels stay 00–23 whatever the locale's clock would write), so the zone they
+// are counted in has to be named beside them: the title carries it, and the axis says what the numbers are.
+const hourTitle = (base, zone) => zone ? `${base} (${zone})` : base;
+const hourZone = (base, zone) => zone ? `${base} (${zone}, 24h)` : `${base} (24h)`;
 
 export function switchesChart(model) {
   if (!model.series.length) return null;

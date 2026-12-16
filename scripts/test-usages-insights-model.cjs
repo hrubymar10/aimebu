@@ -137,7 +137,8 @@ assert.equal(m.dailyChart({ days: [], series: [], table: [] }), null);
 assert.equal(m.hoursChart({ hours: Array.from({ length: 24 }, () => null), split: {} }), null);
 const hourly = m.hoursMetricChart(model.timeOfDay, 'cost');
 assert.deepEqual([hourly.kind, hourly.labels[0], hourly.labels[23], hourly.series[0].values[19]], ['bar', '00', '23', 1.1]);
-assert.equal(hourly.title, 'Cost by hour of day');
+assert.equal(hourly.title, 'Cost by hour of day (Europe/Prague)', 'the hour chart names the zone its hours are counted in');
+assert.equal(hourly.x_label, 'Hour (Europe/Prague, 24h)', 'the hour axis names the zone and the 24-hour clock');
 assert.deepEqual(m.NIGHT_HOURS, [0, 1, 2, 3, 4, 5, 6, 19, 20, 21, 22, 23], '19:00-07:00 is the shaded half of the day');
 const switching = m.switchesChart(model.switches);
 assert.deepEqual([switching.kind, switching.series.length], ['stacked_bar', 2]);
@@ -210,7 +211,7 @@ assert.deepEqual([agentChart.y_label, agentChart.unit, agentChart.series.map(row
   ['Agent time (s)', 's', [[1200, 0], [60, 0]]], 'agent time pivots the summed turn seconds');
 assert.equal(m.dailyMetricChart({ days: [], series: [], table: [] }, 'tokens'), null);
 const hourlyTokens = m.hoursMetricChart(model.timeOfDay, 'tokens');
-assert.deepEqual([hourlyTokens.title, hourlyTokens.series[0].values[19]], ['Tokens by hour of day', 100]);
+assert.deepEqual([hourlyTokens.title, hourlyTokens.series[0].values[19]], ['Tokens by hour of day (Europe/Prague)', 100]);
 assert.equal(m.hoursMetricChart({ hours: Array.from({ length: 24 }, () => null), split: {} }, 'tokens'), null);
 const metricRule = m.metricColumns('tokens');
 assert.equal(metricRule.y_label, 'Tokens');

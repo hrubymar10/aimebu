@@ -573,6 +573,15 @@ async function main() {
       await page.close();
     }
 
+    // C12: the hour chart names the zone its 24-hour hours are counted in.
+    {
+      const page = await mount(data);
+      await page.waitForFunction(() => document.querySelector('#insights-time .visual-plan-chart figcaption'));
+      const title = await page.evaluate(() => document.querySelector('#insights-time .visual-plan-chart figcaption')?.textContent || '');
+      assert.match(title, /\(Europe\/Prague\)/, 'the hour chart names the zone its hours are counted in');
+      await page.close();
+    }
+
     assert.deepEqual(errors, [], `the page logged no errors: ${errors.join('; ')}`);
     console.log('test-usages-insights-page: ok');
   } finally {
