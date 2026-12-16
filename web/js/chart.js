@@ -54,7 +54,9 @@ function scaleFor(data) {
 
 const shorten = label => Array.from(label).length > 15 ? `${Array.from(label).slice(0, 14).join('')}…` : label;
 
-export function Chart({ data }) {
+// `highlight` shades whole label groups (the hours a range treats as night); `reference` draws a dashed line at a value
+// (a 100% quota ceiling). Both are drawing-only and optional, so the visual-plan charts draw exactly as before.
+export function Chart({ data, highlight = null, reference = null }) {
   const [active, setActive] = useState(null);
   const figure = useRef(null);
   const [width, setWidth] = useState(maxWidth);
@@ -107,7 +109,9 @@ export function Chart({ data }) {
     ${data.title ? html`<figcaption>${data.title}</figcaption>` : null}
     <svg width=${width} height=${height} role="img" aria-label=${summary}>
       <title>${summary}</title>
+      ${Array.isArray(highlight) ? highlight.filter(index => index >= 0 && index < data.labels.length).map(index => html`<rect class="visual-plan-chart-highlight" x=${plot.left + groupWidth * index} y=${plot.top} width=${groupWidth} height=${plotHeight} />`) : null}
       ${scale.ticks.map(value => html`<g><line class="visual-plan-chart-grid" x1=${plot.left} x2=${width - plot.right} y1=${scale.y(value)} y2=${scale.y(value)} /><text class="visual-plan-chart-y-tick" x=${plot.left - 10} y=${scale.y(value) + 4} text-anchor="end">${tickText(value)}${data.unit || ''}</text></g>`)}
+      ${reference && Number.isFinite(Number(reference.value)) && Number(reference.value) >= scale.minimum && Number(reference.value) <= scale.maximum ? html`<g class="visual-plan-chart-reference"><line class="visual-plan-chart-reference-line" x1=${plot.left} x2=${width - plot.right} y1=${scale.y(Number(reference.value))} y2=${scale.y(Number(reference.value))} /><text class="visual-plan-chart-reference-label" x=${width - plot.right} y=${scale.y(Number(reference.value)) - 5} text-anchor="end">${reference.label || `${tickText(Number(reference.value))}${data.unit || ''}`}</text></g>` : null}
       <line class="visual-plan-chart-axis" x1=${plot.left} x2=${plot.left} y1=${plot.top} y2=${height - plot.bottom} />
       <line class="visual-plan-chart-axis" x1=${plot.left} x2=${width - plot.right} y1=${scale.y(0)} y2=${scale.y(0)} />
       ${data.labels.map((label, index) => index % tickEvery === 0 || index === data.labels.length - 1 ? html`<text class="visual-plan-chart-x-tick" x=${plot.left + groupWidth * (index + .5)} y=${height - plot.bottom + 18} text-anchor="middle" aria-label=${label}><title>${label}</title>${shorten(label)}</text>` : null)}

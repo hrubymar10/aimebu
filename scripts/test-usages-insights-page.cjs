@@ -1,0 +1,261 @@
+// Usages -> Insights: the tab's own page (web/js/pages/usages/insights-page.js and insights-view.js), in Chromium,
+// with fixtures for GET /api/usages/insights. Every section draws, a null token count reads "unknown", each chart
+// has a table alternative, the range switch refetches with the new range and the browser zone, and the whole tab
+// has loading, empty and error states. Part of `make test-ui`.
+'use strict';
+const { gotoPage } = require('./page-goto.cjs');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const { chromiumPath } = require('./chromium-path.cjs');
+let puppeteer;
+try { puppeteer = require('puppeteer-core'); } catch { puppeteer = require('/usr/local/lib/node_modules/puppeteer-core'); }
+
+const root = path.join(__dirname, '..', 'web');
+const importMap = /<script type="importmap">.*?<\/script>/s.exec(fs.readFileSync(path.join(root, 'index.html'), 'utf8'))[0];
+const fixture = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/css/layers.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components-v1.css"><link rel="stylesheet" href="/css/components-app.css"><link rel="stylesheet" href="/css/components-extra.css"><link rel="stylesheet" href="/css/themes.css"><link rel="stylesheet" href="/css/utilities.css">${importMap}</head>
+<body><main id="host"></main></body></html>`;
+const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/fixture.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(fixture); return; }
+  const file = path.join(root, url.pathname);
+  if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
+  res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' }); res.end(fs.readFileSync(file));
+});
+
+const data = {
+  range: '30d', tz: 'Europe/Prague', since: '2026-11-14T00:00:00Z', until: '2026-12-14T00:00:00Z',
+  kpi: {
+    cost: 123.45, cost_coverage: 'estimated', turns: 120, responses: 400,
+    agents_at_once: { typical: 4, peak: 9, slot_minutes: 10, slots: 4320, active_slots: 55, leaders: { typical: 1, peak: 2 }, workers: { typical: 3, peak: 7 } },
+    switches: { manual: null, automatic: 5, limit_stops: 1 },
+    peak_weekly_quota: [{ tool: 'claude', account: 'main', percent: 87.5, observed: '2026-12-01T10:00:00Z' }],
+    sessions: { worker: 12, reviewer: 2 }, partial: false, accounts_seen: 2, projects: 3,
+  },
+  daily_by_model: [
+    { day: '2026-12-01', model: 'alpha', responses: 3, tokens_in: 100, tokens_out: 50, tokens_cache_read: 300, tokens_cache_write: 20, cost: 1.2 },
+    { day: '2026-12-02', model: 'alpha', responses: 1, tokens_in: 40, tokens_out: 20, tokens_cache_read: 100, tokens_cache_write: null, cost: null },
+    { day: '2026-12-01', model: 'beta', responses: 1, tokens_in: 10, tokens_out: 5, tokens_cache_read: 10, tokens_cache_write: null, cost: 0.5 },
+  ],
+  by_model: [
+    { model: 'alpha', turns: 3, responses: 4, tokens_in: 100, tokens_out: 50, tokens_cache_read: 300, tokens_cache_write: 20, cost: 2, cost_estimated: false, cache_read_share: 0.75 },
+    { model: 'beta', turns: 1, responses: 1, tokens_in: null, tokens_out: null, tokens_cache_read: null, tokens_cache_write: null, cost: 0.5, cost_estimated: true, cache_read_share: null },
+  ],
+  time_of_day: {
+    hours: [{ hour: 0, cost: 0.2, responses: 1 }, { hour: 19, cost: 1.1, responses: 2 }],
+    weekends: { cost: 1, responses: 5, share: 0.1 },
+    weekday_evenings_nights: { cost: 5.5, responses: 20, share: 0.55 },
+    weekday_working: { cost: 3.5, responses: 10, share: 0.35 },
+  },
+  switches_by_day: [{ day: '2026-12-01', automatic: 2, manual: null, limit_stops: 0 }],
+  cost_by_account: [{ account: 'main', cost: 10 }],
+  by_work: {
+    by_project: [{ id: 'p1', label: 'proj', turns: 4, responses: 9, cost: 9 }],
+    top_rooms: [{ id: 'r1', label: 'room', project_id: 'p1', turns: 2, responses: 4, cost: 4 }],
+    by_role: [{ role: 'worker', responses: 6, sessions: 3, cost: 6, share: 0.6 }],
+    sessions_by_role_harness: [{ role: 'leader', harness: 'codex', sessions: 2 }, { role: 'worker', harness: 'pi', sessions: 3 }],
+    table: [{ role: 'worker', harness: 'pi', sessions: 3, agents: 2, workers: null, cost: 6 }],
+  },
+  quota: {
+    available: true, samples: 3,
+    windows: [{ tool: 'claude', account: 'main', start: '2026-12-01T10:00:00Z', end: '2026-12-01T15:00:00Z', session_peak: 92, weekly_peak: 91.2, over_ninety_percent: true }],
+    weekly_peak: [{ tool: 'claude', account: 'main', percent: 91.2, observed: '2026-12-01T10:00:00Z' }],
+    windows_at_or_above_90_percent: 1,
+  },
+  by_harness: {
+    codex: [{ model: 'gpt', sessions: 1, tokens_in: 10, tokens_cache_read: 5, tokens_out: 2, cost: 0.4, accounts: null }],
+    pi_opencode: [{ harness: 'pi', model: 'glm', provider: 'vendor', sessions: 2, responses: 4, tokens: null, share_turns_without_tokens: 0.25 }],
+  },
+  gaps: [{ key: 'turns_without_tokens', label: 'Turns without token counts', count: 3 }],
+};
+
+async function main() {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
+  const errors = [];
+  // `answer` is what the mounted fetch resolves with; the panel is mounted with its own fetchInsights, so the test
+  // controls the answer and its failure (a rejected promise is the error state). With `hold` every read stays in
+  // flight until the test resolves or rejects it by index, and its AbortSignal is recorded (the signal's abort event
+  // is noted, the promise is left alone so a late answer can prove it is dropped). `firstPaint` is the DOM right
+  // after render, before an effect or an answer: a sync render is the tab's first paint.
+  // `tz` is the zone the panel is given; `ownZone` renders the panel without a tz, so it picks the saved profile zone or the browser's; `zone` is the saved profile zone.
+  const mount = async (answer, { reject = false, hold = false, tz = 'Europe/Prague', ownZone = false, zone = null } = {}) => {
+    const page = await browser.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await gotoPage(page, `${origin}/fixture.html`);
+    await page.evaluate(async (answer, reject, hold, tz, ownZone, zone) => {
+      const { render, html } = await import('/js/ui.js');
+      const { InsightsPanel } = await import('/js/pages/usages/insights-page.js');
+      if (zone !== null) (await import('/js/time.js')).applyTimeSettings({ zone });
+      window.__data = answer; window.__paths = []; window.__requests = []; window.__reject = reject; window.__hold = hold;
+      const fetchInsights = (path, options = {}) => {
+        window.__paths.push(path);
+        const record = { path, signal: options.signal || null, aborted: false, resolve: null, reject: null };
+        window.__requests.push(record);
+        if (options.signal) options.signal.addEventListener('abort', () => { record.aborted = true; });
+        if (window.__reject) return Promise.reject(new Error('the insights request failed'));
+        if (!window.__hold) return Promise.resolve(window.__data);
+        return new Promise((resolve, reject) => { record.resolve = value => resolve(value); record.reject = error => reject(error); });
+      };
+      const view = ownZone ? html`<${InsightsPanel} fetchInsights=${fetchInsights} />` : html`<${InsightsPanel} fetchInsights=${fetchInsights} tz=${tz} />`;
+      render(view, document.querySelector('#host'));
+      const panel = document.querySelector('.insights-panel');
+      window.__firstPaint = { busy: panel ? panel.getAttribute('aria-busy') : null, loading: document.querySelector('.insights-loading')?.textContent || '', buttons: document.querySelectorAll('.insights-range-button').length };
+    }, answer, reject, hold, tz, ownZone, zone);
+    return page;
+  };
+
+  try {
+    // The whole tab: every section, the figures and their table alternatives.
+    {
+      const page = await mount(data);
+      await page.waitForFunction(() => document.querySelector('#insights-daily') && document.querySelector('#insights-gaps'));
+      assert.deepEqual(await page.evaluate(() => window.__paths[0]), '/api/usages/insights?range=30d&tz=Europe%2FPrague', 'the first read is 30 days by default, with the browser zone as tz');
+      const sections = await page.evaluate(() => ['daily', 'time', 'switches', 'kind', 'quota', 'codex', 'pi-opencode', 'gaps'].map(id => !!document.querySelector(`#insights-${id}`)));
+      assert.deepEqual(sections, [true, true, true, true, true, true, true, true], 'each section is drawn');
+      assert.match(await page.$eval('.insights-kpis', el => el.textContent), /\$123\.45/, 'the KPI tiles show the value at list prices');
+      assert.match(await page.$eval('.insights-kpis', el => el.textContent), /estimated/, 'the cost coverage is named');
+      assert.match(await page.$eval('.insights-kpis', el => el.textContent), /4 \/ 9/, 'the agents-at-once typical and peak are shown');
+      // The null token count in beta's row is "unknown", never 0; alpha's reported counts are numbers.
+      const beta = await page.evaluate(() => {
+        const table = [...document.querySelectorAll('#insights-daily table')].find(table => table.caption?.textContent === 'Daily cost by model');
+        const row = [...table.tBodies[0].rows].find(row => row.cells[0].textContent === 'beta');
+        return [...row.cells].map(cell => cell.textContent);
+      });
+      assert.equal(beta[2], 'unknown', 'a null input count is unknown');
+      assert.equal(beta[5], 'unknown', 'a null output count is unknown');
+      assert.notEqual(beta[2], '0', 'a null count is never 0');
+      // Every chart has a table alternative inside <details>.
+      await page.waitForFunction(() => document.querySelectorAll('.visual-plan-chart svg').length >= 4, { timeout: 10000 });
+      const charts = await page.evaluate(() => document.querySelectorAll('.visual-plan-chart svg').length);
+      const tables = await page.evaluate(() => document.querySelectorAll('details.insights-table-alt').length);
+      assert.ok(charts >= 4, `the charts draw (${charts})`);
+      assert.ok(tables >= 4, `each chart has a table alternative (${tables})`);
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.visual-plan-chart svg')].map(svg => !!(svg.getAttribute('aria-label') || '').trim())).then(all => all.every(Boolean)), true, 'every chart carries an aria label');
+      // The tooltip per bar segment: focusing a stacked-bar mark names its model and day.
+      const tooltip = await page.evaluate(() => {
+        const chart = document.querySelector('#insights-daily .visual-plan-chart');
+        const mark = chart.querySelector('.visual-plan-chart-mark');
+        mark.focus();
+        return mark.getAttribute('aria-label');
+      });
+      assert.match(tooltip, /alpha/, 'a bar segment names its series and label');
+      await page.waitForFunction(() => document.querySelector('#insights-daily .visual-plan-chart-tooltip'));
+      // The night hours are shaded and the quota chart carries the 100% line.
+      assert.equal(await page.evaluate(() => document.querySelectorAll('#insights-time .visual-plan-chart-highlight').length), 12, '19:00-07:00 is shaded');
+      assert.equal(await page.evaluate(() => !!document.querySelector('#insights-quota .visual-plan-chart-reference-line')), true, 'the quota chart has the dashed 100% line');
+      // The gaps box is rendered from the API's list.
+      assert.match(await page.$eval('#insights-gaps', el => el.textContent), /Turns without token counts \(3\)/);
+      await page.close();
+    }
+
+    // Quota is the owner/admin's view: available:false hides those tiles and their table entirely.
+    {
+      const page = await mount({ ...data, quota: { ...data.quota, available: false } });
+      await page.waitForFunction(() => document.querySelector('#insights-daily'));
+      assert.equal(await page.evaluate(() => !!document.querySelector('#insights-quota')), false, 'quota is hidden when the API says it is not available');
+      await page.close();
+    }
+
+    // The leader's first addition: the loading state is in the DOM at the first paint, before any answer, and the
+    // range selector stays usable while a read is in flight (so a person can switch windows and abort it).
+    {
+      const page = await mount(data, { hold: true });
+      const firstPaint = await page.evaluate(() => window.__firstPaint);
+      assert.equal(firstPaint.busy, 'true', 'the panel is busy at first paint');
+      assert.match(firstPaint.loading, /Loading insights/, 'the loading state is drawn before any answer');
+      assert.equal(firstPaint.buttons, 3, 'the range selector is there at first paint');
+      const enabled = await page.evaluate(() => [...document.querySelectorAll('.insights-range-button')].map(button => !button.disabled));
+      assert.deepEqual(enabled, [true, true, true], 'the range buttons are not disabled while loading');
+      assert.equal(await page.$eval('#insights-error', el => el.textContent.trim()), '', 'no error before the first answer');
+      await page.close();
+    }
+
+    // The leader's second addition: switching the window aborts the in-flight read through its AbortSignal, and only
+    // the last answer is drawn; a late answer to the aborted read is dropped.
+    {
+      const page = await mount(data, { hold: true });
+      await page.waitForFunction(() => window.__requests.length === 1);
+      assert.equal(await page.evaluate(() => window.__requests[0].path), '/api/usages/insights?range=30d&tz=Europe%2FPrague', 'the first read starts on 30 days');
+      await page.evaluate(() => [...document.querySelectorAll('.insights-range-button')].find(button => button.textContent === 'Last 7 days').click());
+      await page.waitForFunction(() => window.__requests.length === 2);
+      assert.deepEqual(await page.evaluate(() => ({ aborted: window.__requests[0].aborted, first: window.__requests[0].path, second: window.__requests[1].path })),
+        { aborted: true, first: '/api/usages/insights?range=30d&tz=Europe%2FPrague', second: '/api/usages/insights?range=7d&tz=Europe%2FPrague' }, 'a window switch aborts the in-flight read and asks for the new range');
+      await page.evaluate(data => { window.__requests[1].resolve({ ...data, kpi: { ...data.kpi, cost: 77.77 } }); }, data);
+      await page.waitForFunction(() => /\$77\.77/.test(document.querySelector('.insights-kpis')?.textContent || ''));
+      await page.evaluate(data => { window.__requests[0].resolve({ ...data, kpi: { ...data.kpi, cost: 11.11 } }); }, data);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const shown = await page.$eval('.insights-kpis', el => el.textContent);
+      assert.match(shown, /\$77\.77/, 'the last answer is drawn');
+      assert.doesNotMatch(shown, /\$11\.11/, 'a late answer to the aborted read is dropped');
+      assert.equal(await page.$eval('#insights-error', el => el.textContent.trim()), '', 'an aborted read is not an error');
+      await page.close();
+    }
+
+    // The range switch asks again for the new range; the empty state keeps the selector so another range is reachable.
+    {
+      const page = await mount(data);
+      await page.waitForFunction(() => document.querySelector('#insights-daily'));
+      await page.evaluate(() => { window.__data = { kpi: { turns: 0, responses: 0, cost: 0 } }; });
+      await page.evaluate(() => [...document.querySelectorAll('.insights-range-button')].find(button => button.textContent === 'Last 7 days').click());
+      await page.waitForFunction(() => window.__paths.length === 2);
+      assert.equal(await page.evaluate(() => window.__paths[1]), '/api/usages/insights?range=7d&tz=Europe%2FPrague', 'the new range and the zone ride the second read');
+      await page.waitForFunction(() => document.querySelector('.insights-empty-wrap'));
+      assert.equal(await page.evaluate(() => document.querySelectorAll('.insights-range-button').length), 3, 'the range selector stays with the empty state');
+      await page.close();
+    }
+
+    // A failed read says so and offers a retry.
+    {
+      const page = await mount(data, { reject: true });
+      await page.waitForFunction(() => document.querySelector('#insights-error')?.textContent.trim());
+      assert.match(await page.$eval('#insights-error', el => el.textContent), /the insights request failed/);
+      assert.equal(await page.evaluate(() => !!document.querySelector('.insights-range-button')), true, 'the selector is still there after an error');
+      await page.close();
+    }
+
+    // High contrast: the tab draws with the theme's tokens, so the tables and the cards keep a visible rule.
+    {
+      const page = await mount(data);
+      await page.waitForFunction(() => document.querySelector('#insights-daily'));
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'high-contrast-dark'; });
+      const colors = await page.evaluate(() => {
+        const cell = document.querySelector('#insights-daily .insights-table td');
+        const kpi = document.querySelector('.insights-kpi');
+        return { text: getComputedStyle(cell).color, border: getComputedStyle(cell).borderBottomColor, kpiBorder: getComputedStyle(kpi).borderTopColor, kpiBackground: getComputedStyle(kpi).backgroundColor };
+      });
+      assert.notEqual(colors.border, 'rgba(0, 0, 0, 0)', 'the high-contrast table keeps its rule');
+      assert.notEqual(colors.kpiBorder, 'rgba(0, 0, 0, 0)', 'the high-contrast KPI card keeps its outline');
+      assert.equal(colors.text, 'rgb(255, 255, 255)', 'the high-contrast theme text is the theme\'s white');
+      assert.equal(colors.kpiBackground, 'rgb(0, 0, 0)', 'the high-contrast tab keeps the theme\'s black background');
+      await page.close();
+    }
+
+    // The zone the figures are bucketed in: the person's saved profile zone when one is saved, the browser's zone only when none is.
+    {
+      const page = await mount(data, { ownZone: true, zone: 'America/New_York' });
+      await page.waitForFunction(() => window.__paths.length > 0);
+      assert.equal(await page.evaluate(() => window.__paths[0]), '/api/usages/insights?range=30d&tz=America%2FNew_York', 'the saved profile zone is sent as tz');
+      await page.close();
+    }
+    {
+      const page = await mount(data, { ownZone: true, zone: '' });
+      await page.waitForFunction(() => window.__paths.length > 0);
+      const browserZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+      assert.equal(await page.evaluate(() => window.__paths[0]), `/api/usages/insights?range=30d&tz=${encodeURIComponent(browserZone)}`, 'with no saved zone, the browser zone is sent as tz');
+      await page.close();
+    }
+
+    assert.deepEqual(errors, [], `the page logged no errors: ${errors.join('; ')}`);
+    console.log('test-usages-insights-page: ok');
+  } finally {
+    await browser.close();
+    server.close();
+  }
+}
+
+main().catch(error => { console.error(error); process.exit(1); });

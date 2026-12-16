@@ -21,7 +21,8 @@ export function timeSettings() {
 // where set. The locale travels separately, as toLocaleString's first argument.
 function optionsFor(extra = {}) {
   const options = { ...extra };
-  if (timePrefs.zone) options.timeZone = timePrefs.zone;
+  // A caller that names its own zone keeps it (a date-only calendar day is read in UTC, see shortDate); the person's zone applies otherwise.
+  if (timePrefs.zone && options.timeZone === undefined) options.timeZone = timePrefs.zone;
   if (timePrefs.hour12 === '12' || timePrefs.hour12 === '24') options.hour12 = timePrefs.hour12 === '12';
   return { locale: timePrefs.locale || undefined, options };
 }
@@ -110,6 +111,22 @@ export function absoluteTime(value) {
 
 // A tooltip for several times at once ("Last agent event: …"): the lines joined, the empty ones left out.
 export const absoluteTimes = (...lines) => lines.filter(Boolean).join(' · ');
+
+// The day a date-only key falls on ("Dec 3"), read in the person's own zone: a key without a time (2026-12-03) is a
+// calendar day and is not shifted by the zone, but it is still the one formatter the pages use. Empty for no or invalid value.
+export function shortDate(value) {
+  if (!value) return '';
+  const dateOnly = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (dateOnly) {
+    // The calendar day is the same in every zone, so it is formatted in UTC; a local-midnight Date would move a zone west of the browser back a day.
+    const day = new Date(Date.UTC(Number(value.slice(0, 4)), Number(value.slice(5, 7)) - 1, Number(value.slice(8, 10))));
+    if (Number.isNaN(day.getTime())) return '';
+    return formatDate(day, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  }
+  const at = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(at.getTime())) return '';
+  return formatDate(at, { month: 'short', day: 'numeric' });
+}
 
 // Fill a <time> element: relative text, absolute date as tooltip (data-time-tip, shown by time-tip.js), ISO kept for refresh.
 export function stampTime(node, isoString) {

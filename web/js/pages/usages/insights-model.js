@@ -1,0 +1,333 @@
+// Usages -> Insights: the pure rules behind the tab, run in a vm by scripts/test-usages-insights-model.cjs.
+// No DOM, no network. Every figure the server did not report stays null here and is drawn as "unknown", never as 0;
+// zero is a figure the server reported and is kept apart from a missing one. Costs on the charts use 0 for an
+// absent day segment, because a stacked bar cannot leave a hole; the tables show the same field as unknown.
+
+import { percentText } from '../../percent-text.js';
+
+export const RANGES = [['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days']];
+export const DEFAULT_RANGE = '30d';
+export const UNKNOWN = 'unknown';
+
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+// The same test, answering the value (or an empty record): the tables read a field of a row that may be missing.
+const record = value => object(value) ? value : {};
+const list = value => Array.isArray(value) ? value : [];
+const num = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
+const text = (value, fallback) => typeof value === 'string' && value.trim() ? value.trim() : fallback;
+const sum = values => values.reduce((total, value) => total + (Number.isFinite(value) ? value : 0), 0);
+const unique = values => values.filter((value, index) => value && values.indexOf(value) === index);
+
+export function insightsPath(range, tz) {
+  const chosen = RANGES.some(([key]) => key === range) ? range : DEFAULT_RANGE;
+  const zone = typeof tz === 'string' ? tz.trim() : '';
+  return `/api/usages/insights?range=${encodeURIComponent(chosen)}&tz=${encodeURIComponent(zone)}`;
+}
+
+export function formatCount(value) {
+  return Number.isFinite(value) && value >= 0 ? new Intl.NumberFormat('en-US').format(Math.round(value)) : UNKNOWN;
+}
+
+export function formatTokens(value) {
+  return Number.isFinite(value) && value >= 0 ? new Intl.NumberFormat('en-US').format(value) : UNKNOWN;
+}
+
+export function formatValue(value) {
+  if (!Number.isFinite(value) || value < 0) return UNKNOWN;
+  return `$${value.toFixed(value > 0 && value < 0.01 ? 4 : 2)}`;
+}
+
+// The same rule as every other usage percentage (percent-text.js): a whole value shows no decimal, and a value under
+// 100 never reads 100%, because 100% means the limit is reached.
+export function formatPercent(value) {
+  return Number.isFinite(value) ? percentText(value) : UNKNOWN;
+}
+
+// A share is reported as a fraction (0..1); a value already written as a percentage (above 1) is left as it is.
+export function formatShare(value) {
+  if (!Number.isFinite(value)) return UNKNOWN;
+  return `${(value <= 1 ? value * 100 : value).toFixed(1)}%`;
+}
+
+// The API lists one row per day per model. The chart needs the days as labels and one series per model, so pivot the
+// list here; the table beside it keeps the server's by_model rows. A missing day/model cell is 0 for the chart only.
+function daily(rows) {
+  const days = [];
+  const models = [];
+  const cells = new Map();
+  for (const row of list(rows)) {
+    const source = record(row);
+    const day = text(source.day, '');
+    const model = text(source.model, 'Unknown model');
+    if (!day) continue;
+    if (!days.includes(day)) days.push(day);
+    if (!models.includes(model)) models.push(model);
+    cells.set(`${model}\u0000${day}`, num(source.cost));
+  }
+  const series = models.map(model => ({
+    model,
+    values: days.map(day => num(cells.get(`${model}\u0000${day}`)) ?? 0),
+  }));
+  return { days, series };
+}
+
+function modelTable(rows) {
+  return list(rows).map(row => {
+    const source = record(row);
+    return {
+      model: text(source.model, 'Unknown model'),
+      turns: num(source.turns),
+      responses: num(source.responses),
+      input: num(source.tokens_in),
+      cacheWrite: num(source.tokens_cache_write),
+      cacheRead: num(source.tokens_cache_read),
+      output: num(source.tokens_out),
+      value: num(source.cost),
+      cacheReadShare: num(source.cache_read_share),
+    };
+  });
+}
+
+function hours(raw) {
+  const source = record(raw);
+  const values = Array.from({ length: 24 }, () => null);
+  for (const entry of list(source.hours)) {
+    const hour = Number(record(entry).hour);
+    if (Number.isInteger(hour) && hour >= 0 && hour < 24) values[hour] = num(record(entry).cost);
+  }
+  const period = key => {
+    const part = record(source[key]);
+    return { cost: num(part.cost), responses: num(part.responses), share: num(part.share) };
+  };
+  return {
+    hours: values,
+    split: { weekend: period('weekends'), evening: period('weekday_evenings_nights'), working: period('weekday_working') },
+  };
+}
+
+function switches(raw) {
+  const rows = list(raw);
+  const days = rows.map(row => text(record(row).day, '')).filter(Boolean);
+  const column = (key, name) => ({
+    name,
+    values: rows.map(row => num(record(row)[key])),
+  });
+  const allNull = values => values.every(value => value === null);
+  const candidates = [column('manual', 'Manual login'), column('automatic', 'Automatic switch'), column('limit_stops', 'Stop on limit')];
+  return { days, series: candidates.filter(row => row.values.length && !allNull(row.values)) };
+}
+
+function roles(work) {
+  const byRoleTable = list(work.table).map(row => {
+    const source = record(row);
+    return {
+      role: text(source.role, 'No role'),
+      harness: text(source.harness, 'Unknown harness'),
+      sessions: num(source.sessions),
+      agents: num(source.agents),
+      workers: num(source.workers),
+      value: num(source.cost),
+    };
+  });
+  const links = list(work.sessions_by_role_harness).map(row => ({
+    role: text(record(row).role, 'No role'),
+    harness: text(record(row).harness, 'Unknown harness'),
+    sessions: num(record(row).sessions),
+  }));
+  const harnesses = unique(links.map(row => row.harness));
+  const roleNames = unique(links.map(row => row.role));
+  const sessionTotals = role => harnesses.map(harness => sum(links.filter(row => row.role === role && row.harness === harness).map(row => row.sessions)));
+  return {
+    projects: list(work.by_project).map(row => {
+      const source = record(row);
+      return { label: text(source.label, 'Unnamed project'), turns: num(source.turns), responses: num(source.responses), value: num(source.cost) };
+    }),
+    rooms: list(work.top_rooms).map(row => {
+      const source = record(row);
+      return { label: text(source.label, 'Unnamed room'), project: text(source.project_id, ''), turns: num(source.turns), responses: num(source.responses), value: num(source.cost) };
+    }),
+    byRole: list(work.by_role).map(row => {
+      const source = record(row);
+      return { role: text(source.role, 'No role'), responses: num(source.responses), sessions: num(source.sessions), value: num(source.cost), share: num(source.share) };
+    }),
+    chart: harnesses.length && roleNames.length
+      ? { kind: 'stacked_bar', title: 'Sessions by role and harness', x_label: 'Harness', y_label: 'Sessions', labels: harnesses, series: roleNames.map(role => ({ name: role, values: sessionTotals(role) })) }
+      : null,
+    links,
+    roleTable: byRoleTable,
+  };
+}
+
+function quota(raw) {
+  const source = record(raw);
+  const windows = list(source.windows).map(row => {
+    const window = record(row);
+    return {
+      tool: text(window.tool, ''),
+      account: text(window.account, ''),
+      start: text(window.start, ''),
+      end: text(window.end, ''),
+      sessionPeak: num(window.session_peak),
+      weeklyPeak: num(window.weekly_peak),
+      over90: window.over_ninety_percent === true,
+    };
+  });
+  return {
+    available: source.available === true,
+    samples: num(source.samples),
+    windows,
+    weeklyPeak: list(source.weekly_peak).map(row => {
+      const peak = record(row);
+      return { tool: text(peak.tool, ''), account: text(peak.account, ''), percent: num(peak.percent), observed: text(peak.observed, '') };
+    }),
+    atOrAbove90: num(source.windows_at_or_above_90_percent),
+  };
+}
+
+function harnessCodes(rows) {
+  return list(rows).map(row => {
+    const source = record(row);
+    return {
+      model: text(source.model, 'Unknown model'),
+      sessions: num(source.sessions),
+      input: num(source.tokens_in),
+      cached: num(source.tokens_cache_read),
+      output: num(source.tokens_out),
+      value: num(source.cost),
+      accounts: num(source.accounts),
+    };
+  });
+}
+
+function harnessPiOpenCode(rows) {
+  return list(rows).map(row => {
+    const source = record(row);
+    return {
+      harness: text(source.harness, ''),
+      model: text(source.model, 'Unknown model'),
+      provider: text(source.provider, ''),
+      sessions: num(source.sessions),
+      responses: num(source.responses),
+      tokens: num(source.tokens),
+      shareWithoutTokens: num(source.share_turns_without_tokens),
+    };
+  });
+}
+
+export function normalizeInsights(raw) {
+  const source = object(raw) ? raw : {};
+  const kpis = record(source.kpi);
+  const agents = record(kpis.agents_at_once);
+  const leaders = record(agents.leaders);
+  const workers = record(agents.workers);
+  const switchesKpi = record(kpis.switches);
+  const sessions = record(kpis.sessions);
+  const work = record(source.by_work);
+  const harnesses = record(source.by_harness);
+  return {
+    range: text(source.range, ''),
+    since: text(source.since, ''),
+    until: text(source.until, ''),
+    kpis: {
+      cost: num(kpis.cost),
+      costCoverage: text(kpis.cost_coverage, ''),
+      turns: num(kpis.turns),
+      responses: num(kpis.responses),
+      partial: kpis.partial === true,
+      accountsSeen: num(kpis.accounts_seen),
+      projects: num(kpis.projects),
+      agents: {
+        typical: num(agents.typical),
+        peak: num(agents.peak),
+        slotMinutes: num(agents.slot_minutes),
+        slots: num(agents.slots),
+        activeSlots: num(agents.active_slots),
+        leaders: { typical: num(leaders.typical), peak: num(leaders.peak) },
+        workers: { typical: num(workers.typical), peak: num(workers.peak) },
+      },
+      switches: { manual: num(switchesKpi.manual), automatic: num(switchesKpi.automatic), limitStops: num(switchesKpi.limit_stops) },
+      peakWeeklyQuota: list(kpis.peak_weekly_quota).map(row => {
+        const peak = record(row);
+        return { tool: text(peak.tool, ''), account: text(peak.account, ''), percent: num(peak.percent), observed: text(peak.observed, '') };
+      }),
+      sessions: { worker: num(sessions.worker), reviewer: num(sessions.reviewer) },
+    },
+    daily: { ...daily(source.daily_by_model), table: modelTable(source.by_model) },
+    timeOfDay: hours(source.time_of_day),
+    switches: {
+      ...switches(source.switches_by_day),
+      accounts: list(source.cost_by_account).map(row => {
+        const account = record(row);
+        return { account: text(account.account, 'Unknown account'), value: num(account.cost) };
+      }),
+    },
+    byWork: roles(work),
+    quota: quota(source.quota),
+    harnesses: {
+      codex: harnessCodes(harnesses.codex),
+      piOpenCode: harnessPiOpenCode(harnesses.pi_opencode),
+    },
+    gaps: list(source.gaps).map(gap => {
+      const source = record(gap);
+      return { key: text(source.key, ''), label: text(source.label, ''), count: num(source.count) };
+    }).filter(gap => gap.label),
+  };
+}
+
+export function isEmpty(model) {
+  if (!model) return true;
+  const { kpis, daily, timeOfDay, switches, byWork, quota: quotaData, harnesses } = model;
+  return (kpis.cost === null || kpis.cost === 0) && !kpis.turns && !kpis.responses &&
+    !daily.days.length && !daily.table.length && !timeOfDay.hours.some(value => value !== null) &&
+    !switches.days.length && !switches.accounts.length && !byWork.projects.length && !byWork.rooms.length &&
+    !byWork.byRole.length && !byWork.roleTable.length && !quotaData.windows.length && !quotaData.weeklyPeak.length &&
+    !harnesses.codex.length && !harnesses.piOpenCode.length;
+}
+
+// The top models as chart series, with the rest summed into "Other": the chart draws at most eight series.
+export function chartSeries(series, limit = 7) {
+  const total = row => sum(row.values);
+  const ranked = [...list(series)].sort((a, b) => total(b) - total(a));
+  const kept = ranked.slice(0, limit);
+  const rest = ranked.slice(limit);
+  if (!rest.length) return kept;
+  const length = Math.max(0, ...kept.map(row => row.values.length), ...rest.map(row => row.values.length));
+  return [...kept, { model: 'Other', values: Array.from({ length }, (_, index) => sum(rest.map(row => row.values[index]))) }];
+}
+
+export function dailyChart(model) {
+  if (!model.days.length || !model.series.length) return null;
+  const series = chartSeries(model.series);
+  if (!series.some(row => row.values.some(value => value !== 0))) return null;
+  return { kind: 'stacked_bar', title: 'Daily cost by model', x_label: 'Day', y_label: 'Value', unit: '$', labels: model.days, series: series.map(row => ({ name: row.model, values: model.days.map((_, index) => num(row.values[index]) ?? 0) })) };
+}
+
+export const NIGHT_HOURS = [...Array.from({ length: 7 }, (_, hour) => hour), 19, 20, 21, 22, 23];
+
+export function hoursChart(model) {
+  if (!model.hours.some(value => value !== null)) return null;
+  return {
+    kind: 'bar', title: 'Cost by hour of day', x_label: 'Hour', y_label: 'Value', unit: '$',
+    labels: model.hours.map((_, hour) => String(hour).padStart(2, '0')),
+    series: [{ name: 'Cost', values: model.hours.map(value => num(value) ?? 0) }],
+  };
+}
+
+export function switchesChart(model) {
+  if (!model.days.length || !model.series.length) return null;
+  return {
+    kind: 'stacked_bar', title: 'Switches and limit stops per day', x_label: 'Day', y_label: 'Count',
+    labels: model.days,
+    series: model.series.map(row => ({ name: row.name, values: model.days.map((_, index) => num(row.values[index]) ?? 0) })),
+  };
+}
+
+export function quotaChart(model, label, limit = 60) {
+  const windows = model.windows.filter(window => window.sessionPeak !== null).slice(0, limit);
+  if (!windows.length) return null;
+  return {
+    kind: 'bar', title: 'Quota peak in each 5-hour window', x_label: 'Window', y_label: 'Used', unit: '%',
+    labels: windows.map((window, index) => label(window, index)),
+    series: [{ name: 'Peak', values: windows.map(window => num(window.sessionPeak) ?? 0) }],
+  };
+}

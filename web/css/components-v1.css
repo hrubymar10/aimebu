@@ -976,7 +976,10 @@
 .visual-plan-chart figcaption { margin-bottom: var(--space-3); font-weight: 600; }
 .visual-plan-chart svg { display: block; width: 100%; height: 250px; overflow: visible; }
 .visual-plan-chart-grid { stroke: var(--border); stroke-width: 1; }
+.visual-plan-chart-highlight { fill: var(--bg-primary); opacity: .55; }
 .visual-plan-chart-axis { stroke: var(--text-secondary); stroke-width: 1.5; }
+.visual-plan-chart-reference-line { stroke: var(--red); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.visual-plan-chart-reference-label { fill: var(--red); }
 .visual-plan-chart svg text { fill: var(--text-secondary); font-size: inherit; }
 .visual-plan-chart svg .visual-plan-chart-axis-label { fill: var(--text-primary); }
 .visual-plan-chart-mark { cursor: crosshair; }

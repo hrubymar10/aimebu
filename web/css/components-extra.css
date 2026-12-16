@@ -1510,4 +1510,46 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .reviewer-tradeoff { display: grid; gap: var(--space-2); margin-top: var(--space-2); color: var(--text-secondary); }
 .reviewer-tradeoff p { margin: 0; }
 .team-setup-reviewer-choice { display: flex; gap: var(--space-3); align-items: baseline; padding-block: var(--space-2); }
+
+/* Usages -> Insights: the tab list, the KPI tiles, the charts with their table alternatives, the harness tables and the gaps box.
+   Everything is drawn with the theme tokens, so both high-contrast themes keep the text and the table rules readable. */
+.usages-tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--border); margin-bottom: var(--space-4); }
+.usages-tab { appearance: none; background: none; border: 0; border-bottom: 2px solid transparent; padding: var(--space-2) var(--space-3); color: var(--text-secondary); cursor: pointer; font: inherit; }
+@media (hover: hover) {
+.usages-tab:hover { color: var(--text-primary); }}
+.usages-tab.is-active { color: var(--text-primary); border-bottom-color: var(--accent); font-weight: 600; }
+.usages-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.insights-panel { display: grid; gap: var(--space-4); }
+.insights-toolbar { display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; }
+.insights-range { display: inline-flex; gap: var(--space-1); }
+.insights-range-button { padding: var(--space-1) var(--space-3); }
+.insights-range-button.is-active { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.insights-range-button[aria-pressed="true"] { box-shadow: inset 0 -2px 0 var(--accent); }
+.insights-status { color: var(--text-secondary); }
+.insights { display: grid; gap: var(--space-6); }
+.insights-kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: var(--space-3); margin: 0; }
+.insights-kpi { display: grid; gap: var(--space-1); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-secondary); }
+.insights-kpi dt { color: var(--text-secondary); font-size: .85em; }
+.insights-kpi dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.insights-sub { color: var(--text-secondary); font-weight: 400; font-size: .85em; }
+.insights-inline { display: block; font-weight: 400; font-variant-numeric: tabular-nums; }
+.insights-section { display: grid; gap: var(--space-3); min-width: 0; }
+.insights-section h4, .insights-gaps h4 { margin: 0; }
+.insights-table-wrap { overflow-x: auto; }
+.insights-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.insights-table caption { text-align: start; font-weight: 600; padding-block: var(--space-2); color: var(--text-primary); }
+.insights-table th, .insights-table td { text-align: start; padding: var(--space-2); border-bottom: 1px solid var(--border); white-space: nowrap; }
+.insights-table thead th { color: var(--text-secondary); font-weight: 600; }
+.insights-table tbody th { color: var(--text-secondary); font-weight: 400; }
+.insights-table-alt { display: grid; gap: var(--space-2); }
+.insights-table-alt summary { cursor: pointer; color: var(--accent); }
+.insights-empty, .insights-empty-wrap { color: var(--text-muted); }
+.insights-empty-wrap { display: grid; gap: var(--space-2); justify-items: start; }
+.insights-harnesses { display: grid; gap: var(--space-4); }
+.insights-gaps { display: grid; gap: var(--space-2); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-secondary); }
+.insights-gaps ul { margin: 0; padding-inline-start: var(--space-5); }
+.insights-gaps li { margin-block: var(--space-1); }
+[data-theme^="high-contrast"] .insights-table th, [data-theme^="high-contrast"] .insights-table td { border-bottom-color: var(--text-primary); }
+[data-theme^="high-contrast"] .insights-kpi, [data-theme^="high-contrast"] .insights-gaps { border-color: var(--text-primary); }
+@media (max-width: 700px) { .insights-kpis { grid-template-columns: 1fr; } }
 }

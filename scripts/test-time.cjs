@@ -9,8 +9,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'time.js'), 'utf8');
 const context = {};
 vm.createContext(context);
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { stateAge, absoluteTime, absoluteTimes, applyTimeSettings, timeSettings, formatDateTime, formatClock, formatDate, detectedZone };', context);
-const { stateAge, absoluteTime, absoluteTimes, applyTimeSettings, timeSettings, formatDateTime, formatClock, formatDate, detectedZone } = context.api;
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { stateAge, absoluteTime, absoluteTimes, applyTimeSettings, timeSettings, formatDateTime, formatClock, formatDate, detectedZone, shortDate };', context);
+const { stateAge, absoluteTime, absoluteTimes, applyTimeSettings, timeSettings, formatDateTime, formatClock, formatDate, detectedZone, shortDate } = context.api;
 
 assert.equal(stateAge(0), '0:00');
 assert.equal(stateAge(44), '0:44');
@@ -71,5 +71,9 @@ assert.match(formatDateTime(at), /9:07:09/, `a rejected stored zone and locale f
 assert.match(formatClock(at), /9:07/, `the clock still renders: ${formatClock(at)}`);
 assert.match(formatDate(at), /2026/, `the date still renders: ${formatDate(at)}`);
 assert.match(absoluteTime(at), /EST/, `the tooltip still renders: ${absoluteTime(at)}`);
+// A date-only key is a calendar day: it reads the same in a zone west of the browser's (where a local midnight would fall the day before).
+applyTimeSettings({ zone: 'America/Los_Angeles', locale: 'en-US', hour12: '' });
+assert.equal(shortDate('2026-12-01'), 'Dec 1', `the date-only key moved to ${shortDate('2026-12-01')}`);
+assert.equal(shortDate('2026-01-31'), 'Jan 31', `the date-only key moved to ${shortDate('2026-01-31')}`);
 applyTimeSettings({ zone: '', locale: '', hour12: '' });
 console.log('time test passed');
