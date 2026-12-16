@@ -628,8 +628,11 @@ The tab shows:
   on the Unix epoch (every five hours counted from 1970-01-01 UTC), and a weekly
   peak's time is the sample it came from, not the end of the range. The whole quota
   section is hidden unless the API says `quota.available`, so a worker never
-  sees another account's limits. The chart never truncates silently: if a range
-  ever exceeds the chart's caps, its title says `first N of M days`.
+  sees another account's limits. The chart's day keys are bucketed in the same
+  zone the tab's other day keys use, the axis covers every day of the chosen
+  range, and the chart never truncates silently: if a range ever exceeds the
+  chart's caps, its title says `last N of M days` (the latest days are the ones
+  kept).
 - Per-harness tables for Codex and for pi/opencode; a `null` token count or
   account count is `unknown`.
 - A "What the data can't answer" box built from the API's `gaps` list (each gap
@@ -637,10 +640,13 @@ The tab shows:
 
 The metric switch above the charts (Cost, Tokens, Turns, Agent time) redraws
 every chart, tile and table from the answer already on the page; it never
-refetches. Tokens are input plus output; cached reads are shown as their own
-split. Agent time is the summed turn duration, and a turn without a recorded
-end adds nothing. The choice is remembered per person in the browser, not in a
-profile or on the server.
+refetches. Tokens are the default. Tokens are input plus output; cached reads
+and writes are shown as their own split. Agent time is the summed turn
+duration, and a turn without a recorded end adds nothing. Every chart title and
+axis names the active metric, and a segment the server did not report for the
+active metric draws as 0 in a stacked bar while its table cell reads `unknown`.
+The choice is remembered per person in the browser, not in a profile or on the
+server.
 
 Each chart is drawn by the shared `web/js/chart.js` (with its per-segment
 tooltip and aria label) and each has a table alternative in a `<details>`. The

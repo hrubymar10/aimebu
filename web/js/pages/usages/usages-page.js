@@ -36,6 +36,6 @@ export function UsagesPage({ page, onDirty = () => {} }) {
       <${LimitDefault} store=${page.limitDefault} data-group="daily-limits" />
       <div id="usages-list"><${UsagesView} store=${page.store} /></div>
     </div>
-    ${tab === 'insights' && html`<div id="usages-panel-insights" role="tabpanel" aria-labelledby="usages-tab-insights"><${InsightsSlot} /></div>`}
+    ${tab === 'insights' && html`<div id="usages-panel-insights" role="tabpanel" aria-labelledby="usages-tab-insights"><${InsightsSlot} user=${page.userID || ''} /></div>`}
   </div>`;
 }

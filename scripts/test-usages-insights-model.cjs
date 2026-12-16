@@ -6,10 +6,12 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'usages', 'insights-model.js'), 'utf8');
-// The model imports percentText; the vm loads the import-free percent-text.js first and drops the import line.
+// The model imports percentText and time.js's formatDate (the one formatter's zone-named call, the quota chart's day
+// keys); the vm loads the import-free percent-text.js and time.js first and drops the import lines.
 const percentSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'percent-text.js'), 'utf8');
+const timeSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'time.js'), 'utf8');
 const context = vm.createContext({});
-vm.runInContext(percentSource.replace(/^export /gm, '') + '\n' + source.replace(/^import .*\n/m, '').replace(/^export /gm, '') + '\nglobalThis.api = { RANGES, DEFAULT_RANGE, UNKNOWN, insightsPath, formatCount, formatTokens, formatValue, formatPercent, formatShare, normalizeInsights, isEmpty, chartSeries, dailyChart, hoursChart, switchesChart, quotaChart, NIGHT_HOURS };', context);
+vm.runInContext(percentSource.replace(/^export /gm, '') + '\n' + timeSource.replace(/^export /gm, '') + '\n' + source.replace(/^import .*\n/gm, '').replace(/^export /gm, '') + '\nglobalThis.api = { RANGES, DEFAULT_RANGE, METRICS, DEFAULT_METRIC, metricKey, readMetric, saveMetric, METRIC_KEYS, METRIC_RULES, UNKNOWN, insightsPath, formatCount, formatTokens, formatValue, formatPercent, formatShare, normalizeInsights, isEmpty, chartSeries, dailyChart, hoursChart, dailyMetricChart, hoursMetricChart, metricColumns, metricFormat, switchesChart, quotaChart, NIGHT_HOURS, zoneDayProbe: value => { const at = value instanceof Date ? value : new Date(value); return at.toLocaleDateString; } };', context);
 const plain = value => JSON.parse(JSON.stringify(value));
 const m = Object.fromEntries(Object.entries(context.api).map(([name, value]) => [name, typeof value === 'function' ? (...args) => plain(value(...args)) : plain(value)]));
 
@@ -30,26 +32,26 @@ assert.deepEqual([m.formatShare(null), m.formatShare(0.5), m.formatShare(50)], [
 const fixture = {
   range: '30d', tz: 'Europe/Prague', since: '2026-11-14T00:00:00Z', until: '2026-12-14T00:00:00Z',
   kpi: {
-    cost: 123.45, cost_coverage: 'estimated', turns: 120, responses: 400,
+    cost: 123.45, tokens: 98765, tokens_cache_read: 40000, tokens_cache_write: 500, agent_seconds: 72000, cost_coverage: 'estimated', turns: 120, responses: 400,
     agents_at_once: { typical: 4, peak: 9, slot_minutes: 10, slots: 4320, active_slots: 55, leaders: { typical: 1, peak: 2 }, workers: { typical: 3, peak: 7 } },
     switches: { manual: null, automatic: 5, limit_stops: 1 },
     peak_weekly_quota: [{ tool: 'claude', account: 'a@example.test', percent: 87.5, observed: '2026-12-01T10:00:00Z' }],
     sessions: { worker: 12, reviewer: 2 }, partial: true, accounts_seen: 2, projects: 3,
   },
   daily_by_model: [
-    { day: '2026-12-01', model: 'alpha', responses: 3, tokens_in: 100, tokens_out: 50, tokens_cache_read: 300, tokens_cache_write: 20, cost: 1.2 },
-    { day: '2026-12-02', model: 'alpha', responses: 1, tokens_in: 40, tokens_out: 20, tokens_cache_read: 100, tokens_cache_write: null, cost: null },
-    { day: '2026-12-01', model: 'beta', responses: 1, tokens_in: 10, tokens_out: 5, tokens_cache_read: 10, tokens_cache_write: null, cost: 0.5 },
+    { day: '2026-12-01', model: 'alpha', responses: 3, turns: 2, tokens: 150, tokens_in: 100, tokens_out: 50, tokens_cache_read: 300, tokens_cache_write: 20, cost: 1.2, agent_seconds: 1200 },
+    { day: '2026-12-02', model: 'alpha', responses: 1, turns: 1, tokens: null, tokens_in: 40, tokens_out: 20, tokens_cache_read: 100, tokens_cache_write: null, cost: null, agent_seconds: null },
+    { day: '2026-12-01', model: 'beta', responses: 1, turns: 1, tokens: 15, tokens_in: 10, tokens_out: 5, tokens_cache_read: 10, tokens_cache_write: null, cost: 0.5, agent_seconds: 60 },
   ],
   by_model: [
-    { model: 'alpha', turns: 3, responses: 4, tokens_in: 100, tokens_out: 50, tokens_cache_read: 300, tokens_cache_write: 20, cost: 2, cost_estimated: false, cache_read_share: 0.75 },
-    { model: 'beta', turns: 1, responses: 1, tokens_in: null, tokens_out: null, tokens_cache_read: null, tokens_cache_write: null, cost: 0.5, cost_estimated: true, cache_read_share: null },
+    { model: 'alpha', turns: 3, responses: 4, tokens: 150, tokens_in: 100, tokens_out: 50, tokens_cache_read: 300, tokens_cache_write: 20, cost: 2, cost_estimated: false, cache_read_share: 0.75, agent_seconds: 1260 },
+    { model: 'beta', turns: 1, responses: 1, tokens: null, tokens_in: null, tokens_out: null, tokens_cache_read: null, tokens_cache_write: null, cost: 0.5, cost_estimated: true, cache_read_share: null, agent_seconds: null },
   ],
   time_of_day: {
-    hours: [{ hour: 0, cost: 0.2, responses: 1 }, { hour: 19, cost: 1.1, responses: 2 }],
-    weekends: { cost: 1, responses: 5, share: 0.1 },
-    weekday_evenings_nights: { cost: 5.5, responses: 20, share: 0.55 },
-    weekday_working: { cost: 3.5, responses: 10, share: 0.35 },
+    hours: [{ hour: 0, cost: 0.2, responses: 1, turns: 1, tokens: 20, agent_seconds: 60 }, { hour: 19, cost: 1.1, responses: 2, turns: 2, tokens: 100, agent_seconds: 300 }],
+    weekends: { cost: 1, responses: 5, turns: 2, tokens: 30, agent_seconds: 120, share: 0.1 },
+    weekday_evenings_nights: { cost: 5.5, responses: 20, turns: 4, tokens: 400, agent_seconds: 900, share: 0.55 },
+    weekday_working: { cost: 3.5, responses: 10, turns: 3, tokens: 250, agent_seconds: 600, share: 0.35 },
   },
   switches_by_day: [
     { day: '2026-12-01', automatic: 2, manual: null, limit_stops: 0 },
@@ -80,7 +82,7 @@ const fixture = {
 const model = m.normalizeInsights(fixture);
 assert.equal(m.isEmpty(model), false);
 assert.deepEqual(model.kpis, {
-  cost: 123.45, costCoverage: 'estimated', turns: 120, responses: 400, partial: true, accountsSeen: 2, projects: 3,
+  cost: 123.45, tokens: 98765, cacheRead: 40000, cacheWrite: 500, agentSeconds: 72000, costCoverage: 'estimated', turns: 120, responses: 400, partial: true, accountsSeen: 2, projects: 3,
   agents: { typical: 4, peak: 9, slotMinutes: 10, slots: 4320, activeSlots: 55, leaders: { typical: 1, peak: 2 }, workers: { typical: 3, peak: 7 } },
   switches: { manual: null, automatic: 5, limitStops: 1 },
   peakWeeklyQuota: [{ tool: 'claude', account: 'a@example.test', percent: 87.5, observed: '2026-12-01T10:00:00Z' }],
@@ -90,11 +92,13 @@ assert.deepEqual(model.daily.days, ['2026-12-01', '2026-12-02'], 'the days come 
 assert.deepEqual(model.daily.series.map(row => [row.model, row.values]), [['alpha', [1.2, 0]], ['beta', [0.5, 0]]], 'a missing chart cell is 0 so the stacked bar has no hole');
 assert.equal(model.daily.table[1].input, null, 'a null token count stays null in the table');
 assert.equal(model.daily.table[2], undefined);
-assert.deepEqual([model.timeOfDay.hours[0], model.timeOfDay.hours[19], model.timeOfDay.hours[5]], [0.2, 1.1, null]);
+assert.deepEqual(model.timeOfDay.hours[0], { cost: 0.2, tokens: 20, turns: 1, agent_seconds: 60 }, 'an hour keeps every metric it was sent');
+assert.equal(model.timeOfDay.hours[19].tokens, 100);
+assert.equal(model.timeOfDay.hours[5], null);
 assert.deepEqual(model.timeOfDay.split, {
-  weekend: { cost: 1, responses: 5, share: 0.1 },
-  evening: { cost: 5.5, responses: 20, share: 0.55 },
-  working: { cost: 3.5, responses: 10, share: 0.35 },
+  weekend: { cost: 1, responses: 5, turns: 2, tokens: 30, agent_seconds: 120, share: 0.1 },
+  evening: { cost: 5.5, responses: 20, turns: 4, tokens: 400, agent_seconds: 900, share: 0.55 },
+  working: { cost: 3.5, responses: 10, turns: 3, tokens: 250, agent_seconds: 600, share: 0.35 },
 });
 assert.deepEqual(model.switches.days, ['2026-12-01', '2026-12-02']);
 assert.deepEqual(model.switches.series.map(row => [row.name, row.values]), [['Automatic switch', [2, null]], ['Stop on limit', [0, 1]]], 'an all-null series (manual logins, hidden by design) is not drawn');
@@ -122,34 +126,80 @@ assert.equal(capped.series[7].name, 'Other');
 assert.equal(capped.series[7].values[0], 3 + 2 + 1, 'the three smallest models are summed into Other');
 assert.equal(m.dailyChart({ days: [], series: [], table: [] }), null);
 assert.equal(m.hoursChart({ hours: Array.from({ length: 24 }, () => null), split: {} }), null);
-const hourly = m.hoursChart(model.timeOfDay);
+const hourly = m.hoursMetricChart(model.timeOfDay, 'cost');
 assert.deepEqual([hourly.kind, hourly.labels[0], hourly.labels[23], hourly.series[0].values[19]], ['bar', '00', '23', 1.1]);
+assert.equal(hourly.title, 'Cost by hour of day');
 assert.deepEqual(m.NIGHT_HOURS, [0, 1, 2, 3, 4, 5, 6, 19, 20, 21, 22, 23], '19:00-07:00 is the shaded half of the day');
 const switching = m.switchesChart(model.switches);
 assert.deepEqual([switching.kind, switching.series.length], ['stacked_bar', 2]);
-const quota = m.quotaChart(model.quota);
+const quota = m.quotaChart(model.quota, { tz: 'Europe/Prague', since: '2026-12-01T00:00:00Z', until: '2026-12-02T00:00:00Z' });
 assert.deepEqual([quota.kind, quota.labels, quota.series.map(row => [row.name, row.values]), quota.unit],
-  ['bar', ['2026-12-01'], [['a@example.test', [92]]], '%'], 'the quota chart is one series per account over the whole range');
+  ['bar', ['2026-12-01', '2026-12-02'], [['a@example.test', [92, null]]], '%'], 'the quota chart is one series per account over the whole range, every day of it on the axis');
 assert.equal(m.quotaChart({ windows: [{ sessionPeak: null }] }), null, 'no window has a peak to draw');
+assert.deepEqual(m.quotaChart({ windows: [{ tool: 'claude', account: 'a@example.test', start: '2026-12-01T10:00:00Z', sessionPeak: 92 }] },
+  { tz: 'Europe/Prague', since: '2026-12-02T00:00:00Z', until: '2026-12-05T00:00:00Z' }).labels,
+  ['2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05'], 'the axis is the range, not the days a window read');
+// The day keys are the person's zone, not UTC's: an instant near midnight moves a day, and the key stays YYYY-MM-DD
+// whatever the browser's locale names it (two locales here, and the key is read from the formatted numbers, not
+// their order).
+const midnight = m.quotaChart({ windows: [{ tool: 'claude', account: 'a@example.test', start: '2026-12-01T23:30:00Z', sessionPeak: 90 }] },
+  { tz: 'Europe/Prague', since: '2026-12-01T00:00:00Z', until: '2026-12-02T00:00:00Z' });
+assert.deepEqual(midnight.series[0].values, [null, 90], '23:30Z is December 2 in Prague: the key is the zone\'s calendar day, not the UTC one');
+const otherLocales = new Set();
+for (const locale of ['de-DE', 'ko', 'th']) {
+  const at = new Date('2026-12-01T23:30:00Z');
+  const year = at.toLocaleDateString(locale, { timeZone: 'Europe/Prague', year: 'numeric', calendar: 'gregory', numberingSystem: 'latn' });
+  const month = at.toLocaleDateString(locale, { timeZone: 'Europe/Prague', month: '2-digit', calendar: 'gregory', numberingSystem: 'latn' });
+  const day = at.toLocaleDateString(locale, { timeZone: 'Europe/Prague', day: '2-digit', calendar: 'gregory', numberingSystem: 'latn' });
+  const pick = text => (text.match(/\d+/) || [''])[0];
+  otherLocales.add(`${pick(year)}-${pick(month).padStart(2, '0')}-${pick(day).padStart(2, '0')}`);
+}
+assert.deepEqual([...otherLocales], ['2026-12-02'], 'the key reads the same numbers out of every locale the formatter names');
 // More windows than the old first-60 cut: the chart covers every day, one series per account, with a gap left null.
 const long = { windows: [] };
-for (let day = 1; day <= 70; day++) {
-  long.windows.push({ tool: 'claude', account: 'a@example.test', start: `2026-12-${String(day).padStart(2, '0')}T00:00:00Z`, sessionPeak: 10 + day });
-  if (day % 2 === 0) long.windows.push({ tool: 'claude', account: 'b@example.test', start: `2026-12-${String(day).padStart(2, '0')}T05:00:00Z`, sessionPeak: 20 });
+for (let day = 0; day < 70; day++) {
+  const start = new Date(Date.UTC(2026, 11, 1 + day)).toISOString();
+  long.windows.push({ tool: 'claude', account: 'a@example.test', start, sessionPeak: 10 + day + 1 });
+  if (day % 2 === 1) long.windows.push({ tool: 'claude', account: 'b@example.test', start: start.replace('T00:00:00Z', 'T05:00:00Z'), sessionPeak: 20 });
 }
-const spread = m.quotaChart(long);
+const spread = m.quotaChart(long, { tz: 'UTC', since: '2026-12-01T00:00:00Z', until: '2027-02-08T00:00:00Z' });
 assert.equal(spread.labels.length, 70, 'the chart covers the whole range, not the first 60 windows');
 assert.equal(spread.series.length, 2, 'one series per account');
 assert.deepEqual(spread.series.map(row => row.name), ['a@example.test', 'b@example.test']);
 assert.equal(spread.series[0].values[69], 80, 'the last day is drawn');
 assert.equal(spread.series[1].values[0], null, 'a day without a reading is a hole, never 0');
 assert.equal(spread.series[0].values.filter(value => value !== null).length, 70, 'every day of the single-account series is drawn');
+assert.deepEqual(spread.series[1].values.filter(value => value !== null).length, 35, 'the even days carry the second account');
 // Over the answer validator's caps the chart says what it cut instead of silently dropping windows: many windows over many
 // days and several accounts, so days × accounts passes the 200-label cap.
-const huge = { windows: Array.from({ length: 300 }, (_, index) => ({ tool: 'claude', account: `acct-${index % 9}`, start: `2026-12-${String(1 + Math.floor(index / 9)).padStart(2, '0')}T00:00:00Z`, sessionPeak: index })) };
+const huge = { windows: Array.from({ length: 300 }, (_, index) => ({ tool: 'claude', account: `acct-${index % 9}`, start: new Date(Date.UTC(2026, 11, 1 + Math.floor(index / 9))).toISOString(), sessionPeak: index })) };
 const quotaCapped = m.quotaChart(huge);
 assert.ok(quotaCapped.labels.length * quotaCapped.series.length <= 200, 'the chart stays under the validator caps');
-assert.match(quotaCapped.title, /first \d+ of \d+ days/, 'a cut is named, never silent');
+const quotaCapped2 = m.quotaChart(huge, { tz: 'UTC', since: '2026-12-01T00:00:00Z', until: '2027-01-03T00:00:00Z' });
+assert.match(quotaCapped2.title, /last \d+ of \d+ days/, 'a cut is named, and the latest days are the ones kept');
+
+// The metric switch: the choice keys per person like the theme does, and every chart and table reads the active metric.
+assert.deepEqual(m.METRICS, [['cost', 'Cost'], ['tokens', 'Tokens'], ['turns', 'Turns'], ['agent_time', 'Agent time']]);
+assert.equal(m.DEFAULT_METRIC, 'tokens', 'Tokens is the default metric');
+assert.equal(m.metricKey('u1'), 'aimebu2.ui.insights_metric.u1');
+const tokensChart = m.dailyMetricChart(model.daily, 'tokens');
+assert.deepEqual([tokensChart.title, tokensChart.y_label, tokensChart.series.map(row => row.values)],
+  ['Daily tokens by model', 'Tokens', [[150, 0], [15, 0]]], 'the tokens chart pivots the same cells the cost chart does');
+assert.deepEqual(m.dailyMetricChart(model.daily, 'cost').series.map(row => row.values), [[1.2, 0], [0.5, 0]], 'the cost chart keeps the figures the old chart drew');
+assert.deepEqual(m.dailyMetricChart(model.daily, 'turns').series.map(row => row.values), [[2, 1], [1, 0]], 'a null metric on a reported day draws 0 in the chart');
+const agentChart = m.dailyMetricChart(model.daily, 'agent_time');
+assert.deepEqual([agentChart.y_label, agentChart.unit, agentChart.series.map(row => row.values)],
+  ['Agent time (s)', 's', [[1200, 0], [60, 0]]], 'agent time pivots the summed turn seconds');
+assert.equal(m.dailyMetricChart({ days: [], series: [], table: [] }, 'tokens'), null);
+const hourlyTokens = m.hoursMetricChart(model.timeOfDay, 'tokens');
+assert.deepEqual([hourlyTokens.title, hourlyTokens.series[0].values[19]], ['Tokens by hour of day', 100]);
+assert.equal(m.hoursMetricChart({ hours: Array.from({ length: 24 }, () => null), split: {} }, 'tokens'), null);
+const metricRule = m.metricColumns('tokens');
+assert.equal(metricRule.y_label, 'Tokens');
+assert.equal(m.metricFormat('tokens', 1234), '1,234');
+assert.equal(m.metricFormat('agent_time', 1259.6), '1,260s');
+assert.equal(m.metricColumns('nonsense').y_label, m.metricColumns('tokens').y_label, 'an unknown metric falls back to the default');
+assert.deepEqual(m.normalizeInsights({}).kpis.tokens, null, 'a missing token figure normalizes to null, never 0');
 
 // Missing sections normalize to empty ones instead of throwing.
 const blank = m.normalizeInsights({});

@@ -3,7 +3,8 @@ import { lazyComponent } from '../../lazy.js';
 import { clockTime, shortDate } from '../../time.js';
 import {
   UNKNOWN, formatCount, formatPercent, formatShare, formatTokens, formatValue,
-  dailyChart, hoursChart, NIGHT_HOURS, quotaChart, switchesChart,
+  METRICS, DEFAULT_METRIC,
+  dailyMetricChart, hoursMetricChart, metricColumns, metricFormat, NIGHT_HOURS, quotaChart, switchesChart,
 } from './insights-model.js';
 
 // The Insights tab: KPI tiles, charts and their table alternatives, the per-harness tables and the gaps box. Every
@@ -16,6 +17,15 @@ const count = number => number === null || number === undefined ? UNKNOWN : form
 const money = number => number === null || number === undefined ? UNKNOWN : formatValue(number);
 const percent = number => number === null || number === undefined ? UNKNOWN : formatPercent(number);
 const share = number => number === null || number === undefined ? UNKNOWN : formatShare(number);
+const seconds = number => number === null || number === undefined ? UNKNOWN : `${new Intl.NumberFormat('en-US').format(Math.round(number))}s`;
+
+// The metric switch: Cost, Tokens, Turns, Agent time. The choice lives above the charts and redraws the tab from
+// the answer already on the page; it never refetches.
+function MetricButtons({ metric, onMetric }) {
+  return html`<span class="insights-metric" role="group" aria-label="Metric">
+    ${METRICS.map(([key, label]) => html`<button type="button" class=${`btn insights-metric-button${metric === key ? ' is-active' : ''}`} aria-pressed=${String(metric === key)} onClick=${() => onMetric(key)}>${label}</button>`)}
+  </span>`;
+}
 
 function Table({ caption, columns, rows }) {
   if (!rows.length) return null;
@@ -46,11 +56,18 @@ function Kpi({ label, children }) {
   return html`<div class="insights-kpi"><dt>${label}</dt><dd>${children}</dd></div>`;
 }
 
-function Kpis({ kpis }) {
+function Kpis({ kpis, metric }) {
+  const rule = metricColumns(metric);
   const agents = kpis.agents;
   const coverage = kpis.costCoverage ? `list prices, ${kpis.costCoverage}` : 'list prices';
+  const metricTile = {
+    cost: html`<${Kpi} label=${`${rule.y_label} at list prices`}>${money(kpis.cost)}<br /><span class="insights-sub">${coverage}</span></${Kpi}>`,
+    tokens: html`<${Kpi} label="Tokens (in + out)">${formatTokens(kpis.tokens)}<br /><span class="insights-sub">cached reads ${formatTokens(kpis.cacheRead)} · cached writes ${formatTokens(kpis.cacheWrite)}</span></${Kpi}>`,
+    turns: html`<${Kpi} label="Turns">${count(kpis.turns)}<br /><span class="insights-sub">responses ${count(kpis.responses)}</span></${Kpi}>`,
+    agent_time: html`<${Kpi} label="Agent time">${seconds(kpis.agentSeconds)}<br /><span class="insights-sub">summed turn duration; an open turn adds none</span></${Kpi}>`,
+  }[metric] || null;
   return html`<section class="insights-kpis" aria-label="Key figures">
-    <${Kpi} label="Value at list prices">${money(kpis.cost)}<br /><span class="insights-sub">${coverage}</span></${Kpi}>
+    ${metricTile}
     <${Kpi} label="Turns / responses">${count(kpis.turns)} / ${count(kpis.responses)}<br /><span class="insights-sub">accounts ${count(kpis.accountsSeen)} · projects ${count(kpis.projects)}</span></${Kpi}>
     <${Kpi} label="Agents at once (typical / peak)">
       ${value(agents.typical)} / ${value(agents.peak)}<br /><span class="insights-sub">leaders ${value(agents.leaders.typical)} / ${value(agents.leaders.peak)} · workers ${value(agents.workers.typical)} / ${value(agents.workers.peak)}</span>
@@ -68,29 +85,34 @@ function Kpis({ kpis }) {
 // the same one the rest of the app uses, so the labels follow the browser's zone and locale.
 const dayLabels = chart => chart && { ...chart, labels: chart.labels.map(day => shortDate(day) || day) };
 
-function DailyCost({ daily }) {
-  const columns = ['Model', 'Turns / responses', 'Input', 'Cache writes', 'Cache reads', 'Output', 'Value', 'Cache-read share'];
+function DailyCost({ daily, metric }) {
+  const rule = metricColumns(metric);
+  const columns = ['Model', 'Turns / responses', 'Input', 'Cache writes', 'Cache reads', 'Output', `${rule.y_label}`, 'Cache-read share'];
   const rows = daily.table.map(row => [
     row.model, `${count(row.turns)} / ${count(row.responses)}`, formatTokens(row.input), formatTokens(row.cacheWrite),
-    formatTokens(row.cacheRead), formatTokens(row.output), money(row.value), share(row.cacheReadShare),
+    formatTokens(row.cacheRead), formatTokens(row.output), metricFormat(metric, rule.pick(row)), share(row.cacheReadShare),
   ]);
-  return html`<${ChartWithTable} id="daily" title="Daily cost by model" data=${dayLabels(dailyChart(daily))} columns=${columns} rows=${rows} />`;
+  const chart = dailyMetricChart(daily, metric);
+  const title = chart ? chart.title : 'Daily cost by model';
+  return html`<${ChartWithTable} id="daily" title=${title} data=${dayLabels(chart)} columns=${columns} rows=${rows} />`;
 }
 
-function TimeOfDay({ timeOfDay }) {
+function TimeOfDay({ timeOfDay, metric }) {
+  const rule = metricColumns(metric);
   const split = timeOfDay.split;
-  const columns = ['Period', 'Cost', 'Responses', 'Share of cost'];
+  const columns = ['Period', rule.y_label, 'Responses', 'Share'];
   const rows = [
     ['Weekends', split.weekend],
     ['Weekday evenings and nights', split.evening],
     ['Weekday working hours', split.working],
-  ].map(([label, part]) => [label, money(part.cost), count(part.responses), share(part.share)]);
+  ].map(([label, part]) => [label, metricFormat(metric, rule.pick(part)), count(part.responses), share(part.share)]);
   if (rows.every(row => row[1] === UNKNOWN && row[3] === UNKNOWN)) return html`<${Section} title="Time of day" empty=${true} />`;
+  const chart = hoursMetricChart(timeOfDay, metric);
   return html`<section class="insights-section" id="insights-time" aria-labelledby="insights-time-title">
     <h4 id="insights-time-title">Time of day</h4>
-    ${hoursChart(timeOfDay) ? html`<${ChartSlot} data=${hoursChart(timeOfDay)} highlight=${NIGHT_HOURS} />` : html`<p class="insights-empty" role="note">No hourly cost in this range.</p>`}
+    ${chart ? html`<${ChartSlot} data=${chart} highlight=${NIGHT_HOURS} />` : html`<p class="insights-empty" role="note">No hourly ${rule.y_label.toLowerCase()} in this range.</p>`}
     <p class="settings-desc">19:00–07:00 is shaded.</p>
-    <details class="insights-table-alt"><summary>Table: cost by period</summary><${Table} caption="Cost by period" columns=${columns} rows=${rows} /></details>
+    <details class="insights-table-alt"><summary>Table: ${rule.y_label.toLowerCase()} by period</summary><${Table} caption=${`${rule.y_label} by period`} columns=${columns} rows=${rows} /></details>
   </section>`;
 }
 
@@ -106,7 +128,8 @@ function SwitchCosts({ switches }) {
   <//>`;
 }
 
-function ByWork({ byWork }) {
+function ByWork({ byWork, metric }) {
+  const rule = metricColumns(metric);
   const harnessNames = [...new Set(byWork.links.map(link => link.harness))];
   const roleNames = [...new Set(byWork.links.map(link => link.role))];
   const sessionsRows = roleNames.map(role => [role, ...harnessNames.map(harness => count(byWork.links.filter(link => link.role === role && link.harness === harness).reduce((total, link) => total + (link.sessions ?? 0), 0)))]);
@@ -114,10 +137,10 @@ function ByWork({ byWork }) {
     <h4 id="insights-kind-title">By kind of work</h4>
     ${byWork.chart ? html`<${ChartSlot} data=${byWork.chart} />` : null}
     ${byWork.chart ? html`<details class="insights-table-alt"><summary>Table: sessions by role and harness</summary><${Table} caption="Sessions by role and harness" columns=${['Role', ...harnessNames]} rows=${sessionsRows} /></details>` : null}
-    <${Table} caption="Cost by project" columns=${['Project', 'Turns', 'Responses', 'Value']} rows=${byWork.projects.map(row => [row.label, count(row.turns), count(row.responses), money(row.value)])} />
-    <${Table} caption="Top rooms by cost" columns=${['Room', 'Project', 'Turns', 'Responses', 'Value']} rows=${byWork.rooms.map(row => [row.label, row.project || UNKNOWN, count(row.turns), count(row.responses), money(row.value)])} />
-    <${Table} caption="Cost share by role" columns=${['Role', 'Responses', 'Sessions', 'Value', 'Share']} rows=${byWork.byRole.map(row => [row.role, count(row.responses), count(row.sessions), money(row.value), share(row.share)])} />
-    <${Table} caption="Sessions, agents and cost by role and harness" columns=${['Role', 'Harness', 'Sessions', 'Agents', 'Workers', 'Value']} rows=${byWork.roleTable.map(row => [row.role, row.harness, count(row.sessions), count(row.agents), count(row.workers), money(row.value)])} />
+    <${Table} caption=${`${rule.y_label} by project`} columns=${['Project', 'Turns', 'Responses', rule.y_label]} rows=${byWork.projects.map(row => [row.label, count(row.turns), count(row.responses), metricFormat(metric, rule.pick(row))])} />
+    <${Table} caption=${`Top rooms by ${rule.y_label.toLowerCase()}`} columns=${['Room', 'Project', 'Turns', 'Responses', rule.y_label]} rows=${byWork.rooms.map(row => [row.label, row.project || UNKNOWN, count(row.turns), count(row.responses), metricFormat(metric, rule.pick(row))])} />
+    <${Table} caption=${`${rule.y_label} share by role`} columns=${['Role', 'Responses', 'Sessions', rule.y_label, 'Share']} rows=${byWork.byRole.map(row => [row.role, count(row.responses), count(row.sessions), metricFormat(metric, rule.pick(row)), share(row.share)])} />
+    <${Table} caption="Sessions, agents and work by role and harness" columns=${['Role', 'Harness', 'Sessions', 'Agents', 'Workers', rule.y_label]} rows=${byWork.roleTable.map(row => [row.role, row.harness, count(row.sessions), count(row.agents), count(row.workers), metricFormat(metric, rule.pick(row))])} />
   </section>`;
 }
 
@@ -159,13 +182,14 @@ function Gaps({ gaps }) {
   </section>`;
 }
 
-export function InsightsView({ model }) {
+export function InsightsView({ model, metric = DEFAULT_METRIC, onMetric = () => {} }) {
   return html`<div class="insights">
-    <${Kpis} kpis=${model.kpis} />
-    <${DailyCost} daily=${model.daily} />
-    <${TimeOfDay} timeOfDay=${model.timeOfDay} />
+    <div class="insights-metric-row"><${MetricButtons} metric=${metric} onMetric=${onMetric} /></div>
+    <${Kpis} kpis=${model.kpis} metric=${metric} />
+    <${DailyCost} daily=${model.daily} metric=${metric} />
+    <${TimeOfDay} timeOfDay=${model.timeOfDay} metric=${metric} />
     <${SwitchCosts} switches=${model.switches} />
-    <${ByWork} byWork=${model.byWork} />
+    <${ByWork} byWork=${model.byWork} metric=${metric} />
     <${Quota} quota=${model.quota} />
     <${Harnesses} harnesses=${model.harnesses} />
     <${Gaps} gaps=${model.gaps} />

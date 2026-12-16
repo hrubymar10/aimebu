@@ -1,7 +1,7 @@
 import { html, signal, batch, useState, useEffect } from '../../ui.js';
-import { request } from '../../api.js';
+import { request, currentUser } from '../../api.js';
 import { timeSettings } from '../../time.js';
-import { RANGES, DEFAULT_RANGE, insightsPath, isEmpty, normalizeInsights } from './insights-model.js';
+import { RANGES, DEFAULT_RANGE, insightsPath, isEmpty, normalizeInsights, METRIC_KEYS, DEFAULT_METRIC, readMetric, saveMetric } from './insights-model.js';
 import { InsightsView } from './insights-view.js';
 
 // The tab's data: one read of GET /api/usages/insights for the chosen range, normalized into the view's model.
@@ -65,9 +65,15 @@ function RangeButtons({ range, onRange }) {
 // other ranges; the selector stays usable while a read is in flight, so a person can switch windows and abort it.
 // The panel starts busy and shows the loading state before the first answer; the view is replaced by the loading,
 // empty and error states.
-export function InsightsPanel({ store: given = null, fetchInsights = null, tz = insightsZone() }) {
+export function InsightsPanel({ store: given = null, fetchInsights = null, tz = insightsZone(), user = '' }) {
   const [own] = useState(() => given || new InsightsStore({ fetchInsights, tz }));
   const store = given || own;
+  const [metric, setMetric] = useState(() => METRIC_KEYS.has(readMetric(user)) ? readMetric(user) : DEFAULT_METRIC);
+  const chooseMetric = next => {
+    if (!METRIC_KEYS.has(next)) return;
+    setMetric(next);
+    saveMetric(user, next);
+  };
   useEffect(() => { void store.load(); return () => { if (!given) store.destroy(); }; }, []);
   const model = store.model.value, error = store.error.value, loading = store.loading.value, range = store.range.value;
   return html`<div class="insights-panel" aria-busy=${String(loading)}>
@@ -80,6 +86,6 @@ export function InsightsPanel({ store: given = null, fetchInsights = null, tz = 
     ${!model && loading ? html`<p class="settings-desc insights-loading" role="status">Loading insights…</p>` : null}
     ${model && !error ? (isEmpty(model)
       ? html`<div class="insights-empty-wrap" role="note"><p>No data in this range yet.</p></div>`
-      : html`<${InsightsView} model=${model} />`) : null}
+      : html`<${InsightsView} model=${model} metric=${metric} onMetric=${chooseMetric} />`) : null}
   </div>`;
 }

@@ -212,6 +212,7 @@
   --bg-secondary: #000000;
   --bg-tertiary: #0a0a0a;
   --bg-hover: #1a1a1a;
+  --insights-chart-shade-hc: #2e2e2e;
   --border: #6fc3df;
   --border-hover: #ffffff;
   --text-primary: #ffffff;
@@ -270,7 +271,7 @@
 
 
 [data-theme$="light"] { color-scheme: light; --button-text: #ffffff; --overlay-shadow: #0002; }
-[data-theme$="dark"] { color-scheme: dark; --button-text: #ffffff; --overlay-shadow: #0008; }
+[data-theme$="dark"] { color-scheme: dark; --button-text: #ffffff; --overlay-shadow: #0008; --insights-chart-shade: var(--bg-hover); }
 /* High contrast looks as v1's does where v1 has the element: v1's palette (v1.css), orange links, mentions and names in the dark theme, blue in the light one,
    cyan outlines. v2-only elements are set in that palette. */
 [data-theme="high-contrast-dark"] { --button-text: #ffffff; --overlay-shadow: #fff4; }

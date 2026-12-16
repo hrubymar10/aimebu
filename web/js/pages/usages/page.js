@@ -23,6 +23,10 @@ export class UsagesSettings {
     if (this.store.owner.peek() && !owner) this.forget(); // an owner who is an admin now keeps nothing of the owner's view
     this.store.owner.value = !!owner;
   }
+  // The person this browser is signed in as: the Insights metric switch keys its saved choice per person.
+  setUser(userID) {
+    this.userID = userID;
+  }
   // Clears everything the page holds from the server: the usage snapshot, the switcher, the automatic-switching block, the default limits.
   forget() {
     this.store.forget();

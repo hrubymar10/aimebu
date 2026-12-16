@@ -1549,7 +1549,19 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .insights-gaps { display: grid; gap: var(--space-2); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-secondary); }
 .insights-gaps ul { margin: 0; padding-inline-start: var(--space-5); }
 .insights-gaps li { margin-block: var(--space-1); }
+.insights-metric-row { display: flex; }
+.insights-metric { display: inline-flex; gap: var(--space-1); }
+.insights-metric-button { padding: var(--space-1) var(--space-3); }
+.insights-metric-button.is-active { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.insights-metric-button[aria-pressed="true"] { box-shadow: inset 0 -2px 0 var(--accent); }
 [data-theme^="high-contrast"] .insights-table th, [data-theme^="high-contrast"] .insights-table td { border-bottom-color: var(--text-primary); }
 [data-theme^="high-contrast"] .insights-kpi, [data-theme^="high-contrast"] .insights-gaps { border-color: var(--text-primary); }
 @media (max-width: 700px) { .insights-kpis { grid-template-columns: 1fr; } }
+/* The night shading that the chat visual plan's own .visual-plan-chart-highlight (bg-primary at half opacity over
+   bg-secondary, a few percent of luminance apart in the dark theme) cannot show: the Insights charts shade with a
+   token of their own, visible on dark and high-contrast-dark, and keep the whole legend on screen with no inner
+   scroller. The chat plan's styles are untouched. */
+.insights .visual-plan-chart-highlight { fill: var(--insights-chart-shade, var(--bg-hover)); opacity: 1; }
+[data-theme="high-contrast-dark"] .insights .visual-plan-chart-highlight { fill: var(--insights-chart-shade-hc, #2e2e2e); opacity: 1; }
+.insights .visual-plan-chart { max-height: none; overflow-y: visible; }
 }

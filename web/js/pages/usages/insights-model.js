@@ -4,10 +4,34 @@
 // absent day segment, because a stacked bar cannot leave a hole; the tables show the same field as unknown.
 
 import { percentText } from '../../percent-text.js';
+import { formatDate } from '../../time.js';
 
 export const RANGES = [['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days']];
 export const DEFAULT_RANGE = '30d';
 export const UNKNOWN = 'unknown';
+
+// The metric switch: cost, tokens (input plus output, with the cached reads beside it), turns and agent time
+// (the summed turn duration). Every per-series figure the answer carries is drawn under the active one, and the
+// choice is remembered per person in the browser like the theme is.
+export const METRICS = [['cost', 'Cost'], ['tokens', 'Tokens'], ['turns', 'Turns'], ['agent_time', 'Agent time']];
+export const DEFAULT_METRIC = 'tokens';
+export const METRIC_KEYS = new Set(METRICS.map(([key]) => key));
+export const metricKey = userID => `aimebu2.ui.insights_metric.${userID || 'anon'}`;
+export const readMetric = userID => {
+  try { const stored = localStorage.getItem(metricKey(userID)); return METRIC_KEYS.has(stored) ? stored : DEFAULT_METRIC; } catch { return DEFAULT_METRIC; }
+};
+export const saveMetric = (userID, metric) => {
+  if (!METRIC_KEYS.has(metric)) return;
+  try { localStorage.setItem(metricKey(userID), metric); } catch { /* storage is off: the choice stands for this visit */ }
+};
+
+// How each metric reads: the label, the chart unit, the value of a record and the formatter the tables use.
+export const METRIC_RULES = {
+  cost: { unit: '$', y_label: 'Cost', pick: source => num(source.cost), format: formatValue },
+  tokens: { unit: '', y_label: 'Tokens', pick: source => num(source.tokens), format: formatTokens },
+  turns: { unit: '', y_label: 'Turns', pick: source => num(source.turns), format: formatCount },
+  agent_time: { unit: 's', y_label: 'Agent time (s)', pick: source => num(source.agent_seconds), format: seconds },
+};
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 // The same test, answering the value (or an empty record): the tables read a field of a row that may be missing.
@@ -44,6 +68,11 @@ export function formatPercent(value) {
 }
 
 // A share is reported as a fraction (0..1); a value already written as a percentage (above 1) is left as it is.
+// Agent seconds as a compact whole-seconds count (an hour reads 3600s).
+function seconds(value) {
+  return Number.isFinite(value) && value >= 0 ? `${new Intl.NumberFormat('en-US').format(Math.round(value))}s` : UNKNOWN;
+}
+
 export function formatShare(value) {
   if (!Number.isFinite(value)) return UNKNOWN;
   return `${(value <= 1 ? value * 100 : value).toFixed(1)}%`;
@@ -55,6 +84,12 @@ function daily(rows) {
   const days = [];
   const models = [];
   const cells = new Map();
+  const cell = (model, day) => {
+    const key = `${model}\u0000${day}`;
+    let value = cells.get(key);
+    if (!value) { value = {}; cells.set(key, value); }
+    return value;
+  };
   for (const row of list(rows)) {
     const source = record(row);
     const day = text(source.day, '');
@@ -62,11 +97,15 @@ function daily(rows) {
     if (!day) continue;
     if (!days.includes(day)) days.push(day);
     if (!models.includes(model)) models.push(model);
-    cells.set(`${model}\u0000${day}`, num(source.cost));
+    cell(model, day).cost = num(source.cost);
+    cell(model, day).tokens = num(source.tokens);
+    cell(model, day).turns = num(source.turns);
+    cell(model, day).agent_seconds = num(source.agent_seconds);
   }
   const series = models.map(model => ({
     model,
-    values: days.map(day => num(cells.get(`${model}\u0000${day}`)) ?? 0),
+    values: days.map(day => num(cells.get(`${model}\u0000${day}`)?.cost) ?? 0),
+    cells: days.map(day => cells.get(`${model}\u0000${day}`) || {}),
   }));
   return { days, series };
 }
@@ -78,11 +117,13 @@ function modelTable(rows) {
       model: text(source.model, 'Unknown model'),
       turns: num(source.turns),
       responses: num(source.responses),
+      tokens: num(source.tokens),
       input: num(source.tokens_in),
       cacheWrite: num(source.tokens_cache_write),
       cacheRead: num(source.tokens_cache_read),
       output: num(source.tokens_out),
       value: num(source.cost),
+      agent_seconds: num(source.agent_seconds),
       cacheReadShare: num(source.cache_read_share),
     };
   });
@@ -90,14 +131,17 @@ function modelTable(rows) {
 
 function hours(raw) {
   const source = record(raw);
+  const metrics = source => ({
+    cost: num(source.cost), tokens: num(source.tokens), turns: num(source.turns), agent_seconds: num(source.agent_seconds),
+  });
   const values = Array.from({ length: 24 }, () => null);
   for (const entry of list(source.hours)) {
     const hour = Number(record(entry).hour);
-    if (Number.isInteger(hour) && hour >= 0 && hour < 24) values[hour] = num(record(entry).cost);
+    if (Number.isInteger(hour) && hour >= 0 && hour < 24) values[hour] = metrics(record(entry));
   }
   const period = key => {
     const part = record(source[key]);
-    return { cost: num(part.cost), responses: num(part.responses), share: num(part.share) };
+    return { ...metrics(part), responses: num(part.responses), share: num(part.share) };
   };
   return {
     hours: values,
@@ -126,7 +170,10 @@ function roles(work) {
       sessions: num(source.sessions),
       agents: num(source.agents),
       workers: num(source.workers),
+      turns: num(source.turns),
+      tokens: num(source.tokens),
       value: num(source.cost),
+      agent_seconds: num(source.agent_seconds),
     };
   });
   const links = list(work.sessions_by_role_harness).map(row => ({
@@ -140,15 +187,15 @@ function roles(work) {
   return {
     projects: list(work.by_project).map(row => {
       const source = record(row);
-      return { label: text(source.label, 'Unnamed project'), turns: num(source.turns), responses: num(source.responses), value: num(source.cost) };
+      return { label: text(source.label, 'Unnamed project'), turns: num(source.turns), tokens: num(source.tokens), responses: num(source.responses), value: num(source.cost), agent_seconds: num(source.agent_seconds) };
     }),
     rooms: list(work.top_rooms).map(row => {
       const source = record(row);
-      return { label: text(source.label, 'Unnamed room'), project: text(source.project_id, ''), turns: num(source.turns), responses: num(source.responses), value: num(source.cost) };
+      return { label: text(source.label, 'Unnamed room'), project: text(source.project_id, ''), turns: num(source.turns), tokens: num(source.tokens), responses: num(source.responses), value: num(source.cost), agent_seconds: num(source.agent_seconds) };
     }),
     byRole: list(work.by_role).map(row => {
       const source = record(row);
-      return { role: text(source.role, 'No role'), responses: num(source.responses), sessions: num(source.sessions), value: num(source.cost), share: num(source.share) };
+      return { role: text(source.role, 'No role'), responses: num(source.responses), turns: num(source.turns), tokens: num(source.tokens), sessions: num(source.sessions), value: num(source.cost), agent_seconds: num(source.agent_seconds), share: num(source.share) };
     }),
     chart: harnesses.length && roleNames.length
       ? { kind: 'stacked_bar', title: 'Sessions by role and harness', x_label: 'Harness', y_label: 'Sessions', labels: harnesses, series: roleNames.map(role => ({ name: role, values: sessionTotals(role) })) }
@@ -230,6 +277,10 @@ export function normalizeInsights(raw) {
     until: text(source.until, ''),
     kpis: {
       cost: num(kpis.cost),
+      tokens: num(kpis.tokens),
+      cacheRead: num(kpis.tokens_cache_read),
+      cacheWrite: num(kpis.tokens_cache_write),
+      agentSeconds: num(kpis.agent_seconds),
       costCoverage: text(kpis.cost_coverage, ''),
       turns: num(kpis.turns),
       responses: num(kpis.responses),
@@ -302,7 +353,28 @@ export function dailyChart(model) {
   return { kind: 'stacked_bar', title: 'Daily cost by model', x_label: 'Day', y_label: 'Value', unit: '$', labels: model.days, series: series.map(row => ({ name: row.model, values: model.days.map((_, index) => num(row.values[index]) ?? 0) })) };
 }
 
+// The metric switch: the same pivot, cells and chart for the metric the tab shows. A stacked bar cannot leave a hole,
+// so a day segment the server did not report draws as 0 and the table beside it keeps showing unknown.
+export function dailyMetricChart(model, metric) {
+  const rule = METRIC_RULES[metric] || METRIC_RULES[DEFAULT_METRIC];
+  if (!model.days.length || !model.series.length) return null;
+  const series = chartSeries(model.series.map(row => ({ model: row.model, values: row.cells.map(cell => rule.pick(cell) ?? 0) })));
+  if (!series.some(row => row.values.some(value => value !== 0))) return null;
+  return { kind: 'stacked_bar', title: `Daily ${rule.y_label.toLowerCase()} by model`, x_label: 'Day', y_label: rule.y_label, unit: rule.unit, labels: model.days, series: series.map(row => ({ name: row.model, values: model.days.map((_, index) => num(row.values[index]) ?? 0) })) };
+}
+
 export const NIGHT_HOURS = [...Array.from({ length: 7 }, (_, hour) => hour), 19, 20, 21, 22, 23];
+
+// The tables read the same rule: the label, unit and formatter a table or chart shows for the active metric.
+export function metricColumns(metric) {
+  const rule = METRIC_RULES[metric] || METRIC_RULES[DEFAULT_METRIC];
+  return rule;
+}
+
+// One figure under the active metric, formatted the way its table column shows it.
+export function metricFormat(metric, value) {
+  return metricColumns(metric).format(value);
+}
 
 export function hoursChart(model) {
   if (!model.hours.some(value => value !== null)) return null;
@@ -310,6 +382,18 @@ export function hoursChart(model) {
     kind: 'bar', title: 'Cost by hour of day', x_label: 'Hour', y_label: 'Value', unit: '$',
     labels: model.hours.map((_, hour) => String(hour).padStart(2, '0')),
     series: [{ name: 'Cost', values: model.hours.map(value => num(value) ?? 0) }],
+  };
+}
+
+// The hourly chart under the active metric: one bar per hour of the values the answer carries for it, an hour without
+// a reading a gap (drawn as 0), and null when no hour in the range has the metric at all.
+export function hoursMetricChart(model, metric) {
+  const rule = METRIC_RULES[metric] || METRIC_RULES[DEFAULT_METRIC];
+  if (!model.hours.some(value => value !== null && rule.pick(value) !== null)) return null;
+  return {
+    kind: 'bar', title: `${rule.y_label} by hour of day`, x_label: 'Hour', y_label: rule.y_label, unit: rule.unit,
+    labels: model.hours.map((_, hour) => String(hour).padStart(2, '0')),
+    series: [{ name: rule.y_label, values: model.hours.map(value => (value ? rule.pick(value) : null) ?? 0) }],
   };
 }
 
@@ -322,23 +406,55 @@ export function switchesChart(model) {
   };
 }
 
-export function quotaChart(model) {
+// The day a quota window falls in, in the zone the tab's other day keys use (the same bucketing as daily_by_model,
+// not the window's raw UTC date), and the whole axis the range names: every day from `since` to `until` is on it,
+// with a day without a reading a hole (null), never 0.
+export function quotaChart(model, { tz = 'UTC', since = '', until = '' } = {}) {
+  const zone = tz || 'UTC';
+  // The zone's calendar day for one instant, as a stable Y-M-D key: three formatDate calls with the caller-named
+  // zone (the one formatter keeps a zone the caller names, see optionsFor), the numeric parts picked out of the
+  // formatted strings so the person's locale cannot move the order, and latin digits forced so a locale whose
+  // calendar names the year differently (Buddhist Era) still gives the plain number.
+  const dayKey = value => {
+    const options = { timeZone: zone, calendar: 'gregory', numberingSystem: 'latn' };
+    const year = (formatDate(value, { ...options, year: 'numeric' }).match(/\d{4}/) || [''])[0];
+    const month = (formatDate(value, { ...options, month: '2-digit' }).match(/\d{1,2}/) || [''])[0];
+    const day = (formatDate(value, { ...options, day: '2-digit' }).match(/\d{1,2}/) || [''])[0];
+    return year && month && day ? `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}` : '';
+  };
   const days = [], accounts = [], cells = new Map();
   for (const window of model.windows) {
     if (window.sessionPeak === null || !window.start) continue;
-    const day = window.start.slice(0, 10), account = window.account || window.tool || 'unknown';
+    const day = dayKey(window.start) || String(window.start).slice(0, 10);
+    const account = window.account || window.tool || 'unknown';
     if (!cells.has(day)) { cells.set(day, new Map()); days.push(day); }
     const row = cells.get(day);
     row.set(account, Math.max(row.get(account) ?? 0, Number(window.sessionPeak) || 0));
     if (!accounts.includes(account)) accounts.push(account);
   }
   if (!days.length) return null;
-  // The answer validator caps labels x series at 200, so cut whole days off the end and say so instead of dropping windows silently.
-  const keep = Math.min(days.length, Math.max(1, Math.floor(200 / accounts.length)));
-  const kept = days.slice(0, keep);
+  // The axis covers every day of the range, earliest to latest, whether or not a window read it: the range's own
+  // day keys in the same zone, walked as calendar days so a DST move neither doubles nor skips a day.
+  const axis = rangeDays(dayKey(since), dayKey(until), days);
+  // The answer validator caps labels x series at 200, so cut whole days off the START and say so instead of dropping
+  // windows silently: the latest days are the ones a person switches ranges to see.
+  const keep = Math.min(axis.length, Math.max(1, Math.floor(200 / Math.max(1, accounts.length))));
+  const kept = axis.slice(axis.length - keep);
   return {
-    kind: 'bar', title: keep < days.length ? `Quota peak by day, first ${keep} of ${days.length} days` : 'Quota peak by day',
+    kind: 'bar', title: keep < axis.length ? `Quota peak by day, last ${keep} of ${axis.length} days` : 'Quota peak by day',
     x_label: 'Day', y_label: 'Used', unit: '%', labels: kept,
-    series: accounts.map(account => ({ name: account, values: kept.map(day => cells.get(day).get(account) ?? null) })),
+    series: accounts.map(account => ({ name: account, values: kept.map(day => cells.get(day)?.get(account) ?? null) })),
   };
+}
+
+// Every calendar day from `from` to `to` (Y-M-D day keys in the tab's zone), earliest to latest, falling back to the
+// sorted days the windows themselves name when the range is missing or wider than the chart can carry.
+function rangeDays(from, to, fallback) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(to || '')) return [...new Set(fallback)].sort();
+  const start = Date.UTC(Number(from.slice(0, 4)), Number(from.slice(5, 7)) - 1, Number(from.slice(8, 10)));
+  const end = Date.UTC(Number(to.slice(0, 4)), Number(to.slice(5, 7)) - 1, Number(to.slice(8, 10)));
+  if (end < start || end - start > 100 * 86400000) return [...new Set(fallback)].sort();
+  const days = [];
+  for (let at = start; at <= end; at += 86400000) days.push(new Date(at).toISOString().slice(0, 10));
+  return days;
 }

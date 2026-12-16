@@ -28,23 +28,23 @@ const server = http.createServer((req, res) => {
 const data = {
   range: '30d', tz: 'Europe/Prague', since: '2026-11-14T00:00:00Z', until: '2026-12-14T00:00:00Z',
   kpi: {
-    cost: 123.45, cost_coverage: 'estimated', turns: 120, responses: 400,
+    cost: 123.45, tokens: 98765, tokens_cache_read: 40000, tokens_cache_write: 500, agent_seconds: 72000, cost_coverage: 'estimated', turns: 120, responses: 400,
     agents_at_once: { typical: 4, peak: 9, slot_minutes: 10, slots: 4320, active_slots: 55, leaders: { typical: 1, peak: 2 }, workers: { typical: 3, peak: 7 } },
     switches: { manual: null, automatic: 5, limit_stops: 1 },
     peak_weekly_quota: [{ tool: 'claude', account: 'main', percent: 87.5, observed: '2026-12-01T10:00:00Z' }],
     sessions: { worker: 12, reviewer: 2 }, partial: false, accounts_seen: 2, projects: 3,
   },
   daily_by_model: [
-    { day: '2026-12-01', model: 'alpha', responses: 3, tokens_in: 100, tokens_out: 50, tokens_cache_read: 300, tokens_cache_write: 20, cost: 1.2 },
-    { day: '2026-12-02', model: 'alpha', responses: 1, tokens_in: 40, tokens_out: 20, tokens_cache_read: 100, tokens_cache_write: null, cost: null },
-    { day: '2026-12-01', model: 'beta', responses: 1, tokens_in: 10, tokens_out: 5, tokens_cache_read: 10, tokens_cache_write: null, cost: 0.5 },
+    { day: '2026-12-01', model: 'alpha', responses: 3, turns: 2, tokens: 150, tokens_in: 100, tokens_out: 50, tokens_cache_read: 300, tokens_cache_write: 20, cost: 1.2, agent_seconds: 1200 },
+    { day: '2026-12-02', model: 'alpha', responses: 1, turns: 1, tokens: null, tokens_in: 40, tokens_out: 20, tokens_cache_read: 100, tokens_cache_write: null, cost: null, agent_seconds: null },
+    { day: '2026-12-01', model: 'beta', responses: 1, turns: 1, tokens: 15, tokens_in: 10, tokens_out: 5, tokens_cache_read: 10, tokens_cache_write: null, cost: 0.5, agent_seconds: 60 },
   ],
   by_model: [
     { model: 'alpha', turns: 3, responses: 4, tokens_in: 100, tokens_out: 50, tokens_cache_read: 300, tokens_cache_write: 20, cost: 2, cost_estimated: false, cache_read_share: 0.75 },
     { model: 'beta', turns: 1, responses: 1, tokens_in: null, tokens_out: null, tokens_cache_read: null, tokens_cache_write: null, cost: 0.5, cost_estimated: true, cache_read_share: null },
   ],
   time_of_day: {
-    hours: [{ hour: 0, cost: 0.2, responses: 1 }, { hour: 19, cost: 1.1, responses: 2 }],
+    hours: [{ hour: 0, cost: 0.2, responses: 1, turns: 1, tokens: 20, agent_seconds: 60 }, { hour: 19, cost: 1.1, responses: 2, turns: 2, tokens: 100, agent_seconds: 300 }],
     weekends: { cost: 1, responses: 5, share: 0.1 },
     weekday_evenings_nights: { cost: 5.5, responses: 20, share: 0.55 },
     weekday_working: { cost: 3.5, responses: 10, share: 0.35 },
@@ -63,9 +63,10 @@ const data = {
     // More windows than the old first-60 cut, spread over several days and two accounts: the chart must draw the whole range.
     windows: (() => {
       const windows = [];
-      for (let day = 1; day <= 40; day++) {
-        windows.push({ tool: 'claude', account: 'main', start: `2026-12-${String(day).padStart(2, '0')}T10:00:00Z`, end: `2026-12-${String(day).padStart(2, '0')}T15:00:00Z`, session_peak: 80 + (day % 20), weekly_peak: 91.2, over_ninety_percent: day % 20 >= 10 });
-        windows.push({ tool: 'claude', account: 'spare', start: `2026-12-${String(day).padStart(2, '0')}T15:00:00Z`, end: `2026-12-${String(day).padStart(2, '0')}T20:00:00Z`, session_peak: 40, weekly_peak: 40, over_ninety_percent: false });
+      for (let day = 0; day < 31; day++) {
+        const start = new Date(Date.UTC(2026, 10, 14 + day)).toISOString();
+        windows.push({ tool: 'claude', account: 'main', start, end: start.replace('T00:00:00Z', 'T05:00:00Z'), session_peak: 80 + (day % 20), weekly_peak: 91.2, over_ninety_percent: day % 20 >= 10 });
+        windows.push({ tool: 'claude', account: 'spare', start: start.replace('T00:00:00Z', 'T06:00:00Z'), end: start.replace('T00:00:00Z', 'T11:00:00Z'), session_peak: 40, weekly_peak: 40, over_ninety_percent: false });
       }
       return windows;
     })(),
@@ -127,12 +128,12 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => window.__paths[0]), '/api/usages/insights?range=30d&tz=Europe%2FPrague', 'the first read is 30 days by default, with the browser zone as tz');
       const sections = await page.evaluate(() => ['daily', 'time', 'switches', 'kind', 'quota', 'codex', 'pi-opencode', 'gaps'].map(id => !!document.querySelector(`#insights-${id}`)));
       assert.deepEqual(sections, [true, true, true, true, true, true, true, true], 'each section is drawn');
-      assert.match(await page.$eval('.insights-kpis', el => el.textContent), /\$123\.45/, 'the KPI tiles show the value at list prices');
-      assert.match(await page.$eval('.insights-kpis', el => el.textContent), /estimated/, 'the cost coverage is named');
+      assert.match(await page.$eval('.insights-kpis', el => el.textContent), /98,765/, 'the KPI tiles open on Tokens, the default metric');
+      assert.match(await page.$eval('.insights-kpis', el => el.textContent), /cached reads 40,000/, 'the tokens tile names the cached reads beside the total');
       assert.match(await page.$eval('.insights-kpis', el => el.textContent), /4 \/ 9/, 'the agents-at-once typical and peak are shown');
       // The null token count in beta's row is "unknown", never 0; alpha's reported counts are numbers.
       const beta = await page.evaluate(() => {
-        const table = [...document.querySelectorAll('#insights-daily table')].find(table => table.caption?.textContent === 'Daily cost by model');
+        const table = [...document.querySelectorAll('#insights-daily table')].find(table => table.caption?.textContent === 'Daily tokens by model');
         const row = [...table.tBodies[0].rows].find(row => row.cells[0].textContent === 'beta');
         return [...row.cells].map(cell => cell.textContent);
       });
@@ -155,8 +156,27 @@ async function main() {
       });
       assert.match(tooltip, /alpha/, 'a bar segment names its series and label');
       await page.waitForFunction(() => document.querySelector('#insights-daily .visual-plan-chart-tooltip'));
+      // The metric switch: Tokens is the default, the switch redraws from the answer on the page and never refetches.
+      const metrics = await page.evaluate(() => [...document.querySelectorAll('.insights-metric-button')].map(button => [button.textContent, button.getAttribute('aria-pressed')]));
+      assert.deepEqual(metrics, [['Cost', 'false'], ['Tokens', 'true'], ['Turns', 'false'], ['Agent time', 'false']], 'the metric switch is drawn with Tokens active');
+      assert.match(await page.$eval('#insights-daily', el => el.textContent), /Daily tokens by model/, 'the daily chart names the active metric');
+      assert.match(await page.$eval('.insights-kpis', el => el.textContent), /98,765/, 'the tokens tile shows the answer\'s token figure');
+      const pathsBeforeSwitch = await page.evaluate(() => window.__paths.length);
+      await page.evaluate(() => [...document.querySelectorAll('.insights-metric-button')].find(button => button.textContent === 'Cost').click());
+      await page.waitForFunction(() => document.querySelector('#insights-daily')?.textContent.includes('Daily cost by model'));
+      assert.equal(await page.evaluate(() => window.__paths.length), pathsBeforeSwitch, 'a metric switch refetches nothing');
+      assert.match(await page.$eval('.insights-kpis', el => el.textContent), /\$123\.45/, 'the value tile follows the switch');
       // The night hours are shaded and the quota chart carries the 100% line.
       assert.equal(await page.evaluate(() => document.querySelectorAll('#insights-time .visual-plan-chart-highlight').length), 12, '19:00-07:00 is shaded');
+      const shade = await page.evaluate(() => getComputedStyle(document.querySelector('#insights-time .visual-plan-chart-highlight')).fill);
+      assert.notEqual(shade, 'rgba(0, 0, 0, 0)', 'the night shading is drawn with a visible token, not an invisible background');
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#insights-time .visual-plan-chart')).overflowY), 'visible', 'the Insights chart keeps its legend on screen (no inner scroller)');
+      const chatPlan = await page.evaluate(() => {
+        const walk = rules => rules.flatMap(rule => { try { if (rule.cssRules && rule.cssRules.length) return walk([...rule.cssRules]); } catch { /* a sheet another origin owns */ } return [rule]; });
+        const all = [...document.styleSheets].flatMap(sheet => { try { return walk([...sheet.cssRules]); } catch { return []; } });
+        return all.filter(rule => rule.selectorText === '.visual-plan-chart-highlight').map(rule => rule.cssText).join('\n');
+      });
+      assert.match(chatPlan, /--bg-primary/, 'the chat visual plan\'s own highlight rule is untouched (still bg-primary at half opacity)');
       assert.equal(await page.evaluate(() => !!document.querySelector('#insights-quota .visual-plan-chart-reference-line')), true, 'the quota chart has the dashed 100% line');
       // The quota chart covers the whole range, one series per account, not the first 60 windows.
       assert.equal(await page.evaluate(() => document.querySelectorAll('#insights-quota .visual-plan-chart-mark').length), fixtureWindowCount(), 'every window with a peak is drawn');
@@ -245,6 +265,33 @@ async function main() {
       assert.notEqual(colors.kpiBorder, 'rgba(0, 0, 0, 0)', 'the high-contrast KPI card keeps its outline');
       assert.equal(colors.text, 'rgb(255, 255, 255)', 'the high-contrast theme text is the theme\'s white');
       assert.equal(colors.kpiBackground, 'rgb(0, 0, 0)', 'the high-contrast tab keeps the theme\'s black background');
+      await page.close();
+    }
+
+    // The metric choice is remembered per person like the theme is: a saved choice is read at mount, and a switch in
+    // one panel is what the next mount of the same person opens with. It never refetches.
+    {
+      const page = await mount(data);
+      await page.waitForFunction(() => document.querySelector('#insights-daily'));
+      await page.evaluate(() => [...document.querySelectorAll('.insights-metric-button')].find(button => button.textContent === 'Agent time').click());
+      await page.waitForFunction(() => document.querySelector('#insights-daily')?.textContent.includes('Daily agent time (s) by model'));
+      await page.close();
+      const page2 = await mount(data);
+      await page2.waitForFunction(() => document.querySelector('#insights-daily'));
+      assert.match(await page2.$eval('#insights-daily', el => el.textContent), /Daily agent time \(s\) by model/, 'the saved metric choice is what the next mount opens with');
+      assert.equal(await page2.evaluate(() => window.__paths.length), 1, 'restoring the saved metric refetches nothing');
+      await page2.evaluate(() => [...document.querySelectorAll('.insights-metric-button')].find(button => button.textContent === 'Tokens').click());
+      await page2.waitForFunction(() => document.querySelector('#insights-daily')?.textContent.includes('Daily tokens by model'));
+      await page2.close();
+    }
+    // High-contrast-dark: the night shading keeps a visible token of its own there too.
+    {
+      const page = await mount(data);
+      await page.waitForFunction(() => document.querySelector('#insights-time .visual-plan-chart-highlight'));
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'high-contrast-dark'; });
+      const hc = await page.evaluate(() => getComputedStyle(document.querySelector('#insights-time .visual-plan-chart-highlight')).fill);
+      assert.notEqual(hc, 'rgba(0, 0, 0, 0)', 'the high-contrast-dark night shading stays visible');
+      assert.notEqual(hc, 'rgb(0, 0, 0)', 'the high-contrast-dark night shading is not the black panel itself');
       await page.close();
     }
 
