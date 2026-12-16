@@ -64,6 +64,10 @@ type UsageInsightsQuotaPeak struct {
 // UsageInsightsKPI is the tile row of the Insights tab.
 type UsageInsightsKPI struct {
 	Cost          *float64                   `json:"cost"`
+	Tokens        *int64                     `json:"tokens"`
+	CacheRead     *int64                     `json:"tokens_cache_read"`
+	CacheWrite    *int64                     `json:"tokens_cache_write"`
+	AgentSeconds  *float64                   `json:"agent_seconds"`
 	CostCoverage  string                     `json:"cost_coverage"`
 	Turns         int                        `json:"turns"`
 	Responses     int                        `json:"responses"`
@@ -84,14 +88,17 @@ type UsageInsightsSessionCounts struct {
 
 // UsageInsightsDayModel is one day of one model: what its responses spent. A token count nobody reported is null, never 0.
 type UsageInsightsDayModel struct {
-	Day        string   `json:"day"`
-	Model      string   `json:"model"`
-	Responses  int      `json:"responses"`
-	TokensIn   *int64   `json:"tokens_in"`
-	TokensOut  *int64   `json:"tokens_out"`
-	CacheRead  *int64   `json:"tokens_cache_read"`
-	CacheWrite *int64   `json:"tokens_cache_write"`
-	Cost       *float64 `json:"cost"`
+	Day          string   `json:"day"`
+	Model        string   `json:"model"`
+	Responses    int      `json:"responses"`
+	Turns        int      `json:"turns"`
+	Tokens       *int64   `json:"tokens"`
+	TokensIn     *int64   `json:"tokens_in"`
+	TokensOut    *int64   `json:"tokens_out"`
+	CacheRead    *int64   `json:"tokens_cache_read"`
+	CacheWrite   *int64   `json:"tokens_cache_write"`
+	Cost         *float64 `json:"cost"`
+	AgentSeconds *float64 `json:"agent_seconds"`
 }
 
 // UsageInsightsModel is one model's line in the model table.
@@ -99,6 +106,7 @@ type UsageInsightsModel struct {
 	Model         string   `json:"model"`
 	Turns         int      `json:"turns"`
 	Responses     int      `json:"responses"`
+	Tokens        *int64   `json:"tokens"`
 	TokensIn      *int64   `json:"tokens_in"`
 	TokensOut     *int64   `json:"tokens_out"`
 	CacheRead     *int64   `json:"tokens_cache_read"`
@@ -106,20 +114,31 @@ type UsageInsightsModel struct {
 	Cost          *float64 `json:"cost"`
 	CostEstimated bool     `json:"cost_estimated"`
 	CacheReadPart *float64 `json:"cache_read_share"`
+	AgentSeconds  *float64 `json:"agent_seconds"`
 }
 
 // UsageInsightsHour is one hour of the day in the caller's zone, summed over the range.
 type UsageInsightsHour struct {
-	Hour      int      `json:"hour"`
-	Cost      *float64 `json:"cost"`
-	Responses int      `json:"responses"`
+	Hour         int      `json:"hour"`
+	Tokens       *int64   `json:"tokens"`
+	CacheRead    *int64   `json:"tokens_cache_read"`
+	CacheWrite   *int64   `json:"tokens_cache_write"`
+	Cost         *float64 `json:"cost"`
+	Responses    int      `json:"responses"`
+	Turns        int      `json:"turns"`
+	AgentSeconds *float64 `json:"agent_seconds"`
 }
 
 // UsageInsightsShare is a slice of the range's cost and its share of the whole.
 type UsageInsightsShare struct {
-	Cost      *float64 `json:"cost"`
-	Responses int      `json:"responses"`
-	Share     *float64 `json:"share"`
+	Tokens       *int64   `json:"tokens"`
+	CacheRead    *int64   `json:"tokens_cache_read"`
+	CacheWrite   *int64   `json:"tokens_cache_write"`
+	Cost         *float64 `json:"cost"`
+	Responses    int      `json:"responses"`
+	Turns        int      `json:"turns"`
+	AgentSeconds *float64 `json:"agent_seconds"`
+	Share        *float64 `json:"share"`
 }
 
 // UsageInsightsTimeOfDay is section 3: the cost per hour and the weekend, evening-and-night and working-hours splits.
@@ -140,21 +159,30 @@ type UsageInsightsSwitchDay struct {
 
 // UsageInsightsGroup is one labelled line of a breakdown: a project, a room, a model.
 type UsageInsightsGroup struct {
-	ID        string   `json:"id"`
-	Label     string   `json:"label"`
-	ProjectID string   `json:"project_id,omitempty"`
-	Turns     int      `json:"turns"`
-	Responses int      `json:"responses"`
-	Cost      *float64 `json:"cost"`
+	ID           string   `json:"id"`
+	Label        string   `json:"label"`
+	ProjectID    string   `json:"project_id,omitempty"`
+	Turns        int      `json:"turns"`
+	Responses    int      `json:"responses"`
+	Tokens       *int64   `json:"tokens"`
+	CacheRead    *int64   `json:"tokens_cache_read"`
+	CacheWrite   *int64   `json:"tokens_cache_write"`
+	Cost         *float64 `json:"cost"`
+	AgentSeconds *float64 `json:"agent_seconds"`
 }
 
 // UsageInsightsRole is one role's cost and its share of the range's cost.
 type UsageInsightsRole struct {
-	Role      string   `json:"role"`
-	Responses int      `json:"responses"`
-	Sessions  int      `json:"sessions"`
-	Cost      *float64 `json:"cost"`
-	Share     *float64 `json:"share"`
+	Role         string   `json:"role"`
+	Responses    int      `json:"responses"`
+	Turns        int      `json:"turns"`
+	Tokens       *int64   `json:"tokens"`
+	CacheRead    *int64   `json:"tokens_cache_read"`
+	CacheWrite   *int64   `json:"tokens_cache_write"`
+	Sessions     int      `json:"sessions"`
+	Cost         *float64 `json:"cost"`
+	AgentSeconds *float64 `json:"agent_seconds"`
+	Share        *float64 `json:"share"`
 }
 
 // UsageInsightsSessionGroup is how many sessions one role ran on one harness.
@@ -167,12 +195,17 @@ type UsageInsightsSessionGroup struct {
 // UsageInsightsWorkRow is one row of the role-by-harness table: the leader sessions, the workers of that harness, and the cost of the
 // role's work in it. Workers is nil on a row that is not the leader's, because only leaders hold workers.
 type UsageInsightsWorkRow struct {
-	Role     string   `json:"role"`
-	Harness  string   `json:"harness"`
-	Sessions int      `json:"sessions"`
-	Agents   int      `json:"agents"`
-	Workers  *int     `json:"workers"`
-	Cost     *float64 `json:"cost"`
+	Role         string   `json:"role"`
+	Harness      string   `json:"harness"`
+	Sessions     int      `json:"sessions"`
+	Agents       int      `json:"agents"`
+	Workers      *int     `json:"workers"`
+	Turns        int      `json:"turns"`
+	Tokens       *int64   `json:"tokens"`
+	CacheRead    *int64   `json:"tokens_cache_read"`
+	CacheWrite   *int64   `json:"tokens_cache_write"`
+	Cost         *float64 `json:"cost"`
+	AgentSeconds *float64 `json:"agent_seconds"`
 }
 
 // UsageInsightsWork is section 5: the cost by project and room, by role, the sessions by role and harness, and the work table.
@@ -184,7 +217,11 @@ type UsageInsightsWork struct {
 	Table                 []UsageInsightsWorkRow      `json:"table"`
 
 	// roleCosts is the cost of each role in each harness as the one usage pass folded it; the session pass reads it for the work table.
-	roleCosts map[string]sql.NullFloat64
+	// roleSums, roleTurns and roleSeconds are the same fold's tokens, turn count and agent seconds for the row.
+	roleCosts   map[string]sql.NullFloat64
+	roleSums    map[string]*insightsSums
+	roleTurns   map[string]int
+	roleSeconds map[string]*float64
 }
 
 // UsageInsightsQuotaWindow is one five-hour window of one account: the highest session usage seen in it, and the account's weekly reading
@@ -420,6 +457,39 @@ func (s *insightsSums) mergeFrom(other *insightsSums) {
 	}
 }
 
+// tokens is the reported input plus output: null while neither side reported anything, else the sum with an unreported side as 0, so a
+// turn that reported a real zero is a real zero and no turn at all is null.
+func (s *insightsSums) tokens() *int64 {
+	if s.tokensIn == nil && s.tokensOut == nil {
+		return nil
+	}
+	total := int64(0)
+	if s.tokensIn != nil {
+		total += *s.tokensIn
+	}
+	if s.tokensOut != nil {
+		total += *s.tokensOut
+	}
+	return &total
+}
+
+// insightsSeconds sums the durations of the turns in a group's set: nil while no turn of the set has a known duration, so a group whose
+// turns all ran without an end stays null instead of claiming zero agent time.
+func insightsSeconds(turns map[string]bool, seconds map[string]float64) *float64 {
+	var total float64
+	known := false
+	for id := range turns {
+		if value, ok := seconds[id]; ok {
+			total += value
+			known = true
+		}
+	}
+	if !known {
+		return nil
+	}
+	return &total
+}
+
 func usageInsightsCoverage(turns, withCost, withEstimated int) string {
 	switch {
 	case turns == 0, withCost == 0:
@@ -501,7 +571,11 @@ func (s *Store) UsageInsights(ctx context.Context, opts UsageInsightsOptions) (U
 
 	filter := usageInsightsFilter("u", since, until, projects)
 	bucket := insightsBucketFor(since, until, loc)
-	if err := s.insightsUsagePass(ctx, loc, bucket, filter, &out); err != nil {
+	seconds, err := s.insightsTurnSeconds(ctx, projects, since, until)
+	if err != nil {
+		return UsageInsights{}, err
+	}
+	if err := s.insightsUsagePass(ctx, loc, bucket, filter, seconds, &out); err != nil {
 		return UsageInsights{}, err
 	}
 	if err := s.insightsSessionPass(ctx, filter, projects, &out); err != nil {
@@ -534,17 +608,18 @@ func (s *Store) UsageInsights(ctx context.Context, opts UsageInsightsOptions) (U
 // name, keyed by the finest group the query returns. The keys a section needs are folded straight into it, so a second read of the range is
 // never needed for a table, a series or a count.
 type insightsFold struct {
-	daily           map[string]*insightsSums
-	hours           [24]insightsSums
-	weekend         insightsSums
-	evenings        insightsSums
-	working         insightsSums
+	daily           map[string]*insightsDayFold
+	hours           [24]insightsSliceFold
+	weekend         insightsSliceFold
+	evenings        insightsSliceFold
+	working         insightsSliceFold
 	total           insightsSums
 	models          map[string]*insightsModelFold
 	projects        map[string]*insightsWorkFold
 	rooms           map[string]*insightsWorkFold
 	roles           map[string]*insightsRoleFold
-	costs           map[string]sql.NullFloat64
+	costs           map[string]*insightsSums
+	roleTurns       map[string]map[string]bool
 	agents          map[string]*insightsAgentFold
 	projectTurns    map[string]map[string]bool
 	roomTurns       map[string]map[string]bool
@@ -560,6 +635,19 @@ type insightsFold struct {
 	partial         bool
 }
 
+// insightsDayFold is one day-and-model cell of the daily series: its sums and the turns whose usage fell in it.
+type insightsDayFold struct {
+	sums  insightsSums
+	turns map[string]bool
+}
+
+// insightsSliceFold is one bucket group of the time-of-day split (an hour, the weekend, the evenings and nights, the working hours): its
+// sums and the turns whose usage fell in it.
+type insightsSliceFold struct {
+	sums  insightsSums
+	turns map[string]bool
+}
+
 // insightsModelFold is one model's line of the model table: its sums, the turns that touched it, and whether any of its cost was estimated.
 type insightsModelFold struct {
 	sums      insightsSums
@@ -572,14 +660,13 @@ type insightsWorkFold struct {
 	label     string
 	projectID string
 	turns     int
-	responses int
-	cost      sql.NullFloat64
+	sums      insightsSums
 }
 
 // insightsRoleFold is one role's share of the range.
 type insightsRoleFold struct {
-	responses int
-	cost      sql.NullFloat64
+	sums  insightsSums
+	turns map[string]bool
 }
 
 // insightsHarnessFold is one row of a per-harness table: its sums and the sessions and turns behind them, counted once each however many
@@ -605,9 +692,9 @@ func addNullableInt(target *sql.NullFloat64, value sql.NullFloat64) {
 // insightsAgentFold is one agent's raw share of the range, before the agent's role, tool and provider are looked up: the role and
 // harness tables key on those attributes, so the groups fold per agent first and merge into them once the lookup answers.
 type insightsAgentFold struct {
-	responses int
-	cost      sql.NullFloat64
-	harness   map[string]*insightsHarnessFold
+	sums    insightsSums
+	turns   map[string]bool
+	harness map[string]*insightsHarnessFold
 }
 
 // insightsAgentAttrs are the attributes the agent lookup answers for one agent id.
@@ -669,21 +756,60 @@ func (s *Store) insightsLookupText(ctx context.Context, query string, ids []stri
 	return labels, err
 }
 
+// insightsTurnSeconds reads the turns that started in the window once and times each closed one: its wall-clock duration as seconds, keyed
+// by turn id, for every group the usage pass folds. A turn without an end adds nothing (an open turn is never a duration), and a turn that
+// started before the window is not timed even when its usage falls inside it.
+func (s *Store) insightsTurnSeconds(ctx context.Context, projects []string, since, until time.Time) (map[string]float64, error) {
+	seconds := map[string]float64{}
+	if len(projects) == 0 {
+		return seconds, nil
+	}
+	rows, err := s.readDB.QueryContext(ctx, `SELECT t.id,t.started_at,t.ended_at FROM turn t JOIN agent a ON a.id=t.agent_id
+		WHERE a.project_id IN (`+insightsPlaceholders(len(projects))+`) AND t.started_at>=? AND t.started_at<? AND t.ended_at IS NOT NULL`,
+		append(insightsProjectArgs(projects), since.UTC().Format(timestampLayout), until.UTC().Format(timestampLayout))...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, started, ended string
+		if err := rows.Scan(&id, &started, &ended); err != nil {
+			return nil, err
+		}
+		begin, err := time.Parse(timestampLayout, started)
+		if err != nil {
+			continue
+		}
+		finish, err := time.Parse(timestampLayout, ended)
+		if err != nil || finish.Before(begin) {
+			continue
+		}
+		seconds[id] = finish.Sub(begin).Seconds()
+	}
+	return seconds, rows.Err()
+}
+
 // insightsUsagePass reads usage_record once, grouped by the hour (or minute) in the caller's zone and by the raw ids the sections split
 // on, and folds those groups into the KPI tiles, the daily-by-model series, the model table, the time of day split, the by-work
 // breakdown, the per-harness tables and the gaps. No join runs per usage row: the few distinct agent, project and room ids of the
 // window, and the turns whose session falls back to the turn's own session id, are looked up once after the scan. A turn, a response
 // and a cost belong to exactly one agent, one room and one project, so the groups add up across buckets; the turn and session counts
 // are kept as sets, because one turn can span two buckets.
-func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucket insightsBucket, filter insightsFilter, out *UsageInsights) error {
+func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucket insightsBucket, filter insightsFilter, seconds map[string]float64, out *UsageInsights) error {
 	fold := insightsFold{
-		daily: map[string]*insightsSums{}, models: map[string]*insightsModelFold{},
+		daily: map[string]*insightsDayFold{}, models: map[string]*insightsModelFold{},
 		projects: map[string]*insightsWorkFold{}, rooms: map[string]*insightsWorkFold{}, roles: map[string]*insightsRoleFold{},
-		costs: map[string]sql.NullFloat64{}, agents: map[string]*insightsAgentFold{}, codex: map[string]map[string]*insightsHarnessFold{},
+		costs: map[string]*insightsSums{}, roleTurns: map[string]map[string]bool{}, agents: map[string]*insightsAgentFold{}, codex: map[string]map[string]*insightsHarnessFold{},
 		projectTurns: map[string]map[string]bool{}, roomTurns: map[string]map[string]bool{},
 		pi: map[string]*insightsHarnessFold{}, turns: map[string]bool{}, turnsWithCost: map[string]bool{},
 		turnsEstimated: map[string]bool{}, turnsNoTokens: map[string]bool{}, modelsSeen: map[string]bool{},
 	}
+	for hour := range fold.hours {
+		fold.hours[hour].turns = map[string]bool{}
+	}
+	fold.weekend.turns = map[string]bool{}
+	fold.evenings.turns = map[string]bool{}
+	fold.working.turns = map[string]bool{}
 	type sessionFallback struct{ agent, model, turnID string }
 	var fallbacks []sessionFallback
 	rows, err := s.readDB.QueryContext(ctx, `SELECT `+bucket.expr("u.created_at")+`,
@@ -726,17 +852,33 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 		fold.total.add(in, outInt, read, write, cost, estimatedCost, responses)
 		dailyKey := day + "\x00" + model
 		if fold.daily[dailyKey] == nil {
-			fold.daily[dailyKey] = &insightsSums{}
+			fold.daily[dailyKey] = &insightsDayFold{turns: map[string]bool{}}
 		}
-		fold.daily[dailyKey].add(in, outInt, read, write, cost, estimatedCost, responses)
-		fold.hours[hour].add(in, outInt, read, write, cost, estimatedCost, responses)
+		fold.daily[dailyKey].sums.add(in, outInt, read, write, cost, estimatedCost, responses)
+		if turnID != "" {
+			fold.daily[dailyKey].turns[turnID] = true
+		}
+		fold.hours[hour].sums.add(in, outInt, read, write, cost, estimatedCost, responses)
+		if turnID != "" {
+			fold.hours[hour].turns[turnID] = true
+		}
 		switch {
 		case weekday == time.Saturday || weekday == time.Sunday:
-			fold.weekend.add(in, outInt, read, write, cost, estimatedCost, responses)
+			fold.weekend.sums.add(in, outInt, read, write, cost, estimatedCost, responses)
 		case hour >= 19 || hour < 7:
-			fold.evenings.add(in, outInt, read, write, cost, estimatedCost, responses)
+			fold.evenings.sums.add(in, outInt, read, write, cost, estimatedCost, responses)
 		default:
-			fold.working.add(in, outInt, read, write, cost, estimatedCost, responses)
+			fold.working.sums.add(in, outInt, read, write, cost, estimatedCost, responses)
+		}
+		if turnID != "" {
+			switch {
+			case weekday == time.Saturday || weekday == time.Sunday:
+				fold.weekend.turns[turnID] = true
+			case hour >= 19 || hour < 7:
+				fold.evenings.turns[turnID] = true
+			default:
+				fold.working.turns[turnID] = true
+			}
 		}
 
 		if turnID != "" {
@@ -773,8 +915,7 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 			entry = &insightsWorkFold{}
 			fold.projects[project] = entry
 		}
-		entry.responses += responses
-		addNullableInt(&entry.cost, cost)
+		entry.sums.add(in, outInt, read, write, cost, estimatedCost, responses)
 		if turnID != "" {
 			if fold.projectTurns[project] == nil {
 				fold.projectTurns[project] = map[string]bool{}
@@ -786,8 +927,7 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 			roomEntry = &insightsWorkFold{projectID: project}
 			fold.rooms[room] = roomEntry
 		}
-		roomEntry.responses += responses
-		addNullableInt(&roomEntry.cost, cost)
+		roomEntry.sums.add(in, outInt, read, write, cost, estimatedCost, responses)
 		if turnID != "" {
 			if fold.roomTurns[room] == nil {
 				fold.roomTurns[room] = map[string]bool{}
@@ -798,11 +938,13 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 		// The agent's share stays raw until the lookup says which role, tool and provider it belongs to.
 		agentEntry := fold.agents[agent]
 		if agentEntry == nil {
-			agentEntry = &insightsAgentFold{harness: map[string]*insightsHarnessFold{}}
+			agentEntry = &insightsAgentFold{turns: map[string]bool{}, harness: map[string]*insightsHarnessFold{}}
 			fold.agents[agent] = agentEntry
 		}
-		agentEntry.responses += responses
-		addNullableInt(&agentEntry.cost, cost)
+		agentEntry.sums.add(in, outInt, read, write, cost, estimatedCost, responses)
+		if turnID != "" {
+			agentEntry.turns[turnID] = true
+		}
 		harness := agentEntry.harness[model]
 		if harness == nil {
 			harness = newInsightsHarnessFold()
@@ -930,15 +1072,26 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 		}
 		roleEntry := fold.roles[attrs.role]
 		if roleEntry == nil {
-			roleEntry = &insightsRoleFold{}
+			roleEntry = &insightsRoleFold{turns: map[string]bool{}}
 			fold.roles[attrs.role] = roleEntry
 		}
-		roleEntry.responses += raw.responses
-		addNullableInt(&roleEntry.cost, raw.cost)
+		roleEntry.sums.mergeFrom(&raw.sums)
+		for turn := range raw.turns {
+			roleEntry.turns[turn] = true
+		}
 		costKey := attrs.role + "\x00" + attrs.tool
-		roleCost := fold.costs[costKey]
-		addNullableInt(&roleCost, raw.cost)
-		fold.costs[costKey] = roleCost
+		roleSums := fold.costs[costKey]
+		if roleSums == nil {
+			roleSums = &insightsSums{}
+			fold.costs[costKey] = roleSums
+		}
+		roleSums.mergeFrom(&raw.sums)
+		if fold.roleTurns[costKey] == nil {
+			fold.roleTurns[costKey] = map[string]bool{}
+		}
+		for turn := range raw.turns {
+			fold.roleTurns[costKey][turn] = true
+		}
 		for model, harness := range raw.harness {
 			switch attrs.tool {
 			case "codex":
@@ -1000,6 +1153,10 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 	// The KPI tiles.
 	out.KPI.Responses = fold.total.responses
 	out.KPI.Cost = fold.total.cost
+	out.KPI.Tokens = fold.total.tokens()
+	out.KPI.CacheRead = fold.total.cacheRead
+	out.KPI.CacheWrite = fold.total.cacheWrite
+	out.KPI.AgentSeconds = insightsSeconds(fold.turns, seconds)
 	out.KPI.Turns = len(fold.turns)
 	out.KPI.CostCoverage = usageInsightsCoverage(out.KPI.Turns, len(fold.turnsWithCost), len(fold.turnsEstimated))
 	out.KPI.Partial = fold.partial
@@ -1012,24 +1169,36 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 	sort.Strings(days)
 	for _, key := range days {
 		parts := strings.SplitN(key, "\x00", 2)
-		sums := fold.daily[key]
-		out.DailyByModel = append(out.DailyByModel, UsageInsightsDayModel{Day: parts[0], Model: parts[1], Responses: sums.responses,
-			TokensIn: sums.tokensIn, TokensOut: sums.tokensOut, CacheRead: sums.cacheRead, CacheWrite: sums.cacheWrite, Cost: sums.cost})
+		cell := fold.daily[key]
+		out.DailyByModel = append(out.DailyByModel, UsageInsightsDayModel{Day: parts[0], Model: parts[1], Responses: cell.sums.responses,
+			Turns: len(cell.turns), Tokens: cell.sums.tokens(), TokensIn: cell.sums.tokensIn, TokensOut: cell.sums.tokensOut,
+			CacheRead: cell.sums.cacheRead, CacheWrite: cell.sums.cacheWrite, Cost: cell.sums.cost,
+			AgentSeconds: insightsSeconds(cell.turns, seconds)})
 	}
 	for hour := 0; hour < 24; hour++ {
-		sums := fold.hours[hour]
-		out.TimeOfDay.Hours[hour].Cost = sums.cost
-		out.TimeOfDay.Hours[hour].Responses = sums.responses
+		cell := fold.hours[hour]
+		out.TimeOfDay.Hours[hour].Cost = cell.sums.cost
+		out.TimeOfDay.Hours[hour].Responses = cell.sums.responses
+		out.TimeOfDay.Hours[hour].Tokens = cell.sums.tokens()
+		out.TimeOfDay.Hours[hour].CacheRead = cell.sums.cacheRead
+		out.TimeOfDay.Hours[hour].CacheWrite = cell.sums.cacheWrite
+		out.TimeOfDay.Hours[hour].Turns = len(cell.turns)
+		out.TimeOfDay.Hours[hour].AgentSeconds = insightsSeconds(cell.turns, seconds)
 	}
-	out.TimeOfDay.Weekends = UsageInsightsShare{Cost: fold.weekend.cost, Responses: fold.weekend.responses, Share: usageInsightsShare(fold.weekend.cost, fold.total.cost)}
-	out.TimeOfDay.WeekdayEveningsNights = UsageInsightsShare{Cost: fold.evenings.cost, Responses: fold.evenings.responses, Share: usageInsightsShare(fold.evenings.cost, fold.total.cost)}
-	out.TimeOfDay.WeekdayWorking = UsageInsightsShare{Cost: fold.working.cost, Responses: fold.working.responses, Share: usageInsightsShare(fold.working.cost, fold.total.cost)}
+	split := func(cell insightsSliceFold, share *float64) UsageInsightsShare {
+		return UsageInsightsShare{Cost: cell.sums.cost, Responses: cell.sums.responses, Tokens: cell.sums.tokens(),
+			CacheRead: cell.sums.cacheRead, CacheWrite: cell.sums.cacheWrite, Turns: len(cell.turns),
+			AgentSeconds: insightsSeconds(cell.turns, seconds), Share: share}
+	}
+	out.TimeOfDay.Weekends = split(fold.weekend, usageInsightsShare(fold.weekend.sums.cost, fold.total.cost))
+	out.TimeOfDay.WeekdayEveningsNights = split(fold.evenings, usageInsightsShare(fold.evenings.sums.cost, fold.total.cost))
+	out.TimeOfDay.WeekdayWorking = split(fold.working, usageInsightsShare(fold.working.sums.cost, fold.total.cost))
 
 	// The model table.
 	for model, entry := range fold.models {
-		row := UsageInsightsModel{Model: model, Turns: len(entry.turns), Responses: entry.sums.responses,
+		row := UsageInsightsModel{Model: model, Turns: len(entry.turns), Responses: entry.sums.responses, Tokens: entry.sums.tokens(),
 			TokensIn: entry.sums.tokensIn, TokensOut: entry.sums.tokensOut, CacheRead: entry.sums.cacheRead, CacheWrite: entry.sums.cacheWrite,
-			Cost: entry.sums.cost, CostEstimated: entry.estimated}
+			Cost: entry.sums.cost, CostEstimated: entry.estimated, AgentSeconds: insightsSeconds(entry.turns, seconds)}
 		if entry.sums.cacheRead != nil && entry.sums.tokensIn != nil && *entry.sums.cacheRead+*entry.sums.tokensIn > 0 {
 			share := float64(*entry.sums.cacheRead) / float64(*entry.sums.cacheRead+*entry.sums.tokensIn)
 			row.CacheReadPart = &share
@@ -1054,12 +1223,10 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 	})
 
 	// The work breakdown: by project, by room, and by role with its share of the range's cost.
-	group := func(id, label, projectID string, entry *insightsWorkFold) UsageInsightsGroup {
-		value := UsageInsightsGroup{ID: id, Label: label, ProjectID: projectID, Turns: entry.turns, Responses: entry.responses}
-		if entry.cost.Valid {
-			cost := entry.cost.Float64
-			value.Cost = &cost
-		}
+	group := func(id, label, projectID string, entry *insightsWorkFold, turns map[string]bool) UsageInsightsGroup {
+		value := UsageInsightsGroup{ID: id, Label: label, ProjectID: projectID, Turns: entry.turns, Responses: entry.sums.responses,
+			Tokens: entry.sums.tokens(), CacheRead: entry.sums.cacheRead, CacheWrite: entry.sums.cacheWrite,
+			Cost: entry.sums.cost, AgentSeconds: insightsSeconds(turns, seconds)}
 		return value
 	}
 	groupCost := func(value *UsageInsightsGroup) float64 {
@@ -1068,10 +1235,20 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 		}
 		return *value.Cost
 	}
-	out.ByWork.roleCosts = fold.costs
+	out.ByWork.roleCosts = map[string]sql.NullFloat64{}
+	out.ByWork.roleSums = fold.costs
+	out.ByWork.roleTurns = map[string]int{}
+	out.ByWork.roleSeconds = map[string]*float64{}
+	for key, sums := range fold.costs {
+		if sums.cost != nil {
+			out.ByWork.roleCosts[key] = sql.NullFloat64{Float64: *sums.cost, Valid: true}
+		}
+		out.ByWork.roleTurns[key] = len(fold.roleTurns[key])
+		out.ByWork.roleSeconds[key] = insightsSeconds(fold.roleTurns[key], seconds)
+	}
 	for id, entry := range fold.projects {
 		entry.turns = len(fold.projectTurns[id])
-		out.ByWork.ByProject = append(out.ByWork.ByProject, group(id, entry.label, "", entry))
+		out.ByWork.ByProject = append(out.ByWork.ByProject, group(id, entry.label, "", entry, fold.projectTurns[id]))
 	}
 	sort.Slice(out.ByWork.ByProject, func(i, j int) bool {
 		if groupCost(&out.ByWork.ByProject[i]) != groupCost(&out.ByWork.ByProject[j]) {
@@ -1084,7 +1261,7 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 	})
 	for id, entry := range fold.rooms {
 		entry.turns = len(fold.roomTurns[id])
-		out.ByWork.TopRooms = append(out.ByWork.TopRooms, group(id, entry.label, entry.projectID, entry))
+		out.ByWork.TopRooms = append(out.ByWork.TopRooms, group(id, entry.label, entry.projectID, entry, fold.roomTurns[id]))
 	}
 	sort.Slice(out.ByWork.TopRooms, func(i, j int) bool {
 		if groupCost(&out.ByWork.TopRooms[i]) != groupCost(&out.ByWork.TopRooms[j]) {
@@ -1099,9 +1276,10 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 		out.ByWork.TopRooms = out.ByWork.TopRooms[:10]
 	}
 	for role, entry := range fold.roles {
-		row := UsageInsightsRole{Role: role, Responses: entry.responses}
-		if entry.cost.Valid {
-			cost := entry.cost.Float64
+		row := UsageInsightsRole{Role: role, Responses: entry.sums.responses, Turns: len(entry.turns), Tokens: entry.sums.tokens(),
+			CacheRead: entry.sums.cacheRead, CacheWrite: entry.sums.cacheWrite, AgentSeconds: insightsSeconds(entry.turns, seconds)}
+		if entry.sums.cost != nil {
+			cost := *entry.sums.cost
 			row.Cost = &cost
 		}
 		row.Share = usageInsightsShare(row.Cost, fold.total.cost)
@@ -1292,10 +1470,18 @@ func (s *Store) insightsSessionPass(ctx context.Context, filter insightsFilter, 
 		entry := groups[key]
 		out.ByWork.SessionsByRoleHarness = append(out.ByWork.SessionsByRoleHarness, UsageInsightsSessionGroup{Role: key.role, Harness: key.harness, Sessions: entry.sessions})
 		row := UsageInsightsWorkRow{Role: key.role, Harness: key.harness, Sessions: entry.sessions, Agents: entry.agents}
-		if cost, ok := out.ByWork.roleCosts[key.role+"\x00"+key.harness]; ok && cost.Valid {
+		foldKey := key.role + "\x00" + key.harness
+		if cost, ok := out.ByWork.roleCosts[foldKey]; ok && cost.Valid {
 			value := cost.Float64
 			row.Cost = &value
 		}
+		if sums := out.ByWork.roleSums[foldKey]; sums != nil {
+			row.Tokens = sums.tokens()
+			row.CacheRead = sums.cacheRead
+			row.CacheWrite = sums.cacheWrite
+		}
+		row.Turns = out.ByWork.roleTurns[foldKey]
+		row.AgentSeconds = out.ByWork.roleSeconds[foldKey]
 		if key.role == "leader" {
 			count := workers[key.harness]
 			row.Workers = &count

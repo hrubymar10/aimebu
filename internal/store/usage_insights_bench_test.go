@@ -144,7 +144,7 @@ func TestUsageInsightsMillionRows(t *testing.T) {
 			name string
 			run  func(*UsageInsights) error
 		}{
-			{"usage-record pass", func(o *UsageInsights) error { return s.insightsUsagePass(ctx, loc, bucket, filter, o) }},
+			{"usage-record pass", func(o *UsageInsights) error { return s.insightsUsagePass(ctx, loc, bucket, filter, nil, o) }},
 			{"session pass", func(o *UsageInsights) error { return s.insightsSessionPass(ctx, filter, []string{projectID}, o) }},
 			{"turn pass", func(o *UsageInsights) error {
 				return s.insightsConcurrency(ctx, []string{projectID}, since, until, &o.KPI.AgentsAtOnce)

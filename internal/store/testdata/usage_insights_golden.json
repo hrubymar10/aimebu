@@ -5,6 +5,10 @@
   "until": "2026-06-15T20:00:00.000000000Z",
   "kpi": {
     "cost": 2,
+    "tokens": 116,
+    "tokens_cache_read": 900,
+    "tokens_cache_write": null,
+    "agent_seconds": 3000,
     "cost_coverage": "partial",
     "turns": 3,
     "responses": 3,
@@ -55,21 +59,27 @@
       "day": "2026-06-13",
       "model": "unlisted-model",
       "responses": 1,
+      "turns": 1,
+      "tokens": 6,
       "tokens_in": 5,
       "tokens_out": 1,
       "tokens_cache_read": null,
       "tokens_cache_write": null,
-      "cost": null
+      "cost": null,
+      "agent_seconds": 600
     },
     {
       "day": "2026-06-15",
       "model": "gpt-6-sol",
       "responses": 2,
+      "turns": 2,
+      "tokens": 110,
       "tokens_in": 100,
       "tokens_out": 10,
       "tokens_cache_read": 900,
       "tokens_cache_write": null,
-      "cost": 2
+      "cost": 2,
+      "agent_seconds": 2400
     }
   ],
   "by_model": [
@@ -77,163 +87,302 @@
       "model": "gpt-6-sol",
       "turns": 2,
       "responses": 2,
+      "tokens": 110,
       "tokens_in": 100,
       "tokens_out": 10,
       "tokens_cache_read": 900,
       "tokens_cache_write": null,
       "cost": 2,
       "cost_estimated": false,
-      "cache_read_share": 0.9
+      "cache_read_share": 0.9,
+      "agent_seconds": 2400
     },
     {
       "model": "unlisted-model",
       "turns": 1,
       "responses": 1,
+      "tokens": 6,
       "tokens_in": 5,
       "tokens_out": 1,
       "tokens_cache_read": null,
       "tokens_cache_write": null,
       "cost": null,
       "cost_estimated": false,
-      "cache_read_share": null
+      "cache_read_share": null,
+      "agent_seconds": 600
     }
   ],
   "time_of_day": {
     "hours": [
       {
         "hour": 0,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 1,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 2,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 3,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 4,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 5,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 6,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 7,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 8,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 9,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 10,
+        "tokens": 110,
+        "tokens_cache_read": 900,
+        "tokens_cache_write": null,
         "cost": 1.5,
-        "responses": 1
+        "responses": 1,
+        "turns": 1,
+        "agent_seconds": 1200
       },
       {
         "hour": 11,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 12,
+        "tokens": 6,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 1
+        "responses": 1,
+        "turns": 1,
+        "agent_seconds": 600
       },
       {
         "hour": 13,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 14,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 15,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 16,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 17,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 18,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 19,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 20,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": 0.5,
-        "responses": 1
+        "responses": 1,
+        "turns": 1,
+        "agent_seconds": 1200
       },
       {
         "hour": 21,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 22,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       },
       {
         "hour": 23,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "cost": null,
-        "responses": 0
+        "responses": 0,
+        "turns": 0,
+        "agent_seconds": null
       }
     ],
     "weekends": {
+      "tokens": 6,
+      "tokens_cache_read": null,
+      "tokens_cache_write": null,
       "cost": null,
       "responses": 1,
+      "turns": 1,
+      "agent_seconds": 600,
       "share": null
     },
     "weekday_evenings_nights": {
+      "tokens": null,
+      "tokens_cache_read": null,
+      "tokens_cache_write": null,
       "cost": 0.5,
       "responses": 1,
+      "turns": 1,
+      "agent_seconds": 1200,
       "share": 0.25
     },
     "weekday_working": {
+      "tokens": 110,
+      "tokens_cache_read": 900,
+      "tokens_cache_write": null,
       "cost": 1.5,
       "responses": 1,
+      "turns": 1,
+      "agent_seconds": 1200,
       "share": 0.75
     }
   },
@@ -249,36 +398,54 @@
   "by_work": {
     "by_project": [
       {
-        "id": "prj_01M9TBJTV4EWDVTGVCBNSRZ2K4",
+        "id": "prj_01M9ZCCTMYQ04J3TM99DH5Q922",
         "label": "test",
         "turns": 3,
         "responses": 3,
-        "cost": 2
+        "tokens": 116,
+        "tokens_cache_read": 900,
+        "tokens_cache_write": null,
+        "cost": 2,
+        "agent_seconds": 3000
       }
     ],
     "top_rooms": [
       {
-        "id": "room_01M9TBJV0P3KH09GD35191Z757",
+        "id": "room_01M9ZCCTWMY41VRCT01S2X1KST",
         "label": "Home",
-        "project_id": "prj_01M9TBJTV4EWDVTGVCBNSRZ2K4",
+        "project_id": "prj_01M9ZCCTMYQ04J3TM99DH5Q922",
         "turns": 3,
         "responses": 3,
-        "cost": 2
+        "tokens": 116,
+        "tokens_cache_read": 900,
+        "tokens_cache_write": null,
+        "cost": 2,
+        "agent_seconds": 3000
       }
     ],
     "by_role": [
       {
         "role": "leader",
         "responses": 1,
+        "turns": 1,
+        "tokens": 110,
+        "tokens_cache_read": 900,
+        "tokens_cache_write": null,
         "sessions": 1,
         "cost": 1.5,
+        "agent_seconds": 1200,
         "share": 0.75
       },
       {
         "role": "worker",
         "responses": 2,
+        "turns": 2,
+        "tokens": 6,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
         "sessions": 2,
         "cost": 0.5,
+        "agent_seconds": 1800,
         "share": 0.25
       }
     ],
@@ -311,7 +478,12 @@
         "sessions": 1,
         "agents": 1,
         "workers": 2,
-        "cost": 1.5
+        "turns": 1,
+        "tokens": 110,
+        "tokens_cache_read": 900,
+        "tokens_cache_write": null,
+        "cost": 1.5,
+        "agent_seconds": 1200
       },
       {
         "role": "reviewer",
@@ -319,7 +491,12 @@
         "sessions": 1,
         "agents": 1,
         "workers": null,
-        "cost": null
+        "turns": 0,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
+        "cost": null,
+        "agent_seconds": null
       },
       {
         "role": "worker",
@@ -327,7 +504,12 @@
         "sessions": 1,
         "agents": 1,
         "workers": null,
-        "cost": 0.5
+        "turns": 1,
+        "tokens": null,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
+        "cost": 0.5,
+        "agent_seconds": 1200
       },
       {
         "role": "worker",
@@ -335,7 +517,12 @@
         "sessions": 1,
         "agents": 1,
         "workers": null,
-        "cost": null
+        "turns": 1,
+        "tokens": 6,
+        "tokens_cache_read": null,
+        "tokens_cache_write": null,
+        "cost": null,
+        "agent_seconds": 600
       }
     ]
   },

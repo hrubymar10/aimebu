@@ -635,6 +635,13 @@ The tab shows:
 - A "What the data can't answer" box built from the API's `gaps` list (each gap
   is a label with an optional count).
 
+The metric switch above the charts (Cost, Tokens, Turns, Agent time) redraws
+every chart, tile and table from the answer already on the page; it never
+refetches. Tokens are input plus output; cached reads are shown as their own
+split. Agent time is the summed turn duration, and a turn without a recorded
+end adds nothing. The choice is remembered per person in the browser, not in a
+profile or on the server.
+
 Each chart is drawn by the shared `web/js/chart.js` (with its per-segment
 tooltip and aria label) and each has a table alternative in a `<details>`. The
 table carries the totals and splits behind its chart; the daily chart's

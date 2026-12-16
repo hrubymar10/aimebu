@@ -1365,6 +1365,21 @@ Inbox, usage, events, settings
   global admins; anyone else reads `quota.available: false`, an empty
   `kpi.peak_weekly_quota`, `switches.automatic: 0` and the `accounts_restricted`
   gap. The route reads the read pool, never the write lock.
+  Every per-series figure carries the four metrics side by side: `cost` (the
+  summed cost, `null` when no turn reported one), `tokens` (input plus output,
+  with `tokens_cache_read` and `tokens_cache_write` beside it as the split),
+  `turns` (the number of turns) and `agent_seconds` (the summed turn duration,
+  `null` when no turn recorded an end). A metric nobody reported is `null`,
+  never `0`. Where a series already carried one of these names it keeps it and
+  no duplicate is added: `cost` on every series, the `tokens_in`, `tokens_out`,
+  `tokens_cache_read` and `tokens_cache_write` split on the daily-by-model and
+  model-table series, and `turns` on the model table, the breakdown groups and
+  the tiles; only the missing names are new. A turn's duration is its wall-clock
+  start to end, counted for a turn that started in the range and has an end; an
+  open turn adds nothing. A turn's seconds ride every group its usage names (the
+  day, the hour, the model, the project, the room and the role), the same
+  once-per-group semantics the turn counts already use, so groups need not add
+  up when a turn spans days or models.
 - **event**(id, seq UNIQUE, kind, project_id?, room_id?, agent_id?,
   turn_id?, payload_json, created_at, raw_hash?) — same transaction as the change;
   `raw_hash` is the sha256 of a supervisor event's raw frame, for the replay-conflict check (migration 155); NULL on every other event and on rows written before the migration, which are checked against the frame their payload still carries

@@ -611,3 +611,118 @@ func TestUsageInsightsWeeklyPeakObservedAtItsSample(t *testing.T) {
 		t.Fatalf("observed = %s, want the sample time 09:05Z, not the range end", got)
 	}
 }
+
+// Every per-series figure carries the four metrics side by side: tokens are the reported input plus output (null while no turn reported
+// any, a real zero when one did), the cached reads ride beside them, and agent seconds are the closed turns' durations. The fixture's own
+// rows: use_lead (100 in, 10 out, 900 cached, 1.50, trn_lead 08:00-08:20Z), use_work (no token count, 0.50, trn_work 08:10-08:30Z),
+// use_pi (5 in, 1 out, no cost, trn_pi 10:00-10:10Z on the Saturday).
+func TestUsageInsightsCarriesAllFourMetrics(t *testing.T) {
+	t.Parallel()
+	f := seedInsights(t)
+	f.seedWork(t)
+	out := f.read(t, UsageInsightsOptions{Accounts: true})
+	if out.KPI.Tokens == nil || *out.KPI.Tokens != 116 || out.KPI.CacheRead == nil || *out.KPI.CacheRead != 900 || out.KPI.CacheWrite != nil {
+		t.Fatalf("kpi tokens: %+v", out.KPI)
+	}
+	if out.KPI.AgentSeconds == nil || *out.KPI.AgentSeconds != 3000 {
+		t.Fatalf("kpi agent seconds: %+v", out.KPI)
+	}
+	monday := out.DailyByModel[1]
+	if monday.Tokens == nil || *monday.Tokens != 110 || monday.Turns != 2 || monday.AgentSeconds == nil || *monday.AgentSeconds != 2400 {
+		t.Fatalf("monday metrics: %+v", monday)
+	}
+	saturday := out.DailyByModel[0]
+	if saturday.Tokens == nil || *saturday.Tokens != 6 || saturday.Turns != 1 || saturday.AgentSeconds == nil || *saturday.AgentSeconds != 600 {
+		t.Fatalf("saturday metrics: %+v", saturday)
+	}
+	if out.TimeOfDay.Hours[10].Tokens == nil || *out.TimeOfDay.Hours[10].Tokens != 110 ||
+		out.TimeOfDay.Hours[10].AgentSeconds == nil || *out.TimeOfDay.Hours[10].AgentSeconds != 1200 ||
+		out.TimeOfDay.Hours[12].Turns != 1 || out.TimeOfDay.Hours[12].AgentSeconds == nil || *out.TimeOfDay.Hours[12].AgentSeconds != 600 {
+		t.Fatalf("hour metrics: %+v", out.TimeOfDay.Hours[10])
+	}
+	if out.TimeOfDay.Hours[11].Tokens != nil || out.TimeOfDay.Hours[11].AgentSeconds != nil {
+		t.Fatalf("an hour without usage is null, not zero: %+v", out.TimeOfDay.Hours[11])
+	}
+	if out.TimeOfDay.Weekends.Tokens == nil || *out.TimeOfDay.Weekends.Tokens != 6 ||
+		out.TimeOfDay.Weekends.AgentSeconds == nil || *out.TimeOfDay.Weekends.AgentSeconds != 600 ||
+		out.TimeOfDay.WeekdayWorking.Tokens == nil || *out.TimeOfDay.WeekdayWorking.Tokens != 110 {
+		t.Fatalf("split metrics: %+v", out.TimeOfDay.Weekends)
+	}
+	if out.ByModel[0].Tokens == nil || *out.ByModel[0].Tokens != 110 || out.ByModel[0].AgentSeconds == nil || *out.ByModel[0].AgentSeconds != 2400 {
+		t.Fatalf("model table metrics: %+v", out.ByModel[0])
+	}
+	group := out.ByWork.ByProject[0]
+	if group.Tokens == nil || *group.Tokens != 116 || group.Turns != 3 || group.AgentSeconds == nil || *group.AgentSeconds != 3000 {
+		t.Fatalf("project metrics: %+v", group)
+	}
+	room := out.ByWork.TopRooms[0]
+	if room.Tokens == nil || *room.Tokens != 116 || room.AgentSeconds == nil || *room.AgentSeconds != 3000 {
+		t.Fatalf("room metrics: %+v", room)
+	}
+	leader := out.ByWork.ByRole[0]
+	if leader.Role != "leader" || leader.Tokens == nil || *leader.Tokens != 110 || leader.Turns != 1 ||
+		leader.AgentSeconds == nil || *leader.AgentSeconds != 1200 {
+		t.Fatalf("leader metrics: %+v", leader)
+	}
+	row := out.ByWork.Table[0]
+	if row.Role != "leader" || row.Tokens == nil || *row.Tokens != 110 || row.Turns != 1 ||
+		row.AgentSeconds == nil || *row.AgentSeconds != 1200 {
+		t.Fatalf("work table leader metrics: %+v", row)
+	}
+	// The tokenless turn's row keeps tokens null while its agent seconds are known.
+	codexWorker := out.ByWork.Table[2]
+	if codexWorker.Harness != "codex" || codexWorker.Tokens != nil || codexWorker.AgentSeconds == nil || *codexWorker.AgentSeconds != 1200 {
+		t.Fatalf("the tokenless turn's row: %+v", codexWorker)
+	}
+	piWorker := out.ByWork.Table[3]
+	if piWorker.Harness != "pi" || piWorker.Tokens == nil || *piWorker.Tokens != 6 ||
+		piWorker.AgentSeconds == nil || *piWorker.AgentSeconds != 600 {
+		t.Fatalf("the pi row: %+v", piWorker)
+	}
+}
+
+// A turn that reported a real zero in and out is a real zero in tokens, never null; a turn without an end adds nothing to agent seconds
+// (the open-turn rule: an open turn is never a duration), and a tokenless turn leaves tokens null on its series.
+func TestUsageInsightsZeroTokensAndOpenTurns(t *testing.T) {
+	t.Parallel()
+	f := seedInsights(t)
+	s := f.s
+	day := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	insightsSeedAgent(t, s, "agt_zero", "zero", f.project.ID, "role_test", "codex", "hosted")
+	insightsSeedAgent(t, s, "agt_nul", "nul", f.project.ID, "role_test", "codex", "hosted")
+	insightsSeedSession(t, s, "ses_zero", "agt_zero", day.Add(7*time.Hour))
+	insightsSeedSession(t, s, "ses_nul", "agt_nul", day.Add(7*time.Hour))
+	insightsSeedTurn(t, s, "trn_zero", "agt_zero", "ses_zero", f.room.ID, day.Add(8*time.Hour), day.Add(8*time.Hour+5*time.Minute))
+	insightsSeedOpenTurn(t, s, "trn_nul", "agt_nul", "ses_nul", f.room.ID, day.Add(9*time.Hour))
+	insightsSeedUsage(t, s, f.project.ID, insightUsageRow{id: "use_zero", agentID: "agt_zero", roomID: f.room.ID, turnID: "trn_zero", model: "gpt-6-sol",
+		at: day.Add(8*time.Hour + 1*time.Minute), in: insightsInt(0), out: insightsInt(0), cost: insightsFloat(0)})
+	insightsSeedUsage(t, s, f.project.ID, insightUsageRow{id: "use_nul", agentID: "agt_nul", roomID: f.room.ID, turnID: "trn_nul", model: "gpt-6-sol",
+		at: day.Add(9*time.Hour + 1*time.Minute), cost: insightsFloat(0.25)})
+	out := f.read(t, UsageInsightsOptions{})
+	if out.KPI.Tokens == nil || *out.KPI.Tokens != 0 {
+		t.Fatalf("a reported zero is a zero: %+v", out.KPI.Tokens)
+	}
+	if out.KPI.AgentSeconds == nil || *out.KPI.AgentSeconds != 300 {
+		t.Fatalf("the open turn adds no agent time: %+v", out.KPI.AgentSeconds)
+	}
+	if out.KPI.Turns != 2 {
+		t.Fatalf("both turns count: %+v", out.KPI.Turns)
+	}
+	var zero, nul *UsageInsightsDayModel
+	for index, dayModel := range out.DailyByModel {
+		if dayModel.Day != "2026-06-15" {
+			t.Fatalf("day: %+v", dayModel)
+		}
+		if dayModel.Model == "gpt-6-sol" {
+			zero = &out.DailyByModel[index]
+		}
+	}
+	// Both turns share the day-and-model cell: the closed zero turn makes tokens a real zero and the agent seconds 300, the open
+	// tokenless one leaves its own marks out (no tokens of its own to add, no duration to add) while its cost still counts.
+	if zero == nil || zero.Tokens == nil || *zero.Tokens != 0 || zero.Cost == nil || *zero.Cost != 0.25 || zero.AgentSeconds == nil || *zero.AgentSeconds != 300 || zero.Turns != 2 {
+		t.Fatalf("the shared day cell: %+v", zero)
+	}
+	if nul != nil {
+		t.Fatalf("no second cell was expected: %+v", nul)
+	}
+}
