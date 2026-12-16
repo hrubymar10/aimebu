@@ -141,10 +141,12 @@ async function main() {
   };
   const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
   // Hovers an element once it is really there: in the document, with a box, scrolled into view. The row a test hovers is drawn after a request the test answered, and on a loaded
-  // machine the hover came first ("Node is either not clickable or not an Element"). A row that is drawn again between finding it and moving to it (the node is gone) is looked for again.
-  // Nothing is waited for by time: the test's own timeout is the only bound.
+  // machine the hover came first ("Node is either not clickable or not an Element"). A row that is drawn again between finding it and moving to it (the node is gone) is looked for again,
+  // but only a bounded number of times: the script arms no outer timeout, so an unbounded retry would spin forever.
+  const HOVER_ATTEMPTS = 25;
   const hover = async (page, selector) => {
-    for (;;) {
+    let lastError;
+    for (let attempt = 1; attempt <= HOVER_ATTEMPTS; attempt++) {
       await page.waitForFunction(selector => {
         const node = document.querySelector(selector);
         if (!node) return false;
@@ -154,9 +156,11 @@ async function main() {
       }, {}, selector);
       try { await page.hover(selector); return; } catch (error) {
         if (!/not clickable|not an Element|detached|No node|Node is/i.test(String(error && error.message))) throw error;
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        lastError = error;
+        if (attempt < HOVER_ATTEMPTS) await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       }
     }
+    throw new Error(`hover(${selector}): still not clickable after ${HOVER_ATTEMPTS} attempts: ${lastError && lastError.message}`);
   };
   const answer = (page, index, status, body) => page.evaluate((index, status, body) => window.__answer(index, status, body), index, status, body);
   const hold = (page, method, re) => page.evaluate((method, re) => window.__holds.push({ method, re }), method, re);
