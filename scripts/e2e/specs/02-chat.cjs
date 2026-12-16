@@ -2,6 +2,18 @@ const { visible } = require('./_shared.js');
 module.exports = { room: 'home', async run({ page, fixture, assert }) {
   await visible(page, '#projects', '#room-title', '#messages .chat-msg', '#composer .ProseMirror');
   assert.equal(await page.locator('#room-title').textContent(), fixture.home.title);
+  // The live message_created event can draw a sent row before the POST response reaches the page. Hold the first send's
+  // response for a second after the server saved and broadcast the message, so the live row and the still-cleared composer
+  // are tested together on WebKit.
+  let firstPost = true;
+  await page.route(/\/api\/rooms\/[^/]+\/messages$/, async route => {
+    if (route.request().method() !== 'POST' || !firstPost) return route.continue();
+    firstPost = false;
+    const response = await route.fetch();
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    await route.fulfill({ response });
+  });
+  const firstPostAnswered = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/rooms\/[^/]+\/messages$/.test(new URL(response.url()).pathname));
   await page.locator('#composer .ProseMirror').fill('Playwright smoke message');
   await page.locator('#composer button[type=submit]').click();
   await visible(page, '#messages .chat-msg:has-text("Playwright smoke message")');
@@ -25,4 +37,5 @@ module.exports = { room: 'home', async run({ page, fixture, assert }) {
   const posted = page.waitForRequest(request => request.method() === 'POST' && /\/rooms\/[^/]+\/messages$/.test(new URL(request.url()).pathname));
   await page.locator('#composer button[type=submit]').click();
   assert.equal((await posted).postDataJSON().body, fence);
+  await firstPostAnswered;
 } };

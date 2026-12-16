@@ -184,7 +184,7 @@ export class Chat {
   prefetchLatest(roomID) { this.store.prefetchLatest(roomID); }
   // The view before a room's first page: the app's and the composer's state for the room, an empty list.
   beginOpen(room) {
-    this.announcer.reset();
+    this.announcer.reset(); this.pendingDraft = null;
     if (this.room?.id !== room.id) { this.renderPending(); if (this.recall) this.recall.index = null; }
     closeMessageUsage(); this.room = room; this.syncEmpty(); this.setRoomFacts(room); this.say(''); this.notice.clear(); this.threadNotice.clear();
     this.receiptsByMessage = new Map(); this.receiptSigs = new Map(); // the old room's strips never carried over: the rows are new
@@ -217,7 +217,7 @@ export class Chat {
     setLatest(this.latestButton, latestLabel(count), count);
   }
   reset() {
-    this.store.reset(); if (this.recall) this.recall.index = null; this.announcer.reset();
+    this.store.reset(); this.pendingDraft = null; if (this.recall) this.recall.index = null; this.announcer.reset();
     this.room = null; this.syncEmpty(); this.panel.reset();
     this.frameView.replyIn.visible = false; this.closeReplyIn();
     this.say(''); this.notice.clear(); this.threadNotice.clear(); this.agents.clear(); this.olderStatus.hidden = true; this.list.dataset.hasOlder = 'false'; this.latestButton.hidden = true; this.updateLatestLabel(); this.closeBlocked?.clear(); this.worktree = null;
@@ -813,7 +813,7 @@ export class Chat {
   reopenLatest() { return this.store.reopenLatest(); }
   closeThread() { return this.store.closeThread(); }
   threadClosed() {
-    this.threadNotice.clear(); this.threadRoot = null; this.frameView.threadHeader.title = 'Replies'; this.frameView.threadPin.hidden = true; this.paintFrame(); this.threadUpdate(); this.threadOlderStatus.hidden = true; this.threadList.dataset.hasOlder = 'false';
+    this.threadNotice.clear(); this.pendingThreadDraft = null; this.threadRoot = null; this.frameView.threadHeader.title = 'Replies'; this.frameView.threadPin.hidden = true; this.paintFrame(); this.threadUpdate(); this.threadOlderStatus.hidden = true; this.threadList.dataset.hasOlder = 'false';
     this.threadLatestButton.hidden = true; this.threadNewButton.hidden = true; this.treeNewIDs.clear(); this.updateTreeNew(); this.threadPanel.hidden = true; this.threadDraft.value = ''; this.threadRecall.index = null; this.resizeThreadDraft(); this.threadError('');
   }
   // The one-line stand-in for the root while its own entry is scrolled out of view (an overlay on the list's top edge, so it moves nothing).
@@ -829,7 +829,7 @@ export class Chat {
   // that mentions at most the requester. A structured ask accepts a draft explicitly started from its controls.
   answersThroughInbox(item, parent, body) { return answersThrough(item, this.answerOptions(parent).mention, body, this.composedAnswerID === parent.id); }
   beginThread(root, focus) {
-    this.threadRoot = root; this.frameView.threadHeader.title = 'Replies'; this.frameView.threadPin.hidden = true; this.paintFrame(); this.threadPanel.hidden = false; this.threadUpdate();
+    this.pendingThreadDraft = null; this.threadRoot = root; this.frameView.threadHeader.title = 'Replies'; this.frameView.threadPin.hidden = true; this.paintFrame(); this.threadPanel.hidden = false; this.threadUpdate();
     this.threadOlderStatus.hidden = true; this.threadList.dataset.hasOlder = 'false'; this.threadLatestButton.hidden = !focus; this.threadNewButton.hidden = true; this.treeNewIDs.clear(); this.updateTreeNew();
     this.threadError('');
     this.threadDraft.focus();
@@ -851,8 +851,17 @@ export class Chat {
     this.threadList.dataset.hasOlder = String(this.threadHasMoreOlder);
     return () => { if (anchor?.isConnected) this.threadList.scrollTop += anchor.getBoundingClientRect().top - anchorTop; };
   }
-  beginThreadSend() { this.threadError(''); this.threadNotice.clear(); }
-  sentThreadReply() { this.threadDraft.value = ''; this.threadRecall.index = null; this.resizeThreadDraft(); }
+  beginThreadSend() {
+    this.threadError(''); this.threadNotice.clear();
+    const token = this.threadSendToken = (this.threadSendToken || 0) + 1;
+    this.pendingThreadDraft = { token, draft: this.threadFormatting.saveDraft() };
+    this.threadDraft.value = ''; this.threadRecall.index = null; this.resizeThreadDraft();
+    return token;
+  }
+  sentThreadReply(token) {
+    if (this.pendingThreadDraft?.token === token) this.pendingThreadDraft = null;
+    this.threadRecall.index = null; this.resizeThreadDraft();
+  }
   threadToEnd() { this.threadList.scrollTop = this.threadList.scrollHeight; }
   // A reply the viewer has just sent: it sits under the one it answers, which is not the end of the panel, so the panel goes to it and it is highlighted.
   threadShowSent(message) {
@@ -891,7 +900,12 @@ export class Chat {
     first.scrollIntoView({ block: 'center' }); this.flash(first.dataset.messageId);
     this.updateTreeNew();
   }
-  threadSendFailed(message) { this.threadNotice.show(message); }
+  threadSendFailed(message, token) {
+    this.threadNotice.show(message);
+    if (token !== undefined && this.pendingThreadDraft?.token !== token) return;
+    const pending = this.pendingThreadDraft; this.pendingThreadDraft = null;
+    if (pending && !this.threadDraft.value) { this.threadFormatting.restoreDraft(pending.draft); this.resizeThreadDraft(); }
+  }
   restoreThreadDraft(draft) { this.threadDraft.value = draft; this.resizeThreadDraft(); this.draft.focus(); }
   // Whether the person has typed or attached something that is not sent: the message and the thread reply, whichever way the composer is
   // showing them (the formatted editor keeps the textarea in step), and files waiting to go with the message.
@@ -904,7 +918,13 @@ export class Chat {
   // like an agent's does; the server resolves whatever is left the same way on save. The index is rebuilt at send time,
   // so a room that appeared since the last draw is resolved too.
   resolveRoomRefs(body) { this.refreshRoomRefs(); return this.roomRefIndex ? this.roomRefIndex.rewrite(body) : body; }
-  beginSend() { this.say(''); this.notice.clear(); this.announcer.sendStarted(); }
+  beginSend() {
+    this.say(''); this.notice.clear(); this.announcer.sendStarted();
+    const token = this.sendToken = (this.sendToken || 0) + 1;
+    this.pendingDraft = { token, draft: this.formatting.saveDraft() };
+    this.draft.value = ''; if (this.recall) this.recall.index = null; this.resizeDraft();
+    return token;
+  }
   async sendAsAnswer(reply, attachments, body, current) {
     // A reply resolves a plain free-text ask, or a structured draft explicitly started from its controls.
     const open = reply && !attachments.length ? this.answerItems?.get(reply.id) : null;
@@ -915,11 +935,19 @@ export class Chat {
       // Only a confirmed answer clears the draft; a card that is already pending answers undefined, and a refusal answers false.
       if (await this.inbox.answer(open, body.trim()) !== true) throw new Error('Could not send the answer');
     } finally { this.answering = false; }
-    if (current()) { this.draft.value = ''; if (this.recall) this.recall.index = null; this.resizeDraft(); this.setReply(null); }
+    if (current()) { this.pendingDraft = null; if (this.recall) this.recall.index = null; this.resizeDraft(); this.setReply(null); }
     return true;
   }
-  sentMessage() { this.draft.value = ''; if (this.recall) this.recall.index = null; this.resizeDraft(); this.renderPending(); this.setReply(null); }
-  sendFailed(message) { this.notice.show(message); }
+  sentMessage(token) {
+    if (this.pendingDraft?.token === token) this.pendingDraft = null;
+    if (this.recall) this.recall.index = null; this.resizeDraft(); this.renderPending(); this.setReply(null);
+  }
+  sendFailed(message, token) {
+    this.notice.show(message);
+    if (token !== undefined && this.pendingDraft?.token !== token) return;
+    const pending = this.pendingDraft; this.pendingDraft = null;
+    if (pending && !this.draft.value) { this.formatting.restoreDraft(pending.draft); this.resizeDraft(); }
+  }
   sendFinished(id) { this.announcer.sendFinished(id); }
   refreshReactions(id) { return this.store.refreshReactions(id); }
   toggleReaction(id, emoji) { return this.store.toggleReaction(id, emoji); }

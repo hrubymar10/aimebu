@@ -645,25 +645,25 @@ export class ChatStore {
   async sendThread() {
     if (!this.alive || !this.host.threadRoot || this.threadUploads || (!this.host.threadDraft.value.trim() && !this.threadPending.length)) return;
     const room = this.host.room.id, root = this.host.threadRoot.id, body = this.host.resolveRoomRefs ? this.host.resolveRoomRefs(this.host.threadDraft.value) : this.host.threadDraft.value, generation = this.openGeneration, attachments = this.threadPending.map(item => item.id);
-    this.host.beginThreadSend();
+    const token = this.host.beginThreadSend();
     try {
       const message = await request(`/api/rooms/${room}/messages`, { method: 'POST', body: { body, reply_to: await this.lastInThread(room, root), ...(attachments.length ? { attachments } : {}) } });
       if (generation === this.openGeneration && this.host.threadRoot?.id === root) {
         this.threadPending = []; this.host.renderThreadPending();
-        this.host.sentThreadReply();
+        this.host.sentThreadReply(token);
         const atEnd = this.host.threadLatestHidden();
         if (atEnd) this.add(message, false, false, this.contextMode);
         else { this.markNewThreadReply(message); if (!this.contextMode) this.add(message); }
         if (atEnd) this.host.threadShowSent(message);
       }
-    } catch (error) { if (generation === this.openGeneration) this.host.threadSendFailed(error.message); }
+    } catch (error) { if (generation === this.openGeneration) this.host.threadSendFailed(error.message, token); }
   }
 
   async send() {
     if (!this.alive || !this.host.room) return;
     const input = this.host.sendInput(); if (!input) return;
     const room = this.host.room.id, session = this.sessionGeneration, { body, reply, attachments } = input;
-    this.host.beginSend();
+    const token = this.host.beginSend();
     let sentID = null;
     try {
       if (await this.host.sendAsAnswer(reply, attachments, body, () => this.current(session, room))) return;
@@ -671,11 +671,11 @@ export class ChatStore {
       sentID = message.id;
       if (this.current(session, room)) {
         this.pendingAttachments = [];
-        this.host.sentMessage();
+        this.host.sentMessage(token);
         // A history window does not show the live end, so appending there would put the message among old ones: show the latest instead.
         if (this.contextMode) await this.reopenLatest(); else { this.add(message); this.trimLive(); }
       }
-    } catch (error) { if (this.current(session, room)) this.host.sendFailed(error.message); }
+    } catch (error) { if (this.current(session, room)) this.host.sendFailed(error.message, token); }
     finally { this.host.sendFinished(sentID); }
   }
 

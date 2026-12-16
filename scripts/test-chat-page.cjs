@@ -1042,6 +1042,38 @@ async function main() {
     await page.close();
   }
 
+  // A sent message can be drawn by the live refresh before its POST response arrives (the server appends message_created before answering):
+  // the draft is empty from the start, so a fence typed next is not wiped by the late response, and a failure does not overwrite newer text.
+  {
+    const page = await mount();
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await page.waitForSelector('#composer .ProseMirror');
+    await hold(page, 'POST', '/messages$');
+    await typeDraft(page, 'racing send'); await submit(page);
+    const held = await waitRequest(page, 'POST', '/messages$');
+    const live = await page.evaluate(index => {
+      const request = window.__requests[index];
+      const answer = window.__respond(request.method, request.path, request.body);
+      window.__live = window.__chat.fetchMessage(answer.body.id);
+      return answer;
+    }, held);
+    await page.evaluate(() => window.__live); await settle(page);
+    assert.ok(await page.$('[data-message-id=rm_a_m131]'), 'the live refresh drew the sent message before its POST response');
+    assert.equal(await draftText(page), '', 'the draft empties when the send starts, not after the response');
+    await page.focus('#composer .ProseMirror'); await page.keyboard.type('```');
+    const typed = await page.evaluate(() => ({ draft: document.querySelector('#composer textarea[name=body]').value, pre: !!document.querySelector('#composer .ProseMirror > pre') }));
+    assert.equal(typed.pre, true, 'a fence can be typed while the send response is still out');
+    await answer(page, held, live.status, live.body); await page.evaluate(() => window.__sending); await settle(page);
+    assert.deepEqual(await page.evaluate(() => ({ draft: document.querySelector('#composer textarea[name=body]').value, pre: !!document.querySelector('#composer .ProseMirror > pre') })), typed, 'the late response does not wipe what was typed since');
+    await hold(page, 'POST', '/messages$');
+    await typeDraft(page, 'will fail'); await submit(page);
+    const failing = await waitRequest(page, 'POST', '/messages$');
+    await typeDraft(page, 'typed since');
+    await answer(page, failing, 500, { message: 'Too late.' }); await page.evaluate(() => window.__sending); await settle(page);
+    assert.deepEqual([await draftText(page), await noticeText(page)], ['typed since', 'Too late.'], 'a failure does not replace text typed while the send was out');
+    await page.close();
+  }
+
   // A send still out when another room is opened or the chat is reset leaves the new view alone: no notice, no row, no cleared draft of the new room.
   for (const how of ['open', 'reset']) {
     for (const outcome of ['ok', 'fail']) {
@@ -1692,6 +1724,34 @@ async function main() {
     assert.deepEqual([await page.evaluate(() => window.__chat.threadDraft.value), await page.evaluate(() => document.querySelector('#thread-notice .composer-notice-text')?.textContent || '')], ['will fail', 'Thread is closed.']);
     await page.$eval('#close-thread', node => node.click());
     assert.equal((await panel(page)).hidden, true);
+    await page.close();
+  }
+
+  // A thread reply is cleared from its box at the start too: the late response never wipes a reply typed since, and a failure restores the sent text only when the box is still empty.
+  {
+    const page = await mount();
+    await addReplies(page, 3);
+    await openRoom(page, 'rm_a'); await opened(page); await settle(page);
+    await chip(page, 'rm_a_m120');
+    await page.waitForFunction(() => document.querySelectorAll('#thread-messages > article.thread-entry').length === 4); await settle(page);
+    await hold(page, 'POST', '/messages$');
+    await page.evaluate(() => { window.__chat.threadDraft.value = 'racing reply'; window.__sendingThread = window.__chat.sendThread(); });
+    const held = await waitRequest(page, 'POST', '/messages$');
+    assert.equal(await page.evaluate(() => window.__chat.threadDraft.value), '', 'the reply box empties when its send starts');
+    await page.evaluate(() => { window.__chat.threadDraft.value = 'typed since'; });
+    await serve(page, held); await page.evaluate(() => window.__sendingThread); await settle(page);
+    assert.equal(await page.evaluate(() => window.__chat.threadDraft.value), 'typed since', 'the late reply response does not wipe what was typed since');
+    await hold(page, 'POST', '/messages$');
+    await page.evaluate(() => { window.__chat.threadDraft.value = 'will fail'; window.__sendingThread = window.__chat.sendThread(); });
+    const failing = await waitRequest(page, 'POST', '/messages$');
+    await answer(page, failing, 500, { message: 'Thread is closed.' }); await page.evaluate(() => window.__sendingThread); await settle(page);
+    assert.deepEqual([await page.evaluate(() => window.__chat.threadDraft.value), await page.evaluate(() => document.querySelector('#thread-notice .composer-notice-text')?.textContent || '')], ['will fail', 'Thread is closed.'], 'a failed reply restores its text when nothing newer was typed');
+    await hold(page, 'POST', '/messages$');
+    await page.evaluate(() => { window.__chat.threadDraft.value = 'will fail'; window.__sendingThread = window.__chat.sendThread(); });
+    const failingAgain = await waitRequest(page, 'POST', '/messages$');
+    await page.evaluate(() => { window.__chat.threadDraft.value = 'typed since'; });
+    await answer(page, failingAgain, 500, { message: 'Thread is closed.' }); await page.evaluate(() => window.__sendingThread); await settle(page);
+    assert.deepEqual([await page.evaluate(() => window.__chat.threadDraft.value), await page.evaluate(() => document.querySelector('#thread-notice .composer-notice-text')?.textContent || '')], ['typed since', 'Thread is closed.'], 'a failed reply does not replace text typed while it was out');
     await page.close();
   }
 
