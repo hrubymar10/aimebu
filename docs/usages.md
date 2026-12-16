@@ -626,6 +626,10 @@ The tab shows:
   24-hour clock in the zone the answer names, and the chart names that zone in
   its title and axis — and the weekend /
   weekday-evening / weekday-working cost, responses and share of the cost.
+- Phone layout: the range buttons and the table toggles are 44px touch
+  targets, the key figures are two short cards per row, and a chart too
+  narrow to spare words for its y-axis title drops the title (the tick
+  figures keep the unit); on a wide screen the title is back.
 - Switches and limit stops per day as stacked bars over the whole range the
   API names, earliest to latest, with a day without an event left empty (a
   hole, never `0`), the peak day named in the title, plus cost per account

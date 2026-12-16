@@ -151,7 +151,7 @@ export function Chart({ data, highlight = null, reference = null, palette = null
       <line class="visual-plan-chart-axis" x1=${plot.left} x2=${width - plot.right} y1=${scale.y(0)} y2=${scale.y(0)} />
       ${data.labels.map((label, index) => tickAt.includes(index) ? html`<text class="visual-plan-chart-x-tick" x=${plot.left + groupWidth * (index + .5)} y=${height - plot.bottom + 18} text-anchor="middle" aria-label=${label}><title>${label}</title>${shorten(label)}</text>` : null)}
       ${data.x_label ? html`<text class="visual-plan-chart-axis-label" x=${plot.left + plotWidth / 2} y=${height - 4} text-anchor="middle">${data.x_label}</text>` : null}
-      ${data.y_label ? html`<text class="visual-plan-chart-axis-label" transform=${`translate(16 ${plot.top + plotHeight / 2}) rotate(-90)`} text-anchor="middle">${data.y_label}</text>` : null}
+      ${data.y_label && width >= 400 ? html`<text class="visual-plan-chart-axis-label" transform=${`translate(16 ${plot.top + plotHeight / 2}) rotate(-90)`} text-anchor="middle">${data.y_label}</text>` : null}
       ${marks}
     </svg>
     ${data.series.length > 1 ? html`<div class="visual-plan-chart-legend">${data.series.map((series, index) => html`<span><i style=${{ backgroundColor: seriesColors[index % seriesColors.length] }}></i>${seriesNames[index]}</span>`)}</div>` : null}

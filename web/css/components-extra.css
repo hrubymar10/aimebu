@@ -1522,7 +1522,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .insights-panel { display: grid; gap: var(--space-4); }
 .insights-toolbar { display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; }
 .insights-range { display: inline-flex; gap: var(--space-1); }
-.insights-range-button { padding: var(--space-1) var(--space-3); }
+.insights-range-button { padding: var(--space-1) var(--space-3); min-height: 44px; }
 .insights-range-button.is-active { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .insights-range-button[aria-pressed="true"] { box-shadow: inset 0 -2px 0 var(--accent); }
 .insights-status { color: var(--text-secondary); }
@@ -1545,7 +1545,7 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .insights-table thead th { color: var(--text-secondary); font-weight: 600; }
 .insights-table tbody th { color: var(--text-secondary); font-weight: 400; }
 .insights-table-alt { display: grid; gap: var(--space-2); }
-.insights-table-alt summary { cursor: pointer; color: var(--accent); }
+.insights-table-alt summary { cursor: pointer; color: var(--accent); display: flex; align-items: center; min-height: 44px; }
 .insights-empty, .insights-empty-wrap { color: var(--text-muted); }
 .insights-empty-wrap { display: grid; gap: var(--space-2); justify-items: start; }
 .insights-harnesses { display: grid; gap: var(--space-4); }
@@ -1559,8 +1559,10 @@ input[type="file"] { color: var(--text-secondary); font-size: var(--font-md); }
 .insights-metric-button[aria-pressed="true"] { box-shadow: inset 0 -2px 0 var(--accent); }
 [data-theme^="high-contrast"] .insights-table th, [data-theme^="high-contrast"] .insights-table td { border-bottom-color: var(--text-primary); }
 [data-theme^="high-contrast"] .insights-kpi, [data-theme^="high-contrast"] .insights-gaps { border-color: var(--text-primary); }
+/* On a phone the key figures are two short cards per row, not one stretched column: the card's label and figure
+   still read as a pair, and twice as many fit above the fold. */
 @media (max-width: 700px) {
-  .insights-kpis { grid-template-columns: 1fr; }
+  .insights-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .insights-table-wrap { overflow-x: visible; }
   .insights-table, .insights-table tbody, .insights-table tr, .insights-table td { display: block; }
   .insights-table thead { display: none; }

@@ -582,6 +582,31 @@ async function main() {
       await page.close();
     }
 
+    // E21/E22: on a phone the touch targets are 44px tall, the key figures are two short cards per row, and a chart
+    // too narrow to spare words for its y-axis title drops the title (the ticks keep the unit) and gives it back on
+    // a wide screen.
+    {
+      const page = await mount(data);
+      await page.setViewport({ width: 360, height: 800 });
+      await page.waitForFunction(() => document.querySelector('.insights-range-button') && document.querySelector('.insights-kpi') && document.querySelector('.visual-plan-chart svg'));
+      await page.waitForFunction(() => document.querySelector('.visual-plan-chart svg')?.getAttribute('width') === '360', undefined, { timeout: 5000 });
+      const phone = await page.evaluate(() => {
+        const height = node => node.getBoundingClientRect().height;
+        const buttons = [...document.querySelectorAll('.insights-range-button')].map(height);
+        const summaries = [...document.querySelectorAll('.insights-table-alt summary')].map(height);
+        const cards = [...document.querySelectorAll('.insights-kpi')].map(node => Math.round(node.getBoundingClientRect().top));
+        const yLabels = [...document.querySelectorAll('.visual-plan-chart-axis-label')].filter(node => (node.getAttribute('transform') || '').startsWith('translate(16')).length;
+        return { buttonMin: Math.min(...buttons), summaryMin: Math.min(...summaries), twoUp: cards.length > 1 && cards[0] === cards[1], yLabels };
+      });
+      assert.ok(phone.buttonMin >= 44, `the range buttons are 44px touch targets (min ${phone.buttonMin}px)`);
+      assert.ok(phone.summaryMin >= 44, `the table toggles are 44px touch targets (min ${phone.summaryMin}px)`);
+      assert.ok(phone.twoUp, 'the key figures are two cards per row on the phone');
+      assert.deepEqual(phone.yLabels, 0, 'a chart too narrow for its y-axis title drops the title');
+      await page.setViewport({ width: 1000, height: 800 });
+      await page.waitForFunction(() => document.querySelector('.visual-plan-chart svg')?.getAttribute('width') === '640', undefined, { timeout: 5000 });
+      await page.close();
+    }
+
     assert.deepEqual(errors, [], `the page logged no errors: ${errors.join('; ')}`);
     console.log('test-usages-insights-page: ok');
   } finally {
