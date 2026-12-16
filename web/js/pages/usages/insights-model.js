@@ -75,7 +75,9 @@ function seconds(value) {
 
 export function formatShare(value) {
   if (!Number.isFinite(value)) return UNKNOWN;
-  return `${(value <= 1 ? value * 100 : value).toFixed(1)}%`;
+  const percent = value <= 1 ? value * 100 : value;
+  if (percent > 0 && percent < 0.1) return '<0.1%';
+  return `${percent.toFixed(1)}%`;
 }
 
 // The API lists one row per day per model. The chart needs the days as labels and one series per model, so pivot the
@@ -237,6 +239,7 @@ function harnessCodes(rows) {
     return {
       model: text(source.model, 'Unknown model'),
       sessions: num(source.sessions),
+      responses: num(source.responses),
       input: num(source.tokens_in),
       cached: num(source.tokens_cache_read),
       output: num(source.tokens_out),

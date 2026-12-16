@@ -310,6 +310,201 @@ async function main() {
       await page.close();
     }
 
+    // Table and KPI fixes: column choices, wrapping, compact cells, phone cards, share text, labels and gap notes.
+    {
+      const clone = value => JSON.parse(JSON.stringify(value));
+      const tables = clone(data);
+      tables.kpi.accounts_seen = 0;
+      tables.kpi.cost_coverage = 'partial';
+      tables.kpi.switches = { manual: null, automatic: 15, limit_stops: 4 };
+      tables.by_work.top_rooms = [{ id: 'r1', label: `room-${'abcdefghijklmnopqrstuvwxyz0123456789'.repeat(4)}`, project_id: 'p1', turns: 2, responses: 4, tokens: 1234567, cost: 4 }];
+      tables.by_work.by_role = [{ role: 'worker', responses: 6, sessions: 3, tokens: 1234567, cost: 6, share: 0.0004 }];
+      tables.by_work.table = [{ role: 'leader', harness: 'pi', sessions: 3, agents: 2, workers: 3, tokens: 100, cost: 6 }];
+      tables.by_harness.codex = [{ model: 'gpt', sessions: 1, responses: 7, tokens_in: 10, tokens_cache_read: 5, tokens_out: 2, cost: null, accounts: null }];
+      tables.by_harness.pi_opencode = [{ harness: 'pi', model: 'glm', provider: 'vendor', sessions: 2, responses: 4, tokens: 1234567, share_turns_without_tokens: 0.25 }];
+      tables.gaps = [...data.gaps, { key: 'responses_without_cost', label: 'Responses without a cost', count: 207 }, { key: 'models_without_price', label: 'Models without a price', count: 10 }];
+      const failures = [];
+      const check = async (label, fn) => { try { await fn(); } catch (error) { failures.push(`${label}: ${error.message}`); } };
+      const part = (problems, fn) => { try { fn(); } catch (error) { problems.push(error.message); } };
+      const tableData = (page, caption) => page.evaluate(caption => {
+        const table = [...document.querySelectorAll('.insights-table')].find(table => table.caption?.textContent === caption);
+        if (!table) return null;
+        const wrap = table.closest('.insights-table-wrap');
+        return {
+          headers: [...(table.tHead?.rows?.[0]?.cells || [])].map(cell => cell.textContent),
+          rows: [...table.tBodies[0].rows].map(row => [...row.cells].map(cell => ({
+            text: cell.textContent, title: cell.title, label: cell.dataset.label || '', align: getComputedStyle(cell).textAlign, whiteSpace: getComputedStyle(cell).whiteSpace,
+            scrollWidth: cell.scrollWidth, clientWidth: cell.clientWidth,
+          }))),
+          overflow: wrap ? wrap.scrollWidth - wrap.clientWidth : 0,
+        };
+      }, caption);
+      const cards = page => page.evaluate(() => [...document.querySelectorAll('.insights-kpi')].map(card => ({ label: card.querySelector('dt')?.textContent || '', text: card.querySelector('dd')?.textContent || '' })));
+      const page = await mount(tables);
+      await page.waitForFunction(() => document.querySelector('#insights-kind') && document.querySelector('#insights-codex') && document.querySelector('#insights-gaps'));
+      try {
+        await check('B4 top rooms', async () => {
+          const table = await tableData(page, 'Top rooms by tokens');
+          const problems = [];
+          part(problems, () => assert.ok(table, 'top rooms table is missing'));
+          if (table) {
+            part(problems, () => assert.deepEqual(table.headers, ['Room', 'Tokens', 'Turns', 'Responses']));
+            part(problems, () => assert.equal(table.rows[0][0].whiteSpace, 'normal', 'long room name wraps'));
+            part(problems, () => assert.ok(table.rows[0][0].scrollWidth <= table.rows[0][0].clientWidth + 1, `room cell overflows: ${table.rows[0][0].scrollWidth} > ${table.rows[0][0].clientWidth}`));
+            part(problems, () => assert.ok(table.overflow <= 1, `top rooms table scrolls sideways by ${table.overflow}px`));
+          }
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+        await check('B5 pi and opencode table', async () => {
+          const table = await tableData(page, 'pi and opencode');
+          const problems = [];
+          part(problems, () => assert.ok(table, 'pi and opencode table is missing'));
+          if (table) {
+            part(problems, () => assert.deepEqual(table.headers, ['Harness', 'Model', 'Sessions', 'Responses', 'Tokens (incl. cached)', 'Turns without tokens']));
+            const row = table.rows[0];
+            part(problems, () => assert.equal(row[4].text, '1.2M', 'large token cell is compact'));
+            part(problems, () => assert.equal(row[4].title, '1,234,567', 'compact token cell keeps the full value in its title'));
+            for (const index of [2, 3, 4, 5]) part(problems, () => assert.equal(row[index].align, 'right', `numeric column ${index} is right-aligned`));
+          }
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+        await check('B6 codex table', async () => {
+          const table = await tableData(page, 'Codex');
+          const problems = [];
+          part(problems, () => assert.ok(table, 'Codex table is missing'));
+          if (table) {
+            part(problems, () => assert.deepEqual(table.headers, ['Model', 'Sessions', 'Responses', 'Input', 'Cached', 'Output', 'Value']));
+            part(problems, () => assert.equal(table.rows[0][6].text, 'no price', 'an unpriced codex row says no price'));
+          }
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+        await check('B8 role table', async () => {
+          const table = await tableData(page, 'Sessions, agents and work by role and harness');
+          const problems = [];
+          part(problems, () => assert.ok(table, 'role table is missing'));
+          if (table) part(problems, () => assert.deepEqual(table.headers, ['Role', 'Harness', 'Sessions', 'Agents', 'Tokens']));
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+        await check('B9 tiny share', async () => {
+          const table = await tableData(page, 'Tokens share by role');
+          const problems = [];
+          part(problems, () => assert.ok(table, 'role share table is missing'));
+          if (table) part(problems, () => assert.equal(table.rows[0][4].text, '<0.1%', 'a tiny positive share is not 0.0%'));
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+        await check('D15 automatic switches', async () => {
+          const all = await cards(page);
+          const card = all.find(card => card.label === 'Automatic account switches');
+          const problems = [];
+          if (!card) problems.push(`card missing; labels: ${all.map(card => card.label).join(', ')}`);
+          else {
+            part(problems, () => assert.ok(card.text.includes('15 · limit stops 4'), `actual: ${card.text}`));
+            part(problems, () => assert.doesNotMatch(card.text, /unknown/, `actual: ${card.text}`));
+            part(problems, () => assert.ok(card.text.includes('manual switches are not recorded'), `actual: ${card.text}`));
+          }
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+        await check('D17/F25 KPI labels', async () => {
+          const all = await cards(page);
+          const problems = [];
+          const turns = all.find(card => card.label === 'Turns / responses');
+          if (!turns) problems.push(`turns card missing; labels: ${all.map(card => card.label).join(', ')}`);
+          else {
+            part(problems, () => assert.ok(turns.text.includes('accounts with a weekly quota reading 0'), `actual: ${turns.text}`));
+            part(problems, () => assert.ok(turns.text.includes('projects with usage 3'), `actual: ${turns.text}`));
+          }
+          const agents = all.find(card => card.label === 'Agents at once (median / peak)');
+          if (!agents) problems.push(`agents card missing; labels: ${all.map(card => card.label).join(', ')}`);
+          else {
+            part(problems, () => assert.ok(agents.text.includes('median over busy 10-minute slots'), `actual: ${agents.text}`));
+            part(problems, () => assert.ok(agents.text.includes('leaders 1 / 2'), `actual: ${agents.text}`));
+            part(problems, () => assert.ok(agents.text.includes('non-leaders 3 / 7'), `actual: ${agents.text}`));
+            part(problems, () => assert.doesNotMatch(agents.text, /workers/, `actual: ${agents.text}`));
+          }
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+        await check('D18 bracketed gap counts', async () => {
+          const text = await page.$eval('#insights-gaps', el => el.textContent);
+          const problems = [];
+          part(problems, () => assert.ok(text.includes('A number in brackets is how many rows in the range the gap counts'), `actual: ${text}`));
+          part(problems, () => assert.ok(text.includes('Turns without token counts (3)'), `actual: ${text}`));
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+        await check('D16 cost coverage gaps', async () => {
+          await page.evaluate(() => [...document.querySelectorAll('.insights-metric-button')].find(button => button.textContent === 'Cost').click());
+          await page.waitForFunction(() => document.querySelector('#insights-daily')?.textContent.includes('Daily cost by model'));
+          const all = await cards(page);
+          const tile = all.find(card => card.label === 'Cost at list prices');
+          const problems = [];
+          if (!tile) problems.push(`cost tile missing; labels: ${all.map(card => card.label).join(', ')}`);
+          else {
+            part(problems, () => assert.ok(tile.text.includes('list prices, partial: 207 responses unpriced, 10 models without a price'), `actual: ${tile.text}`));
+          }
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+      } finally {
+        await page.evaluate(() => [...document.querySelectorAll('.insights-metric-button')].find(button => button.textContent === 'Tokens')?.click());
+        await page.close();
+      }
+
+      const phone = clone(tables);
+      phone.kpi.accounts_seen = null;
+      phone.kpi.projects = 1;
+      const phonePage = await mount(phone);
+      await phonePage.setViewport({ width: 390, height: 844 });
+      await phonePage.waitForFunction(() => document.querySelector('#insights-kind'));
+      try {
+        await check('F25 accounts unknown', async () => {
+          const all = await cards(phonePage);
+          const tile = all.find(card => card.label === 'Turns / responses');
+          const problems = [];
+          if (!tile) problems.push(`turns card missing; labels: ${all.map(card => card.label).join(', ')}`);
+          else {
+            part(problems, () => assert.ok(tile.text.includes('accounts with a weekly quota reading unknown'), `actual: ${tile.text}`));
+            part(problems, () => assert.ok(tile.text.includes('projects with usage 1'), `actual: ${tile.text}`));
+          }
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+        await check('B7 phone tables', async () => {
+          const layout = await phonePage.evaluate(() => {
+            document.querySelectorAll('details.insights-table-alt').forEach(details => { details.open = true; });
+            const tables = [...document.querySelectorAll('.insights-table')];
+            const overflow = tables.map(table => {
+              const wrap = table.closest('.insights-table-wrap');
+              return { caption: table.caption?.textContent || '', pixels: wrap ? wrap.scrollWidth - wrap.clientWidth : 0 };
+            }).filter(item => item.pixels > 1);
+            const rooms = tables.find(table => table.caption?.textContent === 'Top rooms by tokens');
+            const row = rooms?.tBodies[0]?.rows?.[0];
+            const cells = row ? [...row.cells] : [];
+            const box = cell => { const rect = cell.getBoundingClientRect(); return { top: Math.round(rect.top), bottom: Math.round(rect.bottom), left: Math.round(rect.left), right: Math.round(rect.right) }; };
+            return {
+              overflow,
+              document: document.documentElement.scrollWidth - window.innerWidth,
+              cells: cells.map(cell => ({ className: cell.className, text: cell.textContent, label: cell.dataset.label || '', box: box(cell) })),
+            };
+          });
+          const problems = [];
+          part(problems, () => assert.deepEqual(layout.overflow, [], 'an Insights table scrolls sideways on a phone'));
+          part(problems, () => assert.ok(layout.document <= 1, `the page scrolls sideways by ${layout.document}px`));
+          part(problems, () => assert.equal(layout.cells.length, 4, 'the top rooms table keeps all four cells'));
+          if (layout.cells.length === 4) {
+            const [identity, primary, turns, responses] = layout.cells;
+            part(problems, () => assert.match(identity.className, /is-identity/));
+            part(problems, () => assert.match(primary.className, /is-primary/));
+            part(problems, () => assert.ok(Math.abs(identity.box.top - primary.box.top) <= 4, `identity and primary are not on one line: ${identity.box.top} vs ${primary.box.top}`));
+            part(problems, () => assert.ok(turns.box.top > primary.box.top + 4, `Turns is not below the primary metric: ${turns.box.top} vs ${primary.box.top}`));
+            part(problems, () => assert.ok(responses.box.top > primary.box.top + 4, `Responses is not below the primary metric: ${responses.box.top} vs ${primary.box.top}`));
+            part(problems, () => assert.equal(turns.label, 'Turns'));
+            part(problems, () => assert.equal(responses.label, 'Responses'));
+          }
+          if (problems.length) throw new Error(problems.join(' | '));
+        });
+      } finally {
+        await phonePage.close();
+      }
+      assert.deepEqual(failures, [], `the table and KPI fixes have failures: ${failures.join(' || ')}`);
+    }
+
     assert.deepEqual(errors, [], `the page logged no errors: ${errors.join('; ')}`);
     console.log('test-usages-insights-page: ok');
   } finally {

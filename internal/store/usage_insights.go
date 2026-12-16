@@ -76,7 +76,7 @@ type UsageInsightsKPI struct {
 	PeakWeekly    []UsageInsightsQuotaPeak   `json:"peak_weekly_quota"`
 	Sessions      UsageInsightsSessionCounts `json:"sessions"`
 	Partial       bool                       `json:"partial"`
-	AccountsSeen  int                        `json:"accounts_seen"`
+	AccountsSeen  *int                       `json:"accounts_seen"`
 	ProjectsCount int                        `json:"projects"`
 }
 
@@ -249,6 +249,7 @@ type UsageInsightsQuota struct {
 type UsageInsightsCodexRow struct {
 	Model     string   `json:"model"`
 	Sessions  int      `json:"sessions"`
+	Responses int      `json:"responses"`
 	TokensIn  *int64   `json:"tokens_in"`
 	CacheRead *int64   `json:"tokens_cache_read"`
 	TokensOut *int64   `json:"tokens_out"`
@@ -555,7 +556,6 @@ func (s *Store) UsageInsights(ctx context.Context, opts UsageInsightsOptions) (U
 		SwitchesByDay: []UsageInsightsSwitchDay{}, CostByAccount: []UsageInsightsGroup{},
 		Gaps: []UsageInsightsGap{},
 	}
-	out.KPI.ProjectsCount = len(projects)
 	out.KPI.PeakWeekly = []UsageInsightsQuotaPeak{}
 	out.ByWork = UsageInsightsWork{ByProject: []UsageInsightsGroup{}, TopRooms: []UsageInsightsGroup{},
 		ByRole: []UsageInsightsRole{}, SessionsByRoleHarness: []UsageInsightsSessionGroup{}, Table: []UsageInsightsWorkRow{}}
@@ -1160,6 +1160,13 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 	out.KPI.Turns = len(fold.turns)
 	out.KPI.CostCoverage = usageInsightsCoverage(out.KPI.Turns, len(fold.turnsWithCost), len(fold.turnsEstimated))
 	out.KPI.Partial = fold.partial
+	projectsWithUsage := 0
+	for id := range fold.projects {
+		if id != "" {
+			projectsWithUsage++
+		}
+	}
+	out.KPI.ProjectsCount = projectsWithUsage
 
 	// The daily-by-model series and the time of day split.
 	days := make([]string, 0, len(fold.daily))
@@ -1305,6 +1312,7 @@ func (s *Store) insightsUsagePass(ctx context.Context, loc *time.Location, bucke
 		var cost sql.NullFloat64
 		for _, harness := range byProvider {
 			row.Sessions += len(harness.sessions)
+			row.Responses += harness.sums.responses
 			if harness.sums.cost != nil {
 				addNullableInt(&cost, sql.NullFloat64{Float64: *harness.sums.cost, Valid: true})
 			}
@@ -1853,6 +1861,7 @@ func (s *Store) insightsQuota(ctx context.Context, since, until time.Time, out *
 		}
 		return accountKeys[i].account < accountKeys[j].account
 	})
+	seen := 0
 	for _, key := range accountKeys {
 		value := weekly[key].weekly
 		if value == nil {
@@ -1861,8 +1870,9 @@ func (s *Store) insightsQuota(ctx context.Context, since, until time.Time, out *
 		peak := UsageInsightsQuotaPeak{Tool: key.tool, Account: key.account, Percent: *value, Observed: weekly[key].weeklyAt.UTC().Format(timestampLayout)}
 		out.Quota.WeeklyPeak = append(out.Quota.WeeklyPeak, peak)
 		out.KPI.PeakWeekly = append(out.KPI.PeakWeekly, peak)
-		out.KPI.AccountsSeen++
+		seen++
 	}
+	out.KPI.AccountsSeen = &seen
 	return nil
 }
 

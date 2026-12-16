@@ -206,4 +206,10 @@ const blank = m.normalizeInsights({});
 assert.deepEqual([blank.daily.days, blank.switches.accounts, blank.byWork.projects, blank.quota.windows, blank.harnesses.codex], [[], [], [], [], []]);
 assert.equal(blank.quota.available, false, 'quota is hidden unless the API says it is available');
 assert.equal(blank.gaps.length, 0);
+assert.deepEqual(
+  [m.formatShare(0.0004), m.formatShare(0.00099), m.formatShare(0), m.formatShare(0.001), m.formatShare(0.5), m.formatShare(null)],
+  ['<0.1%', '<0.1%', '0.0%', '0.1%', '50.0%', 'unknown'],
+  'a tiny positive share reads <0.1%, while zero stays 0.0%');
+assert.equal(m.normalizeInsights({ by_harness: { codex: [{ model: 'gpt', responses: 5 }] } }).harnesses.codex[0].responses, 5, 'codex rows keep their responses count');
+assert.equal(m.normalizeInsights({ kpi: { accounts_seen: null } }).kpis.accountsSeen, null, 'a null accounts_seen stays unknown, never 0');
 console.log('test-usages-insights-model: ok');

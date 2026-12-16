@@ -570,6 +570,7 @@
       {
         "model": "gpt-6-sol",
         "sessions": 2,
+        "responses": 2,
         "tokens_in": 100,
         "tokens_cache_read": 900,
         "tokens_out": 10,

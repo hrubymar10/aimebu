@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/goccy/go-json"
 )
 
 // insightsSeedTurn inserts one finished turn of an agent, so the concurrency and session figures have a window to read.
@@ -297,12 +299,12 @@ func TestUsageInsightsReadsEverySection(t *testing.T) {
 	if len(out.Quota.WeeklyPeak) != 2 || out.Quota.WeeklyPeak[1].Account != "beta" || out.Quota.WeeklyPeak[1].Percent != 91 {
 		t.Fatalf("weekly peaks: %+v", out.Quota.WeeklyPeak)
 	}
-	if len(out.KPI.PeakWeekly) != 2 || out.KPI.AccountsSeen != 2 {
+	if len(out.KPI.PeakWeekly) != 2 || out.KPI.AccountsSeen == nil || *out.KPI.AccountsSeen != 2 {
 		t.Fatalf("kpi quota peaks: %+v", out.KPI)
 	}
 	// Section 7: the per-harness tables.
 	if len(out.ByHarness.Codex) != 1 || out.ByHarness.Codex[0].Model != "gpt-6-sol" || out.ByHarness.Codex[0].Sessions != 2 ||
-		out.ByHarness.Codex[0].Accounts != nil || out.ByHarness.Codex[0].TokensIn == nil || *out.ByHarness.Codex[0].TokensIn != 100 {
+		out.ByHarness.Codex[0].Responses != 2 || out.ByHarness.Codex[0].Accounts != nil || out.ByHarness.Codex[0].TokensIn == nil || *out.ByHarness.Codex[0].TokensIn != 100 {
 		t.Fatalf("codex table: %+v", out.ByHarness.Codex)
 	}
 	if len(out.ByHarness.PiOpencode) != 1 || out.ByHarness.PiOpencode[0].Harness != "pi" || out.ByHarness.PiOpencode[0].Provider != "local" ||
@@ -724,5 +726,57 @@ func TestUsageInsightsZeroTokensAndOpenTurns(t *testing.T) {
 	}
 	if nul != nil {
 		t.Fatalf("no second cell was expected: %+v", nul)
+	}
+}
+
+func TestUsageInsightsKpiCountsAndRestrictions(t *testing.T) {
+	t.Parallel()
+	decode := func(s *Store, opts UsageInsightsOptions) map[string]any {
+		t.Helper()
+		out, err := s.UsageInsights(context.Background(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var document map[string]any
+		if err := json.Unmarshal(encoded, &document); err != nil {
+			t.Fatal(err)
+		}
+		return document
+	}
+	f := seedInsights(t)
+	f.seedWork(t)
+	empty, err := f.s.CreateProject(context.Background(), Project{Name: "quiet", Folder: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := decode(f.s, UsageInsightsOptions{Range: "30d", TZ: "Europe/Prague", ProjectIDs: []string{f.project.ID, empty.ID}, Now: f.now})
+	memberKPI := member["kpi"].(map[string]any)
+	if memberKPI["accounts_seen"] != nil {
+		t.Fatalf("a caller without account access reads accounts_seen %v, want null", memberKPI["accounts_seen"])
+	}
+	if memberKPI["projects"] != float64(1) {
+		t.Fatalf("projects with usage = %v, want 1 (the quiet project has no usage rows)", memberKPI["projects"])
+	}
+	codex := member["by_harness"].(map[string]any)["codex"].([]any)[0].(map[string]any)
+	if codex["responses"] != float64(2) {
+		t.Fatalf("codex responses = %v, want 2", codex["responses"])
+	}
+	admin := decode(f.s, UsageInsightsOptions{Range: "30d", TZ: "Europe/Prague", Accounts: true, ProjectIDs: []string{f.project.ID}, Now: f.now})
+	adminKPI := admin["kpi"].(map[string]any)
+	if adminKPI["accounts_seen"] != float64(2) {
+		t.Fatalf("account admin with two weekly readings reads accounts_seen %v, want 2", adminKPI["accounts_seen"])
+	}
+	quiet := seedInsights(t)
+	quietAdmin := decode(quiet.s, UsageInsightsOptions{Range: "30d", TZ: "Europe/Prague", Accounts: true, ProjectIDs: []string{quiet.project.ID}, Now: quiet.now})
+	quietKPI := quietAdmin["kpi"].(map[string]any)
+	if quietKPI["accounts_seen"] != float64(0) {
+		t.Fatalf("account admin with no readings reads accounts_seen %v, want a real 0", quietKPI["accounts_seen"])
+	}
+	if quietKPI["projects"] != float64(0) {
+		t.Fatalf("projects with usage = %v, want a real 0 when the range has no usage rows", quietKPI["projects"])
 	}
 }

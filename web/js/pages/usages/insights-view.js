@@ -12,12 +12,31 @@ import {
 // bar segment and the aria label; each chart is followed by the same figures as a table, inside a <details>.
 const ChartSlot = lazyComponent(() => import('../../chart.js').then(module => module.Chart), 'chart');
 
+const compactNumber = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+const fullCount = new Intl.NumberFormat('en-US');
 const value = number => number === null || number === undefined ? UNKNOWN : number;
 const count = number => number === null || number === undefined ? UNKNOWN : formatCount(number);
 const money = number => number === null || number === undefined ? UNKNOWN : formatValue(number);
 const percent = number => number === null || number === undefined ? UNKNOWN : formatPercent(number);
 const share = number => number === null || number === undefined ? UNKNOWN : formatShare(number);
 const seconds = number => number === null || number === undefined ? UNKNOWN : `${new Intl.NumberFormat('en-US').format(Math.round(number))}s`;
+
+const numericCell = (number, format) => {
+  if (number === null || number === undefined || !Number.isFinite(number) || number < 0) return UNKNOWN;
+  if (number >= 1000) return { text: compactNumber.format(number), title: format(number) };
+  return { text: fullCount.format(number) };
+};
+const countCell = number => numericCell(number, formatCount);
+const tokenCell = number => numericCell(number, formatTokens);
+const metricCell = (metric, number) => {
+  if (metric === 'tokens') return tokenCell(number);
+  if (metric === 'turns') return countCell(number);
+  return metricFormat(metric, number);
+};
+const pairCell = (left, right) => ({
+  text: `${numericCell(left, formatCount)?.text ?? numericCell(left, formatCount)} / ${numericCell(right, formatCount)?.text ?? numericCell(right, formatCount)}`,
+  title: `${numericCell(left, formatCount)?.title ?? formatCount(left)} / ${numericCell(right, formatCount)?.title ?? formatCount(right)}`,
+});
 
 // The metric switch: Cost, Tokens, Turns, Agent time. The choice lives above the charts and redraws the tab from
 // the answer already on the page; it never refetches.
@@ -27,12 +46,36 @@ function MetricButtons({ metric, onMetric }) {
   </span>`;
 }
 
+function columnSpec(column) {
+  return typeof column === 'string' ? { label: column } : column;
+}
+
+function cellValue(cell) {
+  return cell !== null && typeof cell === 'object' && !Array.isArray(cell) ? cell : { text: cell };
+}
+
 function Table({ caption, columns, rows }) {
   if (!rows.length) return null;
+  const specs = columns.map(columnSpec);
+  const identity = specs.findIndex(column => column.identity);
+  const primary = specs.findIndex(column => column.primary);
+  const identityIndex = identity >= 0 ? identity : 0;
+  const primaryIndex = primary >= 0 ? primary : (specs.length > 1 ? 1 : -1);
+  const cellClass = (spec, index) => [
+    spec.numeric ? 'is-num' : '',
+    spec.wrap ? 'is-wrap' : '',
+    index === identityIndex ? 'is-identity' : '',
+    index === primaryIndex ? 'is-primary' : '',
+  ].filter(Boolean).join(' ');
   return html`<div class="insights-table-wrap"><table class="insights-table">
     <caption>${caption}</caption>
-    <thead><tr>${columns.map(column => html`<th scope="col">${column}</th>`)}</tr></thead>
-    <tbody>${rows.map(row => html`<tr>${row.map(cell => html`<td>${cell}</td>`)}</tr>`)}</tbody>
+    <thead><tr>${specs.map(spec => html`<th scope="col" class=${spec.numeric ? 'is-num' : null}>${spec.label}</th>`)}</tr></thead>
+    <tbody>${rows.map(row => html`<tr>${row.map((cell, index) => {
+      const spec = specs[index] || { label: '' };
+      const item = cellValue(cell);
+      const classes = cellClass(spec, index);
+      return html`<td class=${classes || null} data-label=${spec.label} title=${item.title || null}>${item.text ?? ''}</td>`;
+    })}</tr>`)}</tbody>
   </table></div>`;
 }
 
@@ -56,10 +99,23 @@ function Kpi({ label, children }) {
   return html`<div class="insights-kpi"><dt>${label}</dt><dd>${children}</dd></div>`;
 }
 
-function Kpis({ kpis, metric }) {
+function Kpis({ kpis, metric, gaps }) {
   const rule = metricColumns(metric);
   const agents = kpis.agents;
-  const coverage = kpis.costCoverage ? `list prices, ${kpis.costCoverage}` : 'list prices';
+  const gapCount = key => {
+    const gap = gaps.find(entry => entry.key === key);
+    return gap && gap.count !== null && gap.count !== undefined ? gap.count : null;
+  };
+  const coverage = (() => {
+    const base = `list prices${kpis.costCoverage ? `, ${kpis.costCoverage}` : ''}`;
+    if (kpis.costCoverage !== 'partial') return base;
+    const missing = [];
+    const responses = gapCount('responses_without_cost');
+    if (responses > 0) missing.push(`${formatCount(responses)} ${responses === 1 ? 'response' : 'responses'} unpriced`);
+    const models = gapCount('models_without_price');
+    if (models > 0) missing.push(`${formatCount(models)} ${models === 1 ? 'model' : 'models'} without a price`);
+    return missing.length ? `${base}: ${missing.join(', ')}` : base;
+  })();
   const metricTile = {
     cost: html`<${Kpi} label=${`${rule.y_label} at list prices`}>${money(kpis.cost)}<br /><span class="insights-sub">${coverage}</span></${Kpi}>`,
     tokens: html`<${Kpi} label="Tokens (in + out)">${formatTokens(kpis.tokens)}<br /><span class="insights-sub">cached reads ${formatTokens(kpis.cacheRead)} · cached writes ${formatTokens(kpis.cacheWrite)}</span></${Kpi}>`,
@@ -68,11 +124,11 @@ function Kpis({ kpis, metric }) {
   }[metric] || null;
   return html`<section class="insights-kpis" aria-label="Key figures">
     ${metricTile}
-    <${Kpi} label="Turns / responses">${count(kpis.turns)} / ${count(kpis.responses)}<br /><span class="insights-sub">accounts ${count(kpis.accountsSeen)} · projects ${count(kpis.projects)}</span></${Kpi}>
-    <${Kpi} label="Agents at once (typical / peak)">
-      ${value(agents.typical)} / ${value(agents.peak)}<br /><span class="insights-sub">leaders ${value(agents.leaders.typical)} / ${value(agents.leaders.peak)} · workers ${value(agents.workers.typical)} / ${value(agents.workers.peak)}</span>
+    <${Kpi} label="Turns / responses">${count(kpis.turns)} / ${count(kpis.responses)}<br /><span class="insights-sub">accounts with a weekly quota reading ${count(kpis.accountsSeen)} · projects with usage ${count(kpis.projects)}</span></${Kpi}>
+    <${Kpi} label="Agents at once (median / peak)">
+      ${value(agents.typical)} / ${value(agents.peak)}<br /><span class="insights-sub">median over busy 10-minute slots · leaders ${value(agents.leaders.typical)} / ${value(agents.leaders.peak)} · non-leaders ${value(agents.workers.typical)} / ${value(agents.workers.peak)}</span>
     </${Kpi}>
-    <${Kpi} label="Account switches (manual / automatic)">${value(kpis.switches.manual)} / ${value(kpis.switches.automatic)} · limit stops ${value(kpis.switches.limitStops)}</${Kpi}>
+    <${Kpi} label="Automatic account switches">${value(kpis.switches.automatic)} · limit stops ${value(kpis.switches.limitStops)}<br /><span class="insights-sub">manual switches are not recorded</span></${Kpi}>
     <${Kpi} label="Peak weekly quota per account">
       ${kpis.peakWeeklyQuota.length ? kpis.peakWeeklyQuota.map(row => html`<span class="insights-inline">${[row.tool, row.account].filter(Boolean).join(' · ') || UNKNOWN}: ${percent(row.percent)}</span>`) : UNKNOWN}
     </${Kpi}>
@@ -87,10 +143,19 @@ const dayLabels = chart => chart && { ...chart, labels: chart.labels.map(day => 
 
 function DailyCost({ daily, metric }) {
   const rule = metricColumns(metric);
-  const columns = ['Model', 'Turns / responses', 'Input', 'Cache writes', 'Cache reads', 'Output', `${rule.y_label}`, 'Cache-read share'];
+  const columns = [
+    { label: 'Model', identity: true, wrap: true },
+    { label: 'Turns / responses' },
+    { label: 'Input', numeric: true },
+    { label: 'Cache writes', numeric: true },
+    { label: 'Cache reads', numeric: true },
+    { label: 'Output', numeric: true },
+    { label: rule.y_label, numeric: true, primary: true },
+    { label: 'Cache-read share', numeric: true },
+  ];
   const rows = daily.table.map(row => [
-    row.model, `${count(row.turns)} / ${count(row.responses)}`, formatTokens(row.input), formatTokens(row.cacheWrite),
-    formatTokens(row.cacheRead), formatTokens(row.output), metricFormat(metric, rule.pick(row)), share(row.cacheReadShare),
+    row.model, pairCell(row.turns, row.responses), tokenCell(row.input), tokenCell(row.cacheWrite),
+    tokenCell(row.cacheRead), tokenCell(row.output), metricCell(metric, rule.pick(row)), share(row.cacheReadShare),
   ]);
   const chart = dailyMetricChart(daily, metric);
   const title = chart ? chart.title : 'Daily cost by model';
@@ -100,13 +165,19 @@ function DailyCost({ daily, metric }) {
 function TimeOfDay({ timeOfDay, metric }) {
   const rule = metricColumns(metric);
   const split = timeOfDay.split;
-  const columns = ['Period', rule.y_label, 'Responses', 'Share'];
-  const rows = [
+  const periods = [
     ['Weekends', split.weekend],
     ['Weekday evenings and nights', split.evening],
     ['Weekday working hours', split.working],
-  ].map(([label, part]) => [label, metricFormat(metric, rule.pick(part)), count(part.responses), share(part.share)]);
-  if (rows.every(row => row[1] === UNKNOWN && row[3] === UNKNOWN)) return html`<${Section} title="Time of day" empty=${true} />`;
+  ];
+  const columns = [
+    { label: 'Period', identity: true, wrap: true },
+    { label: rule.y_label, numeric: true, primary: true },
+    { label: 'Responses', numeric: true },
+    { label: 'Share', numeric: true },
+  ];
+  const rows = periods.map(([label, part]) => [label, metricCell(metric, rule.pick(part)), countCell(part.responses), share(part.share)]);
+  if (periods.every(([, part]) => rule.pick(part) === null) && periods.every(([, part]) => part.share === null)) return html`<${Section} title="Time of day" empty=${true} />`;
   const chart = hoursMetricChart(timeOfDay, metric);
   return html`<section class="insights-section" id="insights-time" aria-labelledby="insights-time-title">
     <h4 id="insights-time-title">Time of day</h4>
@@ -119,12 +190,15 @@ function TimeOfDay({ timeOfDay, metric }) {
 function SwitchCosts({ switches }) {
   const chart = dayLabels(switchesChart(switches));
   const empty = !chart && !switches.accounts.length;
-  const dayColumns = ['Day', ...switches.series.map(row => row.name)];
-  const dayRows = switches.days.map((day, index) => [shortDate(day) || day, ...switches.series.map(row => count(row.values[index]))]);
+  const dayColumns = [
+    { label: 'Day', identity: true },
+    ...switches.series.map((row, index) => ({ label: row.name, numeric: true, ...(index === 0 ? { primary: true } : {}) })),
+  ];
+  const dayRows = switches.days.map((day, index) => [shortDate(day) || day, ...switches.series.map(row => countCell(row.values[index]))]);
   return html`<${Section} id="switches" title="Switches and limit stops per day" empty=${empty}>
     ${chart ? html`<${ChartSlot} data=${chart} />` : null}
     ${dayRows.length ? html`<details class="insights-table-alt"><summary>Table: switches and limit stops per day</summary><${Table} caption="Switches and limit stops per day" columns=${dayColumns} rows=${dayRows} /></details>` : null}
-    <${Table} caption="Cost per account" columns=${['Account', 'Value']} rows=${switches.accounts.map(row => [row.account, money(row.value)])} />
+    <${Table} caption="Cost per account" columns=${[{ label: 'Account', identity: true, wrap: true }, { label: 'Value', numeric: true, primary: true }]} rows=${switches.accounts.map(row => [row.account, money(row.value)])} />
   <//>`;
 }
 
@@ -132,24 +206,41 @@ function ByWork({ byWork, metric }) {
   const rule = metricColumns(metric);
   const harnessNames = [...new Set(byWork.links.map(link => link.harness))];
   const roleNames = [...new Set(byWork.links.map(link => link.role))];
-  const sessionsRows = roleNames.map(role => [role, ...harnessNames.map(harness => count(byWork.links.filter(link => link.role === role && link.harness === harness).reduce((total, link) => total + (link.sessions ?? 0), 0)))]);
+  const sessionsRows = roleNames.map(role => [role, ...harnessNames.map(harness => countCell(byWork.links.filter(link => link.role === role && link.harness === harness).reduce((total, link) => total + (link.sessions ?? 0), 0)))]);
+  const sessionsColumns = [
+    { label: 'Role', identity: true },
+    ...harnessNames.map((harness, index) => ({ label: harness, numeric: true, ...(index === 0 ? { primary: true } : {}) })),
+  ];
   return html`<section class="insights-section" id="insights-kind" aria-labelledby="insights-kind-title">
     <h4 id="insights-kind-title">By kind of work</h4>
     ${byWork.chart ? html`<${ChartSlot} data=${byWork.chart} />` : null}
-    ${byWork.chart ? html`<details class="insights-table-alt"><summary>Table: sessions by role and harness</summary><${Table} caption="Sessions by role and harness" columns=${['Role', ...harnessNames]} rows=${sessionsRows} /></details>` : null}
-    <${Table} caption=${`${rule.y_label} by project`} columns=${['Project', 'Turns', 'Responses', rule.y_label]} rows=${byWork.projects.map(row => [row.label, count(row.turns), count(row.responses), metricFormat(metric, rule.pick(row))])} />
-    <${Table} caption=${`Top rooms by ${rule.y_label.toLowerCase()}`} columns=${['Room', 'Project', 'Turns', 'Responses', rule.y_label]} rows=${byWork.rooms.map(row => [row.label, row.project || UNKNOWN, count(row.turns), count(row.responses), metricFormat(metric, rule.pick(row))])} />
-    <${Table} caption=${`${rule.y_label} share by role`} columns=${['Role', 'Responses', 'Sessions', rule.y_label, 'Share']} rows=${byWork.byRole.map(row => [row.role, count(row.responses), count(row.sessions), metricFormat(metric, rule.pick(row)), share(row.share)])} />
-    <${Table} caption="Sessions, agents and work by role and harness" columns=${['Role', 'Harness', 'Sessions', 'Agents', 'Workers', rule.y_label]} rows=${byWork.roleTable.map(row => [row.role, row.harness, count(row.sessions), count(row.agents), count(row.workers), metricFormat(metric, rule.pick(row))])} />
+    ${byWork.chart ? html`<details class="insights-table-alt"><summary>Table: sessions by role and harness</summary><${Table} caption="Sessions by role and harness" columns=${sessionsColumns} rows=${sessionsRows} /></details>` : null}
+    <${Table} caption=${`${rule.y_label} by project`} columns=${[{ label: 'Project', identity: true, wrap: true }, { label: 'Turns', numeric: true }, { label: 'Responses', numeric: true }, { label: rule.y_label, numeric: true, primary: true }]} rows=${byWork.projects.map(row => [row.label, countCell(row.turns), countCell(row.responses), metricCell(metric, rule.pick(row))])} />
+    <${Table} caption=${`Top rooms by ${rule.y_label.toLowerCase()}`} columns=${[{ label: 'Room', identity: true, wrap: true }, { label: rule.y_label, numeric: true, primary: true }, { label: 'Turns', numeric: true }, { label: 'Responses', numeric: true }]} rows=${byWork.rooms.map(row => [row.label, metricCell(metric, rule.pick(row)), countCell(row.turns), countCell(row.responses)])} />
+    <${Table} caption=${`${rule.y_label} share by role`} columns=${[{ label: 'Role', identity: true }, { label: 'Responses', numeric: true }, { label: 'Sessions', numeric: true }, { label: rule.y_label, numeric: true, primary: true }, { label: 'Share', numeric: true }]} rows=${byWork.byRole.map(row => [row.role, countCell(row.responses), countCell(row.sessions), metricCell(metric, rule.pick(row)), share(row.share)])} />
+    <${Table} caption="Sessions, agents and work by role and harness" columns=${[{ label: 'Role', identity: true }, { label: 'Harness' }, { label: 'Sessions', numeric: true }, { label: 'Agents', numeric: true }, { label: rule.y_label, numeric: true, primary: true }]} rows=${byWork.roleTable.map(row => [row.role, row.harness, countCell(row.sessions), countCell(row.agents), metricCell(metric, rule.pick(row))])} />
   </section>`;
 }
 
 function Quota({ quota }) {
   if (!quota.available) return null;
   const chart = quotaChart(quota);
-  const weeklyColumns = ['Tool', 'Account', 'Weekly peak', 'Observed'];
+  const weeklyColumns = [
+    { label: 'Tool', identity: true },
+    { label: 'Account', wrap: true },
+    { label: 'Weekly peak', numeric: true, primary: true },
+    { label: 'Observed' },
+  ];
   const weeklyRows = quota.weeklyPeak.map(row => [row.tool || UNKNOWN, row.account || UNKNOWN, percent(row.percent), row.observed ? clockTime(row.observed) || row.observed : UNKNOWN]);
-  const windowColumns = ['Tool', 'Account', 'Start', 'End', 'Session peak', 'Weekly peak', 'At or above 90%'];
+  const windowColumns = [
+    { label: 'Tool', identity: true },
+    { label: 'Account', wrap: true },
+    { label: 'Start' },
+    { label: 'End' },
+    { label: 'Session peak', numeric: true, primary: true },
+    { label: 'Weekly peak', numeric: true },
+    { label: 'At or above 90%', numeric: true },
+  ];
   const windowRows = quota.windows.map(row => [row.tool || UNKNOWN, row.account || UNKNOWN, clockTime(row.start) || UNKNOWN, clockTime(row.end) || UNKNOWN, percent(row.sessionPeak), percent(row.weeklyPeak), row.over90 ? 'yes' : 'no']);
   const empty = !chart && !weeklyRows.length && !windowRows.length;
   return html`<${Section} id="quota" title="Quota peak by day" empty=${empty} note=${`Windows at or above 90%: ${count(quota.atOrAbove90)}`}>
@@ -166,11 +257,28 @@ function HarnessTable({ id, title, columns, rows }) {
 }
 
 function Harnesses({ harnesses }) {
+  const codexColumns = [
+    { label: 'Model', identity: true, wrap: true },
+    { label: 'Sessions', numeric: true },
+    { label: 'Responses', numeric: true },
+    { label: 'Input', numeric: true },
+    { label: 'Cached', numeric: true },
+    { label: 'Output', numeric: true },
+    { label: 'Value', numeric: true, primary: true },
+  ];
+  const piColumns = [
+    { label: 'Harness', identity: true },
+    { label: 'Model', wrap: true },
+    { label: 'Sessions', numeric: true },
+    { label: 'Responses', numeric: true },
+    { label: 'Tokens (incl. cached)', numeric: true, primary: true },
+    { label: 'Turns without tokens', numeric: true },
+  ];
   return html`<div class="insights-harnesses">
-    <${HarnessTable} id="codex" title="Codex" columns=${['Model', 'Sessions', 'Input', 'Cached', 'Output', 'Value', 'Accounts']}
-      rows=${harnesses.codex.map(row => [row.model, count(row.sessions), formatTokens(row.input), formatTokens(row.cached), formatTokens(row.output), money(row.value), count(row.accounts)])} />
-    <${HarnessTable} id="pi-opencode" title="pi and opencode" columns=${['Harness', 'Model', 'Provider', 'Sessions', 'Responses', 'Tokens', 'Turns without tokens']}
-      rows=${harnesses.piOpenCode.map(row => [row.harness || UNKNOWN, row.model, row.provider || UNKNOWN, count(row.sessions), count(row.responses), formatTokens(row.tokens), share(row.shareWithoutTokens)])} />
+    <${HarnessTable} id="codex" title="Codex" columns=${codexColumns}
+      rows=${harnesses.codex.map(row => [row.model, countCell(row.sessions), countCell(row.responses), tokenCell(row.input), tokenCell(row.cached), tokenCell(row.output), row.value === null || row.value === undefined ? 'no price' : money(row.value)])} />
+    <${HarnessTable} id="pi-opencode" title="pi and opencode" columns=${piColumns}
+      rows=${harnesses.piOpenCode.map(row => [row.harness || UNKNOWN, row.model, countCell(row.sessions), countCell(row.responses), tokenCell(row.tokens), share(row.shareWithoutTokens)])} />
   </div>`;
 }
 
@@ -178,6 +286,7 @@ function Gaps({ gaps }) {
   if (!gaps.length) return null;
   return html`<section class="insights-gaps" id="insights-gaps" aria-labelledby="insights-gaps-title">
     <h4 id="insights-gaps-title">What the data can't answer</h4>
+    <p class="settings-desc">A number in brackets is how many rows in the range the gap counts; a gap without one is a hole in the data model.</p>
     <ul>${gaps.map(gap => html`<li>${gap.label}${gap.count === null ? '' : ` (${formatCount(gap.count)})`}</li>`)}</ul>
   </section>`;
 }
@@ -185,7 +294,7 @@ function Gaps({ gaps }) {
 export function InsightsView({ model, metric = DEFAULT_METRIC, onMetric = () => {} }) {
   return html`<div class="insights">
     <div class="insights-metric-row"><${MetricButtons} metric=${metric} onMetric=${onMetric} /></div>
-    <${Kpis} kpis=${model.kpis} metric=${metric} />
+    <${Kpis} kpis=${model.kpis} metric=${metric} gaps=${model.gaps} />
     <${DailyCost} daily=${model.daily} metric=${metric} />
     <${TimeOfDay} timeOfDay=${model.timeOfDay} metric=${metric} />
     <${SwitchCosts} switches=${model.switches} />

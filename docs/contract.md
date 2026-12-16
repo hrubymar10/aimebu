@@ -1363,8 +1363,13 @@ Inbox, usage, events, settings
   only the projects that person belongs to; another project's name or room never
   appears. The account and quota sections are filled only for the owner and the
   global admins; anyone else reads `quota.available: false`, an empty
-  `kpi.peak_weekly_quota`, `switches.automatic: 0` and the `accounts_restricted`
-  gap. The route reads the read pool, never the write lock.
+  `kpi.peak_weekly_quota`, `kpi.accounts_seen: null`, `switches.automatic: 0`
+  and the `accounts_restricted` gap. `kpi.projects` counts the projects with
+  usage in the range, not the projects the person belongs to, and
+  `kpi.accounts_seen` counts the accounts with a weekly quota reading in the
+  range, `0` when a reader with access has none. Each `by_harness.codex` row
+  also carries `responses`, the number of responses the harness recorded. The
+  route reads the read pool, never the write lock.
   Every per-series figure carries the four metrics side by side: `cost` (the
   summed cost, `null` when no turn reported one), `tokens` (input plus output,
   with `tokens_cache_read` and `tokens_cache_write` beside it as the split),

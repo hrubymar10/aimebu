@@ -606,15 +606,18 @@ zone.
 
 The tab shows:
 
-- KPI tiles: value at list prices with its coverage, turns/responses and the
-  accounts and projects seen, agents at once (the median over ten-minute slots
-  that had someone working plus the peak, split into leaders and workers; an
-  open turn, one whose `ended_at` is still NULL, is counted only up to its last
-  usage record, or only to the end of the slot it started in when it never
-  reported one, so a turn that never closed cannot inflate the figures),
-  account switches (manual and automatic, `null` when accounts are hidden) with
-  limit stops, the peak weekly quota per tool and account, and worker/reviewer
-  session counts.
+- KPI tiles: value at list prices with its coverage (when `partial`, the missing
+  responses and models are named from the `responses_without_cost` and
+  `models_without_price` gaps), turns/responses with the accounts that have a
+  weekly quota reading (`unknown` when accounts are hidden) and the projects
+  with usage in the range, agents at once (the median over busy ten-minute
+  slots plus the peak, split into leaders and non-leaders; an open turn, one
+  whose `ended_at` is still NULL, is counted only up to its last usage record,
+  or only to the end of the slot it started in when it never reported one, so a
+  turn that never closed cannot inflate the figures), automatic account
+  switches with limit stops and a note that manual switches are not recorded,
+  the peak weekly quota per tool and account, and worker/reviewer session
+  counts.
 - Daily cost by model as stacked bars, with a table of turns/responses, input,
   cache writes, cache reads, output, value and cache-read share. A token count
   the server did not report is `unknown`, never `0`.
@@ -622,8 +625,10 @@ The tab shows:
   weekday-evening / weekday-working cost, responses and share of the cost.
 - Switches and limit stops per day as stacked bars, plus cost per account when
   the API reports it.
-- Cost by project, top rooms, the cost share by role, sessions by role and
-  harness as stacked bars, and the role-and-harness sessions/agents/cost table.
+- Cost by project, top rooms (columns Room, active metric, Turns, Responses;
+  long room names wrap and no project column is shown), the cost share by role,
+  sessions by role and harness as stacked bars, and the role-and-harness
+  sessions/agents/cost table (no Workers column).
 - The quota peak by day as bars with a dashed 100% line, one series per account
   over the whole range (a day without a reading is a hole, not 0), the weekly
   peaks and the number of windows at or above 90%. Five-hour windows sit
@@ -635,10 +640,19 @@ The tab shows:
   range, and the chart never truncates silently: if a range ever exceeds the
   chart's caps, its title says `last N of M days` (the latest days are the ones
   kept).
-- Per-harness tables for Codex and for pi/opencode; a `null` token count or
-  account count is `unknown`.
+- Per-harness tables for Codex and for pi/opencode. Codex shows sessions,
+  responses, input, cached, output and value, with `no price` for an unpriced
+  model and no accounts column; pi/opencode drops the provider column and labels
+  its token total `Tokens (incl. cached)`. A `null` token or count is `unknown`.
 - A "What the data can't answer" box built from the API's `gaps` list (each gap
-  is a label with an optional count).
+  is a label with an optional count; the note explains that a number in
+  brackets is how many rows in the range the gap counts).
+
+Tables right-align numeric columns; large token/count cells show compact
+values (`1.2M`) with the full value in the title tooltip, and a positive share
+under 0.1% reads `<0.1%` (zero stays `0.0%`). On a narrow screen a table row
+keeps its identity column and primary metric on one line, with the remaining
+labelled cells below, and the table does not scroll sideways.
 
 The metric switch above the charts (Cost, Tokens, Turns, Agent time) redraws
 every chart, tile and table from the answer already on the page; it never
@@ -720,7 +734,7 @@ and never `null`):
     "windows_at_or_above_90_percent": 0
   },
   "by_harness": {
-    "codex": [{"model": "…", "sessions": 0, "tokens_in": 0,
+    "codex": [{"model": "…", "sessions": 0, "responses": 0, "tokens_in": 0,
       "tokens_cache_read": 0, "tokens_out": 0, "cost": 0,
       "accounts": null}],
     "pi_opencode": [{"harness": "pi", "model": "…", "provider": "…",
