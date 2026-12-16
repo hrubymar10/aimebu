@@ -1631,6 +1631,24 @@ of resource retries scheduled on each machine in the last hour. An older
 supervisor omits the resource exit fields, so exits retain their previous
 recovery behavior until that supervisor is updated.
 
+When a harness launch or turn ends with "No space left on device" or `ENOSPC`
+— in the harness's own exit error or stderr tail of a failed exit — the server
+classifies the death as a **disk-full** recovery instead of an ordinary
+failure. The turn's result text never counts: an agent that merely talked
+about a full disk did not die of one. No automatic
+continuation runs: writing anything would fail the same way until a person
+frees space. The recovery card names the cause and the space left on the
+volume holding aimebu's data on the host machine (the Health page shows the
+same figures; a remote machine's volumes come with the disk watchdog), and the
+item stays with the people; it is never routed to a worker's manager, because
+resuming into a full volume would only repeat the death. A launch that never
+started is offered Retry alone; a turn that died mid-flight keeps Resume, but
+Resume is refused — naming the host's data volume, the space left and the
+refusal level — while that volume stays at or above the refusal level (95%
+used, or less than 3 GiB free; constants in `internal/freespace` until a
+settings page owns them). A volume whose free space cannot be read does not
+block the decision.
+
 **Handoff outcome.** A supervisor announces `supports_handoff_outcome` in `hello` because its
 adapters ask every agent for the `outcome` of a task-result handoff (`done`, `partial` or
 `failed`) and the Claude and Codex response schemas carry the field. The server records the flag

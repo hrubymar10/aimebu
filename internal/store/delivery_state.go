@@ -532,8 +532,14 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 		// recovery card. Only a normal turn continues; a provider limit or a lost thread is classified first, and anything that
 		// cannot continue falls back to the ordinary failure path below.
 		limitStall := info.LimitStall && !terminal && !cancel && mode == "normal"
-		interrupted := info.Interrupted && !limitStall && !terminal && !cancel && !providerLimited && mode == "normal"
-		resourceExhausted := info.ResourceExhausted && !limitStall && !terminal && !cancel && !providerLimited && mode == "normal"
+		// A disk that ran out of space kills writes anywhere in the stack, so the death is classified from the failure's own text only (the
+		// harness's error event or stderr tail, each sanitized above): a summary is the turn's result text too, and an agent that merely
+		// talked about a full disk would be classified and refused a resume for it. The card names the cause and the room left, and no
+		// automatic continuation runs, because writing anything would fail the same way until a person frees space.
+		diskFull := !terminal && !cancel && mode == "normal" && !providerLimited && !limitStall &&
+			diskFullEvidence(errorEvent, stderr)
+		interrupted := info.Interrupted && !limitStall && !terminal && !cancel && !providerLimited && !diskFull && mode == "normal"
+		resourceExhausted := info.ResourceExhausted && !limitStall && !terminal && !cancel && !providerLimited && !diskFull && mode == "normal"
 		// A cancel the supervisor reports for an agent whose desired state is already stopped is the deliberate stop working: a person,
 		// the lead or the dispatcher asked the agent to stop (or its room closed, which stops its agents), and the stop killed the turn.
 		// The turn is recorded as cancelled-by-stop and nothing is recovered: a genuine crash, OOM or unrequested kill (no cancel intent,
@@ -655,7 +661,7 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 		// one in the same chain raises the recovery item as before.
 		overflowContinued := false
 		if !terminal && !cancel && mode == "normal" && !limitStall && !limitContinued && !requeued && !threadMissing && !providerLimited &&
-			adapter.ContextOverflow(errorEvent, info.ErrorSummary, stderr) {
+			!diskFull && adapter.ContextOverflow(errorEvent, info.ErrorSummary, stderr) {
 			continued, err := tx.createOverflowContinuation(turnID, workTree)
 			if err != nil {
 				return err
@@ -776,6 +782,11 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 				if workTree != "" {
 					payload["work_tree"] = workTree
 				}
+			}
+			if diskFull {
+				// The disk-full mark the recovery path reads (see diskFullExit): the card names the cause and the room left, and the
+				// decision refuses a Resume while the volume is still too full.
+				payload["disk_full"] = "1"
 			}
 			if summary := adapter.SanitizeStderr(info.ErrorSummary); summary != "" {
 				payload["result_text"] = summary

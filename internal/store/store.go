@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 	sqlite "modernc.org/sqlite"
@@ -46,11 +47,14 @@ type Options struct {
 type Store struct {
 	resourceRetryNow func() time.Time // injectable clock for delayed retry and card-line expiry tests
 	uncachedLimitNow func() time.Time // injectable clock for the uncached-tokens cool-down tests
-	db               *sql.DB
-	readDB           *sql.DB
-	maxDepth         int
-	attachmentDir    string
-	dbPath           string
+	// diskVolume is the injectable free-space reading for the disk-full
+	// recovery cause; a test swaps it instead of filling a real volume.
+	diskVolume    func(string) (freespace.Usage, error)
+	db            *sql.DB
+	readDB        *sql.DB
+	maxDepth      int
+	attachmentDir string
+	dbPath        string
 	// txBarrier is read-held by every transaction. HoldDispatch write-locks and releases it at once, which waits for the
 	// transactions that are open and makes the next ones see the hold; nothing holds it for longer.
 	txBarrier sync.RWMutex

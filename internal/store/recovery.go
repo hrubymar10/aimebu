@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 )
 
@@ -85,6 +86,12 @@ func (tx *Tx) ensureRecoveryPath(turnID string) error {
 	if overflow, _, err := tx.contextOverflow(turnID); err != nil {
 		return err
 	} else if overflow {
+		return tx.ensureRecoveryItem(turnID, exec)
+	}
+	// A disk without room would fail a diagnostic turn's writes the same way: it goes straight to the person, who frees space and retries.
+	if full, err := tx.diskFullExit(turnID); err != nil {
+		return err
+	} else if full {
 		return tx.ensureRecoveryItem(turnID, exec)
 	}
 	if exec != "lost" && desired == "active" {
@@ -613,8 +620,32 @@ func (tx *Tx) ensureRecoveryItem(originID, reason string) error {
 	if err != nil {
 		return err
 	}
+	full, err := tx.diskFullExit(originID)
+	if err != nil {
+		return err
+	}
+	var fullUsage freespace.Usage
+	var fullStartFailure bool
+	var fullDetail string
+	if full {
+		if usage, usageErr := tx.store.diskUsage(); usageErr == nil {
+			fullUsage = usage
+		}
+		var fullEvidence sql.NullString
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(json_extract(payload_json,'$.start_failure'),'')='1',
+			COALESCE(json_extract(payload_json,'$.evidence'),'') FROM event
+			WHERE turn_id=? AND kind='turn_process_exit' ORDER BY seq DESC LIMIT 1`, originID).Scan(&fullStartFailure, &fullEvidence); err != nil {
+			return err
+		}
+		fullDetail = diskFullDetail(fullEvidence.String)
+	}
 	phase := ""
-	if overflow {
+	if full {
+		// The disk is the cause: the card names it, the sentence the process gave and the room left, and the item stays with the people,
+		// because a manager resuming it would only fill the volume again (see diskFullReason).
+		question, options = diskFullQuestion(fullUsage, fullStartFailure, fullDetail)
+		phase = diskFullReason
+	} else if overflow {
 		// A broken session, not an uncertain outcome: Resume and Retry would hit the same limit at once. Restart starts a fresh session in
 		// the same checkout, with a handoff note (see decideAnswerRecovery).
 		question = "The agent's conversation outgrew the model's context window, so its session cannot continue. Restart starts a fresh session in the same checkout with a handoff note naming the last commit and the open commands; Resume and Retry would fail the same way."
@@ -662,9 +693,13 @@ func (tx *Tx) ensureRecoveryItem(originID, reason string) error {
 	if overflow {
 		handReason, handDetail = brokenSessionReason, contextOverflowDetail
 	}
-	handed, err := tx.handRecoveryToLead(id, projectID, roomID, agentID, originID, handReason, handDetail)
-	if err != nil || handed {
-		return err
+	if !full {
+		// A disk-full recovery is not handed to the worker's manager: resuming into a full volume would repeat the death, so the people
+		// decide it after freeing space.
+		handed, err := tx.handRecoveryToLead(id, projectID, roomID, agentID, originID, handReason, handDetail)
+		if err != nil || handed {
+			return err
+		}
 	}
 	_, err = tx.AppendEvent(Event{Kind: "inbox_item_created", ProjectID: projectID, RoomID: roomID,
 		AgentID: agentID, TurnID: originID, PayloadJSON: payloadJSON(map[string]string{"inbox_item_id": id, "kind": "recovery", "reason": reason})})

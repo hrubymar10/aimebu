@@ -3209,11 +3209,16 @@ CLI takes that same lock before opening the database to snapshot it.
   the local supervisor, or by a `turn_interrupt` frame.
   `resource_exhausted` is true only when aimebu-supervisor identifies resource
   exhaustion from the harness's own launch or exit error; tool output is
-  excluded. `resource_never_started` is true only together with
+  excluded.   `resource_never_started` is true only together with
   `resource_exhausted`, when the harness process could not be launched (the
   exec or spawn failed), so no harness code ran. Both fields are optional
   booleans. An older supervisor omits them, and aimebu-server follows the
-  existing failure and recovery path.
+  existing failure and recovery path. Before the interrupted and resource
+  fields, the server also reads the exit's own text (`error_event`,
+  `stderr_tail`) for a full disk: a match marks the `turn_process_exit` event
+  with `disk_full=1`, and no automatic continuation is created. The turn's
+  result text (`result_text`, from the summary) never counts, so an agent that
+  only talked about a full disk is not classified as one.
 - S→M `ack{v, turn_id, level=process}` after the process update commits;
   the supervisor marks that exit acknowledged and stops replaying it.
 - Frames whose agent is revoked, not bound to this machine, or of a stale
@@ -3487,7 +3492,20 @@ CC/Codex, prompt-only on pi):
    `reconciliation`; then `recovery` item (lead first for a worker when enabled) — unless
    `auto_resume_after_clean_diagnostic` is on **and** status=clean **and**
    readonly_verified (store policy + actor in `turn.policy_json`).
-   If not readonly_verified → straight to the recovery item. A `lost` turn also
+   If not readonly_verified → straight to the recovery item. A launch or turn
+   whose evidence names a full disk ("No space left on device" or the word
+   `ENOSPC` in the harness's error event or stderr tail of a failed exit; the
+   turn's result text never counts) also skips the diagnostic
+   and goes straight to the recovery item with `recovery_phase=disk_full`: a
+   diagnostic writes too. The card names the cause, the sentence the process
+   gave, and the free space on the volume holding the server's data on the
+   host machine (a remote machine's volumes come with the disk watchdog). The
+   item is not routed to a worker's manager, because resuming into a full
+   volume repeats the death. A launch that never started offers Retry and
+   Abandon only; Resume is refused — naming the host's data volume, its free
+   space and the refusal level (95% used or under 3 GiB free) — until the
+   volume has room, and a volume whose free space cannot be read does not
+   block the decision. A `lost` turn also
    goes straight to recovery routing even if read-only diagnostics are supported:
    its previous process may still be running, so a diagnostic could overlap
    it. The item states that no diagnostic was run and that resuming may

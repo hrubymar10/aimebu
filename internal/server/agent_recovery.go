@@ -132,6 +132,10 @@ func (s *Server) agentToolResolveRecovery(w http.ResponseWriter, r *http.Request
 // recoveryRefusalText says why a recovery refused a choice, naming only the choices it takes now. The server holds nothing back: a choice it takes
 // is taken at once (a supervisor's own wait for a process to end happens before the recovery item exists), so no choice is described as later.
 func recoveryRefusalText(err error) string {
+	var diskFull *store.DiskFullRefusalError
+	if errors.As(err, &diskFull) {
+		return diskFull.Error()
+	}
 	var refused *store.ChoiceRefusedError
 	if errors.As(err, &refused) && len(refused.Offered) > 0 {
 		return "this recovery can't take " + refused.Choice + "; it takes " + strings.Join(refused.Offered, ", ") + " now"
