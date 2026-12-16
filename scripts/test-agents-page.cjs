@@ -863,6 +863,7 @@ async function main() {
     await page.$eval('[data-agent-id=a1] .agent-logs', node => { node.focus(); node.click(); });
     const first = await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation');
     assert.equal(await count(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200'), 0, 'the popup opens on the conversation, not on stderr');
+    await page.waitForSelector('#agent-log-dialog .agent-log-text'); // the dialog's content is drawn on the store's signal after the click; under load the $eval read before it
     const dialog = () => page.$eval('#agent-log-dialog', node => ({ open: node.open, title: node.querySelector('h2')?.textContent, text: node.querySelector('.agent-log-text')?.textContent, marks: [...node.querySelectorAll('mark')].map(mark => mark.textContent),
       current: node.querySelector('mark.current')?.textContent || '', count: node.querySelector('.agent-log-count')?.textContent, status: node.querySelector('.agent-log-status')?.textContent, focus: node.contains(document.activeElement), lines: node.querySelector('.agent-log-lines input')?.value,
       inputmode: node.querySelector('.agent-log-lines input')?.getAttribute('inputmode'), html: node.querySelector('.agent-log-text')?.innerHTML }));
@@ -972,6 +973,7 @@ async function main() {
     assert.deepEqual([(await dialog()).open, await page.evaluate(() => document.activeElement?.classList.contains('agent-logs')), await page.evaluate(() => window.__panel.logs.state.value), await page.evaluate(() => window.__panel.store.profileId.value)], [false, true, null, 'a1']);
     // Opened again while the 429's wait runs, it says so and reads once the wait is over.
     await page.$eval('[data-agent-id=a1] .agent-logs', node => node.click()); await settle(page);
+    await page.waitForSelector('#agent-log-dialog .agent-log-text'); // the dialog's content is drawn on the store's signal after the click; under load the read ran before it
     assert.deepEqual([(await dialog()).open, (await streams()).value, await count(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation')], [true, 'conversation', 1], 'a popup opened again is on the conversation, and reads nothing while it waits');
     assert.match((await dialog()).status, /trying again in \d+s/);
     await page.evaluate(() => { const logs = window.__panel.logs; logs.blockedUntil = Date.now() + 200; logs.timers.clearTimeout(logs.timer); logs.timer = 0; void logs.read(); });
@@ -993,12 +995,14 @@ async function main() {
     await page.$eval('[data-agent-id=a1] .agent-logs', node => { node.focus(); node.click(); });
     const lines = Array.from({ length: 300 }, (_, index) => `line ${index}`).join('\n');
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation'), 200, { text: lines, truncated: false }); await settle(page);
+    await page.waitForSelector('#agent-log-dialog .agent-log-text'); // the dialog's content is drawn on the store's signal after the answer; under load the measure ran before it
     const reopenEnd = () => page.$eval('#agent-log-dialog .agent-log-text', node => node.scrollTop > 0 && node.scrollHeight - node.scrollTop - node.clientHeight <= 8);
     assert.equal(await reopenEnd(), true, 'the first open is at its end');
     await page.keyboard.press('Escape'); await settle(page);
     assert.equal(await page.$eval('#agent-log-dialog', node => node.open), false, 'Escape closed the popup');
     await page.$eval('[data-agent-id=a1] .agent-logs', node => node.click());
     await answer(page, await waitRequest(page, 'GET', '/api/rooms/r1/agents/a1/output?lines=200&stream=conversation'), 200, { text: 'second\n' + lines, truncated: false }); await settle(page);
+    await page.waitForSelector('#agent-log-dialog .agent-log-text'); // the dialog's content is drawn on the store's signal after the answer; under load the measure ran before it
     assert.equal(await reopenEnd(), true, 'the reopen is at its end too');
     await page.close();
   }
