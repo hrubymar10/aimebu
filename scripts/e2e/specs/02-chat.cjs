@@ -17,6 +17,7 @@ module.exports = { room: 'home', async run({ page, fixture, assert }) {
   await page.locator('#composer .ProseMirror').fill('Playwright smoke message');
   await page.locator('#composer button[type=submit]').click();
   await visible(page, '#messages .chat-msg:has-text("Playwright smoke message")');
+  await firstPostAnswered;
 
   if (page.context().browser().browserType().name() !== 'webkit') return;
   // A terminal's styled HTML must not split text pasted inside a code block into paragraphs or a list in WebKit.
@@ -37,5 +38,4 @@ module.exports = { room: 'home', async run({ page, fixture, assert }) {
   const posted = page.waitForRequest(request => request.method() === 'POST' && /\/rooms\/[^/]+\/messages$/.test(new URL(request.url()).pathname));
   await page.locator('#composer button[type=submit]').click();
   assert.equal((await posted).postDataJSON().body, fence);
-  await firstPostAnswered;
 } };
