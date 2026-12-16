@@ -165,3 +165,85 @@ func TestReclaimBuildOutputGuardedStopsOnOwnershipOrUse(t *testing.T) {
 		t.Fatalf("target survived guarded reclaim: %v", err)
 	}
 }
+
+func TestReclaimBuildOutputKeepsTrackedDirWithIgnoredSubdir(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("build/local-data/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "build"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "build", "x.go"), []byte("package build\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore", "build/x.go")
+	gitIn(t, root, "commit", "-qm", "track build source")
+	item, err := Ensure(ctx, root, "room_tracked_build", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localData := filepath.Join(item.Path, "build", "local-data")
+	if err := os.MkdirAll(localData, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localData, "keep.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		reclaimed, err := ReclaimBuildOutput(ctx, item.Path, DefaultReclaimableBuildDirs, dryRun)
+		if err != nil {
+			t.Fatalf("dryRun=%v: %v", dryRun, err)
+		}
+		if len(reclaimed) != 0 {
+			t.Fatalf("dryRun=%v: reclaimed %+v", dryRun, reclaimed)
+		}
+		for _, rel := range []string{"build/x.go", "build/local-data/keep.txt"} {
+			if _, err := os.Stat(filepath.Join(item.Path, filepath.FromSlash(rel))); err != nil {
+				t.Fatalf("dryRun=%v: %s was removed: %v", dryRun, rel, err)
+			}
+		}
+	}
+}
+
+func TestReclaimBuildOutputDoesNotFollowSymlinkedDir(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore target")
+	item, err := Ensure(ctx, root, "room_symlink", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	outsideTarget := filepath.Join(outside, "target")
+	if err := os.MkdirAll(outsideTarget, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideTarget, "keep.txt"), []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(item.Path, "target")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err := ReclaimBuildOutput(ctx, item.Path, DefaultReclaimableBuildDirs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reclaimed) != 0 {
+		t.Fatalf("reclaimed through symlink: %+v", reclaimed)
+	}
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was changed: info=%v err=%v", info, err)
+	}
+	data, err := os.ReadFile(filepath.Join(outsideTarget, "keep.txt"))
+	if err != nil || string(data) != "outside" {
+		t.Fatalf("outside target changed: %q err=%v", data, err)
+	}
+}

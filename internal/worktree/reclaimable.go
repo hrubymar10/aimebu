@@ -84,6 +84,23 @@ func reclaimableIgnored(name string, reclaimable map[string]bool) bool {
 	return false
 }
 
+// reclaimableTarget says whether an ignored directory itself is one of the listed build directory names. Reclaim removes only
+// directories whose own name is listed, so a tracked directory such as build/ does not make an ignored child reclaimable; the
+// closed-room sweep still uses reclaimableIgnored so a nested node_modules removes the worktree.
+func reclaimableTarget(name string, reclaimable map[string]bool) bool {
+	if len(reclaimable) == 0 {
+		return false
+	}
+	trimmed := strings.TrimSuffix(name, "/")
+	if trimmed == "" {
+		return false
+	}
+	if i := strings.LastIndexByte(trimmed, '/'); i >= 0 {
+		trimmed = trimmed[i+1:]
+	}
+	return reclaimable[trimmed]
+}
+
 // closedRoomWork reports what keeps a closed room's worktree as work: uncommitted and untracked non-ignored entries, and ignored entries
 // that are neither reclaimable build output nor aimebu's own .aimebu/ runtime files. kept is the ignored entries that keep it, in the
 // order git prints them, for the preserved reason. A status that fails is an error, as in dirtyCount.

@@ -2100,8 +2100,8 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   and the room notice, like a manual removal; a machine that cannot be asked,
   or one whose supervisor predates `supports_worktree`, keeps the worktree
   `ready` for a later pass. When a closed room's worktree is preserved, the sweep still
-  reclaims its ignored reclaimable build directories and records one
-  `worktree_build` cleanup-log row per directory; the daily cleanup does the
+  reclaims its ignored reclaimable build directories (each matched by its own
+  name) and records one `worktree_build` cleanup-log row per directory; the daily cleanup does the
   same for preserved closed-room worktrees and for unowned orphan worktrees
   older than 24 hours, with dry runs reported as `would_remove`. Before
   reclaiming or removing an orphan, the server and supervisor re-check that no

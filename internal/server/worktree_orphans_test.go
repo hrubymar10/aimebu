@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,7 +11,9 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
+	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
 
 func TestOrphanWorktreeAPIListsAndRemovesWithKeepRules(t *testing.T) {
@@ -226,5 +230,112 @@ func TestCleanupReclaimsBuildOutputOfOldOrphanWorktree(t *testing.T) {
 	}
 	if !logged {
 		t.Fatalf("cleanup log=%+v", log)
+	}
+}
+
+func TestOrphanWorktreeRemovalGuardRefusesRoomClaimedAfterScan(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	remoteRoot := filepath.Join(t.TempDir(), "remote-project")
+	orphan := filepath.Join(remoteRoot, ".aimebu", "worktrees", "raced")
+	if err := os.MkdirAll(orphan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphan, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var remote store.Machine
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		var err error
+		if remote, err = tx.CreateMachine(store.Machine{Name: "orphan-race", KeyHash: "orphan-race-key", Approved: true}); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,?,?)`, f.project.ID, remote.ID, remoteRoot)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn := &machineConn{id: remote.ID, supportsPathProbe: true, supportsWorktree: true, supportsWorktreeOrphans: true, sendQueue: make(chan protocol.Frame, 16), done: make(chan struct{})}
+	f.srv.machineMu.Lock()
+	f.srv.machines[remote.ID] = conn
+	f.srv.machineMu.Unlock()
+	t.Cleanup(func() {
+		select {
+		case <-conn.done:
+		default:
+			close(conn.done)
+		}
+	})
+	done := make(chan error, 1)
+	go func() {
+		ctx := context.Background()
+		scanned := false
+		for i := 0; i < 3; i++ {
+			request := <-conn.sendQueue
+			conn.harnessMu.Lock()
+			waiter := conn.pathPending[request.ReqID]
+			conn.harnessMu.Unlock()
+			switch request.Type {
+			case protocol.PathProbe:
+				waiter <- protocol.Frame{V: protocol.Version, Type: protocol.PathResult, ReqID: request.ReqID, CanonicalPath: remoteRoot}
+			case protocol.WorktreeOp:
+				switch request.WorktreeAction {
+				case "orphans":
+					scanned = true
+					payload, _ := json.Marshal(worktree.Result{Orphans: []worktree.Orphan{{Name: "raced", Path: orphan, State: "orphan"}}})
+					waiter <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeResult, ReqID: request.ReqID, Details: payload}
+				case "remove_orphan":
+					if !scanned {
+						done <- fmt.Errorf("remove_orphan sent before the orphan scan")
+						return
+					}
+					if _, err := f.db.RequestRoomWorktree(ctx, f.room.ID, "main"); err != nil {
+						done <- err
+						return
+					}
+					if err := f.db.RecordRoomWorktree(ctx, f.room.ID, remote.ID, request.WorktreeTarget, "main", "base", "ready", "", 0); err != nil {
+						done <- err
+						return
+					}
+					inUse, owned, err := f.srv.Store.WorktreeGuard(ctx, remote.ID, request.WorktreeTarget, "")
+					if err != nil {
+						done <- err
+						return
+					}
+					if inUse || !owned {
+						done <- fmt.Errorf("guard after room claim: inUse=%v owned=%v", inUse, owned)
+						return
+					}
+					waiter <- protocol.Frame{V: protocol.Version, Type: protocol.WorktreeResult, ReqID: request.ReqID, Code: "worktree_owned", Message: "a room or agent record owns this worktree"}
+				default:
+					done <- fmt.Errorf("unexpected worktree action %q", request.WorktreeAction)
+					return
+				}
+			default:
+				done <- fmt.Errorf("unexpected frame %q", request.Type)
+				return
+			}
+		}
+		done <- nil
+	}()
+	opCookie, opCSRF := f.member(t, "orphanrace", "operator")
+	resp := f.requestAs(t, opCookie, opCSRF, http.MethodDelete, "/api/projects/"+f.project.ID+"/orphan-worktrees", map[string]any{"machine_id": remote.ID, "name": "raced", "force": true, "confirm": "REMOVE raced"})
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || body["error"] != "worktree_owned" {
+		t.Fatalf("removal after room claim status=%d body=%+v", resp.StatusCode, body)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("owned orphan was removed: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(orphan, "keep.txt"))
+	if err != nil || string(data) != "keep" {
+		t.Fatalf("owned orphan content changed: %q err=%v", data, err)
 	}
 }

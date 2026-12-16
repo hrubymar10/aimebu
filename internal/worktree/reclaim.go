@@ -83,7 +83,7 @@ func reclaimBuildOutputLocked(ctx context.Context, root string, reclaimable []st
 			continue
 		}
 		name := string(entry[3:])
-		if !strings.HasSuffix(name, "/") || !reclaimableIgnored(name, set) {
+		if !strings.HasSuffix(name, "/") || !reclaimableTarget(name, set) {
 			continue
 		}
 		rel := strings.TrimSuffix(name, "/")

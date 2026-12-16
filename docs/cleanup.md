@@ -107,9 +107,10 @@ and branch pruning stays with `aimebu prune-branches`.
 The close sweep and the daily cleanup also reclaim regenerable build output
 inside worktrees that stay preserved. When a closed room's worktree is kept
 because it has uncommitted or untracked files or a non-build ignored file, its
-ignored reclaimable build directories (the same project setting and matching
-rule) are removed and logged as `worktree_build` entries with each directory's
-path and bytes; the worktree itself and the files that kept it stay. The daily
+ignored reclaimable build directories (the same project setting, matched by
+each directory's own name, so a listed parent does not make an ignored child
+reclaimable) are removed and logged as `worktree_build` entries with each
+directory's path and bytes; the worktree itself and the files that kept it stay. The daily
 cleanup does the same for a preserved closed-room worktree once its room is no
 longer active, and for an unowned orphan worktree older than 24 hours. Before
 either removes a build directory, the server checks again that no active agent
