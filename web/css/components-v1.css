@@ -641,40 +641,6 @@
 }
 .room-item-preview .room-item-attachment { display: inline-flex; align-items: center; gap: 4px; }
 
-/* No room selected */
-
-.no-room-view {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.no-room-content {
-  text-align: center;
-  padding: 40px;
-}
-
-.no-room-icon {
-  color: var(--text-muted);
-  margin-bottom: var(--space-7);
-  opacity: 0.4;
-}
-
-.no-room-content h3 {
-  font-size: 1.1rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: var(--space-4);
-}
-
-.no-room-content p {
-  font-size: 0.85rem;
-  color: var(--text-muted);
-  max-width: 300px;
-  margin: 0 auto;
-}
-
 /* Active room view */
 
 .room-view {
