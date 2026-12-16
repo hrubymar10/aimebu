@@ -517,6 +517,15 @@ func TestCheckProviderLimits(t *testing.T) {
 // limit is reported as a start that fails, naming the keys to set (the same ones the supervisor's refusal and the Providers page name), and so
 // is a provider the config no longer declares. Only a temporary config is ever read.
 func TestCheckProviderContextWindows(t *testing.T) {
+	// The reported flake: the random temp root happened to contain "730", which the old substring check matched
+	// inside the config path the description quotes. Point testing's temp root at a directory whose name carries
+	// those digits, so the check is judged on what doctor says and not on where the config happens to live.
+	forced, err := os.MkdirTemp("", "doctor-730")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(forced) })
+	t.Setenv("GOTMPDIR", forced) // testing's TempDir puts every path under this, so the quoted path carries 730
 	f := newDoctorFixture(t)
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
@@ -549,7 +558,11 @@ func TestCheckProviderContextWindows(t *testing.T) {
 	if strings.Contains(got.Description, "model fast") {
 		t.Fatalf("a model with a limit is reported too: %+v", got)
 	}
-	if strings.Contains(got.Description, "730") || !strings.Contains(got.Hint, "no fallback compaction point") {
+	// The old substring check for "730" also matched the same digits inside the config path the description
+	// quotes, when the random temp root happened to contain them (the CI flake on the rc.6 tip). The path is
+	// removed first, so the digits have to come from doctor itself: a fallback compaction value it would invent.
+	withoutPath := strings.ReplaceAll(got.Description, dir, "")
+	if strings.Contains(withoutPath, "730") || !strings.Contains(got.Hint, "no fallback compaction point") {
 		t.Fatalf("doctor must not offer a fallback point: %+v", got)
 	}
 	if !strings.Contains(got.Description, "provider lab-llm of OpenCode is not in") {
