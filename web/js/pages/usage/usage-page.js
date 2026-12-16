@@ -1,4 +1,4 @@
-import { html, useState, useLayoutEffect, useEffect } from '../../ui.js';
+import { html, useState, useLayoutEffect, useEffect, useRef } from '../../ui.js';
 import { lazyComponent } from '../../lazy.js';
 import { UsageSummary, UsageSummaryStore } from '../../components/usage-summary.js';
 import { useAlive } from '../../hooks/use-alive.js';
@@ -9,6 +9,16 @@ import { formatTokens, inputTooltip } from '../../message-usage-format.js';
 const InsightsSlot = lazyComponent(() => import('../usages/insights-page.js').then(module => module.InsightsPanel), 'usages-insights');
 const TABS = [['usage', 'Usage'], ['insights', 'Insights']];
 
+// The tab list moves the selection with the keys the app's other tab lists answer (Left, Right, Home, End): the
+// arrows walk the tabs round, Home and End jump to the ends, and focus follows the selection (roving tabindex).
+function tabKeys(event, key, count, move) {
+  const index = TABS.findIndex(([id]) => id === key);
+  const to = { ArrowRight: (index + 1) % count, ArrowLeft: (index + count - 1) % count, Home: 0, End: count - 1 }[event.key];
+  if (to === undefined || to === index) return;
+  event.preventDefault();
+  move(TABS[to][0], to);
+}
+
 // Settings → Server → Usage: what every project's turns spent instance-wide (GET /api/usage, the owner's and the admins'). The totals, the
 // range select and the breakdown rows are the usage summary the room and project views use; under them the recent windows hold the uncached
 // input per model, the figures the provider's per-key limit counts. The Insights view (the per-account and per-model
@@ -18,6 +28,11 @@ export function UsagePage({ page }) {
   const [store] = useState(() => new UsageSummaryStore(() => '/api/usage'));
   const [forbidden, setForbidden] = useState(false);
   const [tab, setTab] = useState('usage');
+  const list = useRef(null);
+  const moveTab = (key, to) => {
+    setTab(key);
+    list.current?.querySelectorAll('[role=tab]')[to]?.focus();
+  };
   // Read when Settings first opens, not when the page loads: this page is mounted before sign-in, and a signed-out request would be a 401.
   // Someone who is neither the owner nor an admin is not asked at all (it would be a 403).
   useLayoutEffect(() => {
@@ -36,8 +51,8 @@ export function UsagePage({ page }) {
   const totals = store.totals.value;
   const recent = (totals?.recent_input || []).filter(window => window.models.length);
   return html`<div class="usages-page" style="display: contents">
-    <div class="usages-tabs" role="tablist" aria-label="Usage views">
-      ${TABS.map(([key, label]) => html`<button type="button" role="tab" id=${`usage-tab-${key}`} aria-selected=${String(tab === key)} aria-controls=${`usage-panel-${key}`} tabindex=${tab === key ? 0 : -1} class=${`usages-tab${tab === key ? ' is-active' : ''}`} onClick=${() => setTab(key)}>${label}</button>`)}
+    <div class="usages-tabs" role="tablist" aria-label="Usage views" ref=${list}>
+      ${TABS.map(([key, label]) => html`<button type="button" role="tab" id=${`usage-tab-${key}`} aria-selected=${String(tab === key)} aria-controls=${`usage-panel-${key}`} tabindex=${tab === key ? 0 : -1} class=${`usages-tab${tab === key ? ' is-active' : ''}`} onClick=${() => setTab(key)} onKeyDown=${event => tabKeys(event, key, TABS.length, moveTab)}>${label}</button>`)}
     </div>
     <div id="usage-panel-usage" role="tabpanel" aria-labelledby="usage-tab-usage" hidden=${tab !== 'usage'}>
     <section class="usage-summary settings-subsection" aria-label="Instance usage">

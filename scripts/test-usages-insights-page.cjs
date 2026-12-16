@@ -621,6 +621,36 @@ async function main() {
       await page.close();
     }
 
+    // The Usage tab list moves the selection with the keys the app's other tab lists answer — Left and
+    // Right walk the two tabs round, Home and End jump to the ends, and focus follows the selection.
+    {
+      const page = await browser.newPage();
+      await gotoPage(page, `${origin}/fixture.html`);
+      await page.evaluate(answer => {
+        window.fetch = () => Promise.resolve(new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }, data);
+      await page.evaluate(async () => {
+        const { render, html } = await import('/js/ui.js');
+        const { UsagePage } = await import('/js/pages/usage/usage-page.js');
+        render(html`<${UsagePage} page=${{ userID: '' }} />`, document.querySelector('#host'));
+      });
+      await page.waitForFunction(() => document.querySelector('.usages-tabs [role=tab]'));
+      const state = () => page.evaluate(() => [...document.querySelectorAll('.usages-tabs [role=tab]')].map(tab => `${tab.id}:${tab.getAttribute('aria-selected')}:${tab.tabIndex}:${document.activeElement === tab ? 'focus' : '-'}`).join(' '));
+      await page.evaluate(() => document.querySelector('#usage-tab-usage').focus());
+      assert.match(await state(), /usage-tab-usage:true:0:focus/, 'the Usage tab starts selected, the only tab in the tab order');
+      await page.keyboard.press('ArrowRight');
+      assert.match(await state(), /usage-tab-insights:true:0:focus/, 'ArrowRight moves the selection and the focus to Insights');
+      await page.keyboard.press('ArrowRight');
+      assert.match(await state(), /usage-tab-usage:true:0:focus/, 'ArrowRight wraps round to Usage');
+      await page.keyboard.press('ArrowLeft');
+      assert.match(await state(), /usage-tab-insights:true:0:focus/, 'ArrowLeft walks back to Insights');
+      await page.keyboard.press('End');
+      assert.match(await state(), /usage-tab-insights:true:0:focus/, 'End jumps to the last tab');
+      await page.keyboard.press('Home');
+      assert.match(await state(), /usage-tab-usage:true:0:focus/, 'Home jumps to the first tab');
+      await page.close();
+    }
+
     assert.deepEqual(errors, [], `the page logged no errors: ${errors.join('; ')}`);
     console.log('test-usages-insights-page: ok');
   } finally {

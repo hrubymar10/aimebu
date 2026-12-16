@@ -594,7 +594,10 @@ period, not a measurement of today's usage or an alert threshold.
 ## Insights
 
 Settings → Server → Usage has two tabs: **Usage** (the instance-wide totals
-described above) and **Insights**. (The Accounts section, formerly "Accounts &
+described above) and **Insights**; the tab list moves the selection with the
+arrow keys (Left and Right walk the tabs round, Home and End jump to the ends,
+and focus follows the selection), like the app's other tab lists. (The Accounts
+section, formerly "Accounts &
 usage", keeps its `usages` route and no longer holds this tab; an old
 `#settings/server/usages/insights` link lands on Usage.) Insights reads
 `GET /api/usages/insights?range=<7d|30d|90d>&tz=<IANA zone>` — one JSON for every
