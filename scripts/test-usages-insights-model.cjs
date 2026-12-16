@@ -103,7 +103,15 @@ assert.deepEqual(model.timeOfDay.split, {
 assert.deepEqual(model.switches.days, ['2026-12-01', '2026-12-02']);
 assert.deepEqual(model.switches.series.map(row => [row.name, row.values]), [['Automatic switch', [2, null]], ['Stop on limit', [0, 1]]], 'an all-null series (manual logins, hidden by design) is not drawn');
 assert.deepEqual(model.byWork.chart.labels, ['codex', 'pi']);
-assert.deepEqual(model.byWork.chart.series.map(row => [row.name, row.values]), [['leader', [2, 0]], ['worker', [4, 3]]]);
+assert.deepEqual(model.byWork.chart.series.map(row => [row.name, row.values]), [['worker', [4, 3]], ['leader', [2, 0]]], 'the sessions chart orders its roles by their session total, biggest first');
+// A role without a session would only draw a hairline sliver in a late, pale colour, so the chart folds it out; the
+// tables beside the chart keep every role.
+const sparse = m.normalizeInsights({ by_work: { sessions_by_role_harness: [
+  { role: 'worker', harness: 'pi', sessions: 1 },
+  { role: 'reviewer', harness: 'pi', sessions: 9 },
+  { role: 'idle', harness: 'pi', sessions: 0 },
+] } });
+assert.deepEqual(sparse.byWork.chart.series.map(row => [row.name, row.values]), [['reviewer', [9]], ['worker', [1]]], 'the sessions chart drops the roles without a session and orders the rest by size');
 assert.deepEqual(model.quota.windows.map(window => window.sessionPeak), [92, null], 'a window without a session peak is kept for the table but not charted');
 assert.deepEqual(model.harnesses.piOpenCode.map(row => [row.harness, row.model, row.provider, row.tokens, row.shareWithoutTokens]), [['pi', 'glm', 'vendor', null, 0.25]]);
 assert.equal(model.harnesses.codex[0].accounts, null, 'null accounts stay unknown, not 0');

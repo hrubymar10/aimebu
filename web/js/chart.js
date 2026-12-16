@@ -2,6 +2,9 @@ import { html, useEffect, useRef, useState } from './ui.js';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, limit) => typeof value === 'string' && Array.from(value).length <= limit;
+// The series colours, in draw order. The default list is the one every chart has always drawn with; a caller may pass
+// its own palette (the Insights charts pass categorical colours only, so no series reads as disabled text) without
+// touching the chat plan charts, which pass none and keep this list.
 const colors = ['var(--accent)', 'var(--green-text)', 'var(--orange)', 'var(--purple)', 'var(--red)', 'var(--text-primary)', 'var(--accent-hover)', 'var(--text-secondary)'];
 
 // Match the answer validator: old messages and messages from another server still need a safe fallback here.
@@ -56,7 +59,8 @@ const shorten = label => Array.from(label).length > 15 ? `${Array.from(label).sl
 
 // `highlight` shades whole label groups (the hours a range treats as night); `reference` draws a dashed line at a value
 // (a 100% quota ceiling). Both are drawing-only and optional, so the visual-plan charts draw exactly as before.
-export function Chart({ data, highlight = null, reference = null }) {
+export function Chart({ data, highlight = null, reference = null, palette = null }) {
+  const seriesColors = Array.isArray(palette) && palette.length ? palette : colors;
   const [active, setActive] = useState(null);
   const figure = useRef(null);
   const [width, setWidth] = useState(maxWidth);
@@ -79,12 +83,12 @@ export function Chart({ data, highlight = null, reference = null }) {
     const attrs = { tabIndex: 0, role: 'img', 'aria-label': label,
       onMouseEnter: () => setActive({ label, x, y }), onMouseLeave: () => setActive(null),
       onFocus: () => setActive({ label, x, y }), onBlur: () => setActive(null) };
-    marks.push(shape(attrs, colors[seriesIndex], label));
+    marks.push(shape(attrs, seriesColors[seriesIndex % seriesColors.length], label));
   };
   data.series.forEach((series, seriesIndex) => {
     if (data.kind === 'line') {
       const points = series.values.map((value, index) => `${plot.left + groupWidth * (index + .5)},${scale.y(value)}`).join(' ');
-      marks.push(html`<polyline class="visual-plan-chart-line" points=${points} fill="none" stroke=${colors[seriesIndex]} stroke-width="2.5" />`);
+      marks.push(html`<polyline class="visual-plan-chart-line" points=${points} fill="none" stroke=${seriesColors[seriesIndex % seriesColors.length]} stroke-width="2.5" />`);
       series.values.forEach((value, index) => {
         const x = plot.left + groupWidth * (index + .5), y = scale.y(value);
         point(series, seriesIndex, index, x, y, value, (attrs, color, label) => html`<circle class="visual-plan-chart-mark" cx=${x} cy=${y} r="5" fill=${color} ...${attrs}><title>${label}</title></circle>`);
@@ -119,7 +123,7 @@ export function Chart({ data, highlight = null, reference = null }) {
       ${data.y_label ? html`<text class="visual-plan-chart-axis-label" transform=${`translate(16 ${plot.top + plotHeight / 2}) rotate(-90)`} text-anchor="middle">${data.y_label}</text>` : null}
       ${marks}
     </svg>
-    ${data.series.length > 1 ? html`<div class="visual-plan-chart-legend">${data.series.map((series, index) => html`<span><i style=${{ backgroundColor: colors[index] }}></i>${seriesNames[index]}</span>`)}</div>` : null}
+    ${data.series.length > 1 ? html`<div class="visual-plan-chart-legend">${data.series.map((series, index) => html`<span><i style=${{ backgroundColor: seriesColors[index % seriesColors.length] }}></i>${seriesNames[index]}</span>`)}</div>` : null}
     ${active ? html`<div class="visual-plan-chart-tooltip" role="status" style=${{ left: `${active.x / width * 100}%`, top: `${active.y / height * 100}%` }}>${active.label}</div>` : null}
   </figure>`;
 }

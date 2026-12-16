@@ -186,6 +186,13 @@ function roles(work) {
   const harnesses = unique(links.map(row => row.harness));
   const roleNames = unique(links.map(row => row.role));
   const sessionTotals = role => harnesses.map(harness => sum(links.filter(row => row.role === role && row.harness === harness).map(row => row.sessions)));
+  // The chart's series are the roles that actually have sessions, biggest first: a role without a session would only
+  // draw a hairline (the draw never leaves a fully empty slot invisible otherwise) and a pale late colour, so it is
+  // folded out here — the tables beside the chart keep every role. The chat plan charts are untouched by this.
+  const chartRoles = roleNames
+    .map(role => ({ role, values: sessionTotals(role) }))
+    .filter(row => row.values.some(value => value > 0))
+    .sort((a, b) => sum(b.values) - sum(a.values));
   return {
     projects: list(work.by_project).map(row => {
       const source = record(row);
@@ -199,8 +206,8 @@ function roles(work) {
       const source = record(row);
       return { role: text(source.role, 'No role'), responses: num(source.responses), turns: num(source.turns), tokens: num(source.tokens), sessions: num(source.sessions), value: num(source.cost), agent_seconds: num(source.agent_seconds), share: num(source.share) };
     }),
-    chart: harnesses.length && roleNames.length
-      ? { kind: 'stacked_bar', title: 'Sessions by role and harness', x_label: 'Harness', y_label: 'Sessions', labels: harnesses, series: roleNames.map(role => ({ name: role, values: sessionTotals(role) })) }
+    chart: harnesses.length && chartRoles.length
+      ? { kind: 'stacked_bar', title: 'Sessions by role and harness', x_label: 'Harness', y_label: 'Sessions', labels: harnesses, series: chartRoles.map(row => ({ name: row.role, values: row.values })) }
       : null,
     links,
     roleTable: byRoleTable,
