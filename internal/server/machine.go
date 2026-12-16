@@ -166,6 +166,10 @@ func (c *machineConn) recordStopCause(cause string) {
 func (c *machineConn) stopWithCause(cause string) {
 	c.stopOnce.Do(func() {
 		c.recordStopCause(cause)
+		// One line per connection, at the stop itself: the machine, its journal and the first recorded cause (a read
+		// error recorded before a queue-full stop keeps the read error), so a connection the server stopped shows its
+		// reason in the log instead of ending silently behind the near-full and pressure lines.
+		log.Printf("machine %s: connection stopped: journal=%s cause=%s", c.id, c.journalID, c.disconnectCause())
 		close(c.done)
 		c.closedAt.Store(time.Now().UnixNano())
 		if c.conn != nil {

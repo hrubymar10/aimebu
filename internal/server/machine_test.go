@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -319,6 +320,61 @@ func TestMachineInboundQueueClosesAtByteBudget(t *testing.T) {
 	}
 	if cause := active.disconnectCause(); !strings.Contains(cause, "handler queue byte budget exceeded") {
 		t.Fatalf("byte-budget disconnect cause: %q", cause)
+	}
+}
+
+// A queue-full stop of a real supervisor connection logs one line with the machine, its journal and the cause, so a connection the server
+// closed shows its reason in the server log instead of ending silently. Not parallel: it swaps the process-wide log output.
+func TestMachineQueueFullStopLogsCause(t *testing.T) {
+	var logs lockedBuffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	f := newFixture(t)
+	f.seed()
+	f.srv.machineInboundLimits = machineInboundLimits{warnFrames: 4, maxFrames: 8}
+	conn, _ := dialInstance(t, f, "stop-cause-log", f.srv.Version, nil, nil)
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	release := make(chan struct{})
+	defer close(release)
+	f.srv.saveWarmSeen = func(ctx context.Context, _, _ string) error {
+		enteredOnce.Do(func() { close(entered) })
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	writeCommandFrame(t, conn, protocol.Frame{V: protocol.Version, Type: protocol.WarmStateFrame,
+		Warm: &protocol.WarmReport{Seq: 1, Processes: 1}})
+	select {
+	case <-entered:
+	case <-time.After(machineWaitGuard):
+		t.Fatal("warm write did not begin")
+	}
+	raw, _ := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.CommandReport})
+	for range 9 {
+		ctx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
+		err := conn.Write(ctx, websocket.MessageText, raw)
+		cancel()
+		if err != nil {
+			break
+		}
+	}
+	readCtx, cancel := context.WithTimeout(t.Context(), machineWaitGuard)
+	defer cancel()
+	for {
+		if _, _, err := conn.Read(readCtx); err != nil {
+			if strings.Contains(err.Error(), "context deadline exceeded") {
+				t.Fatalf("socket stayed open after the handler queue filled: %v", err)
+			}
+			break
+		}
+	}
+	want := "machine " + f.machineID + ": connection stopped: journal=stop-cause-log cause=handler queue full: depth=8 capacity=8"
+	if got := strings.Count(logs.String(), want); got != 1 {
+		t.Fatalf("want one %q line, got %d in:\n%s", want, got, logs.String())
 	}
 }
 
