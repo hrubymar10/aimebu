@@ -1,6 +1,6 @@
 import { html, signal, batch, useState, useEffect } from '../../ui.js';
 import { request, currentUser } from '../../api.js';
-import { timeSettings } from '../../time.js';
+import { timeSettings, formatDate } from '../../time.js';
 import { RANGES, DEFAULT_RANGE, insightsPath, isEmpty, normalizeInsights, METRIC_KEYS, DEFAULT_METRIC, readMetric, saveMetric } from './insights-model.js';
 import { InsightsView } from './insights-view.js';
 
@@ -59,9 +59,10 @@ export class InsightsStore {
   destroy() { this.alive = false; this.generation++; this.controller?.abort(); this.controller = null; }
 }
 
-function RangeButtons({ range, onRange }) {
+function RangeButtons({ range, onRange, firstRecord = '' }) {
   return html`<span class="insights-range" role="group" aria-label="Range">
     ${RANGES.map(([key, label]) => html`<button type="button" class=${`btn insights-range-button${range === key ? ' is-active' : ''}`} aria-pressed=${String(range === key)} onClick=${() => onRange(key)}>${label}</button>`)}
+    ${firstRecord ? html`<span class="insights-range-since">Data since ${formatDate(firstRecord)}</span>` : null}
   </span>`;
 }
 
@@ -82,7 +83,7 @@ export function InsightsPanel({ store: given = null, fetchInsights = null, tz = 
   const model = store.model.value, error = store.error.value, loading = store.loading.value, range = store.range.value;
   return html`<div class="insights-panel" aria-busy=${String(loading)}>
     <div class="insights-toolbar">
-      <${RangeButtons} range=${range} onRange=${next => store.setRange(next)} />
+      <${RangeButtons} range=${range} onRange=${next => store.setRange(next)} firstRecord=${model?.firstRecord || ''} />
       ${loading && model ? html`<span class="insights-status" role="status">Loading…</span>` : null}
     </div>
     <p id="insights-error" class="error" role="alert">${error}</p>

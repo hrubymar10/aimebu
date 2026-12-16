@@ -780,3 +780,38 @@ func TestUsageInsightsKpiCountsAndRestrictions(t *testing.T) {
 		t.Fatalf("projects with usage = %v, want a real 0 when the range has no usage rows", quietKPI["projects"])
 	}
 }
+
+// first_record is the time of the earliest usage record in the projects the caller can read, whatever range the read
+// asks for; a record in a project the caller is not in does not move it, and with no record at all it is the empty
+// string.
+func TestUsageInsightsFirstRecord(t *testing.T) {
+	t.Parallel()
+	f := seedInsights(t)
+	f.seedWork(t)
+	// A record long before the asked range is still the start: the field answers for the projects, not the window.
+	insightsSeedUsage(t, f.s, f.project.ID, insightUsageRow{id: "use_oldest", agentID: "agt_lead", roomID: f.room.ID, turnID: "trn_lead", model: "gpt-6-sol",
+		at: time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC), in: insightsInt(1), out: insightsInt(1)})
+	// A record in a project the caller is not in is even earlier and must not move the value.
+	insightsSeedUsage(t, f.s, f.other.ID, insightUsageRow{id: "use_foreign_early", agentID: "agt_other", roomID: f.otherRoom.ID, turnID: "trn_other", model: "gpt-6-sol",
+		at: time.Date(2026, 5, 1, 7, 0, 0, 0, time.UTC), in: insightsInt(1), out: insightsInt(1)})
+	out := f.read(t, UsageInsightsOptions{Range: "7d"})
+	if out.FirstRecord != "2026-05-01T08:00:00.000000000Z" {
+		t.Fatalf("first record: %q", out.FirstRecord)
+	}
+	both, err := f.s.UsageInsights(context.Background(), UsageInsightsOptions{Range: "7d", TZ: "Europe/Prague", ProjectIDs: []string{f.project.ID, f.other.ID}, Now: f.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if both.FirstRecord != "2026-05-01T07:00:00.000000000Z" {
+		t.Fatalf("first record with both projects: %q", both.FirstRecord)
+	}
+}
+
+func TestUsageInsightsFirstRecordWithoutRecords(t *testing.T) {
+	t.Parallel()
+	f := seedInsights(t)
+	out := f.read(t, UsageInsightsOptions{})
+	if out.FirstRecord != "" {
+		t.Fatalf("first record without any usage: %q", out.FirstRecord)
+	}
+}

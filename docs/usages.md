@@ -637,6 +637,9 @@ The tab shows:
   prints — a chart inside it keeps the name in its accessible label, a
   table inside a details keeps the toggle's summary, and a harness table's
   caption is the heading itself.
+- A "Data since" hint beside the range buttons names the earliest usage
+  record the projects hold (`first_record`, whatever range is asked), in the
+  profile's zone; it stays hidden while there is none.
 - The charts draw with categorical colours only (no series reads as disabled
   text), and a session role whose whole total is a sliver of the biggest
   role's folds into one `Other` series; the tables keep every role. Under
@@ -706,6 +709,7 @@ and never `null`):
 ```
 {
   "range": "30d", "tz": "Europe/Prague", "since": "…", "until": "…",
+  "first_record": "…",
   "kpi": {
     "cost": 0, "cost_coverage": "known|estimated|partial|unknown",
     "turns": 0, "responses": 0,

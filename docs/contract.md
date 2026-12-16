@@ -1385,6 +1385,9 @@ Inbox, usage, events, settings
   day, the hour, the model, the project, the room and the role), the same
   once-per-group semantics the turn counts already use, so groups need not add
   up when a turn spans days or models.
+  `first_record` is the time of the earliest usage record in the projects the
+  caller can read, as an RFC 3339 UTC string, whatever `range` asks for; it is
+  the empty string when there is none.
 - **event**(id, seq UNIQUE, kind, project_id?, room_id?, agent_id?,
   turn_id?, payload_json, created_at, raw_hash?) — same transaction as the change;
   `raw_hash` is the sha256 of a supervisor event's raw frame, for the replay-conflict check (migration 155); NULL on every other event and on rows written before the migration, which are checked against the frame their payload still carries

@@ -26,7 +26,7 @@ const server = http.createServer((req, res) => {
 });
 
 const data = {
-  range: '30d', tz: 'Europe/Prague', since: '2026-11-14T00:00:00Z', until: '2026-12-14T00:00:00Z',
+  range: '30d', tz: 'Europe/Prague', since: '2026-11-14T00:00:00Z', until: '2026-12-14T00:00:00Z', first_record: '2026-11-01T09:30:00Z',
   kpi: {
     cost: 123.45, tokens: 98765, tokens_cache_read: 40000, tokens_cache_write: 500, agent_seconds: 72000, cost_coverage: 'estimated', turns: 120, responses: 400,
     agents_at_once: { typical: 4, peak: 9, slot_minutes: 10, slots: 4320, active_slots: 55, leaders: { typical: 1, peak: 2 }, workers: { typical: 3, peak: 7 } },
@@ -725,6 +725,22 @@ async function main() {
       await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
       assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#insights-kind .visual-plan-chart-series-0')).strokeDasharray), 'none', 'the pattern is only for high contrast');
       await page.close();
+    }
+
+    // The "Data since" hint rides the answer, in the profile's zone, and stays hidden while there is no record.
+    {
+      const page = await mount(data);
+      await page.waitForSelector('.insights-range-since');
+      const hint = await page.$eval('.insights-range-since', node => node.textContent);
+      assert.match(hint, /^Data since /, 'the range buttons carry the data-since hint');
+      assert.ok(hint.length > 'Data since '.length, 'the hint names a date');
+      await page.close();
+      const quiet = JSON.parse(JSON.stringify(data));
+      delete quiet.first_record;
+      const empty = await mount(quiet);
+      await empty.waitForFunction(() => document.querySelector('.insights-range .is-active'));
+      assert.equal(await empty.$('.insights-range-since'), null, 'the hint stays hidden when the answer carries no first_record');
+      await empty.close();
     }
 
     assert.deepEqual(errors, [], `the page logged no errors: ${errors.join('; ')}`);

@@ -136,6 +136,10 @@ assert.deepEqual(model.gaps, [{ key: 'turns_without_tokens', label: 'Turns witho
 assert.equal(m.isEmpty(m.normalizeInsights(null)), true);
 assert.equal(m.isEmpty(m.normalizeInsights({ kpi: { turns: 0, responses: 0, cost: 0 }, daily_by_model: [], by_model: [] })), true);
 assert.equal(m.isEmpty(m.normalizeInsights({ kpi: { turns: 1, responses: 1, cost: null } })), false, 'activity with an unknown cost is not empty');
+// first_record rides the whole document: it is the projects' earliest record, whatever range the read asks for, and
+// empty when there is none.
+assert.equal(m.normalizeInsights({ first_record: '2026-05-01T08:00:00.000000000Z' }).firstRecord, '2026-05-01T08:00:00.000000000Z');
+assert.equal(m.normalizeInsights({}).firstRecord, '', 'a missing first_record stays empty');
 
 // Charts: daily stacked bars, at most eight series (the top seven and Other), and null labels when there is nothing to draw.
 const daily = m.dailyChart(model.daily);

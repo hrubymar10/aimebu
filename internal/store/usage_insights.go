@@ -288,6 +288,7 @@ type UsageInsights struct {
 	TZ            string                   `json:"tz"`
 	Since         string                   `json:"since"`
 	Until         string                   `json:"until"`
+	FirstRecord   string                   `json:"first_record"`
 	KPI           UsageInsightsKPI         `json:"kpi"`
 	DailyByModel  []UsageInsightsDayModel  `json:"daily_by_model"`
 	ByModel       []UsageInsightsModel     `json:"by_model"`
@@ -321,6 +322,32 @@ func usageInsightsFilter(prefix string, since, until time.Time, projects []strin
 		f.args = append(f.args, id)
 	}
 	return f
+}
+
+// insightsFirstRecord reads the time of the earliest usage record in the projects the caller may see, whatever range
+// the read asks for: it is the data's own start, the "Data since" hint beside the range buttons. The same project
+// scoping as every other aggregate carries (the caller's projects; a caller with none sees nothing), and the empty
+// string when there is no record to name.
+func (s *Store) insightsFirstRecord(ctx context.Context, projects []string) (string, error) {
+	if len(projects) == 0 {
+		return "", nil
+	}
+	args := make([]any, 0, len(projects))
+	for _, id := range projects {
+		args = append(args, id)
+	}
+	var earliest *string
+	err := s.readDB.QueryRowContext(ctx, "SELECT MIN(created_at) FROM usage_record WHERE project_id IN ("+insightsPlaceholders(len(projects))+")", args...).Scan(&earliest)
+	if err != nil {
+		return "", err
+	}
+	if earliest == nil || *earliest == "" {
+		return "", nil
+	}
+	if _, err := time.Parse(timestampLayout, *earliest); err != nil {
+		return "", nil
+	}
+	return *earliest, nil
 }
 
 // insightsBucket is how usage rows are grouped before Go turns them into the caller's days and hours: by UTC hour when every offset in the
@@ -570,6 +597,11 @@ func (s *Store) UsageInsights(ctx context.Context, opts UsageInsightsOptions) (U
 	}
 
 	filter := usageInsightsFilter("u", since, until, projects)
+	first, err := s.insightsFirstRecord(ctx, projects)
+	if err != nil {
+		return UsageInsights{}, err
+	}
+	out.FirstRecord = first
 	bucket := insightsBucketFor(since, until, loc)
 	seconds, err := s.insightsTurnSeconds(ctx, projects, since, until)
 	if err != nil {

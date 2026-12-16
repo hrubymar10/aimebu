@@ -314,6 +314,7 @@ export function normalizeInsights(raw) {
     range: text(source.range, ''),
     since: text(source.since, ''),
     until: text(source.until, ''),
+    firstRecord: text(source.first_record, ''),
     kpis: {
       cost: num(kpis.cost),
       tokens: num(kpis.tokens),
