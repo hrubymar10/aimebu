@@ -1,0 +1,168 @@
+package worktree
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestListOrphansFindsUnownedWorktreesAndFolders(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")
+	if err := os.MkdirAll(worktreeRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	orphanPath := filepath.Join(worktreeRoot, "orphan_wt")
+	gitIn(t, root, "worktree", "add", "-q", "-b", "orphan_branch", orphanPath, "HEAD")
+	if err := os.WriteFile(filepath.Join(orphanPath, "scratch.txt"), []byte("scratch"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	leftover := filepath.Join(worktreeRoot, "leftover")
+	if err := os.MkdirAll(leftover, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftover, "file.txt"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	owned, err := Ensure(ctx, root, "room_owned", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(owned.Path, "tmp", "parent-base")
+	gitIn(t, root, "worktree", "add", "-q", "-b", "nested_branch", nested, "HEAD")
+	orphans, err := ListOrphans(ctx, root, map[string]bool{owned.Path: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Orphan{}
+	for _, orphan := range orphans {
+		byName[orphan.Name] = orphan
+	}
+	if _, ok := byName["room_owned"]; ok {
+		t.Fatalf("owned worktree listed: %+v", orphans)
+	}
+	orphan, ok := byName["orphan_wt"]
+	if !ok || !orphan.Registered || orphan.GitStatus != "dirty" || orphan.DirtyFiles != 1 || orphan.Branch != "orphan_branch" || orphan.Bytes <= int64(len("scratch")) || orphan.LastModified == "" || orphan.State != "orphan" {
+		t.Fatalf("orphan worktree=%+v all=%+v", orphan, orphans)
+	}
+	left, ok := byName["leftover"]
+	if !ok || left.Registered || left.GitStatus != "not a worktree" || left.Bytes != 1 || left.LastModified == "" || left.State != "orphan" {
+		t.Fatalf("leftover=%+v all=%+v", left, orphans)
+	}
+	nestedOrphan, ok := byName["room_owned/tmp/parent-base"]
+	if !ok || !nestedOrphan.Registered || nestedOrphan.Branch != "nested_branch" {
+		t.Fatalf("nested=%+v all=%+v", nestedOrphan, orphans)
+	}
+}
+
+func TestRemoveOrphanAppliesKeepRulesAndForce(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")
+	if err := os.MkdirAll(worktreeRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dirtyPath := filepath.Join(worktreeRoot, "dirty_wt")
+	gitIn(t, root, "worktree", "add", "-q", "-b", "dirty_branch", dirtyPath, "HEAD")
+	if err := os.WriteFile(filepath.Join(dirtyPath, "untracked.txt"), []byte("work"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := RemoveOrphan(ctx, root, dirtyPath, false)
+	if err != nil || kept.State != "preserved" || !strings.Contains(kept.Reason, "uncommitted or generated") {
+		t.Fatalf("non-force dirty=%+v err=%v", kept, err)
+	}
+	if _, err := os.Stat(dirtyPath); err != nil {
+		t.Fatalf("dirty orphan removed: %v", err)
+	}
+	removed, err := RemoveOrphan(ctx, root, dirtyPath, true)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("force dirty=%+v err=%v", removed, err)
+	}
+	if _, err := os.Stat(dirtyPath); !os.IsNotExist(err) {
+		t.Fatalf("dirty orphan still there: %v", err)
+	}
+	if got := gitIn(t, root, "rev-parse", "--verify", "refs/heads/dirty_branch"); got == "" {
+		t.Fatal("branch was deleted")
+	}
+	leftover := filepath.Join(worktreeRoot, "leftover")
+	if err := os.MkdirAll(leftover, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftover, "file.txt"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept, err = RemoveOrphan(ctx, root, leftover, false)
+	if err != nil || kept.State != "preserved" || kept.Reason != "not a git worktree" {
+		t.Fatalf("non-force leftover=%+v err=%v", kept, err)
+	}
+	removed, err = RemoveOrphan(ctx, root, leftover, true)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("force leftover=%+v err=%v", removed, err)
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("leftover still there: %v", err)
+	}
+	outside := filepath.Join(root, "outside")
+	gitIn(t, root, "worktree", "add", "-q", "-b", "outside_branch", outside, "HEAD")
+	removed, err = RemoveOrphan(ctx, root, outside, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("registered outside=%+v err=%v", removed, err)
+	}
+	plain := filepath.Join(root, "plain")
+	if err := os.MkdirAll(plain, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = RemoveOrphan(ctx, root, plain, true)
+	var wtErr *Error
+	if !errors.As(err, &wtErr) || wtErr.Code != "unsafe_path" {
+		t.Fatalf("plain error=%v", err)
+	}
+}
+
+func TestRemoveOrphanGuardedRefusesOwnedOrActiveBeforeTouching(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")
+	if err := os.MkdirAll(worktreeRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(worktreeRoot, "guarded")
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "keep.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		inUse, owned bool
+		code         string
+	}{
+		{"owned", false, true, "worktree_owned"},
+		{"in use", true, false, "worktree_in_use"},
+	} {
+		_, err := RemoveOrphanGuarded(ctx, root, path, true, func(context.Context, string) (bool, bool, error) {
+			return tc.inUse, tc.owned, nil
+		})
+		var wtErr *Error
+		if !errors.As(err, &wtErr) || wtErr.Code != tc.code {
+			t.Fatalf("%s: err=%v want %s", tc.name, err, tc.code)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s: removed despite guard: %v", tc.name, err)
+		}
+	}
+	removed, err := RemoveOrphanGuarded(ctx, root, path, true, func(context.Context, string) (bool, bool, error) {
+		return false, false, nil
+	})
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("guarded remove=%+v err=%v", removed, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("guarded orphan survived: %v", err)
+	}
+}

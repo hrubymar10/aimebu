@@ -53,6 +53,11 @@ func (f *pruneFixture) write(name, body string) {
 // config directory holds the doctor key the command must present.
 func newPruneFixture(t *testing.T, rooms map[string]string) *pruneFixture {
 	t.Helper()
+	return newPruneFixtureWithOrphans(t, rooms, nil)
+}
+
+func newPruneFixtureWithOrphans(t *testing.T, rooms map[string]string, orphans []string) *pruneFixture {
+	t.Helper()
 	config := t.TempDir()
 	t.Setenv("AIMEBU_CONFIG_DIR", config)
 	if err := os.MkdirAll(filepath.Join(config, "server"), 0o700); err != nil {
@@ -85,7 +90,18 @@ func newPruneFixture(t *testing.T, rooms map[string]string) *pruneFixture {
 			first = false
 			body.WriteString(`{"id":"` + id + `","project_id":"prj_1","closed_at":"2026-01-02 03:04:05"}`)
 		}
-		body.WriteString(`]}`)
+		body.WriteString(`]`)
+		if len(orphans) > 0 {
+			body.WriteString(`,"orphans":[`)
+			for i, path := range orphans {
+				if i > 0 {
+					body.WriteString(",")
+				}
+				body.WriteString(`{"name":"leftover","path":"` + path + `"}`)
+			}
+			body.WriteString(`]`)
+		}
+		body.WriteString(`}`)
 		_, _ = w.Write([]byte(body.String()))
 	}))
 	t.Cleanup(server.Close)
@@ -233,6 +249,16 @@ func TestPruneBranchesDryRunListsTheEligibleSetAndDeletesNothing(t *testing.T) {
 	}
 	if !f.exists(f.worktree(roomMerged)) {
 		t.Error("a dry run removed a worktree")
+	}
+}
+
+func TestPruneBranchesDryRunListsOrphanWorktreesWithoutDeleting(t *testing.T) {
+	orphan := "/repo/.aimebu/worktrees/leftover"
+	f := newPruneFixtureWithOrphans(t, map[string]string{}, []string{orphan})
+	out := f.run(false, false)
+	want(t, out, "Orphan worktree: "+orphan, "Dry-run complete")
+	if !f.exists(f.repo) {
+		t.Fatal("the repository disappeared")
 	}
 }
 

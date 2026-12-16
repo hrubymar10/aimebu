@@ -273,9 +273,15 @@ func (s *Server) doctorClosedRooms(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	orphans := s.collectOrphans(r.Context())
+	answer := make([]protocol.DoctorOrphan, 0, len(orphans))
+	for _, orphan := range orphans {
+		answer = append(answer, protocol.DoctorOrphan{Name: orphan.Name, Path: orphan.Path})
+	}
 	writeJSON(w, 200, struct {
-		Rooms []protocol.DoctorClosedRoom `json:"rooms"`
-	}{Rooms: rooms})
+		Rooms   []protocol.DoctorClosedRoom `json:"rooms"`
+		Orphans []protocol.DoctorOrphan     `json:"orphans,omitempty"`
+	}{Rooms: rooms, Orphans: answer})
 }
 
 // selfTestNameUnsafe is what a target name may not hold: it names a scratch directory.

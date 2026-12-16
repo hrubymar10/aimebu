@@ -26,13 +26,15 @@ func (s *Store) AgentHomeRoomID(ctx context.Context, agentID string) (string, er
 	return roomID, err
 }
 
-// RoomWorktreeInUse says whether a live agent works in the checkout, which blocks removing it.
+// RoomWorktreeInUse says whether a live agent or a queued or running command works in the checkout, which blocks removing it.
 func (s *Store) RoomWorktreeInUse(ctx context.Context, machineID, path string) (bool, error) {
-	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent a JOIN checkout c ON c.id=a.checkout_id
-		WHERE a.machine_id=? AND c.canonical_path=? AND a.revoked_at IS NULL
-		AND (a.desired!='stopped' OR a.observed!='stopped')`, machineID, path).Scan(&count)
-	return count > 0, err
+	return s.CheckoutInUse(ctx, machineID, path)
+}
+
+// CheckoutInUse says whether a live agent works in the checkout, or a queued or running run_command job's cwd is inside it.
+func (s *Store) CheckoutInUse(ctx context.Context, machineID, path string) (bool, error) {
+	inUse, _, err := s.WorktreeGuard(ctx, machineID, path, "")
+	return inUse, err
 }
 
 // ClosedRoomWorktrees lists the worktrees of closed task rooms that still stand ready on some machine, ordered by room id and machine id

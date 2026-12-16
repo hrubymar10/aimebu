@@ -158,6 +158,13 @@ func (s *Server) runCleanup(ctx context.Context, dryRun bool, actor string) ([]s
 		record(entry)
 	}
 
+	for _, entry := range s.reclaimPreservedClosedRoomBuildOutputs(ctx, dryRun) {
+		record(entry)
+	}
+	for _, entry := range s.reclaimOldOrphanBuildOutputs(ctx, now, dryRun) {
+		record(entry)
+	}
+
 	if settings.AttachmentDays > 0 {
 		old, err := s.Store.AttachmentsOlderThan(ctx, now.AddDate(0, 0, -settings.AttachmentDays))
 		if err != nil {
@@ -435,6 +442,7 @@ type diskReport struct {
 	Categories  []diskCategory        `json:"categories"`
 	Projects    []diskProject         `json:"projects"`
 	Worktrees   []diskWorktree        `json:"worktrees"`
+	Orphans     []diskOrphan          `json:"orphans,omitempty"`
 	Machines    []diskMachine         `json:"machines,omitempty"`
 	FreeBytes   int64                 `json:"free_bytes"`
 	VolumeBytes int64                 `json:"volume_bytes"`
@@ -597,6 +605,11 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 			continue
 		}
 		projectOf(id, names[id]).Attachments += bytes
+	}
+	report.Orphans = s.collectOrphans(ctx)
+	for _, orphan := range report.Orphans {
+		worktreeBytes += orphan.Bytes
+		projectOf(orphan.ProjectID, names[orphan.ProjectID]).Worktrees += orphan.Bytes
 	}
 	for id, p := range byProject {
 		if p.Name == "" {

@@ -72,42 +72,43 @@ func pruneBranchesRepo(flagValue string) (string, error) {
 // is the database's owner, so no second process ever opens the SQLite file (a read-only open from a second process took a live
 // server down once). Every failure — no key file, an unreachable server, a rejected key, an older build, an unreadable answer —
 // is one clear line and an error, so nothing is pruned.
-func closedRoomIDs(ctx context.Context, config serverConfig) (map[string]bool, error) {
+func closedRoomIDs(ctx context.Context, config serverConfig) (map[string]bool, []protocol.DoctorOrphan, error) {
 	key, keyCheck, ok := readDoctorKey(config.root)
 	if !ok {
-		return nil, fmt.Errorf("%s: nothing pruned", keyCheck.Description)
+		return nil, nil, fmt.Errorf("%s: nothing pruned", keyCheck.Description)
 	}
 	requestURL := "http://" + net.JoinHostPort(config.bind, strconv.Itoa(config.port)) + "/api/doctor/closed-rooms"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("server not reachable: nothing pruned (%v)", err)
+		return nil, nil, fmt.Errorf("server not reachable: nothing pruned (%v)", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := doctorHTTPClient(5 * time.Second).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("server not reachable: nothing pruned (%v)", err)
+		return nil, nil, fmt.Errorf("server not reachable: nothing pruned (%v)", err)
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusForbidden:
-		return nil, fmt.Errorf("the server refused the doctor key: nothing pruned")
+		return nil, nil, fmt.Errorf("the server refused the doctor key: nothing pruned")
 	case http.StatusNotFound:
-		return nil, fmt.Errorf("the server at %s has no /api/doctor/closed-rooms (an older build): nothing pruned", requestURL)
+		return nil, nil, fmt.Errorf("the server at %s has no /api/doctor/closed-rooms (an older build): nothing pruned", requestURL)
 	default:
-		return nil, fmt.Errorf("GET %s: HTTP %d: nothing pruned", requestURL, resp.StatusCode)
+		return nil, nil, fmt.Errorf("GET %s: HTTP %d: nothing pruned", requestURL, resp.StatusCode)
 	}
 	var answer struct {
-		Rooms []protocol.DoctorClosedRoom `json:"rooms"`
+		Rooms   []protocol.DoctorClosedRoom `json:"rooms"`
+		Orphans []protocol.DoctorOrphan     `json:"orphans"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
-		return nil, fmt.Errorf("the answer of %s is unreadable: nothing pruned (%v)", requestURL, err)
+		return nil, nil, fmt.Errorf("the answer of %s is unreadable: nothing pruned (%v)", requestURL, err)
 	}
 	closed := map[string]bool{}
 	for _, room := range answer.Rooms {
 		closed[room.ID] = true
 	}
-	return closed, nil
+	return closed, answer.Orphans, nil
 }
 
 // branchPlan is a branch that passed every check, with the tip it was judged at: the delete only removes that tip.
@@ -118,7 +119,7 @@ func pruneBranches(ctx context.Context, repo string, apply, held bool, stdout, s
 	if err != nil {
 		return fmt.Errorf("could not resolve server config: nothing pruned (%v)", err)
 	}
-	closed, err := closedRoomIDs(ctx, config)
+	closed, orphans, err := closedRoomIDs(ctx, config)
 	if err != nil {
 		return err
 	}
@@ -188,7 +189,7 @@ func pruneBranches(ctx context.Context, repo string, apply, held bool, stdout, s
 	}
 
 	fmt.Fprintln(stdout, "Dry-run report:")
-	if len(wtPrune) == 0 && len(brPrune) == 0 {
+	if len(wtPrune) == 0 && len(brPrune) == 0 && len(orphans) == 0 {
 		fmt.Fprintln(stdout, "Nothing to prune.")
 	}
 	for _, wt := range wtPrune {
@@ -199,6 +200,9 @@ func pruneBranches(ctx context.Context, repo string, apply, held bool, stdout, s
 	}
 	for _, wt := range wtSkipOther {
 		fmt.Fprintf(stdout, "Skip non-worktree directory: %s\n", wt)
+	}
+	for _, orphan := range orphans {
+		fmt.Fprintf(stdout, "Orphan worktree: %s\n", orphan.Path)
 	}
 	for _, b := range brPrune {
 		fmt.Fprintf(stdout, "Prune branch: %s\n", b.name)

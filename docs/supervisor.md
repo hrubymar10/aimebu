@@ -610,7 +610,21 @@ adapter mount. An older supervisor receives no unsupported frame and cannot
 host that room's worktree agents.
 The server first sends a `validate` action to check the Git root before it
 persists the room opt-in. The supervisor returns typed Git error codes so the
-API can explain invalid roots and path conflicts.
+API can explain invalid roots and path conflicts. A supervisor that also
+advertises `supports_worktree_orphans` accepts three more `worktree_op`
+actions: `orphans` lists unowned worktree folders under the project's worktree
+root (and registered linked worktrees), `reclaim` removes ignored reclaimable
+build directories under `worktree_target` (dry-run when `worktree_dry_run` is
+true), and `remove_orphan` removes one unowned folder with the normal keep
+rules and `worktree_force`. Before `reclaim` or `remove_orphan` changes
+anything under its worktree lock, the supervisor sends a `worktree_guard`
+frame with the target (and the allowed closed room for preserved-room reclaim)
+and waits for `worktree_guard_result`; the server answers with `worktree_owned`
+and `worktree_in_use` from its room/agent/checkout and queued/running command
+records, while the supervisor also checks its own live turns and command cwd.
+An owned or in-use target is refused as `worktree_owned` or `worktree_in_use`
+before removal. Older supervisors that lack the capability receive none of
+these actions.
 ### Worktree removal
 
 Every Git command the supervisor runs on the host in a checkout an agent can

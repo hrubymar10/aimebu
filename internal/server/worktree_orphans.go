@@ -1,0 +1,286 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/store"
+	"github.com/hrubymar10/aimebu/v2/internal/worktree"
+)
+
+const orphanReclaimAfter = 24 * time.Hour
+
+type diskOrphan struct {
+	ProjectID    string `json:"project_id"`
+	MachineID    string `json:"machine_id"`
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	Bytes        int64  `json:"bytes"`
+	LastModified string `json:"last_modified"`
+	GitStatus    string `json:"git_status"`
+	State        string `json:"state"`
+	Branch       string `json:"branch,omitempty"`
+	DirtyFiles   int    `json:"dirty_files,omitempty"`
+	Error        string `json:"error,omitempty"`
+	Root         string `json:"-"`
+}
+
+func (s *Server) machineOrphanCandidates(ctx context.Context, machine store.Machine, root string) ([]worktree.Orphan, error) {
+	result, err := s.machineWorktreeTarget(ctx, machine, root, "", "", "orphans", false, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	return result.Orphans, nil
+}
+
+func (s *Server) machineOrphans(ctx context.Context, machine store.Machine, root, projectID string) ([]worktree.Orphan, error) {
+	orphans, err := s.machineOrphanCandidates(ctx, machine, root)
+	if err != nil {
+		return nil, err
+	}
+	owned, err := s.Store.OwnedWorktreePaths(ctx, machine.ID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]worktree.Orphan, 0, len(orphans))
+	for _, orphan := range orphans {
+		if owned[filepath.Clean(orphan.Path)] {
+			continue
+		}
+		out = append(out, orphan)
+	}
+	return out, nil
+}
+
+// collectOrphans lists every unowned worktree folder of every project's machines, for Health and the daily cleanup.
+func (s *Server) collectOrphans(ctx context.Context) []diskOrphan {
+	names, err := s.Store.ProjectNames(ctx)
+	if err != nil {
+		return nil
+	}
+	machines, err := s.Store.Machines(ctx)
+	if err != nil {
+		return nil
+	}
+	projectIDs := make([]string, 0, len(names))
+	for id := range names {
+		projectIDs = append(projectIDs, id)
+	}
+	sort.Strings(projectIDs)
+	var out []diskOrphan
+	for _, projectID := range projectIDs {
+		for _, machine := range machines {
+			if ctx.Err() != nil {
+				return out
+			}
+			if machine.RevokedAt.Valid || !machine.Approved || machine.Disabled {
+				continue
+			}
+			root, err := s.selectedMachinePath(ctx, projectID, machine)
+			if err != nil {
+				continue
+			}
+			orphans, err := s.machineOrphans(ctx, machine, root, projectID)
+			if err != nil {
+				continue
+			}
+			for _, orphan := range orphans {
+				out = append(out, diskOrphan{ProjectID: projectID, MachineID: machine.ID, Name: orphan.Name, Path: orphan.Path,
+					Bytes: orphan.Bytes, LastModified: orphan.LastModified, GitStatus: orphan.GitStatus, State: orphan.State,
+					Branch: orphan.Branch, DirtyFiles: orphan.DirtyFiles, Error: orphan.Error, Root: root})
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProjectID != out[j].ProjectID {
+			return out[i].ProjectID < out[j].ProjectID
+		}
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].MachineID < out[j].MachineID
+	})
+	return out
+}
+
+type orphanRemoveRequest struct {
+	MachineID string `json:"machine_id"`
+	Name      string `json:"name"`
+	Force     bool   `json:"force"`
+	Confirm   string `json:"confirm"`
+}
+
+// DELETE /api/projects/{project}/orphan-worktrees: remove one unowned worktree folder by the same keep rules as an agent's
+// worktree. A force removal needs the typed confirmation, and the supervisor re-checks ownership and active work under its
+// worktree lock before changing anything.
+func (s *Server) orphanWorktreeRemove(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("project")
+	admin, err := s.Store.IsGlobalAdmin(r.Context(), userID(r))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !admin && !s.projectOperator(w, r, projectID) {
+		return
+	}
+	var req orphanRemoveRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Name == "" {
+		apiError(w, 400, "invalid_request", "name is required")
+		return
+	}
+	machines, err := s.Store.Machines(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	type match struct {
+		machine store.Machine
+		root    string
+		orphan  diskOrphan
+	}
+	var matches []match
+	for _, machine := range machines {
+		if req.MachineID != "" && machine.ID != req.MachineID {
+			continue
+		}
+		if machine.RevokedAt.Valid || !machine.Approved || machine.Disabled {
+			continue
+		}
+		root, err := s.selectedMachinePath(r.Context(), projectID, machine)
+		if err != nil {
+			continue
+		}
+		orphans, err := s.machineOrphanCandidates(r.Context(), machine, root)
+		if err != nil {
+			continue
+		}
+		for _, orphan := range orphans {
+			if orphan.Name != req.Name {
+				continue
+			}
+			matches = append(matches, match{machine: machine, root: root, orphan: diskOrphan{ProjectID: projectID, MachineID: machine.ID,
+				Name: orphan.Name, Path: orphan.Path, Bytes: orphan.Bytes}})
+			break
+		}
+	}
+	if len(matches) == 0 {
+		apiError(w, 404, "not_found", "orphan worktree not found")
+		return
+	}
+	if len(matches) > 1 && req.MachineID == "" {
+		apiError(w, 409, "ambiguous_orphan", "more than one machine has an orphan worktree with that name; send machine_id")
+		return
+	}
+	chosen := matches[0]
+	if req.Force && req.Confirm != "REMOVE "+chosen.orphan.Name {
+		apiError(w, 400, "confirmation_required", "confirm with REMOVE followed by the worktree's name, "+chosen.orphan.Name)
+		return
+	}
+	result, err := s.machineWorktreeTarget(r.Context(), chosen.machine, chosen.root, chosen.orphan.Path, "", "remove_orphan", req.Force, false, nil)
+	if err != nil {
+		worktreeError(w, err)
+		return
+	}
+	s.diskMu.Lock()
+	s.diskCache = nil
+	s.diskMu.Unlock()
+	answer := map[string]any{"name": chosen.orphan.Name, "state": result.State, "reason": result.Reason, "bytes": chosen.orphan.Bytes}
+	if admin {
+		answer["path"] = chosen.orphan.Path
+	}
+	writeJSON(w, 200, answer)
+}
+
+func (s *Server) reclaimBuildDirs(ctx context.Context, machine store.Machine, root, target, roomID, projectID, reason string, dryRun bool) ([]store.CleanupEntry, error) {
+	reclaimable, err := s.Store.ProjectReclaimableBuildDirs(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.machineWorktreeTarget(ctx, machine, root, target, roomID, "reclaim", false, dryRun, reclaimable)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]store.CleanupEntry, 0, len(result.Reclaimed))
+	for _, dir := range result.Reclaimed {
+		entries = append(entries, store.CleanupEntry{Category: "worktree_build", Target: dir.Path, ProjectID: projectID, Bytes: dir.Bytes,
+			Action: "removed", Reason: reason})
+	}
+	return entries, nil
+}
+
+func (s *Server) reclaimOldOrphanBuildOutputs(ctx context.Context, now time.Time, dryRun bool) []store.CleanupEntry {
+	now = now.UTC()
+	var entries []store.CleanupEntry
+	for _, orphan := range s.collectOrphans(ctx) {
+		modified, err := time.Parse(time.RFC3339, orphan.LastModified)
+		if err != nil || now.Sub(modified) <= orphanReclaimAfter {
+			continue
+		}
+		machine, err := s.Store.MachineByID(ctx, orphan.MachineID)
+		if err != nil || machine.RevokedAt.Valid {
+			continue
+		}
+		found, err := s.reclaimBuildDirs(ctx, machine, orphan.Root, orphan.Path, "", orphan.ProjectID,
+			"build output in unused orphan worktree "+orphan.Name+" older than 24 h", dryRun)
+		if err != nil {
+			var wtErr *worktree.Error
+			if errors.As(err, &wtErr) && (wtErr.Code == "worktree_owned" || wtErr.Code == "worktree_in_use") {
+				continue
+			}
+			continue
+		}
+		entries = append(entries, found...)
+	}
+	return entries
+}
+
+func (s *Server) reclaimPreservedClosedRoomBuildOutputs(ctx context.Context, dryRun bool) []store.CleanupEntry {
+	items, err := s.Store.PreservedRoomWorktrees(ctx)
+	if err != nil {
+		return nil
+	}
+	var entries []store.CleanupEntry
+	for _, item := range items {
+		if item.InUse {
+			continue
+		}
+		machine, err := s.Store.MachineByID(ctx, item.MachineID)
+		if err != nil || machine.RevokedAt.Valid {
+			continue
+		}
+		root, err := s.selectedMachinePath(ctx, item.ProjectID, machine)
+		if err != nil {
+			continue
+		}
+		found, err := s.reclaimBuildDirs(ctx, machine, root, item.Path, item.RoomID, item.ProjectID,
+			"build output in preserved closed-room worktree "+item.RoomTitle+" ("+item.RoomID+")", dryRun)
+		if err != nil {
+			continue
+		}
+		entries = append(entries, found...)
+	}
+	return entries
+}
+
+func (s *Server) logReclaimedBuildDirs(ctx context.Context, projectID, reason, actor string, reclaimed []worktree.ReclaimedDir) {
+	if len(reclaimed) == 0 {
+		return
+	}
+	entries := make([]store.CleanupEntry, 0, len(reclaimed))
+	for _, dir := range reclaimed {
+		entries = append(entries, store.CleanupEntry{Category: "worktree_build", Target: dir.Path, ProjectID: projectID, Bytes: dir.Bytes, Action: "removed", Reason: reason, Actor: actor})
+	}
+	if err := s.Store.AppendCleanupLog(ctx, entries); err != nil {
+		return
+	}
+	s.diskMu.Lock()
+	s.diskCache = nil
+	s.diskMu.Unlock()
+}

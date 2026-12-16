@@ -2099,7 +2099,22 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   Anything the removal would keep is recorded as `preserved` with the reason
   and the room notice, like a manual removal; a machine that cannot be asked,
   or one whose supervisor predates `supports_worktree`, keeps the worktree
-  `ready` for a later pass. Only the worktree is removed: the branch stays (so
+  `ready` for a later pass. When a closed room's worktree is preserved, the sweep still
+  reclaims its ignored reclaimable build directories and records one
+  `worktree_build` cleanup-log row per directory; the daily cleanup does the
+  same for preserved closed-room worktrees and for unowned orphan worktrees
+  older than 24 hours, with dry runs reported as `would_remove`. Before
+  reclaiming or removing an orphan, the server and supervisor re-check that no
+  active agent checkout or queued/running `run_command` cwd is inside the
+  target and that no room/agent record owns it; preserved closed-room reclaim
+  ignores only records of its own closed room. `GET /api/disk` lists unowned
+  worktrees under `orphans`; `aimebu prune-branches` lists them in its dry run
+  as `Orphan worktree:` lines; `DELETE
+  /api/projects/{project}/orphan-worktrees` names the orphan and lets the
+  server resolve its path from its scan (an unknown name is 404); it removes
+  one with the keep rules and typed confirmation described in [api](api.md),
+  and omits the absolute path in its answer to anyone who is not
+  an admin. Only the worktree is removed: the branch stays (so
   reopening restores the worktree), branch pruning stays with `aimebu
   prune-branches`, and `held/*` is never touched. The owner may request
   worktree removal from a live room; the request starts its normal archive and
@@ -2522,8 +2537,10 @@ already-open store; the CLI never opens the database while the server holds
 its startup lock. No keys or environment variables are returned.
 `GET /api/doctor/closed-rooms` uses the same doctor-key and same-host guard as
 `GET /api/doctor`. It returns
-`{rooms:[{id,project_id,closed_at}]}`, every room whose lifecycle is `closed`
-ordered by ID, optionally narrowed to one project with `?project=<id>`. The
+`{rooms:[{id,project_id,closed_at}],orphans?:[{name,path}]}`, every room whose
+lifecycle is `closed` ordered by ID, optionally narrowed to one project with
+`?project=<id>`; `orphans` lists unowned worktree folders for `prune-branches`
+without removing them. The
 server reads the rows from its already-open store, so `aimebu prune-branches`
 learns the closed rooms without ever opening the database file: a second
 process opening the SQLite file while the server runs took a live server down
@@ -2562,7 +2579,7 @@ CLI takes that same lock before opening the database to snapshot it.
 
 ### 4.1 Machine-level frames (machine key)
 - M→S `hello{v, machine_id, journal_id, supervisor_version, supervisor_environment?, drain_only?, supports_retire_at_idle?,
-  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
+  supports_path_probe?, supports_directory_list?, supports_session_scan?, supports_session_fork?, supports_session_copy?, supports_legacy_session_copy?, supports_session_attribution?, supports_launch_path?, supports_worktree?, supports_worktree_orphans?, supports_launchers?, supports_providers?, supports_provider_ids?, supports_detect?,
   supports_detect_dir?, supports_agent_logs?, supports_agent_log_size?, supports_agent_conversation_log?, supports_telemetry_config?, supports_quiet_hours_config?, quiet_window_override?, quiet_zone_override?, quiet_window_value?, quiet_zone_value?, supports_agent_keys?, supports_agent_keys_frame?, supports_scope_refusal?, supports_commands?, supports_command_env_names?, supports_container_commands?, supports_command_report?, supports_warm?, supports_turn_interrupt?, supports_effort?, supports_attachment_save?, supports_handoff_outcome?, supports_tool_catalog_rev?, held_keys?[agent_id],
   capabilities[{tool, version, environment, flags}], harnesses[...], agents[{agent_id,
   generation, open_turns[{turn_id, exec, process_alive?, has_answer, answer_rev,
@@ -2819,6 +2836,17 @@ CLI takes that same lock before opening the database to snapshot it.
   there; a supervisor that does not know it answers an unknown-action error, and the removal of the agent that asked stops there until the machine is updated), and `inspect` (read-only: size,
   uncommitted file count, merge state, head commit and last activity, used by
   the cleanup); typed Git error codes are preserved in `worktree_result`.
+  A supervisor that also advertised `supports_worktree_orphans` accepts
+  `orphans` (lists unowned worktree folders), `reclaim` (removes ignored
+  reclaimable build directories under `worktree_target`, honoring
+  `worktree_dry_run` and `worktree_reclaimable`) and `remove_orphan` (removes
+  one folder with `worktree_force`). Those actions that change files send
+  S←M `worktree_guard{v,req_id,room_id?,worktree_target}` while holding the
+  worktree lock and wait for M→S
+  `worktree_guard_result{v,req_id,worktree_owned,worktree_in_use,code?,message?}`;
+  the server answers ownership and active-process state and the supervisor
+  also checks its own live turns and command cwd. An owned or in-use target is
+  refused before removal.
 - S→M `agent_log_read{v,req_id,agent_id,log_lines?,log_max_bytes?,log_stream?}`; M→S
   `agent_log_result{v,req_id,agent_id,details?,code?,message?}`. The server asks
   the machine that ran an agent for the end of one of that agent's two logs,

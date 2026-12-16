@@ -34,7 +34,6 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 	"github.com/hrubymar10/aimebu/v2/internal/tlsclient"
-	"github.com/hrubymar10/aimebu/v2/internal/worktree"
 )
 
 // unrecordedExit is a turn exit whose journal write failed: enough to write the row again and to report the frame to the server once it is written.
@@ -208,6 +207,7 @@ type Client struct {
 	processSink          func(turnID string, exit adapter.ExitInfo)             // tests see each turn's exit as it is sent to the server
 	startFailureSent     func()                                                 // tests hold a failed start's goroutine here, after its exit frame went out and before handleDeliver's cleanup (see TestStartFailureReleaseKeepsTheFollowUpsSlot)
 	commands             *commandRunner                                         // long commands this supervisor runs outside turns (see commands.go)
+	guardPending         map[string]chan protocol.Frame                         // worktree ownership checks asked of the server while holding the worktree lock
 	commandSink          func(protocol.CommandExit)                             // tests see each command's end as it is sent to the server
 	stallSink            func(protocol.CommandStall)                            // tests see each command's stall report as it is sent to the server
 	CommandStallInterval time.Duration                                          // tests shorten the stall watchdog's poll here; zero is the default
@@ -471,7 +471,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
-	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsWorktreeOrphans: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
 		return err
 	}
 	ack, err := readFrame(ctx, conn)
@@ -739,45 +739,27 @@ func (c *Client) RunOnce(ctx context.Context) error {
 				}
 			}(frame)
 		case protocol.WorktreeOp:
-			result := protocol.Frame{V: protocol.Version, Type: protocol.WorktreeResult, ReqID: frame.ReqID}
-			var info worktree.Result
-			var opErr error
-			opCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-			switch frame.WorktreeAction {
-			case "validate":
-				opErr = worktree.Validate(opCtx, frame.CheckoutPath)
-			case "ensure":
-				info, opErr = worktree.Ensure(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef)
-			case "remove":
-				if frame.WorktreeClosed {
-					info, opErr = worktree.RemoveClosedRoom(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.WorktreeReclaimable)
-				} else {
-					info, opErr = worktree.Remove(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.WorktreeForce)
+			// Worktree operations may ask the server for a guard answer while holding the worktree lock, so they run off the
+			// read loop and the answer is delivered there (see worktree.go).
+			go func(request protocol.Frame) {
+				defer telemetry.Recover(ctx)
+				result := c.worktreeOp(probeCtx, conn, request)
+				if probeCtx.Err() != nil {
+					return
 				}
-			case "inspect":
-				info, opErr = worktree.Inspect(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef)
-			case "retire":
-				info, opErr = worktree.Retire(opCtx, frame.CheckoutPath, frame.RoomID)
-			default:
-				opErr = errors.New("unknown worktree action")
-			}
-			cancel()
-			if opErr != nil {
-				result.Code, result.Message = "worktree_failed", opErr.Error()
-				var gitErr *worktree.Error
-				if errors.As(opErr, &gitErr) {
-					result.Code = gitErr.Code
+				if err := c.send(probeCtx, conn, result); err != nil && probeCtx.Err() == nil {
+					c.report("a worktree operation answer could not be sent", err)
 				}
-			} else {
-				result.Details, _ = json.Marshal(info)
-				// A room's worktree is removed with the room, and the checkout a spawn remembered as the first probe folder goes
-				// with it: forget it here, so model detection and the launcher feature probe never run in a folder that is gone.
-				if frame.WorktreeAction == "remove" {
-					c.forgetProbeDir(info.Path)
+			}(frame)
+		case protocol.WorktreeGuardResult:
+			c.mu.Lock()
+			waiter := c.guardPending[frame.ReqID]
+			c.mu.Unlock()
+			if waiter != nil {
+				select {
+				case waiter <- frame:
+				default:
 				}
-			}
-			if err := c.send(ctx, conn, result); err != nil {
-				return err
 			}
 		case protocol.AgentLogRead:
 			result := protocol.Frame{V: protocol.Version, Type: protocol.AgentLogResult, ReqID: frame.ReqID, AgentID: frame.AgentID}

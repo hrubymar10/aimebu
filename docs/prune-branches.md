@@ -57,9 +57,15 @@ Dry-run report:
 Prune worktree: /repo/.aimebu/worktrees/room_01M9...
 Skip dirty worktree: /repo/.aimebu/worktrees/room_01M9...
 Skip non-worktree directory: /repo/.aimebu/worktrees/room_01M9...
+Orphan worktree: /repo/.aimebu/worktrees/leftover
 Prune branch: aimebu/room_01M9...
 Skip branch (checked out, or commits not all on master): aimebu/room_01M9...
 ```
+
+`Orphan worktree:` lines come from the server's unowned worktree scan (the
+same list Health's Disk section shows) and are informational: this command
+does not remove orphan folders, even with `--apply`; remove one from Health or
+with `DELETE /api/projects/{project}/orphan-worktrees`.
 
 With `--apply` each action prints `Removed worktree:` or `Deleted branch:`, and a failure prints to stderr and the run goes on.
 
@@ -73,7 +79,9 @@ cherry-picked or re-created pin counts, a squash of several commits does not). T
 bases carries every commit: the recorded base when it still names a local branch, the branch the project folder has checked
 out, and origin's default branch; a candidate that does not resolve is skipped. Unlike this command, which judges only
 tracked and untracked changes, the sweep keeps a closed room's worktree for an ignored file outside the project's reclaimable
-build dirs (and removes it for ignored build output in them), so a scratch file is not lost there. What the removal would keep, or cannot decide
+build dirs (and removes it for ignored build output in them), so a scratch file is not lost there.
+When the sweep keeps a preserved closed room's worktree, it still reclaims its ignored build dirs and logs each under
+`worktree_build`; the daily cleanup does the same for preserved closed rooms and unused orphans older than 24 hours. What the removal would keep, or cannot decide
 (a machine away or too old for
 worktree operations), stays for a later pass. Only the worktree goes; the branch is never touched (`held/*` included), so
 branch pruning remains this command's job and reopening a room still restores its worktree.

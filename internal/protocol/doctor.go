@@ -37,6 +37,13 @@ type DoctorClosedRoom struct {
 	ClosedAt  string `json:"closed_at"`
 }
 
+// DoctorOrphan is an unowned worktree or leftover directory under a project's
+// worktree root, listed by prune-branches dry runs without removing it.
+type DoctorOrphan struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
 type DoctorSession struct {
 	ID              string `json:"id"`
 	Desired         string `json:"desired"`

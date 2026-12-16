@@ -27,11 +27,13 @@ type Result struct {
 	State      string `json:"state"`
 	Reason     string `json:"reason,omitempty"`
 	// Inspect fills these in; the other operations leave them empty.
-	HeadCommit   string `json:"head_commit,omitempty"`
-	SizeBytes    int64  `json:"size_bytes,omitempty"`
-	DirtyFiles   int    `json:"dirty_files,omitempty"`
-	Merged       bool   `json:"merged,omitempty"`
-	LastActivity string `json:"last_activity,omitempty"`
+	HeadCommit   string         `json:"head_commit,omitempty"`
+	SizeBytes    int64          `json:"size_bytes,omitempty"`
+	DirtyFiles   int            `json:"dirty_files,omitempty"`
+	Merged       bool           `json:"merged,omitempty"`
+	LastActivity string         `json:"last_activity,omitempty"`
+	Reclaimed    []ReclaimedDir `json:"reclaimed,omitempty"`
+	Orphans      []Orphan       `json:"orphans,omitempty"`
 }
 
 type Error struct {
@@ -559,6 +561,17 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 			return Result{}, err
 		}
 		result := Result{Path: path, Branch: branch, BaseRef: baseRef, State: "removed"}
+		keepPreserved := func(reason string) (Result, error) {
+			if closedRoom {
+				reclaimed, err := reclaimBuildOutputLocked(ctx, path, reclaimable, false)
+				if err != nil {
+					return Result{}, err
+				}
+				result.Reclaimed = reclaimed
+			}
+			result.State, result.Reason = "preserved", reason
+			return result, nil
+		}
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return result, nil
@@ -584,12 +597,10 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 					return Result{}, err
 				}
 				if dirty > 0 {
-					result.State, result.Reason = "preserved", fmt.Sprintf("%d uncommitted or untracked files", dirty)
-					return result, nil
+					return keepPreserved(fmt.Sprintf("%d uncommitted or untracked files", dirty))
 				}
 				if len(kept) > 0 {
-					result.State, result.Reason = "preserved", keptIgnoredReason(ctx, path, kept)
-					return result, nil
+					return keepPreserved(keptIgnoredReason(ctx, path, kept))
 				}
 			} else {
 				dirty, err := dirtyCount(ctx, path, true)
@@ -597,8 +608,7 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 					return Result{}, err
 				}
 				if dirty > 0 {
-					result.State, result.Reason = "preserved", fmt.Sprintf("%d uncommitted or generated files", dirty)
-					return result, nil
+					return keepPreserved(fmt.Sprintf("%d uncommitted or generated files", dirty))
 				}
 			}
 			nested, err := nestedRepos(ctx, path)
@@ -606,21 +616,18 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 				return Result{}, err
 			}
 			if nested != "" {
-				result.State, result.Reason = "preserved", nested
-				return result, nil
+				return keepPreserved(nested)
 			}
 			bases := removalBases(ctx, root, baseRef)
 			if len(bases) == 0 {
-				result.State, result.Reason = "preserved", "base branch is unknown"
-				return result, nil
+				return keepPreserved("base branch is unknown")
 			}
 			merged, err := mergedIntoAny(ctx, root, branch, bases)
 			if err != nil {
 				return Result{}, err
 			}
 			if !merged {
-				result.State, result.Reason = "preserved", "room branch has unmerged commits"
-				return result, nil
+				return keepPreserved("room branch has unmerged commits")
 			}
 		}
 		args := []string{"worktree", "remove"}

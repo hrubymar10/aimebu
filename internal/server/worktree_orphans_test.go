@@ -1,0 +1,230 @@
+package server
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goccy/go-json"
+	"github.com/hrubymar10/aimebu/v2/internal/store"
+)
+
+func TestOrphanWorktreeAPIListsAndRemovesWithKeepRules(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	initRepo(t, root)
+	orphan := filepath.Join(root, ".aimebu", "worktrees", "leftover")
+	if err := os.MkdirAll(orphan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphan, "junk.bin"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp := f.request(http.MethodGet, "/api/disk", nil, true)
+	var report struct {
+		Orphans []diskOrphan `json:"orphans"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(report.Orphans) != 1 {
+		t.Fatalf("disk status=%d orphans=%+v", resp.StatusCode, report.Orphans)
+	}
+	got := report.Orphans[0]
+	if got.ProjectID != f.project.ID || got.MachineID != f.machineID || got.Name != "leftover" || got.Path != orphan || got.State != "orphan" || got.Bytes == 0 {
+		t.Fatalf("orphan=%+v", got)
+	}
+	path := "/api/projects/" + f.project.ID + "/orphan-worktrees"
+	// The request names the orphan only: a path field is rejected rather than
+	// steering the removal, and a name absent from the scan is 404.
+	opCookie, opCSRF := f.member(t, "orphanop", "operator")
+	adminCookie, adminCSRF := f.member(t, "orphanadmin", "viewer")
+	if _, err := f.exec(`UPDATE user SET admin=1 WHERE login='orphanadmin'`); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.requestAs(t, opCookie, opCSRF, http.MethodDelete, path, map[string]any{"machine_id": f.machineID, "name": "leftover", "path": "/outside/.aimebu/worktrees/leftover"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("path field accepted by status=%d", resp.StatusCode)
+	}
+	resp = f.requestAs(t, opCookie, opCSRF, http.MethodDelete, path, map[string]any{"machine_id": f.machineID, "name": "missing"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown orphan name status=%d", resp.StatusCode)
+	}
+	body := map[string]any{"machine_id": f.machineID, "name": "leftover"}
+	resp = f.requestAs(t, opCookie, opCSRF, http.MethodDelete, path, body)
+	var kept map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&kept); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || kept["state"] != "preserved" || !strings.Contains(kept["reason"].(string), "not a git worktree") {
+		t.Fatalf("keep status=%d body=%+v", resp.StatusCode, kept)
+	}
+	if _, has := kept["path"]; has {
+		t.Fatalf("operator keep answer leaked path: %+v", kept)
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("kept orphan removed: %v", err)
+	}
+	resp = f.requestAs(t, opCookie, opCSRF, http.MethodDelete, path, map[string]any{"machine_id": f.machineID, "name": "leftover", "force": true, "confirm": "wrong"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("wrong confirmation status=%d", resp.StatusCode)
+	}
+	if _, err := f.db.RequestRoomWorktree(t.Context(), f.room.ID, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.RecordRoomWorktree(t.Context(), f.room.ID, f.machineID, orphan, "main", "base", "ready", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.requestAs(t, opCookie, opCSRF, http.MethodDelete, path, map[string]any{"machine_id": f.machineID, "name": "leftover", "force": true, "confirm": "REMOVE leftover"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("newly owned orphan removal status=%d", resp.StatusCode)
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE room_worktree_instance SET state='removed' WHERE room_id=? AND machine_id=?`, f.room.ID, f.machineID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp = f.requestAs(t, adminCookie, adminCSRF, http.MethodDelete, path, map[string]any{"machine_id": f.machineID, "name": "leftover", "force": true, "confirm": "REMOVE leftover"})
+	var removed map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&removed); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || removed["state"] != "removed" || removed["path"] != orphan {
+		t.Fatalf("admin remove status=%d body=%+v", resp.StatusCode, removed)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("forced orphan survived: %v", err)
+	}
+}
+
+func TestCloseSweepReclaimsBuildDirsInPreservedWorktreeAndLogsThem(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", ".gitignore")
+	gitTest(t, root, "commit", "-qm", "ignore build output")
+	resp := f.request(http.MethodPost, "/api/rooms/"+f.room.ID+"/worktree", map[string]any{"enabled": true}, true)
+	var item store.RoomWorktree
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || item.State != "ready" {
+		t.Fatalf("create status=%d item=%+v", resp.StatusCode, item)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "scratch.txt"), []byte("keep me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	build := filepath.Join(item.Path, "target")
+	if err := os.MkdirAll(build, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(build, "app.bin"), []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closeForSweep(t, f)
+	f.srv.removeMergedClosedRoomWorktrees(t.Context())
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("preserved worktree was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(item.Path, "scratch.txt")); err != nil {
+		t.Fatalf("uncommitted file was removed: %v", err)
+	}
+	if _, err := os.Stat(build); !os.IsNotExist(err) {
+		t.Fatalf("build output survived in preserved worktree: %v", err)
+	}
+	recorded, found, err := f.db.RoomWorktree(t.Context(), f.room.ID, f.machineID)
+	if err != nil || !found || recorded.State != "preserved" {
+		t.Fatalf("recorded=%+v found=%v err=%v", recorded, found, err)
+	}
+	entries, err := f.db.CleanupLog(t.Context(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Category != "worktree_build" || entries[0].Target != build || entries[0].ProjectID != f.project.ID || entries[0].Action != "removed" || entries[0].Bytes != 10 || !strings.Contains(entries[0].Reason, "preserved closed-room") || !strings.Contains(entries[0].Reason, f.room.ID) {
+		t.Fatalf("cleanup log=%+v", entries)
+	}
+}
+
+func TestCleanupReclaimsBuildOutputOfOldOrphanWorktree(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", ".gitignore")
+	gitTest(t, root, "commit", "-qm", "ignore build output")
+	orphan := filepath.Join(root, ".aimebu", "worktrees", "old_orphan")
+	if err := os.MkdirAll(filepath.Dir(orphan), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "worktree", "add", "-q", "-b", "orphan_branch", orphan)
+	build := filepath.Join(orphan, "target")
+	if err := os.MkdirAll(build, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(build, "app.bin"), []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ageTree(t, orphan, 26*time.Hour)
+	plan := f.cleanup(true)
+	var found bool
+	for _, item := range plan.Items {
+		if item.Target == build {
+			found = item.Action == "would_remove" && item.Category == "worktree_build" && item.Bytes == 10 && strings.Contains(item.Reason, "older than 24 h")
+		}
+	}
+	if !found {
+		t.Fatalf("dry-run plan did not list %s: %+v", build, plan.Items)
+	}
+	if _, err := os.Stat(build); err != nil {
+		t.Fatalf("dry run removed build output: %v", err)
+	}
+	if log, err := f.db.CleanupLog(t.Context(), 10); err != nil || len(log) != 0 {
+		t.Fatalf("dry run logged cleanup: %+v %v", log, err)
+	}
+	plan = f.cleanup(false)
+	if plan.Bytes < 10 {
+		t.Fatalf("actual cleanup bytes=%d items=%+v", plan.Bytes, plan.Items)
+	}
+	if _, err := os.Stat(build); !os.IsNotExist(err) {
+		t.Fatalf("old orphan build output survived cleanup: %v", err)
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("cleanup removed the orphan worktree itself: %v", err)
+	}
+	log, err := f.db.CleanupLog(t.Context(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged bool
+	for _, entry := range log {
+		if entry.Target == build && entry.Category == "worktree_build" && entry.Action == "removed" && entry.Bytes == 10 && strings.Contains(entry.Reason, "older than 24 h") {
+			logged = true
+		}
+	}
+	if !logged {
+		t.Fatalf("cleanup log=%+v", log)
+	}
+}

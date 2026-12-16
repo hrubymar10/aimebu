@@ -399,6 +399,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/health", s.Auth.RequireUser(http.HandlerFunc(s.health)))
 	mux.Handle("POST /api/projects", s.Auth.RequireUser(http.HandlerFunc(s.projects)))
 	mux.Handle("PATCH /api/projects/{project}", s.Auth.RequireUser(http.HandlerFunc(s.projectUpdate)))
+	mux.Handle("DELETE /api/projects/{project}/orphan-worktrees", s.Auth.RequireUser(http.HandlerFunc(s.orphanWorktreeRemove)))
 	mux.Handle("GET /api/team-flows", s.Auth.RequireUser(http.HandlerFunc(s.teamFlows)))
 	mux.Handle("GET /api/team-flows/recommended-models", s.Auth.RequireUser(http.HandlerFunc(s.teamFlowRecommendedModels)))
 	mux.Handle("GET /api/projects/{project}/team-flow", s.Auth.RequireUser(http.HandlerFunc(s.teamFlowState)))

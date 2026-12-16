@@ -100,6 +100,73 @@ func (s *Server) machineWorktreeOp(ctx context.Context, machine store.Machine, r
 	}
 }
 
+func (s *Server) machineWorktreeTarget(ctx context.Context, machine store.Machine, root, target, roomID, action string, force, dryRun bool, reclaimable []string) (worktree.Result, error) {
+	hostGuard := func(gctx context.Context, path string) (bool, bool, error) {
+		return s.Store.WorktreeGuard(gctx, machine.ID, path, roomID)
+	}
+	if machine.IsHost {
+		switch action {
+		case "orphans":
+			orphans, err := worktree.ListOrphans(ctx, root, nil)
+			return worktree.Result{Orphans: orphans}, err
+		case "reclaim":
+			reclaimed, err := worktree.ReclaimBuildOutputGuarded(ctx, target, reclaimable, dryRun, hostGuard)
+			if err != nil {
+				return worktree.Result{}, err
+			}
+			return worktree.Result{Path: target, Reclaimed: reclaimed}, nil
+		case "remove_orphan":
+			return worktree.RemoveOrphanGuarded(ctx, root, target, force, hostGuard)
+		default:
+			return worktree.Result{}, errors.New("unknown worktree action")
+		}
+	}
+	conn, err := s.machineForID(machine.ID)
+	if err != nil {
+		return worktree.Result{}, err
+	}
+	if !conn.supportsWorktree || (action == "orphans" || action == "reclaim" || action == "remove_orphan") && !conn.supportsWorktreeOrphans {
+		return worktree.Result{}, errWorktreeUnsupported
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return worktree.Result{}, err
+	}
+	id := hex.EncodeToString(nonce[:])
+	channel := make(chan protocol.Frame, 1)
+	conn.harnessMu.Lock()
+	if conn.pathPending == nil {
+		conn.pathPending = make(map[string]chan protocol.Frame)
+	}
+	conn.pathPending[id] = channel
+	conn.harnessMu.Unlock()
+	defer func() { conn.harnessMu.Lock(); delete(conn.pathPending, id); conn.harnessMu.Unlock() }()
+	if err := conn.send(protocol.Frame{V: protocol.Version, Type: protocol.WorktreeOp, ReqID: id,
+		CheckoutPath: root, RoomID: roomID, BaseRef: "", WorktreeAction: action, WorktreeForce: force,
+		WorktreeTarget: target, WorktreeDryRun: dryRun, WorktreeReclaimable: reclaimable}); err != nil {
+		return worktree.Result{}, err
+	}
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	select {
+	case frame := <-channel:
+		if frame.Code != "" {
+			return worktree.Result{}, &worktree.Error{Code: frame.Code, Err: errors.New(frame.Message)}
+		}
+		var result worktree.Result
+		if err := json.Unmarshal(frame.Details, &result); err != nil {
+			return result, err
+		}
+		return result, nil
+	case <-conn.done:
+		return worktree.Result{}, fmt.Errorf("%w: supervisor disconnected during worktree operation", ErrMachineUnavailable)
+	case <-ctx.Done():
+		return worktree.Result{}, ctx.Err()
+	case <-timer.C:
+		return worktree.Result{}, fmt.Errorf("%w: supervisor did not answer worktree operation", ErrSlowMachine)
+	}
+}
+
 func (s *Server) ensureRoomWorktree(ctx context.Context, room store.Room, machine store.Machine, baseRef string) (store.RoomWorktree, error) {
 	if err := s.Store.CheckMachineProject(ctx, room.ProjectID, machine.ID); err != nil {
 		return store.RoomWorktree{}, err
@@ -552,6 +619,9 @@ func (s *Server) removeMergedClosedRoomWorktreesN(ctx context.Context, limit int
 			state.sweepRoomError(ctx, item.RoomID, err)
 			continue
 		}
+		if len(result.Reclaimed) > 0 {
+			s.logReclaimedBuildDirs(ctx, item.ProjectID, "build output in preserved closed-room worktree "+item.RoomTitle+" ("+item.RoomID+")", "schedule", result.Reclaimed)
+		}
 		// A preserved answer records its reason and posts the room's usual preserved notice; a removed one frees the directory.
 		if err := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, result.Path, item.BaseRef, item.BaseCommit, result.State, result.Reason, item.DirtyBase); err != nil {
 			state.sweepRoomError(ctx, item.RoomID, err)
@@ -596,6 +666,9 @@ func (s *Server) recheckPreservedClosedRoomWorktrees(ctx context.Context) {
 			}
 			log.Printf("closed-room worktree re-check %s: %v", item.RoomID, err)
 			continue
+		}
+		if len(result.Reclaimed) > 0 {
+			s.logReclaimedBuildDirs(ctx, item.ProjectID, "build output in preserved closed-room worktree "+item.RoomTitle+" ("+item.RoomID+")", "schedule", result.Reclaimed)
 		}
 		if err := s.Store.RecordRoomWorktree(ctx, item.RoomID, item.MachineID, result.Path, item.BaseRef, item.BaseCommit, result.State, result.Reason, item.DirtyBase); err != nil {
 			log.Printf("closed-room worktree re-check %s: %v", item.RoomID, err)

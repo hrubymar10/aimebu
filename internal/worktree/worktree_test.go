@@ -873,6 +873,47 @@ func TestRemoveMergesIntoLocalNonDefaultBase(t *testing.T) {
 	}
 }
 
+// A room cut from a local, never pushed branch (rust) whose commit is
+// cherry-picked there (a new SHA, same patch) counts as merged even though
+// origin's default branch (main) never sees it.
+func TestRemoveMergesCherryPickedIntoLocalNonDefaultBase(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	baseSHA := gitIn(t, root, "rev-parse", "HEAD")
+	gitIn(t, root, "branch", "main", baseSHA)
+	gitIn(t, root, "branch", "rust", baseSHA)
+	gitIn(t, root, "update-ref", "refs/remotes/origin/main", baseSHA)
+	gitIn(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	gitIn(t, root, "checkout", "-q", "rust")
+	gitIn(t, root, "commit", "-q", "--allow-empty", "-m", "rust work before the room")
+	item, err := Ensure(ctx, root, "room_rust_pick", baseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "tracked.txt"), []byte("room pick\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "add", "tracked.txt")
+	gitIn(t, item.Path, "commit", "-qm", "room pick")
+	roomTip := gitIn(t, item.Path, "rev-parse", "HEAD")
+	// Cherry-pick onto the project's current branch (rust); main stays at baseSHA.
+	gitIn(t, root, "cherry-pick", roomTip)
+	picked := gitIn(t, root, "rev-parse", "HEAD")
+	if picked == roomTip {
+		t.Fatalf("cherry-pick kept the same SHA: %s", picked)
+	}
+	if got := gitIn(t, root, "rev-parse", "main"); got != baseSHA {
+		t.Fatalf("main moved from base: %s want %s", got, baseSHA)
+	}
+	removed, err := Remove(ctx, root, "room_rust_pick", baseSHA, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("cherry-picked into rust kept the worktree: %+v err=%v", removed, err)
+	}
+	if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+		t.Fatalf("worktree path still there after removal: %v", err)
+	}
+}
+
 // A built closed room's worktree is removed although its build output is ignored: `git worktree remove` without --force deletes ignored
 // files, and a target/ or a nested node_modules/ is regenerable. The branch itself is kept.
 func TestRemoveClosedRoomReclaimsBuildDirs(t *testing.T) {

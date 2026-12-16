@@ -104,6 +104,22 @@ message, so the same failure in many rooms groups into one issue. Only the
 worktree goes; the branch is kept, so reopening a room restores its worktree,
 and branch pruning stays with `aimebu prune-branches`.
 
+The close sweep and the daily cleanup also reclaim regenerable build output
+inside worktrees that stay preserved. When a closed room's worktree is kept
+because it has uncommitted or untracked files or a non-build ignored file, its
+ignored reclaimable build directories (the same project setting and matching
+rule) are removed and logged as `worktree_build` entries with each directory's
+path and bytes; the worktree itself and the files that kept it stay. The daily
+cleanup does the same for a preserved closed-room worktree once its room is no
+longer active, and for an unowned orphan worktree older than 24 hours. Before
+either removes a build directory, the server checks again that no active agent
+checkout or queued/running `run_command` works inside the target and that no
+room or agent record owns a folder inside it; an owned or in-use folder is
+refused (`worktree_owned` or `worktree_in_use`) and stays untouched. Preserved
+closed-room reclaim is allowed to pass the records of its own closed room;
+records of any other room or active work still protect the folder. A dry run
+lists these directories as `would_remove` and removes nothing.
+
 Health lists each worktree with its
 size and state (*in use*, *uncommitted work*, *merged*, *room closed,
 unmerged*, *idle*, *ready*) so you can see what is worth removing, and removing
@@ -111,6 +127,24 @@ one is your action: archive the room, then remove its worktree from the room's
 settings (`DELETE /api/rooms/{room}/worktree`; a clean, merged one is removed,
 and removing uncommitted or unmerged content needs `force` and a typed
 confirmation).
+
+Health's Disk section also lists **orphan worktrees**: real worktree folders or
+leftover directories under `<project>/.aimebu/worktrees/` (and registered
+linked worktrees of the repository) that no open room, agent or active
+checkout owns, with their size, last modification, Git status, branch and dirty
+file count. Remove an orphan with `DELETE
+/api/projects/{project}/orphan-worktrees` naming it in the body (the server
+resolves the path from its scan; anyone who is not an admin gets
+no absolute path back), or from its row in Health. It uses
+the same keep rules as an agent's worktree: a clean worktree is removed, one
+with uncommitted or generated files, a non-worktree folder, or other evidence
+of work answers `{state:"preserved",reason}` and needs `force:true` with
+`confirm:"REMOVE <name>"`. A folder that has become owned since it was listed
+answers 409 `worktree_owned`; an active agent or running command in it answers
+409 `worktree_in_use`. Removing an orphan keeps its branch. `aimebu
+prune-branches` lists orphan worktrees in its dry-run report as `Orphan
+worktree:` lines without deleting them (its worktree and branch deletion rules
+are unchanged).
 
 ## What the cleanup removes
 
@@ -124,6 +158,7 @@ One routine decides, and it plans and removes with the same code:
 | Supervisor events | a `supervisor_activity` or `supervisor_usage` event older than **48 hours** whose turn has settled | younger ones, the newest activity row of every turn, and everything of a turn that has not settled; every other event kind and table stays |
 | Gone supervisor instances | beyond the three newest gone instances per machine, with no turn, command or current machine journal naming them | the newest three and any instance still named by one of those records |
 | Raw answer copies | after **10 days**, clear `candidate_raw` in a settled, non-held receipt and `body` in its committed outbox rows | younger values, held receipts, receipts of unsettled turns, and bodies of outbox rows that are not committed; receipt results and message history stay |
+| Reclaimable build dirs | inside a preserved closed-room worktree, or an unowned orphan worktree older than 24 hours, when the folder is still unused and unowned | active or owned folders, non-ignored files, and every other ignored file |
 | Cleanup log | entries older than 90 days | |
 
 **Attachments:** the age counts from when the attachment **arrived in v2** (`attachment.arrived_at`): when it was uploaded, or, for one imported from v1 or already here when retention came in, when it was imported or the migration ran. A year-old v1 attachment is therefore kept for the retention after the import, never removed by the first run. The file is removed, but the attachment record and the message
@@ -135,6 +170,9 @@ last of them. If the file cannot be deleted at that moment, the record is still
 marked and the file is an orphan the next sweep collects.
 
 **Never:** a message, a room, a reaction, memory, a worktree, a branch.
+(The daily cleanup may remove ignored reclaimable build directories inside a
+preserved closed-room or unused orphan worktree as described above, but it
+never removes the worktree folder itself.)
 The raw-answer window is fixed, like the supervisor-event window. After it passes,
 the debug view shows an empty `candidate_raw` and `candidate_raw_trimmed: true`
 for trimmed receipts; receipt results and delivery metadata remain readable.
@@ -178,7 +216,8 @@ nothing. Everything above needs the owner or an admin.
 `GET /api/disk` feeds the top of the Health panel: a total, the breakdown by
 project (attachments and worktrees), by kind (database, attachments,
 worktrees, agent runtime, remote agent logs, sounds, v1 backup, migration backups, account switcher, usage cache),
-each worktree with its size and state, each remote machine's agent output logs, free space on the data disk with a
+each worktree with its size and state, each orphan worktree with its path, size, modification time and Git status
+(`orphans` on the report), each remote machine's agent output logs, free space on the data disk with a
 warning under 10 GB or 10%, and the last cleanup. Worktree sizes come from the
 machine that holds them (`worktree_op` action `inspect`; a remote supervisor
 needs the matching version). The host's own agent output logs are part of

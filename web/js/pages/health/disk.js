@@ -67,6 +67,24 @@ export class DiskUsage {
     } catch (failure) { if (this.alive) this.show(failure.message); }
   }
 
+  // Remove an unowned worktree folder. The same keep rules apply: a clean merged one goes, one that holds work is kept and says why, and only a typed
+  // confirmation removes that. The server and supervisor re-check ownership and active work before removing anything.
+  async removeOrphan(orphan) {
+    if (!this.alive || !orphan.project_id || !orphan.name) return;
+    const path = `/api/projects/${encodeURIComponent(orphan.project_id)}/orphan-worktrees`;
+    const body = { machine_id: orphan.machine_id, name: orphan.name };
+    try {
+      if (!(await confirmDialog(`Remove orphan worktree ${orphan.name}? Its branch is kept.`, { title: 'Remove orphan worktree', confirm: 'Remove', danger: true }))) return;
+      let result = await this.send(path, { method: 'DELETE', body });
+      if (result.state === 'preserved') {
+        const name = result.name, typed = await promptDialog(`It was kept: ${result.reason}. To remove it anyway, type REMOVE ${name}.`, { title: 'Remove anyway', label: 'Confirmation', required: true, confirm: 'Remove' });
+        if (typed?.trim() !== `REMOVE ${name}`) return;
+        result = await this.send(path, { method: 'DELETE', body: { ...body, force: true, confirm: typed.trim() } });
+      }
+      if (this.alive) await this.refresh();
+    } catch (failure) { if (this.alive) this.show(failure.message); }
+  }
+
   cancel() { this.plan.value = null; }
 
   destroy() { this.alive = false; this.ticket++; }
@@ -132,6 +150,8 @@ export function DiskSection({ disk }) {
         <span class="health-disk-state">${machine.error || `${machine.agent_log_agents || 0} agent${machine.agent_log_agents === 1 ? '' : 's'}`}</span><span class="health-disk-size">${formatBytes(machine.agent_log_bytes)}</span></li>`)}</ul>` : null}
       ${report.worktrees?.length ? html`<h4>Worktrees</h4><ul class="health-disk-worktrees">${report.worktrees.map(tree => html`<li data-state=${tree.state} title=${`${tree.path}${tree.last_activity ? ` · last change ${formatDate(tree.last_activity)}` : ''}`}>
         <span>${tree.room || tree.room_id}</span><span class="health-disk-state" title=${tree.error || ''}>${tree.error || `${STATE_LABELS[tree.state] || tree.state}${tree.dirty_files ? ` (${tree.dirty_files} files)` : ''}`}</span><span class="health-disk-size">${formatBytes(tree.bytes)}</span>${tree.agent_id && html`<button type="button" class="btn health-worktree-remove" disabled=${tree.state === 'active'} title=${tree.state === 'active' ? 'An agent still works here: stop it first' : `Remove the worktree of ${tree.agent}`} onClick=${() => disk.removeAgentWorktree(tree)}>Remove</button>`}</li>`)}</ul>` : null}
+      ${report.orphans?.length ? html`<h4>Orphan worktrees</h4><ul class="health-disk-orphans" aria-label="Orphan worktrees">${report.orphans.map(orphan => html`<li data-project=${orphan.project_id} data-machine=${orphan.machine_id} title=${orphan.path}>
+        <span>${orphan.name}</span><span class="health-disk-state" title=${orphan.error || ''}>${orphan.error || `${orphan.git_status}${orphan.dirty_files ? ` (${orphan.dirty_files} files)` : ''}${orphan.branch ? ` · ${orphan.branch}` : ''}`}</span><span class="health-disk-size">${formatBytes(orphan.bytes)}</span><button type="button" class="btn health-orphan-remove" title=${`Remove orphan worktree ${orphan.name}`} onClick=${() => disk.removeOrphan(orphan)}>Remove</button></li>`)}</ul>` : null}
       <p class="health-disk-foot">${`${formatBytes(report.free_bytes)} free of ${formatBytes(report.volume_bytes)}. ${last}`}</p>
       <${Schedule} disk=${disk} settings=${report.settings} /></details>
     <${Plan} disk=${disk} plan=${plan} /></section>`;

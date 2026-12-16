@@ -255,6 +255,30 @@ async function main() {
         [['task', null], ['task · ada', false], ['task · bert', true]]);
       await page.close();
     }
+    // Unowned orphan worktrees are listed with their git state, and removing one uses the keep rules and typed confirmation before force.
+    {
+      const orphans = [{ project_id: 'p1', machine_id: 'm1', name: 'leftover', path: '/repo/.aimebu/worktrees/leftover', bytes: 2048, git_status: 'clean', branch: 'old' }];
+      const page = await mount({ auto: answerAll({ 'GET /api/disk': disk({ orphans }) }) });
+      await page.evaluate(() => window.__refreshed);
+      await open(page);
+      await page.waitForFunction(() => !document.querySelector('#health-disk').hidden);
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.health-disk-orphans li')].map(li => [li.dataset.project, li.dataset.machine, li.textContent, li.title])),
+        [['p1', 'm1', 'leftoverclean · old2.00 KBRemove', '/repo/.aimebu/worktrees/leftover']]);
+      await page.$eval('.health-orphan-remove', el => el.click());
+      await page.waitForSelector('#app-dialog .app-dialog-ok');
+      await page.$eval('#app-dialog .app-dialog-ok', el => el.click());
+      const first = await waitRequest(page, 'DELETE', '/api/projects/p1/orphan-worktrees');
+      assert.deepEqual(await page.evaluate(index => window.__requests[index].body, first), { machine_id: 'm1', name: 'leftover' });
+      await answer(page, first, 200, { name: 'leftover', path: '/repo/.aimebu/worktrees/leftover', state: 'preserved', reason: '2 uncommitted or generated files' });
+      await page.waitForSelector('#app-dialog-field-0');
+      await page.type('#app-dialog-field-0', 'REMOVE leftover');
+      await page.$eval('#app-dialog .app-dialog-ok', el => el.click());
+      const second = await waitRequest(page, 'DELETE', '/api/projects/p1/orphan-worktrees');
+      assert.deepEqual(await page.evaluate(index => window.__requests[index].body, second), { machine_id: 'm1', name: 'leftover', force: true, confirm: 'REMOVE leftover' });
+      await answer(page, second, 200, { name: 'leftover', path: '/repo/.aimebu/worktrees/leftover', state: 'removed' });
+      await settle(page);
+      await page.close();
+    }
     // A worktree the machine could not inspect (the close sweep kept it for a person) shows why instead of a state word.
     {
       const trees = [{ room: 'task', room_id: 'r9', state: 'unknown', bytes: 10, path: '/tmp/w/task', error: 'worktree path does not use the room branch' }];

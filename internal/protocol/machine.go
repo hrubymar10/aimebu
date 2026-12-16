@@ -56,6 +56,8 @@ const (
 	DirectoryListResult  = "directory_list_result"
 	WorktreeOp           = "worktree_op"
 	WorktreeResult       = "worktree_result"
+	WorktreeGuard        = "worktree_guard"
+	WorktreeGuardResult  = "worktree_guard_result"
 	AgentLogRead         = "agent_log_read"
 	AgentLogResult       = "agent_log_result"
 	AgentLogUsage        = "agent_log_usage"
@@ -203,6 +205,7 @@ type Frame struct {
 	SupportsSessionAttribution bool `json:"supports_session_attribution,omitempty"`
 	SupportsLaunchPath         bool `json:"supports_launch_path,omitempty"`
 	SupportsWorktree           bool `json:"supports_worktree,omitempty"`
+	SupportsWorktreeOrphans    bool `json:"supports_worktree_orphans,omitempty"`
 	SupportsLaunchers          bool `json:"supports_launchers,omitempty"`
 	SupportsDetect             bool `json:"supports_detect,omitempty"`
 	SupportsDetectDir          bool `json:"supports_detect_dir,omitempty"`
@@ -333,8 +336,15 @@ type Frame struct {
 	// supervisor removes it).
 	WorktreeClosed      bool     `json:"worktree_closed,omitempty"`
 	WorktreeReclaimable []string `json:"worktree_reclaimable,omitempty"`
-	LogLines            int      `json:"log_lines,omitempty"`
-	LogMaxBytes         int      `json:"log_max_bytes,omitempty"`
+	// WorktreeTarget and WorktreeDryRun carry the orphan/reclaim actions: the exact worktree folder to inspect or reclaim,
+	// and whether to only report what would be reclaimed.
+	WorktreeTarget string `json:"worktree_target,omitempty"`
+	WorktreeDryRun bool   `json:"worktree_dry_run,omitempty"`
+	// WorktreeOwned and WorktreeInUse are the supervisor's guard answer, checked while it holds the worktree lock.
+	WorktreeOwned bool `json:"worktree_owned,omitempty"`
+	WorktreeInUse bool `json:"worktree_in_use,omitempty"`
+	LogLines      int  `json:"log_lines,omitempty"`
+	LogMaxBytes   int  `json:"log_max_bytes,omitempty"`
 	// LogStream names the log an agent_log_read asks for: "stderr" (also when empty) or "conversation".
 	LogStream            string             `json:"log_stream,omitempty"`
 	AttachmentBearer     string             `json:"attachment_bearer,omitempty"`
