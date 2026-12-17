@@ -492,6 +492,29 @@ async function main() {
       assert.deepEqual([list.length, list[0] === many[105 - 100].id, list.at(-1) === many[104].id], [100, true, true], 'the stored seen list keeps only the newest 100 IDs');
       await bounded.close();
     }
+    // More than 100 open usage alerts must not overflow deduplication: repeated identical reads cannot make an evicted ID fresh,
+    // and a guard hiding and releasing all (or the oldest) alert stays quiet while a genuinely new ID still announces once.
+    {
+      const alert = (id, question) => ({ id, project_id: '', room_id: '', kind: 'usage_alert', question, rev: 0, state: 'open' });
+      const many = Array.from({ length: 105 }, (_, index) => alert(`usage_alert_${String(index).padStart(24, '0')}`, `Alert ${index}`));
+      const page = await mount({ list: many, refresh: false });
+      await page.evaluate(() => window.__inbox.refresh({ notify: false }));
+      await page.evaluate(() => window.__inbox.refresh());
+      await page.evaluate(() => window.__inbox.refresh());
+      assert.deepEqual(await page.evaluate(() => window.__arrived.flat()), [], 'repeated identical refreshes with >100 open alerts do not replay evicted IDs');
+      await page.evaluate(() => { window.__items = []; return window.__inbox.refresh(); });
+      await page.evaluate(() => window.__inbox.refresh());
+      await page.evaluate(items => { window.__items = items; return window.__inbox.refresh(); }, many);
+      assert.deepEqual(await page.evaluate(() => window.__arrived.flat()), [], 'hiding and releasing >100 alerts does not replay any alert');
+      await page.evaluate(items => { window.__items = items.slice(1); return window.__inbox.refresh(); }, many);
+      await page.evaluate(items => { window.__items = items; return window.__inbox.refresh(); }, many);
+      assert.deepEqual(await page.evaluate(() => window.__arrived.flat()), [], 'the oldest alert evicted from persisted history stays quiet when hidden and released');
+      const escalated = many.map((item, index) => index === 0 ? { ...item, id: `usage_alert_${'f'.repeat(24)}`, question: 'Escalated' } : item);
+      await page.evaluate(items => { window.__items = items; return window.__inbox.refresh(); }, escalated);
+      await page.evaluate(items => { window.__items = items; return window.__inbox.refresh(); }, escalated);
+      assert.deepEqual(await page.evaluate(() => window.__arrived.flat()), [`usage_alert_${'f'.repeat(24)}`], 'a new alert ID still announces once among >100 alerts');
+      await page.close();
+    }
     // A real usage-alert ID carried by a native tap opens and flashes its Inbox card; the existing bridge hook must not drop or mistranslate it.
     {
       const a = { id: `usage_alert_${'9'.repeat(24)}`, project_id: '', room_id: '', kind: 'usage_alert', question: 'Codex · work · session: 19.0% remaining', rev: 0, state: 'open' };

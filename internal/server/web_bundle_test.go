@@ -479,7 +479,13 @@ func TestAcceptsGzip(t *testing.T) {
 // Recovery ownership copy and editable account limits while switching is
 // off measure 630,427 entry bytes and 1,336,421 across scripts, so both
 // ceilings go to the next 1024 above the measure.
-const entryCeiling = 630_784
+// The usage-alert ID cache in the inbox model and store measures
+// 629,503 entry bytes and 1,333,695 across scripts.
+// The rc.7 assembly of both pins on the dispatcher-stall base measures
+// 631,554 entry bytes and 1,337,548 across scripts under go test -run
+// TestTheBundleStaysWithinItsCeilings, so both ceilings go to the next
+// 1024 above the measure (entry 631,808 = 617 x 1024).
+const entryCeiling = 631_808
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -500,8 +506,10 @@ const entryCeiling = 630_784
 // the all-scripts ceiling goes to the next 1024 above the measure
 // (1,333,248 = 1,302 x 1024). This is a ceiling-only commit.
 // The recovery and limit UI measures 1,336,421 across scripts; the
-// all-scripts ceiling goes to 1,337,344 = 1,306 x 1024.
-const allScriptsCeiling = 1_337_344
+// usage-alert ID cache alone measures 1,333,695. The rc.7 assembly
+// measures 1,337,548 across scripts, so the all-scripts ceiling goes to
+// 1,338,368 = 1,307 x 1024.
+const allScriptsCeiling = 1_338_368
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

@@ -43,12 +43,13 @@ export class InboxStore {
     // the same: counted and listed nowhere in the Inbox, answerable in its chat.
     const items = entries.filter(item => item.state === 'open' && !item.inbox_hidden);
     const previous = this.items.peek() && new Set(this.items.peek().map(item => item.id));
-    // Usage alerts are deduplicated by their stable server ID, not by the previous snapshot: a guard can hide an open alert and later
-    // release it with the same ID, a silent read learns IDs already on screen, and a reload while hidden must not replay them. The seen
-    // IDs live in this tab's sessionStorage, scoped by user and server, so another tab, user or server (or a reset cycle's new ID) speaks.
+    // Usage alerts are deduplicated by their stable server ID in memory for this page session, independent of the bounded persisted
+    // history: a guard can hide open alerts and release them later, more than 100 unchanged open alerts must not overflow the cache,
+    // and a silent read learns IDs already on screen. The persisted list (newest 100 per user and server) only spans reloads; another
+    // tab, user or server starts fresh, and a new ID (escalation, reset cycle or account) speaks. Identity is never display text.
     const usageKey = usageAlertSeenKey(currentUser, globalThis.location?.origin || '');
-    const seenUsage = this.loadUsageAlertSeen(usageKey);
-    const freshUsage = items.filter(item => item.kind === 'usage_alert' && !seenUsage.includes(item.id));
+    const usageSeen = this.loadUsageAlertSeen(usageKey);
+    const freshUsage = items.filter(item => item.kind === 'usage_alert' && !usageSeen.all.has(item.id));
     const freshUsageIDs = new Set(freshUsage.map(item => item.id));
     batch(() => {
       this.items.value = items;
@@ -64,9 +65,11 @@ export class InboxStore {
     this.onItems?.(entries);
     void this.loadUsages(items);
     if (freshUsage.length) {
-      const next = nextUsageAlertIDs(seenUsage, freshUsage.map(item => item.id));
-      this.usageSeen = { key: usageKey, ids: next };
-      try { globalThis.sessionStorage?.setItem(usageKey, JSON.stringify(next)); } catch { /* private mode or full storage: keep the in-memory list */ }
+      const freshIDs = freshUsage.map(item => item.id);
+      for (const id of freshIDs) usageSeen.all.add(id);
+      const next = nextUsageAlertIDs(usageSeen.ids, freshIDs);
+      usageSeen.ids = next;
+      try { globalThis.sessionStorage?.setItem(usageKey, JSON.stringify(next)); } catch { /* private mode or full storage: keep the in-memory set */ }
     }
     if (notify) {
       const arrived = items.filter(item => item.kind === 'usage_alert' ? freshUsageIDs.has(item.id) : previous && !previous.has(item.id));
@@ -79,13 +82,14 @@ export class InboxStore {
     this.noticed = new Set([...(this.noticed || []), ...notices.map(item => item.id)]);
   }
 
-  // The seen usage-alert IDs for one user and server, cached in memory and backed by this tab's sessionStorage.
+  // The seen usage-alert IDs for one user and server: every ID seen in this page session stays in `all`, while `ids` is the
+  // bounded list persisted to sessionStorage (newest 100) and reloaded by a new page. Other tabs have their own storage.
   loadUsageAlertSeen(key) {
-    if (this.usageSeen?.key === key) return this.usageSeen.ids;
+    if (this.usageSeen?.key === key) return this.usageSeen;
     let ids = [];
     try { ids = storedUsageAlertIDs(globalThis.sessionStorage?.getItem(key)); } catch { ids = []; }
-    this.usageSeen = { key, ids };
-    return ids;
+    this.usageSeen = { key, ids, all: new Set(ids) };
+    return this.usageSeen;
   }
 
   // The chart in a usage alert card follows the usage data: read it while such a card is open, and again when the live push says it changed.

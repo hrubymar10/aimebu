@@ -109,9 +109,11 @@ const ARCHIVED = ['closed', 'closing'];
 
 export const resolvedItems = items => (items || []).filter(item => item.kind === 'delivery_failed' && item.can_decide && ARCHIVED.includes(item.room_lifecycle));
 
-// Usage alerts carry a stable ID across a limit guard hiding and releasing them and across an escalation's replacement ID. The browser
-// remembers the IDs it has already announced in this tab's sessionStorage, scoped by signed-in user and server origin, and bounded so
-// a long-lived tab cannot grow without limit. Identity is always the server ID, never the display text.
+// Usage alerts keep the same ID while a limit guard hides and releases them; an escalation, a new reset cycle or another account
+// produces a new ID. The browser remembers every announced ID in memory for this page session, independent of the bounded
+// sessionStorage history (newest 100 per signed-in user and server), so eviction cannot replay unchanged open alerts or guard
+// hide/release cycles. A reload retains only those newest 100, so an older alert that reappears after a reload may announce once.
+// Identity is always the server ID, never the display text.
 export const USAGE_ALERT_SEEN_LIMIT = 100;
 export const usageAlertSeenKey = (user, server) => `aimebu2:usage-alert-seen:${encodeURIComponent(String(user || ''))}:${encodeURIComponent(String(server || ''))}`;
 export function storedUsageAlertIDs(text) {

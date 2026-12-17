@@ -1285,10 +1285,16 @@ Inbox, usage, events, settings
   `internal/server/inbox.go`, shown to admins), with no table row behind it.
   Its ID uses the `usage_alert_` prefix and stays stable across a limit
   guard hiding and releasing the row; stored items keep `inb_` IDs. The
-  browser deduplicates `usage_alert` notifications by that ID, never by text
-  or membership in the previous snapshot, so a guard hold and release
-  (including a reload while hidden) does not replay it, while a new ID does;
-  the native shell routes both `inb_` and `usage_alert_` targets to the Inbox
+  browser deduplicates `usage_alert` notifications by that ID in memory for
+  the page session, independent of a bounded `sessionStorage` history (the
+  newest 100 IDs per signed-in user and server), never by text or membership
+  in the previous snapshot. A guard holding and releasing alerts, even more
+  than 100 at once, does not replay unchanged IDs, and eviction from the
+  persisted history cannot make an unchanged open alert fresh; a new ID
+  (escalation, reset cycle or account) announces once. A reload keeps only
+  those newest 100 persisted IDs, so an older alert that reappears after a
+  reload can announce again; another tab, user or server starts fresh. The
+  native shell routes both `inb_` and `usage_alert_` targets to the Inbox
   item. A usage window reset is not an alert: it is listed as a virtual
   `usage_notice` row in state `notice` for an hour, which the Inbox list and
   count leave out and the browser shows once as a toast.
