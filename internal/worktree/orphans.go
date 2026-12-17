@@ -25,9 +25,11 @@ type Orphan struct {
 	Registered   bool   `json:"-"`
 }
 
+// orphanName is the orphan's path relative to the worktrees folder (room_x/tmp/base for a nested one): unique within a repository, since
+// every orphan lies under that folder (ListOrphans). The base name stands in only for a path outside it, which is never listed.
 func orphanName(worktreeRoot, path string) string {
-	rel, err := filepath.Rel(worktreeRoot, path)
-	if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+	if underFolder(worktreeRoot, path) {
+		rel, _ := filepath.Rel(worktreeRoot, filepath.Clean(path))
 		return filepath.ToSlash(rel)
 	}
 	return filepath.Base(path)

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/store"
@@ -107,6 +109,21 @@ func (s *Server) collectOrphans(ctx context.Context) []diskOrphan {
 	return out
 }
 
+// validOrphanName accepts the name an orphan carries: a slash-separated path relative to the worktrees folder, clean, with no empty or
+// dot segment, no .. and no absolute form. The server still resolves the path from its own scan; this only refuses a name that cannot
+// be one.
+func validOrphanName(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") || path.Clean(name) != name {
+		return false
+	}
+	for _, segment := range strings.Split(name, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 type orphanRemoveRequest struct {
 	MachineID string `json:"machine_id"`
 	Name      string `json:"name"`
@@ -133,6 +150,10 @@ func (s *Server) orphanWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == "" {
 		apiError(w, 400, "invalid_request", "name is required")
+		return
+	}
+	if !validOrphanName(req.Name) {
+		apiError(w, 400, "invalid_request", "name must be a path relative to .aimebu/worktrees without .., an absolute path or empty segments")
 		return
 	}
 	machines, err := s.Store.Machines(r.Context())

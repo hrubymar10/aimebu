@@ -380,3 +380,62 @@ func TestCleanupLeavesAWorktreeRegisteredOutsideTheFolderAlone(t *testing.T) {
 		t.Fatalf("build output of a person's own worktree was removed: %v", err)
 	}
 }
+
+// An orphan's name is its path relative to .aimebu/worktrees, so two nested orphans with one base name are listed under distinct names and
+// each is removed by its own (the typed confirmation carries the slashes); a name that cannot be such a path is a 400, an unknown one a 404.
+func TestOrphanWorktreeNamesAreRelativePathsAndValidated(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	initRepo(t, root)
+	first := filepath.Join(root, ".aimebu", "worktrees", "a", "tmp", "base")
+	second := filepath.Join(root, ".aimebu", "worktrees", "b", "tmp", "base")
+	gitTest(t, root, "worktree", "add", "-q", "-b", "first_branch", first, "HEAD")
+	gitTest(t, root, "worktree", "add", "-q", "-b", "second_branch", second, "HEAD")
+	opCookie, opCSRF := f.member(t, "nameop", "operator")
+	path := "/api/projects/" + f.project.ID + "/orphan-worktrees"
+	got := map[string]bool{}
+	for _, orphan := range f.srv.collectOrphans(t.Context()) {
+		got[orphan.Name] = true
+	}
+	if len(got) != 2 || !got["a/tmp/base"] || !got["b/tmp/base"] {
+		t.Fatalf("orphan names=%v", got)
+	}
+	for _, name := range []string{"../x", "/etc", "a//b", "a/../b", "./a", "a/", "a\\b"} {
+		resp := f.requestAs(t, opCookie, opCSRF, http.MethodDelete, path, map[string]any{"machine_id": f.machineID, "name": name})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("name %q status=%d", name, resp.StatusCode)
+		}
+	}
+	resp := f.requestAs(t, opCookie, opCSRF, http.MethodDelete, path, map[string]any{"machine_id": f.machineID, "name": "c/tmp/base"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown name status=%d", resp.StatusCode)
+	}
+	resp = f.requestAs(t, opCookie, opCSRF, http.MethodDelete, path, map[string]any{"machine_id": f.machineID, "name": "b/tmp/base"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("remove b/tmp/base status=%d", resp.StatusCode)
+	}
+	if _, err := os.Stat(second); !os.IsNotExist(err) {
+		t.Fatalf("b/tmp/base still there: %v", err)
+	}
+	if _, err := os.Stat(first); err != nil {
+		t.Fatalf("a/tmp/base went with it: %v", err)
+	}
+	resp = f.requestAs(t, opCookie, opCSRF, http.MethodDelete, path, map[string]any{"machine_id": f.machineID, "name": "a/tmp/base", "force": true, "confirm": "REMOVE base"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a confirmation that names only the base name status=%d", resp.StatusCode)
+	}
+	resp = f.requestAs(t, opCookie, opCSRF, http.MethodDelete, path, map[string]any{"machine_id": f.machineID, "name": "a/tmp/base", "force": true, "confirm": "REMOVE a/tmp/base"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("forced remove with the slashed confirmation status=%d", resp.StatusCode)
+	}
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatalf("a/tmp/base still there: %v", err)
+	}
+}

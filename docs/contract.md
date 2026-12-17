@@ -2112,8 +2112,9 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   `.aimebu/worktrees/`, nested ones included; a worktree registered elsewhere
   is never an orphan); `aimebu prune-branches` lists them in its dry run
   as `Orphan worktree:` lines; `DELETE
-  /api/projects/{project}/orphan-worktrees` names the orphan and lets the
-  server resolve its path from its scan (an unknown name is 404); it removes
+  /api/projects/{project}/orphan-worktrees` names the orphan by its path
+  relative to `.aimebu/worktrees/` and lets the server resolve its path from its
+  scan (a name that is not such a relative path is 400, an unknown name 404); it removes
   one with the keep rules and typed confirmation described in [api](api.md),
   and omits the absolute path in its answer to anyone who is not
   an admin. Only the worktree is removed: the branch stays (so

@@ -233,3 +233,32 @@ func TestListOrphansIgnoresWorktreesRegisteredOutsideTheFolder(t *testing.T) {
 		t.Fatalf("orphans=%+v", orphans)
 	}
 }
+
+// Two nested orphans with the same base name carry distinct names (their paths relative to the worktrees folder), and each is removable
+// on its own.
+func TestNestedOrphansWithTheSameBaseNameStayDistinct(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")
+	first := filepath.Join(worktreeRoot, "a", "tmp", "base")
+	second := filepath.Join(worktreeRoot, "b", "tmp", "base")
+	gitIn(t, root, "worktree", "add", "-q", "-b", "first_branch", first, "HEAD")
+	gitIn(t, root, "worktree", "add", "-q", "-b", "second_branch", second, "HEAD")
+	orphans, err := ListOrphans(ctx, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orphans) != 2 || orphans[0].Name != "a/tmp/base" || orphans[0].Path != first || orphans[1].Name != "b/tmp/base" || orphans[1].Path != second {
+		t.Fatalf("orphans=%+v", orphans)
+	}
+	removed, err := RemoveOrphan(ctx, root, second, false)
+	if err != nil || removed.State != "removed" {
+		t.Fatalf("second=%+v err=%v", removed, err)
+	}
+	if _, err := os.Stat(first); err != nil {
+		t.Fatalf("the other nested orphan went with it: %v", err)
+	}
+	if removed, err := RemoveOrphan(ctx, root, first, false); err != nil || removed.State != "removed" {
+		t.Fatalf("first=%+v err=%v", removed, err)
+	}
+}

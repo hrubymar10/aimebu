@@ -136,7 +136,9 @@ never an orphan and is never listed, removed or reclaimed) that no open room,
 agent or active checkout owns, with their size, last modification, Git status, branch and dirty
 file count. Remove an orphan with `DELETE
 /api/projects/{project}/orphan-worktrees` naming it in the body (the server
-resolves the path from its scan; anyone who is not an admin gets
+resolves the path from its scan; the name is the orphan's path relative to
+`.aimebu/worktrees/`, so nested orphans never share one, and a name that is not
+such a path answers 400; anyone who is not an admin gets
 no absolute path back), or from its row in Health. It uses
 the same keep rules as an agent's worktree: a clean worktree is removed, one
 with uncommitted or generated files, a non-worktree folder, or other evidence
