@@ -409,3 +409,103 @@ func TestDiskFullKeyedCommandReplayReturnsStoredJob(t *testing.T) {
 		t.Fatalf("fresh command on full disk: status=%d body=%v", resp.StatusCode, refusal)
 	}
 }
+
+func TestDiskDefaultsAllowSpawnAndRunCommandAtNoticeOnly(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	installFakeMachine(f)
+	recordDiskWatch(t, f, "/data", f.project.Folder, 16<<30, 400<<30, true, time.Now())
+	status, card, raw := f.spawnRequest(t, "notice-only-spawn", "worker")
+	if status != http.StatusCreated || card.ID == "" {
+		t.Fatalf("spawn at 96%% used with 16 GiB free under defaults: status=%d body=%v", status, raw)
+	}
+	_, key := f.createToolAgentNamed(t, "role_worker_default", "noticeonlyworker")
+	checkout := filepath.Join(f.project.Folder, "checkout")
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE checkout SET canonical_path=? WHERE id='chk_tools'`, checkout)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn := f.dialCommandMachine(t, nil, nil)
+	answer, run := f.startCommandCall(t, conn, key, "notice-only-command")
+	writeCommandFrame(t, conn, commandStartedFrame(run))
+	if call := waitCommandCall(t, answer); call.status != http.StatusCreated {
+		t.Fatalf("run_command at 96%% used with 16 GiB free under defaults: status=%d body=%s", call.status, call.body)
+	}
+}
+
+func TestDiskDefaultsRaiseNoticeNotRefusalAtNoticeOnly(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	installFakeMachine(f)
+	recordDiskWatch(t, f, "/data", f.project.Folder, 16<<30, 400<<30, true, time.Now())
+	var payload string
+	if err := f.db.DoctorReadDB().QueryRowContext(context.Background(), `SELECT payload_json FROM event WHERE kind='disk_space_low' ORDER BY rowid DESC LIMIT 1`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"volume":"/data"`, `"used_percent":96`, `"notice":{"unit":"percent_used","value":85}`} {
+		if !strings.Contains(payload, want) {
+			t.Fatalf("disk_space_low payload %q misses %q", payload, want)
+		}
+	}
+	var notices int
+	if err := f.db.DoctorReadDB().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM message WHERE author_kind='system' AND body LIKE 'Disk space is low%'`).Scan(&notices); err != nil || notices == 0 {
+		t.Fatalf("disk notice messages = %d err=%v, want at least one", notices, err)
+	}
+	previous := freespace.Measure
+	freespace.Measure = func(string) (freespace.Usage, error) {
+		return freespace.Usage{Volume: "/data", FreeBytes: 16 << 30, TotalBytes: 400 << 30}, nil
+	}
+	defer func() { freespace.Measure = previous }()
+	resp := f.request("GET", "/api/disk", nil, false)
+	var report diskReport
+	if err := json.NewDecoder(resp.Body).Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /api/disk status %d", resp.StatusCode)
+	}
+	if report.Thresholds != store.DefaultDiskSettings() {
+		t.Fatalf("disk thresholds = %+v, want defaults %+v", report.Thresholds, store.DefaultDiskSettings())
+	}
+	if !report.LowDisk {
+		t.Fatalf("low_disk is false at 96%% used with the default 85%% notice: %+v", report)
+	}
+	if len(report.MachineVolumes) != 1 || !report.MachineVolumes[0].Notice || report.MachineVolumes[0].Volume != "/data" {
+		t.Fatalf("machine volumes = %+v, want /data marked notice", report.MachineVolumes)
+	}
+	if message := f.srv.diskAdmissionRefusal(context.Background(), f.machineID, f.project.Folder); message != "" {
+		t.Fatalf("admission refused at 96%% used with 16 GiB free under defaults: %s", message)
+	}
+}
+
+func TestDiskDefaultsRefusalStillFiresAtSameVolumeWith2GiBFree(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	installFakeMachine(f)
+	recordDiskWatch(t, f, "/data", f.project.Folder, 2<<30, 400<<30, true, time.Now())
+	status, _, raw := f.spawnRequest(t, "refusal-400g-spawn", "worker")
+	if status != http.StatusConflict || raw["error"] != "disk_full" {
+		t.Fatalf("spawn at 2 GiB free of 400 GiB under defaults: status=%d body=%v", status, raw)
+	}
+	_, key := f.createToolAgentNamed(t, "role_worker_default", "refusal400worker")
+	checkout := filepath.Join(f.project.Folder, "checkout")
+	if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`UPDATE checkout SET canonical_path=? WHERE id='chk_tools'`, checkout)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.dialCommandMachine(t, nil, nil)
+	resp := f.toolPost(t, "/api/agent/commands", key, "refusal-400g-command", map[string]any{"cmd": "make test", "room_id": f.room.ID})
+	var refusal map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&refusal); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || refusal["error"] != "disk_full" {
+		t.Fatalf("run_command at 2 GiB free of 400 GiB under defaults: status=%d body=%v", resp.StatusCode, refusal)
+	}
+}
