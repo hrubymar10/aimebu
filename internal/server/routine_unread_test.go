@@ -71,3 +71,67 @@ func TestRoomAPIExcludesRoutineNoticeFromUnread(t *testing.T) {
 		t.Fatalf("read status=%d state=%+v", resp.StatusCode, state)
 	}
 }
+
+// A server-written system notice that is not routine (an operational alert such as the disk-space line) stays visible in
+// history and counts as unread, but it must not move the room's `last_activity_at`: the list and the detail agree, and a
+// later message a person or agent wrote advances both.
+func TestRoomAPIKeepsSystemNoticeOutOfActivity(t *testing.T) {
+	f := newFixture(t)
+	f.seed()
+	read := func(path string) store.Room {
+		t.Helper()
+		resp := f.request(http.MethodGet, path, nil, false)
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("GET %s: %d", path, resp.StatusCode)
+		}
+		if path == "/api/rooms/"+f.room.ID {
+			var room store.Room
+			if err := json.NewDecoder(resp.Body).Decode(&room); err != nil {
+				t.Fatal(err)
+			}
+			return room
+		}
+		var rooms []store.Room
+		if err := json.NewDecoder(resp.Body).Decode(&rooms); err != nil {
+			t.Fatal(err)
+		}
+		for _, room := range rooms {
+			if room.ID == f.room.ID {
+				return room
+			}
+		}
+		t.Fatal("room absent from list")
+		return store.Room{}
+	}
+	before := read("/api/projects/" + f.project.ID + "/rooms").LastActivityAt
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO message(id,seq,room_id,author_kind,author_id,body,targets_json,created_at,counts_unread)
+			VALUES ('msg_alert_api',3000,?,'system','system','volume / is low on space','[]','2999-01-01T00:00:00.000Z',1)`, f.room.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/rooms/" + f.room.ID, "/api/projects/" + f.project.ID + "/rooms"} {
+		room := read(path)
+		if room.LastActivityAt != before {
+			t.Fatalf("%s: the system notice moved last_activity_at from %q to %q", path, before, room.LastActivityAt)
+		}
+		if room.UnreadCount != 1 {
+			t.Fatalf("%s: the alert is not unread (%+v)", path, room)
+		}
+	}
+	if err := f.db.Tx(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(`INSERT INTO message(id,seq,room_id,author_kind,author_id,body,targets_json,created_at,counts_unread)
+			VALUES ('msg_agent_alert_api',3001,?,'agent','agt_alert_api','agent result','[]','2999-01-01T00:00:01.000Z',1)`, f.room.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/rooms/" + f.room.ID, "/api/projects/" + f.project.ID + "/rooms"} {
+		room := read(path)
+		if room.LastActivityAt != "2999-01-01T00:00:01.000Z" {
+			t.Fatalf("%s: the agent message did not advance last_activity_at: %q", path, room.LastActivityAt)
+		}
+	}
+}

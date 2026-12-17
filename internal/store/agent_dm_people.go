@@ -16,13 +16,15 @@ type AgentDMOffer struct {
 }
 
 // AgentDMOffers lists the open chats between agents the person has a footing in (they belong to a project of one of its agents, or are the
-// instance owner) and has not joined. Joining shows them the whole conversation. A chat that was closed (its project went away) is not
+// instance owner) and has not joined. Joining shows them the whole conversation. A chat's activity is its newest message authored by a
+// person or agent (`author_kind!='system'`), else its creation, so a system notice — routine or an operational alert — does not move it.
+// A chat that was closed (its project went away) is not
 // offered and cannot be joined; those who were in it keep reading it.
 func (s *Store) AgentDMOffers(ctx context.Context, userID string) ([]AgentDMOffer, error) {
 	if err := s.checkTxReentry(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.title,COALESCE((SELECT m.created_at FROM message m WHERE m.room_id=r.id AND m.counts_unread=1 ORDER BY m.seq DESC LIMIT 1),r.created_at),
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.title,COALESCE((SELECT m.created_at FROM message m WHERE m.room_id=r.id AND m.author_kind!='system' ORDER BY m.seq DESC LIMIT 1),r.created_at),
 		(SELECT COUNT(*) FROM message m WHERE m.room_id=r.id),r.lifecycle
 		FROM room r WHERE r.project_id=`+agentDMProjectSQL+` AND r.lifecycle='open' AND `+agentDMEligibleSQL+`
 		AND NOT EXISTS (SELECT 1 FROM room_member own WHERE own.room_id=r.id AND own.member_kind='user' AND own.member_id=? AND own.left_at IS NULL)

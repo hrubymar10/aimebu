@@ -418,3 +418,48 @@ func TestDiskFullResumeReadsTheSavedRefusalThresholds(t *testing.T) {
 		t.Fatalf("refusal %q does not name the saved percent level", err.Error())
 	}
 }
+
+// The disk-space line is a system notice in every affected project's home room: it stays in history and counts as unread,
+// but it must not move the home room's activity, which stays at the newest message a person or agent wrote.
+func TestDiskNoticeDoesNotMoveRoomActivity(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	ctx := context.Background()
+	project, home, _ := fixture(t, s)
+	if _, err := s.db.Exec(`INSERT INTO machine(id,name,key_hash,approved,is_host,last_seen) VALUES ('mch_diskact','mac-one','hash',1,0,?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO project_machine_folder(project_id,machine_id,folder) VALUES (?,'mch_diskact',?)`, project.ID, project.Folder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(ctx, Message{RoomID: home.ID, AuthorKind: "user", AuthorID: "usr_test", Body: "said something"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE message SET created_at='2026-01-02T00:00:00.000Z' WHERE room_id=?`, home.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Default notice is percent_used: 7 GiB free of 50 GiB is 86% used.
+	if err := s.RecordMachineDiskReport(ctx, "mch_diskact", DiskWatchReport{
+		ObservedAt: time.Now().UTC().Format(time.RFC3339),
+		Volumes: []DiskWatchVolume{{Volume: "/data", FreeBytes: 7 << 30, TotalBytes: 50 << 30, Roots: []string{project.Folder},
+			Worktrees: []DiskWorktree{{Name: "room_1-a", Bytes: 3 << 30}}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var notices int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM message WHERE room_id=? AND author_kind='system' AND body LIKE 'Disk space is low%'`, home.ID).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if notices != 1 {
+		t.Fatalf("notices=%d, want one", notices)
+	}
+	rooms, err := s.RoomsForProject(ctx, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range rooms {
+		if room.ID == home.ID && room.LastActivityAt != "2026-01-02T00:00:00.000Z" {
+			t.Fatalf("the disk notice moved the home room's activity to %q", room.LastActivityAt)
+		}
+	}
+}
