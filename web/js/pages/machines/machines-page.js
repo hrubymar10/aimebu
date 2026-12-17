@@ -61,24 +61,33 @@ function MachineCard({ store, machine }) {
     </article>`;
 }
 
+const diskUnits = [
+  ['percent_used', '% used'],
+  ['gib_free', 'GiB free'],
+];
+
+function DiskThreshold({ store, which, name, hint }) {
+  const unit = which === 'notice' ? store.diskNoticeUnit : store.diskRefusalUnit;
+  const value = which === 'notice' ? store.diskNoticeValue : store.diskRefusalValue;
+  return html`<div class="machine-disk-row">
+    <span class="machine-disk-name">${name}<small class="settings-desc">${hint}</small></span>
+    <label>Value<input type="number" class=${`machine-disk-${which}-value`} min=${unit.value === 'percent_used' ? 1 : 0} max=${unit.value === 'percent_used' ? 99 : undefined} step=${unit.value === 'percent_used' ? 1 : 'any'} value=${value.value} onInput=${event => value.value = event.currentTarget.value} />
+      <select class=${`machine-disk-${which}-unit`} aria-label=${`${name} unit`} value=${unit.value} onChange=${event => store.setDiskUnit(which, event.currentTarget.value)}>
+        ${diskUnits.map(([id, label]) => html`<option key=${id} value=${id}>${label}</option>`)}
+      </select></label>
+  </div>`;
+}
+
 function DiskSettings({ store }) {
   const settings = store.diskSettings.value;
   if (!settings) return null;
   return html`<section id="machines-disk-settings" class="settings-group machine-disk-settings" aria-labelledby="machines-disk-settings-title">
     <h3 id="machines-disk-settings-title">Disk space thresholds</h3>
-    <p class="settings-desc">These global levels apply to every machine with the disk watchdog. At the notice level the project leads and the owner are told once; at the refusal level new agents and run_command jobs on a full volume are refused. Running turns continue.</p>
-    <div class="machine-disk-row">
-      <span>Notice</span>
-      <label>Used percent<input type="number" class="machine-disk-notice-percent" min="1" max="100" step="1" value=${store.diskNoticePercent.value} onInput=${event => store.diskNoticePercent.value = event.currentTarget.value} /></label>
-      <label>Free space (GB)<input type="number" class="machine-disk-notice-gb" min="0.01" step="0.1" value=${store.diskNoticeGB.value} onInput=${event => store.diskNoticeGB.value = event.currentTarget.value} /></label>
-    </div>
-    <div class="machine-disk-row">
-      <span>Refuse new work</span>
-      <label>Used percent<input type="number" class="machine-disk-refusal-percent" min="1" max="100" step="1" value=${store.diskRefusalPercent.value} onInput=${event => store.diskRefusalPercent.value = event.currentTarget.value} /></label>
-      <label>Free space (GB)<input type="number" class="machine-disk-refusal-gb" min="0.01" step="0.1" value=${store.diskRefusalGB.value} onInput=${event => store.diskRefusalGB.value = event.currentTarget.value} /></label>
-    </div>
+    <p class="settings-desc">These global levels apply to every machine with the disk watchdog.</p>
+    <${DiskThreshold} store=${store} which="notice" name="Notice" hint="The project leads and the owner are told once when a volume reaches this level." />
+    <${DiskThreshold} store=${store} which="refusal" name="Refusal" hint="New agents and run_command jobs are refused on a fuller volume; running turns continue." />
     <p class="error" role="alert">${store.diskError.value}</p>
-    <button type="button" class="btn btn-primary machine-disk-save" disabled=${store.diskBusy.value} onClick=${() => store.saveDiskSettings()}>Save disk thresholds</button>
+    <button type="button" class="btn btn-primary machine-disk-save" disabled=${store.diskBusy.value || !store.diskDirty()} onClick=${() => store.saveDiskSettings()}>Save disk thresholds</button>
   </section>`;
 }
 

@@ -246,12 +246,12 @@ async function main() {
       const volumes = [
         { machine_id: 'm1', machine_name: 'Box', volume: '/data', free_bytes: 2 * 1024 ** 3, total_bytes: 100 * 1024 ** 3, roots: ['/repo'], observed_at: '2026-12-16T12:00:00Z', notice: true, stale: false },
         { machine_id: 'm2', machine_name: 'Old', volume: '/old', free_bytes: 50 * 1024 ** 3, total_bytes: 100 * 1024 ** 3, roots: ['/old'], observed_at: '2026-12-16T11:00:00Z', notice: false, stale: true }];
-      const thresholds = { notice_used_percent: 85, notice_free_bytes: 10 * 1024 ** 3, refusal_used_percent: 95, refusal_free_bytes: 3 * 1024 ** 3 };
+      const thresholds = { notice: { unit: 'percent_used', value: 85 }, refusal: { unit: 'gib_free', value: 3 } };
       const page = await mount({ auto: answerAll({ 'GET /api/disk': disk({ machine_volumes: volumes, thresholds }) }) });
       await page.evaluate(() => window.__refreshed);
       await open(page);
       await page.waitForFunction(() => !document.querySelector('#health-disk').hidden);
-      assert.equal(await page.$eval('.health-disk-thresholds', el => el.textContent), 'Notice at 85% used or under 10.0 GB free; refuse new work at 95% or under 3.00 GB.');
+      assert.equal(await page.$eval('.health-disk-thresholds', el => el.textContent), 'Notice at 85% used; refuse new work under 3.00 GB free.');
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.health-disk-machine-volumes li')].map(li => [li.dataset.machine, li.dataset.volume, li.dataset.stale, li.textContent])),
         [['m1', '/data', null, 'Box · /dataLow space2.00 GB free of 100 GB'], ['m2', '/old', 'true', 'Old · /oldStale reading, not used for refusals50.0 GB free of 100 GB']]);
       await page.close();

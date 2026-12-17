@@ -223,7 +223,7 @@ project (attachments and worktrees), by kind (database, attachments,
 worktrees, agent runtime, remote agent logs, sounds, v1 backup, migration backups, account switcher, usage cache),
 each worktree with its size and state, each orphan worktree with its path, size, modification time and Git status
 (`orphans` on the report), each remote machine's agent output logs, free space on the data disk with a
-warning at the global notice level (default under 10 GB or 85% used; the same threshold as the disk watchdog notice), the global notice and refusal thresholds, every reported machine volume with its `notice` and `stale` flag, and the last cleanup. Worktree sizes come from the
+warning at the global notice level (the same threshold as the disk watchdog notice; default 85% used), the global notice and refusal thresholds, every reported machine volume with its `notice` and `stale` flag, and the last cleanup. Worktree sizes come from the
 machine that holds them (`worktree_op` action `inspect`; a remote supervisor
 needs the matching version). The host's own agent output logs are part of
 "Agent runtime"; a remote machine keeps its logs in its own `supervisor/agent-logs`,

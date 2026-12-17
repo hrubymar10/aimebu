@@ -90,6 +90,11 @@ export class DiskUsage {
   destroy() { this.alive = false; this.ticket++; }
 }
 
+// One threshold is one unit: percent used, or a free-space floor.
+const thresholdLabel = (action, threshold) => !threshold ? '' : threshold.unit === 'percent_used'
+  ? `${action} at ${threshold.value}% used`
+  : `${action} under ${formatBytes(threshold.value * 1024 ** 3)} free`;
+
 function Schedule({ disk, settings }) {
   const days = settings?.attachment_days ?? 90;
   const changeDays = event => {
@@ -144,7 +149,7 @@ export function DiskSection({ disk }) {
     ${(report.warnings || []).map(warning => html`<p class="health-disk-warning">${warning}</p>`)}
     ${report.machine_volumes?.length ? html`<div class="health-disk-volumes" aria-label="Disk space on machines">
       <h4>Machine volumes</h4>
-      ${report.thresholds && html`<p class="health-disk-thresholds">${`Notice at ${report.thresholds.notice_used_percent}% used or under ${formatBytes(report.thresholds.notice_free_bytes)} free; refuse new work at ${report.thresholds.refusal_used_percent}% or under ${formatBytes(report.thresholds.refusal_free_bytes)}.`}</p>`}
+      ${report.thresholds && html`<p class="health-disk-thresholds">${`${thresholdLabel('Notice', report.thresholds.notice)}; ${thresholdLabel('refuse new work', report.thresholds.refusal)}.`}</p>`}
       <ul class="health-disk-machine-volumes">${report.machine_volumes.map(volume => html`<li data-machine=${volume.machine_id} data-volume=${volume.volume} data-stale=${volume.stale ? 'true' : null}>
         <span>${volume.machine_name || volume.machine_id} · ${volume.volume}</span><span class="health-disk-state">${volume.stale ? 'Stale reading, not used for refusals' : volume.notice ? 'Low space' : 'OK'}</span><span class="health-disk-size">${formatBytes(volume.free_bytes)} free of ${formatBytes(volume.total_bytes)}</span></li>`)}</ul>
     </div>` : null}

@@ -40,7 +40,7 @@ function installFetch(auto) {
     const rule = window.__auto[`${request.method} ${request.path}`];
     if (rule) request.answer(rule.status || 200, rule.status ? rule.body : rule);
     else if (request.method === 'GET' && request.path === '/api/machines/mch_host/instances') request.answer(200, { instances: [] });
-    else if (request.method === 'GET' && request.path === '/api/disk/settings') request.answer(200, { notice_used_percent: 85, notice_free_bytes: 10 * 1024 ** 3, refusal_used_percent: 95, refusal_free_bytes: 3 * 1024 ** 3 });
+    else if (request.method === 'GET' && request.path === '/api/disk/settings') request.answer(200, { notice: { unit: 'percent_used', value: 85 }, refusal: { unit: 'gib_free', value: 3 } });
   });
   window.__answer = (index, status, body) => window.__requests[index].answer(status, body);
 }
@@ -442,29 +442,57 @@ async function main() {
       assert.deepEqual(clipboard, { writes: 0, extra: 0 }, 'a destroyed store sends no pairing, approve, stop, restart, write-off or read and copies nothing');
       await gone.close();
     }
-    // Global disk thresholds sit on the Machines page, show the saved levels and save all four fields.
+    // Global disk thresholds sit on the Machines page: the saved levels with their units, Save off while nothing changed,
+    // a saved edit, the server's message on a rejected level, and a unit switch that clears the value.
     {
-      const saved = { notice_used_percent: 80, notice_free_bytes: 12 * 1024 ** 3, refusal_used_percent: 92, refusal_free_bytes: 4 * 1024 ** 3 };
+      const saved = { notice: { unit: 'percent_used', value: 80 }, refusal: { unit: 'gib_free', value: 4 } };
       const page = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved } });
       await cards(page);
       await page.waitForSelector('#machines-disk-settings');
-      assert.deepEqual(await page.evaluate(() => [document.querySelector('#machines-disk-settings-title').textContent, document.querySelector('.machine-disk-notice-percent').value, document.querySelector('.machine-disk-notice-gb').value, document.querySelector('.machine-disk-refusal-percent').value, document.querySelector('.machine-disk-refusal-gb').value]), ['Disk space thresholds', '80', '12', '92', '4']);
-      await page.$eval('.machine-disk-notice-percent', el => { el.value = '70'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#machines-disk-settings-title').textContent, document.querySelector('.machine-disk-notice-value').value, document.querySelector('.machine-disk-notice-unit').value, document.querySelector('.machine-disk-refusal-value').value, document.querySelector('.machine-disk-refusal-unit').value, document.querySelector('.machine-disk-save').disabled]),
+        ['Disk space thresholds', '80', 'percent_used', '4', 'gib_free', true], 'the saved levels show with their units and Save is off while nothing changed');
+      await page.$eval('.machine-disk-notice-value', el => { el.value = '70'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      assert.equal(await page.$eval('.machine-disk-save', el => el.disabled), false, 'an edit turns Save on');
       await page.$eval('.machine-disk-save', el => el.click());
       const index = await waitRequest(page, 'PUT', '/api/disk/settings');
-      assert.deepEqual(await page.evaluate(index => window.__requests[index].body, index), { notice_used_percent: 70, notice_free_bytes: 12 * 1024 ** 3, refusal_used_percent: 92, refusal_free_bytes: 4 * 1024 ** 3 });
-      await answer(page, index, 200, { ...saved, notice_used_percent: 70 });
+      assert.deepEqual(await page.evaluate(index => window.__requests[index].body, index), { notice: { unit: 'percent_used', value: 70 }, refusal: { unit: 'gib_free', value: 4 } });
+      await answer(page, index, 200, { notice: { unit: 'percent_used', value: 70 }, refusal: saved.refusal });
       await page.waitForFunction(() => document.querySelector('#machines-note').textContent === 'Disk thresholds saved.');
-      assert.equal(await page.$eval('.machine-disk-notice-percent', el => el.value), '70');
+      assert.equal(await page.$eval('.machine-disk-notice-value', el => el.value), '70');
+      assert.equal(await page.$eval('.machine-disk-save', el => el.disabled), true, 'Save is off again once the saved state is back');
       await page.close();
-      const invalid = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved } });
+      // The server is the validator: a notice level its refusal does not top comes back with the server's message.
+      const strict = { notice: { unit: 'percent_used', value: 80 }, refusal: { unit: 'percent_used', value: 90 } };
+      const invalid = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': strict } });
       await cards(invalid);
       await invalid.waitForSelector('#machines-disk-settings');
+      await invalid.$eval('.machine-disk-notice-value', el => { el.value = '96'; el.dispatchEvent(new Event('input', { bubbles: true })); });
       await invalid.$eval('.machine-disk-save', el => el.click());
       const pending = await waitRequest(invalid, 'PUT', '/api/disk/settings');
-      await answer(invalid, pending, 400, { error: 'invalid_request', message: 'the notice level must not be stricter than the refusal level' });
+      await answer(invalid, pending, 400, { error: 'invalid_request', message: 'thresholds use unit percent_used (whole number 1-99) or gib_free (positive number up to 1048576 GiB), and a same-unit refusal threshold must be strictly stricter than the notice threshold' });
       await invalid.waitForFunction(() => document.querySelector('#machines-disk-settings .error').textContent.includes('stricter'));
       await invalid.close();
+      // A light client check: a percent value with decimals never reaches the server.
+      const light = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved } });
+      await cards(light);
+      await light.waitForSelector('#machines-disk-settings');
+      await light.$eval('.machine-disk-notice-value', el => { el.value = '70.5'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await light.$eval('.machine-disk-save', el => el.click());
+      await settle(light);
+      assert.deepEqual(await calls(light, 'PUT'), [], 'a whole-number rule the client can check keeps the request off the wire');
+      assert.match(await light.$eval('#machines-disk-settings .error', el => el.textContent), /1 to 99/);
+      await light.close();
+      // Switching a threshold's unit clears its value; the next save sends the new unit.
+      const switched = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved } });
+      await cards(switched);
+      await switched.waitForSelector('#machines-disk-settings');
+      await switched.$eval('.machine-disk-refusal-unit', el => { el.value = 'percent_used'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+      assert.equal(await switched.$eval('.machine-disk-refusal-value', el => el.value), '', 'switching the unit clears the value');
+      await switched.$eval('.machine-disk-refusal-value', el => { el.value = '95'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await switched.$eval('.machine-disk-save', el => el.click());
+      const put = await waitRequest(switched, 'PUT', '/api/disk/settings');
+      assert.deepEqual(await switched.evaluate(index => window.__requests[index].body, put), { notice: saved.notice, refusal: { unit: 'percent_used', value: 95 } });
+      await switched.close();
     }
     // Quiet hours are editable from a labelled modal and active hours use an icon with a tooltip.
     {

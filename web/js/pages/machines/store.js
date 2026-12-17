@@ -36,10 +36,10 @@ export class MachinesStore {
     this.quietError = signal('');
     this.now = signal(new Date());
     this.diskSettings = signal(null);
-    this.diskNoticePercent = signal('');
-    this.diskNoticeGB = signal('');
-    this.diskRefusalPercent = signal('');
-    this.diskRefusalGB = signal('');
+    this.diskNoticeValue = signal('');
+    this.diskNoticeUnit = signal('percent_used');
+    this.diskRefusalValue = signal('');
+    this.diskRefusalUnit = signal('gib_free');
     this.diskBusy = signal(false);
     this.diskError = signal('');
     this.diskLoaded = false;
@@ -66,7 +66,8 @@ export class MachinesStore {
         this.machines.value = result.machines || [];
       });
       await this.loadInstances(result.machines || [], generation);
-      if (!this.diskLoaded) await this.loadDiskSettings(generation);
+      // The thresholds belong to the owner and the admins, so nobody else asks the server for them.
+      if (!this.diskLoaded && (rights.owner || rights.admin)) await this.loadDiskSettings(generation);
     } catch (failure) {
       if (!this.alive || generation !== this.generation) return;
       // The mode stays unknown after a failed read, so the page neither shows the experimental banner nor offers
@@ -90,28 +91,41 @@ export class MachinesStore {
 
   applyDiskSettings(settings) {
     this.diskSettings.value = settings;
-    this.diskNoticePercent.value = String(settings.notice_used_percent);
-    this.diskNoticeGB.value = String(Number((settings.notice_free_bytes / (1024 ** 3)).toFixed(2)));
-    this.diskRefusalPercent.value = String(settings.refusal_used_percent);
-    this.diskRefusalGB.value = String(Number((settings.refusal_free_bytes / (1024 ** 3)).toFixed(2)));
+    this.diskNoticeUnit.value = settings.notice.unit;
+    this.diskNoticeValue.value = String(settings.notice.value);
+    this.diskRefusalUnit.value = settings.refusal.unit;
+    this.diskRefusalValue.value = String(settings.refusal.value);
+  }
+
+  setDiskUnit(which, unit) {
+    // A number means something else in the other unit, so switching clears the value.
+    if (which === 'notice') { this.diskNoticeUnit.value = unit; this.diskNoticeValue.value = ''; }
+    else { this.diskRefusalUnit.value = unit; this.diskRefusalValue.value = ''; }
+  }
+
+  diskDirty() {
+    const settings = this.diskSettings.value;
+    if (!settings) return false;
+    const moved = (unit, value, saved) => unit !== saved.unit || Number(value) !== saved.value;
+    return moved(this.diskNoticeUnit.value, this.diskNoticeValue.value, settings.notice) ||
+      moved(this.diskRefusalUnit.value, this.diskRefusalValue.value, settings.refusal);
   }
 
   async saveDiskSettings() {
     if (!this.alive || this.diskBusy.value) return;
-    const gibibyte = 1024 ** 3;
-    const noticePercent = Number(this.diskNoticePercent.value), noticeGB = Number(this.diskNoticeGB.value);
-    const refusalPercent = Number(this.diskRefusalPercent.value), refusalGB = Number(this.diskRefusalGB.value);
-    if (![noticePercent, noticeGB, refusalPercent, refusalGB].every(Number.isFinite) || noticePercent < 1 || noticePercent > 100 || refusalPercent < 1 || refusalPercent > 100 || noticeGB <= 0 || refusalGB <= 0) {
-      this.diskError.value = 'Enter a used percentage from 1 to 100 and free space in GB above zero.';
+    const valid = threshold => threshold.unit === 'percent_used'
+      ? Number.isInteger(threshold.value) && threshold.value >= 1 && threshold.value <= 99
+      : Number.isFinite(threshold.value) && threshold.value > 0;
+    const notice = { unit: this.diskNoticeUnit.value, value: Number(this.diskNoticeValue.value) };
+    const refusal = { unit: this.diskRefusalUnit.value, value: Number(this.diskRefusalValue.value) };
+    if (!valid(notice) || !valid(refusal)) {
+      this.diskError.value = 'Enter a used percentage from 1 to 99 or free space in GiB above zero.';
       return;
     }
     this.diskBusy.value = true;
     this.diskError.value = '';
     try {
-      const result = await request('/api/disk/settings', { method: 'PUT', body: {
-        notice_used_percent: Math.round(noticePercent), notice_free_bytes: Math.round(noticeGB * gibibyte),
-        refusal_used_percent: Math.round(refusalPercent), refusal_free_bytes: Math.round(refusalGB * gibibyte),
-      } });
+      const result = await request('/api/disk/settings', { method: 'PUT', body: { notice, refusal } });
       if (!this.alive) return;
       this.applyDiskSettings(result);
       this.note.value = 'Disk thresholds saved.';
