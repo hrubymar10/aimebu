@@ -755,6 +755,14 @@ gated canary.
 For the first turn of a resumed thread, token usage is the change in thread
 totals from the first update's pre-turn baseline, so multiple model requests
 in that turn are counted without charging prior history.
+Codex's `thread/tokenUsage/updated` also carries the last request's raw
+`inputTokens` (cached and cache-write shares included) and a nullable
+`modelContextWindow`. The adapter reports the positive `inputTokens` as
+`context_used` and a positive `modelContextWindow` as `context_window`, kept
+separate from the billing delta above; a missing, zero, or malformed window
+leaves `context_window` nil. A zero or missing last input does not replace a
+good reading, and `thread/compacted` clears both fields until a fresh token
+update is measured.
 Codex warm mode works with a ChatGPT subscription once token auto-refresh is
 on (Settings → Server → Accounts), or with an API key; otherwise the agent runs cold. The
 eligible `auth.json` is token-only (no refresh token), or holds an API key
@@ -796,6 +804,16 @@ the adapter estimates a dollar cost from the dated
 [model price list](pricing.md) and marks its source `estimated`, the cost
 priced over the totals and marked cumulative the same way. An unlisted
 model, missing input/output, or inconsistent token shares leave cost unknown.
+The cold path reads context occupancy from the current thread's Codex rollout
+under the same private `CODEX_HOME`
+(`sessions/.../rollout-...-<threadID>.jsonl`), or under the Docker launcher's
+reported `codex_home`. Only a bounded tail and a bounded number of session
+entries are examined, and only `event_msg`/`token_count` metadata is read: the
+newest positive `last_token_usage.input_tokens` becomes `context_used` (cache
+shares included, never the cumulative total) and a positive
+`model_context_window` becomes `context_window`. Scanning stops at
+`compacted`/`context_compacted` or a zero/missing reading, so a pre-compaction
+value is never reused; a missing or unreadable rollout leaves both nil.
 
 Its private per-agent `CODEX_HOME` holds the structured-output schema and a
 translated MCP config. Only the private config contains the agent key; the

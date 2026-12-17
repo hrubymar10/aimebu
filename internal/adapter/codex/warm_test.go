@@ -109,8 +109,21 @@ func TestCodexWarmHelper(t *testing.T) {
 	reader := bufio.NewScanner(os.Stdin)
 	writer := json.NewEncoder(os.Stdout)
 	turn := 0
-	sendSuccess := func() {
+	sendAnswer := func() {
 		_ = writer.Encode(map[string]any{"method": "item/completed", "params": map[string]any{"item": map[string]string{"id": "answer", "type": "agentMessage", "text": `{"messages":[]}`, "phase": "final_answer"}}})
+	}
+	completeTurn := func() {
+		_ = writer.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]string{"id": fmt.Sprintf("turn-%d", turn), "status": "completed"}}})
+	}
+	sendTokenUsage := func(total, last, window any) {
+		usage := map[string]any{"total": total, "last": last}
+		if window != nil {
+			usage["modelContextWindow"] = window
+		}
+		_ = writer.Encode(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"tokenUsage": usage}})
+	}
+	sendSuccess := func() {
+		sendAnswer()
 		total := map[string]int{"inputTokens": turn * 100, "outputTokens": turn * 20, "cachedInputTokens": turn * 10}
 		if mode == "resume-usage" || mode == "resume-usage-multi" {
 			total = map[string]int{"inputTokens": 1000, "outputTokens": 200, "cachedInputTokens": 100}
@@ -118,13 +131,11 @@ func TestCodexWarmHelper(t *testing.T) {
 		if mode == "long-delta" {
 			total = map[string]int{"inputTokens": 280000, "outputTokens": 1000, "cachedInputTokens": 0}
 		}
-		_ = writer.Encode(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"tokenUsage": map[string]any{"total": total, "last": map[string]int{"inputTokens": 100, "outputTokens": 20, "cachedInputTokens": 10}}}})
+		sendTokenUsage(total, map[string]int{"inputTokens": 100, "outputTokens": 20, "cachedInputTokens": 10}, nil)
 		if mode == "resume-usage-multi" {
-			_ = writer.Encode(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"tokenUsage": map[string]any{
-				"total": map[string]int{"inputTokens": 1120, "outputTokens": 230, "cachedInputTokens": 120},
-				"last":  map[string]int{"inputTokens": 120, "outputTokens": 30, "cachedInputTokens": 20}}}})
+			sendTokenUsage(map[string]int{"inputTokens": 1120, "outputTokens": 230, "cachedInputTokens": 120}, map[string]int{"inputTokens": 120, "outputTokens": 30, "cachedInputTokens": 20}, nil)
 		}
-		_ = writer.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]string{"id": fmt.Sprintf("turn-%d", turn), "status": "completed"}}})
+		completeTurn()
 	}
 	for reader.Scan() {
 		var frame struct {
@@ -204,6 +215,38 @@ func TestCodexWarmHelper(t *testing.T) {
 				_ = writer.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]string{"id": fmt.Sprintf("turn-%d", turn), "status": "completed"}}})
 			case "approval":
 				_ = writer.Encode(map[string]any{"id": 900, "method": "item/commandExecution/requestApproval", "params": map[string]any{"command": "echo hello"}})
+			case "context":
+				sendAnswer()
+				sendTokenUsage(map[string]any{"inputTokens": 1000, "outputTokens": 100, "cachedInputTokens": 800}, map[string]any{"inputTokens": 1000, "outputTokens": 100, "cachedInputTokens": 800}, int64(258400))
+				completeTurn()
+			case "context-resumed":
+				sendAnswer()
+				sendTokenUsage(map[string]any{"inputTokens": 9000, "outputTokens": 300, "cachedInputTokens": 7000}, map[string]any{"inputTokens": 1000, "outputTokens": 100, "cachedInputTokens": 800}, int64(258400))
+				completeTurn()
+			case "context-missing-window":
+				sendAnswer()
+				sendTokenUsage(map[string]any{"inputTokens": 400, "outputTokens": 50, "cachedInputTokens": 100}, map[string]any{"inputTokens": 400, "outputTokens": 50, "cachedInputTokens": 100}, nil)
+				completeTurn()
+			case "context-bad-window":
+				sendAnswer()
+				sendTokenUsage(map[string]any{"inputTokens": 400, "outputTokens": 50, "cachedInputTokens": 100}, map[string]any{"inputTokens": 400, "outputTokens": 50, "cachedInputTokens": 100}, "not-a-number")
+				completeTurn()
+			case "context-zero-keeps":
+				sendAnswer()
+				sendTokenUsage(map[string]any{"inputTokens": 500, "outputTokens": 50, "cachedInputTokens": 100}, map[string]any{"inputTokens": 500, "outputTokens": 50, "cachedInputTokens": 100}, int64(258400))
+				sendTokenUsage(map[string]any{"inputTokens": 500, "outputTokens": 60, "cachedInputTokens": 100}, map[string]any{"inputTokens": 0, "outputTokens": 10, "cachedInputTokens": 0}, int64(258400))
+				completeTurn()
+			case "context-compaction", "context-compaction-zero", "context-compaction-remeasure":
+				sendAnswer()
+				sendTokenUsage(map[string]any{"inputTokens": 200000, "outputTokens": 100, "cachedInputTokens": 0}, map[string]any{"inputTokens": 200000, "outputTokens": 100, "cachedInputTokens": 0}, int64(258400))
+				_ = writer.Encode(map[string]any{"method": "thread/compacted", "params": map[string]any{"threadId": "thread-fake"}})
+				if mode == "context-compaction-zero" {
+					sendTokenUsage(map[string]any{"inputTokens": 200000, "outputTokens": 100, "cachedInputTokens": 0}, map[string]any{"inputTokens": 0, "outputTokens": 0, "cachedInputTokens": 0}, int64(258400))
+				}
+				if mode == "context-compaction-remeasure" {
+					sendTokenUsage(map[string]any{"inputTokens": 230000, "outputTokens": 120, "cachedInputTokens": 0}, map[string]any{"inputTokens": 30000, "outputTokens": 20, "cachedInputTokens": 0}, int64(258400))
+				}
+				completeTurn()
 			default:
 				sendSuccess()
 			}

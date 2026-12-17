@@ -258,7 +258,14 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.TurnSpec) (adapter.Tur
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	t := &turn{id: spec.TurnID, model: spec.Agent.Model, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), stdoutCapture: a.stdoutCapture, conv: adapter.ConversationFor(spec)}
+	rolloutHome := runtimeDir
+	if a.variant() == "docker" {
+		rolloutHome = ""
+		if spec.LauncherCodexHome != "" && filepath.IsAbs(spec.LauncherCodexHome) {
+			rolloutHome = spec.LauncherCodexHome
+		}
+	}
+	t := &turn{id: spec.TurnID, model: spec.Agent.Model, expectedSession: spec.NativeSessionHandle, started: spec.NativeSessionStarted, cmd: cmd, events: make(chan adapter.Event, 128), done: make(chan struct{}), stderrCapture: adapter.JoinWriters(a.stderrCapture, spec.StderrSink), stdoutCapture: a.stdoutCapture, conv: adapter.ConversationFor(spec), codexHome: rolloutHome}
 	go func() { _, _ = stdin.Write(input); _ = stdin.Close() }()
 	go func() {
 		select {
@@ -551,6 +558,7 @@ type turn struct {
 	stderrCapture              io.Writer
 	stdoutCapture              io.Writer
 	conv                       *adapter.Conversation // the turn's conversation log, nil when it has none
+	codexHome                  string                // private CODEX_HOME, or the Docker launcher's reported home
 }
 
 // LastOutput is when the harness last wrote any stdout line, parsed or not.
@@ -676,6 +684,7 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	errorEvent := ""
 	sawThread := false
 	threadID := ""
+	var pendingUsage []*adapter.Usage
 	var scanError error
 	for scanner.Scan() {
 		t.lastOutput.Store(time.Now().UnixNano())
@@ -778,7 +787,7 @@ func (t *turn) run(stdout, stderr io.Reader) {
 			if usage.CostEstimate != nil {
 				usage.CostCumulative = true
 			}
-			t.emit(adapter.Event{Kind: adapter.EventUsage, Usage: usage})
+			pendingUsage = append(pendingUsage, usage)
 		case "turn.failed":
 			failed = true
 			errorEvent = adapter.SanitizeStderr(string(event.Raw))
@@ -810,6 +819,17 @@ func (t *turn) run(stdout, stderr io.Reader) {
 	if pendingError != nil {
 		failed = true
 		transcribeFailure(t.conv, pendingError)
+	}
+	if len(pendingUsage) > 0 {
+		if threadID != "" && t.codexHome != "" && scanError == nil {
+			used, window := codexRolloutContext(t.codexHome, threadID)
+			for _, usage := range pendingUsage {
+				usage.ContextUsed, usage.ContextWindow = used, window
+			}
+		}
+		for _, usage := range pendingUsage {
+			t.emit(adapter.Event{Kind: adapter.EventUsage, Usage: usage})
+		}
 	}
 	terminal := sawThread && completed && !failed && candidate != nil && scanError == nil
 	if terminal {

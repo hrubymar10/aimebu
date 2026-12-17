@@ -54,6 +54,8 @@ type codexWarmTurn struct {
 	firstResumed        bool
 	total               codexTokenUsage
 	resumedBaseline     codexTokenUsage
+	contextUsed         *int64
+	contextWindow       *int64
 	conv                *adapter.Conversation // the turn's conversation log, nil when it has none
 	// autoCompact is the context size Codex auto-compacts at, from the person's config.toml (compaction.go); nil when it names none.
 	autoCompact *int64
@@ -229,6 +231,7 @@ func (t *codexWarmTurn) handleNotification(method string, raw json.RawMessage) {
 	t.lastOutput.Store(time.Now().UnixNano())
 	switch method {
 	case "thread/compacted":
+		t.contextUsed, t.contextWindow = nil, nil
 		t.emit(adapter.Event{Kind: adapter.EventCompaction, Compaction: &adapter.Compaction{}})
 	case "turn/started":
 		t.emit(adapter.Event{Kind: adapter.EventActivity, Summary: "turn.started"})
@@ -270,8 +273,9 @@ func (t *codexWarmTurn) handleNotification(method string, raw json.RawMessage) {
 	case "thread/tokenUsage/updated":
 		var value struct {
 			TokenUsage struct {
-				Total codexTokenUsage `json:"total"`
-				Last  codexTokenUsage `json:"last"`
+				Total              codexTokenUsage `json:"total"`
+				Last               codexTokenUsage `json:"last"`
+				ModelContextWindow json.RawMessage `json:"modelContextWindow"`
 			} `json:"tokenUsage"`
 		}
 		if json.Unmarshal(raw, &value) != nil {
@@ -292,6 +296,13 @@ func (t *codexWarmTurn) handleNotification(method string, raw json.RawMessage) {
 		}
 		t.hasUsage = true
 		w.mu.Unlock()
+		if value.TokenUsage.Last.Input > 0 {
+			used := value.TokenUsage.Last.Input
+			t.contextUsed = &used
+			if window, ok := positiveJSONInt(value.TokenUsage.ModelContextWindow); ok {
+				t.contextWindow = &window
+			}
+		}
 	case "error":
 		var value struct {
 			WillRetry bool            `json:"willRetry"`
@@ -363,6 +374,14 @@ func (t *codexWarmTurn) reportUsage() {
 	}
 	fresh := max(0, input-cached-writeCount)
 	usage := &adapter.Usage{TokensIn: &fresh, TokensOut: &output, TokensCacheRead: &cached, TokensCacheWrite: written}
+	if t.contextUsed != nil {
+		used := *t.contextUsed
+		usage.ContextUsed = &used
+	}
+	if t.contextWindow != nil {
+		window := *t.contextWindow
+		usage.ContextWindow = &window
+	}
 	// The warm turn's delta is priced at the base rates too: which request crossed the model's long-prompt threshold is as
 	// unknown here as it is on the cold path (the warm deltas and the cold totals must price one session the same way, or the
 	// store subtracts long-tier deltas from a base-rate cumulative total and the session's totals fall below its own sum).
