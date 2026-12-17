@@ -21,6 +21,7 @@ import (
 
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/server"
+	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/supervisor"
 	_ "modernc.org/sqlite"
@@ -449,6 +450,77 @@ func TestDetachedSupervisorRestartNowContinuesTurn(t *testing.T) {
 	testDetachedSupervisorAcrossServerRestart(t, false, true, false)
 }
 
+// seedRestartProject writes the rows the restart tests drive across the server restart, straight into the store while the first
+// server is still running: the test's store is a second writer to the server's database. Every call here reads and then writes
+// inside one deferred transaction (AddMember reads the room's project in Tx.addMemberOnly and then writes the home room and the
+// membership; the entity creations do the same through their own reads), so when the server commits in between, SQLite refuses
+// the read-to-write upgrade at once with SQLITE_BUSY_SNAPSHOT, and the whole run once failed in AddMember with "database is
+// locked (517)". Each call therefore restarts whole on a busy answer, the way a second writer must; the store keeps its deferred
+// transactions, which are right for its single production writer (the same tradeoff the side-by-side test's
+// insertMessageRetryingBusy records).
+func seedRestartProject(t *testing.T, db *store.Store, root, machineID string, olderBuild bool) (store.Project, store.Room, store.Agent, store.Message) {
+	t.Helper()
+	ctx := context.Background()
+	project := retrySeedingBusyValue(t, func() (store.Project, error) {
+		return db.CreateProject(ctx, store.Project{Name: "restart", Folder: root})
+	})
+	room := retrySeedingBusyValue(t, func() (store.Room, error) {
+		return db.CreateRoom(ctx, store.Room{ProjectID: project.ID, Kind: "task", Title: "restart", CreatedBy: "owner"})
+	})
+	retrySeedingBusy(t, func() error {
+		return db.Tx(ctx, func(tx *store.Tx) error {
+			_, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_restart',?,?,?)`, project.ID, machineID, root)
+			return err
+		})
+	})
+	agent := retrySeedingBusyValue(t, func() (store.Agent, error) {
+		return db.CreateAgent(ctx, store.Agent{Slug: "worker", ProjectID: project.ID, RoleID: "role_reviewer_default", Tool: "fake", Variant: "test", Model: "test", Provider: "fake", MachineID: machineID, CheckoutID: "chk_restart", KeyHash: "hash", CreatedBy: "owner"})
+	})
+	retrySeedingBusy(t, func() error {
+		return db.AddMember(ctx, room.ID, "agent", agent.ID)
+	})
+	retrySeedingBusy(t, func() error {
+		return db.Tx(ctx, func(tx *store.Tx) error {
+			_, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_restart',?,0,'fresh_with_history',?)`, agent.ID, time.Now().UTC().Format(time.RFC3339Nano))
+			return err
+		})
+	})
+	message := retrySeedingBusyValue(t, func() (store.Message, error) {
+		return db.InsertMessage(ctx, store.Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "owner", Body: "@worker finish after restart"})
+	})
+	if olderBuild {
+		// Two seconds of grace: the old supervisor's turn is still held by the gate when it is over.
+		retrySeedingBusy(t, func() error {
+			return db.SetGlobalSettingValue(ctx, "supervisor_drain_grace_seconds", "2")
+		})
+	}
+	return project, room, agent, message
+}
+
+// retrySeedingBusy re-runs one seeding store call, whole, while it fails with SQLite's busy or locked answer (sqliteutil.Retry):
+// a busy snapshot is never retried by the busy timeout, and a statement-level retry cannot fix it, so the transaction restarts.
+func retrySeedingBusy(t *testing.T, call func() error) {
+	t.Helper()
+	if err := sqliteutil.Retry(call); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// retrySeedingBusyValue is retrySeedingBusy for a call that returns a value; the failed attempt wrote nothing (its transaction
+// rolled back), so taking the retry's last value is the retried call's own result.
+func retrySeedingBusyValue[T any](t *testing.T, call func() (T, error)) T {
+	t.Helper()
+	var value T
+	if err := sqliteutil.Retry(func() error {
+		var err error
+		value, err = call()
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
 func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, restartNow, olderBuild bool) {
 	root, _ := daemonFixture(t)
 	// These tests do not look at the web page, and each server start would otherwise bundle the web UI with esbuild before it listens.
@@ -485,43 +557,8 @@ func testDetachedSupervisorAcrossServerRestart(t *testing.T, changeEnvironment, 
 		t.Fatal(err)
 	}
 	defer db.Close()
-	ctx := context.Background()
-	project, err := db.CreateProject(ctx, store.Project{Name: "restart", Folder: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	room, err := db.CreateRoom(ctx, store.Room{ProjectID: project.ID, Kind: "task", Title: "restart", CreatedBy: "owner"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Tx(ctx, func(tx *store.Tx) error {
-		_, err := tx.Exec(`INSERT INTO checkout(id,project_id,machine_id,canonical_path) VALUES ('chk_restart',?,?,?)`, project.ID, credential.MachineID, root)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	agent, err := db.CreateAgent(ctx, store.Agent{Slug: "worker", ProjectID: project.ID, RoleID: "role_reviewer_default", Tool: "fake", Variant: "test", Model: "test", Provider: "fake", MachineID: credential.MachineID, CheckoutID: "chk_restart", KeyHash: "hash", CreatedBy: "owner"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.AddMember(ctx, room.ID, "agent", agent.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Tx(ctx, func(tx *store.Tx) error {
-		_, err := tx.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at) VALUES ('ses_restart',?,0,'fresh_with_history',?)`, agent.ID, time.Now().UTC().Format(time.RFC3339Nano))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	message, err := db.InsertMessage(ctx, store.Message{RoomID: room.ID, AuthorKind: "user", AuthorID: "owner", Body: "@worker finish after restart"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, room, agent, message := seedRestartProject(t, db, root, credential.MachineID, olderBuild)
 	if olderBuild {
-		// Two seconds of grace: the old supervisor's turn is still held by the gate when it is over.
-		if err := db.SetGlobalSettingValue(ctx, "supervisor_drain_grace_seconds", "2"); err != nil {
-			t.Fatal(err)
-		}
 		t.Setenv("AIMEBU_TEST_OLD_SUPERVISOR", "1") // the first supervisor child inherits it; its replacement does not
 	}
 	if code, out, errOut := runServerAction("stop"); code != 0 {
