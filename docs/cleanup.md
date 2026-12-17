@@ -118,7 +118,10 @@ checkout or queued/running `run_command` works inside the target and that no
 room or agent record owns a folder inside it; an owned or in-use folder is
 refused (`worktree_owned` or `worktree_in_use`) and stays untouched. Preserved
 closed-room reclaim is allowed to pass the records of its own closed room;
-records of any other room or active work still protect the folder. A dry run
+records of any other room or active work still protect the folder. The close
+sweep makes the same check before it reclaims from a worktree it keeps: with a
+command running inside it, another owner, or a failed check, nothing is
+reclaimed and the next sweep asks again. A dry run
 lists these directories as `would_remove` and removes nothing.
 
 Health lists each worktree with its

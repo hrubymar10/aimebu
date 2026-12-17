@@ -537,7 +537,7 @@ func Ensure(ctx context.Context, root, roomID, baseRef string) (Result, error) {
 }
 
 func Remove(ctx context.Context, root, roomID, baseRef string, force bool) (Result, error) {
-	return remove(ctx, root, roomID, baseRef, force, false, nil)
+	return remove(ctx, root, roomID, baseRef, force, false, nil, nil)
 }
 
 // RemoveClosedRoom removes a closed task room's worktree the way the close sweep does. It applies the same safety checks as Remove, with
@@ -547,10 +547,17 @@ func Remove(ctx context.Context, root, roomID, baseRef string, force bool) (Resu
 // ignored files names their size and first paths, so a person can clean them up by hand. A live room's manual removal keeps Remove's
 // stricter rule and preserves every ignored file.
 func RemoveClosedRoom(ctx context.Context, root, roomID, baseRef string, reclaimable []string) (Result, error) {
-	return remove(ctx, root, roomID, baseRef, false, true, reclaimable)
+	return remove(ctx, root, roomID, baseRef, false, true, reclaimable, nil)
 }
 
-func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom bool, reclaimable []string) (Result, error) {
+// RemoveClosedRoomGuarded is RemoveClosedRoom with the supervisor's last look before it reclaims build output from a worktree it keeps:
+// when the guard reports an active agent or command in the folder, another owner, or fails, nothing is reclaimed and the keep stands as
+// it was (the next sweep asks again). A removal needs no guard here: `git worktree remove` already refuses what it cannot prove safe.
+func RemoveClosedRoomGuarded(ctx context.Context, root, roomID, baseRef string, reclaimable []string, guard Guard) (Result, error) {
+	return remove(ctx, root, roomID, baseRef, false, true, reclaimable, guard)
+}
+
+func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom bool, reclaimable []string, guard Guard) (Result, error) {
 	root, exclude, err := repo(ctx, root)
 	if err != nil {
 		return Result{}, err
@@ -562,7 +569,7 @@ func remove(ctx context.Context, root, roomID, baseRef string, force, closedRoom
 		}
 		result := Result{Path: path, Branch: branch, BaseRef: baseRef, State: "removed"}
 		keepPreserved := func(reason string) (Result, error) {
-			if closedRoom {
+			if closedRoom && checkGuard(ctx, guard, path) == nil {
 				reclaimed, err := reclaimBuildOutputLocked(ctx, path, reclaimable, false)
 				if err != nil {
 					return Result{}, err

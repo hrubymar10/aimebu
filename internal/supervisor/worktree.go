@@ -135,7 +135,7 @@ func (c *Client) worktreeOp(ctx context.Context, conn *websocket.Conn, frame pro
 		info, opErr = worktree.Ensure(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef)
 	case "remove":
 		if frame.WorktreeClosed {
-			info, opErr = worktree.RemoveClosedRoom(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.WorktreeReclaimable)
+			info, opErr = worktree.RemoveClosedRoomGuarded(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.WorktreeReclaimable, guard)
 		} else {
 			info, opErr = worktree.Remove(opCtx, frame.CheckoutPath, frame.RoomID, frame.BaseRef, frame.WorktreeForce)
 		}

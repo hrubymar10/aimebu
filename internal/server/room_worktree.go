@@ -42,7 +42,9 @@ func (s *Server) machineWorktreeOp(ctx context.Context, machine store.Machine, r
 		}
 		if action == "remove" {
 			if reclaimable != nil {
-				return worktree.RemoveClosedRoom(ctx, root, roomID, baseRef, reclaimable)
+				return worktree.RemoveClosedRoomGuarded(ctx, root, roomID, baseRef, reclaimable, func(gctx context.Context, path string) (bool, bool, error) {
+					return s.Store.WorktreeGuard(gctx, machine.ID, path, roomID)
+				})
 			}
 			return worktree.Remove(ctx, root, roomID, baseRef, force)
 		}

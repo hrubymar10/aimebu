@@ -1104,3 +1104,57 @@ func TestRemoveClosedRoomKeepsLooseScratchFileUnderAimebu(t *testing.T) {
 		t.Fatalf("aimebu runtime alone kept the worktree: %+v err=%v", removed, err)
 	}
 }
+
+// A closed room's worktree that is kept (here for an unmerged commit) has its build output reclaimed, but not while the guard says an
+// active command works in it: the guard's answer decides, and a refused look leaves the folder untouched and the keep unchanged.
+func TestRemoveClosedRoomGuardedSkipsReclaimWhileInUse(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", ".gitignore")
+	gitIn(t, root, "commit", "-qm", "ignore the build")
+	item, err := Ensure(ctx, root, "room_guarded_build", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(item.Path, "work.txt"), []byte("work\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, item.Path, "add", "work.txt")
+	gitIn(t, item.Path, "commit", "-qm", "unmerged work")
+	out := filepath.Join(item.Path, "target", "out")
+	if err := os.MkdirAll(filepath.Dir(out), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, []byte("built\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		inUse, owned bool
+		guardErr     error
+	}{
+		{"in use", true, false, nil},
+		{"owned by another record", false, true, nil},
+		{"guard failed", false, false, errors.New("server did not answer")},
+	} {
+		kept, err := RemoveClosedRoomGuarded(ctx, root, "room_guarded_build", item.BaseRef, DefaultReclaimableBuildDirs,
+			func(context.Context, string) (bool, bool, error) { return tc.inUse, tc.owned, tc.guardErr })
+		if err != nil || kept.State != "preserved" || len(kept.Reclaimed) != 0 {
+			t.Fatalf("%s: kept=%+v err=%v", tc.name, kept, err)
+		}
+		if _, err := os.Stat(out); err != nil {
+			t.Fatalf("%s: build output reclaimed beneath a guarded worktree: %v", tc.name, err)
+		}
+	}
+	kept, err := RemoveClosedRoomGuarded(ctx, root, "room_guarded_build", item.BaseRef, DefaultReclaimableBuildDirs,
+		func(context.Context, string) (bool, bool, error) { return false, false, nil })
+	if err != nil || kept.State != "preserved" || len(kept.Reclaimed) != 1 {
+		t.Fatalf("idle worktree: kept=%+v err=%v", kept, err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("idle worktree's build output survived: %v", err)
+	}
+}
