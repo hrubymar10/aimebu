@@ -1,7 +1,8 @@
 import { batch, signal } from '../../ui.js';
 import { uuid } from '../../uuid.js';
 import { FLASH_MS } from '../../flash-ms.js';
-import { resolvedItems } from './model.js';
+import { resolvedItems, usageAlertSeenKey, storedUsageAlertIDs, nextUsageAlertIDs } from './model.js';
+import { currentUser } from '../../api.js';
 
 // `source` stays the one place requests and mutations go through.
 export class InboxStore {
@@ -42,6 +43,13 @@ export class InboxStore {
     // the same: counted and listed nowhere in the Inbox, answerable in its chat.
     const items = entries.filter(item => item.state === 'open' && !item.inbox_hidden);
     const previous = this.items.peek() && new Set(this.items.peek().map(item => item.id));
+    // Usage alerts are deduplicated by their stable server ID, not by the previous snapshot: a guard can hide an open alert and later
+    // release it with the same ID, a silent read learns IDs already on screen, and a reload while hidden must not replay them. The seen
+    // IDs live in this tab's sessionStorage, scoped by user and server, so another tab, user or server (or a reset cycle's new ID) speaks.
+    const usageKey = usageAlertSeenKey(currentUser, globalThis.location?.origin || '');
+    const seenUsage = this.loadUsageAlertSeen(usageKey);
+    const freshUsage = items.filter(item => item.kind === 'usage_alert' && !seenUsage.includes(item.id));
+    const freshUsageIDs = new Set(freshUsage.map(item => item.id));
     batch(() => {
       this.items.value = items;
       const ids = new Set(entries.map(item => item.id));
@@ -55,12 +63,29 @@ export class InboxStore {
     });
     this.onItems?.(entries);
     void this.loadUsages(items);
-    if (notify && previous) this.notifications?.arrived(items.filter(item => !previous.has(item.id)), this.projects, this.rooms);
+    if (freshUsage.length) {
+      const next = nextUsageAlertIDs(seenUsage, freshUsage.map(item => item.id));
+      this.usageSeen = { key: usageKey, ids: next };
+      try { globalThis.sessionStorage?.setItem(usageKey, JSON.stringify(next)); } catch { /* private mode or full storage: keep the in-memory list */ }
+    }
+    if (notify) {
+      const arrived = items.filter(item => item.kind === 'usage_alert' ? freshUsageIDs.has(item.id) : previous && !previous.has(item.id));
+      if (previous || arrived.length) this.notifications?.arrived?.(arrived, this.projects, this.rooms);
+    }
     // A `notice` row (a usage window reset) is good news, not a task: never in the Inbox, it is shown once as a toast when it first appears.
     // The first read only learns what is already there, so a reload does not repeat an old notice.
     const notices = entries.filter(item => item.state === 'notice');
     if (notify && this.noticed) for (const item of notices) if (!this.noticed.has(item.id)) this.notifications?.notice?.(item);
     this.noticed = new Set([...(this.noticed || []), ...notices.map(item => item.id)]);
+  }
+
+  // The seen usage-alert IDs for one user and server, cached in memory and backed by this tab's sessionStorage.
+  loadUsageAlertSeen(key) {
+    if (this.usageSeen?.key === key) return this.usageSeen.ids;
+    let ids = [];
+    try { ids = storedUsageAlertIDs(globalThis.sessionStorage?.getItem(key)); } catch { ids = []; }
+    this.usageSeen = { key, ids };
+    return ids;
   }
 
   // The chart in a usage alert card follows the usage data: read it while such a card is open, and again when the live push says it changed.
@@ -78,7 +103,7 @@ export class InboxStore {
   reset() {
     this.requestSeq++; this.generation++;
     batch(() => { this.items.value = undefined; this.pending.value = new Set(); this.bulkBusy.value = false; this.error.value = ''; this.selected.value = new Set(); });
-    this.keys.clear(); this.noticed = undefined; this.usageSeq++; this.usages.value = null;
+    this.keys.clear(); this.noticed = undefined; this.usageSeen = undefined; this.usageSeq++; this.usages.value = null;
     this.onItems?.([]);
   }
 

@@ -3,14 +3,17 @@ import Foundation
 /// A notification target, independent of WebKit and UserNotifications so both targets can compile and test it.
 /// An Inbox item (the `inbox` key) wins over its room: a pool_change, recovery, usage or delivery item has no card
 /// in its room to land on, so its tap opens the Inbox on the item (web/js/inbox-notifications.js); a message
-/// notification keeps its room and message.
+/// notification keeps its room and message. Stored Inbox items use the `inb_` prefix, while synthetic usage alerts
+/// are built by the server with `usage_alert_`; both are valid Inbox targets.
 struct NotificationRoute: Equatable {
+    private static let inboxPrefixes = ["inb_", "usage_alert_"]
     let roomID: String?
     let messageID: String?
     let inboxItemID: String?
 
     init?(userInfo: [AnyHashable: Any]) {
-        if let inbox = userInfo["inbox"] as? String, inbox.hasPrefix("inb_"), inbox.count > 4,
+        if let inbox = userInfo["inbox"] as? String,
+           Self.inboxPrefixes.contains(where: { inbox.hasPrefix($0) && inbox.count > $0.count }),
            !inbox.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "#" }) {
             inboxItemID = inbox
             roomID = nil

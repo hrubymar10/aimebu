@@ -1283,7 +1283,13 @@ Inbox, usage, events, settings
   `usage_alert` is not a stored kind: the inbox listing appends it as a
   virtual row for each open provider usage alert (built in
   `internal/server/inbox.go`, shown to admins), with no table row behind it.
-  A usage window reset is not an alert: it is listed as a virtual
+  Its ID uses the `usage_alert_` prefix and stays stable across a limit
+  guard hiding and releasing the row; stored items keep `inb_` IDs. The
+  browser deduplicates `usage_alert` notifications by that ID, never by text
+  or membership in the previous snapshot, so a guard hold and release
+  (including a reload while hidden) does not replay it, while a new ID does;
+  the native shell routes both `inb_` and `usage_alert_` targets to the Inbox
+  item. A usage window reset is not an alert: it is listed as a virtual
   `usage_notice` row in state `notice` for an hour, which the Inbox list and
   count leave out and the browser shows once as a toast.
   A rejected usage login is a virtual `usage_alert` row too, one per

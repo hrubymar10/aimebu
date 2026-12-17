@@ -32,6 +32,37 @@ final class NotificationRouteTests: XCTestCase {
         XCTAssertEqual(route?.javaScript, "window.aimebuNativeOpenInboxItem?.apply(null, [\"inb_USE\"])")
     }
 
+    func testSyntheticUsageAlertOpensTheInboxWithItsRealID() {
+        // The server's alert IDs are stable across guard holds and have the `usage_alert_` prefix; a tap on the
+        // notification must open the Inbox on that item, not fail the inbox prefix check and silently drop the tap.
+        let id = "usage_alert_0123456789abcdef01234567"
+        let route = NotificationRoute(userInfo: ["room": "", "inbox": id])
+        XCTAssertEqual(route?.inboxItemID, id)
+        XCTAssertEqual(route?.roomID, nil)
+        XCTAssertEqual(route?.messageID, nil)
+        XCTAssertEqual(route?.hash, "")
+        XCTAssertEqual(route?.javaScript, "window.aimebuNativeOpenInboxItem?.apply(null, [\"\(id)\"])")
+        // A room may also ride along in the notification payload; the Inbox item still wins.
+        let withRoom = NotificationRoute(userInfo: ["room": "room_ABC", "msg_id": "msg_DEF", "inbox": id])
+        XCTAssertEqual(withRoom?.inboxItemID, id)
+        XCTAssertNil(withRoom?.roomID)
+        XCTAssertNil(withRoom?.messageID)
+    }
+
+    func testMalformedUsageAlertIDFallsBackOrDrops() {
+        // The prefix alone is not an ID: a wrong prefix, empty suffix, separator or whitespace stays rejected.
+        for bad in ["usage_alert_", "usage_alert_../x", "usage_alert_a b", "usage_alert_a#b", "xusage_alert_abc"] {
+            var info: [AnyHashable: Any] = ["room": "room_ABC", "msg_id": "msg_DEF"]
+            info["inbox"] = bad
+            let route = NotificationRoute(userInfo: info)
+            XCTAssertEqual(route?.roomID, "room_ABC", "malformed inbox target \(bad) falls back to its room")
+            XCTAssertEqual(route?.messageID, "msg_DEF")
+            XCTAssertNil(route?.inboxItemID)
+        }
+        XCTAssertNil(NotificationRoute(userInfo: ["inbox": "usage_alert_", "room": 12]))
+        XCTAssertNil(NotificationRoute(userInfo: ["inbox": "usage_alert_a/b", "room": 12]))
+    }
+
     func testMalformedInboxItemFallsBackToTheRoom() {
         let fallback = NotificationRoute(userInfo: ["room": "room_ABC", "msg_id": "msg_DEF", "inbox": "inb X"])
         XCTAssertEqual(fallback?.roomID, "room_ABC")

@@ -84,8 +84,15 @@ reset time passes, their account disappears, or their provider is disabled. An
 admin can dismiss an alert without rearming it in the same cycle; then
 the thresholds can fire again. An active limit guard holds new turns as
 described in [automatic account switching](quota-switcher.md#limit-guard-acting-before-100)
-and hides both warning and critical quota Inbox alerts for that tool. Alert
-state is stored in private `usages/alerts.json` with mode 0600 (the `usages/` folder itself is 0700,
+and hides both warning and critical quota Inbox alerts for that tool. The
+browser deduplicates usage-alert notifications by the server's stable alert
+ID, not by the row's text or its presence in the previous Inbox list. In this
+tab it remembers the IDs already announced for the signed-in account and
+server (`sessionStorage`, newest 100): an alert hidden by a limit guard and
+later shown again with the same ID, including across a reload while hidden,
+does not announce again, while a new ID (a critical escalation, another
+account or reset cycle), another tab or another user still does. Silent reads
+record IDs without announcing them. Alert state is stored in private `usages/alerts.json` with mode 0600 (the `usages/` folder itself is 0700,
 including one an earlier version made open); account
 identity is hashed there. Stored profiles receive an opaque ID in their directory,
 so renaming a profile keeps its alert identity and reusing its name does not.

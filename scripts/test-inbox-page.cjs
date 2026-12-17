@@ -54,38 +54,40 @@ async function main() {
   const origin = `http://127.0.0.1:${server.address().port}`;
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
+  // The fixture page's Inbox adapter over the controllable source. Mount, and again after a reload, use this one installer.
+  const install = async ({ list, held = [], refresh = true, owner = true, usages = true, module }) => {
+    (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner, admin: owner });
+    const { Inbox } = await import(module);
+    window.__items = list; window.__calls = []; window.__waiting = {}; window.__listeners = new Set(); window.__arrived = []; window.__jumps = []; window.__onItems = [];
+    const wrap = (name, run) => (...args) => {
+      window.__calls.push([name, ...args]);
+      if (!held.includes(name)) return Promise.resolve(run(...args));
+      return new Promise((resolve, reject) => { (window.__waiting[name] ||= []).push(() => Promise.resolve().then(() => run(...args)).then(resolve, reject)); });
+    };
+    window.__fail = {};
+    const source = {
+      list: wrap('list', async () => structuredClone(window.__items)),
+      answer: wrap('answer', async (id, value) => { if (window.__fail.answer) throw Object.assign(new Error(window.__fail.answer), { code: window.__fail.code }); window.__items = window.__items.filter(item => item.id !== id); return {}; }),
+      decision: wrap('decision', async (id) => { if (window.__fail.decision) throw Object.assign(new Error(window.__fail.decision), { code: window.__fail.code }); window.__items = window.__items.filter(item => item.id !== id); return {}; }),
+      dismiss: wrap('dismiss', async (id) => { if (window.__fail.dismiss) throw new Error(window.__fail.dismiss); window.__items = window.__items.filter(item => item.id !== id); return {}; }),
+      subscribe: listener => { window.__listeners.add(listener); return () => window.__listeners.delete(listener); },
+    };
+    window.__release = name => (window.__waiting[name] || []).shift()?.();
+    const projects = new Map([['p1', { name: 'Alpha' }], ['p2', { name: 'Beta' }]]);
+    const rooms = new Map([['r1', { id: 'r1', title: 'Fix login' }], ['r2', { id: 'r2', title: 'Docs' }]]);
+    window.__notices = [];
+    const notifications = { arrived: (arrived, p, r) => window.__arrived.push(arrived.map(item => item.id)), notice: item => window.__notices.push(item.id) };
+    window.__inbox = new Inbox(source, projects, rooms, item => window.__jumps.push(item.id), notifications, list => window.__onItems.push(list.map(item => item.id)));
+    if (usages) window.__inbox.openUsages = () => window.__calls.push(['usages']);
+    if (refresh) window.__first = window.__inbox.refresh({ notify: false });
+  };
   // `held` names the source calls that wait for window.__release(name) (the oldest first); the list answers from window.__items.
-  const mount = async ({ list = items(), held = [], refresh = true, owner = true, usages = true } = {}) => {
+  const mount = async ({ list = items(), held = [], refresh = true, owner = true, usages = true, query = '' } = {}) => {
     const page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-    await gotoPage(page, `${origin}/fixture.html`);
-    await page.evaluate(async ({ list, held, refresh, owner, usages, module }) => {
-      (await import('/js/api.js')).setSession({ csrf_token: 'token', id: 'usr_1', owner, admin: owner });
-      const { Inbox } = await import(module);
-      window.__items = list; window.__calls = []; window.__waiting = {}; window.__listeners = new Set(); window.__arrived = []; window.__jumps = []; window.__onItems = [];
-      const wrap = (name, run) => (...args) => {
-        window.__calls.push([name, ...args]);
-        if (!held.includes(name)) return Promise.resolve(run(...args));
-        return new Promise((resolve, reject) => { (window.__waiting[name] ||= []).push(() => Promise.resolve().then(() => run(...args)).then(resolve, reject)); });
-      };
-      window.__fail = {};
-      const source = {
-        list: wrap('list', async () => structuredClone(window.__items)),
-        answer: wrap('answer', async (id, value) => { if (window.__fail.answer) throw Object.assign(new Error(window.__fail.answer), { code: window.__fail.code }); window.__items = window.__items.filter(item => item.id !== id); return {}; }),
-        decision: wrap('decision', async (id) => { if (window.__fail.decision) throw Object.assign(new Error(window.__fail.decision), { code: window.__fail.code }); window.__items = window.__items.filter(item => item.id !== id); return {}; }),
-        dismiss: wrap('dismiss', async (id) => { if (window.__fail.dismiss) throw new Error(window.__fail.dismiss); window.__items = window.__items.filter(item => item.id !== id); return {}; }),
-        subscribe: listener => { window.__listeners.add(listener); return () => window.__listeners.delete(listener); },
-      };
-      window.__release = name => (window.__waiting[name] || []).shift()?.();
-      const projects = new Map([['p1', { name: 'Alpha' }], ['p2', { name: 'Beta' }]]);
-      const rooms = new Map([['r1', { id: 'r1', title: 'Fix login' }], ['r2', { id: 'r2', title: 'Docs' }]]);
-      window.__notices = [];
-      const notifications = { arrived: (arrived, p, r) => window.__arrived.push(arrived.map(item => item.id)), notice: item => window.__notices.push(item.id) };
-      window.__inbox = new Inbox(source, projects, rooms, item => window.__jumps.push(item.id), notifications, list => window.__onItems.push(list.map(item => item.id)));
-      if (usages) window.__inbox.openUsages = () => window.__calls.push(['usages']);
-      if (refresh) window.__first = window.__inbox.refresh({ notify: false });
-    }, { list, held, refresh, owner, usages, module: INBOX });
+    await gotoPage(page, `${origin}/fixture.html${query}`);
+    await page.evaluate(install, { list, held, refresh, owner, usages, module: INBOX });
     return page;
   };
   const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 80)));
@@ -384,6 +386,133 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => ({ cards: ['un_old', 'un_new'].filter(id => document.querySelector(`[data-inbox-id=${id}]`)), notices: window.__notices, arrived: window.__arrived, count: document.querySelector('#inbox-count').textContent })),
         { cards: [], notices: ['un_new'], arrived: [[], []], count }, 'a notice is a toast, never an Inbox card or count');
       assert.equal(count, String(items().length), 'the count leaves the notice out');
+      await page.close();
+    }
+    // A usage alert is announced once by its server-stable ID, not by whether it was in the previous Inbox snapshot: a guard hiding it
+    // and releasing it, a silent refresh or a reload while it is hidden stays quiet. A different ID (an escalation, another account or
+    // a reset cycle) still announces once, and two alerts with identical wording are two alerts, never deduplicated by display text.
+    {
+      const alert = (digit, question = 'Codex · work · session: 19.0% remaining') => ({ id: `usage_alert_${digit.repeat(24)}`, project_id: '', room_id: '', kind: 'usage_alert', question, rev: 0, state: 'open' });
+      const a = alert('a'), b = alert('b'), c = alert('c');
+      const arrived = page => page.evaluate(() => window.__arrived.flat());
+      const cards = page => page.$$eval('.inbox-card', entries => entries.map(card => card.dataset.inboxId));
+      const page = await mount({ list: [a] }); // the app's startup read is silent
+      await page.waitForSelector(`[data-inbox-id="${a.id}"]`);
+      assert.deepEqual({ cards: await cards(page), arrived: await arrived(page) }, { cards: [a.id], arrived: [] }, 'a silent initial load shows a usage alert without announcing it');
+      await page.evaluate(() => { window.__items = []; return window.__inbox.refresh(); }); // an active guard hides the alert
+      await page.evaluate(item => { window.__items = [item]; return window.__inbox.refresh(); }, a); // the guard releases it, same ID
+      await page.waitForSelector(`[data-inbox-id="${a.id}"]`);
+      assert.deepEqual({ cards: await cards(page), arrived: await arrived(page) }, { cards: [a.id], arrived: [] }, 'repeated same-ID disappearance and reappearance does not replay the alert');
+      await page.evaluate(item => { window.__items = [{ ...item, question: 'Codex · work · session: 18.0% remaining' }]; return window.__inbox.refresh(); }, a);
+      assert.deepEqual(await arrived(page), [], 'rewording the same usage alert does not announce it again');
+      await page.evaluate(() => { window.__items = []; return window.__inbox.refresh(); });
+      await page.evaluate(item => { window.__items = [item]; return window.__inbox.refresh(); }, b);
+      assert.deepEqual(await arrived(page), [b.id], 'a distinct usage alert ID is announced once');
+      await page.evaluate(() => window.__inbox.refresh());
+      assert.deepEqual(await arrived(page), [b.id], 'and not again on the next identical read');
+      await page.evaluate(() => { window.__items = []; return window.__inbox.refresh(); });
+      await page.evaluate(({ next, text }) => { window.__items = [{ ...next, question: text }]; return window.__inbox.refresh(); }, { next: c, text: b.question });
+      assert.deepEqual(await arrived(page), [b.id, c.id], 'a new ID with the same wording (escalation or reset cycle) announces once');
+      await page.close();
+    }
+    // A silent refresh records usage-alert IDs too: a later notifying read does not announce one already present during a silent read,
+    // while a genuinely new ID on a first notifying read is not swallowed by the missing previous snapshot.
+    {
+      const alert = (digit, question = 'Codex · work · session: 19.0% remaining') => ({ id: `usage_alert_${digit.repeat(24)}`, project_id: '', room_id: '', kind: 'usage_alert', question, rev: 0, state: 'open' });
+      const a = alert('d'), b = alert('e');
+      const page = await mount({ list: [], refresh: false });
+      await page.evaluate(item => { window.__items = [item]; return window.__inbox.refresh({ notify: false }); }, a);
+      await page.evaluate(() => { window.__items = []; return window.__inbox.refresh({ notify: false }); });
+      await page.evaluate(item => { window.__items = [item]; return window.__inbox.refresh(); }, a);
+      assert.deepEqual(await page.evaluate(() => window.__arrived.flat()), [], 'a silent refresh records the usage alert ID');
+      await page.close();
+      const first = await mount({ list: [b], refresh: false });
+      await first.evaluate(() => window.__inbox.refresh());
+      await first.evaluate(() => window.__inbox.refresh());
+      assert.deepEqual(await first.evaluate(() => window.__arrived.flat()), [b.id], 'a first notifying read announces a usage alert once');
+      await first.close();
+    }
+    // A reload while the alert is hidden keeps the tab's seen ID: the guard's release after the reload does not replay its notification.
+    {
+      const a = { id: `usage_alert_${'7'.repeat(24)}`, project_id: '', room_id: '', kind: 'usage_alert', question: 'Codex · work · session: 19.0% remaining', rev: 0, state: 'open' };
+      const page = await mount({ list: [a], refresh: false });
+      await page.evaluate(() => window.__inbox.refresh({ notify: false }));
+      await gotoPage(page, `${origin}/fixture.html`);
+      await page.evaluate(install, { list: [], refresh: false, module: INBOX });
+      await page.evaluate(() => window.__inbox.refresh({ notify: false }));
+      await page.evaluate(item => { window.__items = [item]; return window.__inbox.refresh(); }, a);
+      assert.deepEqual(await page.evaluate(() => window.__arrived.flat()), [], 'a reload while hidden does not replay the usage alert when it reappears');
+      await page.close();
+    }
+    // Dismissing a usage alert closes it without a second announcement; its replacement reset-cycle ID announces once.
+    {
+      const a = { id: `usage_alert_${'f'.repeat(24)}`, project_id: '', room_id: '', kind: 'usage_alert', question: 'Codex · work · session: 19.0% remaining', rev: 0, state: 'open' };
+      const next = { ...a, id: `usage_alert_${'0'.repeat(24)}`, question: 'Codex · work · session: 20.0% remaining' };
+      const page = await mount({ list: [a], refresh: false });
+      await page.evaluate(() => window.__inbox.refresh({ notify: false }));
+      await page.waitForSelector(`[data-inbox-id="${a.id}"] button[aria-label="Dismiss usage alert"]`);
+      await page.$eval(`[data-inbox-id="${a.id}"] button[aria-label="Dismiss usage alert"]`, el => el.click());
+      await page.waitForFunction(id => !document.querySelector(`[data-inbox-id="${id}"]`), {}, a.id);
+      assert.deepEqual(await page.evaluate(() => ({ cards: document.querySelectorAll('.inbox-card').length, arrived: window.__arrived.flat(), dismiss: window.__calls.filter(call => call[0] === 'dismiss').map(call => call[1]) })),
+        { cards: 0, arrived: [], dismiss: [a.id] }, 'dismissal sends no usage-alert notification');
+      await page.evaluate(item => { window.__items = [item]; return window.__inbox.refresh(); }, next);
+      assert.deepEqual(await page.evaluate(() => window.__arrived.flat()), [next.id], 'a reset cycle with a new ID announces once');
+      await page.close();
+    }
+    // Seen usage alert IDs are kept per tab, per user and per server: another tab is not silenced, another user on this origin starts
+    // fresh, and the stored list is bounded to the newest 100 IDs.
+    {
+      const a = { id: `usage_alert_${'8'.repeat(24)}`, project_id: '', room_id: '', kind: 'usage_alert', question: 'Codex · work · session: 19.0% remaining', rev: 0, state: 'open' };
+      const tab = await mount({ list: [a], refresh: false });
+      await tab.evaluate(() => window.__inbox.refresh({ notify: false }));
+      const stored = await tab.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('aimebu2:usage-alert-seen:')).map(key => [key, sessionStorage.getItem(key)]));
+      assert.equal(stored.length, 1, 'one seen list is stored for this user and server');
+      assert.ok(stored[0][0].includes('usr_1') && stored[0][0].includes(encodeURIComponent(origin)), 'its key names the user and the server origin');
+      assert.ok(JSON.parse(stored[0][1]).includes(a.id), 'its value names the seen ID');
+      const otherTab = await mount({ list: [a], refresh: false });
+      await otherTab.evaluate(() => window.__inbox.refresh());
+      assert.deepEqual(await otherTab.evaluate(() => window.__arrived.flat()), [a.id], 'another tab is not silenced by the first tab’s seen list');
+      await otherTab.close();
+      await tab.evaluate(async item => {
+        const { setSession } = await import('/js/api.js');
+        setSession({ csrf_token: 'token2', id: 'usr_2', owner: true, admin: true });
+        window.__inbox.reset();
+        window.__items = [item];
+        return window.__inbox.refresh();
+      }, a);
+      assert.deepEqual(await tab.evaluate(() => window.__arrived.flat()), [a.id], 'another user on this origin is not silenced');
+      await tab.close();
+      const many = Array.from({ length: 105 }, (_, index) => ({ ...a, id: `usage_alert_${String(index).padStart(24, '0')}`, question: `Alert ${index}` }));
+      const bounded = await mount({ list: many, refresh: false });
+      await bounded.evaluate(() => window.__inbox.refresh({ notify: false }));
+      const list = await bounded.evaluate(() => {
+        const entries = Object.keys(sessionStorage).filter(key => key.startsWith('aimebu2:usage-alert-seen:')).map(key => JSON.parse(sessionStorage.getItem(key)));
+        return entries[0];
+      });
+      assert.deepEqual([list.length, list[0] === many[105 - 100].id, list.at(-1) === many[104].id], [100, true, true], 'the stored seen list keeps only the newest 100 IDs');
+      await bounded.close();
+    }
+    // A real usage-alert ID carried by a native tap opens and flashes its Inbox card; the existing bridge hook must not drop or mistranslate it.
+    {
+      const a = { id: `usage_alert_${'9'.repeat(24)}`, project_id: '', room_id: '', kind: 'usage_alert', question: 'Codex · work · session: 19.0% remaining', rev: 0, state: 'open' };
+      const page = await mount({ list: [a], query: '?native=macos', refresh: false });
+      await page.evaluate(async () => {
+        await import('/js/native-bridge.js');
+        window.__tap = [];
+        document.addEventListener('aimebu:native-open-inbox', () => {
+          const pending = window.aimebuNativePendingInbox;
+          if (!pending) return;
+          window.aimebuNativePendingInbox = null;
+          window.__tap.push(pending.itemID);
+          window.__inbox.show();
+          requestAnimationFrame(() => window.__inbox.focusItem(pending.itemID));
+        });
+      });
+      await page.evaluate(() => window.__inbox.refresh({ notify: false }));
+      await page.waitForSelector(`[data-inbox-id="${a.id}"]`);
+      await page.evaluate(id => window.aimebuNativeOpenInboxItem(id), a.id);
+      await page.waitForFunction(id => window.__tap.includes(id) && !document.querySelector('#inbox-view').hidden
+        && document.querySelector(`[data-inbox-id="${id}"]`)?.classList.contains('message-flash'), {}, a.id);
       await page.close();
     }
     // Two reads answered out of order: the newer list is the one drawn.

@@ -6,8 +6,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'pages', 'inbox', 'model.js'), 'utf8');
-const context = vm.createContext({ JSON, Array, Object, Map, String, Number });
-vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { humanize, questionParts, readablePreview, readableReport, deliveryEvidence, resolvedItems, bulkLabel, countView, groupItems, cardKey, decisionOptions, retryWarning, evidenceText, boundaryText, recoveryResult, evidenceSummary, recoveryView, abandonConfirm, retryableItems, retryCauseKey, retryGroups, retryConfirm };', context);
+const context = vm.createContext({ JSON, Array, Object, Map, String, Number, Set, encodeURIComponent });
+vm.runInContext(source.replace(/^export /gm, '') + '\nglobalThis.api = { humanize, questionParts, readablePreview, readableReport, deliveryEvidence, resolvedItems, bulkLabel, countView, groupItems, cardKey, decisionOptions, retryWarning, evidenceText, boundaryText, recoveryResult, evidenceSummary, recoveryView, abandonConfirm, retryableItems, retryCauseKey, retryGroups, retryConfirm, usageAlertSeenKey, storedUsageAlertIDs, nextUsageAlertIDs, USAGE_ALERT_SEEN_LIMIT };', context);
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -127,4 +127,20 @@ assert.equal(m.retryConfirm([sameFailure, item({ ...sameFailure, requester_name:
 assert.equal(m.retryConfirm([item(retryBase)]).message, 'Send the failed work again to 1 agent? Each agent\'s task runs once more on a new turn.');
 assert.equal(m.retryConfirm([]).message, 'Send the failed work again to 0 agents? Each agent\'s task runs once more on a new turn.');
 assert.deepEqual([m.retryConfirm([sameFailure]).title, m.retryConfirm([sameFailure]).confirm], ['Retry all', 'Retry 1']);
+// Usage-alert seen IDs are stored per user and server, parsed defensively, merged without duplicates and bounded to the newest 100.
+assert.equal(m.USAGE_ALERT_SEEN_LIMIT, 100);
+assert.equal(m.usageAlertSeenKey('usr_1', 'https://a.test'), 'aimebu2:usage-alert-seen:usr_1:https%3A%2F%2Fa.test');
+assert.notEqual(m.usageAlertSeenKey('usr_1', 'https://a.test'), m.usageAlertSeenKey('usr_2', 'https://a.test'), 'user scopes the key');
+assert.notEqual(m.usageAlertSeenKey('usr_1', 'https://a.test'), m.usageAlertSeenKey('usr_1', 'https://b.test'), 'server origin scopes the key');
+assert.deepEqual(plain(m.storedUsageAlertIDs('')), []);
+assert.deepEqual(plain(m.storedUsageAlertIDs('not-json')), [], 'corrupt storage starts empty');
+assert.deepEqual(plain(m.storedUsageAlertIDs('{"ids":["a"]}')), [], 'a non-list starts empty');
+assert.deepEqual(plain(m.storedUsageAlertIDs('["a",2,null,"b"]')), ['a', 'b'], 'only string IDs survive');
+const storedMany = m.storedUsageAlertIDs(JSON.stringify(Array.from({ length: 105 }, (_, i) => `id${i}`)));
+assert.deepEqual([storedMany.length, storedMany[0], storedMany.at(-1)], [100, 'id5', 'id104'], 'a stored list is read bounded to the newest 100');
+assert.deepEqual(plain(m.nextUsageAlertIDs(['a', 'b'], ['c'])), ['a', 'b', 'c']);
+assert.deepEqual(plain(m.nextUsageAlertIDs(['a', 'b'], ['b', 'c'])), ['a', 'b', 'c'], 'a repeated ID is not stored twice');
+assert.deepEqual(plain(m.nextUsageAlertIDs(['a'], [])), ['a'], 'no fresh IDs keeps the list');
+const boundedSeen = m.nextUsageAlertIDs(Array.from({ length: 100 }, (_, i) => `id${i}`), ['new']);
+assert.deepEqual([boundedSeen.length, boundedSeen[0], boundedSeen.at(-1)], [100, 'id1', 'new'], 'adding drops the oldest ID');
 console.log('inbox model tests passed');

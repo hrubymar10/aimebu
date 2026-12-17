@@ -90,13 +90,13 @@ async function main() {
     await page.evaluate(() => {
       window.__store.arrived([
         { id: 'inb_pool_1', kind: 'pool_change', room_id: 'room_9', project_id: 'prj_1', question: 'The pool changed' },
-        { id: 'inb_usage_1', kind: 'usage_alert', room_id: '', project_id: 'prj_1', question: 'Near the limit' },
+        { id: 'usage_alert_0123456789abcdef01234567', kind: 'usage_alert', room_id: '', project_id: 'prj_1', question: 'Near the limit' },
       ], new Map(), new Map());
       return new Promise(resolve => setTimeout(resolve, 50));
     });
     const later = (await state(page)).posts.filter(([name]) => name === 'notify').map(([, body]) => body);
     assert.deepEqual([later[3].room, later[3].inbox, later[3].tag], ['room_9', 'inb_pool_1', 'aimebu-inbox-inb_pool_1'], 'a pool_change notification carries its Inbox item');
-    assert.deepEqual([later[4].title, later[4].room, later[4].inbox], ['aimebu · Usages', '', 'inb_usage_1'], 'a usage alert carries its item next to its empty room');
+    assert.deepEqual([later[4].title, later[4].room, later[4].inbox, later[4].tag], ['aimebu · Usages', '', 'usage_alert_0123456789abcdef01234567', 'aimebu-inbox-usage_alert_0123456789abcdef01234567'], 'a usage alert carries its real item ID next to its empty room');
     const tap = await page.evaluate(() => {
       let fired = 0;
       document.addEventListener('aimebu:native-open-inbox', () => { fired++; }, { once: true });
@@ -105,6 +105,7 @@ async function main() {
     });
     assert.deepEqual(tap, [{ itemID: 'inb_pool_1' }, 1], 'an Inbox-item tap target waits until the web app is ready');
     assert.deepEqual(await page.evaluate(() => { window.aimebuNativeOpenInboxItem(''); return window.aimebuNativePendingInbox; }), { itemID: 'inb_pool_1' }, 'an empty item id changes nothing');
+    assert.deepEqual(await page.evaluate(() => { window.aimebuNativeOpenInboxItem('usage_alert_0123456789abcdef01234567'); return window.aimebuNativePendingInbox; }), { itemID: 'usage_alert_0123456789abcdef01234567' }, 'a real usage-alert ID reaches the Inbox hook intact');
     await page.close();
   }
   // Simulated insets exercise the actual responsive CSS without a device. The browser's layout and viewport stay unchanged.

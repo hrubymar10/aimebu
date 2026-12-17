@@ -149,10 +149,11 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
   t.notifier.arrived([{ id: 'inb_pool_1', kind: 'pool_change', room_id: 'r9', project_id: 'p1', question: 'The pool changed' }], t.projects, new Map([['r9', room()]]));
   const note = t.log.posts.find(([name]) => name === 'notify')[1];
   assert.deepEqual([note.title, note.room, note.inbox, note.tag], ['aimebu · general', 'r9', 'inb_pool_1', 'aimebu-inbox-inb_pool_1']);
+  const alertID = 'usage_alert_0123456789abcdef01234567';
   const alert = setup({ native: true });
-  alert.notifier.arrived([{ id: 'inb_usage_1', kind: 'usage_alert', room_id: '', project_id: 'p1', question: 'Near the limit' }], alert.projects, new Map());
+  alert.notifier.arrived([{ id: alertID, kind: 'usage_alert', room_id: '', project_id: 'p1', question: 'Near the limit' }], alert.projects, new Map());
   const posted = alert.log.posts.find(([name]) => name === 'notify')[1];
-  assert.deepEqual([posted.title, posted.room, posted.inbox, posted.tag], ['aimebu · Usages', '', 'inb_usage_1', 'aimebu-inbox-inb_usage_1']);
+  assert.deepEqual([posted.title, posted.room, posted.inbox, posted.tag], ['aimebu · Usages', '', alertID, `aimebu-inbox-${alertID}`]);
   // A message notification keeps carrying only its room and message.
   const message = setup({ native: true });
   message.notifier.message(mention, room(), message.projects, 'me', false);
@@ -214,12 +215,12 @@ for (const [notify, message, plays] of [['default', mention, 1], ['default', pla
 
 { // A notice (a usage window reset) is good news, not a task: a toast, and a desktop note only while the tab is hidden; never a sound, never
   // a call for attention, whatever the mute.
-  const notice = { id: 'usage_alert_n1', kind: 'usage_notice', state: 'notice', question: 'Codex · work · session: the window reset; a fresh allowance is available.' };
+  const notice = { id: 'usage_alert_0123456789abcdef01234568', kind: 'usage_notice', state: 'notice', question: 'Codex · work · session: the window reset; a fresh allowance is available.' };
   const t = setup(); const toasts = [], attention = [];
   t.notifier.onToast = text => toasts.push(text); t.notifier.onAttention = () => attention.push('x');
   t.notifier.notice(notice);
   assert.deepEqual(toasts, [notice.question]);
-  assert.deepEqual([t.log.plays, attention.length, t.log.notes.length, t.log.notes[0].title, t.log.notes[0].tag], [0, 0, 1, 'aimebu · Usages', 'aimebu-notice-usage_alert_n1']);
+  assert.deepEqual([t.log.plays, attention.length, t.log.notes.length, t.log.notes[0].title, t.log.notes[0].tag], [0, 0, 1, 'aimebu · Usages', `aimebu-notice-${notice.id}`]);
   const shown = setup({ hidden: false }); const seen = []; shown.notifier.onToast = text => seen.push(text);
   shown.notifier.notice(notice);
   assert.deepEqual([seen.length, shown.log.notes.length, shown.log.plays], [1, 0, 0], 'a visible tab gets the toast only');

@@ -109,6 +109,26 @@ const ARCHIVED = ['closed', 'closing'];
 
 export const resolvedItems = items => (items || []).filter(item => item.kind === 'delivery_failed' && item.can_decide && ARCHIVED.includes(item.room_lifecycle));
 
+// Usage alerts carry a stable ID across a limit guard hiding and releasing them and across an escalation's replacement ID. The browser
+// remembers the IDs it has already announced in this tab's sessionStorage, scoped by signed-in user and server origin, and bounded so
+// a long-lived tab cannot grow without limit. Identity is always the server ID, never the display text.
+export const USAGE_ALERT_SEEN_LIMIT = 100;
+export const usageAlertSeenKey = (user, server) => `aimebu2:usage-alert-seen:${encodeURIComponent(String(user || ''))}:${encodeURIComponent(String(server || ''))}`;
+export function storedUsageAlertIDs(text) {
+  if (!text) return [];
+  try {
+    const list = JSON.parse(text);
+    return Array.isArray(list) ? list.filter(id => typeof id === 'string').slice(-USAGE_ALERT_SEEN_LIMIT) : [];
+  } catch { return []; }
+}
+export function nextUsageAlertIDs(seen, fresh) {
+  const previous = Array.isArray(seen) ? seen : [];
+  const added = Array.isArray(fresh) ? fresh : [];
+  if (!added.length) return previous;
+  const next = [...previous.filter(id => !added.includes(id)), ...added];
+  return next.length > USAGE_ALERT_SEEN_LIMIT ? next.slice(next.length - USAGE_ALERT_SEEN_LIMIT) : next;
+}
+
 export const bulkLabel = count => `Dismiss all resolved (${count})`;
 
 export function countView(count) {

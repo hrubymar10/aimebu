@@ -219,24 +219,28 @@ func TestGuardHoldChangesRefreshNonOwnerAdminInbox(t *testing.T) {
 			break
 		}
 	}
-	inboxCount := func() int {
+	type inboxRow struct {
+		ID   string `json:"id"`
+		Kind string `json:"kind"`
+	}
+	inbox := func() []inboxRow {
 		t.Helper()
 		resp := f.requestAs(t, adminCookie, adminCSRF, http.MethodGet, "/api/inbox", nil)
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("admin Inbox status = %d", resp.StatusCode)
 		}
-		var items []struct {
-			Kind string `json:"kind"`
-		}
+		var items []inboxRow
 		if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
 			t.Fatal(err)
 		}
-		return len(items)
+		return items
 	}
-	if got := inboxCount(); got != 1 {
-		t.Fatalf("initial admin Inbox = %d", got)
+	initial := inbox()
+	if len(initial) != 1 || initial[0].Kind != "usage_alert" || !strings.HasPrefix(initial[0].ID, "usage_alert_") {
+		t.Fatalf("initial admin Inbox = %+v", initial)
 	}
+	alertID := initial[0].ID
 	src := &quotaFakeSource{}
 	guard := quota.NewGuard(f.srv.Store, src, f.srv.Store, nil)
 	guard.OnHoldChange = f.srv.guardHoldChanged
@@ -257,15 +261,20 @@ func TestGuardHoldChangesRefreshNonOwnerAdminInbox(t *testing.T) {
 	}
 	src.set(quota.Observation{Active: "A", Profiles: []quota.Obs{qobs("A", 96, 10)}, Ready: true})
 	guard.Evaluate(t.Context())
-	if revision := readRevision(); revision != 1 || inboxCount() != 0 {
-		t.Fatalf("admin did not lose guarded alert: revision=%d", revision)
+	if revision := readRevision(); revision != 1 || len(inbox()) != 0 {
+		t.Fatalf("admin did not lose guarded alert: revision=%d rows=%+v", revision, inbox())
 	}
 	stale := qobs("A", 96, 10)
 	stale.Stale = true
 	src.set(quota.Observation{Active: "A", Profiles: []quota.Obs{stale}, Ready: true})
 	guard.Evaluate(t.Context())
-	if revision := readRevision(); revision != 2 || inboxCount() != 1 {
-		t.Fatalf("admin did not regain alert after silent release: revision=%d", revision)
+	released := inbox()
+	if revision := readRevision(); revision != 2 || len(released) != 1 || released[0].Kind != "usage_alert" || released[0].ID != alertID {
+		t.Fatalf("admin did not regain the same alert after silent release: revision=%d before=%q after=%+v", revision, alertID, released)
+	}
+	alerts := tracker.OpenAlerts()
+	if len(alerts) != 1 || alerts[0].ID != alertID {
+		t.Fatalf("guard hold changed the open alert's identity: before=%q tracker=%+v", alertID, alerts)
 	}
 	guard.Evaluate(t.Context())
 	if revision := f.srv.usageAlertRevision.Load(); revision != 2 {
