@@ -4,6 +4,7 @@ package freespace
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 )
 
@@ -16,8 +17,29 @@ type Usage struct {
 	TotalBytes int64
 }
 
-// Statfs reads the volume holding path. It is the default source behind the
-// store's injectable free-space reading.
+// Measure is the volume measurement seam behind the supervisor's disk
+// watchdog and the server's disk-full admission paths. Production reads the
+// real volume with Statfs. A test process, marked AIMEBU_TESTENV=1 by
+// internal/testenv and inherited by every child a test starts, gets
+// RoomyTestVolume by default, so no test depends on the machine's free disk
+// space; a test that exercises a notice or a refusal sets its own reading.
+var Measure = measure
+
+func measure(path string) (Usage, error) {
+	if os.Getenv("AIMEBU_TESTENV") == "1" {
+		return RoomyTestVolume(), nil
+	}
+	return Statfs(path)
+}
+
+// RoomyTestVolume is the default test reading: half used with 500 GiB free,
+// below both the notice and the refusal levels.
+func RoomyTestVolume() Usage {
+	return Usage{Volume: "/test-volume", FreeBytes: 500 << 30, TotalBytes: 1000 << 30}
+}
+
+// Statfs reads the volume holding path. It is the production measurement
+// behind Measure.
 func Statfs(path string) (Usage, error) {
 	stat, err := statfs(path)
 	if err != nil {

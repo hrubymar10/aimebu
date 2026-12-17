@@ -32,7 +32,7 @@ func (c *Client) diskFree(path string) (freespace.Usage, error) {
 	if c.DiskFree != nil {
 		return c.DiskFree(path)
 	}
-	return freespace.Statfs(path)
+	return freespace.Measure(path)
 }
 
 func (c *Client) diskWorktreeSize(ctx context.Context, root, name string) (int64, error) {

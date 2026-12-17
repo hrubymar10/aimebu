@@ -48,6 +48,15 @@ func TestDiskSettingsDefaultAndOverride(t *testing.T) {
 	}
 }
 
+func TestDiskUsageDefaultsToRoomyTestVolume(t *testing.T) {
+	t.Parallel()
+	s, _ := testStore(t, Options{})
+	usage, err := s.diskUsage()
+	if err != nil || usage != freespace.RoomyTestVolume() {
+		t.Fatalf("diskUsage in a test = %+v err=%v, want the roomy test volume %+v", usage, err, freespace.RoomyTestVolume())
+	}
+}
+
 func TestDiskNoticeAnnouncesOnceUntilLevelDropsAndRises(t *testing.T) {
 	t.Parallel()
 	s, _ := testStore(t, Options{})

@@ -59,6 +59,14 @@ func TestFormatBytes(t *testing.T) {
 	}
 }
 
+func TestMeasureDefaultsToRoomyTestVolumeInTests(t *testing.T) {
+	t.Parallel()
+	usage, err := Measure(t.TempDir())
+	if err != nil || usage != RoomyTestVolume() {
+		t.Fatalf("Measure in a test = %+v err=%v, want the roomy test volume %+v", usage, err, RoomyTestVolume())
+	}
+}
+
 func TestStatfsReadsTheVolumeOfATempDir(t *testing.T) {
 	t.Parallel()
 	usage, err := Statfs(t.TempDir())

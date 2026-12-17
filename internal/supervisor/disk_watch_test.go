@@ -92,6 +92,21 @@ func TestDiskWatchWorktreesOnlyMeasuredOnRisingEdgeAndHourly(t *testing.T) {
 	}
 }
 
+func TestDiskWatchDefaultsToRoomyTestVolume(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	c := &Client{DiskNow: func() time.Time { return now }}
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{root}, NoticeUsedPercent: 85, NoticeFreeBytes: 10 << 30})
+	frame := c.diskWatchFrame(context.Background())
+	roomy := freespace.RoomyTestVolume()
+	if len(frame.Volumes) != 1 || frame.Volumes[0].FreeBytes != roomy.FreeBytes || frame.Volumes[0].TotalBytes != roomy.TotalBytes {
+		t.Fatalf("default test disk watch volume = %+v, want the roomy test volume %+v", frame.Volumes, roomy)
+	}
+	if len(frame.Volumes[0].Worktrees) != 0 {
+		t.Fatalf("roomy default measured worktrees: %+v", frame.Volumes[0].Worktrees)
+	}
+}
+
 func TestDiskWatchDeduplicatesSharedVolume(t *testing.T) {
 	rootA, rootB, config := t.TempDir(), t.TempDir(), t.TempDir()
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)

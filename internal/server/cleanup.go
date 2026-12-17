@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/hrubymar10/aimebu/v2/internal/freespace"
@@ -637,10 +636,9 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 		report.Categories = append(report.Categories, c)
 		report.TotalBytes += c.Bytes
 	}
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(root, &stat); err == nil {
-		report.FreeBytes = int64(stat.Bavail) * int64(stat.Bsize)
-		report.VolumeBytes = int64(stat.Blocks) * int64(stat.Bsize)
+	if usage, err := freespace.Measure(root); err == nil {
+		report.FreeBytes = usage.FreeBytes
+		report.VolumeBytes = usage.TotalBytes
 		report.LowDisk = freespace.AtOrAbove(freespace.Usage{Volume: root, FreeBytes: report.FreeBytes, TotalBytes: report.VolumeBytes},
 			thresholds.NoticeUsedPercent, thresholds.NoticeFreeBytes)
 	}

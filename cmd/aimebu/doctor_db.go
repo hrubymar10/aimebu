@@ -14,12 +14,12 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/dbcheck"
 	"github.com/hrubymar10/aimebu/v2/internal/doctorcheck"
+	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 	"github.com/hrubymar10/aimebu/v2/internal/sqliteutil"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
@@ -57,11 +57,14 @@ var backupQuickCheckMaxBytes uint64 = 512 << 20
 // diskFreeBytes returns the bytes available to an unprivileged user on the
 // filesystem holding path. A variable so tests can pin low-disk answers.
 var diskFreeBytes = func(path string) (uint64, error) {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
+	usage, err := freespace.Measure(path)
+	if err != nil {
 		return 0, err
 	}
-	return uint64(stat.Bavail) * uint64(stat.Bsize), nil
+	if usage.FreeBytes < 0 {
+		return 0, nil
+	}
+	return uint64(usage.FreeBytes), nil
 }
 
 // doctorServerChecks runs the offline checks for the config root. serverUp says

@@ -89,7 +89,7 @@ func (s *Store) diskUsage() (freespace.Usage, error) {
 	if s.diskVolume != nil {
 		return s.diskVolume(root)
 	}
-	return freespace.Statfs(root)
+	return freespace.Measure(root)
 }
 
 // DiskFullRefusalError refuses a Resume of a disk-full recovery while the
