@@ -759,10 +759,11 @@ Codex's `thread/tokenUsage/updated` also carries the last request's raw
 `inputTokens` (cached and cache-write shares included) and a nullable
 `modelContextWindow`. The adapter reports the positive `inputTokens` as
 `context_used` and a positive `modelContextWindow` as `context_window`, kept
-separate from the billing delta above; a missing, zero, or malformed window
-leaves `context_window` nil. A zero or missing last input does not replace a
-good reading, and `thread/compacted` clears both fields until a fresh token
-update is measured.
+separate from the billing delta above. Both fields are replaced together from
+the same update, so a missing, zero, or malformed window leaves
+`context_window` nil instead of pairing a new count with an older window; a
+zero or missing last input leaves both unchanged. `thread/compacted` clears
+both fields until a fresh token update is measured.
 Codex warm mode works with a ChatGPT subscription once token auto-refresh is
 on (Settings → Server → Accounts), or with an API key; otherwise the agent runs cold. The
 eligible `auth.json` is token-only (no refresh token), or holds an API key
@@ -808,7 +809,9 @@ The cold path reads context occupancy from the current thread's Codex rollout
 under the same private `CODEX_HOME`
 (`sessions/.../rollout-...-<threadID>.jsonl`), or under the Docker launcher's
 reported `codex_home`. Only a bounded tail and a bounded number of session
-entries are examined, and only `event_msg`/`token_count` metadata is read: the
+entries are examined, with each directory enumerated only up to its share of
+that bound before entries are sorted or processed, and only
+`event_msg`/`token_count` metadata is read: the
 newest positive `last_token_usage.input_tokens` becomes `context_used` (cache
 shares included, never the cumulative total) and a positive
 `model_context_window` becomes `context_window`. Scanning stops at

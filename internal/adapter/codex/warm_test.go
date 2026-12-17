@@ -234,7 +234,22 @@ func TestCodexWarmHelper(t *testing.T) {
 			case "context-zero-keeps":
 				sendAnswer()
 				sendTokenUsage(map[string]any{"inputTokens": 500, "outputTokens": 50, "cachedInputTokens": 100}, map[string]any{"inputTokens": 500, "outputTokens": 50, "cachedInputTokens": 100}, int64(258400))
-				sendTokenUsage(map[string]any{"inputTokens": 500, "outputTokens": 60, "cachedInputTokens": 100}, map[string]any{"inputTokens": 0, "outputTokens": 10, "cachedInputTokens": 0}, int64(258400))
+				sendTokenUsage(map[string]any{"inputTokens": 500, "outputTokens": 60, "cachedInputTokens": 100}, map[string]any{"inputTokens": 0, "outputTokens": 10, "cachedInputTokens": 0}, int64(999999))
+				completeTurn()
+			case "context-valid-then-missing-window":
+				sendAnswer()
+				sendTokenUsage(map[string]any{"inputTokens": 500, "outputTokens": 50, "cachedInputTokens": 100}, map[string]any{"inputTokens": 500, "outputTokens": 50, "cachedInputTokens": 100}, int64(258400))
+				sendTokenUsage(map[string]any{"inputTokens": 700, "outputTokens": 70, "cachedInputTokens": 100}, map[string]any{"inputTokens": 700, "outputTokens": 70, "cachedInputTokens": 100}, nil)
+				completeTurn()
+			case "context-valid-then-bad-window":
+				sendAnswer()
+				sendTokenUsage(map[string]any{"inputTokens": 500, "outputTokens": 50, "cachedInputTokens": 100}, map[string]any{"inputTokens": 500, "outputTokens": 50, "cachedInputTokens": 100}, int64(258400))
+				sendTokenUsage(map[string]any{"inputTokens": 700, "outputTokens": 70, "cachedInputTokens": 100}, map[string]any{"inputTokens": 700, "outputTokens": 70, "cachedInputTokens": 100}, "not-a-number")
+				completeTurn()
+			case "context-valid-then-missing-input":
+				sendAnswer()
+				sendTokenUsage(map[string]any{"inputTokens": 500, "outputTokens": 50, "cachedInputTokens": 100}, map[string]any{"inputTokens": 500, "outputTokens": 50, "cachedInputTokens": 100}, int64(258400))
+				sendTokenUsage(map[string]any{"inputTokens": 600, "outputTokens": 70, "cachedInputTokens": 100}, map[string]any{"outputTokens": 70, "cachedInputTokens": 100}, int64(200000))
 				completeTurn()
 			case "context-compaction", "context-compaction-zero", "context-compaction-remeasure":
 				sendAnswer()

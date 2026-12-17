@@ -229,6 +229,30 @@ func TestColdCodexRolloutContextBoundsTailRead(t *testing.T) {
 	}
 }
 
+func TestFindCodexRolloutBoundsDirectoryEnumeration(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 64; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("entry-%03d", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if entries := readRolloutDir(dir, 7); len(entries) != 7 {
+		t.Fatalf("read %d entries from an oversized directory, want limit 7", len(entries))
+	}
+}
+
+func TestFindCodexRolloutHandlesOversizedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < codexRolloutMaxDirEntries+16; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("rollout-%05d-other.jsonl", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := findCodexRollout(dir, "missing-thread"); got != "" {
+		t.Fatalf("found %q in an oversized directory without the thread", got)
+	}
+}
+
 func TestColdDockerCodexReportsRolloutContext(t *testing.T) {
 	const thread = "thread-docker"
 	completed := `{"type":"turn.completed","usage":{"input_tokens":13960000,"cached_input_tokens":13960000,"output_tokens":7}}`
@@ -299,6 +323,37 @@ func TestWarmCodexReportsContextUsage(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			usage := warmContextUsage(t, tc.mode, tc.resumed)
+			if got := contextInt64(usage.ContextUsed); got != tc.used {
+				t.Fatalf("context used = %v, want %v", got, tc.used)
+			}
+			if got := contextInt64(usage.ContextWindow); got != tc.window {
+				t.Fatalf("context window = %v, want %v", got, tc.window)
+			}
+			if got := contextInt64(usage.TokensIn); got != tc.in {
+				t.Fatalf("billing input = %v, want %v", got, tc.in)
+			}
+			if got := contextInt64(usage.TokensCacheRead); got != tc.cached {
+				t.Fatalf("billing cache read = %v, want %v", got, tc.cached)
+			}
+			if got := contextInt64(usage.TokensOut); got != tc.out {
+				t.Fatalf("billing output = %v, want %v", got, tc.out)
+			}
+		})
+	}
+}
+
+func TestWarmCodexIncompleteUpdatesDoNotPairStaleWindow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode            string
+		used, window    any
+		in, cached, out any
+	}{
+		"valid then missing window":   {"context-valid-then-missing-window", int64(700), nil, int64(600), int64(100), int64(70)},
+		"valid then malformed window": {"context-valid-then-bad-window", int64(700), nil, int64(600), int64(100), int64(70)},
+		"valid then missing input":    {"context-valid-then-missing-input", int64(500), int64(258400), int64(500), int64(100), int64(70)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			usage := warmContextUsage(t, tc.mode, false)
 			if got := contextInt64(usage.ContextUsed); got != tc.used {
 				t.Fatalf("context used = %v, want %v", got, tc.used)
 			}

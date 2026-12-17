@@ -298,10 +298,11 @@ func (t *codexWarmTurn) handleNotification(method string, raw json.RawMessage) {
 		w.mu.Unlock()
 		if value.TokenUsage.Last.Input > 0 {
 			used := value.TokenUsage.Last.Input
-			t.contextUsed = &used
-			if window, ok := positiveJSONInt(value.TokenUsage.ModelContextWindow); ok {
-				t.contextWindow = &window
+			var window *int64
+			if n, ok := positiveJSONInt(value.TokenUsage.ModelContextWindow); ok {
+				window = &n
 			}
+			t.contextUsed, t.contextWindow = &used, window
 		}
 	case "error":
 		var value struct {

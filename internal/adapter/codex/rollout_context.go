@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	codexRolloutTailBytes  = 4 << 20
-	codexRolloutMaxEntries = 20000
-	codexRolloutMaxDepth   = 16
+	codexRolloutTailBytes     = 4 << 20
+	codexRolloutMaxEntries    = 20000
+	codexRolloutMaxDirEntries = 4096
+	codexRolloutMaxDepth      = 16
 )
 
 func codexRolloutContext(home, threadID string) (used, window *int64) {
@@ -37,16 +38,16 @@ func findCodexRollout(sessionsDir, threadID string) string {
 		if found != "" || budget <= 0 || depth > codexRolloutMaxDepth {
 			return
 		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
+		entries := readRolloutDir(dir, min(budget, codexRolloutMaxDirEntries))
+		if len(entries) == 0 {
 			return
 		}
+		budget -= len(entries)
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() > entries[j].Name() })
 		for _, entry := range entries {
-			if found != "" || budget <= 0 {
+			if found != "" {
 				return
 			}
-			budget--
 			if entry.Type()&os.ModeSymlink != 0 {
 				continue
 			}
@@ -65,6 +66,22 @@ func findCodexRollout(sessionsDir, threadID string) string {
 	}
 	walk(sessionsDir, 0)
 	return found
+}
+
+func readRolloutDir(dir string, limit int) []os.DirEntry {
+	if limit <= 0 {
+		return nil
+	}
+	file, err := os.Open(dir)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	entries, err := file.ReadDir(limit)
+	if len(entries) == 0 && err != nil {
+		return nil
+	}
+	return entries
 }
 
 func scanCodexRolloutContext(path string) (used, window *int64) {
