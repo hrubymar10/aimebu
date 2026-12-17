@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
@@ -368,7 +369,7 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 		if _, ok := d.inFlight[delivery.TurnID]; ok {
 			continue
 		}
-		if err := d.Server.Dispatch(ctx, delivery); err != nil {
+		if err := d.sendPrepared(ctx, delivery); err != nil {
 			admitted, checkErr := d.Server.Store.TurnDispatchRequested(ctx, delivery.TurnID)
 			if checkErr != nil {
 				return count, errors.Join(err, checkErr)
@@ -411,6 +412,35 @@ func (d *Dispatcher) Pass(ctx context.Context) (int, error) {
 		count++
 	}
 	return count, nil
+}
+
+// sendPrepared sends one prepared turn, retrying while a transient busy answer
+// lasts. A busy read the delivery makes before it admits the turn (the machine's
+// credentials, the keep-alive and docker-only settings) used to be judged a
+// dispatch failure: the freshly prepared turn was cancelled, the agent waited
+// out a backoff, and the pass reported a count without the agent, while the
+// database took writes again within milliseconds. Once the turn is admitted the
+// machine owns it and a repeat send can rerun it, so only an unadmitted busy
+// answer is retried, the way the event stream retries its own busy reads.
+func (d *Dispatcher) sendPrepared(ctx context.Context, delivery protocol.Delivery) error {
+	_, err := retryBusy(ctx, func() (struct{}, error) {
+		sendErr := d.Server.Dispatch(ctx, delivery)
+		if sendErr == nil || !isBusy(sendErr) {
+			return struct{}{}, sendErr
+		}
+		admitted, checkErr := d.Server.Store.TurnDispatchRequested(ctx, delivery.TurnID)
+		if checkErr != nil {
+			return struct{}{}, errors.Join(sendErr, checkErr)
+		}
+		if admitted {
+			// Not retryable: the machine owns the turn now. A plain error, so
+			// the retry stops; the caller re-checks the admission and hands
+			// the turn to the journal like any enqueue failure after it.
+			return struct{}{}, errors.New("the turn was admitted before the busy answer")
+		}
+		return struct{}{}, sendErr
+	})
+	return err
 }
 
 // sendMigrationControls stops or holds the agents a team-flow change says to,

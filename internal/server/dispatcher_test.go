@@ -89,10 +89,12 @@ func TestThirdPreAdmissionFailureKeepsNormalContinuationPending(t *testing.T) {
 	}
 }
 
-func TestFakeDispatcherWakesHumanRoomAndTargetedAgent(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.seed()
+// dispatchPair makes the two session-bearing fake agents the dispatcher tests
+// wake: a role to run them under, a checkout to name, both joined to the
+// fixture's room, so one unaddressed message queues a note for each and one
+// pass dispatches both.
+func dispatchPair(t *testing.T, f *fixture) []store.Agent {
+	t.Helper()
 	ctx := context.Background()
 	if err := f.db.Tx(ctx, func(tx *store.Tx) error {
 		if _, err := tx.Exec(`INSERT OR REPLACE INTO role(id,key,label,body,role_key,spawn_defaults_json) VALUES ('role_dispatch','worker','Worker','worker','worker',COALESCE((SELECT spawn_defaults_json FROM role WHERE role_key='worker'),'[]'))`); err != nil {
@@ -120,27 +122,48 @@ func TestFakeDispatcherWakesHumanRoomAndTargetedAgent(t *testing.T) {
 		}
 		agents = append(agents, agent)
 	}
-	journal, err := supervisor.OpenJournal(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	return agents
+}
+
+// startFakeSupervisor connects the fixture's machine to a fake supervisor client
+// that answers every turn with a final answer and exits, and waits until the
+// handshake said ready. Cancelling the client is left to the test's cleanups.
+func startFakeSupervisor(t *testing.T, f *fixture) (context.CancelFunc, <-chan error) {
+	t.Helper()
+	journal, err := supervisor.OpenJournal(context.Background(), filepath.Join(t.TempDir(), "journal.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer journal.Close()
+	t.Cleanup(func() { journal.Close() })
 	fake := adapter.NewFake()
 	fake.ScriptDefault(adapter.Step{Kind: adapter.StepEmit, Event: adapter.Event{Kind: adapter.EventFinalAnswer, Answer: json.RawMessage(`{"messages":[]}`)}}, adapter.Step{Kind: adapter.StepExit, Exit: adapter.ExitInfo{TerminalEvent: true}})
 	client := supervisor.NewClient(f.machineID, f.machineKey, f.http.URL, journal, fake)
 	ready := make(chan struct{}, 1)
 	client.OnReady = func() { ready <- struct{}{} }
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- client.RunOnce(runCtx) }()
+	t.Cleanup(cancel)
 	select {
 	case <-ready:
 	case err := <-done:
 		t.Fatalf("the supervisor client stopped before it was ready: %v", err)
+	case <-time.After(2 * machineWaitGuard):
+		t.Fatal("the supervisor client never said ready")
 	case <-t.Context().Done():
 		t.Fatal(t.Context().Err())
 	}
+	return cancel, done
+}
+
+func TestFakeDispatcherWakesHumanRoomAndTargetedAgent(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	ctx := context.Background()
+	agents := dispatchPair(t, f)
+	cancel, done := startFakeSupervisor(t, f)
+	defer cancel()
 	_, cursor, err := f.db.EventBounds(ctx)
 	if err != nil {
 		t.Fatal(err)
