@@ -770,13 +770,30 @@ func (tx *Tx) agentRoomSnapshot(agentID string) ([]map[string]string, error) {
 	return rooms, rows.Err()
 }
 
-func (tx *Tx) importLegacySession(agentID, sessionID string) (bool, error) {
-	var needed bool
-	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.resumed_from_legacy_id IS NOT NULL AND a.tool IN ('codex','pi','opencode','vibe')
+// legacyCopyEligible is the shared predicate that decides whether a delivery to
+// an agent still needs its imported v1 session copied into the private runtime
+// (importLegacySession, AgentLegacyCopyPending). It requires the legacy link,
+// a current tool that can copy one, and a started native resume on the session
+// being asked about. The resumed native handle must still be the one the
+// agent's generation-zero native-resume session recorded at the import, and it
+// must be nonempty: a handle a later tool switch or in-place reset minted names
+// no v1 source, so copying it would stage an unrelated or missing session. The
+// mutable legacy_agent_session rows never establish the selected identity; only
+// the session recorded at the import does. The settled-success check spans
+// generations: once a turn on that native session has exited and settled
+// successfully, the copy is done for good.
+const legacyCopyEligible = `a.resumed_from_legacy_id IS NOT NULL AND a.tool IN ('codex','pi','opencode','vibe')
 		AND s.start_mode='native_resume' AND s.native_session_started_at IS NOT NULL
+		AND s.native_session_id IS NOT NULL AND s.native_session_id<>''
+		AND EXISTS(SELECT 1 FROM session zero WHERE zero.agent_id=a.id AND zero.generation=0
+			AND zero.start_mode='native_resume' AND zero.native_session_id=s.native_session_id)
 		AND NOT EXISTS(SELECT 1 FROM turn t JOIN session completed ON completed.id=t.session_id
 			WHERE t.agent_id=a.id AND completed.start_mode='native_resume' AND completed.native_session_id=s.native_session_id
-			AND t.exec='exited' AND t.outcome='completed' AND t.settle='settled')
+			AND t.exec='exited' AND t.outcome='completed' AND t.settle='settled')`
+
+func (tx *Tx) importLegacySession(agentID, sessionID string) (bool, error) {
+	var needed bool
+	err := tx.tx.QueryRowContext(tx.ctx, `SELECT `+legacyCopyEligible+`
 		FROM agent a JOIN session s ON s.agent_id=a.id WHERE a.id=? AND s.id=?`, agentID, sessionID).Scan(&needed)
 	return needed, err
 }

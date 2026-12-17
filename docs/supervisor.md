@@ -885,7 +885,8 @@ room notice. The next
 delivery includes the handle and started flag, while a first delivery has no
 started flag. The journal also records activity, usage, compaction, process
 exit, final answer and receipt evidence. For a continued v1 Codex, Pi,
-OpenCode or Vibe session, the first delivery instead carries the recorded
+OpenCode or Vibe session that still resumes the handle the import recorded, the first
+delivery instead carries the recorded
 handle, `native_session_started`, and `import_legacy_session`. A supervisor
 advertising `supports_legacy_session_copy` copies that native state from the
 machine's user home into the agent's private runtime before launching the

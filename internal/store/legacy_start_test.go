@@ -720,3 +720,170 @@ func TestLegacyStartNamesTheRoomThatHoldsTheHistory(t *testing.T) {
 		t.Fatalf("a tie goes to the newest: %+v %v", start.HistoryRoom, err)
 	}
 }
+
+// The copy eligibility follows the native handle the import recorded — the
+// agent's generation-zero native-resume session — never the mutable legacy
+// cache and never the agent's current tool alone: a handle a later tool switch
+// or in-place reset minted names no v1 source, so it must request no copy.
+func TestLegacyCopyEligibilityFollowsTheImportedHandle(t *testing.T) {
+	t.Parallel()
+	s, _, room := legacyStartFixture(t)
+	ctx := context.Background()
+	const legacy = "0f7c6a1e-1111-4222-8333-444455556666"
+	pending := func(card AgentCard) bool {
+		t.Helper()
+		got, err := s.AgentLegacyCopyPending(ctx, card.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	needsCopy := func(card AgentCard, sessionID string) bool {
+		t.Helper()
+		var needed bool
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			var err error
+			needed, err = tx.importLegacySession(card.ID, sessionID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return needed
+	}
+	currentSession := func(card AgentCard) string {
+		t.Helper()
+		var id string
+		if err := s.db.QueryRow(`SELECT id FROM session WHERE agent_id=? ORDER BY generation DESC LIMIT 1`, card.ID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	// switchTo ends the open session and starts a fresh one on the new tool, the way a completed adapter switch does; started says the
+	// harness already reported the native session running, as it does once a turn ran on it.
+	switchTo := func(card AgentCard, tool string) string {
+		t.Helper()
+		var generation int
+		if err := s.db.QueryRow(`SELECT generation FROM agent WHERE id=?`, card.ID).Scan(&generation); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE session SET ended_at=? WHERE agent_id=? AND generation=? AND ended_at IS NULL`, timestamp(), card.ID, generation); err != nil {
+			t.Fatal(err)
+		}
+		id, err := newID("ses")
+		if err != nil {
+			t.Fatal(err)
+		}
+		handle, err := nativeSessionID(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO session(id,agent_id,generation,start_mode,started_at,native_session_id,native_session_started_at) VALUES (?,?,?,'fresh_with_history',?,?,?)`,
+			id, card.ID, generation+1, timestamp(), handle, timestamp()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE agent SET tool=?,generation=? WHERE id=?`, tool, generation+1, card.ID); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	reactivate := func(card AgentCard) AgentCard {
+		t.Helper()
+		var stopped AgentCard
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			var err error
+			stopped, err = tx.SetAgentDesired(card.ID, "usr_start", "stopped", card.DesiredRev)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE agent SET observed='stopped' WHERE id=?`, card.ID); err != nil {
+			t.Fatal(err)
+		}
+		var active AgentCard
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			var err error
+			active, err = tx.SetAgentDesired(card.ID, "usr_start", "active", stopped.DesiredRev)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return active
+	}
+
+	// The import anchors on the generation-zero session, not the legacy cache: a cache row naming another session (a stale row, or one the
+	// history-selected start did not follow) leaves the genuine import pending, and so does no row at all.
+	if _, err := s.db.Exec(`UPDATE legacy_agent_session SET harness='pi',harness_session_id='cache-handle-0000' WHERE agent_id='vib@old'`); err != nil {
+		t.Fatal(err)
+	}
+	vib, err := startFromLegacy(t, s, room, SpawnInput{Tool: "codex", Variant: "native", Model: "gpt-6-sol", Path: "/tmp/wake", Slug: "vib", ResumeLegacyID: "vib@old", ResumeHandle: legacy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pending(vib) || !needsCopy(vib, currentSession(vib)) {
+		t.Fatal("a genuine import stays pending whatever the cache row says")
+	}
+	if _, err := s.db.Exec(`DELETE FROM legacy_agent_session WHERE agent_id='vib@old'`); err != nil {
+		t.Fatal(err)
+	}
+	if !pending(vib) {
+		t.Fatal("a missing cache row cannot release a genuine import")
+	}
+	// An interrupted retry (a turn that ended without settled success) keeps the copy requirement; the supervisor's marker makes the
+	// repeated staging harmless.
+	if _, err := s.db.Exec(`INSERT INTO turn(id,agent_id,session_id,generation,room_id,attempt,mode,exec,outcome,settle,started_at,ended_at)
+		VALUES ('trn_legacy_retry',?,(SELECT id FROM session WHERE agent_id=? ORDER BY generation DESC LIMIT 1),0,?,1,'normal','exited','failed','settled',?,?)`,
+		vib.ID, vib.ID, room.ID, timestamp(), timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if !pending(vib) {
+		t.Fatal("a failed turn does not satisfy the copy requirement")
+	}
+	// An in-place reset mints a new native handle on the same session and forgets the resume: the session no longer continues the v1
+	// source, so it requests no copy, and neither does a later restart of it.
+	if _, err := s.db.Exec(`UPDATE session SET start_mode='fresh_with_history',native_session_started_at=NULL,native_session_id=(SELECT ?) WHERE agent_id=? AND generation=0`, func() string {
+		handle, err := nativeSessionID("pi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return handle
+	}(), vib.ID); err != nil {
+		t.Fatal(err)
+	}
+	if pending(vib) || needsCopy(vib, currentSession(vib)) {
+		t.Fatal("an in-place reset ends the copy requirement")
+	}
+	vib = reactivate(vib)
+	if pending(vib) {
+		t.Fatal("a restart after an in-place reset stays released")
+	}
+
+	// A claude import never requests the copy: claude continues or forks the session itself.
+	cla, err := startFromLegacy(t, s, room, SpawnInput{Path: "/tmp/wake/sub", Slug: "sage", ResumeLegacyID: "sage@old", ResumeHandle: "0f7c6a1e-1111-4222-8333-444455556666"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending(cla) || needsCopy(cla, currentSession(cla)) {
+		t.Fatal("a claude import must not request a private copy")
+	}
+
+	// Switching away from the imported tool and reactivating resumes the new tool's own handle natively. That handle names no v1 source:
+	// the next wake must start cleanly, not demand a copy of a session v1 never kept.
+	if _, err := s.db.Exec(`UPDATE legacy_agent_session SET harness='codex',harness_session_id='0f7c6a1e-3333-4222-8333-444455556666' WHERE agent_id='far@old'`); err != nil {
+		t.Fatal(err)
+	}
+	far, err := startFromLegacy(t, s, room, SpawnInput{Tool: "codex", Variant: "native", Model: "gpt-6-sol", Path: "/tmp/wake", Slug: "far", ResumeLegacyID: "far@old", ResumeHandle: "0f7c6a1e-3333-4222-8333-444455556666"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	switchTo(far, "pi")
+	far = reactivate(far)
+	if pending(far) || needsCopy(far, currentSession(far)) {
+		t.Fatal("a resumed handle from after a tool switch names no v1 source")
+	}
+	// Switching back to the imported tool changes nothing: the fresh codex session started there is still not the imported session.
+	switchTo(far, "codex")
+	far = reactivate(far)
+	if pending(far) || needsCopy(far, currentSession(far)) {
+		t.Fatal("switching back to the imported tool does not restore the copy requirement")
+	}
+}

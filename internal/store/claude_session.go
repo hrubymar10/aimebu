@@ -158,12 +158,8 @@ func (s *Store) AgentLegacyCopyPending(ctx context.Context, agentID string) (boo
 	}
 	var pending bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent a JOIN session s ON s.agent_id=a.id
-		WHERE a.id=? AND a.resumed_from_legacy_id IS NOT NULL AND a.tool IN ('codex','pi','opencode','vibe')
-		AND s.start_mode='native_resume' AND s.native_session_started_at IS NOT NULL
-		AND NOT EXISTS(SELECT 1 FROM turn t JOIN session completed ON completed.id=t.session_id
-			WHERE t.agent_id=a.id AND completed.start_mode='native_resume' AND completed.native_session_id=s.native_session_id
-			AND t.exec='exited' AND t.outcome='completed' AND t.settle='settled')
-		AND s.generation=(SELECT MAX(generation) FROM session WHERE agent_id=a.id))`, agentID).Scan(&pending)
+		WHERE a.id=? AND s.generation=(SELECT MAX(generation) FROM session WHERE agent_id=a.id)
+		AND `+legacyCopyEligible+`)`, agentID).Scan(&pending)
 	return pending, err
 }
 

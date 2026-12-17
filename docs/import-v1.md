@@ -455,7 +455,11 @@ The session is chosen, in this order:
   makes a read-only SQLite snapshot then removes other sessions and account
   data before installing it. The v1 source remains unchanged. The copy
   requirement survives stopping and restarting the agent until a resumed turn
-  finishes successfully; repeated requests reuse the private copy. These tools use
+  finishes successfully; repeated requests reuse the private copy. The
+  requirement follows the session the start recorded: a later switch to
+  another harness and back, or an in-place native-session reset, leaves the
+  agent resuming a handle that names no v1 source, and such a session starts
+  without a copy instead of failing on one. These tools use
   **Continue**; the explicit **Work on a copy** fork choice is available only
   for Claude Code. A missing native source makes the first turn fail with its
   normal start-failure evidence, and an older supervisor refuses the start

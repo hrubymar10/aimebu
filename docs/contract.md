@@ -473,7 +473,13 @@ Projects, rooms, people
   Other projects and global direct messages retain the v1 author; a failed or
   repeated start cannot partially reassign authorship.
   For a native-resumed Codex, Pi, OpenCode or Vibe session, deliveries carry
-  `import_legacy_session`; the supervisor stages the selected session in the
+  `import_legacy_session` while the session they resume is still the one the
+  import recorded: a started native resume whose handle is the nonempty one the
+  agent's generation-zero native-resume session recorded at the start, with no
+  settled-successful turn on it yet. A handle a later tool switch or in-place
+  native-session reset minted names no v1 source and requests no copy, and the
+  mutable legacy rows never establish the identity. The supervisor stages the
+  selected session in the
   agent's private runtime before running the harness. The source remains
   read-only and a marker makes later deliveries reuse the private copy.
 - **legacy_agent_session_history**(agent_id, harness_session_id, harness, model,
@@ -2796,11 +2802,16 @@ CLI takes that same lock before opening the database to snapshot it.
   system note in the room where its note is queued, and `Dispatch` refuses the delivery with
   `supervisor_update_needed`.
 - S→M `deliver` carries `import_legacy_session` for a native Codex, Pi,
-  OpenCode or Vibe agent when its v1 session must be
+  OpenCode or Vibe agent when the session it resumes is still the one the
+  import recorded (a started native resume of the nonempty handle the agent's
+  generation-zero native-resume session recorded, with no settled success on
+  it yet) and its v1 session must be
   copied into private runtime before resume. The supervisor copies only
   the selected session from read-only source state and keeps a marker for
   redelivery. The requirement survives stop and start until a turn on that
-  resumed session exits and settles successfully; a repeated request after
+  resumed session exits and settles successfully, and ends when the agent no
+  longer resumes that handle: a later tool switch or an in-place native-session
+  reset mints a handle that names no v1 source. A repeated request after
   staging uses the marker.
   The dispatcher holds the agent when hello lacks
   `supports_legacy_session_copy`, and `Dispatch` checks the capability on
