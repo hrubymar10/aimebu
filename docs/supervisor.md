@@ -116,10 +116,14 @@ to cross the notice level, and at most once an hour while it stays above the
 notice level; below the notice level no directory is walked.
 
 The notice and refusal thresholds are global settings shared by every
-machine: Settings → Agents → Machines shows them, and `GET`/`PUT
-`/api/disk/settings` edits them (defaults: notice at 85% used or under
-10 GiB free, refusal at 95% used or under 3 GiB free; the notice level must
-not be stricter than the refusal level). The server keeps one stored reading
+machine: Settings → Agents → Machines shows them, and `GET`/`PUT`
+`/api/disk/settings` edits them. Each threshold is
+`{"unit":"percent_used"|"gib_free","value":<number>}`: `percent_used` is a
+whole number from 1 to 99, and `gib_free` is a positive number of GiB
+(1024^3 bytes, decimals allowed) up to 1,048,576. Defaults are notice at
+85% used and refusal at 3 GiB free. When both thresholds use the same unit,
+the refusal threshold must be strictly stricter (a higher `percent_used` or a
+lower `gib_free`); mixed units have no ordering constraint. The server keeps one stored reading
 per machine and volume. On the rising edge over the notice level it posts one
 notice to the home room of every open project with a root on that volume and
 one `disk_space_low` owner event naming the machine, volume, free and total
@@ -1684,9 +1688,9 @@ resuming into a full volume would only repeat the death. A launch that never
 started is offered Retry alone; a turn that died mid-flight keeps Resume, but
 Resume is refused — naming the machine's volume, the free space, the used
 percent and the refusal level — while that volume stays at or above the
-global refusal setting (default 95% used or under 3 GiB free; the same setting
-as the spawn and `run_command` admission, edited on the Machines page and
-through `/api/disk/settings`). A volume whose free space cannot be read, or
+global refusal setting (default 3 GiB free, or one saved `percent_used` or
+`gib_free` threshold; the same setting as the spawn and `run_command`
+admission, edited on the Machines page and through `/api/disk/settings`). A volume whose free space cannot be read, or
 whose machine snapshot is stale or missing, does not block the decision.
 
 **Handoff outcome.** A supervisor announces `supports_handoff_outcome` in `hello` because its

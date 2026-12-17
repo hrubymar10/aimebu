@@ -2,26 +2,74 @@ package freespace
 
 import "testing"
 
-func TestAtOrAbove(t *testing.T) {
+func TestThresholdAtOrAbove(t *testing.T) {
 	t.Parallel()
-	const usedPercent, freeBytes = 95, int64(3) << 30
 	for _, tc := range []struct {
 		name  string
+		level Threshold
 		usage Usage
 		want  bool
 	}{
-		{"below both levels", Usage{Volume: "/", FreeBytes: 100 << 30, TotalBytes: 1000 << 30}, false},
-		{"free at the floor", Usage{Volume: "/", FreeBytes: freeBytes, TotalBytes: 1000 << 30}, true},
-		{"free under the floor", Usage{Volume: "/", FreeBytes: 1 << 30, TotalBytes: 100 << 30}, true},
-		{"used at the share", Usage{Volume: "/", FreeBytes: 50 << 30, TotalBytes: 1000 << 30}, true},
-		{"no total, room to spare", Usage{Volume: "/", FreeBytes: 10 << 30}, false},
-		{"no total, none free", Usage{Volume: "/", FreeBytes: 0}, true},
+		{"percent below", Threshold{Unit: UnitPercentUsed, Value: 95}, Usage{Volume: "/", FreeBytes: 100 << 30, TotalBytes: 1000 << 30}, false},
+		{"percent at share", Threshold{Unit: UnitPercentUsed, Value: 95}, Usage{Volume: "/", FreeBytes: 50 << 30, TotalBytes: 1000 << 30}, true},
+		{"percent no total", Threshold{Unit: UnitPercentUsed, Value: 95}, Usage{Volume: "/", FreeBytes: 0}, false},
+		{"free below", Threshold{Unit: UnitGiBFree, Value: 3}, Usage{Volume: "/", FreeBytes: 4 << 30, TotalBytes: 1000 << 30}, false},
+		{"free at floor", Threshold{Unit: UnitGiBFree, Value: 3}, Usage{Volume: "/", FreeBytes: 3 << 30, TotalBytes: 1000 << 30}, true},
+		{"free under floor", Threshold{Unit: UnitGiBFree, Value: 3}, Usage{Volume: "/", FreeBytes: 1 << 30, TotalBytes: 100 << 30}, true},
+		{"free no total", Threshold{Unit: UnitGiBFree, Value: 3}, Usage{Volume: "/", FreeBytes: 10 << 30}, false},
+		{"free no total none", Threshold{Unit: UnitGiBFree, Value: 3}, Usage{Volume: "/", FreeBytes: 0}, true},
+		{"fractional gib", Threshold{Unit: UnitGiBFree, Value: 2.5}, Usage{Volume: "/", FreeBytes: 2<<30 + 512<<20}, true},
+		{"unknown unit", Threshold{Unit: "gb_free", Value: 1}, Usage{Volume: "/", FreeBytes: 0}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := AtOrAbove(tc.usage, usedPercent, freeBytes); got != tc.want {
-				t.Fatalf("AtOrAbove(%+v) = %t, want %t", tc.usage, got, tc.want)
+			if got := tc.level.AtOrAbove(tc.usage); got != tc.want {
+				t.Fatalf("%+v.AtOrAbove(%+v) = %t, want %t", tc.level, tc.usage, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestThresholdValid(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		level Threshold
+		want  bool
+	}{
+		{Threshold{Unit: UnitPercentUsed, Value: 1}, true},
+		{Threshold{Unit: UnitPercentUsed, Value: 99}, true},
+		{Threshold{Unit: UnitPercentUsed, Value: 0}, false},
+		{Threshold{Unit: UnitPercentUsed, Value: 100}, false},
+		{Threshold{Unit: UnitPercentUsed, Value: 85.5}, false},
+		{Threshold{Unit: UnitGiBFree, Value: 0.5}, true},
+		{Threshold{Unit: UnitGiBFree, Value: 1048576}, true},
+		{Threshold{Unit: UnitGiBFree, Value: 0}, false},
+		{Threshold{Unit: UnitGiBFree, Value: -1}, false},
+		{Threshold{Unit: UnitGiBFree, Value: 1048577}, false},
+		{Threshold{Unit: "gb_free", Value: 3}, false},
+	} {
+		if got := tc.level.Valid(); got != tc.want {
+			t.Fatalf("%+v.Valid() = %t, want %t", tc.level, got, tc.want)
+		}
+	}
+}
+
+func TestThresholdFormatting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		level    Threshold
+		value    string
+		describe string
+	}{
+		{Threshold{Unit: UnitPercentUsed, Value: 85}, "85", "85% used"},
+		{Threshold{Unit: UnitGiBFree, Value: 3}, "3", "3 GiB free"},
+		{Threshold{Unit: UnitGiBFree, Value: 2.5}, "2.5", "2.5 GiB free"},
+	} {
+		if got := tc.level.ValueString(); got != tc.value {
+			t.Fatalf("%+v.ValueString() = %q, want %q", tc.level, got, tc.value)
+		}
+		if got := tc.level.Describe(); got != tc.describe {
+			t.Fatalf("%+v.Describe() = %q, want %q", tc.level, got, tc.describe)
+		}
 	}
 }
 

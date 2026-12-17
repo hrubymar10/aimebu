@@ -5,6 +5,7 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 	"github.com/hrubymar10/aimebu/v2/internal/quiet"
 )
 
@@ -152,11 +153,11 @@ type TelemetrySettings struct {
 
 type QuietHoursSettings = quiet.Settings
 
-// DiskWatchConfig is the server's list of project roots a machine's disk watchdog measures, along with the machine's data root.
+// DiskWatchSettings is the server's list of project roots a machine's disk watchdog measures, along with the machine's data root,
+// and the notice threshold the supervisor compares its readings against. The refusal threshold stays on the server.
 type DiskWatchSettings struct {
-	Roots             []string `json:"roots"`
-	NoticeUsedPercent int      `json:"notice_used_percent"`
-	NoticeFreeBytes   int64    `json:"notice_free_bytes"`
+	Roots  []string            `json:"roots"`
+	Notice freespace.Threshold `json:"notice"`
 }
 
 // DiskWatchVolume is one volume in a supervisor's disk-watch report. Worktrees is present only when the supervisor measured them (on

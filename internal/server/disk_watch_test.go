@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
+	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 )
@@ -44,31 +45,50 @@ func TestDiskSettingsAPIDefaultsAndOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	want := store.DiskSettings{NoticeUsedPercent: 85, NoticeFreeBytes: int64(10) << 30, RefusalUsedPercent: 95, RefusalFreeBytes: int64(3) << 30}
+	want := store.DefaultDiskSettings()
 	if resp.StatusCode != 200 || got != want {
 		t.Fatalf("GET /api/disk/settings = %d %+v, want %+v", resp.StatusCode, got, want)
 	}
-	body := map[string]any{"notice_used_percent": 70, "refusal_free_bytes": int64(4) << 30}
+	body := map[string]any{
+		"notice":  map[string]any{"unit": "percent_used", "value": 70},
+		"refusal": map[string]any{"unit": "gib_free", "value": 4},
+	}
 	resp = f.request("PUT", "/api/disk/settings", body, true)
 	got = store.DiskSettings{}
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 200 || got.NoticeUsedPercent != 70 || got.RefusalFreeBytes != int64(4)<<30 || got.NoticeFreeBytes != want.NoticeFreeBytes || got.RefusalUsedPercent != want.RefusalUsedPercent {
+	if resp.StatusCode != 200 || got.Notice.Unit != "percent_used" || got.Notice.Value != 70 || got.Refusal.Unit != "gib_free" || got.Refusal.Value != 4 {
 		t.Fatalf("PUT /api/disk/settings = %d %+v", resp.StatusCode, got)
 	}
-	resp = f.request("PUT", "/api/disk/settings", map[string]any{"notice_used_percent": 99}, true)
-	var failure map[string]string
-	_ = json.NewDecoder(resp.Body).Decode(&failure)
-	resp.Body.Close()
-	if resp.StatusCode != 400 || failure["error"] != "invalid_request" {
-		t.Fatalf("stricter than refusal: %d %v", resp.StatusCode, failure)
+	// One threshold at a time: an omitted refusal stays as saved.
+	resp = f.request("PUT", "/api/disk/settings", map[string]any{"notice": map[string]any{"unit": "gib_free", "value": 5}}, true)
+	got = store.DiskSettings{}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
 	}
-	resp = f.request("PUT", "/api/disk/settings", map[string]any{}, true)
 	resp.Body.Close()
-	if resp.StatusCode != 400 {
-		t.Fatalf("empty settings accepted: %d", resp.StatusCode)
+	if resp.StatusCode != 200 || got.Notice.Unit != "gib_free" || got.Notice.Value != 5 || got.Refusal.Unit != "gib_free" || got.Refusal.Value != 4 {
+		t.Fatalf("PUT partial /api/disk/settings = %d %+v", resp.StatusCode, got)
+	}
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"equal same unit", map[string]any{"notice": map[string]any{"unit": "gib_free", "value": 4}}},
+		{"percent out of range", map[string]any{"notice": map[string]any{"unit": "percent_used", "value": 100}}},
+		{"unknown unit", map[string]any{"notice": map[string]any{"unit": "gb_free", "value": 4}}},
+		{"missing value", map[string]any{"notice": map[string]any{"unit": "percent_used"}}},
+		{"empty", map[string]any{}},
+	} {
+		resp = f.request("PUT", "/api/disk/settings", tc.body, true)
+		var failure map[string]string
+		_ = json.NewDecoder(resp.Body).Decode(&failure)
+		resp.Body.Close()
+		if resp.StatusCode != 400 || failure["error"] != "invalid_request" {
+			t.Fatalf("%s: %d %v", tc.name, resp.StatusCode, failure)
+		}
 	}
 }
 
@@ -105,7 +125,7 @@ func TestDiskWatchHelloReportAndStaleFlag(t *testing.T) {
 	if len(ack.DiskWatch.Roots) != 1 || ack.DiskWatch.Roots[0] != filepath.Clean(f.project.Folder) {
 		t.Fatalf("disk watch roots = %v, want project folder", ack.DiskWatch.Roots)
 	}
-	if ack.DiskWatch.NoticeUsedPercent != 85 || ack.DiskWatch.NoticeFreeBytes != int64(10)<<30 {
+	if ack.DiskWatch.Notice != (freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 85}) {
 		t.Fatalf("disk watch notice settings = %+v", ack.DiskWatch)
 	}
 	// A report over the wire stores the reading, posts one notice and shows up on /api/disk.
@@ -145,7 +165,7 @@ func TestDiskWatchHelloReportAndStaleFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if disk.Thresholds.NoticeUsedPercent != 85 || len(disk.Volumes) != 1 || disk.Volumes[0].Volume != "/data" ||
+	if disk.Thresholds.Notice != (freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 85}) || len(disk.Volumes) != 1 || disk.Volumes[0].Volume != "/data" ||
 		disk.Volumes[0].Stale || !disk.Volumes[0].Notice || disk.Volumes[0].MachineID != f.machineID || disk.Volumes[0].Machine == "" {
 		t.Fatalf("GET /api/disk thresholds=%+v volumes=%+v", disk.Thresholds, disk.Volumes)
 	}
@@ -174,7 +194,7 @@ func TestDiskWatchConfigPushedOnSettingsChange(t *testing.T) {
 	if ack.DiskWatch == nil {
 		t.Fatal("hello_ack has no disk_watch")
 	}
-	resp := f.request("PUT", "/api/disk/settings", map[string]any{"notice_used_percent": 70}, true)
+	resp := f.request("PUT", "/api/disk/settings", map[string]any{"notice": map[string]any{"unit": "percent_used", "value": 70}}, true)
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("PUT settings status %d", resp.StatusCode)
@@ -191,7 +211,7 @@ func TestDiskWatchConfigPushedOnSettingsChange(t *testing.T) {
 			t.Fatal(err)
 		}
 		if frame.Type == protocol.DiskWatchConfig {
-			if frame.DiskWatch == nil || frame.DiskWatch.NoticeUsedPercent != 70 {
+			if frame.DiskWatch == nil || frame.DiskWatch.Notice != (freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 70}) {
 				t.Fatalf("pushed config = %+v", frame.DiskWatch)
 			}
 			return
@@ -229,15 +249,21 @@ func (f *fixture) dialMachineWithDiskWatch(t *testing.T) (*websocket.Conn, proto
 func TestDiskFullRefusesSpawnAtPercentAndAbsoluteThresholds(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
+		settings    *store.DiskSettings
 		free, total int64
 	}{
-		{"percent threshold", 4 << 30, 100 << 30}, // 96% used, 4 GiB free
-		{"absolute threshold", 2 << 30, 20 << 30}, // 90% used, 2 GiB free
+		{"default gib_free threshold", nil, 2 << 30, 20 << 30}, // 90% used, 2 GiB free
+		{"saved percent threshold", &store.DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 85}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}}, 4 << 30, 100 << 30}, // 96% used, 4 GiB free
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.seed()
 			installFakeMachine(f)
+			if tc.settings != nil {
+				if err := f.db.SetDiskSettings(context.Background(), *tc.settings); err != nil {
+					t.Fatal(err)
+				}
+			}
 			recordDiskWatch(t, f, "/data", f.project.Folder, tc.free, tc.total, true, time.Now())
 			status, _, raw := f.spawnRequest(t, "disk-spawn-"+tc.name, "worker")
 			if status != http.StatusConflict || raw["error"] != "disk_full" {
@@ -256,14 +282,20 @@ func TestDiskFullRefusesSpawnAtPercentAndAbsoluteThresholds(t *testing.T) {
 func TestDiskFullRefusesRunCommandAtPercentAndAbsoluteThresholds(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
+		settings    *store.DiskSettings
 		free, total int64
 	}{
-		{"percent threshold", 4 << 30, 100 << 30},
-		{"absolute threshold", 2 << 30, 20 << 30},
+		{"default gib_free threshold", nil, 2 << 30, 20 << 30},
+		{"saved percent threshold", &store.DiskSettings{Notice: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 85}, Refusal: freespace.Threshold{Unit: freespace.UnitPercentUsed, Value: 95}}, 4 << 30, 100 << 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.seed()
+			if tc.settings != nil {
+				if err := f.db.SetDiskSettings(context.Background(), *tc.settings); err != nil {
+					t.Fatal(err)
+				}
+			}
 			agent, key := f.createToolAgentNamed(t, "role_worker_default", "diskworker")
 			checkout := filepath.Join(f.project.Folder, "checkout")
 			if err := f.db.Tx(context.Background(), func(tx *store.Tx) error {
@@ -302,12 +334,15 @@ func TestDiskFullSettingsOverrideAppliesToAdmission(t *testing.T) {
 	f := newFixture(t)
 	f.seed()
 	installFakeMachine(f)
-	resp := f.request("PUT", "/api/disk/settings", map[string]any{"notice_used_percent": 50, "refusal_used_percent": 70, "notice_free_bytes": int64(2) << 30, "refusal_free_bytes": int64(1) << 30}, true)
+	resp := f.request("PUT", "/api/disk/settings", map[string]any{
+		"notice":  map[string]any{"unit": "percent_used", "value": 50},
+		"refusal": map[string]any{"unit": "percent_used", "value": 70},
+	}, true)
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("PUT settings status %d", resp.StatusCode)
 	}
-	// 75% used (7.5 GiB free of 30 GiB): free is above 1 GiB but used exceeds the saved refusal level of 70%.
+	// 75% used (7.5 GiB free of 30 GiB): used exceeds the saved refusal level of 70%.
 	recordDiskWatch(t, f, "/data", f.project.Folder, int64(7.5*float64(1<<30)), 30<<30, true, time.Now())
 	status, _, raw := f.spawnRequest(t, "override-spawn", "worker")
 	if status != http.StatusConflict || raw["error"] != "disk_full" {

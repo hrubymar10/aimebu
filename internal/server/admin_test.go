@@ -134,7 +134,7 @@ func TestGlobalAdminPermissionMatrix(t *testing.T) {
 		{"delete a sound", "DELETE", "/api/sounds/snd_none", nil, ownerAdmin},
 		{"disk report", "GET", "/api/disk", nil, ownerAdmin},
 		{"disk settings", "GET", "/api/disk/settings", nil, ownerAdmin},
-		{"save disk settings", "PUT", "/api/disk/settings", map[string]any{"notice_used_percent": 85}, ownerAdmin},
+		{"save disk settings", "PUT", "/api/disk/settings", map[string]any{"notice": map[string]any{"unit": "percent_used", "value": 85}}, ownerAdmin},
 		{"cleanup plan", "POST", "/api/cleanup", map[string]bool{"dry_run": true}, ownerAdmin},
 		{"cleanup settings", "GET", "/api/cleanup/settings", nil, ownerAdmin},
 		{"cleanup log", "GET", "/api/cleanup/log", nil, ownerAdmin},

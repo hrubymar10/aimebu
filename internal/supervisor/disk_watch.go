@@ -136,16 +136,9 @@ func (c *Client) reportDiskWatch(ctx context.Context, conn *websocket.Conn) {
 
 func (c *Client) diskWatchFrame(ctx context.Context) protocol.Frame {
 	config := c.diskWatchConfig()
-	noticePercent := config.NoticeUsedPercent
-	noticeFree := config.NoticeFreeBytes
-	if noticePercent <= 0 || noticeFree <= 0 {
-		defaults := protocol.DiskWatchSettings{NoticeUsedPercent: 85, NoticeFreeBytes: int64(10) << 30}
-		if noticePercent <= 0 {
-			noticePercent = defaults.NoticeUsedPercent
-		}
-		if noticeFree <= 0 {
-			noticeFree = defaults.NoticeFreeBytes
-		}
+	notice := config.Notice
+	if !notice.Valid() {
+		notice = freespace.DefaultNoticeThreshold()
 	}
 	// statfs every root, grouping roots that share a volume so the report
 	// carries one entry per volume with all of its roots.
@@ -212,7 +205,7 @@ func (c *Client) diskWatchFrame(ctx context.Context) protocol.Frame {
 	for _, volume := range order {
 		group := groups[volume]
 		usage := freespace.Usage{Volume: group.usage.Volume, FreeBytes: group.usage.FreeBytes, TotalBytes: group.usage.TotalBytes}
-		above := freespace.AtOrAbove(usage, noticePercent, noticeFree)
+		above := notice.AtOrAbove(usage)
 		c.diskMu.Lock()
 		vs := state[volume]
 		if vs == nil {

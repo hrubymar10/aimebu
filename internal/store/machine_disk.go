@@ -152,8 +152,8 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 				machineID, volume.Volume, volume.FreeBytes, volume.TotalBytes, string(rootsJSON), string(worktreesJSON), dataRoot, observedAt); err != nil {
 				return err
 			}
-			above := freespace.AtOrAbove(freespace.Usage{Volume: volume.Volume, FreeBytes: volume.FreeBytes, TotalBytes: volume.TotalBytes},
-				settings.NoticeUsedPercent, settings.NoticeFreeBytes)
+			usage := freespace.Usage{Volume: volume.Volume, FreeBytes: volume.FreeBytes, TotalBytes: volume.TotalBytes}
+			above := settings.Notice.AtOrAbove(usage)
 			var notified int
 			err = tx.tx.QueryRowContext(tx.ctx, `SELECT notified FROM machine_disk_notice WHERE machine_id=? AND volume=?`, machineID, volume.Volume).Scan(&notified)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -174,7 +174,6 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 				ON CONFLICT(machine_id,volume) DO UPDATE SET notified=1`, machineID, volume.Volume); err != nil {
 				return err
 			}
-			usage := freespace.Usage{Volume: volume.Volume, FreeBytes: volume.FreeBytes, TotalBytes: volume.TotalBytes}
 			body := diskNoticeText(machineName, usage, settings, worktrees)
 			affected := []string{}
 			for _, folder := range folders {
@@ -202,16 +201,15 @@ func (s *Store) RecordMachineDiskReport(ctx context.Context, machineID string, r
 				}
 			}
 			payload, err := json.Marshal(map[string]any{
-				"machine_id":          machineID,
-				"machine_name":        machineName,
-				"volume":              volume.Volume,
-				"free_bytes":          volume.FreeBytes,
-				"total_bytes":         volume.TotalBytes,
-				"used_percent":        freespace.PercentUsed(usage),
-				"notice_used_percent": settings.NoticeUsedPercent,
-				"notice_free_bytes":   settings.NoticeFreeBytes,
-				"worktrees":           worktrees,
-				"projects":            affected,
+				"machine_id":   machineID,
+				"machine_name": machineName,
+				"volume":       volume.Volume,
+				"free_bytes":   volume.FreeBytes,
+				"total_bytes":  volume.TotalBytes,
+				"used_percent": freespace.PercentUsed(usage),
+				"notice":       settings.Notice,
+				"worktrees":    worktrees,
+				"projects":     affected,
 			})
 			if err != nil {
 				return err
@@ -325,9 +323,9 @@ func rootsTouchFolder(roots []string, folder string) bool {
 
 func diskNoticeText(machineName string, usage freespace.Usage, settings DiskSettings, worktrees []DiskWorktree) string {
 	used := freespace.PercentUsed(usage)
-	text := fmt.Sprintf("Disk space is low on %s: volume %s has %s free of %s (%d%% used), at or above the notice level (%d%% used or at most %s free).",
+	text := fmt.Sprintf("Disk space is low on %s: volume %s has %s free of %s (%d%% used), at or above the notice level (%s).",
 		machineName, usage.Volume, freespace.FormatBytes(usage.FreeBytes), freespace.FormatBytes(usage.TotalBytes),
-		used, settings.NoticeUsedPercent, freespace.FormatBytes(settings.NoticeFreeBytes))
+		used, settings.Notice.Describe())
 	if len(worktrees) > 0 {
 		parts := make([]string, 0, len(worktrees))
 		for _, item := range worktrees {

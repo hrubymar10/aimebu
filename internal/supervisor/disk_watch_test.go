@@ -50,7 +50,7 @@ func TestDiskWatchWorktreesOnlyMeasuredOnRisingEdgeAndHourly(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	probe := &diskWatchProbe{free: 50 << 30, total: 100 << 30}
 	c := probe.client(&now)
-	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{root}, NoticeUsedPercent: 85, NoticeFreeBytes: 10 << 30})
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{root}, Notice: freespace.DefaultNoticeThreshold()})
 	// Below the notice level: no directory walk and no worktree measurement.
 	frame := c.diskWatchFrame(context.Background())
 	if frame.Type != protocol.DiskWatch || len(frame.Volumes) != 1 || len(frame.Volumes[0].Worktrees) != 0 {
@@ -96,7 +96,7 @@ func TestDiskWatchDefaultsToRoomyTestVolume(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	c := &Client{DiskNow: func() time.Time { return now }}
-	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{root}, NoticeUsedPercent: 85, NoticeFreeBytes: 10 << 30})
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{root}, Notice: freespace.DefaultNoticeThreshold()})
 	frame := c.diskWatchFrame(context.Background())
 	roomy := freespace.RoomyTestVolume()
 	if len(frame.Volumes) != 1 || frame.Volumes[0].FreeBytes != roomy.FreeBytes || frame.Volumes[0].TotalBytes != roomy.TotalBytes {
@@ -113,7 +113,7 @@ func TestDiskWatchDeduplicatesSharedVolume(t *testing.T) {
 	probe := &diskWatchProbe{free: 5 << 30, total: 100 << 30}
 	c := probe.client(&now)
 	c.ConfigDir = config
-	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{rootA, rootB, rootA}, NoticeUsedPercent: 85, NoticeFreeBytes: 10 << 30})
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{rootA, rootB, rootA}, Notice: freespace.DefaultNoticeThreshold()})
 	frame := c.diskWatchFrame(context.Background())
 	if len(frame.Volumes) != 1 {
 		t.Fatalf("shared volume produced %d entries: %+v", len(frame.Volumes), frame.Volumes)

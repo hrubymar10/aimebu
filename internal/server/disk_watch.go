@@ -28,7 +28,7 @@ func (s *Server) diskWatchForMachine(ctx context.Context, c *machineConn) *proto
 	if err != nil {
 		return nil
 	}
-	return &protocol.DiskWatchSettings{Roots: roots, NoticeUsedPercent: settings.NoticeUsedPercent, NoticeFreeBytes: settings.NoticeFreeBytes}
+	return &protocol.DiskWatchSettings{Roots: roots, Notice: settings.Notice}
 }
 
 func diskWatchDigest(config *protocol.DiskWatchSettings) string {
@@ -138,32 +138,24 @@ func (s *Server) diskSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		NoticeUsedPercent  *int   `json:"notice_used_percent"`
-		NoticeFreeBytes    *int64 `json:"notice_free_bytes"`
-		RefusalUsedPercent *int   `json:"refusal_used_percent"`
-		RefusalFreeBytes   *int64 `json:"refusal_free_bytes"`
+		Notice  *freespace.Threshold `json:"notice"`
+		Refusal *freespace.Threshold `json:"refusal"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if req.NoticeUsedPercent == nil && req.NoticeFreeBytes == nil && req.RefusalUsedPercent == nil && req.RefusalFreeBytes == nil {
-		apiError(w, 400, "invalid_request", "one of notice_used_percent, notice_free_bytes, refusal_used_percent or refusal_free_bytes is required")
+	if req.Notice == nil && req.Refusal == nil {
+		apiError(w, 400, "invalid_request", "one of notice or refusal is required")
 		return
 	}
-	if req.NoticeUsedPercent != nil {
-		current.NoticeUsedPercent = *req.NoticeUsedPercent
+	if req.Notice != nil {
+		current.Notice = *req.Notice
 	}
-	if req.NoticeFreeBytes != nil {
-		current.NoticeFreeBytes = *req.NoticeFreeBytes
-	}
-	if req.RefusalUsedPercent != nil {
-		current.RefusalUsedPercent = *req.RefusalUsedPercent
-	}
-	if req.RefusalFreeBytes != nil {
-		current.RefusalFreeBytes = *req.RefusalFreeBytes
+	if req.Refusal != nil {
+		current.Refusal = *req.Refusal
 	}
 	if !store.ValidDiskSettings(current) {
-		apiError(w, 400, "invalid_request", "used percentages must be 1-100, free bytes positive, and the notice level no stricter than the refusal level")
+		apiError(w, 400, "invalid_request", "thresholds use unit percent_used (whole number 1-99) or gib_free (positive number up to 1048576 GiB), and a same-unit refusal threshold must be strictly stricter than the notice threshold")
 		return
 	}
 	if err := s.Store.SetDiskSettings(r.Context(), current); err != nil {
@@ -200,12 +192,12 @@ func (s *Server) diskAdmissionRefusal(ctx context.Context, machineID, path strin
 				continue
 			}
 			usage := row.Usage()
-			if !freespace.AtOrAbove(usage, settings.RefusalUsedPercent, settings.RefusalFreeBytes) {
+			if !settings.Refusal.AtOrAbove(usage) {
 				continue
 			}
-			return fmt.Sprintf("the volume %s on machine %s is too full to start new work: %s free (%d%% used), at or above the refusal level (%d%% used or at most %s free). Free space first (the Health page shows the figures).",
+			return fmt.Sprintf("the volume %s on machine %s is too full to start new work: %s free (%d%% used), at or above the refusal level (%s). Free space first (the Health page shows the figures).",
 				row.Volume, row.MachineName, freespace.FormatBytes(row.FreeBytes), freespace.PercentUsed(usage),
-				settings.RefusalUsedPercent, freespace.FormatBytes(settings.RefusalFreeBytes))
+				settings.Refusal.Describe())
 		}
 	}
 	return ""

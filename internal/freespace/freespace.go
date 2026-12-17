@@ -4,9 +4,92 @@ package freespace
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 )
+
+const (
+	UnitPercentUsed = "percent_used"
+	UnitGiBFree     = "gib_free"
+
+	GiB            = int64(1) << 30
+	MinPercentUsed = 1
+	MaxPercentUsed = 99
+	MaxGiBFree     = 1 << 20
+)
+
+// Threshold is one disk-space level: a used share at or above percent_used,
+// or a free-byte floor at or below gib_free.
+type Threshold struct {
+	Unit  string  `json:"unit"`
+	Value float64 `json:"value"`
+}
+
+// DefaultNoticeThreshold is the notice level a fresh install uses: 85% used.
+func DefaultNoticeThreshold() Threshold {
+	return Threshold{Unit: UnitPercentUsed, Value: 85}
+}
+
+// DefaultRefusalThreshold is the refusal level a fresh install uses: 3 GiB
+// free.
+func DefaultRefusalThreshold() Threshold {
+	return Threshold{Unit: UnitGiBFree, Value: 3}
+}
+
+// Valid reports whether the unit is known and its value is in range:
+// percent_used is a whole number from 1 to 99; gib_free is positive, finite
+// and at most 1,048,576 GiB.
+func (t Threshold) Valid() bool {
+	switch t.Unit {
+	case UnitPercentUsed:
+		return !math.IsNaN(t.Value) && !math.IsInf(t.Value, 0) &&
+			t.Value >= MinPercentUsed && t.Value <= MaxPercentUsed && t.Value == math.Trunc(t.Value)
+	case UnitGiBFree:
+		return !math.IsNaN(t.Value) && !math.IsInf(t.Value, 0) && t.Value > 0 && t.Value <= MaxGiBFree
+	default:
+		return false
+	}
+}
+
+// AtOrAbove says whether a volume has reached the threshold: its used share
+// at or above percent_used, or its free bytes at or below gib_free. A
+// reading without a total still reaches a gib_free threshold on free bytes.
+func (t Threshold) AtOrAbove(usage Usage) bool {
+	switch t.Unit {
+	case UnitPercentUsed:
+		if usage.TotalBytes <= 0 || usage.FreeBytes < 0 {
+			return false
+		}
+		return PercentUsed(usage) >= int(t.Value)
+	case UnitGiBFree:
+		return float64(usage.FreeBytes) <= t.Value*float64(GiB)
+	default:
+		return false
+	}
+}
+
+// ValueString renders the value as stored in global_setting: a whole number
+// for percent_used, otherwise the shortest decimal that round-trips.
+func (t Threshold) ValueString() string {
+	if t.Unit == UnitPercentUsed {
+		return strconv.Itoa(int(t.Value))
+	}
+	return strconv.FormatFloat(t.Value, 'f', -1, 64)
+}
+
+// Describe names the threshold in a sentence: "85% used" or "3 GiB free".
+func (t Threshold) Describe() string {
+	switch t.Unit {
+	case UnitPercentUsed:
+		return t.ValueString() + "% used"
+	case UnitGiBFree:
+		return t.ValueString() + " GiB free"
+	default:
+		return t.ValueString() + " " + t.Unit
+	}
+}
 
 // Usage is one reading of a volume: how many bytes are free to the user and
 // how many the volume holds in total. TotalBytes is 0 when the total could
@@ -50,19 +133,6 @@ func Statfs(path string) (Usage, error) {
 		FreeBytes:  stat.free,
 		TotalBytes: stat.total,
 	}, nil
-}
-
-// AtOrAbove says whether a volume has reached a level: at or above the
-// used share, or at or below the free-byte floor. A reading without a total
-// still reaches the level on the free bytes alone.
-func AtOrAbove(usage Usage, usedPercent int, freeBytes int64) bool {
-	if usage.FreeBytes <= freeBytes {
-		return true
-	}
-	if usage.TotalBytes <= 0 {
-		return false
-	}
-	return PercentUsed(usage) >= usedPercent
 }
 
 // PercentUsed rounds the used share of a volume to a whole percent. A

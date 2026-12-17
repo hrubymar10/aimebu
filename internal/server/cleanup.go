@@ -639,8 +639,7 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 	if usage, err := freespace.Measure(root); err == nil {
 		report.FreeBytes = usage.FreeBytes
 		report.VolumeBytes = usage.TotalBytes
-		report.LowDisk = freespace.AtOrAbove(freespace.Usage{Volume: root, FreeBytes: report.FreeBytes, TotalBytes: report.VolumeBytes},
-			thresholds.NoticeUsedPercent, thresholds.NoticeFreeBytes)
+		report.LowDisk = thresholds.Notice.AtOrAbove(freespace.Usage{Volume: root, FreeBytes: report.FreeBytes, TotalBytes: report.VolumeBytes})
 	}
 	if log, err := s.Store.CleanupLog(ctx, 1); err == nil && len(log) > 0 {
 		report.LastCleanup = &log[0]

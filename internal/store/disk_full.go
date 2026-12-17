@@ -98,12 +98,11 @@ func (s *Store) diskUsage() (freespace.Usage, error) {
 // volume, the machine when the reading came from one, the room left and
 // where the figures are shown.
 type DiskFullRefusalError struct {
-	Volume             string
-	MachineName        string
-	FreeBytes          int64
-	TotalBytes         int64
-	RefusalUsedPercent int
-	RefusalFreeBytes   int64
+	Volume      string
+	MachineName string
+	FreeBytes   int64
+	TotalBytes  int64
+	Refusal     freespace.Threshold
 }
 
 func diskFullVolumeName(volume, machineName string) string {
@@ -114,18 +113,15 @@ func diskFullVolumeName(volume, machineName string) string {
 }
 
 func (e *DiskFullRefusalError) Error() string {
-	usedPercent, refusalFree := e.RefusalUsedPercent, e.RefusalFreeBytes
-	if usedPercent == 0 {
-		usedPercent = DefaultDiskSettings().RefusalUsedPercent
+	refusal := e.Refusal
+	if !refusal.Valid() {
+		refusal = freespace.DefaultRefusalThreshold()
 	}
-	if refusalFree == 0 {
-		refusalFree = DefaultDiskSettings().RefusalFreeBytes
-	}
-	over := fmt.Sprintf("%s free, at or below the %s refusal level", freespace.FormatBytes(e.FreeBytes), freespace.FormatBytes(refusalFree))
-	if e.FreeBytes > refusalFree {
-		over = fmt.Sprintf("%d%% used, at or above the %d%% refusal level", freespace.PercentUsed(freespace.Usage{
-			FreeBytes: e.FreeBytes, TotalBytes: e.TotalBytes,
-		}), usedPercent)
+	over := fmt.Sprintf("%d%% used, at or above the refusal level (%s)", freespace.PercentUsed(freespace.Usage{
+		FreeBytes: e.FreeBytes, TotalBytes: e.TotalBytes,
+	}), refusal.Describe())
+	if refusal.Unit == freespace.UnitGiBFree {
+		over = fmt.Sprintf("%s free, at or below the refusal level (%s)", freespace.FormatBytes(e.FreeBytes), refusal.Describe())
 	}
 	return diskFullVolumeName(e.Volume, e.MachineName) + " is still too full to run a turn on: " + over +
 		". Free space first (the Health page shows the figures), then Retry"
@@ -243,11 +239,11 @@ func diskFullRefusalTx(tx *Tx, turnID string) error {
 	if err != nil || !fresh {
 		return nil
 	}
-	if !freespace.AtOrAbove(usage, settings.RefusalUsedPercent, settings.RefusalFreeBytes) {
+	if !settings.Refusal.AtOrAbove(usage) {
 		return nil
 	}
 	return &DiskFullRefusalError{Volume: usage.Volume, MachineName: name, FreeBytes: usage.FreeBytes, TotalBytes: usage.TotalBytes,
-		RefusalUsedPercent: settings.RefusalUsedPercent, RefusalFreeBytes: settings.RefusalFreeBytes}
+		Refusal: settings.Refusal}
 }
 
 // diskFullQuestion is the recovery card's text for a disk-full death: the
@@ -274,8 +270,8 @@ func diskFullQuestion(usage freespace.Usage, machineName string, settings DiskSe
 			sentenceEnd(detail), free, where)
 		return question, []string{"Retry", "Abandon"}
 	}
-	question := fmt.Sprintf("The agent's turn ended because a disk ran out of space (%s). %s is free on %s; the Health page shows the figures. Free space, then Retry; Resume is refused while that volume stays at or above the refusal level (%d%% used or %s free).",
-		detail, free, where, settings.RefusalUsedPercent, freespace.FormatBytes(settings.RefusalFreeBytes))
+	question := fmt.Sprintf("The agent's turn ended because a disk ran out of space (%s). %s is free on %s; the Health page shows the figures. Free space, then Retry; Resume is refused while that volume stays at or above the refusal level (%s).",
+		detail, free, where, settings.Refusal.Describe())
 	return question, []string{"Resume", "Retry", "Abandon"}
 }
 
