@@ -902,6 +902,9 @@ func (tx *Tx) agentCardByID(id string) (AgentCard, error) {
 			return AgentCard{}, handoffErr
 		}
 		card.BoundaryGrants, err = tx.boundaryGrants(id)
+		if err == nil {
+			err = tx.attachRecovery(&card)
+		}
 	}
 	return card, err
 }

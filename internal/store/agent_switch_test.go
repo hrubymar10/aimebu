@@ -499,3 +499,53 @@ func TestPausedSwitchSpawnFailureRestoresPause(t *testing.T) {
 		t.Fatalf("failed paused agent dispatched: ready=%t %v", ready, err)
 	}
 }
+
+func TestQuotaOnlyHoldDoesNotBlockSwitch(t *testing.T) {
+	t.Parallel()
+	s, _, room, agent := switchReviewFixture(t)
+	ctx := context.Background()
+	s.SetToolHold(agent.Tool, "approaching the usage limit")
+	var requested AgentCard
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		var err error
+		requested, err = tx.BeginAgentSwitch(agent.ID, "usr_switch", room.ID, "claude", "native", "haiku", "anthropic", nil, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("a quota-only hold refused the switch: %v", err)
+	}
+	if requested.Switch == nil || requested.Switch.State != "draining" {
+		t.Fatalf("switch not requested: %+v", requested)
+	}
+	controls, err := s.AdvanceAgentSwitches(ctx)
+	if err != nil || len(controls) != 1 || controls[0].Generation != 1 {
+		t.Fatalf("switch did not advance under a quota-only hold: %+v %v", controls, err)
+	}
+}
+
+func TestGenuineRecoveryBlocksSwitchUntilResolved(t *testing.T) {
+	t.Parallel()
+	s, f, owner, lead := workerRecoveryFixture(t)
+	ctx := context.Background()
+	if err := s.RecordProcess(ctx, f.turn.ID, f.agent.ID, 0, 137, false, false); err != nil {
+		t.Fatal(err)
+	}
+	attempt := func(rev int64) error {
+		return s.Tx(ctx, func(tx *Tx) error {
+			_, err := tx.BeginAgentSwitch(f.agent.ID, owner, f.room.ID, "claude", "native", "haiku", "anthropic", nil, rev)
+			return err
+		})
+	}
+	if err := attempt(0); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("switch with open recovery: %v", err)
+	}
+	recoveries, err := s.ListLeadRecoveries(ctx, lead.ID, f.project.ID)
+	if err != nil || len(recoveries) != 1 {
+		t.Fatalf("lead recoveries=%+v err=%v", recoveries, err)
+	}
+	if _, _, err := s.DecideRecoveryAsAgent(ctx, recoveries[0].ID, lead.ID, "resolve-for-switch", "abandon", "checked", recoveries[0].Rev); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt(0); err != nil {
+		t.Fatalf("switch after recovery resolved: %v", err)
+	}
+}

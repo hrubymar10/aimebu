@@ -438,14 +438,18 @@ never started records no attempt.
 
 Settings → Server → Accounts → **Automatic account switching** is the owner's control panel for
 the quota switcher (the rules and the runner are described in
-[quota-switcher.md](quota-switcher.md)). It appears only for an owner while the account
-switcher is enabled, and is hidden if the server does not serve it. Per tool (Claude,
+[quota-switcher.md](quota-switcher.md)). It appears for an owner whenever the server
+serves the switcher, even when the account switcher is disabled, and is hidden if
+the server does not serve it. While the account switcher is off, a note says so:
+the limits and order remain editable and saved limits still hold new turns, but no
+account is switched until automatic switching is turned on. Per tool (Claude,
 Codex) it shows and edits:
 
 - **Switch automatically**, saved with the rest of the configuration. There is
   no dry run: an enabled tool switches for real.
 - **Profile order**: one row per profile with its session and weekly limits (whole
-  percentages, 1 to 100), Up, Down and Remove buttons, and an Add select of profiles
+  percentages, 0 to 100: 0 means unrestricted, 100 means new turns are held at 100%
+  used), Up, Down and Remove buttons, and an Add select of profiles
   that are not yet listed or protected. The first usable profile in the order wins.
 - **Protect <name>** toggles: a protected profile is never switched to or away from
   while active and is taken out of the orders when protected.
@@ -463,7 +467,9 @@ Codex) it shows and edits:
 
 Defaults come pre-filled from the store's profile names and are labelled as such
 (`saved: false`): the server never acts on them until the owner presses **Save**
-once, and Save is open for them even unchanged. Edits are a local draft: **Save**
+once (also while the account switcher or the tool's automatic switching is off;
+the saved limits still hold new turns and enabling is separate), and Save is open
+for them even unchanged. Edits are a local draft: **Save**
 sends the whole configuration (`PUT /api/quota-switcher/{tool}`; it waits for a
 running switch, so the note reads "Saving… (waits for a running switch)" and Save is
 disabled until the answer) and **Discard changes** drops the draft; a live push never overwrites a draft being edited. All

@@ -49,8 +49,12 @@ export function stateOf(agent) {
   // holding new turns of its tool. The dot goes orange and the state says which, and `why` is the sentence the card shows beside it.
   const free = agent.desired === 'active' && agent.observed === 'idle' && !agent.boundary_pending;
   if (free && agent.recovery_block) {
-    const why = 'Needs your decision: its last turn did not finish cleanly, so nothing new starts until you decide what to do in Inbox.';
-    return { name: 'needs decision', kind: 'attention', title: agent.last_exit_evidence ? `${why}\n${agent.last_exit_evidence}` : why, since, observed, why };
+    const slug = agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager';
+    const why = agent.recovery_state === 'manager' ? `Waiting for ${slug}: its last turn did not finish cleanly, so nothing new starts until the manager decides.`
+      : agent.recovery_state === 'orphaned' ? 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until the state is repaired.'
+      : 'Needs your decision: its last turn did not finish cleanly, so nothing new starts until you decide what to do in Inbox.';
+    const name = agent.recovery_state === 'manager' ? `recovery with ${slug}` : agent.recovery_state === 'orphaned' ? 'recovery blocked' : 'needs decision';
+    return { name, kind: 'attention', title: agent.last_exit_evidence ? `${why}\n${agent.last_exit_evidence}` : why, since, observed, why };
   }
   // An idle agent that finished a turn with a message for this person, which they have not read yet (the server derives it from their read cursor).
   // It stays an idle agent (same dot and badge); the word and the tooltip say there is something to read, and `unseen` lets the card mark it.
@@ -209,6 +213,16 @@ export function quickActionsOf(agent) {
   return ['pause', 'stop'];
 }
 
+// Why a recovery block stops switching, worded for who can actually resolve it: a manager-owned item has no personal Inbox action.
+function recoveryReason(agent, short = false) {
+  if (agent.recovery_state === 'manager') {
+    const who = agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager';
+    return short ? `wait for ${who} to decide the recovery` : `wait for ${who} to decide the recovery`;
+  }
+  if (agent.recovery_state === 'orphaned') return short ? 'repair the recovery block with no open item' : 'repair the recovery block with no open item first';
+  return short ? 'resolve recovery first' : 'resolve the recovery item first';
+}
+
 // Every action says what it does; a disabled one says why. `down` is the reason when the controls are unavailable altogether.
 export function actionsOf(agent, { down = '', lifecycle = 'open' } = {}) {
   const quotaFlag = (agent.health_flags || []).some(flag => flag.code === 'out_of_quota');
@@ -218,10 +232,10 @@ export function actionsOf(agent, { down = '', lifecycle = 'open' } = {}) {
     message: ['Send this agent a private message', ''],
     'act-pause': ['Pause: finish the current turn, then accept no new work', down || (agent.desired === 'not_accepting' ? 'it is already paused' : agent.desired === 'stopped' ? 'it is stopped; start it first' : '')],
     'act-stop': ['Stop: interrupt the current turn and accept no new work', down || (agent.desired === 'stopped' ? 'it is already stopped' : '')],
-    switch: ['Switch: change this agent\'s tool, model or machine', down || (lifecycle && lifecycle !== 'open' ? 'reopen the room first' : agent.recovery_block ? 'resolve the recovery item first' : agent.desired === 'stopped' ? 'start it first' : agent.boundary_pending ? 'it is waiting for folder or machine approval' : handoff && handoff.state !== 'failed' && handoff.state !== 'started' ? 'a switch is already in progress' : '')],
+    switch: ['Switch: change this agent\'s tool, model or machine', down || (lifecycle && lifecycle !== 'open' ? 'reopen the room first' : agent.recovery_block ? recoveryReason(agent) : agent.desired === 'stopped' ? 'start it first' : agent.boundary_pending ? 'it is waiting for folder or machine approval' : handoff && handoff.state !== 'failed' && handoff.state !== 'started' ? 'a switch is already in progress' : '')],
     reactivate: [`${again}: ${agent.desired === 'not_accepting' ? 'accept new work again' : 'run this agent again and accept new work'}`, down || (agent.boundary_pending ? 'it is waiting for folder or machine approval' : agent.role_deleted ? 'its role was deleted' : agent.desired === 'active' && !quotaFlag ? 'it is already active' : '')],
     'start-fresh': ['Start a new session with recent room history', down || (agent.desired === 'stopped' && agent.observed === 'stopped' ? '' : 'stop this agent first')],
-    'clear-context': ['Clear context: start a fresh session after the current turn finishes', down || (lifecycle && lifecycle !== 'open' ? 'reopen the room first' : agent.recovery_block ? 'resolve recovery first' : agent.desired !== 'active' ? 'start this agent first' : agent.switch && agent.switch.state !== 'failed' && agent.switch.state !== 'started' ? 'a switch is in progress' : '')],
+    'clear-context': ['Clear context: start a fresh session after the current turn finishes', down || (lifecycle && lifecycle !== 'open' ? 'reopen the room first' : agent.recovery_block ? recoveryReason(agent, true) : agent.desired !== 'active' ? 'start this agent first' : agent.switch && agent.switch.state !== 'failed' && agent.switch.state !== 'started' ? 'a switch is in progress' : '')],
     remove: ['Remove: take this agent out for good; its messages stay, and it cannot be started again', down || (agent.desired === 'stopped' && agent.observed === 'stopped' ? '' : 'stop it first')],
   };
   if (agent.desired === 'stopped' && agent.observed === 'stopped') reasons['start-fresh'][1] = reasons.reactivate[1];

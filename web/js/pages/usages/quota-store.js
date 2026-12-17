@@ -3,20 +3,24 @@ import { ToolStore } from './tool-store.js';
 import { TOOLS, clone, same, numbersProblem } from './quota-model.js';
 
 // Settings -> Usages -> Automatic account switching: the owner's per-tool ordered profile list, limits, protected profiles, after-reset
-// order, and the server's decisions. Only the owner of an enabled account switcher sees it.
+// order, and the server's decisions. The owner keeps seeing and editing it while the account switcher itself is off, because those saved
+// limits still hold new turns; the block says switching is off.
 export class QuotaStore extends ToolStore {
   constructor({ source, isEditing }) {
     super({ source, tools: TOOLS, isEditing });
     this.loadError = signal('');
+    this.switcherEnabled = signal(true);
     // Which <details> are open, by `tool:name`: a redraw must not close what the reader opened.
     this.open = signal(new Set());
     // The control that should hold focus once the next render has put it there: { key }.
     this.focus = signal(null);
   }
 
-  // Called by the Usages page after every read: only the owner of an enabled account switcher sees this block.
+  // Called by the Usages page after every read: the owner sees this block whether or not the account switcher is enabled, because
+  // saved account limits still hold new turns when automatic switching is off.
   async sync({ owner, enabled }) {
-    if (!owner || !enabled) { this.hide(); return; }
+    this.switcherEnabled.value = !!enabled;
+    if (!owner) { this.hide(); return; }
     await this.load();
   }
 

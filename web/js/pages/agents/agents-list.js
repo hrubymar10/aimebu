@@ -102,6 +102,17 @@ function Profile({ agent, profile, output, readOutput, store }) {
 }
 
 // A card renders again only when its own props changed: the list hands every card the record it already held when the data is the same.
+function RecoveryAction({ agent, api }) {
+  if (!agent.recovery_block && !agent.recovery_state) return null;
+  const state = agent.recovery_state || 'people';
+  if (state === 'people') return html`<button type="button" class="btn agent-recovery" title="This agent has a recovery item for you: open it in the Inbox" onClick=${() => api.onRecovery(agent)}><span class="icon-mask icon-mask-health" aria-hidden="true"></span> Review in Inbox</button>`;
+  if (state === 'manager') {
+    const who = agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager';
+    return html`<p class="agent-recovery agent-recovery-manager" title=${`This recovery is assigned to ${who}; there is no personal Inbox action while the manager handles it.`}>Recovery with ${who}</p>`;
+  }
+  return html`<p class="agent-recovery agent-recovery-orphaned" title="This agent is blocked for recovery, but no open recovery item exists. The block stays visible until the state is repaired.">Recovery blocked: no open item</p>`;
+}
+
 export class AgentCard extends Component {
   shouldComponentUpdate(next) {
     const now = this.props;
@@ -148,7 +159,7 @@ export class AgentCard extends Component {
       <div class="agent-context" title=${context.title} aria-label=${`Memory: ${context.title}`}><span>Memory</span><span class="agent-context-track" hidden=${!context.known}><span class="agent-context-fill" style=${`width:${context.width}`}></span></span><span class="agent-context-value">${context.value}</span></div>
       ${agent.compact && html`<small class="agent-compact-status" role="status">${agent.compact.status === 'pending' ? 'Compaction queued for the next turn' : agent.compact.status === 'done' ? 'Manual compaction completed' : `Manual compaction failed${agent.compact.error ? `: ${agent.compact.error}` : ''}`}</small>`}
       <${LiveChip} store=${api.store} live=${live} said=${state.name} />
-      <button type="button" class="btn agent-recovery" title="This agent needs a decision: open it in the Inbox" hidden=${!agent.recovery_block} onClick=${() => api.onRecovery(agent)}><span class="icon-mask icon-mask-health" aria-hidden="true"></span> Review in Inbox</button>
+      <${RecoveryAction} agent=${agent} api=${api} />
       <div class="agent-profile-facts">${expanded && html`<${Profile} agent=${agent} profile=${profile} output=${output} readOutput=${readOutput} store=${api.store} />`}</div>
       <div class="agent-actions">${expanded && readOutput && html`<${IconButton} name="scroll-text" label="Show agent's logs" className="agent-act agent-logs" onClick=${event => api.openLogs(agent, event.currentTarget)} />`}${actions.map(action => html`<button key=${action.name} type="button" class=${`btn-icon ${action.name === 'act-stop' || action.name === 'remove' ? 'icon-btn-danger ' : ''}agent-act agent-${action.name}`} disabled=${action.disabled} title=${action.title} aria-label=${action.disabled ? action.title : action.label}
         onClick=${() => ({ message: () => api.onPrivate(agent), 'act-pause': () => api.store.control(agent.id, 'pause'), 'act-stop': () => api.store.control(agent.id, 'stop'), switch: () => api.openSwitch(agent.id), reactivate: () => api.store.control(agent.id, 'reactivate'), 'start-fresh': () => api.store.control(agent.id, 'start-fresh'), 'clear-context': () => api.store.clearContext(agent), remove: () => api.store.remove(agent) })[action.name]()}><span class=${`icon-mask icon-mask-${{ message: 'message', 'act-pause': 'pause', 'act-stop': 'stop', switch: 'switch', reactivate: 'play', 'start-fresh': 'refresh', 'clear-context': 'clear-context', remove: 'trash' }[action.name]}`} aria-hidden="true"></span></button>`)}</div>

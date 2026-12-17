@@ -4,6 +4,7 @@ import { FieldsRow, NumberField, EntryField, ActionButton, AddRow } from './fiel
 import { TOOLS, RANGES, when, describeDecision, isSavable, addable, protectNames, watchChoices, orderEntry, moveEntry, protectProfile, afterResetFor, decisionText, decisionProfiles, decisionAction, resetText, trippedText, focusFallbacks } from './quota-model.js';
 
 const INTRO = 'The server picks the first profile in each order that is still under its limits and switches to it, the same way the Switch button does. A switch waits until no agent is running a turn.';
+const SWITCHING_OFF = 'Automatic account switching is off. These limits and the profile order are saved and still hold new turns, but no account is switched until automatic switching is turned on.';
 
 function Live({ store, tool, label, info }) {
   const state = info.state || {}, busy = store.busy.value.has(tool);
@@ -33,7 +34,7 @@ function Order({ store, tool, kind, entries, stored, groupLabel, protectedNames 
       const missing = !stored.includes(entry.name);
       const showLimits = kind === 'order' || !store.drafts.value[tool].profiles.some(main => main.name === entry.name);
       return html`<${FieldsRow} key=${entry.name} label=${`${index + 1}. ${entry.name}${missing ? ' (not found)' : ''}`} fieldId=${session} className="settings-row-stack"
-        desc=${missing ? 'This profile no longer exists, so it is skipped. Remove it or restore the profile.' : showLimits ? `Switch away from ${entry.name} once its session or weekly usage reaches these limits.` : 'Uses this account’s limits from the main order.'}>
+        desc=${missing ? 'This profile no longer exists, so it is skipped. Remove it or restore the profile.' : showLimits ? `Switch away from ${entry.name} once its session or weekly usage reaches these limits. Percentages are usage used: 0 means unrestricted; 100 means new turns are held at 100% used.` : 'Uses this account’s limits from the main order.'}>
         <div class="quota-entry-controls">
           ${showLimits && html`<${EntryField} caption="Session %"><${NumberField} id=${session} describedBy=${`${session}-desc`} value=${entry.session_max} label=${`${entry.name} session limit (%)`} range=${RANGES.session_max} onInput=${value => typing(index, 'session_max', value)} /><//>
           <${EntryField} caption="Weekly %"><${NumberField} id=${`quota-${tool}-${kind}-${index}-weekly`} value=${entry.weekly_max} label=${`${entry.name} weekly limit (%)`} range=${RANGES.weekly_max} onInput=${value => typing(index, 'weekly_max', value)} /><//>`}
@@ -161,6 +162,7 @@ export function QuotaBlock({ store }) {
   return html`<section class="quota-settings" aria-label="Automatic account switching" hidden=${!visible} ref=${attach}>
     ${visible && data && html`<h4 class="quota-title">Automatic account switching</h4>
       <p class="settings-desc quota-intro">${INTRO}</p>
+      ${!store.switcherEnabled.value && html`<p class="settings-desc quota-switching-off" role="note">${SWITCHING_OFF}</p>`}
       ${store.loadError.value && html`<p class="error" role="alert">${store.loadError.value}</p>`}
       ${TOOLS.filter(([tool]) => data.tools?.[tool]).map(([tool, label]) => html`<${Tool} key=${tool} store=${store} tool=${tool} label=${label} />`)}`}
   </section>`;

@@ -3,8 +3,14 @@
 // is asked of the server. Import-free, so scripts/test-agent-summary-model.cjs runs it in a vm.
 
 // The flags the summary names, in the order it shows them.
-export const SUMMARY_FLAGS = ['stuck', 'recovery_waiting', 'held_answer', 'out_of_quota', 'machine_offline'];
-const FLAG_WORDS = { stuck: 'Stuck: no progress for a while', recovery_waiting: 'Waiting for a recovery decision', held_answer: 'An answer is held', out_of_quota: 'Out of quota', machine_offline: 'Machine offline' };
+export const SUMMARY_FLAGS = ['stuck', 'recovery_waiting', 'held_answer', 'recovery_orphaned', 'out_of_quota', 'machine_offline'];
+const FLAG_WORDS = { stuck: 'Stuck: no progress for a while', recovery_waiting: 'Waiting for a recovery decision', held_answer: 'An answer is held', recovery_orphaned: 'Recovery blocked with no open item', out_of_quota: 'Out of quota', machine_offline: 'Machine offline' };
+const managerOf = flag => flag.manager_slug ? `@${flag.manager_slug}` : 'its manager';
+function flagWord(flag) {
+  if (flag.owner === 'manager' && flag.code === 'recovery_waiting') return `Recovery with ${managerOf(flag)}`;
+  if (flag.owner === 'manager' && flag.code === 'held_answer') return `Held reply with ${managerOf(flag)}`;
+  return FLAG_WORDS[flag.code];
+}
 
 // A span of time as people read it: "45s", "3m 12s", "41m", "1h 30m", "2d 4h".
 export function span(ms) {
@@ -31,7 +37,11 @@ export function chipOf(agent, { formatClock } = {}) {
   const flags = new Set((agent?.health_flags || []).map(flag => flag.code));
   if (flags.has('machine_offline')) return { kind: 'offline', label: 'Machine offline' };
   if (agent?.desired === 'stopped' || agent?.observed === 'stopped') return { kind: 'stopped', label: 'Stopped' };
-  if (agent?.recovery_block || agent?.observed === 'lost' || flags.has('recovery_waiting')) return { kind: 'recovery', label: 'Needs recovery' };
+  if (agent?.recovery_block || agent?.observed === 'lost' || flags.has('recovery_waiting')) {
+    if (agent?.recovery_state === 'orphaned') return { kind: 'recovery', label: 'Recovery blocked' };
+    if (agent?.recovery_state === 'manager' && agent?.recovery_manager_slug) return { kind: 'recovery', label: `Recovery with @${agent.recovery_manager_slug}` };
+    return { kind: 'recovery', label: 'Needs recovery' };
+  }
   if (agent?.observed === 'in_turn' || agent?.observed === 'interrupting') return { kind: 'working', label: 'Working' };
   if ((agent?.running_commands || []).length) return { kind: 'working', label: 'Running' };
   if (agent?.warm?.state === 'sleeping') return { kind: 'sleeping', label: 'Sleeping' };
@@ -54,7 +64,7 @@ export function summaryOf(agent, now, options = {}) {
   const evidence = String(agent?.last_exit_evidence || '').trim();
   const flags = (agent?.health_flags || []).filter(flag => SUMMARY_FLAGS.includes(flag.code))
     .sort((a, b) => SUMMARY_FLAGS.indexOf(a.code) - SUMMARY_FLAGS.indexOf(b.code))
-    .map(flag => ({ code: flag.code, label: flag.code === 'out_of_quota' && time(flag.reset_at) ? `Out of quota until ${clock(time(flag.reset_at), options.formatClock)}` : FLAG_WORDS[flag.code] }));
+    .map(flag => ({ code: flag.code, label: flag.code === 'out_of_quota' && time(flag.reset_at) ? `Out of quota until ${clock(time(flag.reset_at), options.formatClock)}` : flagWord(flag) }));
   return {
     chip,
     activity: last ? `Last activity ${span(now - last)} ago` : 'No activity recorded',

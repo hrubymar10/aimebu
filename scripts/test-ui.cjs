@@ -5165,6 +5165,17 @@ async function main() {
     assert.equal(await agentPage.$eval('#inbox-view', el => !el.hidden), true, 'recovery badge did not open inbox');
     await agentPage.waitForFunction(() => document.querySelector('#inbox-view [data-inbox-id="mock_approval"].message-flash'));
     assert.equal(await agentPage.$eval('#inbox-view [data-inbox-id="mock_approval"]', el => { const card = el.getBoundingClientRect(), view = document.querySelector('#inbox-view').getBoundingClientRect(); return card.top < view.bottom && card.bottom > view.top; }), true, 'the matching recovery item is scrolled into view and highlighted');
+    // A recovery item that disappeared between the card and the Inbox is reported instead of focusing another item.
+    await agentPage.evaluate(() => { const card = window.__mockAgentsPanel.source.agents.get('agt_mock_reviewer'); card.recovery_inbox_id = 'mock_missing'; window.__mockAgentsPanel.source.notify(); });
+    await agentPage.waitForFunction(() => window.__mockAgentsPanel.cards.get('agt_mock_reviewer')?.recovery_inbox_id === 'mock_missing');
+    await agentPage.evaluate(() => { document.querySelector('.room-item.active .room-item-name').click(); });
+    await agentPage.waitForFunction(() => document.querySelector('#inbox-view').hidden);
+    await domClick(agentPage, '[data-agent-id="agt_mock_reviewer"] .agent-recovery');
+    await agentPage.waitForFunction(() => !document.querySelector('#app-toast').hidden && document.querySelector('#app-toast').textContent === 'That recovery item is no longer in your Inbox.');
+    assert.equal(await agentPage.$eval('#inbox-view [data-inbox-id="mock_approval"]', el => el.classList.contains('message-flash')), true, 'a stale recovery action does not focus another item');
+    await agentPage.waitForFunction(() => document.querySelector('#app-toast').hidden, { timeout: 7000 });
+    await agentPage.evaluate(() => { const card = window.__mockAgentsPanel.source.agents.get('agt_mock_reviewer'); card.recovery_inbox_id = 'mock_approval'; window.__mockAgentsPanel.source.notify(); });
+    await agentPage.waitForFunction(() => window.__mockAgentsPanel.cards.get('agt_mock_reviewer')?.recovery_inbox_id === 'mock_approval');
     // On desktop the room list stays beside the Inbox (only the chat column is replaced); a click on a room returns to the chat.
     assert.deepEqual(await agentPage.evaluate(() => { const side = document.querySelector('.sidebar'), view = document.querySelector('#inbox-view'), s = side.getBoundingClientRect(), v = view.getBoundingClientRect(); return { sidebarShown: !side.hidden && s.width > 100, chatHidden: document.querySelector('.chat').hidden, sideBySide: s.right <= v.left + 1 }; }), { sidebarShown: true, chatHidden: true, sideBySide: true }, 'the Inbox view replaces only the chat column');
     await domClick(agentPage, '.room-item.active .room-item-name');

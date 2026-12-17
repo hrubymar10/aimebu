@@ -476,7 +476,10 @@ func TestAcceptsGzip(t *testing.T) {
 // TestTheBundleStaysWithinItsCeilings, so both ceilings go to the next
 // 1024 above the measure (entry 628,736 = 614 x 1024). This is a
 // ceiling-only commit: the stacked commits left the ceilings unchanged.
-const entryCeiling = 628_736
+// Recovery ownership copy and editable account limits while switching is
+// off measure 630,427 entry bytes and 1,336,421 across scripts, so both
+// ceilings go to the next 1024 above the measure.
+const entryCeiling = 630_784
 
 // The instance-usage page (web/js/pages/usage/, the registry and shell rows, the coins icon and the extraGroups prop) measures
 // 618,062 entry bytes and 1,275,276 across scripts under go test -run TestTheBundleStaysWithinItsCeilings, so the all-scripts ceiling goes
@@ -496,7 +499,9 @@ const entryCeiling = 628_736
 // bytes and 1,332,279 across scripts; the entry ceiling stands, and
 // the all-scripts ceiling goes to the next 1024 above the measure
 // (1,333,248 = 1,302 x 1024). This is a ceiling-only commit.
-const allScriptsCeiling = 1_333_248
+// The recovery and limit UI measures 1,336,421 across scripts; the
+// all-scripts ceiling goes to 1,337,344 = 1,306 x 1024.
+const allScriptsCeiling = 1_337_344
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.

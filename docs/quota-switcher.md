@@ -163,7 +163,7 @@ Per tool (stored in the server database, so plain `aimebu prune` keeps it and
 | Field | Meaning |
 | --- | --- |
 | `enabled` | off by default |
-| `profiles` | the order; each `{name, session_max, weekly_max}` (0 to 100; 0 means no limit) |
+| `profiles` | the order; each `{name, session_max, weekly_max}` (whole percentages 0 to 100; 0 means unlimited, 100 is valid and exhausted at 100% used) |
 | `new_profile_limit` | collapsed default for both windows of accounts added later (0 to 100) |
 | `protected` | profiles never switched from or to |
 | `after_reset` | `{profile, drop_points, profiles}` or `null`; enabling with fewer than two `after_reset.profiles` is refused |
@@ -182,6 +182,9 @@ Owner session; writes need the CSRF token; `503` until the quota switcher is run
 - `GET /api/quota-switcher`: `{profiles: {claude, codex}, tools: {claude, codex}}`
   where each tool is `{config, saved, state, last_decision, decisions}`.
 - `PUT /api/quota-switcher/{tool}`: replace a tool's config (400 on validation).
+  Saving limits and order is allowed while the account switcher or the tool's
+  `enabled` flag is off; the saved limits still hold new turns, and disabling
+  `enabled` does not turn automatic switching on.
 - `POST /api/quota-switcher/{tool}/rearm`: clear the reset latch.
 - `POST /api/quota-switcher/{tool}/reenable`: clear the circuit breaker.
 
@@ -194,10 +197,16 @@ warm-up before it acts.
 ## Account limits and holds
 
 The owner edits one Session % and Weekly % pair for each account in Settings →
-Server → Accounts → Automatic account switching. The two windows are
-independent. At or above a positive limit, that account is exhausted. Zero
-means no limit for that window, even if the provider does not report it. Equal
-limits, including 99/99, are valid; 100 is valid. The collapsed new-profile
+Server → Accounts → Automatic account switching. These limits and the profile
+order stay visible and editable while automatic switching is off (globally or
+for that tool): saving keeps switching off, the block shows that automatic
+switching is off, and the saved limits still hold new turns on the active
+account. Turning automatic switching on is a separate choice. The two windows
+are independent and use whole percentages from 0 to 100 (usage used). At or
+above a positive limit (including exactly 100% used against limit 100), that
+account is exhausted. Zero means no limit for that window, even if the
+provider does not report it. Boundaries 0, 99 and 100 are valid, as are equal
+limits such as 99/99. The collapsed new-profile
 default seeds both windows when an account is added to the order. An implicit
 solo account uses that same default.
 

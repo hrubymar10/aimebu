@@ -306,6 +306,37 @@ func TestQuotaRoutesRoundTripValidateAndClear(t *testing.T) {
 	}
 }
 
+func TestQuotaLimitsEditableWhileSwitchingIsOff(t *testing.T) {
+	f, _, _ := quotaEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.srv.StartQuotaSwitcher(ctx)
+	_, overview, _ := getQuota(t, f)
+	cfg := overview.Tools["claude"].Config
+	cfg.Enabled = false
+	cfg.Profiles[0].SessionMax = 0
+	cfg.Profiles[0].WeeklyMax = 100
+	cfg.Profiles[1].SessionMax = 99
+	cfg.Profiles[1].WeeklyMax = 0
+	resp := f.request("PUT", "/api/quota-switcher/claude", cfg, true)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("save while switching off: %d", resp.StatusCode)
+	}
+	_, saved, raw := getQuota(t, f)
+	tool := saved.Tools["claude"]
+	if !tool.Saved || tool.Config.Enabled || tool.Config.Profiles[0].SessionMax != 0 || tool.Config.Profiles[0].WeeklyMax != 100 || tool.Config.Profiles[1].SessionMax != 99 {
+		t.Fatalf("limits while switching off did not stick: %s", raw)
+	}
+	bad := tool.Config
+	bad.Profiles[1].WeeklyMax = 101
+	resp = f.request("PUT", "/api/quota-switcher/claude", bad, true)
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("limit above 100: %d", resp.StatusCode)
+	}
+}
+
 // ── the switch itself ───────────────────────────────────────────────────────
 
 func TestAQuotaSwitchGoesThroughTheRealSwitcherAndIsRecordedAndAnnounced(t *testing.T) {

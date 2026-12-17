@@ -87,10 +87,13 @@ the supervisor's memory only: no file and no argument list holds it (see
 [supervisor](supervisor.md)).
 The inbox offers a one-time higher cap or a pause until the next local day.
 Health flags identify stuck turns, provider quota, disconnected supervisors,
-held answers, and recovery waiting on agent cards, rooms, and the top bar. The agent card pills use plain words
+held answers, recovery waiting, and an orphaned recovery block (a block with no
+open Inbox item) on agent cards, rooms, and the top bar. The agent card pills use plain words
 ("Not responding", "Reply not delivered", "Needs your decision"), and the Health list gives each problem a sentence and a
-one-line explanation; choosing one opens its Inbox item, or else the agent's
-room and profile. If the room or agent disappears while navigating, a brief
+one-line explanation. A recovery with people opens its exact Inbox item; a
+manager-owned recovery names that manager and offers no personal Inbox action,
+and an orphaned block stays visible and opens the agent instead of a dead action;
+a missing or stale Inbox item is reported briefly rather than focusing another item. If the room or agent disappears while navigating, a brief
 notice explains why the profile could not open.
 
 
@@ -104,7 +107,9 @@ handoff turn, or the whole wait reaches 15 minutes, the server records an
 automatic room-history summary. The agent card shows the source and offers
 Cancel, Retry handoff, or Continue without handoff when those actions are
 available. Identity, role, and room membership stay with the agent; the new
-harness starts a fresh native session.
+harness starts a fresh native session. A quota-only limit-guard hold does not
+by itself block an otherwise eligible switch; an unresolved genuine recovery
+block keeps the switch refused until its recovery item is resolved.
 An owner or operator can use Clear context on an active agent card to start a
 fresh harness session after its current turn. The agent keeps its role, rooms,
 handbook, and memory; the previous session stays in history. Manual clears and
@@ -664,9 +669,12 @@ request ([warmup settings](usages.md#scheduled-idle-account-warmup-account-maint
 switcher can capture and swap Codex and Claude file-based logins on the host
 machine. The server can also switch accounts for you when a profile runs out of
 quota ([automatic account switching](quota-switcher.md), off by default). Each account has
-one Session % and Weekly % limit in the switcher; reaching either holds new turns
-on the active account, and a persisted `limit_guard_reached` event alerts the owner
-once until usage falls below the limit. Separately, **daily limits** cap what a
+one Session % and Weekly % limit in the switcher (whole percentages 0 to 100,
+where 0 is unrestricted and 100 is valid and reached at 100% used); reaching
+either holds new turns on the active account, and a persisted `limit_guard_reached`
+event alerts the owner once until usage falls below the limit. Those limits and
+the profile order remain editable while automatic switching is off; saving keeps
+it off and the saved limits still hold new turns. Separately, **daily limits** cap what a
 project may spend in a day (cost and turns, all its rooms together): the owner sets a
 default in Settings → Server → Accounts, and each project inherits it, sets its own, or has no
 limit in Project settings. Fresh provider windows at or below 20% and 10%
@@ -1215,7 +1223,9 @@ keeps conflicting v2 text unless the owner selects the v1 version. Managed
 agents can read the shared map with `list_macros`; they cannot edit it.
 The inbox shows open questions,
 approvals, recovery items, and held deliveries, with a specific held reason
-when the server provides one. The Health button counts affected agents across
+when the server provides one. A recovery waiting on a manager says who owns it
+and is not offered as a personal Inbox action; a recovery block with no open item
+stays visible with an explanation instead of a dead action. The Health button counts affected agents across
 rooms and opens a list that jumps to an affected room. Room badges count
 affected agents, while agent cards name each flag and show a known provider
 reset time. A provider limit pauses further turns, keeps the failed request
@@ -1765,7 +1775,9 @@ continuation, a reported start failure) each sweep tick stretches the wait by
 the same interval again, at most four times per item. A manager may still
 decide an item the sweep has already handed to the people's Inbox, until a
 person resolves it.
-Recovery decisions are available through the inbox API: uncertain turns can
+Agent cards and health entries carry that ownership (`recovery_state`, the exact
+`recovery_inbox_id`, and the manager id and slug), and an orphaned recovery block
+remains visible until the block is repaired. Recovery decisions are available through the inbox API: uncertain turns can
 Resume, Retry, or Abandon, and loop-budget pauses can Continue or Abandon.
 Project settings can opt into automatic continuation after a clean verified
 read-only diagnostic; the default is off because a model report can miss an

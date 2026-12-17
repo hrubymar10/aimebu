@@ -75,14 +75,19 @@ async function main() {
   const claude = '.quota-tool[data-tool="claude"]', codex = '.quota-tool[data-tool="codex"]';
   const names = (page, tool) => page.$$eval(`${tool} [aria-label$="session limit (%)"]`, els => els.map(el => el.getAttribute('aria-label').replace(' session limit (%)', '')));
   try {
-    // Hidden until the owner of an enabled switcher asks; then each tool, its notes and its order.
+    // Hidden until the owner asks; the owner still sees and edits the saved limits while automatic switching is off.
     {
       const page = await mount();
       assert.deepEqual(await page.evaluate(() => [document.querySelector('.quota-settings').hidden, document.querySelector('.quota-settings').childElementCount, document.querySelector('.limit-guard-settings'), document.querySelector('.usage-limit-default').hidden]), [true, 0, null, true]);
       await sync(page, 'quota', { owner: false, enabled: true });
       assert.equal(await calls(page, 'load'), 0, 'a non-owner is not asked');
       await sync(page, 'quota', { owner: true, enabled: false });
-      assert.equal(await calls(page, 'load'), 0, 'a switcher that is off is not asked');
+      assert.deepEqual(await page.evaluate(() => { const block = document.querySelector('.quota-settings'); return [block.hidden, block.querySelectorAll('.quota-tool').length, block.querySelector('.quota-switching-off')?.textContent, block.querySelector('.quota-tool[data-tool="claude"] .quota-save')?.disabled]; }), [false, 2, 'Automatic account switching is off. These limits and the profile order are saved and still hold new turns, but no account is switched until automatic switching is turned on.', false], 'the owner sees the limits and the switching-off notice while automatic switching is off');
+      await type(page, `${claude} [aria-label="local session limit (%)"]`, '0');
+      await click(page, `${claude} .quota-save`);
+      await page.waitForFunction(() => window.__quotaData.tools.claude.config.profiles[0].session_max === 0);
+      assert.deepEqual(await page.evaluate(() => [window.__quotaData.tools.claude.config.enabled, window.__calls.find(call => call[0] === 'save')[2].enabled]), [false, false], 'saving limits while switching is off keeps the tool disabled');
+      await page.evaluate(() => { const tool = window.__quotaData.tools.claude; tool.config.profiles[0].session_max = 95; tool.saved = false; });
       await sync(page, 'quota', { owner: true, enabled: true });
       assert.equal(await page.$('.limit-guard-settings'), null, 'the old threshold editor is removed');
       assert.equal(await page.$eval(`${claude} .quota-new-profile-default`, el => el.open), false, 'the new-profile default starts collapsed');
@@ -94,7 +99,9 @@ async function main() {
       { titles: ['Claude', 'Codex'], defaults: 2, hold: 'Current hold: warming up', reset: 1, noReset: null, parked: true, add: 'No other profiles', save: false, discard: true, decisions: [false, 'Recent decisions (1)'] });
       assert.deepEqual(await names(page, claude), ['local', 'spare']);
       await sync(page, 'quota', { owner: true, enabled: false });
-      assert.deepEqual(await page.evaluate(() => [document.querySelector('.quota-settings').hidden, document.querySelector('.quota-settings').childElementCount]), [true, 0], 'turning the switcher off hides and empties the block');
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('.quota-settings').hidden, document.querySelectorAll('.quota-tool').length, !!document.querySelector('.quota-switching-off')]), [false, 2, true], 'turning automatic switching off keeps the editable block and says so');
+      await sync(page, 'quota', { owner: false, enabled: false });
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('.quota-settings').hidden, document.querySelector('.quota-settings').childElementCount]), [true, 0], 'a non-owner still does not see the block');
       await page.close();
     }
     // The collapsed default seeds later additions without changing existing rows.

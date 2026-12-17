@@ -104,20 +104,26 @@ type AgentCard struct {
 	Model           string `json:"model"`
 	// ModelUnlisted says the agent's model is no longer on its harness's list: the agent keeps the model it has (it is never switched
 	// silently), and the card says so because the harness may refuse the model on its next turn.
-	ModelUnlisted    bool         `json:"model_unlisted,omitempty"`
-	Provider         string       `json:"provider"`
-	MachineID        string       `json:"machine_id"`
-	MachineIsHost    bool         `json:"machine_is_host"`
-	Desired          string       `json:"desired"`
-	DesiredRev       int64        `json:"desired_rev"`
-	Observed         string       `json:"observed"`
-	Generation       int          `json:"generation"`
-	RecoveryBlock    bool         `json:"recovery_block"`
-	LastExitEvidence string       `json:"last_exit_evidence,omitempty"`
-	LastActivityAt   string       `json:"last_activity_at,omitempty"`
-	MachineLastSeen  string       `json:"machine_last_seen,omitempty"`
-	Switch           *AgentSwitch `json:"switch,omitempty"`
-	BoundaryPending  string       `json:"boundary_pending,omitempty"`
+	ModelUnlisted bool   `json:"model_unlisted,omitempty"`
+	Provider      string `json:"provider"`
+	MachineID     string `json:"machine_id"`
+	MachineIsHost bool   `json:"machine_is_host"`
+	Desired       string `json:"desired"`
+	DesiredRev    int64  `json:"desired_rev"`
+	Observed      string `json:"observed"`
+	Generation    int    `json:"generation"`
+	RecoveryBlock bool   `json:"recovery_block"`
+	// RecoveryState is manager, people or orphaned while recovery_block blocks the agent; RecoveryInboxID is the exact open
+	// item a person can act on, while RecoveryManager* names the agent responsible for a manager-owned recovery.
+	RecoveryState       string       `json:"recovery_state,omitempty"`
+	RecoveryInboxID     string       `json:"recovery_inbox_id,omitempty"`
+	RecoveryManagerID   string       `json:"recovery_manager_id,omitempty"`
+	RecoveryManagerSlug string       `json:"recovery_manager_slug,omitempty"`
+	LastExitEvidence    string       `json:"last_exit_evidence,omitempty"`
+	LastActivityAt      string       `json:"last_activity_at,omitempty"`
+	MachineLastSeen     string       `json:"machine_last_seen,omitempty"`
+	Switch              *AgentSwitch `json:"switch,omitempty"`
+	BoundaryPending     string       `json:"boundary_pending,omitempty"`
 	// ResumedFromLegacyID is the v1 agent this one continues; its imported messages that stay under the v1 author belong to this agent too.
 	ResumedFromLegacyID string          `json:"resumed_from_legacy_id,omitempty"`
 	BoundaryGrants      []BoundaryGrant `json:"boundary_grants,omitempty"`
@@ -805,6 +811,9 @@ func (s *Store) AgentCardsForRoom(ctx context.Context, roomID string) ([]AgentCa
 				return nil, err
 			}
 		}
+		if err = s.attachRecovery(ctx, &cards[i]); err != nil {
+			return nil, err
+		}
 	}
 	return cards, nil
 }
@@ -829,6 +838,9 @@ func (s *Store) AgentCardByID(ctx context.Context, id string) (AgentCard, error)
 		}
 		if err == nil && c.Observed == "in_turn" {
 			c.WokenBy, err = s.wokenBy(ctx, id)
+		}
+		if err == nil {
+			err = s.attachRecovery(ctx, &c)
 		}
 	}
 	return c, err

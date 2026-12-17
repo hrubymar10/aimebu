@@ -36,6 +36,8 @@ assert.deepEqual(chip({ desired: 'stopped', observed: 'stopped' }), { kind: 'sto
 assert.deepEqual(chip({ desired: 'stopped', observed: 'in_turn' }), { kind: 'stopped', label: 'Stopped' }, 'a stop asked for is what the chip says');
 assert.deepEqual(chip({ observed: 'lost' }), { kind: 'recovery', label: 'Needs recovery' });
 assert.deepEqual(chip({ recovery_block: true }), { kind: 'recovery', label: 'Needs recovery' });
+assert.deepEqual(chip({ recovery_block: true, recovery_state: 'manager', recovery_manager_slug: 'lead' }), { kind: 'recovery', label: 'Recovery with @lead' });
+assert.deepEqual(chip({ recovery_block: true, recovery_state: 'orphaned' }), { kind: 'recovery', label: 'Recovery blocked' });
 assert.deepEqual(chip({ health_flags: [{ code: 'recovery_waiting' }] }), { kind: 'recovery', label: 'Needs recovery' });
 assert.deepEqual(chip({ observed: 'in_turn', recovery_block: true }), { kind: 'recovery', label: 'Needs recovery' }, 'a decision outranks working');
 assert.deepEqual(chip({ observed: 'in_turn', health_flags: [{ code: 'machine_offline' }] }), { kind: 'offline', label: 'Machine offline' }, 'an offline machine outranks everything');
@@ -61,6 +63,7 @@ s = summary({ health_flags: [{ code: 'machine_offline' }, { code: 'held_answer' 
 assert.deepEqual(s.flags.map(flag => flag.code), ['stuck', 'recovery_waiting', 'held_answer', 'out_of_quota', 'machine_offline']);
 assert.deepEqual(s.flags.map(flag => flag.label), ['Stuck: no progress for a while', 'Waiting for a recovery decision', 'An answer is held', 'Out of quota until 14:05', 'Machine offline']);
 assert.equal(summary({ health_flags: [{ code: 'out_of_quota' }] }).flags[0].label, 'Out of quota');
+assert.equal(summary({ health_flags: [{ code: 'recovery_waiting', owner: 'manager', manager_slug: 'lead' }, { code: 'held_answer', owner: 'manager', manager_slug: 'lead' }, { code: 'recovery_orphaned' }] }).flags.map(flag => flag.label).join('|'), 'Recovery with @lead|Held reply with @lead|Recovery blocked with no open item');
 // Every combination of the five flags with every base state gives a chip and never throws.
 const bases = [{}, { observed: 'in_turn' }, { desired: 'stopped', observed: 'stopped' }, { observed: 'lost' }, { warm: { state: 'sleeping' } }, { warm: { state: 'warm', sleeps_at: ago(-60000) } }, { recovery_block: true }];
 for (let mask = 0; mask < 32; mask++) {

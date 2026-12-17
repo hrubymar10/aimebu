@@ -228,8 +228,14 @@ const agents = new AgentsPanel(createAgentSource(), async agent => {
   inbox.show();
   if (!inbox.items) try { await inbox.refresh({ notify: false }); } catch { if (generation === sessionGeneration) showToast('Could not load Inbox.'); return; }
   if (generation !== sessionGeneration) return;
-  const item = inbox.items?.find(entry => entry.id === agent.recovery_inbox_id || (entry.agent_id === agent.id && entry.kind === 'recovery'));
-  if (item) requestAnimationFrame(() => {
+  if (agent.recovery_state === 'manager' || agent.recovery_state === 'orphaned' || !agent.recovery_inbox_id) {
+    showToast(agent.recovery_state === 'manager' ? `This recovery is with ${agent.recovery_manager_slug ? `@${agent.recovery_manager_slug}` : 'its manager'}.`
+      : 'This recovery has no open Inbox item. The block stays visible until its state is repaired.');
+    return;
+  }
+  const item = inbox.items?.find(entry => entry.id === agent.recovery_inbox_id);
+  if (!item) { showToast('That recovery item is no longer in your Inbox.'); return; }
+  requestAnimationFrame(() => {
     if (generation !== sessionGeneration || inbox.view.hidden) return;
     inbox.focusItem(item.id);
   });
@@ -266,9 +272,12 @@ const health = new LazyHealth(async () => { const [{ Health }, { DiskUsage }] = 
   if (found) agents.openProfile(agentID);
   else showToast('That agent is no longer available in this room.');
 }, async (row, flag) => {
-  const kind = { recovery_waiting: 'recovery', held_answer: 'delivery_failed' }[flag.code];
-  const item = kind && inbox.items?.find(entry => (flag.code === 'recovery_waiting' && entry.id === agents.cards.get(row.id)?.recovery_inbox_id) || (entry.agent_id === row.id && entry.kind === kind));
-  if (!item) return false;
+  if (flag.owner === 'manager' || flag.code === 'recovery_orphaned') return false;
+  if (flag.code !== 'recovery_waiting' && flag.code !== 'held_answer') return false;
+  const id = flag.inbox_id || (flag.code === 'recovery_waiting' ? agents.cards.get(row.id)?.recovery_inbox_id : '');
+  if (!id) { showToast('That item is no longer in your Inbox.'); return true; }
+  const item = inbox.items?.find(entry => entry.id === id);
+  if (!item) { showToast('That item is no longer in your Inbox.'); return true; }
   agents.setMobileOpen(false); setRoomsOpen(false); inbox.show();
   requestAnimationFrame(() => document.querySelector(`[data-inbox-id="${CSS.escape(item.id)}"]`)?.scrollIntoView({ block: 'center' }));
   return true;

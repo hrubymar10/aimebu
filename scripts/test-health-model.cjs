@@ -14,12 +14,17 @@ vm.runInContext(source + '\nglobalThis.api = { healthExplanation, healthLabel, h
 const m = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
-const codes = ['stuck', 'out_of_quota', 'machine_offline', 'held_answer', 'recovery_waiting'];
-assert.deepEqual(codes.map(code => m.healthLabel({ code })), ['Not responding', 'Out of quota', 'Machine offline', 'Reply not delivered', 'Needs your decision']);
+const codes = ['stuck', 'out_of_quota', 'machine_offline', 'held_answer', 'recovery_waiting', 'recovery_orphaned'];
+assert.deepEqual(codes.map(code => m.healthLabel({ code })), ['Not responding', 'Out of quota', 'Machine offline', 'Reply not delivered', 'Needs your decision', 'Recovery blocked']);
+assert.equal(m.healthLabel({ code: 'recovery_waiting', owner: 'manager', manager_slug: 'lead' }), 'Waiting for @lead');
+assert.equal(m.healthLabel({ code: 'held_answer', owner: 'manager', manager_slug: 'lead' }), 'Reply held for @lead');
 assert.equal(m.healthLabel({ code: 'mystery' }), 'mystery');
 assert.match(m.healthLabel({ code: 'out_of_quota', reset_at: '2030-01-02T03:04:05Z' }), /^Out of quota until /);
 assert.equal(m.healthLabel({ code: 'out_of_quota', reset_at: 'not a date' }), 'Out of quota');
-assert.deepEqual(codes.map(code => m.healthSentence('olive', { code })), ['olive looks stuck', 'olive is out of quota', "olive's machine is offline", 'An answer to olive could not be delivered', 'olive needs a recovery decision']);
+assert.deepEqual(codes.map(code => m.healthSentence('olive', { code })), ['olive looks stuck', 'olive is out of quota', "olive's machine is offline", 'An answer to olive could not be delivered', 'olive needs a recovery decision', 'olive has a recovery block with no open recovery item']);
+assert.equal(m.healthSentence('olive', { code: 'recovery_waiting', owner: 'manager', manager_slug: 'lead' }), "olive's recovery is with @lead");
+assert.match(m.healthExplanation({ code: 'recovery_waiting', owner: 'manager', manager_slug: 'lead' }), /wait|assigned.*@lead|with @lead/i);
+assert.match(m.healthExplanation({ code: 'recovery_orphaned' }), /no open recovery item/i);
 assert.equal(m.healthSentence('olive', { code: 'mystery' }), 'olive: mystery');
 assert.ok(codes.every(code => m.healthExplanation({ code }).length > 20) && m.healthExplanation({ code: 'x' }) === 'Open the agent to see more.');
 

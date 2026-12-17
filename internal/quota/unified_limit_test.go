@@ -69,3 +69,29 @@ func TestAfterResetOrderUsesTheSingleAccountLimit(t *testing.T) {
 		t.Fatalf("after-reset-only account lost its limit: %v", got)
 	}
 }
+
+func TestUnifiedLimitBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		session     float64
+		observed    float64
+		weeklyLimit float64
+		weeklySeen  float64
+		want        string
+	}{
+		{"zero unrestricted even at 100", 0, 100, 0, 100, GuardOK},
+		{"99 under 100", 100, 99, 100, 99, GuardOK},
+		{"at 100 exhausted", 100, 100, 100, 99, GuardLimitReached},
+		{"99 reached at 99", 99, 99, 100, 99, GuardLimitReached},
+		{"98 under 99", 99, 98, 100, 99, GuardOK},
+		{"weekly at 100 exhausted", 100, 0, 100, 100, GuardLimitReached},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := Obs{Name: "a", Status: "ok", Session: ptr(tc.observed), Weekly: ptr(tc.weeklySeen), HasCredentials: true}
+			got := EvaluateLimit(obs, Limit{Name: "a", SessionMax: tc.session, WeeklyMax: tc.weeklyLimit})
+			if got.State != tc.want {
+				t.Fatalf("limit (%v,%v) seen (%v,%v): guard=%+v want %s", tc.session, tc.weeklyLimit, tc.observed, tc.weeklySeen, got, tc.want)
+			}
+		})
+	}
+}

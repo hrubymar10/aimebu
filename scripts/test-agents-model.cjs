@@ -171,6 +171,9 @@ assert.equal(reasons({ desired: 'stopped', writer_blocked_by: { holder: 'alice@t
 assert.equal(plain(m.stateOf({ desired: 'stopped', observed: 'stopped' })).why, undefined);
 assert.equal(reasons({ desired: 'active' }, { lifecycle: 'archived' }).switch, 'Switch is unavailable: reopen the room first.');
 assert.equal(reasons({ desired: 'active', recovery_block: true }).switch, 'Switch is unavailable: resolve the recovery item first.');
+assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'manager', recovery_manager_slug: 'lead' }).switch, 'Switch is unavailable: wait for @lead to decide the recovery.');
+assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'orphaned' }).switch, 'Switch is unavailable: repair the recovery block with no open item first.');
+assert.equal(reasons({ desired: 'active', recovery_block: true, recovery_state: 'manager', recovery_manager_slug: 'lead' })['clear-context'], 'Clear context is unavailable: wait for @lead to decide the recovery.');
 assert.equal(reasons({ desired: 'active', switch: { state: 'draining' } }).switch, 'Switch is unavailable: a switch is already in progress.');
 assert.equal(reasons({ desired: 'active', switch: { state: 'failed' } }).switch, '');
 assert.equal(reasons({ desired: 'active', switch: { state: 'started' } }).switch, '', 'a completed switch does not block the next one');

@@ -56,8 +56,8 @@ func (s *Store) AgentRoomStates(ctx context.Context, roomID, userID string, now 
 		rt.id IS NOT NULL,COALESCE(rt.started_at,''),
 		COALESCE((SELECT MAX(e.created_at) FROM event e WHERE e.turn_id=rt.id AND e.kind IN ('turn_ack_accepted','supervisor_activity','supervisor_usage','supervisor_compaction')),''),
 		pl.agent_id IS NOT NULL,pl.reset_at,COALESCE(pl.detected_at,''),
-		EXISTS(SELECT 1 FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='delivery_failed'),
-		EXISTS(SELECT 1 FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='recovery'),
+		COALESCE(held_i.id,''),COALESCE(held_i.lead_due_at IS NULL,0),COALESCE(held_i.recovery_lead_id,''),COALESCE(held_m.slug,''),
+		COALESCE(rec_i.id,''),COALESCE(rec_i.lead_due_at IS NULL,0),COALESCE(rec_i.recovery_lead_id,''),COALESCE(rec_m.slug,''),
 		COALESCE(machine.is_host,0),l.id IS NOT NULL,COALESCE(l.containerized,0),
 CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM membership pm WHERE pm.user_id=? AND pm.project_id=a.project_id),'viewer') END,
 		NOT EXISTS(SELECT 1 FROM turn ft WHERE ft.agent_id=a.id AND ft.exec IN ('pending','running'))
@@ -75,6 +75,10 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 			WHERE u3.agent_id=a.id AND u3.partial=0 AND ut3.generation=a.generation ORDER BY u3.created_at DESC,u3.rowid DESC LIMIT 1)
 		LEFT JOIN turn rt ON rt.id=(SELECT t.id FROM turn t WHERE t.agent_id=a.id AND t.exec='running' ORDER BY t.started_at DESC LIMIT 1)
 		LEFT JOIN provider_limit pl ON pl.agent_id=a.id AND pl.tool=a.tool
+		LEFT JOIN inbox_item held_i ON held_i.id=(SELECT i.id FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='delivery_failed' ORDER BY `+recoveryItemOrderSQL+` LIMIT 1)
+		LEFT JOIN agent held_m ON held_m.id=held_i.recovery_lead_id
+		LEFT JOIN inbox_item rec_i ON rec_i.id=(SELECT i.id FROM inbox_item i WHERE i.agent_id=a.id AND i.state='open' AND i.kind='recovery' ORDER BY `+recoveryItemOrderSQL+` LIMIT 1)
+		LEFT JOIN agent rec_m ON rec_m.id=rec_i.recovery_lead_id
 		WHERE m.room_id=? ORDER BY a.created_at,a.id`, userID, userID, userID, userID, roomID)
 	if err != nil {
 		return RoomAgentStates{}, err
@@ -86,7 +90,8 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		var st AgentRoomState
 		c := &st.Card
 		c.RoomID = roomID
-		var hasSwitch, hasHandoff, turnOpen, hasUsage, hasRunning, hasLimit, held, recovery bool
+		var hasSwitch, hasHandoff, turnOpen, hasUsage, hasRunning, hasLimit, heldPeople, recoveryPeople bool
+		var heldID, heldManagerID, heldManagerSlug, recoveryID, recoveryManagerID, recoveryManagerSlug string
 		var sw AgentSwitch
 		var handoffStatus, handoffSource, handoffBody, handoffDeadline, overallDeadline, handoffCompleted string
 		var input, output, used, window, configured sql.NullInt64
@@ -100,12 +105,15 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 			&hasSwitch, &sw.State, &sw.Tool, &sw.Variant, &sw.Model, &sw.MachineID, &sw.Error,
 			&hasHandoff, &handoffStatus, &handoffSource, &handoffBody, &handoffDeadline, &overallDeadline, &handoffCompleted, &turnOpen, &c.WokenBy,
 			&hasUsage, &input, &output, &used, &window, &configured, &effortRequested, &effortEffective, &effortSource, &effortProvider, &learnedRaw, &cost, &estimated,
-			&hasRunning, &started, &lastEvent, &hasLimit, &reset, &detected, &held, &recovery,
+			&hasRunning, &started, &lastEvent, &hasLimit, &reset, &detected,
+			&heldID, &heldPeople, &heldManagerID, &heldManagerSlug,
+			&recoveryID, &recoveryPeople, &recoveryManagerID, &recoveryManagerSlug,
 			&st.MachineIsHost, &st.LauncherKnown, &st.LauncherContainerized, &st.ViewerRole, &c.FinishedUnseen); err != nil {
 			return RoomAgentStates{}, err
 		}
 		c.MachineIsHost = st.MachineIsHost
 		c.EffortEnabled = EffortEnabled()
+		applyRecoveryRef(c, recoveryItemRef{ID: recoveryID, People: recoveryPeople, ManagerID: recoveryManagerID, ManagerSlug: recoveryManagerSlug}, recoveryID != "")
 		if hasSwitch {
 			c.Switch = &sw
 		}
@@ -177,11 +185,14 @@ CASE WHEN ?=`+firstUserSQL+` THEN 'owner' ELSE COALESCE((SELECT pm.role FROM mem
 		if hasLimit && (!reset.Valid || reset.String > now.UTC().Format("2006-01-02T15:04:05.000000000Z")) {
 			st.Flags = append(st.Flags, HealthFlag{Code: "out_of_quota", Since: detected, ResetAt: reset.String})
 		}
-		if held {
-			st.Flags = append(st.Flags, HealthFlag{Code: "held_answer"})
+		if heldID != "" {
+			st.Flags = append(st.Flags, healthFlagForInbox("held_answer", heldID, heldPeople, heldManagerID, heldManagerSlug))
 		}
-		if recovery {
-			st.Flags = append(st.Flags, HealthFlag{Code: "recovery_waiting"})
+		if recoveryID != "" {
+			st.Flags = append(st.Flags, healthFlagForInbox("recovery_waiting", recoveryID, recoveryPeople, recoveryManagerID, recoveryManagerSlug))
+		}
+		if orphan := emptyOrphanFlag(c.RecoveryBlock, recoveryID != ""); len(orphan) > 0 {
+			st.Flags = append(st.Flags, orphan...)
 		}
 		index[c.ID] = len(out.Agents)
 		out.Agents = append(out.Agents, st)

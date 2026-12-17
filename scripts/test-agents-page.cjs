@@ -1558,6 +1558,35 @@ async function main() {
     await viewer.close();
   }
 
+  // Recovery ownership on the card: people get the exact Inbox action, manager-owned and orphaned blocks say who is responsible or that
+  // there is no open item, and neither offers a dead personal Inbox button.
+  {
+    const page = await mount();
+    await show(page, 'r1', [
+      agent('p1', 'pia', { recovery_block: true, recovery_state: 'people', recovery_inbox_id: 'inb_p1' }),
+      agent('m1', 'milo', { recovery_block: true, recovery_state: 'manager', recovery_manager_id: 'agt_lead', recovery_manager_slug: 'lead' }),
+      agent('o1', 'ora', { recovery_block: true, recovery_state: 'orphaned' })
+    ]);
+    assert.deepEqual(await cards(page), [['p1', 'pia', 'needs decision'], ['m1', 'milo', 'recovery with @lead'], ['o1', 'ora', 'recovery blocked']]);
+    assert.deepEqual(await page.evaluate(() => {
+      const card = id => document.querySelector(`[data-agent-id=${id}]`);
+      return {
+        people: [card('p1').querySelector('button.agent-recovery')?.textContent.trim(), card('p1').querySelector('.agent-recovery')?.tagName],
+        manager: [card('m1').querySelector('.agent-recovery')?.textContent.trim(), card('m1').querySelector('.agent-recovery')?.tagName, card('m1').querySelector('button.agent-recovery')],
+        orphan: [card('o1').querySelector('.agent-recovery')?.textContent.trim(), card('o1').querySelector('.agent-recovery')?.tagName, card('o1').querySelector('button.agent-recovery')],
+        titles: [card('m1').querySelector('.agent-state').title, card('o1').querySelector('.agent-state').title],
+        switchTitles: [card('m1').querySelector('.agent-switch').title, card('o1').querySelector('.agent-switch').title]
+      };
+    }), {
+      people: ['Review in Inbox', 'BUTTON'],
+      manager: ['Recovery with @lead', 'P', null],
+      orphan: ['Recovery blocked: no open item', 'P', null],
+      titles: ['Waiting for @lead: its last turn did not finish cleanly, so nothing new starts until the manager decides.', 'Recovery blocked: its last turn did not finish cleanly, but no open recovery item exists. It stays blocked until the state is repaired.'],
+      switchTitles: ['Switch is unavailable: wait for @lead to decide the recovery', 'Switch is unavailable: repair the recovery block with no open item first']
+    });
+    await page.close();
+  }
+
   await browser.close(); server.close();
   assert.deepEqual(errors, []);
   console.log('agents page: ok');

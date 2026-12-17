@@ -8,15 +8,24 @@ const labels = {
   machine_offline: 'Machine offline',
   held_answer: 'Reply not delivered',
   recovery_waiting: 'Needs your decision',
+  recovery_orphaned: 'Recovery blocked',
 };
+
+const managerOf = flag => flag.manager_slug ? `@${flag.manager_slug}` : 'its manager';
+const managerOwned = flag => flag.owner === 'manager';
 
 export function healthExplanation(flag) {
   switch (flag.code) {
     case 'stuck': return 'A turn has run with no sign of activity for a while. Open the agent to stop it or wait.';
     case 'out_of_quota': return 'The account hit its usage limit, so the agent cannot work until it resets or you switch accounts.';
     case 'machine_offline': return 'The computer this agent runs on is not connected to the server. Check that its supervisor is running.';
-    case 'held_answer': return 'The agent wrote a reply that could not be posted. Open the Inbox to dismiss it or see the room.';
-    case 'recovery_waiting': return 'A turn ended unexpectedly. Choose in the Inbox whether to resume, retry or abandon it.';
+    case 'held_answer': return managerOwned(flag)
+      ? `The reply could not be posted and is with ${managerOf(flag)}. A person has no Inbox action while the manager handles it.`
+      : 'The agent wrote a reply that could not be posted. Open the Inbox to dismiss it or see the room.';
+    case 'recovery_waiting': return managerOwned(flag)
+      ? `A turn ended unexpectedly and its recovery is assigned to ${managerOf(flag)}. A person has no Inbox action while the manager handles it.`
+      : 'A turn ended unexpectedly. Choose in the Inbox whether to resume, retry or abandon it.';
+    case 'recovery_orphaned': return 'This agent is blocked for recovery, but there is no open recovery item. The block stays visible until the state is repaired.';
     default: return 'Open the agent to see more.';
   }
 }
@@ -24,6 +33,8 @@ export function healthExplanation(flag) {
 export function healthLabel(flag) {
   const reset = new Date(flag.reset_at);
   if (flag.code === 'out_of_quota' && flag.reset_at && !Number.isNaN(reset.getTime())) return `Out of quota until ${formatDateTime(reset)}`;
+  if (flag.code === 'held_answer' && managerOwned(flag)) return `Reply held for ${managerOf(flag)}`;
+  if (flag.code === 'recovery_waiting' && managerOwned(flag)) return `Waiting for ${managerOf(flag)}`;
   return labels[flag.code] || flag.code;
 }
 
@@ -35,8 +46,9 @@ export function healthSentence(name, flag) {
       return flag.reset_at && !Number.isNaN(reset.getTime()) ? `${name} is out of quota until ${formatDateTime(reset)}` : `${name} is out of quota`;
     }
     case 'machine_offline': return `${name}'s machine is offline`;
-    case 'held_answer': return `An answer to ${name} could not be delivered`;
-    case 'recovery_waiting': return `${name} needs a recovery decision`;
+    case 'held_answer': return managerOwned(flag) ? `${name}'s held reply is with ${managerOf(flag)}` : `An answer to ${name} could not be delivered`;
+    case 'recovery_waiting': return managerOwned(flag) ? `${name}'s recovery is with ${managerOf(flag)}` : `${name} needs a recovery decision`;
+    case 'recovery_orphaned': return `${name} has a recovery block with no open recovery item`;
     default: return `${name}: ${healthLabel(flag)}`;
   }
 }
