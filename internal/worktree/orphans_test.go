@@ -108,9 +108,13 @@ func TestRemoveOrphanAppliesKeepRulesAndForce(t *testing.T) {
 	}
 	outside := filepath.Join(root, "outside")
 	gitIn(t, root, "worktree", "add", "-q", "-b", "outside_branch", outside, "HEAD")
-	removed, err = RemoveOrphan(ctx, root, outside, false)
-	if err != nil || removed.State != "removed" {
-		t.Fatalf("registered outside=%+v err=%v", removed, err)
+	_, err = RemoveOrphan(ctx, root, outside, false)
+	var outsideErr *Error
+	if !errors.As(err, &outsideErr) || outsideErr.Code != "unsafe_path" {
+		t.Fatalf("registered outside the worktrees folder: err=%v", err)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("a person's own worktree was removed: %v", err)
 	}
 	plain := filepath.Join(root, "plain")
 	if err := os.MkdirAll(plain, 0700); err != nil {
@@ -203,5 +207,29 @@ func TestOrphansRefuseASymlinkedWorktreesParent(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(victim, "precious.txt")); err != nil {
 		t.Fatalf("outside folder was changed: %v", err)
+	}
+}
+
+// A worktree registered anywhere outside <root>/.aimebu/worktrees (a gate or feature worktree a person made by hand) is not an orphan:
+// it is never listed, so nothing that works from the list (Health, the daily reclaim) can touch it. A nested one under the folder is.
+func TestListOrphansIgnoresWorktreesRegisteredOutsideTheFolder(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	mine := filepath.Join(t.TempDir(), "gate")
+	gitIn(t, root, "worktree", "add", "-q", "-b", "gate_branch", mine, "HEAD")
+	beside := filepath.Join(root, "feature")
+	gitIn(t, root, "worktree", "add", "-q", "-b", "feature_branch", beside, "HEAD")
+	inside := filepath.Join(root, ".aimebu", "worktrees", "room_x", "tmp", "base")
+	gitIn(t, root, "worktree", "add", "-q", "-b", "nested_branch", inside, "HEAD")
+	orphans, err := ListOrphans(ctx, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, orphan := range orphans {
+		names[orphan.Name] = true
+	}
+	if names["gate"] || names["feature"] || len(orphans) != 1 || !names["room_x/tmp/base"] {
+		t.Fatalf("orphans=%+v", orphans)
 	}
 }

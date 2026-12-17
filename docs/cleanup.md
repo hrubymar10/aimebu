@@ -130,9 +130,10 @@ and removing uncommitted or unmerged content needs `force` and a typed
 confirmation).
 
 Health's Disk section also lists **orphan worktrees**: real worktree folders or
-leftover directories under `<project>/.aimebu/worktrees/` (and registered
-linked worktrees of the repository) that no open room, agent or active
-checkout owns, with their size, last modification, Git status, branch and dirty
+leftover directories under `<project>/.aimebu/worktrees/` (nested ones
+included; a worktree registered anywhere else, such as one you made by hand, is
+never an orphan and is never listed, removed or reclaimed) that no open room,
+agent or active checkout owns, with their size, last modification, Git status, branch and dirty
 file count. Remove an orphan with `DELETE
 /api/projects/{project}/orphan-worktrees` naming it in the body (the server
 resolves the path from its scan; anyone who is not an admin gets

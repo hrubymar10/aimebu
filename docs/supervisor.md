@@ -650,7 +650,8 @@ persists the room opt-in. The supervisor returns typed Git error codes so the
 API can explain invalid roots and path conflicts. A supervisor that also
 advertises `supports_worktree_orphans` accepts three more `worktree_op`
 actions: `orphans` lists unowned worktree folders under the project's worktree
-root (and registered linked worktrees), `reclaim` removes ignored reclaimable
+root (nested ones included; a worktree registered elsewhere is never listed),
+`reclaim` removes ignored reclaimable
 build directories under `worktree_target` (each matched by its own name;
 dry-run when `worktree_dry_run` is true), and `remove_orphan` removes one unowned folder with the normal keep
 rules and `worktree_force`. Before `reclaim` or `remove_orphan` changes

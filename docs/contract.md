@@ -2108,7 +2108,9 @@ lifecycle `open → closing → closed → open`; gate `open ⇄ paused`.
   active agent checkout or queued/running `run_command` cwd is inside the
   target and that no room/agent record owns it; preserved closed-room reclaim
   ignores only records of its own closed room. `GET /api/disk` lists unowned
-  worktrees under `orphans`; `aimebu prune-branches` lists them in its dry run
+  worktrees under `orphans` (only folders under the project's
+  `.aimebu/worktrees/`, nested ones included; a worktree registered elsewhere
+  is never an orphan); `aimebu prune-branches` lists them in its dry run
   as `Orphan worktree:` lines; `DELETE
   /api/projects/{project}/orphan-worktrees` names the orphan and lets the
   server resolve its path from its scan (an unknown name is 404); it removes
@@ -2838,7 +2840,8 @@ CLI takes that same lock before opening the database to snapshot it.
   uncommitted file count, merge state, head commit and last activity, used by
   the cleanup); typed Git error codes are preserved in `worktree_result`.
   A supervisor that also advertised `supports_worktree_orphans` accepts
-  `orphans` (lists unowned worktree folders), `reclaim` (removes ignored
+  `orphans` (lists unowned worktree folders under the project's
+  `.aimebu/worktrees/`), `reclaim` (removes ignored
   reclaimable build directories under `worktree_target`, honoring
   `worktree_dry_run` and `worktree_reclaimable`) and `remove_orphan` (removes
   one folder with `worktree_force`). Those actions that change files send

@@ -339,3 +339,44 @@ func TestOrphanWorktreeRemovalGuardRefusesRoomClaimedAfterScan(t *testing.T) {
 		t.Fatalf("owned orphan content changed: %q err=%v", data, err)
 	}
 }
+
+// A worktree a person registered outside <project>/.aimebu/worktrees is not an orphan: the daily cleanup never reaches it, however old
+// it is, and Health does not list it.
+func TestCleanupLeavesAWorktreeRegisteredOutsideTheFolderAlone(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.seed()
+	root := f.project.Folder
+	seedGitProject(t, root)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("target/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "add", ".gitignore")
+	gitTest(t, root, "commit", "-qm", "ignore build output")
+	mine := filepath.Join(t.TempDir(), "gate")
+	gitTest(t, root, "worktree", "add", "-q", "-b", "gate_branch", mine)
+	build := filepath.Join(mine, "target")
+	if err := os.MkdirAll(build, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(build, "app.bin"), []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ageTree(t, mine, 26*time.Hour)
+	for _, orphan := range f.srv.collectOrphans(t.Context()) {
+		if orphan.Path == mine {
+			t.Fatalf("a worktree outside the folder is listed: %+v", orphan)
+		}
+	}
+	for _, dryRun := range []bool{true, false} {
+		plan := f.cleanup(dryRun)
+		for _, item := range plan.Items {
+			if strings.HasPrefix(item.Target, mine) {
+				t.Fatalf("dry=%v: cleanup reached the person's worktree: %+v", dryRun, item)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(build, "app.bin")); err != nil {
+		t.Fatalf("build output of a person's own worktree was removed: %v", err)
+	}
+}

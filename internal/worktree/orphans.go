@@ -71,6 +71,12 @@ func realBetween(worktreeRoot, target string) bool {
 	return true
 }
 
+// underFolder says whether path lies strictly inside folder (nested levels included), by name.
+func underFolder(folder, path string) bool {
+	rel, err := filepath.Rel(folder, filepath.Clean(path))
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
 func ListOrphans(ctx context.Context, root string, owned map[string]bool) ([]Orphan, error) {
 	root, _, err := repo(ctx, root)
 	if err != nil {
@@ -96,7 +102,13 @@ func ListOrphans(ctx context.Context, root string, owned map[string]bool) ([]Orp
 		branch     string
 	}
 	candidates := map[string]candidate{}
+	folderIsReal := realWorktreesFolder(root)
 	for path, branch := range registered {
+		// Only a folder under the worktrees folder is an orphan: a worktree anyone registered elsewhere (a gate or feature
+		// worktree made by hand) is the person's own, never listed and never reclaimed.
+		if !folderIsReal || !underFolder(worktreeRoot, path) || !realBetween(worktreeRoot, filepath.Clean(path)) {
+			continue
+		}
 		if ownedCanonical[filepath.Clean(path)] || ownedCanonical[canonicalOrphanPath(path)] {
 			continue
 		}
@@ -107,7 +119,7 @@ func ListOrphans(ctx context.Context, root string, owned map[string]bool) ([]Orp
 		candidates[filepath.Clean(path)] = candidate{path: filepath.Clean(path), registered: true, branch: branch}
 	}
 	var entries []os.DirEntry
-	if realWorktreesFolder(root) {
+	if folderIsReal {
 		entries, err = os.ReadDir(worktreeRoot)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
@@ -281,12 +293,11 @@ func RemoveOrphanGuarded(ctx context.Context, root, path string, force bool, gua
 			return Result{}, problem("unsafe_path", "the project checkout is not an orphan worktree")
 		}
 		worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")
-		underWorktrees := false
-		if rel, err := filepath.Rel(worktreeRoot, target); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-			if !realWorktreesFolder(root) || !realBetween(worktreeRoot, target) {
-				return Result{}, problem("unsafe_path", ".aimebu worktree parent must be a real directory")
-			}
-			underWorktrees = true
+		if !underFolder(worktreeRoot, target) {
+			return Result{}, problem("unsafe_path", "path is not under the project's worktrees folder")
+		}
+		if !realWorktreesFolder(root) || !realBetween(worktreeRoot, target) {
+			return Result{}, problem("unsafe_path", ".aimebu worktree parent must be a real directory")
 		}
 		rootCommon, err := commonDir(ctx, root)
 		if err != nil {
@@ -300,9 +311,6 @@ func RemoveOrphanGuarded(ctx context.Context, root, path string, force bool, gua
 			}
 		}
 		if !registered {
-			if !underWorktrees {
-				return Result{}, problem("unsafe_path", "path is not under the project's worktrees folder or a registered worktree")
-			}
 			if !force {
 				result.State, result.Reason = "preserved", "not a git worktree"
 				return result, nil
@@ -315,15 +323,6 @@ func RemoveOrphanGuarded(ctx context.Context, root, path string, force bool, gua
 			}
 			result.State = "removed"
 			return result, nil
-		}
-		if !underWorktrees {
-			registeredList, err := registeredLinkedWorktrees(ctx, root, rootCommon)
-			if err != nil {
-				return Result{}, err
-			}
-			if _, ok := registeredList[target]; !ok {
-				return Result{}, problem("unsafe_path", "path is not under the project's worktrees folder or a registered worktree")
-			}
 		}
 		if current, err := git(ctx, target, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
 			result.Branch = current
