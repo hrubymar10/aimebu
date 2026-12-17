@@ -167,19 +167,31 @@ func OpenJournal(ctx context.Context, path string) (*Journal, error) {
 		db.Close()
 		return nil, err
 	}
-	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS turn_start(
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	rollback := func() {
+		_ = tx.Rollback()
+		db.Close()
+	}
+	// The whole schema setup and migration is one transaction: each DDL
+	// statement committed separately is one synchronous=FULL fsync, and a
+	// fresh journal used to pay twenty-three of them one by one.
+	_, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS turn_start(
 		turn_id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,generation INTEGER NOT NULL,
 		desired_rev INTEGER NOT NULL,note_ids_json TEXT NOT NULL,mode TEXT NOT NULL,
 		spec_json BLOB NOT NULL,started_at TEXT NOT NULL,exec TEXT NOT NULL DEFAULT 'running',
 		exit_code INTEGER,terminal_event INTEGER,cancel_intent INTEGER,
 		exit_acked INTEGER NOT NULL DEFAULT 0,
-		pid INTEGER,pgid INTEGER,pid_start TEXT);
+		pid INTEGER,pgid INTEGER,pid_start TEXT,settled_at TEXT NOT NULL DEFAULT '');
 	CREATE TABLE IF NOT EXISTS journal_event(
 		source_event_id TEXT PRIMARY KEY,turn_id TEXT NOT NULL REFERENCES turn_start(turn_id),
 		kind TEXT NOT NULL,summary TEXT NOT NULL,payload_json BLOB,created_at TEXT NOT NULL);
 	CREATE TABLE IF NOT EXISTS answer(
 		turn_id TEXT NOT NULL REFERENCES turn_start(turn_id),answer_rev INTEGER NOT NULL,
-		digest TEXT NOT NULL,candidate BLOB,created_at TEXT NOT NULL,
+		digest TEXT NOT NULL,candidate BLOB,created_at TEXT NOT NULL,answer_tool INTEGER,
 		PRIMARY KEY(turn_id,answer_rev));
 	CREATE TABLE IF NOT EXISTS receipt(
 		turn_id TEXT NOT NULL REFERENCES turn_start(turn_id),answer_rev INTEGER NOT NULL,
@@ -189,83 +201,91 @@ func OpenJournal(ctx context.Context, path string) (*Journal, error) {
 		id INTEGER PRIMARY KEY CHECK(id=1),journal_id TEXT NOT NULL);
 	CREATE TABLE IF NOT EXISTS warm_process(
 		pid INTEGER NOT NULL,agent_id TEXT NOT NULL,started TEXT NOT NULL,recorded_at TEXT NOT NULL,
+		exec_token TEXT,launcher_id TEXT,session_end_report INTEGER,orphan_since INTEGER,orphan_warned INTEGER,
+		container_seen INTEGER,docker_daemon_id TEXT,
 		PRIMARY KEY(pid,started));
 	CREATE TABLE IF NOT EXISTS command_start(
 		job_id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,generation INTEGER NOT NULL,pid INTEGER NOT NULL,
-		pid_start TEXT NOT NULL,cmd TEXT NOT NULL,log_path TEXT NOT NULL,started_at TEXT NOT NULL);
+		pid_start TEXT NOT NULL,cmd TEXT NOT NULL,log_path TEXT NOT NULL,started_at TEXT NOT NULL,
+		timeout_seconds INTEGER NOT NULL DEFAULT 0,container INTEGER NOT NULL DEFAULT 0,stall_seconds INTEGER NOT NULL DEFAULT 0);
 	CREATE TABLE IF NOT EXISTS command_exit(
 		job_id TEXT PRIMARY KEY REFERENCES command_start(job_id),exit_code INTEGER,timed_out INTEGER NOT NULL DEFAULT 0,
 		killed INTEGER NOT NULL DEFAULT 0,unconfirmed INTEGER NOT NULL DEFAULT 0,lost INTEGER NOT NULL DEFAULT 0,
 		started_at TEXT NOT NULL,ended_at TEXT NOT NULL,log_bytes INTEGER NOT NULL DEFAULT 0,
-		tail_truncated INTEGER NOT NULL DEFAULT 0,tail TEXT NOT NULL DEFAULT '',exit_acked INTEGER NOT NULL DEFAULT 0);`)
+		tail_truncated INTEGER NOT NULL DEFAULT 0,tail TEXT NOT NULL DEFAULT '',exit_acked INTEGER NOT NULL DEFAULT 0,
+		refused TEXT NOT NULL DEFAULT '',reason TEXT NOT NULL DEFAULT '');`)
 	if err != nil {
-		db.Close()
+		rollback()
 		return nil, err
 	}
-	if err := ensureExitAckColumn(ctx, db); err != nil {
-		db.Close()
+	if err := ensureExitAckColumn(ctx, tx); err != nil {
+		rollback()
 		return nil, err
 	}
-	if err := ensureProcessColumns(ctx, db); err != nil {
-		db.Close()
+	if err := ensureProcessColumns(ctx, tx); err != nil {
+		rollback()
 		return nil, err
 	}
 	for _, column := range []string{"exec_token TEXT", "launcher_id TEXT", "session_end_report INTEGER", "orphan_since INTEGER", "orphan_warned INTEGER", "container_seen INTEGER", "docker_daemon_id TEXT"} {
 		name, _, _ := strings.Cut(column, " ")
-		if err := ensureColumn(ctx, db, "warm_process", name, "ALTER TABLE warm_process ADD COLUMN "+column); err != nil {
-			db.Close()
+		if err := ensureColumn(ctx, tx, "warm_process", name, "ALTER TABLE warm_process ADD COLUMN "+column); err != nil {
+			rollback()
 			return nil, err
 		}
 	}
-	if err := ensureWarmProcessKey(ctx, db); err != nil {
-		db.Close()
+	if err := ensureWarmProcessKey(ctx, tx); err != nil {
+		rollback()
 		return nil, err
 	}
-	if err := ensureColumn(ctx, db, "command_start", "timeout_seconds", `ALTER TABLE command_start ADD COLUMN timeout_seconds INTEGER NOT NULL DEFAULT 0`); err != nil {
-		db.Close()
+	if err := ensureColumn(ctx, tx, "command_start", "timeout_seconds", `ALTER TABLE command_start ADD COLUMN timeout_seconds INTEGER NOT NULL DEFAULT 0`); err != nil {
+		rollback()
 		return nil, err
 	}
 	// A command run through a Docker launcher: a restarted supervisor that kills it cannot read the launcher's exit status, so it must
 	// not take that kill as confirmed.
-	if err := ensureColumn(ctx, db, "command_start", "container", `ALTER TABLE command_start ADD COLUMN container INTEGER NOT NULL DEFAULT 0`); err != nil {
-		db.Close()
+	if err := ensureColumn(ctx, tx, "command_start", "container", `ALTER TABLE command_start ADD COLUMN container INTEGER NOT NULL DEFAULT 0`); err != nil {
+		rollback()
 		return nil, err
 	}
 	// The job's stall-watchdog threshold, so a supervisor that adopts it after a restart keeps watching it.
-	if err := ensureColumn(ctx, db, "command_start", "stall_seconds", `ALTER TABLE command_start ADD COLUMN stall_seconds INTEGER NOT NULL DEFAULT 0`); err != nil {
-		db.Close()
+	if err := ensureColumn(ctx, tx, "command_start", "stall_seconds", `ALTER TABLE command_start ADD COLUMN stall_seconds INTEGER NOT NULL DEFAULT 0`); err != nil {
+		rollback()
 		return nil, err
 	}
-	if err := ensureColumn(ctx, db, "command_exit", "refused", `ALTER TABLE command_exit ADD COLUMN refused TEXT NOT NULL DEFAULT ''`); err != nil {
-		db.Close()
+	if err := ensureColumn(ctx, tx, "command_exit", "refused", `ALTER TABLE command_exit ADD COLUMN refused TEXT NOT NULL DEFAULT ''`); err != nil {
+		rollback()
 		return nil, err
 	}
 	// When the server acknowledged a turn's exit, so pruning keeps a settled turn for its grace period (empty on a row acknowledged before it was kept).
-	if err := ensureColumn(ctx, db, "turn_start", "settled_at", `ALTER TABLE turn_start ADD COLUMN settled_at TEXT NOT NULL DEFAULT ''`); err != nil {
-		db.Close()
+	if err := ensureColumn(ctx, tx, "turn_start", "settled_at", `ALTER TABLE turn_start ADD COLUMN settled_at TEXT NOT NULL DEFAULT ''`); err != nil {
+		rollback()
 		return nil, err
 	}
 	// Pruning and the exit-diagnostic reads look a turn's events up by turn.
-	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS journal_event_turn ON journal_event(turn_id)`); err != nil {
-		db.Close()
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS journal_event_turn ON journal_event(turn_id)`); err != nil {
+		rollback()
 		return nil, err
 	}
-	if err := ensureColumn(ctx, db, "command_exit", "reason", `ALTER TABLE command_exit ADD COLUMN reason TEXT NOT NULL DEFAULT ''`); err != nil {
-		db.Close()
+	if err := ensureColumn(ctx, tx, "command_exit", "reason", `ALTER TABLE command_exit ADD COLUMN reason TEXT NOT NULL DEFAULT ''`); err != nil {
+		rollback()
 		return nil, err
 	}
 	// Whether the turn was offered the submit_answer tool, as the adapter decided for that turn. It rides the answer frame and a replay
 	// of the row sends it again; NULL is a row an older supervisor wrote, which replays with no report.
-	if err := ensureColumn(ctx, db, "answer", "answer_tool", `ALTER TABLE answer ADD COLUMN answer_tool INTEGER`); err != nil {
-		db.Close()
+	if err := ensureColumn(ctx, tx, "answer", "answer_tool", `ALTER TABLE answer ADD COLUMN answer_tool INTEGER`); err != nil {
+		rollback()
 		return nil, err
 	}
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
-		db.Close()
+		rollback()
 		return nil, err
 	}
-	if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO journal_meta(id,journal_id) VALUES (1,?)`, hex.EncodeToString(random)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO journal_meta(id,journal_id) VALUES (1,?)`, hex.EncodeToString(random)); err != nil {
+		rollback()
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -287,13 +307,21 @@ func OpenJournal(ctx context.Context, path string) (*Journal, error) {
 	return j, nil
 }
 
-func ensureExitAckColumn(ctx context.Context, db *sql.DB) error {
+// journalSchema is the statement executor OpenJournal's schema setup and
+// migrations share: the *sql.Tx that commits them as one transaction.
+type journalSchema interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func ensureExitAckColumn(ctx context.Context, db journalSchema) error {
 	return ensureColumn(ctx, db, "turn_start", "exit_acked", `ALTER TABLE turn_start ADD COLUMN exit_acked INTEGER NOT NULL DEFAULT 0`)
 }
 
 // ensureProcessColumns adds the harness process identity columns a journal written by an older supervisor lacks. They stay NULL on rows
 // recorded before the identity existed: a NULL means the turn's process is unknown and is never signalled.
-func ensureProcessColumns(ctx context.Context, db *sql.DB) error {
+func ensureProcessColumns(ctx context.Context, db journalSchema) error {
 	if err := ensureColumn(ctx, db, "turn_start", "pid", `ALTER TABLE turn_start ADD COLUMN pid INTEGER`); err != nil {
 		return err
 	}
@@ -304,7 +332,7 @@ func ensureProcessColumns(ctx context.Context, db *sql.DB) error {
 }
 
 // ensureColumn adds a column a journal written by an older supervisor lacks.
-func ensureColumn(ctx context.Context, db *sql.DB, table, column, alter string) error {
+func ensureColumn(ctx context.Context, db journalSchema, table, column, alter string) error {
 	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return err
@@ -337,19 +365,14 @@ func ensureColumn(ctx context.Context, db *sql.DB, table, column, alter string) 
 
 // Older journals keyed warm rows by pid alone. Preserve their proof columns
 // while allowing a later process with a reused pid to have its own row.
-func ensureWarmProcessKey(ctx context.Context, db *sql.DB) error {
+func ensureWarmProcessKey(ctx context.Context, tx *sql.Tx) error {
 	var schema string
-	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name='warm_process'`).Scan(&schema); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name='warm_process'`).Scan(&schema); err != nil {
 		return err
 	}
 	if !strings.Contains(strings.ToLower(schema), "pid integer primary key") {
 		return nil
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	for _, statement := range []string{
 		`CREATE TABLE warm_process_new(pid INTEGER NOT NULL,agent_id TEXT NOT NULL,started TEXT NOT NULL,recorded_at TEXT NOT NULL,exec_token TEXT,launcher_id TEXT,session_end_report INTEGER,orphan_since INTEGER,orphan_warned INTEGER,container_seen INTEGER,docker_daemon_id TEXT,PRIMARY KEY(pid,started))`,
 		`INSERT INTO warm_process_new SELECT pid,agent_id,started,recorded_at,exec_token,launcher_id,session_end_report,orphan_since,orphan_warned,container_seen,docker_daemon_id FROM warm_process`,
@@ -360,7 +383,7 @@ func ensureWarmProcessKey(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (j *Journal) Close() error {
