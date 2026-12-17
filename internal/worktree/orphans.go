@@ -41,6 +41,36 @@ func canonicalOrphanPath(path string) string {
 	return clean
 }
 
+// realWorktreesFolder says whether root/.aimebu/worktrees can be trusted as the project's worktrees folder: neither it nor .aimebu is a
+// symlink. A container that mounts the project can plant such a link, and every path under it would then name a directory outside the
+// project (ensureDirectories refuses the same condition). A folder that does not exist yet is fine.
+func realWorktreesFolder(root string) bool {
+	for _, path := range []string{filepath.Join(root, ".aimebu"), filepath.Join(root, ".aimebu", "worktrees")} {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// realBetween says whether no directory from worktreeRoot (exclusive) down to target's parent is a symlink, so a lexical path under
+// the worktrees folder is also its real location.
+func realBetween(worktreeRoot, target string) bool {
+	dir := filepath.Dir(target)
+	for dir != worktreeRoot && strings.HasPrefix(dir, worktreeRoot+string(filepath.Separator)) {
+		info, err := os.Lstat(dir)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		dir = filepath.Dir(dir)
+	}
+	return true
+}
+
 func ListOrphans(ctx context.Context, root string, owned map[string]bool) ([]Orphan, error) {
 	root, _, err := repo(ctx, root)
 	if err != nil {
@@ -76,9 +106,12 @@ func ListOrphans(ctx context.Context, root string, owned map[string]bool) ([]Orp
 		}
 		candidates[filepath.Clean(path)] = candidate{path: filepath.Clean(path), registered: true, branch: branch}
 	}
-	entries, err := os.ReadDir(worktreeRoot)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	var entries []os.DirEntry
+	if realWorktreesFolder(root) {
+		entries, err = os.ReadDir(worktreeRoot)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
@@ -250,6 +283,9 @@ func RemoveOrphanGuarded(ctx context.Context, root, path string, force bool, gua
 		worktreeRoot := filepath.Join(root, ".aimebu", "worktrees")
 		underWorktrees := false
 		if rel, err := filepath.Rel(worktreeRoot, target); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			if !realWorktreesFolder(root) || !realBetween(worktreeRoot, target) {
+				return Result{}, problem("unsafe_path", ".aimebu worktree parent must be a real directory")
+			}
 			underWorktrees = true
 		}
 		rootCommon, err := commonDir(ctx, root)

@@ -166,3 +166,42 @@ func TestRemoveOrphanGuardedRefusesOwnedOrActiveBeforeTouching(t *testing.T) {
 		t.Fatalf("guarded orphan survived: %v", err)
 	}
 }
+
+// A symlinked .aimebu/worktrees (or .aimebu) is not the project's worktrees folder: its children are neither listed nor removed, so
+// a link planted from a container that mounts the project cannot make a host directory look like an orphan or take the delete.
+func TestOrphansRefuseASymlinkedWorktreesParent(t *testing.T) {
+	root := repoFixture(t)
+	ctx := context.Background()
+	outside := t.TempDir()
+	victim := filepath.Join(outside, "victim")
+	if err := os.MkdirAll(victim, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(victim, "precious.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".aimebu"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, ".aimebu", "worktrees")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	orphans, err := ListOrphans(ctx, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, orphan := range orphans {
+		if orphan.Name == "victim" {
+			t.Fatalf("a folder behind a symlinked worktrees parent is listed: %+v", orphans)
+		}
+	}
+	_, err = RemoveOrphan(ctx, root, filepath.Join(link, "victim"), true)
+	var wtErr *Error
+	if !errors.As(err, &wtErr) || wtErr.Code != "unsafe_path" {
+		t.Fatalf("remove through a symlinked parent: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(victim, "precious.txt")); err != nil {
+		t.Fatalf("outside folder was changed: %v", err)
+	}
+}

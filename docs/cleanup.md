@@ -118,10 +118,7 @@ checkout or queued/running `run_command` works inside the target and that no
 room or agent record owns a folder inside it; an owned or in-use folder is
 refused (`worktree_owned` or `worktree_in_use`) and stays untouched. Preserved
 closed-room reclaim is allowed to pass the records of its own closed room;
-records of any other room or active work still protect the folder. The close
-sweep makes the same check before it reclaims from a worktree it keeps: with a
-command running inside it, another owner, or a failed check, nothing is
-reclaimed and the next sweep asks again. A dry run
+records of any other room or active work still protect the folder. A dry run
 lists these directories as `would_remove` and removes nothing.
 
 Health lists each worktree with its
@@ -145,7 +142,8 @@ with uncommitted or generated files, a non-worktree folder, or other evidence
 of work answers `{state:"preserved",reason}` and needs `force:true` with
 `confirm:"REMOVE <name>"`. A folder that has become owned since it was listed
 answers 409 `worktree_owned`; an active agent or running command in it answers
-409 `worktree_in_use`. Removing an orphan keeps its branch. `aimebu
+409 `worktree_in_use`. A `.aimebu` or `.aimebu/worktrees` that is a symlink is not the worktrees
+folder: nothing behind it is listed, reclaimed or removed (`unsafe_path`). Removing an orphan keeps its branch. `aimebu
 prune-branches` lists orphan worktrees in its dry-run report as `Orphan
 worktree:` lines without deleting them (its worktree and branch deletion rules
 are unchanged).
