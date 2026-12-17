@@ -491,6 +491,19 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 		if exec == target {
 			return nil
 		}
+		// A resolved recovery's late exit is evidence only: the turn's own
+		// override/quiescence already decided its recovery, so this report
+		// must neither re-open the block nor overwrite newer observed state or
+		// recovered notes. It still records the process evidence and confirms
+		// quiescence for any waiting continuation.
+		resolvedOrigin := false
+		if exec == "lost" {
+			var err error
+			resolvedOrigin, err = tx.turnRecoveryResolved(turnID)
+			if err != nil {
+				return err
+			}
+		}
 		if exec == "pending" {
 			if err := TurnExecTransitions.Transition("pending", "running"); err != nil {
 				return err
@@ -517,6 +530,45 @@ func (s *Store) RecordProcessInfo(ctx context.Context, turnID, agentID string, g
 		}
 		if _, err := tx.Exec(`UPDATE turn SET exec=?,terminal_event=?,cancel_intent=?,ended_at=? WHERE id=?`, target, terminal, cancel, timestamp(), turnID); err != nil {
 			return err
+		}
+		if resolvedOrigin {
+			payload := map[string]string{"exit_code": fmt.Sprint(exitCode)}
+			if !terminal {
+				payload["evidence"] = fmt.Sprintf("Process exited with code %d.", exitCode)
+				if stderr != "" {
+					payload["evidence"] += "\n" + stderr
+				}
+				if errorEvent != "" {
+					payload["evidence"] += "\n" + errorEvidenceLabel(tool) + ": " + errorEvent
+				}
+				if adapter.ContextOverflow(errorEvent, info.ErrorSummary, stderr) {
+					payload["context_overflow"] = "1"
+					if workTree != "" {
+						payload["work_tree"] = workTree
+					}
+				}
+				if !cancel && mode == "normal" && diskFullEvidence(errorEvent, stderr) {
+					payload["disk_full"] = "1"
+				}
+				if summary := adapter.SanitizeStderr(info.ErrorSummary); summary != "" {
+					payload["result_text"] = summary
+					if info.DefiniteFailure {
+						payload["definite_failure"] = "1"
+					}
+					if info.StartFailure {
+						payload["start_failure"] = "1"
+					}
+				}
+			}
+			kind := "turn_process_exit"
+			if info.ProcessAlive && terminal && !cancel {
+				kind = "turn_finished"
+				payload = map[string]string{"process": "kept"}
+			}
+			if _, err := tx.AppendEvent(Event{Kind: kind, ProjectID: projectID, RoomID: roomID, AgentID: agentID, TurnID: turnID, PayloadJSON: payloadJSON(payload)}); err != nil {
+				return err
+			}
+			return tx.recordRecoveryQuiescence(turnID, "supervisor_process_exit")
 		}
 		resetAt, providerLimited := providerLimitEvidence(tool, stderr, errorEvent, time.Now())
 		// A cap the harness carried in its evidence ends the turn as provider-limited whatever the process exit was, and whatever order the

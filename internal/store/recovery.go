@@ -1084,11 +1084,26 @@ func (tx *Tx) recordRecoveryQuiescence(originID, source string) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE agent SET recovery_block=0,observed=CASE WHEN desired='stopped' THEN 'stopped' ELSE 'idle' END
-		WHERE id=? AND EXISTS(SELECT 1 FROM turn child WHERE child.parent_turn_id=? AND child.mode='normal' AND child.exec='pending')`, agentID, originID); err != nil {
+	if err := tx.resolveQuiescenceWaitingItems(originID, "system (quiescence verified)", "quiescence_verified", source); err != nil {
 		return err
 	}
-	return tx.resolveQuiescenceWaitingItems(originID, "system (quiescence verified)", "quiescence_verified", source)
+	// Quiescence only releases the origin's continuation when no independent
+	// hold still needs the block: another open recovery, a provider limit, an
+	// unresolved lost turn, or a pending/running turn other than that pending
+	// continuation. A resolved origin's late exit must not clear any of them.
+	if _, err := tx.Exec(`UPDATE agent SET recovery_block=0,observed=CASE WHEN desired='stopped' THEN 'stopped' WHEN observed='in_turn' THEN observed ELSE 'idle' END
+		WHERE id=?
+		AND EXISTS(SELECT 1 FROM turn child WHERE child.parent_turn_id=? AND child.mode='normal' AND child.exec='pending')
+		AND NOT EXISTS(SELECT 1 FROM inbox_item i WHERE i.agent_id=agent.id AND i.kind='recovery' AND i.state='open')
+		AND NOT EXISTS(SELECT 1 FROM provider_limit p WHERE p.agent_id=agent.id)
+		AND NOT EXISTS(SELECT 1 FROM turn t WHERE t.agent_id=agent.id AND t.mode='diagnostic' AND t.exec IN ('pending','running'))
+		AND NOT EXISTS(SELECT 1 FROM turn t WHERE t.agent_id=agent.id AND t.exec='lost'
+			AND NOT EXISTS(SELECT 1 FROM event e WHERE e.turn_id=t.id AND e.kind IN ('recovery_override','recovery_quiescent','recovery_overlap_override')))
+		AND NOT EXISTS(SELECT 1 FROM turn t WHERE t.agent_id=agent.id AND t.exec IN ('pending','running')
+			AND NOT (t.parent_turn_id=? AND t.mode='normal' AND t.exec='pending'))`, agentID, originID, originID); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (tx *Tx) resolveQuiescenceWaitingItems(originID, actor, choice, source string) error {

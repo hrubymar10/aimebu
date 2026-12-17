@@ -192,6 +192,14 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, readDB: readDB, maxDepth: depth, attachmentDir: filepath.Join(filepath.Dir(path), "attachments"), dbPath: path}
+	// A resolved recovery's late process exit used to leave a recovery block
+	// with no open item or active turn behind it. Clear only those orphaned
+	// blocks on startup; every remaining hold keeps its block.
+	if _, err := s.RepairOrphanedRecoveryBlocks(ctx); err != nil {
+		_ = readDB.Close()
+		_ = db.Close()
+		return nil, err
+	}
 	// A crash can leave a team-flow change (or an agent it interrupted) waiting
 	// for a pass; one read here seeds the cache so the first passes do the
 	// step, and an idle server skips it once nothing is left.

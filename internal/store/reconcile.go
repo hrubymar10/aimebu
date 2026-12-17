@@ -303,17 +303,25 @@ func (tx *Tx) loseOpenTurn(item openTurnItem, machineID string, journalChanged b
 	if _, err := tx.Exec(`UPDATE turn SET exec='lost',outcome='unknown' WHERE id=?`, item.id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE note SET state='unknown' WHERE id IN(SELECT note_id FROM turn_note WHERE turn_id=?) AND state IN ('queued','dispatched','in_turn')`, item.id); err != nil {
+	resolved, err := tx.turnRecoveryResolved(item.id)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE agent SET recovery_block=1,observed='lost' WHERE id=?`, item.agentID); err != nil {
-		return err
+	if !resolved {
+		if _, err := tx.Exec(`UPDATE note SET state='unknown' WHERE id IN(SELECT note_id FROM turn_note WHERE turn_id=?) AND state IN ('queued','dispatched','in_turn')`, item.id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE agent SET recovery_block=1,observed=CASE WHEN observed='in_turn' AND EXISTS(SELECT 1 FROM turn other WHERE other.agent_id=agent.id AND other.id<>? AND other.exec IN ('pending','running')) THEN observed ELSE 'lost' END WHERE id=?`, item.id, item.agentID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.AppendEvent(Event{Kind: "turn_lost", ProjectID: item.projectID, RoomID: item.roomID, AgentID: item.agentID, TurnID: item.id}); err != nil {
 		return err
 	}
-	if err := tx.ensureRecoveryPath(item.id); err != nil {
-		return err
+	if !resolved {
+		if err := tx.ensureRecoveryPath(item.id); err != nil {
+			return err
+		}
 	}
 	if journalChanged {
 		if _, err := tx.AppendEvent(Event{Kind: "supervisor_journal_changed", ProjectID: item.projectID, RoomID: item.roomID, AgentID: item.agentID, TurnID: item.id,

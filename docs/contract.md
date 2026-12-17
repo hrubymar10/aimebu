@@ -1687,7 +1687,15 @@ a) **exec** (M-reported, S-stored): `pending → running | killed`;
    owner override (→ `unknown` → recovery; the override UI states that an
    old process may still be running) — **no timeout**, so a second
    process is never started silently. `lost` is shown in the UI, never an
-   invisible limbo.
+   invisible limbo. A late process exit or kill reported for a turn whose
+   own recovery is already resolved by hello proof, owner override, or
+   confirmed quiescence is evidence only: it records the process report
+   (and may confirm quiescence for a waiting continuation), but it cannot
+   re-open or raise `recovery_block` for that resolved origin, overwrite a
+   newer observed state such as a running continuation, or disturb recovered
+   notes. Duplicate identical exits are idempotent and an opposite terminal
+   target is refused as already terminal; a newer turn's own failure still
+   raises its own block and recovery item.
 b) **outcome** (S-decided): `none → completed | partial_failed | failed |
    cancelled | unknown`
    - `completed`: terminal event with a final answer (later committed
