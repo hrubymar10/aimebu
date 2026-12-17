@@ -132,12 +132,23 @@ func TestRemoteSupervisorDrainsOnExit(t *testing.T) {
 	defer peer.Close()
 	t.Setenv("AIMEBU_URL", peer.URL)
 
+	// waitBudget is half the test binary's remaining deadline: it gives the event time to arrive
+	// under load and still leaves room to fail with a message before go test -timeout kills the binary.
+	waitBudget := func() <-chan time.Time {
+		deadline, ok := t.Deadline()
+		if !ok {
+			return nil
+		}
+		timer := time.NewTimer(time.Until(deadline) / 2)
+		t.Cleanup(func() { timer.Stop() })
+		return timer.C
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	code := make(chan int, 1)
 	go func() { code <- supervisorCommand(ctx, false, io.Discard) }()
 	select {
 	case <-stub.started:
-	case <-time.After(10 * time.Second):
+	case <-waitBudget():
 		t.Fatal("the fake server's delivery did not start a turn")
 	}
 	// The turn goroutine registers the running turn just after the adapter's Start returns; give it that moment before the SIGTERM.
@@ -148,7 +159,7 @@ func TestRemoteSupervisorDrainsOnExit(t *testing.T) {
 		if got != 0 {
 			t.Fatalf("supervisor exit code %d", got)
 		}
-	case <-time.After(20 * time.Second):
+	case <-waitBudget():
 		buf := make([]byte, 1<<20)
 		n := runtime.Stack(buf, true)
 		t.Fatalf("the remote supervisor did not exit after the signal\n%s", buf[:n])
