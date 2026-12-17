@@ -575,6 +575,144 @@ func TestIdleWorkerQuietAgentStates(t *testing.T) {
 	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z with no handoff")
 }
 
+// A paused project gate — the state a usage-limit pause leaves the project in, with its agents still desired active and observed
+// idle — silences the sweep: no notice and no dedup event, so the same stretch notices exactly once after the gate reopens.
+func TestIdleWorkerQuietWhileTheProjectGateIsPaused(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, lead := wakeFixture(t)
+	idleSpawner(t, s, one, lead)
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	if _, err := s.db.Exec(`UPDATE project SET gate='paused' WHERE id=?`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectNoIdleNotice(t, s, one)
+	if _, err := s.db.Exec(`UPDATE project SET gate='open' WHERE id=?`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z with no handoff")
+}
+
+// A paused turn room raises no notice either, and the sweep does not fall back to an open home room around the pause: the paused
+// scope emits neither notice nor dedup event, and after the gate reopens the same stretch notices once, in the turn room.
+func TestIdleWorkerQuietWhileItsTurnRoomIsPaused(t *testing.T) {
+	t.Parallel()
+	s, project, homeRoom, one, lead := wakeFixture(t)
+	ctx := context.Background()
+	idleSpawner(t, s, one, lead)
+	turnRoom, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "turn", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, turnRoom.ID, "agent", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, homeRoom.ID, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", turnRoom.ID, 30)
+	// The state a usage-limit pause leaves a room in: the gate is paused, the worker itself is still desired active and idle.
+	if _, err := s.db.Exec(`UPDATE room SET gate='paused' WHERE id=?`, turnRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectNoIdleNotice(t, s, one)
+	if _, err := s.db.Exec(`UPDATE room SET gate='open' WHERE id=?`, turnRoom.ID); err != nil {
+		t.Fatal(err)
+	}
+	noticeRoom := expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z with no handoff")
+	if noticeRoom != turnRoom.ID {
+		t.Fatalf("notice room = %q, want the turn room %q", noticeRoom, turnRoom.ID)
+	}
+}
+
+// A manual pause of the worker's room through scope control flips the room's gate while the worker — a member whose home room is
+// elsewhere — stays desired active and idle: the sweep stays quiet for the pause and notices once after the resume.
+func TestIdleWorkerQuietThroughAManualRoomPauseAndResume(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, lead := wakeFixture(t)
+	ctx := context.Background()
+	idleSpawner(t, s, one, lead)
+	// The worker's home sits in its own open room, so the room pause below gates the turn room without touching the worker's own
+	// desired state: only the gate stands between the stretch and its notice, which is what this test exercises.
+	home, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "worker home", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, home.ID, "agent", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE agent SET home_room_id=? WHERE id=?`, home.ID, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", room.ID, 30)
+	if _, err := s.db.Exec(`INSERT INTO user(id,login,pw_hash,pw_params,created_at) VALUES ('usr_idle_scope','owner','hash','{}',?)`, timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error { return tx.AddProjectOwner(project.ID, "usr_idle_scope") }); err != nil {
+		t.Fatal(err)
+	}
+	state, err := s.ScopeControl(ctx, "room", room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.ControlScope("room", room.ID, "pause", "usr_idle_scope", state.Rev)
+		return err
+	}); err != nil {
+		t.Fatalf("manual pause: %v", err)
+	}
+	var gate string
+	if err := s.db.QueryRow(`SELECT gate FROM room WHERE id=?`, room.ID).Scan(&gate); err != nil || gate != "paused" {
+		t.Fatalf("room gate after the manual pause = %q err=%v", gate, err)
+	}
+	expectNoIdleNotice(t, s, one)
+	state, err = s.ScopeControl(ctx, "room", room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		_, err := tx.ControlScope("room", room.ID, "resume", "usr_idle_scope", state.Rev)
+		return err
+	}); err != nil {
+		t.Fatalf("manual resume: %v", err)
+	}
+	expectIdleNotice(t, s, one, lead, "worker @"+one.ID+" managed by @"+lead.ID+" idle since 10:25Z with no handoff")
+}
+
+// The fallback routing respects gates too: a manager with no seat in the worker's turn room is told in an open, ungated seat of its
+// own — never in a paused one, which dispatch would not deliver from while the dedup event shelved the stretch for good. With every
+// seat of the manager and of the lead gated, the notice waits; reopening the seat lets the same stretch through exactly once.
+func TestIdleWorkerFallbackSkipsPausedSeats(t *testing.T) {
+	t.Parallel()
+	s, project, room, one, lead := wakeFixture(t)
+	ctx := context.Background()
+	dispatcher := turnBudgetDispatcher(t, s, project, room, one.ID)
+	turnRoom, err := s.CreateRoom(ctx, Room{ProjectID: project.ID, Kind: "task", Title: "turn", CreatedBy: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, turnRoom.ID, "agent", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The lead's seat in the turn room is an automatic join; drop it, so the lead's only seat is the room this test gates.
+	if err := s.RemoveMember(ctx, turnRoom.ID, "agent", lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	settleIdleTurn(t, s, one, "ses_one", turnRoom.ID, 30)
+	// The dispatcher's only seat and the lead's only seat sit in one room, now gated: nobody can be reached, so nothing is said.
+	if _, err := s.db.Exec(`UPDATE room SET gate='paused' WHERE id=?`, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectNoIdleNotice(t, s, one)
+	// Reopened, the same stretch notices once, in the manager's open seat.
+	if _, err := s.db.Exec(`UPDATE room SET gate='open' WHERE id=?`, room.ID); err != nil {
+		t.Fatal(err)
+	}
+	noticeRoom := expectIdleNotice(t, s, one, dispatcher, "worker @"+one.ID+" managed by @"+dispatcher.ID+" idle since 10:25Z with no handoff")
+	if noticeRoom != room.ID {
+		t.Fatalf("notice room = %q, want the manager's open seat %q", noticeRoom, room.ID)
+	}
+}
+
 // A worker whose room is closing gives no notice.
 func TestIdleWorkerInAClosingRoomIsQuiet(t *testing.T) {
 	t.Parallel()

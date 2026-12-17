@@ -18,8 +18,10 @@ const workerIdleWakeReason = "worker_idle"
 // is one system line in a room the manager belongs to: the room of the worker's last turn while it is open and the manager is
 // seated there, else the worker's home room when it is open and the manager is seated there, else the manager's home seat or
 // oldest open seat (or an active lead's seat), waking the manager with reason worker_idle. Quiet states are respected: a stopped,
-// not-accepting, recovery-blocked or revoked agent, one still in a turn or whose last turn has not settled, and a worker whose
-// last-turn room and home room are both closing or closed give nothing. One notice per idle stretch: the
+// not-accepting, recovery-blocked or revoked agent, one still in a turn or whose last turn has not settled, a worker whose
+// last-turn room and home room are both closing or closed, and a worker of a paused scope give nothing: a paused project gate
+// skips the sweep, and a paused gate on the room of the last turn defers the stretch (no fallback around it, and no dedup event,
+// so the same stretch notices exactly once after the scope resumes). One notice per idle stretch: the
 // event names the turn the stretch ended with, so a new turn starts a new stretch. now is the clock; tests pass a pinned one.
 //
 // The candidate list is read outside a transaction and each agent is then judged in its own short one: the sweep runs every
@@ -31,7 +33,7 @@ func (s *Store) SweepIdleWorkers(ctx context.Context, now time.Time) error {
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id JOIN settings_project sp ON sp.project_id=a.project_id
 		WHERE a.desired='active' AND a.observed='idle' AND a.recovery_block=0 AND a.revoked_at IS NULL
 		AND EXISTS(SELECT 1 FROM agent spawner WHERE spawner.id=a.created_by)
-		AND r.cap_is_lead=0 ORDER BY a.id`)
+		AND r.cap_is_lead=0 AND p.gate='open' ORDER BY a.id`)
 	if err != nil {
 		return err
 	}
@@ -79,9 +81,9 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT p.team_flow_key,r.role_key,r.cap_is_lead,r.cap_can_spawn
 		FROM agent a JOIN role r ON r.id=a.role_id JOIN project p ON p.id=a.project_id
 		WHERE a.id=? AND a.project_id=? AND a.desired='active' AND a.observed='idle' AND a.recovery_block=0 AND a.revoked_at IS NULL
-		AND EXISTS(SELECT 1 FROM agent spawner WHERE spawner.id=a.created_by) AND r.cap_is_lead=0`, agentID, projectID).Scan(&flowKey, &roleKey, &lead, &spawn); err != nil {
+		AND EXISTS(SELECT 1 FROM agent spawner WHERE spawner.id=a.created_by) AND r.cap_is_lead=0 AND p.gate='open'`, agentID, projectID).Scan(&flowKey, &roleKey, &lead, &spawn); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil // no longer watched: stopped, in a turn, revoked, or its spawner is gone
+			return nil // no longer watched: stopped, in a turn, revoked, paused, or its spawner is gone
 		}
 		return err
 	}
@@ -145,33 +147,40 @@ func (tx *Tx) noticeIdleWorker(agentID, projectID, homeRoom string, minutes int,
 	if queued {
 		return nil
 	}
-	roomOpen := func(roomID string) (bool, error) {
+	// roomDeliverable reads a room's lifecycle and gate: open says the room accepts messages, gateOpen says its scope is running
+	// (a project's or room's pause — a usage-limit or manual pause through scope control — sets the gate). A missing row is neither.
+	roomDeliverable := func(roomID string) (open, gateOpen bool, err error) {
 		if roomID == "" {
-			return false, nil
+			return false, false, nil
 		}
-		var open bool
-		err := tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open' FROM room WHERE id=?`, roomID).Scan(&open)
+		err = tx.tx.QueryRowContext(tx.ctx, `SELECT lifecycle='open',gate='open' FROM room WHERE id=?`, roomID).Scan(&open, &gateOpen)
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
+			return false, false, nil
 		}
-		return open, err
+		return open, gateOpen, err
 	}
 	// Prefer the room of the worker's last turn; fall back to its home room only when that turn room is not open. The open check
-	// decides which room is chosen and then guards moving on, so a closing or closed room raises no notice.
+	// decides which room is chosen and then guards moving on, so a closing or closed room raises no notice. A paused gate on the
+	// turn room is different from a closing one: the stretch waits for the scope instead of looking for another room to say it in,
+	// with no dedup event either, so the same stretch notices exactly once after the scope resumes (dispatch delivers a note only
+	// from an open, ungated room, so storing one there would shelve it behind the dedup for good).
 	workerRoom := turnRoom
-	open, err := roomOpen(workerRoom)
+	open, gateOpen, err := roomDeliverable(workerRoom)
 	if err != nil {
 		return err
 	}
 	if !open {
 		workerRoom = homeRoom
-		open, err = roomOpen(workerRoom)
+		open, gateOpen, err = roomDeliverable(workerRoom)
 		if err != nil {
 			return err
 		}
 		if !open {
 			return nil
 		}
+	}
+	if !gateOpen {
+		return nil
 	}
 	var already bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE agent_id=? AND kind='worker_idle_notice' AND json_extract(payload_json,'$.turn_id')=?)`, agentID, turnID).Scan(&already); err != nil {
@@ -295,7 +304,9 @@ func (tx *Tx) workerIdleManager(workerID, projectID string) (string, error) {
 // manager's home room while it is an open room of the project the manager is seated in, else the manager's oldest open seat in the project.
 // Dispatch delivers a note only to a current member of its room (the note query joins room_member), so a notice stored in a room the
 // manager never joined — the project home room a plain fall-back used to name — would sit unread forever, and the worker_idle_notice event
-// dedupes the stretch, so the stretch would never be noticed at all. Empty when no seat reaches the manager.
+// dedupes the stretch, so the stretch would never be noticed at all. The seats it may fall back to are open and ungated ones, for the
+// same reason: a note in a gated room waits for the gate, while the dedup would call the stretch noticed already. Empty when no seat
+// reaches the manager.
 func (tx *Tx) idleNoticeRoom(projectID, workerRoom, managerID string) (string, error) {
 	var joined bool
 	if err := tx.tx.QueryRowContext(tx.ctx, `SELECT EXISTS(SELECT 1 FROM room_member WHERE room_id=? AND member_kind='agent' AND member_id=? AND left_at IS NULL)`, workerRoom, managerID).Scan(&joined); err != nil {
@@ -307,7 +318,7 @@ func (tx *Tx) idleNoticeRoom(projectID, workerRoom, managerID string) (string, e
 	var room string
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT r.id FROM room r
 		JOIN room_member mb ON mb.room_id=r.id AND mb.member_kind='agent' AND mb.member_id=? AND mb.left_at IS NULL
-		WHERE r.project_id=? AND r.lifecycle='open' AND r.kind<>'dm'
+		WHERE r.project_id=? AND r.lifecycle='open' AND r.gate='open' AND r.kind<>'dm'
 		ORDER BY (r.id=(SELECT home_room_id FROM agent WHERE id=?)) DESC, r.created_at, r.id LIMIT 1`, managerID, projectID, managerID).Scan(&room)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -319,12 +330,12 @@ func (tx *Tx) idleNoticeRoom(projectID, workerRoom, managerID string) (string, e
 }
 
 // idleNoticeLead is the active lead of the project that a seat can reach, for the notice a manager with no seat of its own falls through to:
-// the oldest active, healthy lead seated in an open room of the project. Empty when no such lead exists.
+// the oldest active, healthy lead seated in an open, ungated room of the project. Empty when no such lead exists.
 func (tx *Tx) idleNoticeLead(projectID, workerID string) (string, string, error) {
 	var managerID, room string
 	err := tx.tx.QueryRowContext(tx.ctx, `SELECT a.id,mb.room_id FROM agent a JOIN role r ON r.id=a.role_id
 		JOIN room_member mb ON mb.member_kind='agent' AND mb.member_id=a.id AND mb.left_at IS NULL
-		JOIN room rr ON rr.id=mb.room_id AND rr.project_id=? AND rr.lifecycle='open' AND rr.kind<>'dm'
+		JOIN room rr ON rr.id=mb.room_id AND rr.project_id=? AND rr.lifecycle='open' AND rr.gate='open' AND rr.kind<>'dm'
 		WHERE a.project_id=? AND a.id<>? AND r.cap_is_lead=1 AND a.desired='active' AND a.recovery_block=0 AND a.revoked_at IS NULL
 		AND a.observed NOT IN ('stopped','lost')
 		ORDER BY a.created_at,a.id,mb.room_id LIMIT 1`, projectID, projectID, workerID).Scan(&managerID, &room)
