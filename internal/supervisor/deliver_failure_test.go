@@ -2,7 +2,9 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/adapter"
 	"github.com/hrubymar10/aimebu/v2/internal/adapter/claude"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+	"github.com/hrubymar10/aimebu/v2/internal/testenv"
 )
 
 // machinePeer is a scripted server side of the machine socket. Each accepted
@@ -393,6 +396,281 @@ func TestJournalFailureKillsAndWaitsForHarness(t *testing.T) {
 			if err != nil || len(exits) != 1 || exits[0].Exit.TerminalEvent || exits[0].Exit.CancelIntent ||
 				!strings.Contains(exits[0].Exit.StderrTail, "journal write failed") {
 				t.Fatalf("journaled exit=%+v %v", exits, err)
+			}
+		})
+	}
+}
+
+// refusalConn dials a second raw connection to the peer and feeds its handler the Ping it would otherwise read as
+// that connection's hello, so every frame handleDeliver sends on it reaches the peer's in channel.
+func refusalConn(t *testing.T, peer *machinePeer) *websocket.Conn {
+	t.Helper()
+	ctx := context.Background()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(peer.server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.CloseNow() })
+	raw, err := json.Marshal(protocol.Frame{V: protocol.Version, Type: protocol.Ping})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+// One bad delivery must not close the machine socket. A turn whose per-agent preflight refuses it — here a launcher
+// whose checkout folder was removed with its room's worktree — is answered with a failed turn result on the
+// connection, and another agent's turn still completes on the same connection afterwards. Red on the base the
+// incident reports: handleDeliver returned the refusal, the read loop closed the whole machine socket, and the
+// server's never-started reconciliation requeued the turn's notes and delivered them again into the same refusal,
+// so the socket went down on every reconnect for as long as the server kept offering the turn.
+func TestRefusedTurnKeepsTheMachineConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// A launcher command the version probe can answer, in a folder of the test's own.
+	command := filepath.Join(t.TempDir(), "probe-launcher")
+	if err := testenv.WriteExecutable(command, []byte("#!/bin/sh\nprintf probe-launcher\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const bad, good = "agt_poison", "agt_other"
+	peer := newMachinePeer(t, func(protocol.Frame) protocol.Frame {
+		// The launcher definition rides the hello_ack the way the server sends them: the supervisor's rows are the
+		// server's after every reconnect, so a row injected before the hello would be dropped by it.
+		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck,
+			LauncherDefinitions: []protocol.LauncherDefinition{{ID: "lch_gone", Name: "gone", Tool: "pi", Command: command, Enabled: true}},
+			Desired:             []protocol.DesiredAgent{{AgentID: bad, Desired: "active"}, {AgentID: good, Desired: "active"}}}
+	})
+	j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	fake := adapter.NewFake()
+	fake.Script("turn_other",
+		adapter.Step{Kind: adapter.StepEmit, Event: adapter.Event{Kind: adapter.EventFinalAnswer, Answer: json.RawMessage(`{"messages":[]}`)}},
+		adapter.Step{Kind: adapter.StepExit, Exit: adapter.ExitInfo{TerminalEvent: true}})
+	c := NewClient("machine", "key", peer.server.URL, j, fake)
+	c.OnError = func(error) {}
+	for _, agent := range []string{bad, good} {
+		if err := c.setAgentKey(agent, "aak_"+strings.Repeat("s", 43)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkout := t.TempDir()
+	if err := os.RemoveAll(checkout); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- peer.ran(c.RunOnce(ctx)) }()
+	badDelivery := testDelivery(bad, "turn_poison", "fake", "test", checkout)
+	badDelivery.Agent.LauncherID = "lch_gone"
+	peer.out <- badDelivery
+	process := peer.next(t, protocol.Process)
+	if process.TurnID != "turn_poison" || process.Exit == nil || !process.Exit.DefiniteFailure || !process.Exit.StartFailure ||
+		!strings.Contains(process.Exit.ErrorSummary, "does not exist on this machine") {
+		t.Fatalf("refused turn exit=%+v", process.Exit)
+	}
+	peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.Ping}
+	peer.next(t, protocol.Pong) // the connection is still up
+	select {
+	case err := <-done:
+		t.Fatalf("the refused turn closed the machine connection: %v", err)
+	default:
+	}
+	// Another agent's turn completes on the same connection.
+	peer.out <- testDelivery(good, "turn_other", "fake", "test", t.TempDir())
+	other := peer.next(t, protocol.Process)
+	if other.TurnID != "turn_other" || other.Exit == nil || !other.Exit.TerminalEvent {
+		t.Fatalf("the other agent's turn exit=%+v", other.Exit)
+	}
+	exits, err := j.PendingExits(ctx)
+	if err != nil || len(exits) != 2 {
+		t.Fatalf("journaled exits=%+v %v", exits, err)
+	}
+	cancel()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) &&
+		!strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("the run ended with %v", err)
+	}
+}
+
+// The warm path is covered too: on a warm-capable machine every delivery is handled off the frame loop, and a
+// refused one must still end as a failed turn result on the connection instead of the goroutine's conn.CloseNow().
+func TestRefusedTurnKeepsTheMachineConnectionWarm(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	command := filepath.Join(t.TempDir(), "probe-launcher")
+	if err := testenv.WriteExecutable(command, []byte("#!/bin/sh\nprintf probe-launcher\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const agent = "agt_warm"
+	peer := newMachinePeer(t, func(protocol.Frame) protocol.Frame {
+		// The launcher definition rides the hello_ack the way the server sends them: the supervisor's rows are the
+		// server's after every reconnect, so a row injected before the hello would be dropped by it.
+		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck,
+			LauncherDefinitions: []protocol.LauncherDefinition{{ID: "lch_gone", Name: "gone", Tool: "pi", Command: command, Enabled: true}},
+			Desired:             []protocol.DesiredAgent{{AgentID: agent, Desired: "active"}}}
+	})
+	j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	c := NewClient("machine", "key", peer.server.URL, j, &warmFake{})
+	c.OnError = func(error) {}
+	c.Warm = WarmConfig{Idle: time.Minute}
+	if !c.warmCapable() {
+		t.Fatal("the warm adapter is not warm-capable")
+	}
+	if err := c.setAgentKey(agent, "aak_"+strings.Repeat("s", 43)); err != nil {
+		t.Fatal(err)
+	}
+	checkout := t.TempDir()
+	if err := os.RemoveAll(checkout); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- peer.ran(c.RunOnce(ctx)) }()
+	badDelivery := testDelivery(agent, "turn_warm_poison", "fake", "test", checkout)
+	badDelivery.Agent.LauncherID = "lch_gone"
+	peer.out <- badDelivery
+	process := peer.next(t, protocol.Process)
+	if process.TurnID != "turn_warm_poison" || process.Exit == nil || !process.Exit.DefiniteFailure || !process.Exit.StartFailure ||
+		!strings.Contains(process.Exit.ErrorSummary, "does not exist on this machine") {
+		t.Fatalf("refused turn exit=%+v", process.Exit)
+	}
+	peer.out <- protocol.Frame{V: protocol.Version, Type: protocol.Ping}
+	peer.next(t, protocol.Pong)
+	select {
+	case err := <-done:
+		t.Fatalf("the refused turn closed the machine connection: %v", err)
+	default:
+	}
+	cancel()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) &&
+		!strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("the run ended with %v", err)
+	}
+}
+
+// Every preflight refusal is a failed turn result: the delivery is answered on the connection (journaled exit,
+// StartFailure evidence, the refusal's own reason), the connection is the caller's business and stays up, and a
+// replay of the same delivery is answered with nothing instead of recording a second exit.
+func TestDeliveryPreflightRefusalsEndTheTurnFailed(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // keep NewClient's harness discovery away from any real CLI
+	cases := []struct {
+		name     string
+		agent    adapter.AgentSpec
+		setup    func(t *testing.T, c *Client) (checkout string)
+		evidence string
+	}{
+		{name: "missing checkout folder", agent: adapter.AgentSpec{Tool: "fake", Variant: "test", LauncherID: "lch_gone"},
+			setup: func(t *testing.T, c *Client) string {
+				checkout := t.TempDir()
+				c.mu.Lock()
+				c.Launchers = []protocol.LauncherRow{{LauncherDefinition: protocol.LauncherDefinition{ID: "lch_gone", Tool: "fake"}, Available: true}}
+				c.mu.Unlock()
+				if err := os.RemoveAll(checkout); err != nil {
+					t.Fatal(err)
+				}
+				return checkout
+			}, evidence: "checkout folder does not exist on this machine"},
+		{name: "checkout not canonical", agent: adapter.AgentSpec{Tool: "fake", Variant: "test", LauncherID: "lch_link"},
+			setup: func(t *testing.T, c *Client) string {
+				target := t.TempDir()
+				link := filepath.Join(t.TempDir(), "link")
+				if err := os.Symlink(target, link); err != nil {
+					t.Fatal(err)
+				}
+				c.mu.Lock()
+				c.Launchers = []protocol.LauncherRow{{LauncherDefinition: protocol.LauncherDefinition{ID: "lch_link", Tool: "fake"}, Available: true}}
+				c.mu.Unlock()
+				return link
+			}, evidence: "checkout path must be canonical on this machine"},
+		{name: "checkout outside the visible roots", agent: adapter.AgentSpec{Tool: "fake", Variant: "test", LauncherID: "lch_roots"},
+			setup: func(t *testing.T, c *Client) string {
+				root := t.TempDir()
+				c.mu.Lock()
+				c.Launchers = []protocol.LauncherRow{{LauncherDefinition: protocol.LauncherDefinition{ID: "lch_roots", Tool: "fake", VisibleRoots: []string{root}}, Available: true}}
+				c.mu.Unlock()
+				return t.TempDir()
+			}, evidence: "checkout is outside launcher visible roots"},
+		{name: "launcher unavailable", agent: adapter.AgentSpec{Tool: "fake", Variant: "test", LauncherID: "lch_down"},
+			setup: func(t *testing.T, c *Client) string {
+				c.mu.Lock()
+				c.Launchers = []protocol.LauncherRow{{LauncherDefinition: protocol.LauncherDefinition{ID: "lch_down", Tool: "fake"}, UnavailableReason: "command not found on this machine"}}
+				c.mu.Unlock()
+				return t.TempDir()
+			}, evidence: "launcher unavailable on this machine"},
+		{name: "launcher not configured", agent: adapter.AgentSpec{Tool: "fake", Variant: "test", LauncherID: "lch_absent"},
+			setup:    func(t *testing.T, c *Client) string { return t.TempDir() },
+			evidence: "launcher unavailable on this machine"},
+		{name: "harness unavailable", agent: adapter.AgentSpec{Tool: "claude", Variant: "native"},
+			setup: func(t *testing.T, c *Client) string {
+				for i := range c.Harnesses {
+					if c.Harnesses[i].Tool == "claude" && c.Harnesses[i].Variant == "native" {
+						c.Harnesses[i].Available = false
+						c.Harnesses[i].UnavailableReason = "not installed"
+					}
+				}
+				return t.TempDir()
+			}, evidence: "harness unavailable: not installed"},
+		{name: "opencode providers do not resolve", agent: adapter.AgentSpec{Tool: "opencode", Variant: "native", Model: "missing/model"},
+			setup:    func(t *testing.T, c *Client) string { return t.TempDir() },
+			evidence: "the OpenCode config"},
+		{name: "docker-only refusal", agent: adapter.AgentSpec{Tool: "codex", Variant: "native"},
+			setup:    func(t *testing.T, c *Client) string { return t.TempDir() },
+			evidence: "Only run agents in docker"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			const agentID = "agt_refused"
+			peer := newMachinePeer(t, activeAck(agentID))
+			j, err := openJournalForTest(ctx, filepath.Join(t.TempDir(), "journal.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			c := NewClient("machine", "key", peer.server.URL, j, adapter.NewFake())
+			c.OnError = func(error) {}
+			if err := c.setAgentKey(agentID, "aak_"+strings.Repeat("s", 43)); err != nil {
+				t.Fatal(err)
+			}
+			checkout := tc.setup(t, c)
+			delivery := testDelivery(agentID, "turn_refused", tc.agent.Tool, tc.agent.Variant, checkout)
+			delivery.Agent = &tc.agent
+			delivery.Agent.ID = agentID
+			if tc.name == "opencode providers do not resolve" {
+				delivery.Providers = []adapter.CustomProvider{{ID: "missing-provider"}}
+			}
+			if tc.name == "docker-only refusal" {
+				delivery.DockerOnly = true
+			}
+			conn := refusalConn(t, peer)
+			if err := c.handleDeliver(ctx, conn, delivery.Delivery()); err != nil {
+				t.Fatalf("the refusal closed the delivery: %v", err)
+			}
+			process := peer.next(t, protocol.Process)
+			if process.TurnID != "turn_refused" || process.Exit == nil || !process.Exit.DefiniteFailure || !process.Exit.StartFailure ||
+				!strings.Contains(process.Exit.ErrorSummary, tc.evidence) {
+				t.Fatalf("refusal exit=%+v", process.Exit)
+			}
+			exits, err := j.PendingExits(ctx)
+			if err != nil || len(exits) != 1 || exits[0].TurnID != "turn_refused" {
+				t.Fatalf("journaled exits=%+v %v", exits, err)
+			}
+			// A replay of the same delivery is answered from the journal: no second exit, no error.
+			if err := c.handleDeliver(ctx, conn, delivery.Delivery()); err != nil {
+				t.Fatalf("the replayed refusal errored: %v", err)
+			}
+			exits, err = j.PendingExits(ctx)
+			if err != nil || len(exits) != 1 {
+				t.Fatalf("replay journaled exits=%+v %v", exits, err)
 			}
 		})
 	}

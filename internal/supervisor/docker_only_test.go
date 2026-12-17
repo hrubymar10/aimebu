@@ -2,7 +2,6 @@ package supervisor
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,7 +35,17 @@ func TestSupervisorRefusesNativeLaunchersWhenDockerOnly(t *testing.T) {
 		t.Fatalf("the test agent is not refused: %+v", result)
 	}
 	delivery := protocol.Delivery{AgentID: "agt_native", TurnID: "turn_1", Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{ID: "agt_native", Tool: "codex", Variant: "native"}, DockerOnly: true}
-	if err := c.handleDeliver(context.Background(), nil, delivery); !errors.Is(err, errDockerOnly) {
-		t.Fatalf("a native delivery was not refused: %v", err)
+	// A refused delivery is answered with a failed turn result on the machine connection, not with an error that closes it.
+	peer := newMachinePeer(t, func(protocol.Frame) protocol.Frame {
+		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck}
+	})
+	conn := refusalConn(t, peer)
+	if err := c.handleDeliver(context.Background(), conn, delivery); err != nil {
+		t.Fatalf("a native delivery refusal closed the delivery: %v", err)
+	}
+	process := peer.next(t, protocol.Process)
+	if process.TurnID != "turn_1" || process.Exit == nil || !process.Exit.DefiniteFailure || !process.Exit.StartFailure ||
+		!strings.Contains(process.Exit.ErrorSummary, "Only run agents in docker") {
+		t.Fatalf("docker-only refusal exit=%+v", process.Exit)
 	}
 }

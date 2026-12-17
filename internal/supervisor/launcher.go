@@ -400,9 +400,16 @@ func withinLauncherRoot(root, path string) bool {
 }
 
 func launcherCheckout(def protocol.LauncherDefinition, hostPath string) (string, error) {
+	// A path that is not on this machine at all is its own answer, the way the spawn check states it (applySpawn): a
+	// checkout whose task room closed had its worktree removed, and EvalSymlinks' bare "no such file or directory"
+	// would hide that behind the canonical message. A path that exists (a folder, a mapped file, a command's working
+	// directory) goes on to the canonical check as before.
+	if _, err := os.Stat(hostPath); err != nil && os.IsNotExist(err) {
+		return "", fmt.Errorf("checkout folder does not exist on this machine: %s", hostPath)
+	}
 	canonical, err := filepath.EvalSymlinks(hostPath)
 	if err != nil || canonical != hostPath {
-		return "", errors.New("checkout path must be canonical on this machine")
+		return "", fmt.Errorf("checkout path must be canonical on this machine: %s", hostPath)
 	}
 	if len(def.VisibleRoots) > 0 {
 		visible := false

@@ -848,7 +848,27 @@ until it is upgraded.
 
 The journal uses SQLite WAL with `synchronous=FULL`. On `deliver`, the
 supervisor sends `ack persisted`, commits `turn_start`, sends `ack accepted`,
-then starts the adapter process. If the adapter cannot launch it (for
+then starts the adapter process. Before the turn is admitted, the delivery's
+per-agent checks refuse a turn that cannot start on this machine: a launcher
+or harness row that is unavailable, a checkout folder that is missing, not
+canonical or outside the launcher's visible roots, OpenCode providers that do
+not resolve in the machine's config. The refusal is answered the way a start
+failure after admission is: the turn is journaled as started and ended failed
+(`StartFailure`, definite), the exit frame carries the refusal's own reason,
+and the machine connection stays open for the machine's other agents. The
+server settles the turn through its ordinary process-exit path, which raises
+the recovery item for the lead; it never re-delivers the turn on its own. An
+error return would instead have closed the whole machine socket, and the
+server's never-started reconciliation (`ReconcileMachineHello`,
+internal/store/reconcile.go) would then have requeued the turn's notes and
+dispatched them again, closing the socket on every reconnect until the
+delivery stopped failing. Only real protocol and connection errors still
+close the socket: a malformed delivery or a conflict with the journal's
+recorded spec, a journal write that failed, an admission the supervisor must
+refuse (the agent is busy or its desired state no longer matches — the server
+learns of the non-start only through the reconnect reconciliation, which
+requeues the notes without a recovery card), and a frame send that failed.
+If the adapter cannot launch it (for
 example a missing executable or an unusable Docker checkout), the supervisor
 journals a failed exit whose evidence carries that error and reports it like
 any other non-terminal exit; the machine connection stays open for the

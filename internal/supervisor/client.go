@@ -1304,11 +1304,11 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	if delivery.Agent.LauncherID != "" {
 		row := c.launcherRow(delivery.Agent.LauncherID)
 		if row.ID == "" || !row.Available {
-			return errors.New("launcher unavailable on this machine")
+			return c.refuseDelivery(ctx, conn, delivery, spec, errors.New("launcher unavailable on this machine"))
 		}
 		facts, err := ApplyLauncher(&spec, row, delivery.CheckoutPath)
 		if err != nil {
-			return err
+			return c.refuseDelivery(ctx, conn, delivery, spec, err)
 		}
 		if row.Containerized && delivery.Agent.Tool == "codex" && delivery.Mode == adapter.ModeNormal && !delivery.ForkSession {
 			c.maybeReprobeCodexHome(row)
@@ -1321,13 +1321,13 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	if delivery.Agent.Tool == "opencode" && len(delivery.Providers) > 0 {
 		live, err := ResolveProviders(delivery.Providers, delivery.Agent.Model)
 		if err != nil {
-			return err
+			return c.refuseDelivery(ctx, conn, delivery, spec, err)
 		}
 		spec.Providers = live
 	}
 	if delivery.DockerOnly && !containerized && delivery.Agent.Tool != "fake" {
 		c.retireWarm(delivery.AgentID, "native launcher while docker-only is on")
-		return errDockerOnly
+		return c.refuseDelivery(ctx, conn, delivery, spec, errDockerOnly)
 	}
 	if delivery.Agent.Tool == "pi" && containerized && delivery.AttachmentBearer != "" {
 		serverURL := c.ServerURL
@@ -1336,7 +1336,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 		}
 		base, err := attachmentBaseURL(serverURL, delivery.TurnID, spec.AgentServerURL == "")
 		if err != nil {
-			return err
+			return c.refuseDelivery(ctx, conn, delivery, spec, err)
 		}
 		spec.AttachmentBaseURL = base
 		spec.AttachmentBearer = delivery.AttachmentBearer
@@ -1347,7 +1347,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 			row := c.harnessRow(harnessKey(delivery.Agent.Tool, delivery.Agent.Variant))
 			c.mu.Unlock()
 			if !row.Available {
-				return fmt.Errorf("harness unavailable: %s", row.UnavailableReason)
+				return c.refuseDelivery(ctx, conn, delivery, spec, fmt.Errorf("harness unavailable: %s", row.UnavailableReason))
 			}
 			spec.LauncherPath = row.LauncherPath
 			spec.HarnessVersion = row.Version
@@ -1360,7 +1360,7 @@ func (c *Client) handleDeliver(ctx context.Context, conn *websocket.Conn, delive
 	if delivery.Mode == adapter.ModeNormal {
 		access, err := c.agentToolsAccess(delivery.AgentID)
 		if err != nil {
-			return err
+			return c.refuseDelivery(ctx, conn, delivery, spec, err)
 		}
 		spec.AgentTools = access
 	}
@@ -1728,6 +1728,41 @@ func dockerDaemonDownWithin(limit time.Duration) (down bool, err error) {
 		return true, nil
 	}
 	return false, err
+}
+
+// refuseDelivery answers a delivery the supervisor refuses before its turn is admitted: a per-agent check decided this turn cannot start on this
+// machine (the launcher or harness row is unavailable, the checkout folder is missing, not canonical or outside the launcher's visible roots, the
+// OpenCode providers do not resolve). The harness would fail the same way on every redelivery, so the turn is ended here as a failed turn result —
+// journaled as started and ended failed, the same failed result a start failure after admission reports — and the machine connection stays up for
+// the other agents. Returning the error instead closed the whole machine socket, and the server's never-started reconciliation then requeued the
+// turn's notes and dispatched them again, so one bad turn closed the socket on every reconnect and stalled every agent on the machine with it
+// (internal/store/reconcile.go, ReconcileMachineHello). A journal error still returns: the failed result must be durably journaled before it is
+// answered, and a send failure of the exit frame is a connection error like any other, with the journaled exit replayed after the reconnect. A
+// delivery replayed after its turn is already journaled is answered with nothing here: the journaled result was sent once, or waits for the
+// reconnect's exit replay, and neither case may record a second exit or close the socket.
+func (c *Client) refuseDelivery(ctx context.Context, conn *websocket.Conn, delivery protocol.Delivery, spec adapter.TurnSpec, refusal error) error {
+	noteIDs := make([]string, 0, len(delivery.Notes))
+	for _, note := range delivery.Notes {
+		noteIDs = append(noteIDs, note.NoteID)
+	}
+	notes, err := json.Marshal(delivery.Notes)
+	if err != nil {
+		return err
+	}
+	spec.NotesJSON = notes
+	specJSON, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	start := StartRecord{TurnID: delivery.TurnID, AgentID: delivery.AgentID, Generation: delivery.Generation, DesiredRev: delivery.DesiredRev, NoteIDs: noteIDs, Mode: string(delivery.Mode), SpecJSON: specJSON}
+	already, err := c.Journal.RecordStart(ctx, start)
+	if err != nil {
+		return err
+	}
+	if already {
+		return nil
+	}
+	return c.reportStartFailurePreflight(ctx, conn, delivery, refusal)
 }
 
 // reportStoppedBeforeStart settles a journaled turn whose harness was never started because the agent was stopped (or the supervisor began

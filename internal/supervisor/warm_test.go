@@ -799,8 +799,18 @@ func TestWarmDockerOnlyRefusalEndsTheProcess(t *testing.T) {
 	h.spawn("agt_a")
 	h.run("agt_a", nil)
 	delivery := protocol.Delivery{AgentID: "agt_a", TurnID: "turn_x", Mode: adapter.ModeNormal, Agent: adapter.AgentSpec{ID: "agt_a", Tool: "codex", Variant: "native"}, DockerOnly: true}
-	if err := h.c.handleDeliver(context.Background(), nil, delivery); !errors.Is(err, errDockerOnly) {
+	// The refusal is answered on the connection as a failed turn result; the agent's live process still ends.
+	peer := newMachinePeer(t, func(protocol.Frame) protocol.Frame {
+		return protocol.Frame{V: protocol.Version, Type: protocol.HelloAck}
+	})
+	conn := refusalConn(t, peer)
+	if err := h.c.handleDeliver(context.Background(), conn, delivery); err != nil {
 		t.Fatalf("err = %v", err)
+	}
+	process := peer.next(t, protocol.Process)
+	if process.TurnID != "turn_x" || process.Exit == nil || !process.Exit.StartFailure ||
+		!strings.Contains(process.Exit.ErrorSummary, "Only run agents in docker") {
+		t.Fatalf("docker-only refusal exit=%+v", process.Exit)
 	}
 	if h.f.sessions[0].Alive() {
 		t.Fatal("the live process outlived the refusal")
