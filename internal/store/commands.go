@@ -170,6 +170,31 @@ func commandLogPath(checkout, jobID string) string {
 }
 
 // CreateCommandJob stores a new job for the caller. The request key makes a retried tool call return the job it already made.
+// CommandJobRequestReplay returns the stored job of an Idempotency-Key before the server checks disk admission, so a keyed retry
+// of an already created command returns its result instead of a new refusal. A different digest is ErrConflict.
+func (s *Store) CommandJobRequestReplay(ctx context.Context, actorKind, actorID, key, digest string) (CommandJob, bool, error) {
+	if err := s.checkTxReentry(ctx); err != nil {
+		return CommandJob{}, false, err
+	}
+	var storedDigest, result string
+	err := s.db.QueryRowContext(ctx, `SELECT request_digest,result_json FROM request_key WHERE actor_kind=? AND actor_id=? AND kind='command_run' AND key=?`,
+		actorKind, actorID, key).Scan(&storedDigest, &result)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CommandJob{}, false, nil
+	}
+	if err != nil {
+		return CommandJob{}, false, err
+	}
+	if storedDigest != digest {
+		return CommandJob{}, false, ErrConflict
+	}
+	var job CommandJob
+	if err := json.Unmarshal([]byte(result), &job); err != nil {
+		return CommandJob{}, false, err
+	}
+	return job, true, nil
+}
+
 func (s *Store) CreateCommandJob(ctx context.Context, job CommandJob, request RequestKey) (CommandJob, bool, error) {
 	var created CommandJob
 	reused := false

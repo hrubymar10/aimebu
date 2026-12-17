@@ -583,6 +583,7 @@ func (s *Server) machineFolder(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.pushDiskWatchConfig(r.Context(), r.PathValue("machine"))
 	writeJSON(w, 200, item)
 }
 

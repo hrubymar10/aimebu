@@ -35,6 +35,14 @@ export class MachinesStore {
     this.quietBusy = signal(false);
     this.quietError = signal('');
     this.now = signal(new Date());
+    this.diskSettings = signal(null);
+    this.diskNoticePercent = signal('');
+    this.diskNoticeGB = signal('');
+    this.diskRefusalPercent = signal('');
+    this.diskRefusalGB = signal('');
+    this.diskBusy = signal(false);
+    this.diskError = signal('');
+    this.diskLoaded = false;
     this.clock = setInterval(() => { if (this.alive) this.now.value = new Date(); }, 60000);
     this.alive = true;
     this.generation = 0;
@@ -58,12 +66,57 @@ export class MachinesStore {
         this.machines.value = result.machines || [];
       });
       await this.loadInstances(result.machines || [], generation);
+      if (!this.diskLoaded) await this.loadDiskSettings(generation);
     } catch (failure) {
       if (!this.alive || generation !== this.generation) return;
       // The mode stays unknown after a failed read, so the page neither shows the experimental banner nor offers
       // pairing until the list answers; the 403 (no machines for this person) hides pairing as before.
       batch(() => { this.error.value = failure.status === 403 ? 'Machines are for the owner and the admins.' : failure.message; this.addHidden.value = failure.status === 403 ? true : undefined; });
     }
+  }
+
+  // The global disk thresholds: one read per page life, the Machines page shows them beside the machine list.
+  async loadDiskSettings(generation) {
+    if (!this.alive || generation !== this.generation) return;
+    try {
+      const settings = await request('/api/disk/settings');
+      if (!this.alive || generation !== this.generation) return;
+      this.diskLoaded = true;
+      this.applyDiskSettings(settings);
+    } catch (failure) {
+      if (this.alive && generation === this.generation && failure.status !== 403) this.diskError.value = failure.message;
+    }
+  }
+
+  applyDiskSettings(settings) {
+    this.diskSettings.value = settings;
+    this.diskNoticePercent.value = String(settings.notice_used_percent);
+    this.diskNoticeGB.value = String(Number((settings.notice_free_bytes / (1024 ** 3)).toFixed(2)));
+    this.diskRefusalPercent.value = String(settings.refusal_used_percent);
+    this.diskRefusalGB.value = String(Number((settings.refusal_free_bytes / (1024 ** 3)).toFixed(2)));
+  }
+
+  async saveDiskSettings() {
+    if (!this.alive || this.diskBusy.value) return;
+    const gibibyte = 1024 ** 3;
+    const noticePercent = Number(this.diskNoticePercent.value), noticeGB = Number(this.diskNoticeGB.value);
+    const refusalPercent = Number(this.diskRefusalPercent.value), refusalGB = Number(this.diskRefusalGB.value);
+    if (![noticePercent, noticeGB, refusalPercent, refusalGB].every(Number.isFinite) || noticePercent < 1 || noticePercent > 100 || refusalPercent < 1 || refusalPercent > 100 || noticeGB <= 0 || refusalGB <= 0) {
+      this.diskError.value = 'Enter a used percentage from 1 to 100 and free space in GB above zero.';
+      return;
+    }
+    this.diskBusy.value = true;
+    this.diskError.value = '';
+    try {
+      const result = await request('/api/disk/settings', { method: 'PUT', body: {
+        notice_used_percent: Math.round(noticePercent), notice_free_bytes: Math.round(noticeGB * gibibyte),
+        refusal_used_percent: Math.round(refusalPercent), refusal_free_bytes: Math.round(refusalGB * gibibyte),
+      } });
+      if (!this.alive) return;
+      this.applyDiskSettings(result);
+      this.note.value = 'Disk thresholds saved.';
+    } catch (failure) { if (this.alive) this.diskError.value = failure.message; }
+    finally { if (this.alive) this.diskBusy.value = false; }
   }
 
   async openScope(machine) {

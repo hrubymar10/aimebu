@@ -80,6 +80,9 @@ type machineConn struct {
 	supportsAttachmentPut      bool
 	supportsTelemetryConfig    bool
 	supportsQuietHoursConfig   bool
+	supportsDiskWatch          bool
+	diskWatchMu                sync.Mutex
+	diskWatchSent              string
 	quietWindowOverride        bool
 	quietZoneOverride          bool
 	quietWindowValue           string
@@ -534,7 +537,7 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c := &machineConn{id: machineID, journalID: hello.JournalID, build: hello.SupervisorVersion, retiring: restartPending, keyHash: keyHash, conn: conn, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), replayDone: make(chan struct{}), bound: bound, journaled: journaled, capabilities: hello.Capabilities, supportsPathProbe: hello.SupportsPathProbe, supportsDirectoryList: hello.SupportsDirectoryList, supportsSessionScan: hello.SupportsSessionScan, supportsSessionFork: hello.SupportsSessionFork, supportsSessionCopy: hello.SupportsSessionCopy, supportsLegacySessionCopy: hello.SupportsLegacySessionCopy, supportsSessionAttribution: hello.SupportsSessionAttribution, supportsLaunchPath: hello.SupportsLaunchPath, supportsWorktree: hello.SupportsWorktree, supportsWorktreeOrphans: hello.SupportsWorktreeOrphans, supportsLaunchers: hello.SupportsLaunchers, supportsProviders: hello.SupportsProviders, supportsProviderIDs: hello.SupportsProviderIDs, supportsDetect: hello.SupportsDetect, supportsDetectDir: hello.SupportsDetectDir, supportsAgentLogs: hello.SupportsAgentLogs, supportsAgentLogSize: hello.SupportsAgentLogSize, supportsAgentConversation: hello.SupportsAgentConversationLog, supportsStopReplay: hello.SupportsStopReplay, supportsTurnInterrupt: hello.SupportsTurnInterrupt, supportsEffort: hello.SupportsEffort, supportsAttachmentSave: hello.SupportsAttachmentSave, supportsAttachmentPut: hello.SupportsAttachmentPut, supportsTelemetryConfig: hello.SupportsTelemetryConfig, supportsQuietHoursConfig: hello.SupportsQuietHoursConfig, quietWindowOverride: hello.QuietWindowOverride, quietZoneOverride: hello.QuietZoneOverride, supportsAgentKeys: hello.SupportsAgentKeys, supportsAgentKeysFrame: hello.SupportsAgentKeysFrame, supportsScopeRefusal: hello.SupportsScopeRefusal, supportsCommands: hello.SupportsCommands, supportsCommandReport: hello.SupportsCommandReport, supportsCommandEnvNames: hello.SupportsCommandEnvNames, supportsContainerCommands: hello.SupportsContainerCommands, supportsHandoffOutcome: hello.SupportsHandoffOutcome, supportsToolCatalogRev: hello.SupportsToolCatalogRev, supportsCompactRequest: hello.SupportsCompactRequest, supportsWarm: hello.SupportsWarm, harnesses: hello.Harnesses, launchers: hello.Launchers, harnessPending: make(map[string]chan protocol.Frame), launcherPending: make(map[string]chan protocol.Frame), pathPending: make(map[string]chan protocol.Frame)}
+	c := &machineConn{id: machineID, journalID: hello.JournalID, build: hello.SupervisorVersion, retiring: restartPending, keyHash: keyHash, conn: conn, sendQueue: make(chan protocol.Frame, 32), done: make(chan struct{}), replayDone: make(chan struct{}), bound: bound, journaled: journaled, capabilities: hello.Capabilities, supportsPathProbe: hello.SupportsPathProbe, supportsDirectoryList: hello.SupportsDirectoryList, supportsSessionScan: hello.SupportsSessionScan, supportsSessionFork: hello.SupportsSessionFork, supportsSessionCopy: hello.SupportsSessionCopy, supportsLegacySessionCopy: hello.SupportsLegacySessionCopy, supportsSessionAttribution: hello.SupportsSessionAttribution, supportsLaunchPath: hello.SupportsLaunchPath, supportsWorktree: hello.SupportsWorktree, supportsWorktreeOrphans: hello.SupportsWorktreeOrphans, supportsLaunchers: hello.SupportsLaunchers, supportsProviders: hello.SupportsProviders, supportsProviderIDs: hello.SupportsProviderIDs, supportsDetect: hello.SupportsDetect, supportsDetectDir: hello.SupportsDetectDir, supportsAgentLogs: hello.SupportsAgentLogs, supportsAgentLogSize: hello.SupportsAgentLogSize, supportsAgentConversation: hello.SupportsAgentConversationLog, supportsStopReplay: hello.SupportsStopReplay, supportsTurnInterrupt: hello.SupportsTurnInterrupt, supportsEffort: hello.SupportsEffort, supportsAttachmentSave: hello.SupportsAttachmentSave, supportsAttachmentPut: hello.SupportsAttachmentPut, supportsTelemetryConfig: hello.SupportsTelemetryConfig, supportsQuietHoursConfig: hello.SupportsQuietHoursConfig, supportsDiskWatch: hello.SupportsDiskWatch, quietWindowOverride: hello.QuietWindowOverride, quietZoneOverride: hello.QuietZoneOverride, supportsAgentKeys: hello.SupportsAgentKeys, supportsAgentKeysFrame: hello.SupportsAgentKeysFrame, supportsScopeRefusal: hello.SupportsScopeRefusal, supportsCommands: hello.SupportsCommands, supportsCommandReport: hello.SupportsCommandReport, supportsCommandEnvNames: hello.SupportsCommandEnvNames, supportsContainerCommands: hello.SupportsContainerCommands, supportsHandoffOutcome: hello.SupportsHandoffOutcome, supportsToolCatalogRev: hello.SupportsToolCatalogRev, supportsCompactRequest: hello.SupportsCompactRequest, supportsWarm: hello.SupportsWarm, harnesses: hello.Harnesses, launchers: hello.Launchers, harnessPending: make(map[string]chan protocol.Frame), launcherPending: make(map[string]chan protocol.Frame), pathPending: make(map[string]chan protocol.Frame)}
 	c.keys = make(map[string]bool, len(hello.HeldKeys))
 	c.quietWindowValue = hello.QuietWindowValue
 	c.quietZoneValue = hello.QuietZoneValue
@@ -670,9 +673,11 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 	for _, item := range unknownTurns {
 		unknown = append(unknown, protocol.UnknownTurn{AgentID: item.agentID, Generation: item.generation, TurnID: item.turnID})
 	}
-	if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, Telemetry: s.telemetryForMachine(ctx, c), QuietHours: s.quietHoursForMachine(ctx, c), AgentKeys: grants, Desired: desired, Redeliver: []protocol.Delivery{}, ResendReceipts: resend, UnknownTurns: unknown, HarnessSettings: settings, HarnessProbeDir: probeDir, HarnessProbeDirs: probeDirs, LauncherDefinitions: definitions}); err != nil {
+	diskWatch := s.diskWatchForMachine(ctx, c)
+	if err := c.send(protocol.Frame{V: protocol.Version, Type: protocol.HelloAck, Telemetry: s.telemetryForMachine(ctx, c), QuietHours: s.quietHoursForMachine(ctx, c), DiskWatch: diskWatch, AgentKeys: grants, Desired: desired, Redeliver: []protocol.Delivery{}, ResendReceipts: resend, UnknownTurns: unknown, HarnessSettings: settings, HarnessProbeDir: probeDir, HarnessProbeDirs: probeDirs, LauncherDefinitions: definitions}); err != nil {
 		return
 	}
+	s.rememberDiskWatchSent(c, diskWatch)
 	c.helloAcked.Store(true)
 	s.machineMu.Lock()
 	if s.machines[machineID] == c {
@@ -826,6 +831,12 @@ func (s *Server) machineSocket(w http.ResponseWriter, r *http.Request) {
 				}
 				if frame.Type == protocol.BackgroundJobEndedFrame {
 					s.handleBackgroundJobEnded(ctx, c, frame)
+					return
+				}
+				if frame.Type == protocol.DiskWatch {
+					if c.supportsDiskWatch {
+						s.applyDiskWatchFrame(ctx, c, frame)
+					}
 					return
 				}
 				if frame.Type == protocol.WarmStateFrame {

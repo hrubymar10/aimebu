@@ -101,6 +101,43 @@ the command line is what carries them. The lock script inside the container
 applies `GOMAXPROCS` and the `GOFLAGS` parallel-build cap inside the active
 window.
 
+### Disk space watchdog
+
+Every supervisor that advertises `supports_disk_watch` in `hello` measures
+free space with `statfs` at start and every five minutes (and right away when
+the server pushes a changed `disk_watch_config` or a changed `hello_ack`
+config) on the machine's data root and on every project root mapped to that
+machine, grouping roots that share a volume into one entry. The report
+(`disk_watch`) carries only the usage and the roots for each volume at that
+cadence; it does **not** walk worktrees on every report. Worktree sizes
+(`worktrees:[{name,bytes}]`, the same `worktree_op inspect` measurement,
+largest ten) are measured only on the rising edge, when the volume is about
+to cross the notice level, and at most once an hour while it stays above the
+notice level; below the notice level no directory is walked.
+
+The notice and refusal thresholds are global settings shared by every
+machine: Settings → Agents → Machines shows them, and `GET`/`PUT
+`/api/disk/settings` edits them (defaults: notice at 85% used or under
+10 GiB free, refusal at 95% used or under 3 GiB free; the notice level must
+not be stricter than the refusal level). The server keeps one stored reading
+per machine and volume. On the rising edge over the notice level it posts one
+notice to the home room of every open project with a root on that volume and
+one `disk_space_low` owner event naming the machine, volume, free and total
+bytes and the largest worktrees; the persisted hysteresis bit suppresses
+repeats — including after a supervisor or server restart — until a reading
+drops below the notice level and rises again. `GET /api/disk` shows the
+settings and each machine volume with `notice` and `stale` (a snapshot older
+than 15 minutes is stale; an unparseable or missing reading is unknown).
+
+At or above the refusal level the server refuses new spawns and new
+`run_command` jobs on that machine when the volume holding the target path or
+the machine's data root is full, with 409 `disk_full` naming the machine,
+volume, free space and the Health page. A machine without the capability, or
+whose latest reading is stale, never blocks admission (unknown means allow);
+turns already running and commands already started continue. An older
+supervisor sends no `disk_watch` and receives no `disk_watch_config` frame;
+its machine volumes are simply unknown.
+
 ### Shutdown and the drain
 
 A SIGTERM ends a supervisor the same way whether it is local or remote: it
@@ -1638,16 +1675,18 @@ failure. The turn's result text never counts: an agent that merely talked
 about a full disk did not die of one. No automatic
 continuation runs: writing anything would fail the same way until a person
 frees space. The recovery card names the cause and the space left on the
-volume holding aimebu's data on the host machine (the Health page shows the
-same figures; a remote machine's volumes come with the disk watchdog), and the
+volume holding the turn's checkout on the agent's machine (falling back to
+that machine's data-root volume, then to the host data volume when the
+machine has no fresh reading; the Health page shows the same figures), and the
 item stays with the people; it is never routed to a worker's manager, because
 resuming into a full volume would only repeat the death. A launch that never
 started is offered Retry alone; a turn that died mid-flight keeps Resume, but
-Resume is refused — naming the host's data volume, the space left and the
-refusal level — while that volume stays at or above the refusal level (95%
-used, or less than 3 GiB free; constants in `internal/freespace` until a
-settings page owns them). A volume whose free space cannot be read does not
-block the decision.
+Resume is refused — naming the machine's volume, the free space, the used
+percent and the refusal level — while that volume stays at or above the
+global refusal setting (default 95% used or under 3 GiB free; the same setting
+as the spawn and `run_command` admission, edited on the Machines page and
+through `/api/disk/settings`). A volume whose free space cannot be read, or
+whose machine snapshot is stale or missing, does not block the decision.
 
 **Handoff outcome.** A supervisor announces `supports_handoff_outcome` in `hello` because its
 adapters ask every agent for the `outcome` of a task-result handoff (`done`, `partial` or

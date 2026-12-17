@@ -109,6 +109,20 @@ func (s *Server) agentToolCommandRun(w http.ResponseWriter, r *http.Request) {
 		TimeoutSeconds: req.TimeoutSeconds, CheckoutPath: checkout}
 	raw, _ := json.Marshal(job)
 	digest := sha256.Sum256(raw)
+	if prior, found, err := s.Store.CommandJobRequestReplay(r.Context(), "agent", caller.ID, key, hex.EncodeToString(digest[:])); err != nil {
+		commandError(w, err)
+		return
+	} else if found {
+		if current, err := s.Store.CommandJobByAnyAgent(r.Context(), prior.ID); err == nil {
+			prior = current
+		}
+		writeJSON(w, 200, prior)
+		return
+	}
+	if message := s.diskAdmissionRefusal(r.Context(), agent.MachineID, checkout); message != "" {
+		apiError(w, 409, "disk_full", message)
+		return
+	}
 	created, reused, err := s.Store.CreateCommandJob(r.Context(), job, store.RequestKey{ActorKind: "agent",
 		ActorID: caller.ID, Kind: "command_run", Key: key, Digest: hex.EncodeToString(digest[:])})
 	if err != nil {

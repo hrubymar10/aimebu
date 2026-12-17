@@ -244,7 +244,7 @@ func (s *Store) decideRecoveryActor(ctx context.Context, itemID, actorKind, acto
 			// A disk-full recovery is resumed only once the volume has room again: an earlier Resume would fill it and kill the turn the
 			// same way. A volume that cannot be read does not block the decision.
 			if choice == "resume" && ask.Phase == diskFullReason {
-				if err := diskFullRefusal(s); err != nil {
+				if err := diskFullRefusalTx(tx, source.String); err != nil {
 					return "", err
 				}
 			}

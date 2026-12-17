@@ -30,6 +30,7 @@ import (
 	"github.com/hrubymar10/aimebu/v2/internal/agentlog"
 	"github.com/hrubymar10/aimebu/v2/internal/answer"
 	"github.com/hrubymar10/aimebu/v2/internal/appconfig"
+	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 	"github.com/hrubymar10/aimebu/v2/internal/pathlist"
 	"github.com/hrubymar10/aimebu/v2/internal/protocol"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
@@ -113,8 +114,23 @@ type Client struct {
 	NoTurnInterrupt bool
 	// NoAttachmentSave makes the client behave like a build from before attachment_save, for the same kind of test.
 	NoAttachmentSave bool
-	retireRequested  atomic.Bool
-	retired          atomic.Bool // Run ended because a retire request found nothing owed (FinishRetire removes the journal then)
+	// DiskFree reads a path's volume usage for the disk watchdog; nil uses freespace.Statfs (tests inject a source).
+	DiskFree func(path string) (freespace.Usage, error)
+	// DiskWorktreeMeasure measures one worktree for the disk watchdog; nil uses worktree.Inspect (tests inject a counter).
+	DiskWorktreeMeasure func(ctx context.Context, root, name string) (int64, error)
+	// DiskReadDir lists a worktrees directory for the disk watchdog; nil uses os.ReadDir (tests inject a counter).
+	DiskReadDir func(dir string) ([]os.DirEntry, error)
+	// DiskWatchInterval is the statfs-only cadence; zero is five minutes (tests shorten it).
+	DiskWatchInterval time.Duration
+	// DiskNow is the watchdog's clock; nil means time.Now.
+	DiskNow         func() time.Time
+	diskMu          sync.Mutex
+	diskConfig      protocol.DiskWatchSettings
+	diskConfigured  bool
+	diskState       map[string]*diskVolumeWatchState
+	diskWake        chan struct{}
+	retireRequested atomic.Bool
+	retired         atomic.Bool // Run ended because a retire request found nothing owed (FinishRetire removes the journal then)
 	// DrainOnly marks an instance that only finishes the work a dead predecessor left in its journal: hello says so, so the server sends it nothing
 	// new, and it retires as soon as its connection is up.
 	DrainOnly            bool
@@ -471,7 +487,7 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
-	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsWorktreeOrphans: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
+	if err := c.send(ctx, conn, protocol.Frame{V: protocol.Version, Type: protocol.Hello, MachineID: c.MachineID, JournalID: c.Journal.ID, DrainOnly: c.DrainOnly, SupervisorVersion: c.SupervisorVersion, SupervisorEnvironment: c.EnvironmentFingerprint, SupportsRetireAtIdle: true, SupportsPathProbe: true, SupportsDirectoryList: true, SupportsSessionScan: true, SupportsSessionFork: true, SupportsSessionCopy: true, SupportsLegacySessionCopy: true, SupportsSessionAttribution: true, SupportsLaunchPath: true, SupportsWorktree: true, SupportsWorktreeOrphans: true, SupportsLaunchers: true, SupportsProviders: true, SupportsProviderIDs: true, SupportsDetect: true, SupportsDetectDir: true, SupportsAgentLogs: c.AgentLogs != nil, SupportsAgentLogSize: c.AgentLogs != nil, SupportsAgentConversationLog: c.AgentLogs != nil, SupportsStopReplay: true, SupportsTurnInterrupt: !c.NoTurnInterrupt, SupportsEffort: true, SupportsAttachmentSave: !c.NoAttachmentSave, SupportsAttachmentPut: true, SupportsTelemetryConfig: c.OnTelemetry != nil, SupportsQuietHoursConfig: true, SupportsDiskWatch: true, QuietWindowOverride: c.quietWindowExplicit, QuietZoneOverride: c.quietZoneExplicit, QuietWindowValue: c.quietWindowOriginal, QuietZoneValue: c.quietZoneOriginal, SupportsAgentKeys: true, SupportsAgentKeysFrame: true, SupportsScopeRefusal: true, SupportsCommands: true, SupportsContainerCommands: true, SupportsCommandReport: !c.NoCommandReport, SupportsCommandEnvNames: true, SupportsHandoffOutcome: true, SupportsToolCatalogRev: true, SupportsCompactRequest: true, SupportsWarm: c.warmCapable(), HeldKeys: c.heldKeys(), Capabilities: c.capabilityReportsSnapshot(), Harnesses: c.Harnesses, Agents: agents, CommandOpen: openCommands, CommandExits: commandExits}); err != nil {
 		return err
 	}
 	ack, err := readFrame(ctx, conn)
@@ -531,6 +547,9 @@ func (c *Client) RunOnce(ctx context.Context) error {
 	}
 	if ack.QuietHours != nil {
 		c.applyQuietHours(*ack.QuietHours)
+	}
+	if ack.DiskWatch != nil {
+		c.applyDiskWatchConfig(*ack.DiskWatch)
 	}
 	c.refreshCapabilities()
 	if len(ack.LauncherDefinitions) > 0 {
@@ -656,6 +675,11 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		if err := c.handleDeliver(ctx, conn, delivery); err != nil {
 			return err
 		}
+	}
+	if ack.DiskWatch != nil {
+		// Only a server that sent the watchdog config (it announced support in hello_ack) gets the reports; an older or fake server
+		// sees no new frame, and a supervisor whose server does not send the config keeps its behavior from before the watchdog.
+		c.startDiskWatch(probeCtx, conn)
 	}
 	if c.OnReady != nil {
 		c.OnReady()
@@ -962,6 +986,10 @@ func (c *Client) RunOnce(ctx context.Context) error {
 		case protocol.QuietHoursConfig:
 			if frame.QuietHours != nil {
 				c.applyQuietHours(*frame.QuietHours)
+			}
+		case protocol.DiskWatchConfig:
+			if frame.DiskWatch != nil {
+				c.applyDiskWatchConfig(*frame.DiskWatch)
 			}
 		case protocol.Deliver:
 			delivery := frame.Delivery()

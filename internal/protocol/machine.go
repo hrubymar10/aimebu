@@ -81,6 +81,10 @@ const (
 	SessionScanResult = "session_scan_result"
 	TelemetryConfig   = "telemetry_config"
 	QuietHoursConfig  = "quiet_hours_config"
+	// DiskWatchConfig carries the roots a machine's disk watchdog should measure (Frame.DiskWatch), sent in hello_ack and whenever the
+	// list changes. DiskWatch is a supervisor's periodic reading of those volumes (Frame.ObservedAt, Frame.Volumes).
+	DiskWatchConfig = "disk_watch_config"
+	DiskWatch       = "disk_watch"
 	// TurnInterrupt asks a supervisor to cut one running turn without stopping its agent (Frame.AgentID, Generation, TurnID, Reason), and
 	// TurnInterruptResult is its answer (the same ReqID): Result "ok" once the turn was told to end, "not_running" when the supervisor runs no
 	// such turn (it ended, or never started here), "unsupported_mode" for a turn that is not an ordinary one. The turn's end still arrives
@@ -147,6 +151,29 @@ type TelemetrySettings struct {
 }
 
 type QuietHoursSettings = quiet.Settings
+
+// DiskWatchConfig is the server's list of project roots a machine's disk watchdog measures, along with the machine's data root.
+type DiskWatchSettings struct {
+	Roots             []string `json:"roots"`
+	NoticeUsedPercent int      `json:"notice_used_percent"`
+	NoticeFreeBytes   int64    `json:"notice_free_bytes"`
+}
+
+// DiskWatchVolume is one volume in a supervisor's disk-watch report. Worktrees is present only when the supervisor measured them (on
+// the rising edge of a low-disk notice and at most hourly while the volume stays above the notice level), largest first.
+type DiskWatchWorktree struct {
+	Name  string `json:"name"`
+	Bytes int64  `json:"bytes"`
+}
+
+type DiskWatchVolume struct {
+	Volume     string              `json:"volume"`
+	FreeBytes  int64               `json:"free_bytes"`
+	TotalBytes int64               `json:"total_bytes"`
+	Roots      []string            `json:"roots"`
+	DataRoot   bool                `json:"data_root,omitempty"`
+	Worktrees  []DiskWatchWorktree `json:"worktrees,omitempty"`
+}
 
 // AgentKeyGrant is a fresh key for one agent. It is in a frame to the supervisor that runs the agent and nowhere else.
 type AgentKeyGrant struct {
@@ -227,12 +254,16 @@ type Frame struct {
 	SupportsAttachmentPut  bool `json:"supports_attachment_put,omitempty"`
 	// SupportsTelemetryConfig says the supervisor takes the server's telemetry settings (a telemetry_config frame, and Telemetry in hello_ack). One that
 	// does not never gets the frame, whose type an older supervisor does not know.
-	SupportsTelemetryConfig  bool   `json:"supports_telemetry_config,omitempty"`
-	SupportsQuietHoursConfig bool   `json:"supports_quiet_hours_config,omitempty"`
-	QuietWindowOverride      bool   `json:"quiet_window_override,omitempty"`
-	QuietZoneOverride        bool   `json:"quiet_zone_override,omitempty"`
-	QuietWindowValue         string `json:"quiet_window_value,omitempty"`
-	QuietZoneValue           string `json:"quiet_zone_value,omitempty"`
+	SupportsTelemetryConfig  bool `json:"supports_telemetry_config,omitempty"`
+	SupportsQuietHoursConfig bool `json:"supports_quiet_hours_config,omitempty"`
+	// SupportsDiskWatch says the supervisor takes the server's disk-watch roots (a disk_watch_config frame, and DiskWatch in hello_ack) and
+	// reports its volumes (DiskWatch) at startup and every few minutes. One that does not never gets the standalone frame and the server
+	// falls back to the host data volume for it.
+	SupportsDiskWatch   bool   `json:"supports_disk_watch,omitempty"`
+	QuietWindowOverride bool   `json:"quiet_window_override,omitempty"`
+	QuietZoneOverride   bool   `json:"quiet_zone_override,omitempty"`
+	QuietWindowValue    string `json:"quiet_window_value,omitempty"`
+	QuietZoneValue      string `json:"quiet_zone_value,omitempty"`
 	// SupportsAgentKeys says the supervisor keeps each agent's key in memory only, tells the server which keys it holds (HeldKeys) and takes new
 	// ones in hello_ack (AgentKeys). The server grants keys only to a supervisor that says so; an older one keeps its keys on disk.
 	SupportsAgentKeys bool `json:"supports_agent_keys,omitempty"`
@@ -276,6 +307,9 @@ type Frame struct {
 	// Telemetry is the effective telemetry configuration of the server, in hello_ack and in a telemetry_config frame.
 	Telemetry           *TelemetrySettings   `json:"telemetry,omitempty"`
 	QuietHours          *QuietHoursSettings  `json:"quiet_hours,omitempty"`
+	DiskWatch           *DiskWatchSettings   `json:"disk_watch,omitempty"`
+	ObservedAt          string               `json:"observed_at,omitempty"`
+	Volumes             []DiskWatchVolume    `json:"volumes,omitempty"`
 	Capabilities        []CapabilityReport   `json:"capabilities,omitempty"`
 	Harnesses           []HarnessRow         `json:"harnesses,omitempty"`
 	HarnessSettings     []HarnessSetting     `json:"harness_settings,omitempty"`

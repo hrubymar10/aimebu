@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 	"github.com/hrubymar10/aimebu/v2/internal/store"
 	"github.com/hrubymar10/aimebu/v2/internal/telemetry"
 )
@@ -29,10 +30,7 @@ const (
 	// (the newest activity row of the turn stays): the window a stuck-turn read, a settle decision or a reconnect can still need.
 	supervisorEventKeep = 48 * time.Hour
 	// answerRawKeep keeps recent answer diagnostics while clearing duplicate raw text after the turn settles.
-	answerRawKeep = 10 * 24 * time.Hour
-	// lowDiskBytes and lowDiskRatio are the free space under which Health warns.
-	lowDiskBytes     = 10 << 30
-	lowDiskRatio     = 0.10
+	answerRawKeep    = 10 * 24 * time.Hour
 	cleanupLogKeep   = 90 * 24 * time.Hour
 	diskReportMaxAge = 2 * time.Minute
 )
@@ -437,20 +435,22 @@ type diskMachine struct {
 }
 
 type diskReport struct {
-	GeneratedAt string                `json:"generated_at"`
-	TotalBytes  int64                 `json:"total_bytes"`
-	Categories  []diskCategory        `json:"categories"`
-	Projects    []diskProject         `json:"projects"`
-	Worktrees   []diskWorktree        `json:"worktrees"`
-	Orphans     []diskOrphan          `json:"orphans,omitempty"`
-	Machines    []diskMachine         `json:"machines,omitempty"`
-	FreeBytes   int64                 `json:"free_bytes"`
-	VolumeBytes int64                 `json:"volume_bytes"`
-	LowDisk     bool                  `json:"low_disk"`
-	Settings    store.CleanupSettings `json:"settings"`
-	LastCleanup *store.CleanupEntry   `json:"last_cleanup,omitempty"`
-	Warnings    []string              `json:"warnings,omitempty"`
-	builtAt     time.Time
+	GeneratedAt    string                    `json:"generated_at"`
+	TotalBytes     int64                     `json:"total_bytes"`
+	Categories     []diskCategory            `json:"categories"`
+	Projects       []diskProject             `json:"projects"`
+	Worktrees      []diskWorktree            `json:"worktrees"`
+	Orphans        []diskOrphan              `json:"orphans,omitempty"`
+	Machines       []diskMachine             `json:"machines,omitempty"`
+	MachineVolumes []store.MachineDiskVolume `json:"machine_volumes"`
+	Thresholds     store.DiskSettings        `json:"thresholds"`
+	FreeBytes      int64                     `json:"free_bytes"`
+	VolumeBytes    int64                     `json:"volume_bytes"`
+	LowDisk        bool                      `json:"low_disk"`
+	Settings       store.CleanupSettings     `json:"settings"`
+	LastCleanup    *store.CleanupEntry       `json:"last_cleanup,omitempty"`
+	Warnings       []string                  `json:"warnings,omitempty"`
+	builtAt        time.Time
 }
 
 func (s *Server) dataRoot() string {
@@ -527,7 +527,16 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	report := &diskReport{GeneratedAt: now.UTC().Format(time.RFC3339), Settings: settings, builtAt: now}
+	thresholds, err := s.Store.DiskSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	machineVolumes, err := s.Store.AllMachineDiskVolumes(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	report := &diskReport{GeneratedAt: now.UTC().Format(time.RFC3339), Settings: settings, Thresholds: thresholds,
+		MachineVolumes: machineVolumes, builtAt: now}
 	root := s.dataRoot()
 	footprint, err := s.Store.DatabaseFootprint(ctx)
 	if err != nil {
@@ -632,7 +641,8 @@ func (s *Server) buildDiskReport(ctx context.Context) (*diskReport, error) {
 	if err := syscall.Statfs(root, &stat); err == nil {
 		report.FreeBytes = int64(stat.Bavail) * int64(stat.Bsize)
 		report.VolumeBytes = int64(stat.Blocks) * int64(stat.Bsize)
-		report.LowDisk = report.FreeBytes < lowDiskBytes || (report.VolumeBytes > 0 && float64(report.FreeBytes)/float64(report.VolumeBytes) < lowDiskRatio)
+		report.LowDisk = freespace.AtOrAbove(freespace.Usage{Volume: root, FreeBytes: report.FreeBytes, TotalBytes: report.VolumeBytes},
+			thresholds.NoticeUsedPercent, thresholds.NoticeFreeBytes)
 	}
 	if log, err := s.Store.CleanupLog(ctx, 1); err == nil && len(log) > 0 {
 		report.LastCleanup = &log[0]

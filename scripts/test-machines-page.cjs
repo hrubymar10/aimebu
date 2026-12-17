@@ -40,6 +40,7 @@ function installFetch(auto) {
     const rule = window.__auto[`${request.method} ${request.path}`];
     if (rule) request.answer(rule.status || 200, rule.status ? rule.body : rule);
     else if (request.method === 'GET' && request.path === '/api/machines/mch_host/instances') request.answer(200, { instances: [] });
+    else if (request.method === 'GET' && request.path === '/api/disk/settings') request.answer(200, { notice_used_percent: 85, notice_free_bytes: 10 * 1024 ** 3, refusal_used_percent: 95, refusal_free_bytes: 3 * 1024 ** 3 });
   });
   window.__answer = (index, status, body) => window.__requests[index].answer(status, body);
 }
@@ -440,6 +441,30 @@ async function main() {
       });
       assert.deepEqual(clipboard, { writes: 0, extra: 0 }, 'a destroyed store sends no pairing, approve, stop, restart, write-off or read and copies nothing');
       await gone.close();
+    }
+    // Global disk thresholds sit on the Machines page, show the saved levels and save all four fields.
+    {
+      const saved = { notice_used_percent: 80, notice_free_bytes: 12 * 1024 ** 3, refusal_used_percent: 92, refusal_free_bytes: 4 * 1024 ** 3 };
+      const page = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved } });
+      await cards(page);
+      await page.waitForSelector('#machines-disk-settings');
+      assert.deepEqual(await page.evaluate(() => [document.querySelector('#machines-disk-settings-title').textContent, document.querySelector('.machine-disk-notice-percent').value, document.querySelector('.machine-disk-notice-gb').value, document.querySelector('.machine-disk-refusal-percent').value, document.querySelector('.machine-disk-refusal-gb').value]), ['Disk space thresholds', '80', '12', '92', '4']);
+      await page.$eval('.machine-disk-notice-percent', el => { el.value = '70'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.$eval('.machine-disk-save', el => el.click());
+      const index = await waitRequest(page, 'PUT', '/api/disk/settings');
+      assert.deepEqual(await page.evaluate(index => window.__requests[index].body, index), { notice_used_percent: 70, notice_free_bytes: 12 * 1024 ** 3, refusal_used_percent: 92, refusal_free_bytes: 4 * 1024 ** 3 });
+      await answer(page, index, 200, { ...saved, notice_used_percent: 70 });
+      await page.waitForFunction(() => document.querySelector('#machines-note').textContent === 'Disk thresholds saved.');
+      assert.equal(await page.$eval('.machine-disk-notice-percent', el => el.value), '70');
+      await page.close();
+      const invalid = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved } });
+      await cards(invalid);
+      await invalid.waitForSelector('#machines-disk-settings');
+      await invalid.$eval('.machine-disk-save', el => el.click());
+      const pending = await waitRequest(invalid, 'PUT', '/api/disk/settings');
+      await answer(invalid, pending, 400, { error: 'invalid_request', message: 'the notice level must not be stricter than the refusal level' });
+      await invalid.waitForFunction(() => document.querySelector('#machines-disk-settings .error').textContent.includes('stricter'));
+      await invalid.close();
     }
     // Quiet hours are editable from a labelled modal and active hours use an icon with a tooltip.
     {

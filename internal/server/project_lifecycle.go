@@ -85,6 +85,7 @@ func (s *Server) archiveProject(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.pushDiskWatchConfigAll(r.Context())
 	view := projectView(project)
 	view["stop_failed"] = failures
 	if failures == nil {
@@ -103,6 +104,7 @@ func (s *Server) reopenProject(w http.ResponseWriter, r *http.Request) {
 		s.projectLifecycleError(w, err)
 		return
 	}
+	s.pushDiskWatchConfigAll(r.Context())
 	s.projectState(w, r, id)
 }
 
@@ -173,6 +175,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		s.projectLifecycleError(w, err)
 		return
 	}
+	s.pushDiskWatchConfigAll(base)
 	w.WriteHeader(http.StatusNoContent)
 }
 

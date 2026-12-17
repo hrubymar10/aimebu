@@ -1,10 +1,14 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/goccy/go-json"
 	"github.com/hrubymar10/aimebu/v2/internal/freespace"
 )
 
@@ -91,63 +95,187 @@ func (s *Store) diskUsage() (freespace.Usage, error) {
 // DiskFullRefusalError refuses a Resume of a disk-full recovery while the
 // volume is still too full to run a turn on. It is an ErrInvalidTransition,
 // so the routes that map that refusal keep working, and its text names the
-// volume, the room left and where the figures are shown.
+// volume, the machine when the reading came from one, the room left and
+// where the figures are shown.
 type DiskFullRefusalError struct {
-	Volume     string
-	FreeBytes  int64
-	TotalBytes int64
+	Volume             string
+	MachineName        string
+	FreeBytes          int64
+	TotalBytes         int64
+	RefusalUsedPercent int
+	RefusalFreeBytes   int64
+}
+
+func diskFullVolumeName(volume, machineName string) string {
+	if machineName != "" {
+		return "the volume " + volume + " on machine " + machineName
+	}
+	return "the volume holding aimebu's data on the host machine (" + volume + ")"
 }
 
 func (e *DiskFullRefusalError) Error() string {
-	over := fmt.Sprintf("%s free, below the %s refusal level", freespace.FormatBytes(e.FreeBytes),
-		freespace.FormatBytes(freespace.RefusalFreeBytes))
-	if e.FreeBytes > freespace.RefusalFreeBytes {
+	usedPercent, refusalFree := e.RefusalUsedPercent, e.RefusalFreeBytes
+	if usedPercent == 0 {
+		usedPercent = DefaultDiskSettings().RefusalUsedPercent
+	}
+	if refusalFree == 0 {
+		refusalFree = DefaultDiskSettings().RefusalFreeBytes
+	}
+	over := fmt.Sprintf("%s free, at or below the %s refusal level", freespace.FormatBytes(e.FreeBytes), freespace.FormatBytes(refusalFree))
+	if e.FreeBytes > refusalFree {
 		over = fmt.Sprintf("%d%% used, at or above the %d%% refusal level", freespace.PercentUsed(freespace.Usage{
 			FreeBytes: e.FreeBytes, TotalBytes: e.TotalBytes,
-		}), freespace.RefusalUsedPercent)
+		}), usedPercent)
 	}
-	return "the volume holding aimebu's data on the host machine (" + e.Volume + ") is still too full to run a turn on: " + over +
+	return diskFullVolumeName(e.Volume, e.MachineName) + " is still too full to run a turn on: " + over +
 		". Free space first (the Health page shows the figures), then Retry"
 }
 
 func (e *DiskFullRefusalError) Unwrap() error { return ErrInvalidTransition }
 
-// diskFullRefusal reads the volume once and refuses a Resume when it is
-// still too full; a volume that cannot be read does not block the decision.
-func diskFullRefusal(s *Store) error {
+// machineDiskVolumeBest picks the stored reading that speaks for path: the
+// volume with the longest matching root, else the machine's data-root volume.
+// A machine with one reading and no root match uses it. It reports false
+// when the machine has no readings.
+func machineDiskVolumeBest(rows []MachineDiskVolume, path string) (MachineDiskVolume, bool) {
+	if len(rows) == 0 {
+		return MachineDiskVolume{}, false
+	}
+	cleanPath := ""
+	if path != "" {
+		cleanPath = filepath.Clean(path)
+	}
+	var best MachineDiskVolume
+	bestLen := -1
+	for _, row := range rows {
+		if cleanPath == "" {
+			continue
+		}
+		for _, root := range row.Roots {
+			if root == "" {
+				continue
+			}
+			root = filepath.Clean(root)
+			if root == string(filepath.Separator) || cleanPath == root || strings.HasPrefix(cleanPath, root+string(filepath.Separator)) {
+				if len(root) > bestLen {
+					bestLen = len(root)
+					best = row
+				}
+			}
+		}
+	}
+	if bestLen >= 0 {
+		return best, true
+	}
+	for _, row := range rows {
+		if row.DataRoot {
+			return row, true
+		}
+	}
+	if len(rows) == 1 {
+		return rows[0], true
+	}
+	return MachineDiskVolume{}, false
+}
+
+// diskReadingForTurn reads the volume of the turn's agent machine and
+// checkout, falling back to the host data volume when that machine has no
+// reading. A machine whose reading is stale counts as unknown (no refusal).
+func diskReadingForTurn(ctx context.Context, s *Store, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, turnID, machineID, machineName, path string, now time.Time) (freespace.Usage, string, bool, error) {
+	if machineID != "" {
+		rows, err := q.QueryContext(ctx, `SELECT v.volume,v.free_bytes,v.total_bytes,v.roots_json,v.worktrees_json,v.data_root,v.observed_at,COALESCE(n.notified,0)
+			FROM machine_disk_volume v LEFT JOIN machine_disk_notice n ON n.machine_id=v.machine_id AND n.volume=v.volume
+			WHERE v.machine_id=?`, machineID)
+		if err != nil {
+			return freespace.Usage{}, "", false, err
+		}
+		var volumes []MachineDiskVolume
+		for rows.Next() {
+			var item MachineDiskVolume
+			var rootsJSON, worktreesJSON string
+			var dataRoot, notified int
+			if err := rows.Scan(&item.Volume, &item.FreeBytes, &item.TotalBytes, &rootsJSON, &worktreesJSON, &dataRoot, &item.ObservedAt, &notified); err != nil {
+				rows.Close()
+				return freespace.Usage{}, "", false, err
+			}
+			_ = json.Unmarshal([]byte(rootsJSON), &item.Roots)
+			item.DataRoot = dataRoot != 0
+			item.Notice = notified != 0
+			item.Stale = item.StaleAt(now)
+			item.MachineID = machineID
+			item.MachineName = machineName
+			volumes = append(volumes, item)
+		}
+		if err := rows.Close(); err != nil {
+			return freespace.Usage{}, "", false, err
+		}
+		if err := rows.Err(); err != nil {
+			return freespace.Usage{}, "", false, err
+		}
+		if len(volumes) > 0 {
+			if row, ok := machineDiskVolumeBest(volumes, path); ok {
+				return row.Usage(), row.MachineName, !row.Stale, nil
+			}
+			// The machine reported volumes, but none speaks for this path or its data root: unknown, never the host's figure.
+			return freespace.Usage{}, "", false, nil
+		}
+	}
 	usage, err := s.diskUsage()
+	if err != nil {
+		return freespace.Usage{}, "", false, nil
+	}
+	return usage, "", true, nil
+}
+
+// diskFullRefusalTx reads the turn machine's volume (or the host data volume
+// when that machine has no reading) and refuses a Resume when it is still too
+// full; a volume that cannot be read or whose reading is stale does not
+// block the decision.
+func diskFullRefusalTx(tx *Tx, turnID string) error {
+	settings, err := diskSettingsQuery(tx.ctx, tx.tx)
 	if err != nil {
 		return nil
 	}
-	if !freespace.AboveRefusal(usage) {
+	machineID, machineName, path := machineDiskFolderForTurn(tx.ctx, tx.tx, turnID)
+	usage, name, fresh, err := diskReadingForTurn(tx.ctx, tx.store, tx.tx, turnID, machineID, machineName, path, time.Now())
+	if err != nil || !fresh {
 		return nil
 	}
-	return &DiskFullRefusalError{Volume: usage.Volume, FreeBytes: usage.FreeBytes, TotalBytes: usage.TotalBytes}
+	if !freespace.AtOrAbove(usage, settings.RefusalUsedPercent, settings.RefusalFreeBytes) {
+		return nil
+	}
+	return &DiskFullRefusalError{Volume: usage.Volume, MachineName: name, FreeBytes: usage.FreeBytes, TotalBytes: usage.TotalBytes,
+		RefusalUsedPercent: settings.RefusalUsedPercent, RefusalFreeBytes: settings.RefusalFreeBytes}
 }
 
 // diskFullQuestion is the recovery card's text for a disk-full death: the
 // cause, the sentence the process gave, the room left and where the figures
-// are shown. The figures are the host's: the server reads the volume holding
-// its own data, and a remote machine's volumes come with the disk watchdog. A
-// launch that never started is offered Retry alone, like any other failure
-// before the turn did anything; a turn that died mid-flight keeps Resume.
-func diskFullQuestion(usage freespace.Usage, startFailure bool, detail string) (string, []string) {
-	volume := usage.Volume
+// are shown. When the turn's machine reported a volume, the card names that
+// machine and volume; otherwise it shows the host volume holding aimebu's
+// data. A launch that never started is offered Retry alone, like any other
+// failure before the turn did anything; a turn that died mid-flight keeps
+// Resume.
+func diskFullQuestion(usage freespace.Usage, machineName string, settings DiskSettings, startFailure bool, detail string) (string, []string) {
 	free := freespace.FormatBytes(usage.FreeBytes)
+	where := "the volume holding aimebu's data on the host machine"
+	if machineName != "" && usage.Volume != "" {
+		where = "the volume " + usage.Volume + " on machine " + machineName
+	}
 	if usage.Volume == "" {
-		volume = "the volume holding aimebu's data on the host machine"
 		free = "an unknown amount of space"
 	}
 	if detail == "" {
 		detail = "the harness gave no detail"
 	}
 	if startFailure {
-		question := fmt.Sprintf("The agent could not start: %s A disk ran out of space. %s is free on %s, the volume holding aimebu's data on the host machine (a remote machine's volumes come with the disk watchdog); the Health page shows the figures. Free space, then Retry.",
-			sentenceEnd(detail), free, volume)
+		question := fmt.Sprintf("The agent could not start: %s A disk ran out of space. %s is free on %s; the Health page shows the figures. Free space, then Retry.",
+			sentenceEnd(detail), free, where)
 		return question, []string{"Retry", "Abandon"}
 	}
-	question := fmt.Sprintf("The agent's turn ended because a disk ran out of space (%s). %s is free on %s, the volume holding aimebu's data on the host machine (a remote machine's volumes come with the disk watchdog); the Health page shows the figures. Free space, then Retry; Resume is refused while that volume stays at or above the refusal level (%d%% used or %s free).",
-		detail, free, volume, freespace.RefusalUsedPercent, freespace.FormatBytes(freespace.RefusalFreeBytes))
+	question := fmt.Sprintf("The agent's turn ended because a disk ran out of space (%s). %s is free on %s; the Health page shows the figures. Free space, then Retry; Resume is refused while that volume stays at or above the refusal level (%d%% used or %s free).",
+		detail, free, where, settings.RefusalUsedPercent, freespace.FormatBytes(settings.RefusalFreeBytes))
 	return question, []string{"Resume", "Retry", "Abandon"}
 }
 

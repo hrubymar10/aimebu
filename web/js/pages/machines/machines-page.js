@@ -61,6 +61,27 @@ function MachineCard({ store, machine }) {
     </article>`;
 }
 
+function DiskSettings({ store }) {
+  const settings = store.diskSettings.value;
+  if (!settings) return null;
+  return html`<section id="machines-disk-settings" class="settings-group machine-disk-settings" aria-labelledby="machines-disk-settings-title">
+    <h3 id="machines-disk-settings-title">Disk space thresholds</h3>
+    <p class="settings-desc">These global levels apply to every machine with the disk watchdog. At the notice level the project leads and the owner are told once; at the refusal level new agents and run_command jobs on a full volume are refused. Running turns continue.</p>
+    <div class="machine-disk-row">
+      <span>Notice</span>
+      <label>Used percent<input type="number" class="machine-disk-notice-percent" min="1" max="100" step="1" value=${store.diskNoticePercent.value} onInput=${event => store.diskNoticePercent.value = event.currentTarget.value} /></label>
+      <label>Free space (GB)<input type="number" class="machine-disk-notice-gb" min="0.01" step="0.1" value=${store.diskNoticeGB.value} onInput=${event => store.diskNoticeGB.value = event.currentTarget.value} /></label>
+    </div>
+    <div class="machine-disk-row">
+      <span>Refuse new work</span>
+      <label>Used percent<input type="number" class="machine-disk-refusal-percent" min="1" max="100" step="1" value=${store.diskRefusalPercent.value} onInput=${event => store.diskRefusalPercent.value = event.currentTarget.value} /></label>
+      <label>Free space (GB)<input type="number" class="machine-disk-refusal-gb" min="0.01" step="0.1" value=${store.diskRefusalGB.value} onInput=${event => store.diskRefusalGB.value = event.currentTarget.value} /></label>
+    </div>
+    <p class="error" role="alert">${store.diskError.value}</p>
+    <button type="button" class="btn btn-primary machine-disk-save" disabled=${store.diskBusy.value} onClick=${() => store.saveDiskSettings()}>Save disk thresholds</button>
+  </section>`;
+}
+
 export function MachinesPage({ store }) {
   const machines = store.machines.value;
   // Revoked machines collapse into their own closed section, the same disclosure the "Past instances" section uses: they are kept
@@ -77,6 +98,7 @@ export function MachinesPage({ store }) {
     ${store.remoteEnabled.value === true && html`<p id="machines-experimental" class="settings-intro machine-remote-banner" role="note">Remote machines are experimental in v2.0 (force-enabled with <code>AIMEBU_FORCE_ENABLE_REMOTE_MACHINES=1</code>); they are reworked in v2.1.</p>`}
     <p id="machines-error" class="error" role="alert">${store.error.value}</p>
     <p id="machines-note" class="settings-intro" role="status">${store.note.value}</p>
+    <${DiskSettings} store=${store} />
     <div id="machines-list">${machines === undefined ? '' : machines === null ? 'Loading machines…' : live.length ? live.map(machine => html`<${MachineCard} key=${machine.id} store=${store} machine=${machine} />`) : html`<p class="settings-intro">No machines yet.</p>`}</div>
     ${revoked.length > 0 && html`<details class="machine-past-instances machine-revoked" id="machines-revoked"><summary>Revoked (${revoked.length})</summary><ul class="machine-instances" aria-label="Revoked machines">${revoked.map(machine => html`<li class="machine-revoked-machine" key=${machine.id}><${MachineCard} store=${store} machine=${machine} /></li>`)}</ul></details>`}`;
 }

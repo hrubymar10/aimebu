@@ -2561,7 +2561,28 @@ ALTER TABLE harness_provider_ids RENAME TO harness_provider;
 -- limit counts filter event by kind and time, which the seq index cannot serve.
 CREATE INDEX IF NOT EXISTS usage_record_time ON usage_record(created_at);
 CREATE INDEX IF NOT EXISTS event_kind_time ON event(kind, created_at);
-`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903).
+`}, {202, `
+-- The disk watchdog keeps each machine's latest volume readings and one hysteresis bit per machine and volume, so a restart of
+-- either side neither loses the staleness horizon nor announces a volume that was already announced. Worktrees are only present
+-- in a reading when the supervisor measured them.
+CREATE TABLE IF NOT EXISTS machine_disk_volume (
+  machine_id TEXT NOT NULL REFERENCES machine(id) ON DELETE CASCADE,
+  volume TEXT NOT NULL,
+  free_bytes INTEGER NOT NULL,
+  total_bytes INTEGER NOT NULL,
+  roots_json TEXT NOT NULL DEFAULT '[]',
+  worktrees_json TEXT NOT NULL DEFAULT '[]',
+  data_root INTEGER NOT NULL DEFAULT 0,
+  observed_at TEXT NOT NULL,
+  PRIMARY KEY (machine_id, volume)
+);
+CREATE TABLE IF NOT EXISTS machine_disk_notice (
+  machine_id TEXT NOT NULL REFERENCES machine(id) ON DELETE CASCADE,
+  volume TEXT NOT NULL,
+  notified INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (machine_id, volume)
+);
+`}} // Attachment paths, machine scope, effort and approval columns are migrated in Go. Migration 189 is a switch's completion time (ensureSwitchHandoffCompletedAtColumn); 188 is the project's reclaimable build dirs column (ensureReclaimableBuildDirsColumn). Migration 196 is the researcher read-config renumber after the rc.4 pricing stack (195, held/rc4-pricing-backfill-5d698eba); on master without it the same change was 195 (v2.1 renumber precedent). Migration 197 is the command guard patterns (ensureCommandGuardPatterns). Migration 198 is the backfill's chain-skip indexes (the priced rows and the native continuations). Migration 199 replaces harness_provider with ids only (the endpoint, key and limit columns are dropped, not left dead: the machine's config is the only source). Migration 200 is the worker needs_attention etiquette sentence (held/rc5-needs-you-7dcfb20c). Migration 201 adds the usage insights range indexes (held/v21-insights-api-3-7efef903). Migration 202 is the disk watchdog readings and notice hysteresis.
 
 // Migration 2 normalizes timestamps written with RFC3339Nano in migration 1.
 // Go omitted trailing zeros there, which made TEXT ordering unreliable.

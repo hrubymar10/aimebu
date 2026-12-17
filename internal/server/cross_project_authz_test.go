@@ -69,7 +69,7 @@ func init() {
 		"GET /api/switcher", "GET /api/sounds", "GET /api/usage-limit-default")
 	allow("an instance-wide setting or action for the owner and global admins (or the project owner when it creates something of its own): the answer to anyone else is 403 by the handler's own guard, and none of it takes a project id in the path",
 		"POST /api/projects", "POST /api/roles", "POST /api/cleanup", "GET /api/cleanup/log", "GET /api/cleanup/settings", "PUT /api/cleanup/settings",
-		"GET /api/disk", "GET /api/retention", "PUT /api/retention", "PUT /api/macros", "PUT /api/usage-limit-default",
+		"GET /api/disk", "GET /api/disk/settings", "PUT /api/disk/settings", "GET /api/retention", "PUT /api/retention", "PUT /api/macros", "PUT /api/usage-limit-default",
 		"GET /api/agent-isolation", "PUT /api/agent-isolation", "GET /api/telemetry/settings", "PUT /api/telemetry/settings",
 		"GET /api/tls/settings", "PUT /api/tls/settings", "GET /api/tls/certificate",
 		"GET /api/usage",

@@ -142,6 +142,12 @@ export function DiskSection({ disk }) {
     <div class="health-disk-head"><strong>Disk</strong><span class="health-disk-total">${formatBytes(report.total_bytes)}</span><button type="button" class="btn health-disk-clean" title="Show what would be removed from disk; nothing goes until you confirm" onClick=${() => disk.preview()}>Clean up old data</button></div>
     ${report.low_disk && html`<p class="health-disk-warning">${`Only ${formatBytes(report.free_bytes)} free on this disk.`}</p>`}
     ${(report.warnings || []).map(warning => html`<p class="health-disk-warning">${warning}</p>`)}
+    ${report.machine_volumes?.length ? html`<div class="health-disk-volumes" aria-label="Disk space on machines">
+      <h4>Machine volumes</h4>
+      ${report.thresholds && html`<p class="health-disk-thresholds">${`Notice at ${report.thresholds.notice_used_percent}% used or under ${formatBytes(report.thresholds.notice_free_bytes)} free; refuse new work at ${report.thresholds.refusal_used_percent}% or under ${formatBytes(report.thresholds.refusal_free_bytes)}.`}</p>`}
+      <ul class="health-disk-machine-volumes">${report.machine_volumes.map(volume => html`<li data-machine=${volume.machine_id} data-volume=${volume.volume} data-stale=${volume.stale ? 'true' : null}>
+        <span>${volume.machine_name || volume.machine_id} · ${volume.volume}</span><span class="health-disk-state">${volume.stale ? 'Stale reading, not used for refusals' : volume.notice ? 'Low space' : 'OK'}</span><span class="health-disk-size">${formatBytes(volume.free_bytes)} free of ${formatBytes(volume.total_bytes)}</span></li>`)}</ul>
+    </div>` : null}
     ${report.projects?.length ? html`<ul class="health-disk-projects" aria-label="Disk used by project">${projectRows(report, peak).map(row => html`<li data-project=${row.id} title=${row.title}>
       <span class="health-disk-name">${row.name}</span><span class="health-disk-bar" style=${`--share:${row.share}%`}></span><span class="health-disk-size">${formatBytes(row.bytes)}</span></li>`)}</ul>` : null}
     <details class="health-disk-details"><summary>Breakdown</summary>

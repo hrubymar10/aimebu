@@ -625,11 +625,16 @@ func (tx *Tx) ensureRecoveryItem(originID, reason string) error {
 		return err
 	}
 	var fullUsage freespace.Usage
+	var fullMachine string
+	var fullSettings DiskSettings
 	var fullStartFailure bool
 	var fullDetail string
 	if full {
-		if usage, usageErr := tx.store.diskUsage(); usageErr == nil {
+		fullSettings, _ = diskSettingsQuery(tx.ctx, tx.tx)
+		machineID, machineName, checkout := machineDiskFolderForTurn(tx.ctx, tx.tx, originID)
+		if usage, name, _, usageErr := diskReadingForTurn(tx.ctx, tx.store, tx.tx, originID, machineID, machineName, checkout, time.Now()); usageErr == nil && usage.Volume != "" {
 			fullUsage = usage
+			fullMachine = name
 		}
 		var fullEvidence sql.NullString
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT COALESCE(json_extract(payload_json,'$.start_failure'),'')='1',
@@ -643,7 +648,7 @@ func (tx *Tx) ensureRecoveryItem(originID, reason string) error {
 	if full {
 		// The disk is the cause: the card names it, the sentence the process gave and the room left, and the item stays with the people,
 		// because a manager resuming it would only fill the volume again (see diskFullReason).
-		question, options = diskFullQuestion(fullUsage, fullStartFailure, fullDetail)
+		question, options = diskFullQuestion(fullUsage, fullMachine, fullSettings, fullStartFailure, fullDetail)
 		phase = diskFullReason
 	} else if overflow {
 		// A broken session, not an uncertain outcome: Resume and Retry would hit the same limit at once. Restart starts a fresh session in

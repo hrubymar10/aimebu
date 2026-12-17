@@ -1,19 +1,10 @@
-// Package freespace reports how much room is left on the volume holding
-// aimebu's data, and says when that room is too little to run a turn on.
-// The refusal levels are constants here until a settings page owns them.
+// Package freespace reports how much room is left on a volume. The levels
+// themselves live in the global disk settings (internal/store).
 package freespace
 
 import (
 	"fmt"
 	"path/filepath"
-)
-
-// RefusalUsedPercent and RefusalFreeBytes are the levels a Resume on a
-// disk-full recovery is refused at: a volume at or above the used share, or
-// at or below the free bytes, has no room for a turn's writes yet.
-const (
-	RefusalUsedPercent = 95
-	RefusalFreeBytes   = int64(3) << 30
 )
 
 // Usage is one reading of a volume: how many bytes are free to the user and
@@ -39,17 +30,17 @@ func Statfs(path string) (Usage, error) {
 	}, nil
 }
 
-// AboveRefusal says whether a volume is too full to run a turn on: at or
-// above the used share, or at or below the free-byte floor. A reading
-// without a total still refuses on the free bytes alone.
-func AboveRefusal(usage Usage) bool {
-	if usage.FreeBytes <= RefusalFreeBytes {
+// AtOrAbove says whether a volume has reached a level: at or above the
+// used share, or at or below the free-byte floor. A reading without a total
+// still reaches the level on the free bytes alone.
+func AtOrAbove(usage Usage, usedPercent int, freeBytes int64) bool {
+	if usage.FreeBytes <= freeBytes {
 		return true
 	}
 	if usage.TotalBytes <= 0 {
 		return false
 	}
-	return PercentUsed(usage) >= RefusalUsedPercent
+	return PercentUsed(usage) >= usedPercent
 }
 
 // PercentUsed rounds the used share of a volume to a whole percent. A

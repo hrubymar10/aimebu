@@ -1,0 +1,115 @@
+package supervisor
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hrubymar10/aimebu/v2/internal/freespace"
+	"github.com/hrubymar10/aimebu/v2/internal/protocol"
+)
+
+type diskWatchProbe struct {
+	mu       sync.Mutex
+	free     int64
+	total    int64
+	reads    int
+	measures int
+}
+
+func (p *diskWatchProbe) client(now *time.Time) *Client {
+	c := &Client{DiskNow: func() time.Time { return *now }}
+	c.DiskFree = func(path string) (freespace.Usage, error) {
+		return freespace.Usage{Volume: "/vol", FreeBytes: p.free, TotalBytes: p.total}, nil
+	}
+	c.DiskReadDir = func(dir string) ([]os.DirEntry, error) {
+		p.mu.Lock()
+		p.reads++
+		p.mu.Unlock()
+		return os.ReadDir(dir)
+	}
+	c.DiskWorktreeMeasure = func(ctx context.Context, root, name string) (int64, error) {
+		p.mu.Lock()
+		p.measures++
+		p.mu.Unlock()
+		return int64(len(name)) << 30, nil
+	}
+	return c
+}
+
+func TestDiskWatchWorktreesOnlyMeasuredOnRisingEdgeAndHourly(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"room-a", "room-bb"} {
+		if err := os.MkdirAll(filepath.Join(root, ".aimebu", "worktrees", name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	probe := &diskWatchProbe{free: 50 << 30, total: 100 << 30}
+	c := probe.client(&now)
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{root}, NoticeUsedPercent: 85, NoticeFreeBytes: 10 << 30})
+	// Below the notice level: no directory walk and no worktree measurement.
+	frame := c.diskWatchFrame(context.Background())
+	if frame.Type != protocol.DiskWatch || len(frame.Volumes) != 1 || len(frame.Volumes[0].Worktrees) != 0 {
+		t.Fatalf("below notice frame = %+v", frame)
+	}
+	if probe.reads != 0 || probe.measures != 0 {
+		t.Fatalf("below notice walked worktrees: reads=%d measures=%d", probe.reads, probe.measures)
+	}
+	// Rising edge: measured once.
+	probe.free = 5 << 30
+	frame = c.diskWatchFrame(context.Background())
+	if len(frame.Volumes) != 1 || len(frame.Volumes[0].Worktrees) != 2 || frame.Volumes[0].Worktrees[0].Name != "room-bb" {
+		t.Fatalf("rising edge frame = %+v", frame)
+	}
+	if probe.reads != 1 || probe.measures != 2 {
+		t.Fatalf("rising edge walks: reads=%d measures=%d", probe.reads, probe.measures)
+	}
+	// Still above, same reading: report carries no worktrees and walks nothing.
+	frame = c.diskWatchFrame(context.Background())
+	if len(frame.Volumes[0].Worktrees) != 0 {
+		t.Fatalf("steady above frame re-measured worktrees: %+v", frame.Volumes[0].Worktrees)
+	}
+	if probe.reads != 1 || probe.measures != 2 {
+		t.Fatalf("steady above walked worktrees: reads=%d measures=%d", probe.reads, probe.measures)
+	}
+	// Still above an hour later: measured again at most hourly.
+	now = now.Add(time.Hour)
+	frame = c.diskWatchFrame(context.Background())
+	if len(frame.Volumes[0].Worktrees) != 2 || probe.reads != 2 {
+		t.Fatalf("hourly frame=%+v reads=%d", frame.Volumes[0].Worktrees, probe.reads)
+	}
+	// Drop below re-arms the edge; rising again measures immediately.
+	probe.free = 50 << 30
+	_ = c.diskWatchFrame(context.Background())
+	probe.free = 5 << 30
+	frame = c.diskWatchFrame(context.Background())
+	if len(frame.Volumes[0].Worktrees) != 2 || probe.reads != 3 {
+		t.Fatalf("re-armed edge frame=%+v reads=%d", frame.Volumes[0].Worktrees, probe.reads)
+	}
+}
+
+func TestDiskWatchDeduplicatesSharedVolume(t *testing.T) {
+	rootA, rootB, config := t.TempDir(), t.TempDir(), t.TempDir()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	probe := &diskWatchProbe{free: 5 << 30, total: 100 << 30}
+	c := probe.client(&now)
+	c.ConfigDir = config
+	c.applyDiskWatchConfig(protocol.DiskWatchSettings{Roots: []string{rootA, rootB, rootA}, NoticeUsedPercent: 85, NoticeFreeBytes: 10 << 30})
+	frame := c.diskWatchFrame(context.Background())
+	if len(frame.Volumes) != 1 {
+		t.Fatalf("shared volume produced %d entries: %+v", len(frame.Volumes), frame.Volumes)
+	}
+	roots := frame.Volumes[0].Roots
+	if len(roots) != 3 || !frame.Volumes[0].DataRoot {
+		t.Fatalf("shared volume roots=%v data_root=%v", roots, frame.Volumes[0].DataRoot)
+	}
+	reads := probe.reads
+	frame = c.diskWatchFrame(context.Background())
+	if len(frame.Volumes) != 1 || len(frame.Volumes[0].Worktrees) != 0 || probe.reads != reads {
+		t.Fatalf("shared volume steady report = %+v reads=%d (was %d)", frame.Volumes, probe.reads, reads)
+	}
+}

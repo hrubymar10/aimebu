@@ -2,23 +2,24 @@ package freespace
 
 import "testing"
 
-func TestAboveRefusal(t *testing.T) {
+func TestAtOrAbove(t *testing.T) {
 	t.Parallel()
+	const usedPercent, freeBytes = 95, int64(3) << 30
 	for _, tc := range []struct {
 		name  string
 		usage Usage
 		want  bool
 	}{
 		{"below both levels", Usage{Volume: "/", FreeBytes: 100 << 30, TotalBytes: 1000 << 30}, false},
-		{"free at the floor", Usage{Volume: "/", FreeBytes: RefusalFreeBytes, TotalBytes: 1000 << 30}, true},
+		{"free at the floor", Usage{Volume: "/", FreeBytes: freeBytes, TotalBytes: 1000 << 30}, true},
 		{"free under the floor", Usage{Volume: "/", FreeBytes: 1 << 30, TotalBytes: 100 << 30}, true},
 		{"used at the share", Usage{Volume: "/", FreeBytes: 50 << 30, TotalBytes: 1000 << 30}, true},
 		{"no total, room to spare", Usage{Volume: "/", FreeBytes: 10 << 30}, false},
 		{"no total, none free", Usage{Volume: "/", FreeBytes: 0}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := AboveRefusal(tc.usage); got != tc.want {
-				t.Fatalf("AboveRefusal(%+v) = %t, want %t", tc.usage, got, tc.want)
+			if got := AtOrAbove(tc.usage, usedPercent, freeBytes); got != tc.want {
+				t.Fatalf("AtOrAbove(%+v) = %t, want %t", tc.usage, got, tc.want)
 			}
 		})
 	}

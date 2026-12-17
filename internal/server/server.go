@@ -284,6 +284,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/me/quick-reactions", s.Auth.RequireUser(http.HandlerFunc(s.quickReactionsPut)))
 	mux.Handle("GET /api/me/emoji-usage", s.Auth.RequireUser(http.HandlerFunc(s.emojiUsageGet)))
 	mux.Handle("GET /api/disk", s.Auth.RequireUser(http.HandlerFunc(s.diskReport)))
+	mux.Handle("GET /api/disk/settings", s.Auth.RequireUser(http.HandlerFunc(s.diskSettings)))
+	mux.Handle("PUT /api/disk/settings", s.Auth.RequireUser(http.HandlerFunc(s.diskSettings)))
 	mux.Handle("GET /api/update-status", s.Auth.RequireUser(http.HandlerFunc(s.updateStatusHandler)))
 	mux.Handle("POST /api/update-status/skip", s.Auth.RequireUser(s.updateStatusAckHandler("skip")))
 	mux.Handle("POST /api/update-status/remind", s.Auth.RequireUser(s.updateStatusAckHandler("remind")))
@@ -1498,6 +1500,7 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.pushDiskWatchConfigAll(r.Context())
 	// The creator is already an owner in membership; the immediate response
 	// must carry that role just like GET /api/projects does.
 	p.Role = "owner"
@@ -1680,6 +1683,7 @@ func (s *Server) projectUpdate(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		fail(w, err)
 	default:
+		s.pushDiskWatchConfigAll(r.Context())
 		writeJSON(w, 200, projectView(project))
 	}
 }

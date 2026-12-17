@@ -1196,6 +1196,13 @@ func (s *Server) spawnAgentRequest(w http.ResponseWriter, r *http.Request, room 
 			return
 		}
 	}
+	// Disk admission is checked before anything is prepared for the agent (a session copy or a worktree): a machine whose data-root
+	// volume or the volume holding the target path is at the refusal level refuses a new spawn with the figures and the Health page.
+	targetPath, _ := s.selectedMachinePath(r.Context(), room.ProjectID, machineInfo)
+	if message := s.diskAdmissionRefusal(r.Context(), machineInfo.ID, targetPath); message != "" {
+		apiError(w, 409, "disk_full", message)
+		return
+	}
 	// A Docker launcher that works in the host's Claude home sees the sessions made there, so they can be continued through it.
 	sharedHome := containerized && req.Tool == "claude" && sharesClaudeHome(machine, resolvedLauncher)
 	if (resuming || req.ResumeSession != "") && containerized && !sharedHome {
