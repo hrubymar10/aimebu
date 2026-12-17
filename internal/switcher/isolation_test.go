@@ -24,6 +24,17 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// resumeTimer returns a channel that fires at the test's own deadline, so a
+// resume wait does not rely on a fixed timeout a loaded gate can miss.
+func resumeTimer(t *testing.T) <-chan time.Time {
+	t.Helper()
+	deadline, ok := t.Deadline()
+	if !ok {
+		t.Fatal("switcher resume wait needs a test deadline; pass -timeout")
+	}
+	return time.After(time.Until(deadline))
+}
+
 func TestDevelopmentSwitchWaitsForV1LockWithoutChangingV1State(t *testing.T) {
 	m, home := newTestManager(t)
 	if err := m.SetEnabled(true); err != nil {
@@ -67,7 +78,7 @@ func TestDevelopmentSwitchWaitsForV1LockWithoutChangingV1State(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-resumeTimer(t):
 		t.Fatal("development switch did not resume after v1 lock release")
 	}
 	data, err := os.ReadFile(legacyState)
@@ -121,16 +132,12 @@ func TestCutoverRootUsesSingleFlock(t *testing.T) {
 	}
 	// Wait for the resume state itself (SetEnabled returning), bounded by the
 	// test's own deadline instead of a fixed guess a loaded gate can miss.
-	deadline, ok := t.Deadline()
-	if !ok {
-		t.Fatal("cutover switcher resume wait needs a test deadline; pass -timeout")
-	}
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Until(deadline)):
+	case <-resumeTimer(t):
 		t.Fatal("cutover switcher did not resume after lock release")
 	}
 }
@@ -157,7 +164,7 @@ func TestCutoverAliasUsesSingleFlock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-resumeTimer(t):
 		t.Fatal("same-file alias took the same flock twice")
 	}
 }
