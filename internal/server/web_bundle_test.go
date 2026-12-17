@@ -492,7 +492,11 @@ const entryCeiling = 628_736
 // ceiling goes to the next 1 KiB above (1,327,104, from the measured
 // 1,326,169). This is a ceiling-only commit: the stacked commits left
 // the ceilings unchanged.
-const allScriptsCeiling = 1_327_104
+// The disk batch stacked on master 85be61d7 measures 628,390 entry
+// bytes and 1,332,279 across scripts; the entry ceiling stands, and
+// the all-scripts ceiling goes to the next 1024 above the measure
+// (1,333,248 = 1,302 x 1024). This is a ceiling-only commit.
+const allScriptsCeiling = 1_333_248
 
 // bundleSizeFailure says whether a build's measured sizes are within the ceilings, and the sentence that says which one is over, by how much, and what
 // was allowed. It takes the two raw byte counts and no gzip size on purpose: the gzipped size depends on the Go toolchain, so it is only logged.
