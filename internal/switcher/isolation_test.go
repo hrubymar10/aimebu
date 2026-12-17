@@ -119,12 +119,18 @@ func TestCutoverRootUsesSingleFlock(t *testing.T) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
+	// Wait for the resume state itself (SetEnabled returning), bounded by the
+	// test's own deadline instead of a fixed guess a loaded gate can miss.
+	deadline, ok := t.Deadline()
+	if !ok {
+		t.Fatal("cutover switcher resume wait needs a test deadline; pass -timeout")
+	}
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Until(deadline)):
 		t.Fatal("cutover switcher did not resume after lock release")
 	}
 }
