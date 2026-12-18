@@ -71,10 +71,12 @@ function DiskThreshold({ store, which, name, hint }) {
   const value = which === 'notice' ? store.diskNoticeValue : store.diskRefusalValue;
   return html`<div class="machine-disk-row">
     <span class="machine-disk-name">${name}<small class="settings-desc">${hint}</small></span>
-    <label>Value<input type="number" class=${`machine-disk-${which}-value`} min=${unit.value === 'percent_used' ? 1 : 0} max=${unit.value === 'percent_used' ? 99 : undefined} step=${unit.value === 'percent_used' ? 1 : 'any'} value=${value.value} onInput=${event => value.value = event.currentTarget.value} />
-      <select class=${`machine-disk-${which}-unit`} aria-label=${`${name} unit`} value=${unit.value} onChange=${event => store.setDiskUnit(which, event.currentTarget.value)}>
+    <span class="machine-disk-control">
+      <input type="number" class=${`machine-disk-${which}-value settings-text-input`} aria-label=${`${name} value`} min=${unit.value === 'percent_used' ? 1 : 0} max=${unit.value === 'percent_used' ? 99 : undefined} step=${unit.value === 'percent_used' ? 1 : 'any'} value=${value.value} onInput=${event => value.value = event.currentTarget.value} />
+      <select class=${`machine-disk-${which}-unit settings-select`} aria-label=${`${name} unit`} value=${unit.value} onChange=${event => store.setDiskUnit(which, event.currentTarget.value)}>
         ${diskUnits.map(([id, label]) => html`<option key=${id} value=${id}>${label}</option>`)}
-      </select></label>
+      </select>
+    </span>
   </div>`;
 }
 

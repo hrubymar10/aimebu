@@ -754,6 +754,21 @@ body:has(#settings-dialog[open]) #settings-toggle, body:has(#knowledge-dialog[op
 .machine-quiet-fields input { box-sizing: border-box; width: 100%; }
 .machine-action-label { margin-right: var(--space-4); color: var(--text-muted); font-size: var(--font-sm); }
 
+/* The disk thresholds card sits above the machine cards: the same 13px padding and surface as .machine-card, one row per threshold with its
+   name and hint on the left and a fixed-width value field plus unit select on the right. On a phone the row stacks so the hint sits above the fields. */
+.machine-disk-settings { gap: var(--space-4); padding: 13px; background: var(--bg-secondary); }
+.machine-disk-settings > .settings-desc { margin: 0; }
+.machine-disk-row { display: flex; align-items: center; gap: var(--space-6); }
+.machine-disk-name { flex: 1 1 auto; min-width: 0; font-size: 0.82rem; font-weight: 500; color: var(--text-primary); }
+.machine-disk-name .settings-desc { margin-top: var(--space-1); font-weight: 400; }
+.machine-disk-control { display: flex; align-items: center; gap: var(--space-3); flex: 0 0 auto; }
+.machine-disk-control .settings-text-input { width: 96px; flex: none; }
+.machine-disk-save { align-self: flex-end; }
+@media (max-width: 700px) {
+  .machine-disk-row { flex-direction: column; align-items: stretch; gap: var(--space-4); }
+  .machine-disk-control { width: 100%; }
+}
+
 /* A remote machine's supervisor instances under its card: one row each, with the write-off icon at the end of an instance that is not connected. */
 .machine-instances { list-style: none; margin: var(--space-3) 0 0; padding: var(--space-3) 0 0; border-top: 1px solid var(--border); display: grid; gap: var(--space-2); }
 .machine-instance { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-5); }

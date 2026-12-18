@@ -50,8 +50,9 @@ async function main() {
   const origin = `http://127.0.0.1:${server.address().port}`;
   const browser = await puppeteer.launch({ executablePath: chromiumPath(), headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
   const errors = [];
-  const mount = async ({ auto = { [MACHINES]: { machines: [host, pending, away, old] } }, owner = true, open = true } = {}) => {
+  const mount = async ({ auto = { [MACHINES]: { machines: [host, pending, away, old] } }, owner = true, open = true, width = 0, height = 0 } = {}) => {
     const page = await browser.newPage();
+    if (width) await page.setViewport({ width, height });
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await gotoPage(page, `${origin}/fixture.html`);
@@ -451,6 +452,55 @@ async function main() {
       await page.waitForSelector('#machines-disk-settings');
       assert.deepEqual(await page.evaluate(() => [document.querySelector('#machines-disk-settings-title').textContent, document.querySelector('.machine-disk-notice-value').value, document.querySelector('.machine-disk-notice-unit').value, document.querySelector('.machine-disk-refusal-value').value, document.querySelector('.machine-disk-refusal-unit').value, document.querySelector('.machine-disk-save').disabled]),
         ['Disk space thresholds', '80', 'percent_used', '4', 'gib_free', true], 'the saved levels show with their units and Save is off while nothing changed');
+      // Layout: the card is padded like the machine card, both inputs share one fixed width, Save keeps its natural width at the right
+      // edge, the visible Value label is gone (replaced by aria-label), and on a phone the hint stacks above the input.
+      const desktop = await page.evaluate(() => {
+        const section = document.querySelector('#machines-disk-settings');
+        const card = document.querySelector('#machines-list .machine-card');
+        const sectionStyle = getComputedStyle(section), cardStyle = getComputedStyle(card);
+        const box = section.getBoundingClientRect();
+        const contentLeft = box.left + parseFloat(sectionStyle.borderLeftWidth) + parseFloat(sectionStyle.paddingLeft);
+        const contentRight = box.right - parseFloat(sectionStyle.borderRightWidth) - parseFloat(sectionStyle.paddingRight);
+        const notice = document.querySelector('.machine-disk-notice-value').getBoundingClientRect();
+        const refusal = document.querySelector('.machine-disk-refusal-value').getBoundingClientRect();
+        const save = document.querySelector('.machine-disk-save').getBoundingClientRect();
+        const rows = [...document.querySelectorAll('.machine-disk-row')];
+        return {
+          padding: [sectionStyle.paddingTop, sectionStyle.paddingRight, sectionStyle.paddingBottom, sectionStyle.paddingLeft].map(parseFloat),
+          cardPadding: parseFloat(cardStyle.paddingTop),
+          noticeWidth: notice.width, refusalWidth: refusal.width,
+          contentWidth: contentRight - contentLeft, saveWidth: save.width, saveRight: save.right, contentRight,
+          rowLabels: rows.map(row => row.querySelector('label') !== null),
+          inputLabels: rows.map(row => row.querySelector('input[type=number]').getAttribute('aria-label')),
+          unitLabels: rows.map(row => row.querySelector('select').getAttribute('aria-label')),
+        };
+      });
+      assert.ok(desktop.padding.every(value => value > 0), `the disk card has padding (${desktop.padding.join(', ')})`);
+      assert.equal(desktop.padding[0], desktop.cardPadding, 'the disk card padding matches the machine card');
+      assert.equal(desktop.noticeWidth, desktop.refusalWidth, `both threshold inputs are the same width (${desktop.noticeWidth} vs ${desktop.refusalWidth})`);
+      assert.equal(desktop.noticeWidth, 96, 'the threshold inputs use the fixed width');
+      assert.ok(desktop.saveWidth < desktop.contentWidth * 0.6, `the save button is not full width (${desktop.saveWidth} of ${desktop.contentWidth})`);
+      assert.ok(Math.abs(desktop.saveRight - desktop.contentRight) <= 1, 'the save button sits at the right edge of the card content');
+      assert.deepEqual(desktop.rowLabels, [false, false], 'the redundant visible Value label is gone');
+      assert.deepEqual(desktop.inputLabels, ['Notice value', 'Refusal value'], 'the number inputs have accessible labels');
+      assert.deepEqual(desktop.unitLabels, ['Notice unit', 'Refusal unit'], 'the unit selects keep their accessible labels');
+      const phone = await mount({ auto: { [MACHINES]: { machines: [host] }, 'GET /api/disk/settings': saved }, width: 390, height: 800 });
+      await cards(phone);
+      await phone.waitForSelector('#machines-disk-settings');
+      const phoneRows = await phone.evaluate(() => [...document.querySelectorAll('.machine-disk-row')].map(row => {
+        const hint = row.querySelector('.settings-desc').getBoundingClientRect();
+        const input = row.querySelector('.settings-text-input').getBoundingClientRect();
+        const name = row.querySelector('.machine-disk-name').getBoundingClientRect();
+        const rowBox = row.getBoundingClientRect();
+        return { direction: getComputedStyle(row).flexDirection, hintBottom: hint.bottom, inputTop: input.top, inputLeft: input.left, nameLeft: name.left, rowLeft: rowBox.left };
+      }));
+      assert.equal(phoneRows.length, 2);
+      for (const row of phoneRows) {
+        assert.equal(row.direction, 'column', 'on a phone each threshold row stacks');
+        assert.ok(row.hintBottom < row.inputTop - 1, `on a phone the hint sits above the input with a gap (hint bottom ${row.hintBottom}, input top ${row.inputTop})`);
+        assert.ok(Math.abs(row.inputLeft - row.nameLeft) <= 1 && Math.abs(row.inputLeft - row.rowLeft) <= 1, 'on a phone the input aligns with the row text');
+      }
+      await phone.close();
       await page.$eval('.machine-disk-notice-value', el => { el.value = '70'; el.dispatchEvent(new Event('input', { bubbles: true })); });
       assert.equal(await page.$eval('.machine-disk-save', el => el.disabled), false, 'an edit turns Save on');
       await page.$eval('.machine-disk-save', el => el.click());
